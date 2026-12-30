@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { $notifications, clearNotifications } from '@/store/notifications'
 
 import type { PreviewPermissionEvent } from '../../../../electron/preview-guest-permissions'
 
@@ -30,6 +31,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  clearNotifications()
   desktopWindow.hermesDesktop = initial
 })
 
@@ -46,12 +48,13 @@ function Tab() {
   )
 }
 
-const openTab = (visible = true) =>
-  render(
-    <PaneVisibleContext value={visible}>
-      <Tab />
-    </PaneVisibleContext>
-  )
+const pane = (visible: boolean) => (
+  <PaneVisibleContext value={visible}>
+    <Tab />
+  </PaneVisibleContext>
+)
+
+const openTab = (visible = true) => render(pane(visible))
 
 const request = { id: 3, origin: 'https://meet.test', wants: ['camera', 'microphone'] as ('camera' | 'microphone')[] }
 const say = (event: Partial<PreviewPermissionEvent>) =>
@@ -105,5 +108,29 @@ describe('PreviewPermission', () => {
 
     await say({})
     expect(screen.getByRole('button', { name: 'nothing in use' })).toBeTruthy()
+  })
+
+  it('keeps a question the user has seen when they leave, whatever the page is told meanwhile', async () => {
+    const notices = $notifications.get().length
+    const view = openTab()
+    await say({ request })
+    view.rerender(pane(false))
+    await say({ request, systemRefused: true })
+    expect(answer).not.toHaveBeenCalled()
+    expect($notifications.get()).toHaveLength(notices + 1)
+
+    view.rerender(pane(true))
+    expect(screen.getByRole('group').textContent).toContain('https://meet.test')
+  })
+
+  it('tells a system refusal that the next update replaces at once', async () => {
+    const notices = $notifications.get().length
+    openTab()
+    await act(async () => {
+      emit({ inUse: [], request: null, site: 'https://meet.test', systemRefused: true, webContentsId: 7 })
+      emit({ inUse: ['microphone'], request: null, site: 'https://meet.test', webContentsId: 7 })
+    })
+    expect($notifications.get()).toHaveLength(notices + 1)
+    expect(screen.getByRole('button', { name: 'microphone' })).toBeTruthy()
   })
 })

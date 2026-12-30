@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 
@@ -19,22 +19,35 @@ export interface GuestPromptBridge<E extends GuestPromptEvent> {
 /** What main last said about the page in `webviewRef`, and nothing about any other tab's. */
 export function useGuestPrompt<E extends GuestPromptEvent>(
   webviewRef: RefObject<null | OffscreenGuest>,
-  { refuse, subscribe }: GuestPromptBridge<E>
+  { refuse, subscribe }: GuestPromptBridge<E>,
+  /** Every event of this page as it arrives: React may skip a state that the next one replaces. */
+  onEvent?: (event: E) => void
 ) {
   const visible = usePaneVisible()
   const [event, setEvent] = useState<E | null>(null)
+  const shownIdRef = useRef<number | undefined>(undefined)
+  const onEventRef = useRef(onEvent)
+  onEventRef.current = onEvent
 
   useEffect(
     () =>
       subscribe(next => {
-        if (next.request && guestId(webviewRef.current) === next.webContentsId && !visible) {
-          refuse(next.webContentsId, next.request.id)
-        } else {
-          setEvent(current =>
-            guestId(webviewRef.current) === next.webContentsId || current?.webContentsId === next.webContentsId
-              ? next
-              : current
-          )
+        const own = guestId(webviewRef.current) === next.webContentsId
+        const id = next.request?.id
+        // One the user has seen stays for their return; an update of the page repeats it.
+        const unseen = own && id !== undefined && !visible && id !== shownIdRef.current
+
+        if (own) {
+          shownIdRef.current = unseen ? undefined : id
+          onEventRef.current?.(next)
+        }
+
+        setEvent(current =>
+          own || current?.webContentsId === next.webContentsId ? (unseen ? { ...next, request: null } : next) : current
+        )
+
+        if (unseen) {
+          refuse(next.webContentsId, id)
         }
       }),
     [refuse, subscribe, visible, webviewRef]

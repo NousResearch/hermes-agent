@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useId, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -25,14 +25,12 @@ const captureUse = (kinds: PreviewCapture[] = []): CaptureUse | null => (kinds.l
 /** What the page in `webviewRef` asks to use, and what it was given. */
 export function usePreviewPermission(webviewRef: RefObject<null | OffscreenGuest>, tabId = '') {
   const { t } = useI18n()
-  const [event, setEvent] = useGuestPrompt(webviewRef, bridge)
-  const refusedBySystem = event?.systemRefused ? t.preview.web.permissionSystemRefused : null
 
-  useEffect(() => {
-    if (refusedBySystem) {
-      notify({ kind: 'warning', message: refusedBySystem })
+  const [event, setEvent] = useGuestPrompt(webviewRef, bridge, ({ systemRefused }) => {
+    if (systemRefused) {
+      notify({ kind: 'warning', message: t.preview.web.permissionSystemRefused })
     }
-  }, [refusedBySystem])
+  })
 
   const answer = (allow: boolean) => {
     if (event?.request) {

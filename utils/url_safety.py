@@ -827,15 +827,9 @@ def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
 @lru_cache(maxsize=1)
 def _ssrf_safe_aiohttp_connector() -> type:
     from aiohttp.connector import TCPConnector  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
-    from yarl import URL  # health: allow PLC0415 -- aiohttp's own dependency
     dialing: ContextVar[Any] = ContextVar("hermes_ssrf_aiohttp_target", default=None)
 
     class _SSRFSafeTCPConnector(TCPConnector):
-        def __init__(self, server_url: str = "", **kwargs: Any) -> None:
-            super().__init__(**kwargs)
-            server = URL(server_url)
-            self._server = (server.raw_host, server.port)  # spelled the way aiohttp dials it
-
         async def _create_connection(self, req: Any, traces: Any, timeout: Any) -> Any:
             # A proxied request dials the proxy, which resolves the target itself (as httpx proxy mounts).
             token = dialing.set(None if req.proxy else req.url.scheme)
@@ -847,7 +841,7 @@ def _ssrf_safe_aiohttp_connector() -> type:
         async def _resolve_host(self, host: str, port: int, traces: Any = None) -> Any:
             # Here, not in a resolver: aiohttp never asks a resolver about a literal IP.
             scheme = dialing.get()
-            if scheme is None or (host, port) == self._server:
+            if scheme is None:
                 return await super()._resolve_host(host, port, traces=traces)
             ips = await asyncio.to_thread(_resolved_http_connect_ips, host, port, scheme)
             return [{"hostname": host, "host": ip, "port": port, "proto": 0, "flags": socket.AI_NUMERICHOST,
@@ -856,15 +850,16 @@ def _ssrf_safe_aiohttp_connector() -> type:
     return _SSRFSafeTCPConnector
 
 
-def create_ssrf_safe_aiohttp_session(*, server_url: str = "", **session_kwargs: Any) -> Any:
+def create_ssrf_safe_aiohttp_session(**session_kwargs: Any) -> Any:
     """``aiohttp.ClientSession`` with the connect-time policy of ``create_ssrf_safe_client``: every
     direct dial, literal IPs included, is validated and pinned, else ``SSRFConnectionBlocked``.
-    Only the dial to a proxy is exempt, so an aiohttp-socks ``connector`` is kept; a plain one is refused. ``server_url`` names the configured server a shared session also talks to.
+    Only the dial to a proxy is exempt, so an aiohttp-socks ``connector`` is kept; a plain one is refused.
+    For links from messages only: a configured server on a private network needs a plain session.
     Redirects are the caller's: fetch through ``ssrf_checked_aiohttp_get``."""
     import aiohttp  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
     connector = session_kwargs.get("connector")
     if connector is None:
-        session_kwargs["connector"] = _ssrf_safe_aiohttp_connector()(server_url)
+        session_kwargs["connector"] = _ssrf_safe_aiohttp_connector()()
     elif type(connector) is aiohttp.TCPConnector:
         raise ValueError("a plain aiohttp connector would dial unchecked addresses")
     return aiohttp.ClientSession(**session_kwargs)

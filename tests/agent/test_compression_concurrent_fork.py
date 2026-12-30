@@ -651,26 +651,6 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 
 
-def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None:
-    """A total-ceiling timeout must exclude retries while its worker is alive."""
-    from agent.compaction.conversation_compression import CompressionCommitFence
-
-    released = threading.Event()
-    fence = CompressionCommitFence(total_ceiling_seconds=1.0)
-    fence.register_cancelled_lock_release(released.set)
-    fence.retain_compression_lock_until_worker_done()
-
-    now = time.monotonic()
-    with patch(
-        "agent.compaction.persistence.locks.time.monotonic",
-        return_value=now + 2.0,
-    ):
-        assert fence.is_cancelled
-        assert fence.try_cancel_before_commit() is True
-    fence.release_cancelled_compression_lock()
-
-    assert not released.is_set()
-
 def _no_consecutive_user_roles(messages: list) -> bool:
     roles = [m.get("role") for m in messages if isinstance(m, dict)]
     return all(

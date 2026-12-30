@@ -381,8 +381,27 @@ def _delivery_outcome_label(outcome: Optional[str]) -> str:
     return color(label, label_color)
 
 
+def _quiet_reasons(records: list[dict], outcomes: dict) -> dict[str, str]:
+    """Execution id -> why a completed run that sent nothing stayed quiet, as the run recorded it."""
+    from cron.jobs import _job_output_dir
+    from cron.scheduler_quiet import quiet_reasons
+    by_job: dict[str, list[str]] = {}
+    for record in records:
+        if record.get("status") == "completed" and outcomes.get(record["id"]) == "suppressed":
+            by_job.setdefault(str(record.get("job_id") or ""), []).append(str(record["id"]))
+    reasons: dict[str, str] = {}
+    for job_id, execution_ids in by_job.items():
+        try:
+            output_dir = _job_output_dir(job_id)
+        except ValueError:
+            continue
+        reasons.update(quiet_reasons(output_dir, execution_ids))
+    return reasons
+
+
 def cron_runs(job_id: Optional[str] = None, limit: int = 20):
-    """Show indexed durable cron execution history, with what became of each run's message."""
+    """Show indexed durable cron execution history, with what became of each run's message
+    and, for a successful run that sent nothing, why it stayed quiet."""
     from cron.delivery_outcome import reported_outcomes
     from cron.executions import list_executions
     records = list_executions(job_id=job_id, limit=limit)
@@ -390,6 +409,7 @@ def cron_runs(job_id: Optional[str] = None, limit: int = 20):
         print("No cron execution attempts recorded.")
         return
     outcomes = reported_outcomes(records)
+    quiet = _quiet_reasons(records, outcomes)
     for record in records:
         print(f"{record.get('id', '?')}  {record.get('status', '?'):<9}  "
               f"delivery={_delivery_outcome_label(outcomes[record['id']])}  "
@@ -397,6 +417,8 @@ def cron_runs(job_id: Optional[str] = None, limit: int = 20):
               f"{record.get('claimed_at', '?')}")
         if record.get("error"):
             print(f"    {record['error']}")
+        if record["id"] in quiet:
+            print(color(f"    quiet: {quiet[record['id']]}", Colors.DIM))
 
 
 _INCIDENT_STATE_COLORS = {"detected": Colors.RED, "alerted": Colors.YELLOW, "resolved": Colors.GREEN,

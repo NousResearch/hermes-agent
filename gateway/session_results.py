@@ -40,10 +40,21 @@ def record_terminal_failure(result):
 _INLINE_MEDIA = re.compile(r"data:[\w.+-]+/[\w.+-]+;base64,[A-Za-z0-9+/=\s]*")
 
 
+# Reasoning blocks a provider signs or encrypts, and verifies when the next turn replays them.
+_SEALED_REASONING_TYPES = frozenset({
+    "reasoning", "reasoning.text", "reasoning.summary", "reasoning.encrypted", "thinking", "redacted_thinking"})
+
+
+def _is_sealed_reasoning(value: dict) -> bool:
+    dtype = value.get("type")
+    return isinstance(dtype, str) and dtype in _SEALED_REASONING_TYPES and any(
+        isinstance(value.get(k), str) and value[k] for k in ("signature", "encrypted_content", "data"))
+
+
 def _redacted(value):
     """The stored result is a state.db copy of the model's answer and history: redacted at this
     storage boundary like every transcript row (``security.redact_secrets``), except base64
-    inline media. The live viewer prints the completion event, never this copy."""
+    inline media and sealed reasoning, which stay byte-exact for replay. The live viewer prints the completion event, never this copy."""
     if isinstance(value, str):
         if _INLINE_MEDIA.fullmatch(value):
             return value
@@ -53,6 +64,10 @@ def _redacted(value):
             return redact_run_document(value, redact_sensitive_text)
         return redact_sensitive_text(value)
     if isinstance(value, dict):
+        if _is_sealed_reasoning(value):
+            # OpenRouter ends a Claude signature with base64 JSON (``eyJ...``), which matches the JWT
+            # pattern; masked, the provider refuses the replay (HTTP 400, invalid signature).
+            return value
         return {k: _redacted(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_redacted(v) for v in value]

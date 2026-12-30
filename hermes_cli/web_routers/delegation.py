@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -27,6 +27,7 @@ router = APIRouter()
 _log = logging.getLogger(__name__)
 
 load_config = late("load_config", "hermes_cli.config")
+read_raw_config = late("read_raw_config", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
 
 DEFAULT_BACKEND = "default"
@@ -63,8 +64,34 @@ def _registered_backends() -> list[dict[str, Any]]:
     return [{**asdict(b), "builtin": b.name == builtin} for b in list_backends()]
 
 
+@dataclass(frozen=True)
+class _StoredFallbackKey:
+    raw_key: str
+    preview: str
+    endpoint: tuple[str, str, bool]
+    model: str
+    non_key_fields: dict[str, Any]
+
+
+def _raw_api_key(entry: Mapping[str, Any]) -> Optional[str]:
+    value = entry.get("api_key")
+    if isinstance(value, str):
+        return value.strip() or None
+    return str(value).strip() or None if value else None
+
+
+def _redact_fallback_entry(entry: Any) -> Any:
+    if not isinstance(entry, dict):
+        return entry
+    row = dict(entry)
+    raw_key = _raw_api_key(row)
+    if raw_key:
+        row["api_key"] = redacted_credential_preview(raw_key)
+    return row
+
+
 def _redacted_options(options: Any) -> list[dict[str, Any]]:
-    """Model routes as stored, with an ``api_key`` reduced to a display-only preview."""
+    """Model routes as stored, with route and fallback ``api_key`` values reduced to display-only previews."""
     if not isinstance(options, list):
         return []
     out = []
@@ -72,8 +99,14 @@ def _redacted_options(options: Any) -> list[dict[str, Any]]:
         if not isinstance(entry, dict):
             continue
         row = dict(entry)
-        if row.get("api_key"):
-            row["api_key"] = redacted_credential_preview(row["api_key"])
+        raw_key = _raw_api_key(row)
+        if raw_key:
+            row["api_key"] = redacted_credential_preview(raw_key)
+        fallbacks = row.get("fallback_providers")
+        if isinstance(fallbacks, list):
+            row["fallback_providers"] = [_redact_fallback_entry(item) for item in fallbacks]
+        elif isinstance(fallbacks, dict):
+            row["fallback_providers"] = _redact_fallback_entry(fallbacks)
         out.append(row)
     return out
 
@@ -92,10 +125,14 @@ async def get_delegation_routing(profile: Optional[str] = None):
         from agent.delegation_registry import backend_status, configured_backend
         with _profile_scope(profile):
             delegation = _mapping(load_config(), "delegation")
+            raw_delegation = _mapping(read_raw_config(), "delegation")
             backends = _registered_backends()
             configured = configured_backend(delegation)
             blocks = _mapping(delegation, "backends")
-            model_map, routes = _mapping(blocks, MODEL_MAP), _mapping(blocks, PROFILE_ROUTES)
+            raw_blocks = _mapping(raw_delegation, "backends")
+            # Prefer raw stored model_map so ${VAR} templates stay unexpanded and previews never touch secrets.
+            model_map = _mapping(raw_blocks, MODEL_MAP) or _mapping(blocks, MODEL_MAP)
+            routes = _mapping(blocks, PROFILE_ROUTES)
             return {
                 "configured": configured,
                 "blocked_reason": backend_status(configured)[1] or None,
@@ -132,7 +169,7 @@ async def select_delegation_backend(body: DelegationBackendSelect, profile: Opti
     return {"ok": True, "backend": name}
 
 
-def _text(entry: dict, key: str) -> str:
+def _text(entry: Mapping[str, Any], key: str) -> str:
     value = entry.get(key)
     return value.strip() if isinstance(value, str) else ""
 
@@ -142,6 +179,133 @@ def _check_default(default: Optional[str], names: list[str], what: str) -> Optio
     if value and value not in names:
         raise _bad_request(f"Default {what} {value!r} is not in the list.")
     return value or None
+
+
+def _fallback_endpoint_key(entry: Mapping[str, Any]) -> tuple[str, str, bool]:
+    """(provider, base_url, custom) compared the way the Desktop editor compares rows: `custom:<key>` names
+    the same provider as `<key>`, and the endpoint is trimmed, without a trailing slash, in lower case."""
+    provider = _text(entry, "provider")
+    if provider:
+        from hermes_cli.providers import normalize_provider
+        provider = normalize_provider(provider)
+    custom = provider == "custom" or provider.startswith("custom:")
+    provider = provider.removeprefix("custom:")
+    return (provider, _text(entry, "base_url").rstrip("/").lower(), custom)
+
+
+def _same_fallback_endpoint(a: tuple[str, str, bool], b: tuple[str, str, bool]) -> bool:
+    """Same endpoint and same provider, where a bare `custom` row also matches the named custom provider
+    serving its endpoint."""
+    if a[1] != b[1]:
+        return False
+    return a[0] == b[0] or bool(a[1] and a[2] and b[2] and "custom" in (a[0], b[0]))
+
+
+def _stored_fallback_keys(source_fallbacks: Any) -> list[_StoredFallbackKey]:
+    if isinstance(source_fallbacks, dict):
+        entries = [source_fallbacks]
+    elif isinstance(source_fallbacks, list):
+        entries = [item for item in source_fallbacks if isinstance(item, dict)]
+    else:
+        return []
+    out: list[_StoredFallbackKey] = []
+    for item in entries:
+        raw_key = _raw_api_key(item)
+        if not raw_key:
+            continue
+        preview = redacted_credential_preview(raw_key)
+        if not preview:
+            continue
+        out.append(_StoredFallbackKey(
+            raw_key=raw_key,
+            preview=preview,
+            endpoint=_fallback_endpoint_key(item),
+            model=_text(item, "model"),
+            non_key_fields={k: v for k, v in item.items() if k != "api_key"},
+        ))
+    return out
+
+
+def _pick_unique_stored_key(
+    candidates: list[int], stored_keys: list[_StoredFallbackKey],
+) -> tuple[Optional[int], bool]:
+    if not candidates:
+        return None, False
+    distinct = {stored_keys[idx].raw_key for idx in candidates}
+    if len(distinct) == 1:
+        return candidates[0], False
+    return None, True
+
+
+def _restore_fallback_providers(
+    label: str, submitted: list[Any], source_fallbacks: Any,
+) -> list[Any]:
+    """Restore raw stored ``api_key`` values onto redacted fallback previews within the same
+    ``(provider, base_url)`` endpoint. Fails closed (400) when unmatched or ambiguous."""
+    stored_keys = _stored_fallback_keys(source_fallbacks)
+    result: list[Any] = []
+    pending: list[tuple[int, dict[str, Any], str, tuple[str, str, bool], str, dict[str, Any]]] = []
+
+    for index, item in enumerate(submitted):
+        if not isinstance(item, dict):
+            result.append(item)
+            continue
+        row = dict(item)
+        submitted_key = row.get("api_key")
+        if is_redacted_credential_preview(submitted_key):
+            pending.append((
+                index, row, str(submitted_key), _fallback_endpoint_key(row), _text(row, "model"),
+                {k: v for k, v in row.items() if k != "api_key"},
+            ))
+        elif isinstance(submitted_key, str) and submitted_key.strip():
+            row["api_key"] = submitted_key.strip()
+        else:
+            row.pop("api_key", None)
+        result.append(row)
+
+    if not pending:
+        return result
+
+    used: set[int] = set()
+    resolved: set[int] = set()
+    ambiguous: set[int] = set()
+
+    def _run_pass(predicate: Callable[[_StoredFallbackKey, str, dict[str, Any]], bool], exact: bool = False) -> None:
+        for index, row, preview, endpoint, model, non_key in pending:
+            # A row with neither provider nor endpoint can only be the same row sent back untouched.
+            if index in resolved or (not exact and not (endpoint[0] or endpoint[1])):
+                continue
+            cands = [
+                si for si, sk in enumerate(stored_keys)
+                if si not in used and _same_fallback_endpoint(sk.endpoint, endpoint) and sk.preview == preview
+                and predicate(sk, model, non_key)
+            ]
+            match, is_ambig = _pick_unique_stored_key(cands, stored_keys)
+            if match is not None:
+                used.add(match)
+                resolved.add(index)
+                ambiguous.discard(index)
+                row["api_key"] = stored_keys[match].raw_key
+            elif is_ambig:
+                ambiguous.add(index)
+
+    _run_pass(lambda sk, _model, non_key: sk.non_key_fields == non_key, exact=True)
+    _run_pass(lambda sk, model, _non_key: sk.model == model)
+    _run_pass(lambda _sk, _model, _non_key: True)
+
+    for index, _row, _preview, _endpoint, _model, _non_key in pending:
+        if index in resolved:
+            continue
+        if index in ambiguous:
+            raise _bad_request(
+                f"{label}: fallback {index + 1} matches multiple stored API keys ambiguously; "
+                "re-enter the fallback API key."
+            )
+        raise _bad_request(
+            f"{label}: fallback {index + 1} cannot reuse a redacted API key after a provider or endpoint change; "
+            "re-enter the fallback API key."
+        )
+    return result
 
 
 def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
@@ -176,8 +340,6 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
         if parsed is None or (parsed and parsed not in STATIC_TIERS):
             raise _bad_request(f"{label}: unknown service tier {tier!r}. Use normal, fast or ultrafast.")
         row["service_tier"] = tier
-    if isinstance(entry.get("fallback_providers"), list):
-        row["fallback_providers"] = entry["fallback_providers"]
     # Route fields the editor never touches (request_overrides, label, profile) round-trip as stored.
     validated = {*_OPTION_TEXT_KEYS, "api_key", "reasoning_effort", "service_tier", "fallback_providers"}
     for field in sorted(ROUTE_KEYS - validated):
@@ -197,6 +359,10 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
         if (field not in row and field not in ROUTE_KEYS and field != "api_key"
                 and field in entry and entry[field] == value):
             row[field] = value
+    if isinstance(entry.get("fallback_providers"), list):
+        row["fallback_providers"] = _restore_fallback_providers(
+            label, entry["fallback_providers"], source.get("fallback_providers"),
+        )
     key = entry.get("api_key")
     if is_redacted_credential_preview(key):
         # The renderer only ever saw a preview: keep the stored key of the route it came from.
@@ -210,8 +376,10 @@ def _write_backend_block(profile: Optional[str], backend: str, build: Callable[[
     with config_write_scope(profile):
         config_write_allowed_or_409(f"save delegation.backends.{backend}")
         config = load_config()
+        raw_blocks = _mapping(_mapping(read_raw_config(), "delegation"), "backends")
         blocks = _section(_section(config, "delegation"), "backends")
-        block = build(_mapping(blocks, backend))
+        current = _mapping(raw_blocks, backend) or _mapping(blocks, backend)
+        block = build(current)
         blocks[backend] = block
         save_config(config)
         return block

@@ -250,3 +250,294 @@ def test_profile_routes_only_name_existing_profiles(client, homes):
     assert resp.status_code == 200, resp.text
     assert _delegation(work)["backends"]["profile_routes"] == {
         "profiles": [{"name": "default", "description": "The main one"}], "default": "default"}
+
+
+def _write_work_routes(work, options, default="fast"):
+    (work / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["routes"]},
+        "delegation": {"backend": "model_map", "backends": {"model_map": {
+            "options": options, "default": default,
+        }}},
+    }), encoding="utf-8")
+
+
+def test_fallback_api_keys_are_redacted_and_survive_reorder_removal_and_clear(client, homes, monkeypatch):
+    """GET and PUT never expose expanded or raw fallback api_keys; reordering, double-reordering from the
+    PUT response, removing rows above keyed ones and clearing to [] preserve raw ${VAR} and literal keys."""
+    from hermes_cli.web_routers._common import is_redacted_credential_preview
+
+    _root, work = homes
+    expanded_secret = "synthetic-expanded-fallback-secret-9001"
+    literal_secret = "synthetic-literal-fallback-secret-9002"
+    (work / ".env").write_text(
+        f"H1_TEST_REF={expanded_secret}\nH1_TEST_URL=https://gw.example/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("H1_TEST_REF", expanded_secret)
+    monkeypatch.setenv("H1_TEST_URL", "https://gw.example/v1")
+
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "openai", "model": "m-a"},
+            {"provider": "custom", "model": "m-b", "base_url": "${H1_TEST_URL}", "api_key": "${H1_TEST_REF}"},
+            {"provider": "custom", "model": "m-c", "base_url": "https://other.example/v1", "api_key": literal_secret},
+        ],
+    }])
+
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    shown_text = str(shown)
+    for forbidden in (expanded_secret, "${H1_TEST_REF}", literal_secret):
+        assert forbidden not in shown_text
+    fbs = shown["fallback_providers"]
+    assert fbs[1]["base_url"] == "${H1_TEST_URL}"
+    assert is_redacted_credential_preview(fbs[1]["api_key"])
+    assert is_redacted_credential_preview(fbs[2]["api_key"])
+
+    # Reorder: move both keyed entries above the unkeyed one.
+    reordered = [fbs[1], fbs[2], fbs[0]]
+    resp = client.put("/api/delegation/backends/model_map?profile=work",
+                      json={"options": [{**shown, "original_name": "fast", "fallback_providers": reordered}]})
+    assert resp.status_code == 200, resp.text
+    for forbidden in (expanded_secret, "${H1_TEST_REF}", literal_secret):
+        assert forbidden not in resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [f["model"] for f in stored_fbs] == ["m-b", "m-c", "m-a"]
+    assert stored_fbs[0]["api_key"] == "${H1_TEST_REF}"
+    assert stored_fbs[0]["base_url"] == "${H1_TEST_URL}"
+    assert stored_fbs[1]["api_key"] == literal_secret
+
+    # Reorder again using the cached PUT response (what Desktop keeps in query cache).
+    cached_route = resp.json()["model_map"]["options"][0]
+    cached_fbs = cached_route["fallback_providers"]
+    resp2 = client.put("/api/delegation/backends/model_map?profile=work",
+                       json={"options": [{**cached_route, "original_name": "fast",
+                                          "fallback_providers": [cached_fbs[2], cached_fbs[1], cached_fbs[0]]}]})
+    assert resp2.status_code == 200, resp2.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [f["model"] for f in stored_fbs] == ["m-a", "m-c", "m-b"]
+    assert stored_fbs[1]["api_key"] == literal_secret
+    assert stored_fbs[2]["api_key"] == "${H1_TEST_REF}"
+
+    # Remove the row above the keyed rows.
+    cached_route = resp2.json()["model_map"]["options"][0]
+    cached_fbs = cached_route["fallback_providers"]
+    resp3 = client.put("/api/delegation/backends/model_map?profile=work",
+                       json={"options": [{**cached_route, "original_name": "fast",
+                                          "fallback_providers": [cached_fbs[1], cached_fbs[2]]}]})
+    assert resp3.status_code == 200, resp3.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert stored_fbs[0]["api_key"] == literal_secret
+    assert stored_fbs[1]["api_key"] == "${H1_TEST_REF}"
+
+    # Clear the chain to [].
+    cached_route = resp3.json()["model_map"]["options"][0]
+    resp4 = client.put("/api/delegation/backends/model_map?profile=work",
+                       json={"options": [{**cached_route, "original_name": "fast", "fallback_providers": []}]})
+    assert resp4.status_code == 200, resp4.text
+    assert _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"] == []
+
+
+def test_fallback_key_survives_model_change_and_rename_but_never_transplants_across_provider_or_endpoint(
+    client, homes, monkeypatch,
+):
+    """A model-only change and route rename keep the stored fallback api_key; switching provider or base_url
+    while sending a redacted preview fails closed with 400 and leaves config.yaml untouched."""
+    _root, work = homes
+    (work / ".env").write_text("GW_KEY_ONE=synthetic-gw-secret-1111\n", encoding="utf-8")
+    monkeypatch.setenv("GW_KEY_ONE", "synthetic-gw-secret-1111")
+
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "custom", "model": "m-old", "base_url": "https://gw1.example/v1", "api_key": "${GW_KEY_ONE}"},
+        ],
+    }])
+
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    fb = shown["fallback_providers"][0]
+
+    # Model-only change + route rename keeps the stored ${VAR} template.
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{
+            **shown, "name": "speedy", "original_name": "fast",
+            "fallback_providers": [{**fb, "model": "m-new"}],
+        }],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fb = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"][0]
+    assert stored_fb["model"] == "m-new"
+    assert stored_fb["api_key"] == "${GW_KEY_ONE}"
+
+    # Provider switch with redacted preview fails closed.
+    shown = resp.json()["model_map"]["options"][0]
+    fb = shown["fallback_providers"][0]
+    before = (work / "config.yaml").read_text(encoding="utf-8")
+    bad_provider = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "speedy",
+                     "fallback_providers": [{**fb, "provider": "openai"}]}],
+    })
+    assert bad_provider.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # Endpoint (base_url) switch with redacted preview fails closed.
+    bad_endpoint = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "speedy",
+                     "fallback_providers": [{**fb, "base_url": "https://gw2.example/v1"}]}],
+    })
+    assert bad_endpoint.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # Brand-new route submitting a redacted fallback preview fails closed.
+    bad_new = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [shown, {
+            "name": "brandnew", "description": "New", "provider": "openrouter", "model": "m-x",
+            "fallback_providers": [fb],
+        }],
+    })
+    assert bad_new.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize(("stored", "picked"), [
+    ("custom:Gateway", "gateway"),
+    ("gateway", "custom:gateway"),
+    ("custom", "custom:box"),
+])
+def test_fallback_key_survives_re_picking_the_same_provider_under_its_catalog_name(client, homes, stored, picked):
+    """The Desktop editor treats `custom:<key>`, `<key>` and a bare `custom` row on the same endpoint as one
+    provider and keeps the row's settings; the save keeps its stored key."""
+    _root, work = homes
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": stored, "model": "m", "base_url": "https://Box.example/v1/", "api_key": "synthetic-box-token-12345678"},
+        ],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    fb = shown["fallback_providers"][0]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [{**fb, "provider": picked, "base_url": "https://box.example/v1"}]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fb = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"][0]
+    assert stored_fb["provider"] == picked
+    assert stored_fb["api_key"] == "synthetic-box-token-12345678"
+
+
+def test_an_untouched_hand_written_fallback_without_an_endpoint_keeps_its_key(client, homes):
+    _root, work = homes
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [{"model": "m", "api_key": "synthetic-noep-token-1234"}],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    resp = client.put("/api/delegation/backends/model_map?profile=work",
+                      json={"options": [{**shown, "original_name": "fast"}]})
+    assert resp.status_code == 200, resp.text
+    stored_fb = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"][0]
+    assert stored_fb == {"model": "m", "api_key": "synthetic-noep-token-1234"}
+
+
+def test_duplicate_fallback_endpoints_match_safely_and_fail_closed_when_ambiguous(client, homes, monkeypatch):
+    """Duplicate endpoints with distinct models or distinct previews reorder safely; identical stored keys
+    dedupe cleanly; truly ambiguous colliding-preview keys fail closed instead of guessing by position."""
+    _root, work = homes
+    (work / ".env").write_text("K1=synthetic-k1-val\nK2=synthetic-k2-val\n", encoding="utf-8")
+    monkeypatch.setenv("K1", "synthetic-k1-val")
+    monkeypatch.setenv("K2", "synthetic-k2-val")
+
+    # 1) Same (provider, base_url), different models, short keys that share the same "***" preview.
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1", "api_key": "${K1}"},
+            {"provider": "custom", "model": "m2", "base_url": "https://gw.example/v1", "api_key": "${K2}"},
+        ],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    fbs = shown["fallback_providers"]
+    assert fbs[0]["api_key"] == fbs[1]["api_key"]  # both collapse to «redacted:***»
+
+    # Reorder succeeds unambiguously via exact (provider, base_url, model) match.
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs[1], fbs[0]]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [(f["model"], f["api_key"]) for f in stored_fbs] == [("m2", "${K2}"), ("m1", "${K1}")]
+
+    # Changing only ONE model while the other stays exact resolves the remaining stored key unambiguously.
+    shown = resp.json()["model_map"]["options"][0]
+    fbs = shown["fallback_providers"]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [fbs[0], {**fbs[1], "model": "m3"}]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [(f["model"], f["api_key"]) for f in stored_fbs] == [("m2", "${K2}"), ("m3", "${K1}")]
+
+    # Changing BOTH models simultaneously when previews collide is ambiguous -> fail closed.
+    shown = resp.json()["model_map"]["options"][0]
+    fbs = shown["fallback_providers"]
+    before = (work / "config.yaml").read_text(encoding="utf-8")
+    ambig = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast",
+                     "fallback_providers": [{**fbs[0], "model": "m4"}, {**fbs[1], "model": "m5"}]}],
+    })
+    assert ambig.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before
+
+    # 2) Identical (provider, base_url, model) with the SAME raw key succeeds.
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1", "api_key": "${K1}"},
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1", "api_key": "${K1}"},
+        ],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast"}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [f["api_key"] for f in stored_fbs] == ["${K1}", "${K1}"]
+
+    # 3) Identical (provider, base_url, model) with DIFFERENT keys and DISTINCT previews reorders safely.
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1",
+             "api_key": "synthetic-alpha-token-1111"},
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1",
+             "api_key": "synthetic-bravo-token-2222"},
+        ],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    fbs = shown["fallback_providers"]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs[1], fbs[0]]}],
+    })
+    assert resp.status_code == 200, resp.text
+    stored_fbs = _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"]
+    assert [f["api_key"] for f in stored_fbs] == ["synthetic-bravo-token-2222", "synthetic-alpha-token-1111"]
+
+    # 4) Identical (provider, base_url, model) with DIFFERENT keys and COLLIDING previews fails closed.
+    _write_work_routes(work, [{
+        "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+        "fallback_providers": [
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1", "api_key": "${K1}"},
+            {"provider": "custom", "model": "m1", "base_url": "https://gw.example/v1", "api_key": "${K2}"},
+        ],
+    }])
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    fbs = shown["fallback_providers"]
+    before = (work / "config.yaml").read_text(encoding="utf-8")
+    ambig_dup = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown, "original_name": "fast", "fallback_providers": [fbs[1], fbs[0]]}],
+    })
+    assert ambig_dup.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before

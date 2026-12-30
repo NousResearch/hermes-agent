@@ -27,7 +27,7 @@ def test_known_provider_by_slug_resolves_label_and_url():
 def test_google_ai_ultra_resolves_ultra_url_not_aistudio_billing():
     from agent.conversation_loop import _billing_or_entitlement_message
 
-    for slug in ("google-ai-ultra", "google-account"):
+    for slug in ("google-ai-ultra", "google-account", "solstice", "solstice-oauth"):
         block = build_billing_block(
             provider=slug,
             base_url="https://generativelanguage.googleapis.com/v1beta/interactions",

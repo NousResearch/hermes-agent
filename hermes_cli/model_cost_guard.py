@@ -59,15 +59,14 @@ def _can_trust_model_info_pricing(
     return not actual_provider or actual_provider == expected_provider
 
 
-def _can_trust_pricing_lookup(
-    model_name: str, *, provider: Optional[str], base_url: Optional[str]) -> bool:
+def _billing_mode(
+    model_name: str, *, provider: Optional[str], base_url: Optional[str]) -> str:
     try:
         from agent.usage_pricing import resolve_billing_route
 
-        route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    except Exception:
-        return False
-    return route.billing_mode != "unknown"
+        return resolve_billing_route(model_name, provider=provider, base_url=base_url).billing_mode
+    except (ImportError, AttributeError, TypeError, ValueError):
+        return "unknown"
 
 
 def expensive_model_warning(
@@ -83,31 +82,36 @@ def expensive_model_warning(
     input_cost: Optional[Decimal] = None
     output_cost: Optional[Decimal] = None
     source = ""
-    if _can_trust_model_info_pricing(provider, model_info):
-        input_cost, output_cost, source = _pricing_from_model_info(model_info)
+    billing_mode = _billing_mode(model, provider=provider, base_url=base_url)
 
-    def _unpriced() -> bool:
-        return input_cost is None and output_cost is None
+    # Subscription-included routes (e.g. openai-codex, google-ai-ultra) bill against plan quota,
+    # not pay-per-token API list prices; only id-keyed confusion warnings still apply below.
+    if billing_mode != "subscription_included":
+        if _can_trust_model_info_pricing(provider, model_info):
+            input_cost, output_cost, source = _pricing_from_model_info(model_info)
 
-    if _unpriced() and _known_models_dev_provider(provider):
-        try:
-            from agent.models_dev import get_model_info
+        def _unpriced() -> bool:
+            return input_cost is None and output_cost is None
 
-            input_cost, output_cost, source = _pricing_from_model_info(get_model_info(provider, model))
-        except Exception:
-            pass
+        if _unpriced() and _known_models_dev_provider(provider):
+            try:
+                from agent.models_dev import get_model_info
 
-    if _unpriced() and _can_trust_pricing_lookup(model, provider=provider, base_url=base_url):
-        try:
-            from agent.usage_pricing import get_pricing_entry
+                input_cost, output_cost, source = _pricing_from_model_info(get_model_info(provider, model))
+            except Exception:
+                pass
 
-            entry = get_pricing_entry(model, provider=provider, base_url=base_url, api_key=api_key)
-        except Exception:
-            entry = None
-        if entry is not None:
-            input_cost = entry.input_cost_per_million
-            output_cost = entry.output_cost_per_million
-            source = entry.source
+        if _unpriced() and billing_mode != "unknown":
+            try:
+                from agent.usage_pricing import get_pricing_entry
+
+                entry = get_pricing_entry(model, provider=provider, base_url=base_url, api_key=api_key)
+            except Exception:
+                entry = None
+            if entry is not None:
+                input_cost = entry.input_cost_per_million
+                output_cost = entry.output_cost_per_million
+                source = entry.source
 
     is_known_gpt55_pro_confusion = model.lower() == GPT55_PRO_OPENROUTER_ID
     over_input = input_cost is not None and input_cost > INPUT_COST_WARNING_THRESHOLD

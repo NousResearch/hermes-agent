@@ -272,18 +272,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return self._resolve_profile_home_for_source(source)
         return None
 
-    def _async_profile_scope_for_source(self, source: SessionSource, *, uncached_fallback: bool = False):
+    def _async_profile_scope_for_source(self, source: SessionSource):
         """``async with`` twin of :meth:`_profile_scope_for_source` (secret hydration off-loop).
 
         Slash dispatch runs under the RECEIVING bot's scope (auth needs its ``.env``), which is not
         the routed runtime when a bot serves another profile's chat; every handler reading
-        home-relative state (pending writes, memory store, config) binds the runtime here (#119915).
-        *uncached_fallback* is for background work with no retry of its own (``/bg``, compaction,
-        heartbeat): an invalidated preparation binds uncached instead of dropping the work."""
-        from gateway.profile_scope_prefetch import profile_scope_cm
+        home-relative state (pending writes, memory store, config) binds the runtime here (#119915)."""
+        from gateway.run import _async_profile_runtime_scope
         from gateway.session_policy import async_local_desktop_turn
+        from tui_gateway.launch_profile_policy import async_launch_profile_scope_if_multiplexed
         home = self._profile_scope_key_for_source(source)
-        return async_local_desktop_turn(self, source, profile_scope_cm(home, uncached_fallback=uncached_fallback))
+        scope = async_launch_profile_scope_if_multiplexed() if home is None else _async_profile_runtime_scope(home)
+        return async_local_desktop_turn(self, source, scope)
 
     @staticmethod
     def _standalone_launch_scope():

@@ -38,7 +38,16 @@ hermes_cli/config.py: proxy schema    The `proxy:` block in DEFAULT_CONFIG.
                                        proxy_cli.cmd_setup, and document it
                                        in the user-guide page.
 
-terminal_backends/docker.py
+terminal_backends/egress_common.py
+  ready_egress()                       Backend-neutral readiness verdict
+                                       (enabled → configured → running → CA
+                                       present → tokens minted); the caller's
+                                       `degraded(msg)` decides raise vs. warn.
+  egress_env_overrides()               Proxy-control vars + tokens under the
+                                       real provider names, parametrised by
+                                       proxy host and in-sandbox CA path.
+
+terminal_backends/docker_egress.py
   _egress_proxy_args_for_docker()     Builds the volume_args / env_overrides /
                                        host_args triple that the Docker backend
                                        injects when `proxy.enabled: true`.
@@ -48,6 +57,14 @@ terminal_backends/docker.py
                                        NODE_OPTIONS append-merge via the
                                        _HERMES_EGRESS_NODE_OPTIONS_APPEND
                                        sentinel, enforce_on_docker precedence.
+
+terminal_backends/ssh_egress.py
+  ssh_egress_for_env()                 Opt-in (`proxy.ssh_tunnel`) SSH posture:
+                                       `-R` reverse-forward flags, CA + 0600
+                                       env-file upload outside `~/.hermes`, a
+                                       per-command `source` prefix, and a
+                                       passthrough-collision guard. Always
+                                       fails closed.
 
 tests/agent/test_iron_proxy.py              Hermetic tests (~70).  Binary install
                                        path, config build, mappings I/O,

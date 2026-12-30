@@ -104,6 +104,21 @@ class _Tick:
         return not self.got_done and not self.got_segment_break and self.commentary_text is None
 
 
+def _matches_but_for_cut_seams(shown: str, final: str) -> bool:
+    """``final`` is ``shown`` with, at most, the newline a continued cut stream's join puts between two
+    non-space characters (``_join_truncated_parts``); any other difference, whitespace included, is a
+    correction the user has not seen."""
+    i = j = 0
+    while i < len(final):
+        if j < len(shown) and final[i] == shown[j]:
+            i, j = i + 1, j + 1
+        elif final[i] == "\n" and 0 < i < len(final) - 1 and not final[i - 1].isspace() and not final[i + 1].isspace():
+            i += 1
+        else:
+            return False
+    return j == len(shown)
+
+
 class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThinkFilterMixin, StreamCeilingMixin):
     """Async consumer that progressively edits a platform message with streamed tokens.
     Usage: ``agent.stream_delta_callback = consumer.on_delta``; ``create_task(consumer.run())``;
@@ -407,13 +422,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not target:
             return None
         if self._delivered_final_text is not None:
-            shown = self._delivered_final_text.strip()
-            if self._turn_split_delivery:
-                # Correcting a reply split over several messages means sending it all again, so whitespace alone
-                # does not count: a reply continued after a cut stream is joined with other whitespace at the cut.
-                shown, target = "".join(shown.split()), "".join(target.split())
             # A segment break / commentary may have delivered it under another record.
-            return shown == target or self.has_delivered_text(final_text)
+            return (_matches_but_for_cut_seams(self._delivered_final_text.strip(), target)
+                    or self.has_delivered_text(final_text))
         if self._turn_split_delivery:
             return False
         # No recorded payload: judge against the FINAL content, not the flag.

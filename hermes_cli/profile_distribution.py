@@ -934,6 +934,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                 ) from None
         if replace:
             shutil.copymode(shipped, prepared)
+            _make_owner_writable(prepared)
             drop_other_access(prepared)
             _keep_installed_access(prepared, config, drop=0 if keeps_other_access(config) else stat.S_IRWXO)
         expected_ids = _preflight_distribution(target, entries, manifest, installing, Path(tmp))

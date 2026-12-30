@@ -822,9 +822,11 @@ export function useComposerActions({
    * A messaging-platform chat also keeps the paste inline: the gateway
    * refuses `file.attach` for a session that is not local, so the chip
    * could never be sent, while the same text sends as a message.
+   *
+   * `removeSelection` drops the text the paste was aimed at, once the file exists.
    */
   const attachPastedText = useCallback(
-    async (text: string) => {
+    async (text: string, removeSelection?: () => void) => {
       const save = window.hermesDesktop?.savePastedText
 
       if (!text || !save) {
@@ -855,6 +857,7 @@ export function useComposerActions({
           return false
         }
 
+        removeSelection?.()
         attachToMain({
           id: attachmentId('file', savedPath),
           kind: 'file',

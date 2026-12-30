@@ -37,7 +37,9 @@ class CredentialSafeFileHistory(FileHistory):
 
     def get_strings(self) -> list[str]:
         """What auto-suggest paints beside the caret, so without the memory-only prompts (Up reads ``load``)."""
-        return [text for text in super().get_strings() if text not in self._memory_only]
+        # Buffer also compares the last item to the next submission. Keep the slot
+        # so a hidden draft separates two identical ordinary prompts.
+        return ["" if text in self._memory_only else text for text in super().get_strings()]
 
     def append_string(self, string: str) -> None:
         # Buffer skips a repeat by asking get_strings, which cannot see a memory-only one.

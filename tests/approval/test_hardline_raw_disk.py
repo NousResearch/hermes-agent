@@ -109,6 +109,47 @@ def test_heredoc_text_asks_only_when_a_shell_runs_it(command, asks, person, monk
     assert person.answers.call_count == asks
 
 
+@pytest.mark.parametrize("command", [
+    "mke2fs -L -n /dev/sdb",
+    "mke2fs -FL -n /dev/sdb",
+    "mke2fs -- /dev/sdb -n",
+    "wipefs -a -t -n /dev/sdb",
+    "wipefs --all --types -n /dev/sdb",
+    "wipefs --all --typ --no-act /dev/sdb",
+    "sgdisk -c -P -Z /dev/sdb",
+    "sgdisk --change-name --pretend --zap-all /dev/sdb",
+    "sgdisk -C -Z /dev/sdb",  # -C takes no value
+    "blkdiscard -o -h /dev/sdb",
+    "shred --iterations --help /dev/sdb",
+    "shred --random-source /dev/sdc /dev/sdb",
+    "mkswap -L -h /dev/sdb",
+    "newfs_msdos -v -N /dev/sdb",
+    "newfs_hfs -v -N /dev/sdb",
+])
+def test_an_options_value_is_neither_a_rehearsal_flag_nor_the_disk(command, person):
+    _guard(command, person)
+    assert person.answers.call_args.args[1].endswith("block device: /dev/sdb")
+
+
+@pytest.mark.parametrize("command", [
+    "mke2fs -L data -n /dev/sdb",
+    "mke2fs -nL data /dev/sdb",
+    "mke2fs -Dn /dev/sdb",
+    "mke2fs /dev/sdb -n",
+    "wipefs -a -b -n /dev/sdb",
+    "wipefs --all --types ext4 --no-act /dev/sdb",
+    "sgdisk -Z -t 1:8300 -P /dev/sdb",
+    "sgdisk -C -P -Z /dev/sdb",
+    "blkdiscard -f -h /dev/sdb",
+    "shred --random-s /dev/sdb notes.txt",
+    "newfs_hfs -s -v Data -N /dev/sdb",
+    "newfs_msdos -F 32 -N /dev/sdb",
+])
+def test_a_rehearsal_next_to_options_with_values_still_runs(command, person):
+    assert _guard(command, person)["approved"] is True
+    person.answers.assert_not_called()
+
+
 @pytest.mark.parametrize("command,disks", [
     ("wipefs -a /dev/sda && mkfs.ext4 /dev/sdb1", "/dev/sda, /dev/sdb1"),
     ("mkfs.btrfs -L Data /dev/sda /dev/sdb", "/dev/sda, /dev/sdb"),

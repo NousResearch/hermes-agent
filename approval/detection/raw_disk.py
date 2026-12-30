@@ -51,60 +51,79 @@ def _is_disk(path: str, lvm: bool = False) -> bool:
     return bool(_DEVICE_RE.fullmatch(path) or (lvm and _LVM_RE.fullmatch(path)))
 
 
-def _flags(args: list[str], valued: str) -> set[str]:
-    """Long options and single letters given; a letter in *valued* owns the rest of its word."""
+def _read_args(args: list[str], valued: str) -> tuple[set[str], list[str]]:
+    """(options given, operands). *valued* names the options that take a value, letters first, then long ones:
+    `oOt offset output types`. The value is the rest of the word or the next argument, and is neither."""
+    letters, *long_names = valued.split(" ")
     flags: set[str] = set()
-    for arg in args:
-        if arg.startswith("--"):
-            flags.add(arg.partition("=")[0])
-        elif arg.startswith("-"):
-            for letter in arg[1:]:
+    operands: list[str] = []
+    rest = iter(args)
+    for arg in rest:
+        if arg == "--":
+            operands += rest
+        elif arg.startswith("--"):
+            name, has_value, _ = arg.partition("=")
+            flags.add(name)
+            if not has_value and any(long.startswith(name[2:]) for long in long_names):
+                next(rest, None)
+        elif arg.startswith("-") and arg != "-":
+            for index, letter in enumerate(arg[1:], 2):
                 flags.add("-" + letter)
-                if letter in valued:
+                if letter in letters:
+                    if index == len(arg):
+                        next(rest, None)
                     break
-    return flags
+        else:
+            operands.append(arg)
+    return flags, operands
 
 
-def _on_disk(args: list[str], valued: str = "", needs: set[str] | None = None, unless: set[str] | None = None) -> bool:
-    flags = _flags(args, valued)
+def _on_disk(args: list[str], valued: str = "", needs: set[str] | None = None, unless: set[str] | None = None) -> list[str]:
+    """The disks among the operands, when the options given make the program write to them."""
+    flags, operands = _read_args(args, valued)
 
     def given(names: set[str] | frozenset[str]) -> bool:  # `--no-a` is `--no-act`
         return any(name == flag or (len(flag) > 2 and name.startswith(flag)) for flag in flags for name in names)
 
-    written = [arg for before, arg in zip(["", *args], args) if before != "--random-source"]  # shred only reads that one
-    return (any(_is_disk(arg, lvm=True) for arg in written) and not given(_INFO | (unless or set()))
-            and (needs is None or given(needs)))
+    if given(_INFO | (unless or set())) or not (needs is None or given(needs)):
+        return []
+    return [arg for arg in operands if _is_disk(arg, lvm=True)]
 
 
-def _newfs(args: list[str]) -> bool:
-    return _on_disk(args, unless={"-N"})
-
-
-def _diskutil(args: list[str]) -> bool:
+def _diskutil(args: list[str]) -> list[str]:
     verbs = [arg.lower() for arg in args if arg.lower() != "quiet"][:1]
-    return bool(verbs and verbs[0] in _DISKUTIL_WRITES) and any(_MAC_DISK_RE.fullmatch(arg) for arg in args)
+    return [arg for arg in args if _MAC_DISK_RE.fullmatch(arg)] if verbs and verbs[0] in _DISKUTIL_WRITES else []
 
 
-# program -> (what the refusal says, whether these arguments write to a disk)
-_WRITERS: dict[str, tuple[str, Callable[[list[str]], bool]]] = {
-    "wipefs": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "oOt", {"-a", "--all"}, {"-n", "--no-act", "-h"})),
+# The `newfs` tools share the rehearsal option -N, but not the letters that take a value.
+_NEWFS_VALUED = {"newfs": "LOSTabcdefghikmoprs", "newfs_hfs": "UGMbciDnv", "newfs_msdos": "BFIOSabcefhikmnorsuv",
+                 "newfs_exfat": "ISabcnsv"}
+# program -> (what the refusal says, the disks these arguments write to)
+_WRITERS: dict[str, tuple[str, Callable[[list[str]], list[str]]]] = {
+    "wipefs": (WIPE_DESCRIPTION, lambda a: _on_disk(
+        a, "oOt offset output types", {"-a", "--all"}, {"-n", "--no-act", "-h"})),
     "sgdisk": (WIPE_DESCRIPTION, lambda a: _on_disk(
-        a, "aAbcCdijklmnNrRStTuU", {"-z", "-Z", "-o", "--zap", "--zap-all", "--clear"}, {"-P", "--pretend"})),
-    "blkdiscard": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "olp", unless={"-h"})),
-    "shred": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "ns")),
-    "mke2fs": (FORMAT_DESCRIPTION, lambda a: _on_disk(a, "bCdEefgGiIJlLmMNoOrtTUz", unless={"-n"})),
-    "mkswap": (FORMAT_DESCRIPTION, lambda a: _on_disk(a, "eLoipsUv", unless={"-h"})),
+        a, "aAbBcdhijklmnNrRStTuU set-alignment attributes backup byte-swap-name change-name delete hybrid info"
+        " move-main-table move-backup-table load-backup gpttombr new largest-new transpose replicate resize-table"
+        " typecode transform-bsd partition-guid disk-guid",
+        {"-z", "-Z", "-o", "--zap", "--zap-all", "--clear"}, {"-P", "--pretend"})),
+    "blkdiscard": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "olp offset length step", unless={"-h"})),
+    "shred": (WIPE_DESCRIPTION, lambda a: _on_disk(a, "ns iterations size random-source")),
+    "mke2fs": (FORMAT_DESCRIPTION, lambda a: _on_disk(a, "bCdEefgGiIJlLmMNoOrRstTUz", unless={"-n"})),
+    "mkswap": (FORMAT_DESCRIPTION, lambda a: _on_disk(
+        a, "eLopsUv endianness label offset pagesize size uuid swapversion", unless={"-h"})),
     "diskutil": (FORMAT_DESCRIPTION, _diskutil),
+    **{name: (FORMAT_DESCRIPTION, lambda a, valued=valued: _on_disk(a, valued, unless={"-N"}))
+       for name, valued in _NEWFS_VALUED.items()},
 }
 
 
 def _wiped_disk(command: ShellCommand) -> tuple[str, tuple[str, ...]] | None:
     """(what happens, the disks named) when *command* erases or formats a disk."""
-    name, args = command.name, command.argv[1:]
-    description, writes = (FORMAT_DESCRIPTION, _newfs) if re.fullmatch(r"newfs(?:_\w+)?", name) else _WRITERS.get(name, ("", None))
-    if not writes or not writes(args):
-        return None
-    return description, tuple(arg for arg in args if _is_disk(arg, lvm=True) or _MAC_DISK_RE.fullmatch(arg))
+    name = "newfs_exfat" if re.fullmatch(r"newfs_(?!hfs|msdos)\w+", command.name) else command.name
+    description, disks_written = _WRITERS.get(name, ("", None))
+    disks = disks_written(command.argv[1:]) if disks_written else []
+    return (description, tuple(disks)) if disks else None
 
 
 def _redirects_to_disk(text: str) -> bool:
@@ -176,7 +195,7 @@ def _copy_targets(command: ShellCommand) -> list[str]:
         return []
     options = args[:args.index("--")] if "--" in args else args
     # `-t DIR` / `--target-directory=DIR` (or any prefix) names a folder, so every operand is only read.
-    into_folder = any(flag == "-t" or flag.startswith("--t") for flag in _flags(options, "gmoSt"))
+    into_folder = any(flag == "-t" or flag.startswith("--t") for flag in _read_args(options, "gmoSt")[0])
     return [] if into_folder else operands[-1:]
 
 

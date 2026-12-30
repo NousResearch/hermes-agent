@@ -1,9 +1,13 @@
 """How stored transcript rows become the updates that replay them to an editor."""
 import json
 
+import pytest
+
 from acp_adapter.history import _history_replay_updates
 from agent.turn_failure_copy import CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_NOTICE
 from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
+from session_rules.summary_markers import _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
+from session_rules.turns import SUMMARY_PREFIX
 
 
 def test_a_refused_row_projects_as_a_tagged_ask_and_its_notice():
@@ -33,3 +37,15 @@ def test_a_plugin_notice_is_not_replayed_as_the_persons_message():
     ]))
     assert [(u.session_update, u.content.text) for u in updates] == [
         ("agent_message_chunk", "Noted."), ("user_message_chunk", "widget send")]
+
+
+@pytest.mark.parametrize("content", [
+    f"{SUMMARY_PREFIX}\nearlier turns\n\n{_SUMMARY_END_MARKER}\n\nnotice",
+    f"{_MERGED_PRIOR_CONTEXT_HEADER}\nnotice\n\n{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\nearlier turns\n\n{_SUMMARY_END_MARKER}",
+], ids=["summary-then-notice", "notice-then-summary"])
+def test_a_summary_merged_into_a_plugin_notice_replays_without_the_notice(content):
+    """An editor gets the live rows alone, so the summary is all it shows of the compacted turns."""
+    (update,) = _history_replay_updates([{"role": "user", "content": content, "display_kind": "hidden",
+                                          "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}])
+    assert "earlier turns" in update.content.text and "notice" not in update.content.text.replace(SUMMARY_PREFIX, "")
+    assert update.field_meta == {"hermes": {"compactionSummary": True}}

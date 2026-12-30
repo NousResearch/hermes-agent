@@ -152,11 +152,12 @@ def _user_display_text(content) -> str:
 def _user_row_text(message) -> str | None:
     """What a stored user row shows in a classic CLI transcript (resume recap, ``/history``): the user's own
     words, without the context the row carries for the model. None for a row only the model reads."""
+    from session_rules.machinery_kind import is_plugin_notice_row
     from session_rules.turns import (
         STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
     from session_rules.typed_ask import typed_ask_view
     # A compaction carrier shows only the ask it carries, never its handoff or frame.
-    if (shown := project_compaction_message_for_display(message)) is None:
+    if (shown := project_compaction_message_for_display(message)) is None or is_plugin_notice_row(shown):
         return None
     # A mid-turn steer shows the user's words, not the model-facing marker.
     steer = steer_display_text(message) if message.get("display_kind") == STEER_DISPLAY_KIND else None

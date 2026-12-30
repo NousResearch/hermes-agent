@@ -15,7 +15,7 @@ from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY,
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from session_rules.machinery_kind import is_plugin_notice
-from session_rules.turns import _may_carry_paraphrased_handoff
+from session_rules.turns import _may_carry_paraphrased_handoff, split_user_originated_turn
 
 
 def _flatten_history_text(value: Any) -> str:
@@ -122,9 +122,13 @@ def _user_history_updates(message: dict[str, Any]):
     (tagged ``hermes.contentRefused`` so a client can grey it) and is followed by the refusal notice
     as an agent message. ``GatewayACPAgent._resume`` passes unarchived rows only, and a refused turn's row
     is archived, so a reopened editor does not get it today. A plugin's machine notice is no person's
-    message and replays as nothing. A plain user row replays unchanged."""
-    if is_plugin_notice(message.get("display_kind"), _display_metadata(message)):
-        return
+    message and replays as nothing; of a compaction summary merged into its row, the summary alone does.
+    A plain user row replays unchanged."""
+    if is_plugin_notice(message.get("display_kind"), metadata := _display_metadata(message)):
+        summary, _live = split_user_originated_turn({**message, "display_metadata": metadata})
+        if summary is None:
+            return
+        message = summary
     notice = _content_refused_notice(message)
     if notice is not None:
         if (text := _flatten_history_text(message.get("content"))):

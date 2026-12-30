@@ -45,7 +45,7 @@ import {
   type PendingVoiceResponse,
   useSpokenReply
 } from './voice-conversation-speech'
-import { type QuietCount, quietOver, quietTakeMs } from './wake-call-quiet'
+import { type QuietCount, quietOver, quietTakeMs, useQuietCount } from './wake-call-quiet'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
 
@@ -207,6 +207,19 @@ const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
     search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
   }) as const
 
+const voiceAckCopy = (voiceCopy: VoiceCopy) => ({
+  code: voiceCopy.ackCode,
+  default: voiceCopy.ackDefault,
+  web: voiceCopy.ackWeb
+})
+
+/** Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm. */
+const voiceAckLines = (voiceCopy: VoiceCopy) => [
+  ...Object.values(voiceAckCopy(voiceCopy)),
+  ...Object.values(voiceProgressCopy(voiceCopy)).flat(),
+  voiceCopy.ackSteer
+]
+
 /** Play a cached acknowledgement line; once its audio starts, mark the turn's timing and show
  *  the line where it was bound when it began (`show`). */
 function speakVoiceAck(
@@ -345,8 +358,6 @@ export function useVoiceConversation({
   onAsideRef.current = onAside
   const voicePromptsRef = useRef(voicePrompts)
   voicePromptsRef.current = voicePrompts
-  // The call's quiet limit and how long nobody has spoken (wake-call-quiet.ts).
-  const quietRef = useRef<QuietCount>({ limitMs: quietLimitMs, onEnd: onQuietEnd, since: null })
   // The card asked aloud (its key): the next utterance answers it.
   const askedPromptRef = useRef<null | string>(null)
 
@@ -375,32 +386,21 @@ export function useVoiceConversation({
   // (lib/voice-acknowledgement.ts). Played through the normal playback layer,
   // so barge-in and the echo guard see it like reply audio.
   // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
-  const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
-
-  const progressCopy = () => voiceProgressCopy(voiceCopy)
-
-  // Every cached line: the acknowledgements, the long-tool progress lines and the steer confirm.
-  const ackLines = () => [...Object.values(ackCopy()), ...Object.values(progressCopy()).flat(), voiceCopy.ackSteer]
-
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
-    copy: ackCopy,
-    progressCopy,
+    copy: () => voiceAckCopy(voiceCopy),
+    progressCopy: () => voiceProgressCopy(voiceCopy),
     steerCopy: () => voiceCopy.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
+    speak: text => speakVoiceAck(text, ownerRef.current, voiceAckLines(voiceCopy), timing, beginSpokenLine?.() ?? null)
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    // Hermes' work is not quiet: the count stops with it and starts over when it is done. Nor is a
-    // user still being heard over it, or a muted call.
-    const heard = bargeCapturePendingRef.current || doubtRef.current
-    const waiting = !busy && !mutedRef.current && statusRef.current === 'listening' && !heard
-    quietRef.current.since = waiting ? Date.now() : null
-  }, [busy])
+  // The call's quiet limit and how long nobody has spoken. A user still being heard is not quiet.
+  const waits = () => statusRef.current === 'listening' && !bargeCapturePendingRef.current && !doubtRef.current
+  const quietRef = useRef<QuietCount>({ limitMs: quietLimitMs, since: null })
+  useQuietCount(quietRef, { busy, limitMs: quietLimitMs, onEnd: onQuietEnd, waits })
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -408,15 +408,13 @@ export function useVoiceConversation({
     onSubmitRef.current = onSubmit
     onStopWordRef.current = onStopWord
     beforeMicOpenRef.current = beforeMicOpen
-    quietRef.current.limitMs = quietLimitMs
-    quietRef.current.onEnd = onQuietEnd
     enabledRef.current = enabled
     mutedRef.current = muted
     busyRef.current = busy
     statusRef.current = status
     // Whatever changed may let the next words go; a submit just made is known here (`busy`, `status`).
     void sendNextRef.current()
-  }, [beforeMicOpen, busy, enabled, muted, onInterrupt, onQuietEnd, onStopWord, onSubmit, quietLimitMs, said, status])
+  }, [beforeMicOpen, busy, enabled, muted, onInterrupt, onStopWord, onSubmit, said, status])
 
   // The sentence-by-sentence fallback and the acknowledgement gate poll on timers; neither may
   // outlive the hook (a stray tick hits a torn-down window, and an armed gate unmounted mid-turn
@@ -567,8 +565,8 @@ export function useVoiceConversation({
       return
     }
 
-    if ($voicePlayback.get().status === 'speaking') {
-      // Hermes is talking (a card asked aloud): that is not quiet.
+    if ($voicePlayback.get().status === 'speaking' || saidRef.current.length) {
+      // Hermes is talking (a card asked aloud), or the user's words still wait to go out: not quiet.
       quietRef.current.since = null
     } else if (quietOver(quietRef.current, Date.now())) {
       // Nobody spoke for the call's limit: it ends, as it does on a spoken "stop".
@@ -1037,6 +1035,9 @@ export function useVoiceConversation({
 
           return
         }
+
+        // Someone spoke.
+        quietRef.current.since = null
 
         const trippedMidTurn = bargedMidTurnRef.current
         const midTurn = trippedMidTurn && busyRef.current

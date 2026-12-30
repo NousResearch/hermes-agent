@@ -367,6 +367,21 @@ def _operands(args: list[str]) -> list[str]:
     return [a for a in args if a and not a.startswith("-")]
 
 
+# cmd's one-letter switches. Git Bash spells drive F: as `/f`, so on Windows a switch kept as an
+# operand would name a whole drive.
+_CMD_LETTER_SWITCHES = {"del": "pfsqa", "erase": "pfsqa", "rd": "sq", "rmdir": "sq", "move": "y"}
+
+
+def _written_operands(verb: str, args: list[str]) -> list[str]:
+    """The operands of a verb that writes all of them."""
+    switches = {f"/{letter}" for letter in _CMD_LETTER_SWITCHES.get(verb, "")}
+    operands = [a for a in _operands(args) if a.lower() not in switches]
+    if verb == "move-item":  # -Destination:DEST, also shortened
+        operands += [value for name, _, value in (a.partition(":") for a in args)
+                     if value and len(name) > 3 and "-destination".startswith(name.lower())]
+    return operands
+
+
 def _target_directory(args: list[str]) -> tuple[str | None, list[str]]:
     """``cp/mv/install/ln -t DIR`` / ``--target-directory[=]DIR``: (DIR, remaining args)."""
     rest = list(args)
@@ -448,7 +463,7 @@ def _check_file_verbs(verb: str, args: list[str], scope: _Scope) -> str | None:
                      if (r := _unlink_refusal(path, scope.locked, scope.record))), None)
     if verb in _WRITES_EVERY_OPERAND or verb == "tee":
         deep = verb in _RECURSIVE or (verb == "rmdir" and any(a.lower() in _RMDIR_TREE_FLAGS for a in args))
-        return scope.first_hit(_operands(args), ancestor="any" if deep else "")
+        return scope.first_hit(_written_operands(verb, args), ancestor="any" if deep else "")
     if verb not in _WRITES_LAST_OPERAND:
         return None
     dest, rest = _destination(verb, args)

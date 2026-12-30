@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from tools.skill_lock import _inside, _tokens, command_refusal
+from tools.skill_lock import _argv_refusal, _inside, _tokens, _written_operands, command_refusal
 
 
 @pytest.fixture
@@ -152,6 +152,10 @@ def test_windows_write_verbs_refused(locked_home, command):
     'cmd /c "if exist x (type x) else del {target}"',
     'cmd /c "for %f in (a b) do del {target}"',
     'cmd /c "if exist {skill} cd /d {skill} && del SKILL.md"',
+    # Move-Item's destination joined by a colon
+    'Move-Item outside -Destination:{target}',
+    'Move-Item outside -dest:{target}',
+    'powershell -Command "Move-Item outside -Destination:{target}"',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -181,6 +185,7 @@ def test_windows_write_forms_refused(locked_home, command):
     'powershell -Command "if (Test-Path {target}) {{ Get-Content {target} }}"',
     'cmd /c "if exist {target} type {target}"',
     'cmd /c "if exist {target} copy {target} outside"',
+    'Move-Item outside -Destination:elsewhere',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None
@@ -240,3 +245,24 @@ def test_only_a_descriptor_written_against_a_redirection_is_dropped():
 
 def test_a_braced_powershell_variable_is_no_block():
     assert _tokens('Copy-Item a ${env:TEMP}', 'powershell') == ['Copy-Item', 'a', '${env:TEMP}']
+
+
+@pytest.mark.parametrize(('verb', 'args', 'operands'), [
+    # Git Bash spells drive F: as /f, so a switch kept as an operand would name a whole drive
+    ('del', ['/f', '/Q', 'C:/tmp/x'], ['C:/tmp/x']),
+    ('rd', ['/s', '/q', 'C:/build'], ['C:/build']),
+    ('move', ['/Y', 'C:/a', 'C:/b'], ['C:/a', 'C:/b']),
+    ('del', ['/c/tmp/x', '/c'], ['/c/tmp/x', '/c']),
+    ('rm', ['/f'], ['/f']),
+])
+def test_cmd_switches_are_not_paths(verb, args, operands):
+    assert _written_operands(verb, args) == operands
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize('command', ['del /s C:/no-such-dir/x', 'rd /s /q C:/no-such-dir'])
+def test_a_switch_named_like_the_skills_drive_is_not_that_drive(command):
+    """The skills are on the drive whose letter is the switch: `del /s`, `rd /s` with skills on S:."""
+    locked, record = [('locked', 'S:\\home\\skills\\locked')], 'S:\\home\\skills\\.usage.json'
+    assert _argv_refusal(command.split(), 'C:\\', locked, record, 0) is None
+    assert _argv_refusal(['rd', '/s', 'S:/home/skills'], 'C:\\', locked, record, 0)

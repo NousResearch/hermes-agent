@@ -142,3 +142,30 @@ def test_a_call_whose_earlier_request_got_through_is_not_unsent() -> None:
     """A tool that asks for input sends two requests: the first one may already have done something."""
     assert never_sent({1: RPC_NOT_SENT})
     assert not never_sent({1: 200, 2: RPC_NOT_SENT}) and not never_sent({})
+
+
+def test_calls_during_a_short_outage_do_not_park_the_server() -> None:
+    """Parked, the server is tried again only minutes later, and chats opened until then have none of its tools."""
+    first = RunningFakeHttpMcpServer().start()
+    assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+    server = get_server_entry("shop")[1]
+    first.stop()
+    for _ in range(models._MAX_RECONNECT_RETRIES + 3):
+        failures = server._connect_failure_seq
+        assert "not sent" in _call()["error"]
+        wait_until(lambda: server._connect_failure_seq > failures, timeout=10.0, what="the attempt this call asked for")
+        models._reset_server_error("shop")  # past the breaker, which would space the attempts out
+    assert not server._was_parked
+    assert WRITE in _chat("mcp-shop").valid_tool_names
+    with RunningFakeHttpMcpServer(port=first.port):
+        wait_until(lambda: server.session is not None, timeout=30.0, what="the reconnect nobody asked for")
+
+
+def test_a_server_that_stays_down_is_still_parked() -> None:
+    first = RunningFakeHttpMcpServer().start()
+    assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+    server = get_server_entry("shop")[1]
+    first.stop()
+    _call()
+    server._reconnect_retries = models._MAX_RECONNECT_RETRIES
+    wait_until(lambda: server._was_parked, timeout=10.0, what="the next scheduled attempt to park it")

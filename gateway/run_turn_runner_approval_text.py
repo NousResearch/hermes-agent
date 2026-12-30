@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from agent.i18n import t
+from approval.heredoc_preview import elide_heredoc_bodies
 from gateway.platforms.base_exec_approval import approval_kind_of, ea_t, is_prose_kind
 
 
@@ -58,7 +59,6 @@ def _cutting_text_prompt(adapter: Any, chat_id: str, command: str, description: 
     """``(prompt, deny_only)``: instructions and deadline ahead of the command, so a cut can only
     shorten the command; when the whole prompt does not fit, a shortened command and Deny alone.
     LINE has no ``MAX_MESSAGE_LENGTH``, so its 4096 default is used: conservative, never cut."""
-    from approval.heredoc_preview import elide_heredoc_bodies
     from gateway.platforms.base import fit_prefix
     from gateway.platforms.base_exec_approval import (
         approval_kind, approval_timeout_seconds, code_fence, ea_header_text, fit_fenced, ea_reason_label_text,

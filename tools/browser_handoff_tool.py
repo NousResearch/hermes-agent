@@ -19,6 +19,7 @@ from typing import Any, Callable, Optional
 from browser.handoff import (
     DEFAULT_HANDOFF_TIMEOUT_S,
     HANDOFF_REGISTRY,
+    HandoffConflictError,
 )
 from gateway.session_context import get_session_env
 from gateway.webapp_listener import webapp_settings
@@ -110,16 +111,29 @@ def browser_handoff(
 
     session_id = (get_session_env("HERMES_SESSION_ID", "") or "").strip()
     owner_user_id = (get_session_env("HERMES_SESSION_USER_ID", "") or "").strip()
+    target_id = (
+        supervisor.current_page_target_id()
+        if hasattr(supervisor, "current_page_target_id")
+        else None
+    ) or ""
 
-    handoff_sess, raw_token = HANDOFF_REGISTRY.create(
-        task_id=effective_task_id,
-        reason=reason,
-        site=effective_site,
-        mode=mode,
-        session_id=session_id,
-        owner_user_id=owner_user_id,
-        timeout_s=timeout_s,
-    )
+    try:
+        handoff_sess, raw_token = HANDOFF_REGISTRY.create(
+            task_id=effective_task_id,
+            reason=reason,
+            site=effective_site,
+            mode=mode,
+            session_id=session_id,
+            owner_user_id=owner_user_id,
+            target_id=target_id,
+            timeout_s=timeout_s,
+        )
+    except HandoffConflictError as exc:
+        return json.dumps({
+            "success": False,
+            "error": "human_control_conflict",
+            "message": str(exc),
+        })
     takeover_url, is_https = build_takeover_url(raw_token)
     callback = get_handoff_prompt_callback()
 

@@ -486,3 +486,110 @@ def test_local_viewer_handoff_scope_fails_fast_when_no_viewer_accepts(monkeypatc
     assert sess.status == "cancelled"
 
 
+class _FakeScreenLeaseModule:
+    """In-memory test double matching #173122 ``browser.screen_lease`` public contract."""
+
+    def __init__(self) -> None:
+        self.holder = "agent"
+        self.viewer_id = None
+        self.target_id = None
+        self.epoch = 0
+        self.touches = 0
+
+    def get(self, profile_key=None, *, now=None):
+        return SimpleNamespace(
+            holder=self.holder,
+            viewer_id=self.viewer_id,
+            target_id=self.target_id,
+            epoch=self.epoch,
+        )
+
+    def acquire(self, viewer_id, *, profile_key=None, target_id=None, reason="", idle_timeout_s=300.0):
+        self.epoch += 1
+        self.holder = "human"
+        self.viewer_id = viewer_id
+        self.target_id = target_id
+        return self.get()
+
+    def touch(self, viewer_id, *, profile_key=None, epoch=None):
+        if self.holder == "human" and self.viewer_id == viewer_id and (epoch is None or epoch == self.epoch):
+            self.touches += 1
+        return self.get()
+
+    def release(self, viewer_id=None, *, profile_key=None, unless_human=False, epoch=None):
+        if epoch is not None and epoch != self.epoch:
+            return self.get()
+        if viewer_id is not None and self.viewer_id != viewer_id:
+            return self.get()
+        self.epoch += 1
+        self.holder = "agent"
+        self.viewer_id = None
+        self.target_id = None
+        return self.get()
+
+    def assert_agent_may_act(self, profile_key=None):
+        if self.holder == "human":
+            raise RuntimeError("HumanHasControl")
+        return self.get()
+
+
+def test_screen_lease_composition_both_orders_stale_done_and_unrelated_browser(monkeypatch):
+    import sys
+    from browser.handoff import (
+        HandoffConflictError,
+        active_handoff_refusal,
+        is_secret_entry_streaming_blocked,
+    )
+
+    fake_sl = _FakeScreenLeaseModule()
+    monkeypatch.setitem(sys.modules, "browser.screen_lease", fake_sl)
+
+    # Order 1: browser_handoff acquires first -> screen_lease.assert_agent_may_act() blocks agent,
+    # non-holder streaming is blocked during secret entry, and unrelated browser remains usable.
+    s1, _tok1 = HANDOFF_REGISTRY.create(task_id="task-a", target_id="target-T1", reason="Login", site="github.com")
+    assert s1.generation >= 1
+    assert s1.screen_lease_epoch == 1
+    with pytest.raises(RuntimeError, match="HumanHasControl"):
+        fake_sl.assert_agent_may_act()
+    assert active_handoff_refusal("task-a", target_id="target-T1") is not None
+    assert active_handoff_refusal("task-unrelated", target_id="target-T2") is None
+    assert is_secret_entry_streaming_blocked("other-screen-viewer", target_id="target-T1") is True
+    assert is_secret_entry_streaming_blocked(s1.handoff_id, target_id="target-T1") is False
+
+    # Touch refreshes bridged screen_lease; superseding on task-a bumps generation & epoch.
+    s1.touch()
+    assert fake_sl.touches == 1
+    s2, _tok2 = HANDOFF_REGISTRY.create(task_id="task-a", target_id="target-T1", reason="2FA", site="github.com")
+    assert s2.generation > s1.generation
+    assert s1.status == "cancelled"
+
+    # Stale Done on superseded s1 is a no-op and MUST NOT release s2 or its screen_lease!
+    assert s1.complete(completed_by="stale_click") is False
+    assert s2.is_active() is True
+    assert fake_sl.holder == "human"
+    assert fake_sl.viewer_id == s2.handoff_id
+
+    # Settling s2 releases BOTH registries cleanly.
+    assert s2.complete(completed_by="webapp") is True
+    assert fake_sl.holder == "agent"
+    assert fake_sl.assert_agent_may_act().holder == "agent"
+    assert active_handoff_refusal("task-a", target_id="target-T1") is None
+
+    # Order 2: Browser Screen (#173122) acquires first on target-T1 -> browser_handoff refuses dual
+    # control on target-T1 while an unrelated browser (target-T2) remains usable.
+    fake_sl.acquire("desktop-viewer-99", target_id="target-T1", reason="manual takeover")
+    assert active_handoff_refusal("task-a", target_id="target-T1") is not None
+    assert active_handoff_refusal("task-b", target_id="target-T2") is None
+    with pytest.raises(HandoffConflictError):
+        HANDOFF_REGISTRY.create(task_id="task-a", target_id="target-T1", reason="Login", site="github.com")
+
+    # Once Browser Screen releases target-T1, browser_handoff can cleanly acquire it.
+    fake_sl.release("desktop-viewer-99")
+    s3, _tok3 = HANDOFF_REGISTRY.create(task_id="task-a", target_id="target-T1", reason="Login", site="github.com")
+    assert s3.is_active() is True
+    assert fake_sl.viewer_id == s3.handoff_id
+    s3.complete()
+    assert fake_sl.holder == "agent"
+
+
+

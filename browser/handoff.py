@@ -18,9 +18,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
+import importlib
 import json
 import logging
 import secrets
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -30,6 +32,34 @@ from urllib.parse import urlparse
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
+
+
+class HandoffConflictError(RuntimeError):
+    """Raised when another human controller already holds the target browser lease."""
+
+
+def _screen_lease_module() -> Any:
+    """Return optional ``browser.screen_lease`` module (#173122) when present, else None."""
+    mod = sys.modules.get("browser.screen_lease")
+    if mod is not None:
+        return mod
+    try:
+        return importlib.import_module("browser.screen_lease")
+    except ModuleNotFoundError:
+        return None
+
+
+def _targets_conflict(lease_target: Optional[str], query_target: Optional[str]) -> bool:
+    """True when two target identifiers refer to the same tab (or either is unscoped)."""
+    lt = (lease_target or "").strip()
+    qt = (query_target or "").strip()
+    if lt and qt:
+        return lt == qt
+    return True
+
+
+def _lease_is_human(lease: Any) -> bool:
+    return getattr(lease, "holder", None) == "human"
 
 DEFAULT_HANDOFF_TIMEOUT_S = 600.0
 MIN_HANDOFF_TIMEOUT_S = 30.0
@@ -85,6 +115,9 @@ class HandoffSession:
     created_at: float
     expires_at: float
     profile_home: str = ""
+    target_id: str = ""
+    generation: int = 0
+    screen_lease_epoch: Optional[int] = None
     status: str = "active"  # "active" | "completed" | "cancelled" | "expired"
     fields_filled: list[str] = field(default_factory=list)
     saved_to_vault: bool = False
@@ -108,6 +141,7 @@ class HandoffSession:
 
     def is_active(self, *, now: Optional[float] = None) -> bool:
         t = time.monotonic() if now is None else now
+        expired_now = False
         with self._lock:
             if self.status != "active":
                 return False
@@ -116,14 +150,40 @@ class HandoffSession:
                 self._done_event.set()
                 cbs = list(self._on_settle)
                 self._on_settle.clear()
+                expired_now = True
             else:
                 return True
+        if expired_now:
+            self._release_screen_lease()
         for cb in cbs:
             try:
                 cb(self)
             except Exception:  # health: allow BLE001 -- expire observers must not break timeout path
                 logger.debug("handoff expire callback error", exc_info=True)
         return False
+
+    def touch(self) -> None:
+        """Refresh bridged ``browser.screen_lease`` activity while the human is interacting."""
+        if not self.is_active():
+            return
+        sl = _screen_lease_module()
+        if sl is None or not hasattr(sl, "touch"):
+            return
+        try:
+            with _scoped_profile_home(self.profile_home):
+                sl.touch(self.handoff_id, epoch=self.screen_lease_epoch)
+        except Exception:  # health: allow BLE001 -- optional lease bridge refresh must not break input
+            logger.debug("handoff screen_lease touch failed", exc_info=True)
+
+    def _release_screen_lease(self) -> None:
+        sl = _screen_lease_module()
+        if sl is None or not hasattr(sl, "release"):
+            return
+        try:
+            with _scoped_profile_home(self.profile_home):
+                sl.release(self.handoff_id, epoch=self.screen_lease_epoch)
+        except Exception:  # health: allow BLE001 -- optional lease bridge release must not break settle
+            logger.debug("handoff screen_lease release failed", exc_info=True)
 
     def can_view_completed(self, *, now: Optional[float] = None) -> bool:
         """True only while a completed handoff is inside its hard read-only grace TTL."""
@@ -172,6 +232,7 @@ class HandoffSession:
             self._done_event.set()
             cbs = list(self._on_settle)
             self._on_settle.clear()
+        self._release_screen_lease()
         for cb in cbs:
             try:
                 cb(self)
@@ -215,6 +276,8 @@ class HandoffSession:
                 "site": self.site,
                 "reason": self.reason,
                 "mode": self.mode,
+                "target_id": self.target_id,
+                "generation": self.generation,
                 "status": self.status,
                 "remaining_seconds": remaining,
                 "fields_filled": list(self.fields_filled),
@@ -231,6 +294,7 @@ class HandoffRegistry:
         self._by_id: dict[str, HandoffSession] = {}
         self._by_token_hash: dict[str, HandoffSession] = {}
         self._active_by_task: dict[str, HandoffSession] = {}
+        self._generation = 0
 
     def create(
         self,
@@ -242,38 +306,76 @@ class HandoffRegistry:
         session_id: str = "",
         owner_user_id: str = "",
         profile_home: str = "",
+        target_id: str = "",
         timeout_s: float = DEFAULT_HANDOFF_TIMEOUT_S,
     ) -> tuple[HandoffSession, str]:
         """Create a new active handoff lease; returns ``(session, raw_token)``.
 
-        Cancels any stale/previous active handoff on the same ``task_id`` so there is strictly
-        one active human holder per browser task at a time.
+        Binds the lease to ``(task_id, target_id, generation)``, coordinates with optional
+        ``browser.screen_lease`` (#173122) so dual human controllers cannot collide on the same
+        tab, and supersedes any prior ``browser_handoff`` lease on the same ``task_id``.
         """
         clamped_timeout = max(MIN_HANDOFF_TIMEOUT_S, min(MAX_HANDOFF_TIMEOUT_S, float(timeout_s)))
         clean_mode = mode if mode in ("takeover", "secret") else "takeover"
+        clean_target = (target_id or "").strip()
         raw_token = secrets.token_urlsafe(32)
         token_hash = _hash_token(raw_token)
         handoff_id = f"ho_{secrets.token_hex(6)}"
         now = time.monotonic()
         effective_home = (profile_home or "").strip() or str(get_hermes_home())
+        effective_task = task_id or "default"
 
-        sess = HandoffSession(
-            handoff_id=handoff_id,
-            token_hash=token_hash,
-            task_id=task_id or "default",
-            session_id=session_id or "",
-            owner_user_id=str(owner_user_id or ""),
-            site=_site_label(site, fallback=site),
-            reason=(reason or "Complete sign-in or confirmation in the browser.").strip()[:500],
-            mode=clean_mode,
-            created_at=now,
-            expires_at=now + clamped_timeout,
-            profile_home=effective_home,
-        )
-
-        prev: Optional[HandoffSession] = None
         with self._lock:
             self._prune_locked(now)
+            prev = self._active_by_task.get(effective_task)
+            if clean_target:
+                for other_task, other_sess in list(self._active_by_task.items()):
+                    if other_task != effective_task and other_sess.target_id == clean_target and other_sess.is_active(now=now):
+                        raise HandoffConflictError(
+                            f"Another human handoff ({other_sess.handoff_id}) already controls target {clean_target}."
+                        )
+
+        # Bridge with browser.screen_lease (#173122) when present: refuse if another human viewer
+        # already holds the same target (or unscoped profile browser), otherwise acquire atomically
+        # so screen_lease.assert_agent_may_act() blocks the agent and non-holder viewers stop streaming.
+        screen_lease_epoch: Optional[int] = None
+        sl = _screen_lease_module()
+        if sl is not None and hasattr(sl, "get") and hasattr(sl, "acquire"):
+            with _scoped_profile_home(effective_home):
+                cur = sl.get()
+                prev_id = prev.handoff_id if (prev is not None and prev.is_active(now=now)) else None
+                if _lease_is_human(cur) and getattr(cur, "viewer_id", None) != prev_id:
+                    if _targets_conflict(getattr(cur, "target_id", None), clean_target):
+                        raise HandoffConflictError(
+                            "Another human viewer already controls this browser via Browser Screen."
+                        )
+                acquired = sl.acquire(
+                    handoff_id,
+                    target_id=clean_target or None,
+                    reason=(reason or "browser_handoff").strip()[:200],
+                    idle_timeout_s=clamped_timeout,
+                )
+                screen_lease_epoch = getattr(acquired, "epoch", None)
+
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+            sess = HandoffSession(
+                handoff_id=handoff_id,
+                token_hash=token_hash,
+                task_id=effective_task,
+                session_id=session_id or "",
+                owner_user_id=str(owner_user_id or ""),
+                site=_site_label(site, fallback=site),
+                reason=(reason or "Complete sign-in or confirmation in the browser.").strip()[:500],
+                mode=clean_mode,
+                created_at=now,
+                expires_at=now + clamped_timeout,
+                profile_home=effective_home,
+                target_id=clean_target,
+                generation=generation,
+                screen_lease_epoch=screen_lease_epoch,
+            )
             prev = self._active_by_task.get(sess.task_id)
             self._by_id[handoff_id] = sess
             self._by_token_hash[token_hash] = sess
@@ -329,6 +431,28 @@ class HandoffRegistry:
             return None
         return sess
 
+    def active_for_target(self, target_id: str) -> Optional[HandoffSession]:
+        """Return the active handoff lease bound to CDP ``target_id``, or None."""
+        clean = (target_id or "").strip()
+        if not clean:
+            return None
+        with self._lock:
+            sessions = list(self._active_by_task.values())
+        for sess in sessions:
+            if sess.target_id == clean and sess.is_active():
+                return sess
+        return None
+
+    def active_for_resource(self, *, task_id: str = "", target_id: str = "") -> Optional[HandoffSession]:
+        """Unified ownership check matching by ``task_id`` or bound CDP ``target_id``."""
+        if task_id:
+            by_task = self.active_for_task(task_id)
+            if by_task is not None:
+                return by_task
+        if target_id:
+            return self.active_for_target(target_id)
+        return None
+
     def cancel_task(self, task_id: str, *, reason: str = "browser_closed") -> None:
         sess = self.active_for_task(task_id)
         if sess is not None:
@@ -347,18 +471,57 @@ class HandoffRegistry:
 HANDOFF_REGISTRY = HandoffRegistry()
 
 
-def active_handoff_refusal(task_id: Optional[str]) -> Optional[str]:
-    """Return a refusal string while a human ``browser_handoff`` lease owns ``task_id``, else None.
+def active_handoff_refusal(task_id: Optional[str], *, target_id: str = "") -> Optional[str]:
+    """Return a refusal string while a human owns ``task_id`` / ``target_id``, else None.
 
     Shared by ``browser_exec``, ``browser_cdp``, ``browser_dialog``, and ``browser_vault`` so no
     sibling browser tool can observe or race the tab while the user is entering credentials.
+    Also consults optional ``browser.screen_lease`` (#173122) when present, leaving unrelated
+    browsers/targets usable when both leases carry distinct ``target_id`` values.
     """
-    if HANDOFF_REGISTRY.active_for_task(task_id or "default") is not None:
+    eff_task = task_id or "default"
+    resolved_target = (target_id or "").strip()
+    if not resolved_target:
+        sup_mod = sys.modules.get("browser.supervisor")
+        reg = getattr(sup_mod, "SUPERVISOR_REGISTRY", None) if sup_mod is not None else None
+        sup = reg.get(eff_task) if reg is not None else None
+        if sup is not None and hasattr(sup, "current_page_target_id"):
+            resolved_target = (sup.current_page_target_id() or "").strip()
+
+    if HANDOFF_REGISTRY.active_for_resource(task_id=eff_task, target_id=resolved_target) is not None:
         return (
             "A human browser_handoff session is currently active on this tab. "
             "Wait until the user taps 'I\\'m done' before running browser tools."
         )
+    sl = _screen_lease_module()
+    if sl is not None and hasattr(sl, "get"):
+        try:
+            cur = sl.get()
+            if _lease_is_human(cur) and _targets_conflict(getattr(cur, "target_id", None), resolved_target):
+                return (
+                    "A human currently holds control of this browser tab via Browser Screen. "
+                    "Wait until they hand control back before running browser tools."
+                )
+        except Exception:  # health: allow BLE001 -- degraded lease check must not crash tool call
+            logger.debug("screen_lease check in active_handoff_refusal failed", exc_info=True)
     return None
+
+
+def is_secret_entry_streaming_blocked(
+    viewer_id: str = "",
+    *,
+    task_id: str = "",
+    target_id: str = "",
+) -> bool:
+    """True when another surface must NOT stream frames of ``task_id`` / ``target_id``.
+
+    Prevents a second Browser Screen viewer from observing the tab while the active handoff holder
+    is typing passwords, 2FA codes, or payment details.
+    """
+    sess = HANDOFF_REGISTRY.active_for_resource(task_id=task_id, target_id=target_id)
+    if sess is None:
+        return False
+    return (viewer_id or "") != sess.handoff_id
 
 
 # ---------------------------------------------------------------------------

@@ -132,6 +132,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
         self._pending_calls: dict[int, asyncio.Future] = {}
         self._ws: Optional[ClientConnection] = None
         self._page_session_id: Optional[str] = None
+        self._page_target_id: Optional[str] = None
         # Per page session: how many top-level documents it has committed (``Page.frameNavigated``).
         # ``evaluate_runtime`` reports the count its script was sent under; ``insert_text`` refuses
         # once it moved, so a keystroke checked on one document never lands in the next one.
@@ -307,6 +308,20 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
         with self._state_lock:
             return self._page_session_id if self._active else None
 
+    def current_page_target_id(self) -> Optional[str]:
+        """The CDP targetId of the page the supervisor is currently attached to, if known."""
+        with self._state_lock:
+            if not self._active:
+                return None
+            return self._page_target_id or self._driven_target_id
+
+    def active_human_control(self) -> Any:
+        """Return the active ``HandoffSession`` locking this supervisor's task/target, if any."""
+        return HANDOFF_REGISTRY.active_for_resource(
+            task_id=self.task_id,
+            target_id=self.current_page_target_id() or "",
+        )
+
     def insert_text(self, text: str, *, session_id: str, document: int, timeout: float = 5.0) -> dict[str, Any]:
         """Type ``text`` into the element that holds focus in page session ``session_id``, as TRUSTED
         browser input.
@@ -420,6 +435,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
                         continue
                 with self._state_lock:
                     self._page_session_id = sid
+                    self._page_target_id = target_id
                 return {"ok": True, "url": url, "session_id": sid}
             return _fail(f"no open page on {', '.join(o for o in wanted if o) or 'any site'}" + (" with the expected form" if accept and candidates else ""))
 
@@ -512,6 +528,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
                 # are deliberately kept — they reconcile as fresh events arrive (worst case a
                 # stale dialog entry is rejected with "no dialog is showing", logged only).
                 self._page_session_id = None
+                self._page_target_id = None
                 await self._attach_initial_page()
                 self._set_active(True)
                 last_success_at = time.time()
@@ -559,6 +576,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin, HandoffSupervisi
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
+        self._page_target_id = str(page_target.get("targetId") or "") or None
         await self._enable_page_domains(sid, timeout=10.0)
         await self._install_dialog_bridge(sid)
 

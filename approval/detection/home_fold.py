@@ -6,11 +6,26 @@ uses for the resolved homes (native, Git Bash ``/c/…``, ``~``, ``$HOME``, ``$L
 rewritten into those forms first.
 """
 
+import contextlib
+import contextvars
 import functools
 import os
 import re
 
 from hermes_platform.host import facts
+
+
+_fold_homes: contextvars.ContextVar[bool] = contextvars.ContextVar("approval_fold_homes", default=True)
+
+
+@contextlib.contextmanager
+def homes_as_written():
+    """Normalize commands without folding a home: a user's deny rule may spell out a folder below it."""
+    token = _fold_homes.set(False)
+    try:
+        yield
+    finally:
+        _fold_homes.reset(token)
 
 
 # Shell metacharacters, quotes, and whitespace that terminate a path token.
@@ -162,6 +177,8 @@ def _home_spellings(paths, command: str) -> list[str]:
 
 def _rewrite_resolved_user_home(command: str) -> str:
     """User home (expanduser / realpath / $HOME) -> ``~/``; no-op when unset, degenerate, or unresolvable."""
+    if not _fold_homes.get():
+        return command
     try:
         # expanduser, realpath, and an explicit HOME — Windows expanduser uses USERPROFILE, not HOME.
         home = os.path.expanduser("~")
@@ -176,6 +193,8 @@ def _rewrite_resolved_hermes_home(command: str) -> str:
     """Resolved HERMES_HOME -> ``~/.hermes/`` so the _HERMES_CONFIG_PATH / _HERMES_ENV_PATH rules
     match Docker/gateway deployments and the platform default in every spelling a shell uses for it
     (native, Git Bash ``/c/…``, ``~/AppData/Local/hermes``, ``$LOCALAPPDATA/hermes``)."""
+    if not _fold_homes.get():
+        return command
     try:
         from hermes_constants import get_hermes_home
         home = get_hermes_home().expanduser()

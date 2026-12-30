@@ -6,7 +6,6 @@ code would run) at the start of a candidate the user's globs are matched against
 """
 
 import os
-import re
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
@@ -16,7 +15,6 @@ from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
     _nested_payloads, _normalize_command_for_detection, _shell_command_segment, _shell_segment_tokens,
 )
-from hermes_platform.host import facts
 
 # Characters of projected payloads (env -S, -c, eval) the deny walk reads, per character of the command:
 # each payload is rescanned whole, so a chain of carriers (`env -S '${A}' ` repeated) is quadratic without it. One
@@ -54,14 +52,6 @@ def _deny_projection_variants(command: str, capped: list[str]):
             if work < 0:
                 capped.append(source)
                 return
-        if facts.os_family() == "win32":
-            # A rule may name a folder below the home with `/`; the detection variants fold that home to `~`.
-            # Continuations go first: `\<newline>` must not become a slash, nor may an escape in a command without
-            # a drive path (`rm -rf \$x`).
-            text = re.sub(r"\\\r?\n", "", expand_ansi_c_quotes(source))
-            if re.search(r"[A-Za-z]:\\", text):
-                text = text.replace("\\", "/")
-            yield re.sub(r"''|\"\"", "", text)
         for start, end, word in _iter_shell_command_word_spans(source):
             segment = _shell_command_segment(source, start)
             executable = _deobfuscate_shell_word_for_detection(word)

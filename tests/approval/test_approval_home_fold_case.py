@@ -75,10 +75,17 @@ class TestHomePrefixCaseFold:
         command = "bash -c \"type 'c:\\users\\casefoldprobe\\secrets\\a.txt'\""
         assert floors._match_user_deny_rule(command) == rule
 
-    @pytest.mark.parametrize("command", ["rm -rf \\\n  build", r"rm -rf \$tmpdir", r"rm -rf \(old\)"])
-    def test_an_escape_is_not_a_slash_to_a_deny_rule(self, monkeypatch, command):
-        monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": ["rm -rf /*"]})
-        assert floors._match_user_deny_rule(command) is None
+    @pytest.mark.parametrize(("rule", "command"), [
+        ("*/c/users/casefoldprobe/my secrets*", r"FOO=/c/users/casefoldprobe/my\ secrets type a"),
+        ("*/c/users/casefoldprobe/my secrets*", r"> /c/users/casefoldprobe/my\ secrets/a echo x"),
+        ("*> c:/users/casefoldprobe/secrets*", "echo x >| c:/users/casefoldprobe/secrets/a"),
+        ("cd * && type *c:/users/casefoldprobe/secrets*", "cd /tmp && type${IFS}c:/users/casefoldprobe/secrets/a"),
+    ])
+    def test_a_deny_rule_reads_every_spelling_with_the_home_as_written(self, monkeypatch, rule, command):
+        monkeypatch.setenv("HOME", _PROFILE)
+        monkeypatch.setenv("USERPROFILE", _PROFILE)
+        monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": [rule]})
+        assert floors._match_user_deny_rule(command) == rule
 
 
 @pytest.mark.platforms("linux")

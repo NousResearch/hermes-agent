@@ -88,12 +88,14 @@ _GUARD = "x "  # keeps a piece that does not start a command from matching the s
 class ShellCommand(str):
     """Display text of a shell command, tagged by whoever knows the action type; other text is never read as
     shell. ``masked``: already masked, and masking it again would take the next command for part of a value.
+    ``source``: the original text, when it was masked without ``force``. A surface that asks for ``force`` masks
+    that instead, once (``forced``), and not at the gate, whose decision must not depend on it.
     Any copy that loses the tag (JSON, formatting) is masked again as plain text."""
-    __slots__ = ("masked",)
+    __slots__ = ("forced", "masked", "source")
 
-    def __new__(cls, text: str, masked: bool = False):
+    def __new__(cls, text: str, masked: bool = False, source: str | None = None):
         self = super().__new__(cls, text)
-        self.masked = masked
+        self.masked, self.source, self.forced = masked, source, None
         return self
 
 
@@ -354,8 +356,14 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
     command (*is_command*, or tagged :class:`ShellCommand`) is read as shell, and it is masked once."""
     from agent.redact import _redact_enabled, _redact_exact_values, redact_sensitive_text
     if isinstance(text, ShellCommand) and text.masked:
-        return ShellCommand(_redact_exact_values(text), masked=True)
+        if not force or text.source is None:
+            return ShellCommand(_redact_exact_values(text), masked=True, source=text.source)
+        if text.forced is None:
+            text.forced = redact_approval_display(text.source, force=True, prose=prose, is_command=True)
+        return ShellCommand(_redact_exact_values(text.forced), masked=True)
     if not (is_command or isinstance(text, ShellCommand)):
         return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
-    shown = redact_shell_text(str(text or ""), lambda t: redact_sensitive_text(t, force=force))
-    return ShellCommand(sanitize_command_for_display(shown, prose=prose), masked=force or _redact_enabled())
+    source, masked = str(text or ""), force or _redact_enabled()
+    shown = redact_shell_text(source, lambda t: redact_sensitive_text(t, force=force))
+    return ShellCommand(sanitize_command_for_display(shown, prose=prose), masked=masked,
+                        source=source if masked and not force else None)

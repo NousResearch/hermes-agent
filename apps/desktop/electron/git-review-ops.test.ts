@@ -1227,6 +1227,41 @@ test('unstage takes both names of a staged rename out of the index, also from a 
   assert.equal(execFileSync('git', ['diff', '--cached', '--name-status'], { cwd: dir, encoding: 'utf8' }), '')
 })
 
+test('unstaging a file moved into a folder of its old name keeps the other files staged there', async () => {
+  const dir = makeRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+
+  git('mv', 'tracked.txt', 'moving')
+  fs.mkdirSync(path.join(dir, 'tracked.txt'))
+  git('mv', 'moving', 'tracked.txt/main')
+  fs.writeFileSync(path.join(dir, 'tracked.txt', 'helper'), 'unrelated helper\n')
+  git('add', 'tracked.txt/helper')
+  await reviewUnstage(dir, 'tracked.txt/main', 'git')
+  assert.match(git('diff', '--cached', '--name-only'), /^tracked\.txt\/helper$/m)
+})
+
+test('commit finishes a merge with a conflict resolved in the editor next to a merged rename', async () => {
+  const dir = makeRepo()
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' })
+  const write = (name: string, text: string) => fs.writeFileSync(path.join(dir, name), text)
+
+  write('old.txt', 'one\ntwo\nthree\n')
+  git('add', '-A')
+  git('commit', '-qm', 'base')
+  git('switch', '-qc', 'topic')
+  git('mv', 'old.txt', 'new.txt')
+  write('tracked.txt', 'theirs\n')
+  git('commit', '-qam', 'topic')
+  git('switch', '-q', '-')
+  write('tracked.txt', 'ours\n')
+  git('commit', '-qam', 'ours')
+  assert.throws(() => git('merge', 'topic'))
+  write('tracked.txt', 'both\n')
+  await reviewCommit(dir, 'merge topic', false, 'git')
+  assert.equal(git('status', '--porcelain'), '')
+  assert.equal(git('show', 'HEAD:tracked.txt'), 'both\n')
+})
+
 test('unstage all works before the first commit', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-unborn-'))
 

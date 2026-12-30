@@ -392,7 +392,13 @@ def review_stage(cwd: str, file_path: str | None) -> dict:
 def review_unstage(cwd: str, file_path: str | None) -> dict:
     # A staged rename is one row but two index entries: the old name goes back too, or it stays
     # staged as a deletion. HEAD is not named, because a repository without commits has none.
-    paths = [file_path, *_staged_rename_sources(cwd, lambda dest: dest == file_path)] if file_path else []
+    paths = [file_path] if file_path else []
+    for source in _staged_rename_sources(cwd, lambda dest: dest == file_path) if file_path else []:
+        # The old name can be a folder now (``tool`` became ``tool/main``). Resetting it would also
+        # unstage the other files staged in that folder, so it stays as it is while there are any.
+        in_folder = _git_ok(cwd, ["ls-files", "--full-name", "-z", "--", f":(top,literal){source}"]).split("\0")
+        if all(entry in ("", file_path) for entry in in_folder):
+            paths.append(source)
     _git_ok(cwd, ["reset", "-q", *(["--", *(f":(top,literal){p}" for p in paths)] if paths else [])])
     return {"ok": True}
 

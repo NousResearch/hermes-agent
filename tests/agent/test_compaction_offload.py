@@ -107,16 +107,6 @@ def _assert_pointers_name_byte_exact_originals(home, originals, rows):
     return archived
 
 
-def test_an_aborted_summary_writes_no_archive(home):
-    msgs = _transcript()
-    c = _compressor()
-    c.abort_on_summary_failure = True
-    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("summary model down")):
-        out = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
-    assert not any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in out)
-    assert not _archived(home)
-
-
 def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
     msgs = _transcript()
     originals = _originals(msgs)

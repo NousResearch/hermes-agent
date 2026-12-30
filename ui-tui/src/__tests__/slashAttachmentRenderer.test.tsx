@@ -16,6 +16,8 @@ import * as pendingInputs from '../lib/pendingInputs.js'
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 // A redraw can take more than one turn of the event loop on a loaded host, so wait for the result.
 const WAIT = { timeout: 10_000 }
+// The test's own budget must cover that wait plus setup; vitest's default is 5 s.
+vi.setConfig({ testTimeout: 3 * WAIT.timeout })
 
 function mount(canonical = false, extra: (method: string, params: any) => unknown = () => undefined) {
   const home = mkdtempSync(join(tmpdir(), 'ink-slash-attachment-'))

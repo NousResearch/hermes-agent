@@ -16,12 +16,19 @@
 // nothing there.
 
 import { installGuestExternalHandoff } from './preview-guest-preload'
+import { correctServiceWorkerUserAgent } from './preview-user-agent'
 
 const electron = require('electron') as {
+  contextBridge: Parameters<typeof correctServiceWorkerUserAgent>[0]
   ipcRenderer: { sendToHost(channel: string, ...args: unknown[]): void }
 }
 
-installGuestExternalHandoff({
-  addEventListener: (type, listener, capture) => document.addEventListener(type, listener, capture),
-  sendToHost: (channel, ...args) => electron.ipcRenderer.sendToHost(channel, ...args)
-})
+// The same file is the preload of the partition's service workers, which have no document.
+if (typeof document === 'undefined') {
+  correctServiceWorkerUserAgent(electron.contextBridge)
+} else {
+  installGuestExternalHandoff({
+    addEventListener: (type, listener, capture) => document.addEventListener(type, listener, capture),
+    sendToHost: (channel, ...args) => electron.ipcRenderer.sendToHost(channel, ...args)
+  })
+}

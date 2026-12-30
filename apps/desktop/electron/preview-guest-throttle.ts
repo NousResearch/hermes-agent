@@ -1,6 +1,7 @@
 import type { Session, WebContents } from 'electron'
 
 import { installPreviewGuestPermissionPolicy } from './preview-guest-permissions'
+import { applyPreviewWorkerUserAgent, chromiumUserAgent, type PreviewWorkerSession } from './preview-user-agent'
 
 /**
  * The launch/default preview jar. A tab owned by the default profile (or an
@@ -107,22 +108,18 @@ export function applyPreviewGuestAttachPrefs(
     const session = resolveSession(partition)
     installPreviewGuestPermissionPolicy(session)
     previewGuestSessions.add(session)
-    applyPreviewGuestUserAgent(session, partition)
+    applyPreviewGuestUserAgent(session, partition, preloadPath)
   }
 }
 
 /**
  * Present external browser checks with the preview's actual Chromium engine
  * and unchanged platform version, rather than Electron/application wrappers.
- *
- * Electron builds its default UA as Chrome's plus `<app name>/<version>` before
- * `Chrome/` and `Electron/<version>` after it. Drop every product token between
- * the engine and `Chrome/` (whatever the app is named: packaged, dev, nightly or
- * a renamed build) and the `Electron/` token; leave everything else as-is.
  */
 export function applyPreviewGuestUserAgent(
-  previewSession: Pick<Session, 'getUserAgent' | 'setUserAgent'>,
-  partition: string | undefined
+  previewSession: Pick<Session, 'getUserAgent' | 'setUserAgent'> & PreviewWorkerSession,
+  partition: string | undefined,
+  preloadPath?: string
 ): void {
   if (!isPreviewPartition(partition)) {
     return
@@ -130,16 +127,14 @@ export function applyPreviewGuestUserAgent(
 
   const current = previewSession.getUserAgent()
 
-  if (!/\sChrome\/\d+(?:\.\d+)+\s/.test(current)) {
-    return
-  }
-
-  const normalized = current
-    .replace(/(\(KHTML, like Gecko\))(?:\s+(?!Chrome\/)\S+)+(?=\s+Chrome\/)/, '$1')
-    .replace(/\s+Electron\/\S+/g, '')
+  const normalized = chromiumUserAgent(current)
 
   if (normalized !== current) {
     previewSession.setUserAgent(normalized)
+
+    if (preloadPath) {
+      applyPreviewWorkerUserAgent(previewSession, current, preloadPath)
+    }
   }
 }
 

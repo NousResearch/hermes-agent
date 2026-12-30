@@ -6,6 +6,7 @@ Split out of ``tools/terminal_tool.py``; every public/patched name is re-importe
 
 import hashlib
 import logging
+import math
 import os
 import platform
 import re
@@ -18,6 +19,9 @@ from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 
 from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, publish_secret_source_values
+from hermes_cli.config import cfg_get
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import get_hermes_home
 from terminal_backends.sudo_askpass import SUDO_ASKPASS_PREFIX, SUDO_ASKPASS_SUFFIX
 from utils import env_var_enabled
@@ -30,6 +34,11 @@ logger = logging.getLogger("tools.terminal_tool")
 # cached password in a long-lived process.
 _sudo_password_cache: dict[str, str] = {}
 _sudo_password_cache_lock = threading.Lock()
+# scope -> (monotonic, wall time) of the last sudo that used its entry, and the limit read then. Both
+# clocks: the monotonic one stands still while the machine sleeps, the wall clock can be set back.
+_sudo_password_last_used: dict[str, tuple[float, float, float]] = {}
+# Applies when terminal.sudo_cache_minutes is not a usable number, or has never been readable.
+_FALLBACK_CACHE_MINUTES = 5
 
 # Only populated while invoking a UI callback; preserve the zero-argument callback API.
 _sudo_prompt_command: ContextVar[str] = ContextVar("sudo_prompt_command", default="")
@@ -56,19 +65,56 @@ def _get_sudo_password_cache_scope() -> str:
     return f"callback:{id(callback)}"
 
 
+def _sudo_cache_seconds(last_read: float = _FALLBACK_CACHE_MINUTES * 60) -> float:
+    """``terminal.sudo_cache_minutes`` in seconds; infinite when it is missing, empty or 0. *last_read*
+    stays in force while the config cannot be read."""
+    try:
+        value = cfg_get(load_user_config_effective(), "terminal", "sudo_cache_minutes")
+    except (OSError, ConfigBackendUnavailable) as exc:
+        logger.warning("Cannot read terminal.sudo_cache_minutes, keeping the limit read before: %s", exc)
+        return last_read
+    if value is None or not str(value).strip():
+        return math.inf
+    try:
+        minutes = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        minutes = math.nan
+    if not 0 <= minutes < math.inf:
+        logger.warning("terminal.sudo_cache_minutes is not a number of minutes: %r. Hermes forgets "
+                       "a typed sudo password after %d minutes without sudo until this is fixed.",
+                       value, _FALLBACK_CACHE_MINUTES)
+        minutes = _FALLBACK_CACHE_MINUTES
+    return minutes * 60 or math.inf
+
+
 def _get_cached_sudo_password() -> str:
-    """Return the cached sudo password for the current scope."""
+    """Return the cached sudo password for the current scope, or "" (dropping the entry) when no sudo
+    has used it for ``terminal.sudo_cache_minutes``. A read counts as a use."""
     scope = _get_sudo_password_cache_scope()
+    if scope not in _sudo_password_cache:
+        return ""
+    *_, last_read = _sudo_password_last_used.get(scope, (math.inf,))
+    limit = _sudo_cache_seconds(last_read)
     with _sudo_password_cache_lock:
-        return _sudo_password_cache.get(scope, "")
+        if scope not in _sudo_password_cache:  # its session ended meanwhile
+            return ""
+        now = (time.monotonic(), time.time())
+        used = _sudo_password_last_used.get(scope, (0.0, 0.0))
+        if max(now[0] - used[0], now[1] - used[1]) >= limit:
+            _sudo_password_cache.pop(scope)
+            return ""
+        _sudo_password_last_used[scope] = (*now, limit)
+        return _sudo_password_cache[scope]
 
 
 def _set_cached_sudo_password(password: str) -> None:
     """Persist a sudo password for the current scope ("" drops the entry)."""
     scope = _get_sudo_password_cache_scope()
+    limit = _sudo_cache_seconds() if password else 0.0
     with _sudo_password_cache_lock:
         if password:
             _sudo_password_cache[scope] = password
+            _sudo_password_last_used[scope] = (time.monotonic(), time.time(), limit)
         else:
             _sudo_password_cache.pop(scope, None)
 
@@ -78,6 +124,7 @@ def forget_session_sudo_password(session_key: str) -> None:
     prompt promises it for the session only, and the process outlives the session."""
     with _sudo_password_cache_lock:
         _sudo_password_cache.pop(f"session:{session_key}", None)
+        _sudo_password_last_used.pop(f"session:{session_key}", None)
 
 
 def _reset_cached_sudo_passwords() -> None:

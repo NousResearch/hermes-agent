@@ -31,9 +31,10 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import redact_phone
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
-from tools.audio_container import CONTAINER_TO_EXT, sniff_container
+from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from plugins.platforms.signal.rpc import SIGNAL_MAX_ATTACHMENT_SIZE, post_rpc
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -44,7 +45,6 @@ from utils import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
 
-SIGNAL_MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024  # 100 MB
 MAX_MESSAGE_LENGTH = 8000  # Signal message size limit
 SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
@@ -72,7 +72,7 @@ def _parse_comma_list(value: str) -> list[str]:
 
 def _guess_extension(data: bytes) -> str:
     """Guess file extension from magic bytes. WEBP is claimed before the shared audio/AV sniffer
-    (it shares RIFF with WAVE); tools/audio_container.py owns MP3-vs-ADTS-AAC disambiguation."""
+    (it shares RIFF with WAVE); speech/audio_container.py owns MP3-vs-ADTS-AAC disambiguation."""
     for magic, ext in _MAGIC_EXTENSIONS:
         if data.startswith(magic):
             return ext
@@ -208,6 +208,10 @@ class SignalAdapter(BasePlatformAdapter):
         self._running = False
         self._last_sse_activity = 0.0
         self._sse_response: Optional[httpx.Response] = None
+        # signal-cli >= 0.14.x tags each SSE event with an ``id:`` and replays the events after a
+        # reconnect's ``Last-Event-ID`` from its in-memory buffer; older daemons send no id.
+        self._last_event_id: Optional[str] = None
+        self._pending_event_id: Optional[str] = None
         self._account_normalized = self.account.strip()
         # Recently sent timestamps filter echo-backs (Note to Self / linked-device sync-sents); LRU + TTL
         # so a pending echo in a chatty group isn't evicted by many outbounds.
@@ -285,6 +289,9 @@ class SignalAdapter(BasePlatformAdapter):
         """Dispatch one SSE line; keepalive comments (":") count as activity so the health monitor stays quiet."""
         if line.startswith(":"):
             self._last_sse_activity = time.time()
+        elif line.startswith("id:"):
+            # The id precedes its data line; it becomes the resume point only once that event ran.
+            self._pending_event_id = line[3:].strip() or None
         elif line.startswith("data:") and (data_str := line[5:].strip()):
             self._last_sse_activity = time.time()
             try:
@@ -293,6 +300,8 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.debug("Signal SSE: invalid JSON: %s", data_str[:100])
             except Exception:
                 logger.exception("Signal SSE: error handling event")
+            if self._pending_event_id:
+                self._last_event_id, self._pending_event_id = self._pending_event_id, None
 
     async def _sse_listener(self) -> None:
         """Listen for SSE events from signal-cli daemon, reconnecting with jittered backoff."""
@@ -301,8 +310,11 @@ class SignalAdapter(BasePlatformAdapter):
         while self._running:
             try:
                 logger.debug("Signal SSE: connecting to %s", url)
-                async with self.client.stream("GET", url, headers={"Accept": "text/event-stream"},
-                                              timeout=None) as response:
+                headers = {"Accept": "text/event-stream"}
+                if self._last_event_id:  # resume: the daemon first replays what arrived while we were away
+                    headers["Last-Event-ID"] = self._last_event_id
+                self._pending_event_id = None  # an id whose data line never arrived is not consumed
+                async with self.client.stream("GET", url, headers=headers, timeout=None) as response:
                     self._sse_response = response
                     backoff = SSE_RETRY_DELAY_INITIAL  # Reset on successful connection
                     self._last_sse_activity = time.time()
@@ -456,26 +468,39 @@ class SignalAdapter(BasePlatformAdapter):
         quote_data = data_message.get("quote") or {}
         reply_to_id = str(quote_data.get("id")) if quote_data.get("id") else None
         reply_to_author = self._extract_quote_author(quote_data)
+        source = self.build_source(
+            chat_id=chat_id, chat_name=group_info.get("groupName") if group_info else sender_name,
+            chat_type="group" if is_group else "dm", user_id=sender,
+            user_name=sender_name or sender, user_id_alt=sender_uuid if sender_uuid else None,
+            chat_id_alt=group_id if is_group else None)
         attachments_data = data_message.get("attachments", [])
         media_urls, media_types = [], []
-        if attachments_data and not getattr(self, "ignore_attachments", False):
-            media_urls, media_types = await self._collect_attachments(attachments_data)
+        # The fetch copies a sender-chosen file into Hermes' cache (AAC is remuxed through ffmpeg): only the
+        # gateway's explicit True permits it (dm_allow_from misses pairing and global allowlists). signal-cli
+        # has already stored it unless its daemon runs with --ignore-attachments. The text still dispatches so
+        # the runner applies denial/pairing.
+        if attachments_data:
+            # source.is_bot (bot_users) so a peer bot gets the gateway's bot verdict (loop-guard cooldown).
+            if await authorization_ready(self) and self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
+                media_urls, media_types = await self._collect_attachments(attachments_data)
+            else:
+                logger.debug("Signal: skipping attachments for unauthorized sender %s", redact_phone(sender))
         # Skip contentless envelopes (profile key updates, empty messages) that still carry a
         # dataMessage wrapper — otherwise msg='' triggers a full agent turn.
         if (not text or not text.strip()) and not media_urls:
             logger.debug("Signal: skipping contentless envelope from %s (%d attachments)", redact_phone(sender),
                          len(media_urls) if media_urls else 0)
             return
-        source = self.build_source(
-            chat_id=chat_id, chat_name=group_info.get("groupName") if group_info else sender_name,
-            chat_type="group" if is_group else "dm", user_id=sender,
-            user_name=sender_name or sender, user_id_alt=sender_uuid if sender_uuid else None,
-            chat_id_alt=group_id if is_group else None)
         # First matching MIME prefix wins; everything else (application/*, text/*, unknown) is a DOCUMENT
         # so run.py's document-context injection surfaces the cached path.
         msg_type = MessageType.TEXT if not media_types else next(
             (mt for prefix, mt in _MEDIA_TYPE_BY_MIME_PREFIX if any(m.startswith(prefix) for m in media_types)),
             MessageType.DOCUMENT)
+        # signal-cli >= 0.14.8 says which attachment is a recorded voice note; an older one never does,
+        # so audio stays VOICE (speech-to-text) unless every audio attachment is marked a plain file.
+        audio_atts = [a for a in attachments_data if str(a.get("contentType") or "").startswith("audio/")]
+        if msg_type == MessageType.VOICE and audio_atts and all(a.get("isVoiceNote") is False for a in audio_atts):
+            msg_type = MessageType.AUDIO
         ts_ms = envelope_data.get("timestamp", 0)  # milliseconds since epoch
         timestamp = datetime.now(tz=UTC)
         if ts_ms:
@@ -608,9 +633,7 @@ class SignalAdapter(BasePlatformAdapter):
                    "id": rpc_id if rpc_id is not None else f"{method}_{int(time.time() * 1000)}"}
         fail_level = logging.WARNING if log_failures else logging.DEBUG
         try:
-            resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
+            data = await post_rpc(self.client, self.http_url, payload, timeout)
             if "error" in data:
                 err = data["error"]
                 if raise_on_rate_limit and _is_signal_rate_limit_error(err):
@@ -743,8 +766,10 @@ class SignalAdapter(BasePlatformAdapter):
             recent.popitem(last=False)
 
     def _consume_sent_timestamp(self, ts) -> bool:
-        """Pop a timestamp if it matches one we sent. Returns True on echo."""
-        return bool(ts) and self._recent_sent_timestamps.pop(ts, None) is not None
+        """True for the echo of a message we sent. A replay after a reconnect can bring one back past the
+        recent map's TTL, so the longer-lived sent-message record counts too."""
+        return bool(ts) and (self._recent_sent_timestamps.pop(ts, None) is not None
+                             or str(ts) in self._sent_message_timestamps)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """Typing indicator (called every ~2s by base.py's ``_keep_typing``). Only the first consecutive
@@ -953,26 +978,35 @@ class SignalAdapter(BasePlatformAdapter):
         return (raw["sender"], raw["timestamp_ms"]) if ok else None
 
     def _reactions_enabled(self, event: MessageEvent = None) -> bool:
-        """SIGNAL_REACTIONS env gate, then the DM allowlist: reactions fire before run.py's auth gate,
-        so an unauthorized contact's 👀 would otherwise reveal a listening bot."""
+        """SIGNAL_REACTIONS env gate, then the DM allowlist and the gateway's own authorization check:
+        reactions fire before run.py's auth gate, so an unauthorized contact's 👀 would otherwise reveal
+        a listening bot. The default "*" allowlist defers to GATEWAY_ALLOWED_USERS / pairing."""
         if str(_sig_secret("SIGNAL_REACTIONS", "true")).lower() in {"false", "0", "no"}:
             return False
-        sender = getattr(getattr(event, "source", None), "user_id", None) if event is not None else None
-        return not (sender and "*" not in self.dm_allow_from and sender not in self.dm_allow_from)
+        source = getattr(event, "source", None)
+        sender = getattr(source, "user_id", None)
+        if not sender:
+            return True
+        if "*" not in self.dm_allow_from and sender not in self.dm_allow_from:
+            return False
+        return self._is_sender_authorized(sender, source.chat_type, source.chat_id,
+                                          is_bot=bool(getattr(source, "is_bot", False))) is not False
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         """React with 👀 when processing begins."""
         if self._reactions_enabled(event) and (target := self._extract_reaction_target(event)):
-            await self.send_reaction(event.source.chat_id, "👀", *target)
+            event._signal_eyes_sent = await self.send_reaction(event.source.chat_id, "👀", *target)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
-        """Swap 👀 for ✅/❌; on CANCELLED the 👀 stays to keep reflecting "in progress" (matches Telegram)."""
-        if outcome == ProcessingOutcome.CANCELLED or not self._reactions_enabled(event):
+        """Swap 👀 for ✅/❌; on CANCELLED the 👀 stays to keep reflecting "in progress" (matches Telegram).
+        Keyed on the 👀 actually sent: the gateway check can flip mid-turn (the message that trips a bot's
+        loop-guard budget passes it at start), so re-asking it here would strand that 👀."""
+        if outcome == ProcessingOutcome.CANCELLED or not getattr(event, "_signal_eyes_sent", False):
             return
         if not (target := self._extract_reaction_target(event)):
             return
         await self.remove_reaction(event.source.chat_id, *target)
-        if emoji := _OUTCOME_REACTION.get(outcome):
+        if self._reactions_enabled(event) and (emoji := _OUTCOME_REACTION.get(outcome)):
             await self.send_reaction(event.source.chat_id, emoji, *target)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:

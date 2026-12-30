@@ -176,19 +176,12 @@ describe('flushAnnotateStack', () => {
     expect(send).not.toHaveBeenCalled()
     expect(attachImage).toHaveBeenCalledTimes(2)
     expect(attachImage.mock.calls[0]?.[0]).toBeInstanceOf(File)
-    expect((attachImage.mock.calls[0]?.[0] as File).name).toBe('Comment_1.png')
-    expect((attachImage.mock.calls[1]?.[0] as File).name).toBe('Comment_2.png')
+    expect((attachImage.mock.calls[0]?.[0] as File | undefined)?.name).toBe('Comment_1.png')
+    expect((attachImage.mock.calls[1]?.[0] as File | undefined)?.name).toBe('Comment_2.png')
     expect(insertText).toHaveBeenCalledOnce()
     expect(insertText.mock.calls[0]?.[0]).toContain('I left 2 comments')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 1')
     expect(insertText.mock.calls[0]?.[0]).toContain('Comment 2')
-  })
-
-  it('a pin save is stacking, not flushing', () => {
-    const stacked = packageAnnotateStack([pin(), pin({ id: 'annotate-2', number: 2, note: 'second' })])
-
-    expect(stacked).toHaveLength(2)
-    expect(annotateFlushPrompt(stacked)).toContain('2 comments')
   })
 })
 

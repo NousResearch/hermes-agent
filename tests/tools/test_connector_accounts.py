@@ -21,9 +21,9 @@ from tools.connectors.tool import manage_connections
 
 @pytest.fixture(autouse=True)
 def _clean_live():
-    live.reset_for_tests()
+    live._open.clear()
     yield
-    live.reset_for_tests()
+    live._open.clear()
 
 
 class _Response:
@@ -50,7 +50,7 @@ class _ExecuteTransport:
 
 
 def test_the_account_a_call_ran_under_reaches_the_model_on_both_dispatch_paths(monkeypatch):
-    import model_tools
+    from tools import calls as call_path
     from tools.connectors.gateway import bridge, config
     from tools.registry import invalidate_check_fn_cache
 
@@ -63,11 +63,11 @@ def test_the_account_a_call_ran_under_reaches_the_model_on_both_dispatch_paths(m
     kwargs = dict(enabled_toolsets=["connections"], session_id="s", skip_pre_tool_call_hook=True,
                   skip_tool_request_middleware=True, skip_tool_execution_middleware=True)
 
-    single = json.loads(model_tools.handle_function_call(
+    single = json.loads(call_path.handle_function_call(
         "connectors__gmail__FETCH_EMAILS", {"connector_alias": "work"}, **kwargs))
     assert single["account"] == "work"
 
-    batch = json.loads(model_tools.handle_function_call("tool_call", {"calls": [
+    batch = json.loads(call_path.handle_function_call("tool_call", {"calls": [
         {"name": "connectors__gmail__FETCH_EMAILS", "arguments": {"connector_alias": "home"}},
         {"name": "connectors__gmail__FETCH_EMAILS", "arguments": {}},
     ]}, **kwargs))

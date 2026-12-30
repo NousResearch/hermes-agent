@@ -45,11 +45,19 @@ export function resolveUpdaterMechanism(facts: MechanismFacts): UpdaterMechanism
   return facts.platform === 'win32' ? 'windows-handoff' : 'posix-handoff'
 }
 
+export type PrestageState = 'idle' | 'staging' | 'ready' | 'failed'
+
 /** The status shape main.ts already sends over `hermes:updates:check`. */
 export interface UpdaterStatusWire {
   supported: boolean
   mechanism?: UpdaterMechanism
   updateAvailable?: boolean
+  /** Version already downloaded/staged in the background and ready for immediate restart. */
+  preparedVersion?: string
+  /** Current background pre-stage lifecycle state for packaged updates. */
+  prestageStatus?: PrestageState
+  /** True when the active strategy supports background pre-download/pre-stage. */
+  prestageSupported?: boolean
   branch?: string
   currentBranch?: string
   reason?: string
@@ -64,6 +72,8 @@ export interface UpdaterStatusWire {
   channelSelectable?: boolean
   retirement?: ChannelRetirementStatus
   latestTag?: string | null
+  /** GitHub release tag for patch-notes lookup when distinct from native latestTag (e.g. MSIX quad or vX.Y.Z+canary.*). */
+  releaseTag?: string | null
   targetSha?: string
   commits?: { sha: string; summary: string; author: string; at: number }[]
   dirty?: boolean
@@ -82,12 +92,26 @@ export interface UpdaterApplyResultWire {
   command?: string
   hermesRoot?: string
   handedOff?: boolean
-  updater?: string
+  updater?: string | null
   [key: string]: unknown
+}
+
+export interface UpdaterApplyOptions {
+  /** The user has seen what the install waits for, and goes ahead. */
+  confirmActiveWork?: boolean
+  /** Set by main for metrics only: `fetch` as a download starts, `prepare` once it is downloaded, `install` once Hermes stopped for the installer. */
+  onStep?: (step: 'fetch' | 'prepare' | 'install') => void
 }
 
 export interface UpdaterStrategy {
   readonly mechanism: UpdaterMechanism
+  readonly canPrestage?: boolean
   check(opts?: { force?: boolean }): Promise<UpdaterStatusWire>
-  apply(): Promise<UpdaterApplyResultWire>
+  apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire>
+  /** Download and stage an available update quietly while the app keeps running. */
+  prepare?(): Promise<{ version: string } | null>
+  /** Version currently staged in memory/cache and ready for immediate restart, if any. */
+  preparedVersion?(): string | undefined
+  /** What will keep Hermes closed until it finishes, when this update installs only after that. */
+  activeWork?(): Promise<readonly unknown[]>
 }

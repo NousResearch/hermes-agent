@@ -1,7 +1,7 @@
 import type { SubagentStatus } from '@hermes/shared/gateway-events'
+import type { SpawnTreeLoadResponse } from '@hermes/shared/gateway-types'
 import { atom } from 'nanostores'
 
-import type { SpawnTreeLoadResponse } from '../gatewayTypes.js'
 import type { SubagentProgress } from '../types.js'
 
 export interface SpawnSnapshot {
@@ -132,7 +132,6 @@ function normaliseSubagent(raw: unknown): SubagentProgress {
 
   return {
     apiCalls: n(o.apiCalls),
-    costUsd: n(o.costUsd),
     depth: typeof o.depth === 'number' ? o.depth : 0,
     durationSeconds: n(o.durationSeconds),
     filesRead: arr<string>(o.filesRead),

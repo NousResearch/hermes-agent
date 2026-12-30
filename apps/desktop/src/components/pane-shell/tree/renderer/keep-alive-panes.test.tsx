@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createElement, useEffect } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
@@ -8,6 +9,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
 import { group, type LayoutNode, split } from '../model'
+import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '../parked-panes'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
@@ -19,6 +21,7 @@ import {
   $treePaneEpochs,
   reloadTreePane
 } from '../store'
+import { $routeCollapsedPanes } from '../store-route-collapse'
 
 import { snapshotZones } from './drag-session'
 
@@ -130,6 +133,7 @@ beforeEach(() => {
   $hiddenTreePanes.set(new Set())
   $dismissedPanes.set(new Set())
   $collapsedTreeSides.set(new Set())
+  $routeCollapsedPanes.set(new Set())
   $treePaneEpochs.set({})
   $narrowViewport.set(false)
   disconnected.length = 0
@@ -187,6 +191,77 @@ it('keeps a live body continuously connected across replacement IDs, ancestry an
   expect(mounts.get('live')).toBe(1)
   expect(unmounts.get('live') ?? 0).toBe(0)
   expect(disconnected).not.toContain(page)
+})
+
+it('starts only the body asked for off screen, hidden and laid out, and shows that same body later', () => {
+  setTreePaneParked('restored', true)
+  registerPane('restored')
+  startTreePaneOffscreen('live')
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(group(['plain'], { id: 'chat' }))
+  render(<LayoutTreeRoot />)
+
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  expect(page.dataset.visible).toBe('false')
+  expect(host.hasAttribute('inert')).toBe(true)
+  expect(host.style.width).toContain('1280px')
+  // A restored tab parked before it was ever shown still waits to be shown.
+  expect(guest('restored')).toBeNull()
+
+  act(() => setTreePaneParked('live', false))
+  setTree(group(['live'], { id: 'shown' }))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(mounts.get('live')).toBe(1)
+  act(() => setTreePaneParked('restored', false))
+})
+
+it('starts a docked body behind another tab, and keeps it laid out until it is shown', () => {
+  registerPane('files', false)
+  registerPane('live')
+  setTree(group(['files', 'live'], { active: 'files', id: 'side' }))
+  render(<LayoutTreeRoot />)
+  expect(guest()).toBeNull()
+
+  act(() => startTreePaneBody('live'))
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  // The slot reports itself again when the panel changes; still never shown.
+  setTree(group(['files', 'live', 'extra'], { active: 'files', id: 'side-2' }))
+  expect(page.dataset.visible).toBe('false')
+  expect(host.style.width).toContain('1280px')
+
+  setTree(group(['files', 'live'], { active: 'live', id: 'side-2' }))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(mounts.get('live')).toBe(1)
+  act(() => setTreePaneParked('live', false))
+})
+
+it('marks a hidden keep-alive host with data-pane-hidden and clears it when active', () => {
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'live' }))
+  render(<LayoutTreeRoot />)
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+
+  // Active: no marker, no inert — CSS pauses nothing and the hidden-pane
+  // document lookups may see this pane's surface.
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+  expect(host.hasAttribute('inert')).toBe(false)
+
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'plain' }))
+  expect(guest()).toBe(page)
+  expect(host.hasAttribute('data-pane-hidden')).toBe(true)
+  expect(host.hasAttribute('inert')).toBe(true)
+
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'live' }))
+  expect(guest()).toBe(page)
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+  expect(host.hasAttribute('inert')).toBe(false)
 })
 
 // `inert` does not move focus off an element that already holds it: a hidden
@@ -252,7 +327,7 @@ it('gates hidden side guests without mounting never-activated tabs or disconnect
   )
   setTree(split('row', [group(['workspace']), group(['live', 'background'], { id: 'side' })]))
   $collapsedTreeSides.set(new Set(['right']))
-  render(<LayoutTreeRoot />)
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
   expect(guest()).toBeNull()
   act(() => $collapsedTreeSides.set(new Set()))
   const page = guest()!
@@ -266,6 +341,34 @@ it('gates hidden side guests without mounting never-activated tabs or disconnect
   expect(guest()).toBe(page)
   expect(page.dataset.visible).toBe('true')
   expect(disconnected).not.toContain(page)
+})
+
+it('hides a live guest whose zone the route collapses, keeping it connected for the way back', () => {
+  registerPane('live')
+  disposers.push(
+    registry.register({
+      area: 'panes',
+      id: 'workspace',
+      data: { placement: 'main' },
+      render: () => <div />
+    })
+  )
+  setTree(split('row', [group(['workspace']), group(['live'], { id: 'side' })]))
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
+  const page = guest()!
+  expect(page.dataset.visible).toBe('true')
+
+  // A page: the zone is display:none but its slot stays mounted, so the host must hide itself.
+  act(() => $routeCollapsedPanes.set(new Set(['live'])))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('false')
+  expect(page.closest('[data-pane-hidden]')?.hasAttribute('inert')).toBe(true)
+
+  act(() => $routeCollapsedPanes.set(new Set()))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(disconnected).not.toContain(page)
+  expect(unmounts.get('live') ?? 0).toBe(0)
 })
 
 it('routes DOM group targeting to the new zone without adding duplicate drop zones', () => {
@@ -359,7 +462,7 @@ it('uses the same live guest when a collapsible pane moves into the narrow overl
   registerPane('live', true, { collapsible: true, placement: 'right' })
   registerPane('workspace', false, { placement: 'main' })
   setTree(split('row', [group(['workspace']), group(['live'], { id: 'side' })]))
-  render(<LayoutTreeRoot />)
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
   const page = guest()!
   act(() => $narrowViewport.set(true))
   expect(guest()).toBe(page)

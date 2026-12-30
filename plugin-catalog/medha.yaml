@@ -1,0 +1,21 @@
+name: medha
+title: Medha
+repo: https://github.com/BorjaIP/medha
+subdir: hermes
+sha: 8583c7b170d49d6bbc1ae4e3094aace5d8f12dd1
+version: "0.3.0"
+description: "The board is for the human, the receipts are for the agent. Medha keeps your tasks in the Obsidian vault you already have, as Markdown, and records in every closed task which agent closed it, in which session and with what result. Adds medha_list, medha_add, medha_start, medha_done and medha_status so an agent can read the board, append a task, start it, close it with its receipt, scoped by project or by the repository it is working in. Writes are serialised by a lock the plugin takes itself. No database, no service, no LLM calls. Disclosure — reads and writes the medha/ folder of the Obsidian vault named in ~/.config/medha/config.md (shared by every Hermes profile), keeps a write-lock directory under ~/.local/state/medha/locks, and when given a repository path runs `git remote get-url origin` there to match it to a project; nothing leaves the machine and no network call is made."
+maintainer: BorjaIP
+tier: community
+category: automation
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/BorjaIP/medha/tree/8583c7b170d49d6bbc1ae4e3094aace5d8f12dd1/hermes#readme
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "One vault at a time: the plugin works on the vault named in ~/.config/medha/config.md (or MEDHA_VAULT). A second vault means editing that file, because guessing which vault you meant is worse than asking."
+capabilities:
+  provides_tools: [medha_list, medha_add, medha_start, medha_done, medha_status]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

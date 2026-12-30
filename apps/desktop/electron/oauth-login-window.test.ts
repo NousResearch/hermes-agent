@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { OauthLoginFlights } from './oauth-login-flights'
 import { type OauthLoginWindowLike, startOauthLoginWindow } from './oauth-login-window'
+import { adoptShellPreference } from './shell-wording'
+import { SHELL_CHOICE_KEY } from './window-chrome'
 
 const GATEWAY = 'https://fedora.example.ts.net'
 
@@ -78,6 +80,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  adoptShellPreference(null)
 })
 
 test('an unattended sign-in never shows its window and gives up after the deadline', async () => {
@@ -159,6 +162,7 @@ test('a foreground silent sign-in reveals itself when auto-SSO does not finish',
 })
 
 test('an interactive sign-in opens visible on the provider chooser', () => {
+  adoptShellPreference({ [SHELL_CHOICE_KEY]: 'false' })
   const h = harness()
 
   h.start({ silent: false, background: false })

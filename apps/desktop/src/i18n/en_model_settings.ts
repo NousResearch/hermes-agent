@@ -1,4 +1,5 @@
 import { enAuxTasks } from './en_aux_tasks'
+import { enDelegationRouting } from './en_delegation_routing'
 import type { ModelSettingsTranslations } from './types_model_settings'
 
 export const enModelSettings: ModelSettingsTranslations = {
@@ -48,7 +49,7 @@ export const enModelSettings: ModelSettingsTranslations = {
   followTask: task => `Follow ${task}`,
   providerDefault: '(provider default)',
   fallbackAdd: 'Add fallback',
-  fallbackEmpty: 'No fallback models — the default model is used unless it fails.',
+  fallbackEmpty: 'No fallback models — the main model is used unless it fails.',
   notInCatalog: "isn't in this provider's model list — calls may fall back to a backup.",
   moaTitle: 'Mixture of Agents',
   moaPreset: 'Preset',
@@ -57,6 +58,8 @@ export const enModelSettings: ModelSettingsTranslations = {
   moaAggregator: 'Aggregator',
   moaAggregatorBilled: 'acting model · billed for the run',
   moaReferenceHint: 'advises once per turn by default',
+  moaNotConnected: 'Not connected',
+  moaOpenProviders: 'Open Providers',
   tasks: enAuxTasks,
   subagents: {
     inherit: 'Inherit from main agent',
@@ -73,6 +76,7 @@ export const enModelSettings: ModelSettingsTranslations = {
       'A direct endpoint is active and takes precedence over the saved provider. Its endpoint and credentials are kept while this mode is selected.',
     directClear: 'Applying this route clears the direct endpoint and its stored key. Other request settings are kept.',
     catalogFailed: 'Model catalog unavailable. Enter a provider and model manually, or retry.',
-    draftHint: 'Changes stay local until applied.'
+    draftHint: 'Changes stay local until applied.',
+    routing: enDelegationRouting
   }
 }

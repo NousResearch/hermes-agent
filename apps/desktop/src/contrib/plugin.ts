@@ -29,13 +29,19 @@ import { $petActive } from '@/store/pet'
 import { clearPetMessages, type PetSayOptions, sayPetMessage } from '@/store/pet-plugin-messages'
 
 import { type GatewayEventListener, onGatewayEvent } from './events'
+import { createPluginFiles, type PluginFiles } from './plugin-files'
+import { createPluginPreview, type PluginPreview } from './plugin-preview'
+import { type PluginRequestHandler, registerPluginRequestHandler } from './plugin-requests'
 import { $pluginRecords } from './plugins-store'
 import { registry } from './registry'
 import { type PluginSettingsPage, settingsPageContribution } from './settings-pages'
 
-export type { PluginSettingsPage, PluginSettingsSubpage } from './settings-pages'
+export type { PluginFileEntry, PluginFiles, PluginFilesResult, PluginFolder } from './plugin-files'
+export type { PluginPreview } from './plugin-preview'
+export type { PluginRequest, PluginRequestDeclined, PluginRequestHandler } from './plugin-requests'
 import type { Contribution } from './types'
 
+export type { PluginSettingsPage, PluginSettingsSubpage } from './settings-pages'
 export type { PluginRestOptions } from '@/hermes'
 export type { HermesOpenTarget } from '@/lib/hermes-open-target'
 export type { PluginAppActionId, PluginAppActionInfo, PluginRunActionResult } from '@/lib/keybinds/plugin-actions'
@@ -129,6 +135,12 @@ export interface PluginContext {
    *  callback) can never outlive the plugin the way a bare `host.onEvent`
    *  there would. */
   onEvent: (type: string, listener: GatewayEventListener) => () => void
+  /** Answer this plugin's own Python half: its `ctx.request_client(session_id,
+   *  name, payload)` waits on the value `handler` returns (or resolves). Every
+   *  window viewing the chat receives the request; a window that is not the
+   *  place to act returns `request.decline()`. Tracked like `onEvent`.
+   *  Feature-detect on older hosts: `typeof ctx.onRequest === 'function'`. */
+  onRequest: (name: string, handler: PluginRequestHandler) => () => void
   /** Scoped timers: cleared when the plugin unloads/reloads/disables, so a
    *  poller cannot outlive the plugin the way a bare `setInterval` does (the
    *  host never sees a bare global — it is the author's leak). Each returns
@@ -171,8 +183,18 @@ export interface PluginContext {
   runAction: (id: PluginAppActionId) => PluginRunActionResult
   /** The actions `runAction` accepts, with their localized labels. */
   listActions: () => PluginAppActionInfo[]
+  /** Run JavaScript in the preview Browser page. Closed unless the plugin
+   *  declares `capabilities: ['preview.executeJavaScript']`, and even then
+   *  the app asks the user once per page origin before anything runs.
+   *  Feature-detect on older hosts: `ctx.preview?.executeJavaScript`. */
+  preview: PluginPreview
   /** Plugin-scoped persistence. */
   storage: PluginStorage
+  /** Folder-scoped file access: this plugin's own data folder plus folders
+   *  the user grants it through the app's picker, by relative path. The app
+   *  checks every call; nothing outside those folders (or inside Hermes'
+   *  own data) is reachable. Feature-detect on older hosts: `ctx.files?.…`. */
+  files: PluginFiles
   /** Plugin-scoped i18n: ship + register locale bundles under this plugin,
    *  resolved against the app's active locale — no core `en.ts` edit. */
   i18n: PluginI18n
@@ -189,6 +211,10 @@ export interface HermesPlugin {
    *  for opt-in plugins: they inventory in Capabilities ▸ Plugins, off until the
    *  user flips the switch. */
   defaultEnabled?: boolean
+  /** Sensitive doors this plugin uses, declared up front so the app can show
+   *  them and gate them. Today: `'preview.executeJavaScript'` (`ctx.preview`).
+   *  A door the plugin did not declare refuses every call. */
+  capabilities?: readonly string[]
   /** Called once at load; wire contributions through `ctx`. */
   register: (ctx: PluginContext) => void
 }
@@ -343,9 +369,21 @@ function createPluginLifetime(track: (dispose: () => void) => () => void) {
   }
 }
 
+/** The declared capabilities of a plugin export, strings only. */
+export function declaredCapabilities(plugin: Pick<HermesPlugin, 'capabilities'>): string[] {
+  return Array.isArray(plugin.capabilities)
+    ? plugin.capabilities.filter((entry): entry is string => typeof entry === 'string')
+    : []
+}
+
 /** Build the scoped context handed to a plugin's `register`. `onDispose`
- *  receives every registration's disposer (the loader's unload/reload hook). */
-export function createPluginContext(pluginId: string, onDispose?: (dispose: () => void) => void): PluginContext {
+ *  receives every registration's disposer (the loader's unload/reload hook);
+ *  `capabilities` is what the plugin declared (`declaredCapabilities`). */
+export function createPluginContext(
+  pluginId: string,
+  onDispose?: (dispose: () => void) => void,
+  capabilities: readonly string[] = []
+): PluginContext {
   const source = `plugin:${pluginId}`
   const scope = (c: PluginContribution): Contribution => ({ ...c, id: `${pluginId}:${c.id}`, source })
 
@@ -362,6 +400,7 @@ export function createPluginContext(pluginId: string, onDispose?: (dispose: () =
     registerSettingsPage: page => track(registry.register(scope(settingsPageContribution(page)))),
     onDispose: fn => void track(fn),
     onEvent: (type, listener) => track(onGatewayEvent(type, listener)),
+    onRequest: (name, handler) => track(registerPluginRequestHandler(pluginId, name, handler)),
     ...createPluginLifetime(track),
     rest: <T>(path: string, opts?: PluginRestOptions) => pluginRest<T>(pluginId, path, opts),
     socket: (path, onMessage) => track(pluginSocket(pluginId, path, onMessage)),
@@ -369,7 +408,9 @@ export function createPluginContext(pluginId: string, onDispose?: (dispose: () =
     pet: createPluginPet(pluginId, track),
     runAction: id => runPluginAppAction(pluginId, id),
     listActions: listPluginAppActions,
+    preview: createPluginPreview(pluginId, capabilities),
     storage: createPluginStorage(pluginId),
+    files: createPluginFiles(pluginId),
     i18n: createPluginI18n(pluginId, track)
   }
 }

@@ -7,6 +7,13 @@ export interface NoticeTranslations {
     message: (reason: string) => string
   }
 
+  /** "Discard unsaved changes?" for closing a file preview holding a draft. */
+  previewDraft: {
+    discardTitle: string
+    discardBody: (label: string) => string
+    discardConfirm: string
+  }
+
   butterbar: {
     goTo: (index: number, total: number) => string
     legal: { before: string; terms: string; between: string; privacy: string; after: string }
@@ -15,6 +22,8 @@ export interface NoticeTranslations {
   promptNotices: {
     /** An explicit retry of a send whose identityless (legacy) acknowledgement was lost. */
     legacySendUnconfirmed: string
+    /** An interrupted send restored as a draft: its attachments did not outlive the page. */
+    restoredDraftAttachmentsDropped: string
     /** reload.mcp left the chat's servers as they were: a turn was running or waiting. */
     mcpReloadDeferred: string
     /** A reloaded MCP server the chat does not run (no_mcp, an explicit pick, a platform allowlist). */
@@ -32,6 +41,8 @@ export interface NoticeTranslations {
 
   /** Once per computer, after a timed sleep interrupted a turn with keep-awake off. */
   keepAwakeOffer: { title: string; message: string; action: string }
+  /** The sign-in offer after apps connect on the free tier without the welcome trial. */
+  connectorOffer: { heading: string; body: string }
 }
 
 export interface SessionCommandNotices {
@@ -45,6 +56,8 @@ export interface SessionCommandNotices {
   busy: (command: string) => string
   /** The same refusal while another writer holds the compression lock: Stop does not end it, so wait. */
   busyCompressing: (command: string) => string
+  titleSet: (title: string, queued: boolean) => string
+  titleCleared: string
   steerUsage: string
   steerQueued: (preview: string) => string
   steerNoActiveTurn: (preview: string) => string

@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools import wake_word
+from speech.wake_word import listener as wake_word
 from tui_gateway import server
 
 

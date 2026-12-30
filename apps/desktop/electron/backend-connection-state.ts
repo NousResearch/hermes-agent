@@ -1,6 +1,7 @@
 export type BackendConnectionAttempt<TConnection> = {
   generation: number
   promise: Promise<TConnection> | null
+  signal: AbortSignal
 }
 
 export type BackendProcessOwner<TProcess> = {
@@ -36,6 +37,7 @@ export interface BackendConnectionState<TProcess, TConnection> {
 
 export function createBackendConnectionState<TProcess, TConnection>(): BackendConnectionState<TProcess, TConnection> {
   let generation = 0
+  let lifetime = new AbortController()
   let process: TProcess | null = null
   let promise: Promise<TConnection> | null = null
   let pendingPromise: Promise<TConnection> | null = null
@@ -43,10 +45,13 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
 
   function invalidate(): TProcess | null {
     const currentProcess = process
+    const previous = lifetime
+    lifetime = new AbortController()
     generation += 1
     process = null
     promise = null
     pendingPromise = null
+    previous.abort()
 
     return currentProcess
   }
@@ -57,7 +62,7 @@ export function createBackendConnectionState<TProcess, TConnection>(): BackendCo
         throw new Error('The previous backend has not stopped. Retry its shutdown before starting a replacement.')
       }
 
-      return { generation, promise: null }
+      return { generation, promise: null, signal: lifetime.signal }
     },
 
     setPromise(attempt: BackendConnectionAttempt<TConnection>, nextPromise: Promise<TConnection>): boolean {

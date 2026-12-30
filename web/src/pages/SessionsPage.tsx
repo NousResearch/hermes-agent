@@ -159,7 +159,7 @@ function ToolCallBlock({
 
 // Context-compaction handoff blocks are persisted as ``role="user"`` or
 // ``role="assistant"`` with content starting with one of these prefixes —
-// they're metadata inserted by ``agent/context_compressor.py``, NOT real
+// they're metadata inserted by ``agent/compaction/context_compressor.py``, NOT real
 // turns the user typed or the model replied with. Rendering them with
 // the same styling as regular messages confuses operators scrolling the
 // session timeline (#29824 — "WebUI can show context compaction block
@@ -169,7 +169,7 @@ function ToolCallBlock({
 //
 // Keep these prefixes (and the END marker below) in sync with
 // ``SUMMARY_PREFIX`` / ``LEGACY_SUMMARY_PREFIX`` and the
-// merge-into-tail marker in ``agent/context_compressor.py``.
+// merge-into-tail marker in ``agent/compaction/context_compressor.py``.
 const COMPACTION_PREFIXES = [
   "[CONTEXT COMPACTION — REFERENCE ONLY]",
   "[CONTEXT COMPACTION - REFERENCE ONLY]",
@@ -198,8 +198,8 @@ interface CompactionSplit {
 function splitCompactionContent(content: string): CompactionSplit | null {
   const head = content.trimStart();
   if (!COMPACTION_PREFIXES.some((p) => head.startsWith(p))) return null;
-  const markerIdx = content.indexOf(COMPACTION_END_MARKER);
-  if (markerIdx < 0) {
+  const markerIdx = content.indexOf("\n\n" + COMPACTION_END_MARKER) + 2; // behind a blank line; a quote stays data (#165277)
+  if (markerIdx === 1) {
     return { summary: content, remainder: "" };
   }
   return {
@@ -256,7 +256,7 @@ function MessageBubble({
 
   // When a compaction handoff is merged into the front of the first
   // tail message (the compressor's double-collision path —
-  // ``_merge_summary_into_tail`` in ``agent/context_compressor.py``),
+  // ``_merge_summary_into_tail`` in ``agent/compaction/context_compressor.py``),
   // the message we received is ``[CONTEXT COMPACTION ...] + END_MARKER
   // + <original assistant reply>``. We split it back into two visual
   // rows here so the operator's actual answer survives as a readable
@@ -932,7 +932,7 @@ export default function SessionsPage() {
     };
   }, [loading, setAfterTitle, total]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setEnd(
       <Button
         outlined

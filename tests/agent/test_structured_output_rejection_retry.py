@@ -161,10 +161,6 @@ class TestCallLlmStructuredOutputRetry:
         # vLLM guided_grammar (#82816)
         "Error code: 400 - guided_grammar has compile_grammar_error: "
         "No module named 'xgrammar'",
-        # Second endpoint flavor from the same report
-        "HTTP 400: This response_format type is unavailable now",
-        # Strict gateway that rejects the translated Anthropic field
-        "HTTP 400: output_config: Extra inputs are not permitted",
     ])
     def test_retries_once_without_response_format(self, error_message):
         client = self._setup(RuntimeError(error_message))

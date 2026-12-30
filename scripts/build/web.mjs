@@ -4,11 +4,11 @@ import { cpSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { frontendArgs, isMain, productOutput, repoRoot, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isMain, precompress, productOutput, repoRoot, withProduct, workspaceTool } from './frontend-common.mjs'
 import { recordProduct, buildInputs } from './freshness.mjs'
 
 // --- Bounded build (#63338) -------------------------------------------------
-// `npm run build` drives Vite 8's Rust-native bundler (Rolldown), whose rayon
+// `pnpm run build` drives Vite 8's Rust-native bundler (Rolldown), whose rayon
 // thread pool saturates every CPU on small hosts (200%+ `top` readings, OOMs
 // and frozen SSH sessions on 2–4 vCPU VPS boxes). Vite exposes no worker knob,
 // but Rolldown's native binding honours RAYON_NUM_THREADS, and V8's heap is
@@ -142,6 +142,7 @@ export async function buildWeb(options) {
       build: { outDir: product, emptyOutDir: true }
     })
     if (!existsSync(path.join(product, 'index.html'))) throw new Error('Web build did not produce index.html')
+    await precompress(product)
     recordProduct({ source, product: 'web', out: product, inputs })
   }, { source })
   return { out, index: path.join(out, 'index.html') }

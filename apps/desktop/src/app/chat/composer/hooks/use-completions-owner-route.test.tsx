@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesGateway } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import type * as GatewayStore from '@/store/gateway'
-import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { $newChatRoute } from '@/store/profile'
+import {
+  $currentCwd,
+  $currentCwdExplicit,
+  _resetSessionOwnerHintsForTests,
+  setSessionOwnerHint
+} from '@/store/session'
 
 import { useAtCompletions } from './use-at-completions'
 import { useSlashCompletions } from './use-slash-completions'
@@ -77,6 +83,9 @@ afterEach(() => {
   cleanup()
   queryClient.clear()
   _resetSessionOwnerHintsForTests()
+  $newChatRoute.set(null)
+  $currentCwd.set('')
+  $currentCwdExplicit.set(false)
   routed.requestGatewayForAgent.mockReset()
 })
 
@@ -90,7 +99,7 @@ describe('composer completions route to the session owner', () => {
     const api: { search?: Search } = {}
 
     function Probe() {
-      api.search = useSlashCompletions({ gateway, sessionId: SESSION }).adapter.search
+      api.search = useSlashCompletions({ gateway, sessionId: SESSION }).adapter?.search
 
       return null
     }
@@ -112,6 +121,61 @@ describe('composer completions route to the session owner', () => {
     })
   })
 
+  it('asks for an unsent chat’s files with the agent, machine and folder its Send creates with', async () => {
+    const gateway = ambientGateway()
+    const api: { search?: Search } = {}
+    $newChatRoute.set({ connectionId: 'studio', profile: 'research', targetProfile: 'writer' })
+    $currentCwd.set('/default-project')
+    $currentCwdExplicit.set(false)
+
+    function Probe() {
+      api.search = useAtCompletions({ cwd: '/chip', gateway, sessionId: null }).adapter?.search
+
+      return null
+    }
+
+    render(<Probe />)
+
+    const asked = async () => {
+      await settle(api, 'no')
+
+      return routed.requestGatewayForAgent.mock.lastCall!
+    }
+
+    const inherited = await asked()
+    act(() => $currentCwdExplicit.set(true))
+    const picked = await asked()
+
+    for (const [call, explicit] of [
+      [inherited, false],
+      [picked, true]
+    ] as const) {
+      expect(call).toEqual([
+        'studio',
+        'research',
+        'complete.path',
+        { cwd: '/default-project', cwd_explicit: explicit, draft: true, profile: 'writer', word: '@no' }
+      ])
+    }
+
+    // A backend predating the fields cannot be told the folder was picked, so it is not asked again
+    // for a named agent: it could list the agent's own folder instead.
+    routed.requestGatewayForAgent.mockClear()
+    routed.requestGatewayForAgent.mockRejectedValue(new Error('invalid_params'))
+    await settle(api, 'other')
+    expect(routed.requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    expect(gateway.request).not.toHaveBeenCalled()
+
+    // An inherited folder means the same thing there, so that backend still answers.
+    act(() => $currentCwdExplicit.set(false))
+    await settle(api, 'third')
+    expect(routed.requestGatewayForAgent.mock.lastCall![3]).toEqual({
+      cwd: '/default-project',
+      profile: 'writer',
+      word: '@third'
+    })
+  })
+
   it('does not replay an ambient answer once the session owner resolves', async () => {
     // Before the owner hint lands the lookup rides the ambient socket (completions
     // are advisory). That answer is the launch profile's catalog; it must not be
@@ -128,7 +192,7 @@ describe('composer completions route to the session owner', () => {
     const api: { search?: Search } = {}
 
     function Probe() {
-      api.search = useSlashCompletions({ gateway, sessionId: SESSION }).adapter.search
+      api.search = useSlashCompletions({ gateway, sessionId: SESSION }).adapter?.search
 
       return null
     }
@@ -160,7 +224,7 @@ describe('composer completions route to the session owner', () => {
     const api: { search?: Search } = {}
 
     function Probe() {
-      api.search = useAtCompletions({ cwd: '/repo', gateway, sessionId: SESSION }).adapter.search
+      api.search = useAtCompletions({ cwd: '/repo', gateway, sessionId: SESSION }).adapter?.search
 
       return null
     }

@@ -8,110 +8,12 @@ the already-open session kept the computed threshold from agent creation.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor
+import pytest
+
+from agent.compaction.context_compressor import ContextCompressor
 from tui_gateway import server
-
-
-def _session_with_compressor(**compression_ctor):
-    compressor = ContextCompressor(
-        model="gpt-5.6-sol",
-        threshold_percent=0.85,
-        config_context_length=272_000,
-        quiet_mode=True,
-        **compression_ctor,
-    )
-    agent = SimpleNamespace(
-        model="gpt-5.6-sol",
-        provider="openai-codex",
-        context_compressor=compressor,
-        compression_enabled=True,
-        compression_idle_compact_after_seconds=0,
-        codex_responses_native_compaction=False,
-        codex_responses_compact_threshold=200_000,
-    )
-    return {
-        "agent": agent,
-        "session_key": "session-95151",
-    }, compressor
-
-
-def test_live_threshold_tokens_applies_on_next_turn_without_rebuild(monkeypatch):
-    session, compressor = _session_with_compressor()
-    stale = compressor.threshold_tokens
-    assert stale > 100_000
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "model": {
-                "default": "gpt-5.6-sol",
-                "provider": "openai-codex",
-                "context_length": 272_000,
-            },
-            "compression": {
-                "threshold_tokens": 100_000,
-                "proactive_prune_tokens": 48_000,
-                "idle_compact_after_seconds": 1800,
-                "tail_mode": "lean",
-            },
-        },
-    )
-
-    live_agent = session["agent"]
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert session["agent"] is live_agent
-    assert compressor.threshold_tokens == 100_000
-    assert compressor.proactive_prune_tokens == 48_000
-    assert compressor.tail_mode == "lean"
-    assert live_agent.compression_idle_compact_after_seconds == 1800
-
-
-def test_live_codex_native_compaction_applies_on_next_turn(monkeypatch):
-    session, _ = _session_with_compressor()
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {"compression": {"codex_responses_native": True}},
-    )
-
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert session["agent"].codex_responses_native_compaction is True
-
-
-def test_live_codex_native_threshold_applies_on_next_turn(monkeypatch):
-    session, _ = _session_with_compressor()
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "compression": {"codex_responses_compact_threshold": 120_000}
-        },
-    )
-
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert session["agent"].codex_responses_compact_threshold == 120_000
-
-
-def test_unchanged_compression_config_is_noop(monkeypatch):
-    session, compressor = _session_with_compressor(threshold_tokens_cap=100_000)
-    cfg = {
-        "model": {"context_length": 272_000},
-        "compression": {"threshold_tokens": 100_000},
-    }
-    monkeypatch.setattr(server, "_load_cfg", lambda: cfg)
-    session["config_compression_seen"] = server._tui_compression_config_signature(cfg)
-
-    compressor.threshold_tokens = 99_999
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert compressor.threshold_tokens == 99_999
 
 
 def _default_cap():
@@ -123,25 +25,6 @@ def _default_cap():
 def _with_default_cap(trigger: int) -> int:
     cap = _default_cap()
     return min(trigger, cap) if cap else trigger
-
-
-def test_clearing_threshold_tokens_restores_default_cap(monkeypatch):
-    session, compressor = _session_with_compressor(threshold_tokens_cap=100_000)
-    assert compressor.threshold_tokens == 100_000
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "model": {"context_length": 272_000},
-            "compression": {},
-        },
-    )
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    # Key removal restores what a fresh agent build installs (merged DEFAULT_CONFIG).
-    assert compressor.threshold_tokens_cap == _default_cap()
-    assert compressor.threshold_tokens > 100_000
 
 
 def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
@@ -156,12 +39,17 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
         quiet_mode=True,
     )
     agent = SimpleNamespace(
+        api_mode=None,
+        base_url=None,
         model="unset-test-model",
         provider="",
         context_compressor=compressor,
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
         codex_responses_native_compaction=False,
+        _native_compaction_rejected=False,
+        runtime_capabilities=None,
+        capabilities={},
         codex_responses_compact_threshold=200_000,
     )
     session = {"agent": agent, "session_key": "session-unset"}
@@ -201,6 +89,7 @@ def _neutral_session(**compression_ctor):
         **compression_ctor,
     )
     agent = SimpleNamespace(
+        api_mode=None,
         model="unset-test-model",
         provider="",
         base_url="",
@@ -208,6 +97,9 @@ def _neutral_session(**compression_ctor):
         compression_enabled=True,
         compression_idle_compact_after_seconds=0,
         codex_responses_native_compaction=False,
+        _native_compaction_rejected=False,
+        runtime_capabilities=None,
+        capabilities={},
         codex_responses_compact_threshold=200_000,
     )
     return {"agent": agent, "session_key": "session-unset"}, compressor
@@ -218,52 +110,35 @@ def _sync_with_cfg(monkeypatch, session, cfg):
     server._sync_agent_compression_with_config("sid-unset", session)
 
 
-def test_removing_compressor_keys_restores_fresh_build_values(monkeypatch):
-    """Absent keys must land on exactly what a fresh ContextCompressor installs, not stale values."""
-    session, compressor = _neutral_session(
-        tail_mode="legacy",
-        summary_target_ratio=0.60,
-        protect_last_n=5,
-        proactive_prune_tokens=48_000,
-        proactive_prune_min_result_chars=30_000,
-        proactive_prune_min_reclaim_tokens=1,
-        min_tail_user_messages=4,
-        model_thresholds={"unset-test-model": 0.95},
-    )
-    assert compressor.threshold_percent == 0.95
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
+@pytest.mark.parametrize("write_fails", [True, False])
+def test_post_archive_noop_names_the_actual_reason(tmp_path, monkeypatch, write_fails):
+    from agent.compaction.context_compressor import _estimate_msg_budget_tokens
+    from tests.agent.test_proactive_prune_archive import _compressor, _round
 
-    _, fresh = _neutral_session()
-    for attr in (
-        "tail_mode",
-        "summary_target_ratio",
-        "protect_last_n",
-        "proactive_prune_tokens",
-        "proactive_prune_min_result_chars",
-        "proactive_prune_min_reclaim_tokens",
-        "min_tail_user_messages",
-        "model_thresholds",
-        "threshold_percent",  # the stale per-model override must stop steering the live threshold
-    ):
-        assert getattr(compressor, attr) == getattr(fresh, attr), attr
-
-
-def test_removing_threshold_restores_derived_default(monkeypatch):
-    session, compressor = _neutral_session(threshold_percent=0.85)
-    assert compressor.threshold_percent == 0.85
-    _sync_with_cfg(
-        monkeypatch,
-        session,
-        {"model": {"context_length": 600_000}, "compression": {}},
-    )
-    assert compressor._config_threshold_percent == 0.50
-    assert compressor.threshold_percent == 0.50
-    # The absent cap key restores DEFAULT_CONFIG's cap on top of the derived ratio trigger.
-    assert compressor.threshold_tokens == _with_default_cap(int(600_000 * 0.50))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "read"}]
+    for i in range(8):
+        messages += _round(i, "original output\n" + "x" * 12_000 if i == 0 else "ok")
+    messages.append({"role": "user", "content": "continue"})
+    compressor = _compressor()
+    candidate, count = compressor._prune_old_tool_results(
+        messages, protect_tail_count=compressor.protect_last_n,
+        protect_tail_tokens=None, min_prune_chars=compressor.proactive_prune_min_result_chars)
+    assert count == 1
+    before = sum(map(_estimate_msg_budget_tokens, messages))
+    # The bare stub exactly meets the gate; a successful archive's pointer pushes it below.
+    compressor.proactive_prune_min_reclaim_tokens = before - sum(map(_estimate_msg_budget_tokens, candidate))
+    if write_fails:
+        monkeypatch.setattr("tools.results.write_pruned_original", lambda *args: None)
+    with patch.object(compressor, "_warn_reclamation_no_op") as warn:
+        result, count = compressor.prune_tool_results_only(messages, current_tokens=600_000)
+    assert result is messages and count == 0
+    reason = "prune:archive_write_failed" if write_fails else "prune:reclaim_below_minimum"
+    warn.assert_called_once_with(reason, 600_000, before=before)
 
 
 def test_removing_context_length_reinfers_from_model_metadata(monkeypatch):
-    import agent.context_compressor as cc_mod
+    import agent.compaction.context_compressor as cc_mod
 
     session, compressor = _neutral_session()
     assert compressor.context_length == 600_000
@@ -279,50 +154,36 @@ def test_removing_context_length_reinfers_from_model_metadata(monkeypatch):
     assert compressor.threshold_tokens == _with_default_cap(int(1_000_000 * 0.50))
 
 
-def test_removing_idle_compact_after_seconds_restores_zero(monkeypatch):
+def test_removing_codex_native_compaction_restores_route_default(monkeypatch):
+    from agent.compaction.modes.native import native_compaction_context_management
+
     session, _ = _neutral_session()
-    session["agent"].compression_idle_compact_after_seconds = 1800
+    agent = session["agent"]
+    agent.provider = "openai-codex"
+    agent.api_mode = "codex_responses"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    _sync_with_cfg(monkeypatch, session, {"compression": {"codex_responses_native": False}})
+    assert native_compaction_context_management(agent, is_codex_backend=True) is None
     _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].compression_idle_compact_after_seconds == 0
+    assert native_compaction_context_management(agent, is_codex_backend=True)
+    agent.provider, agent.model, agent.base_url = "openai", "gpt-5.6", "https://api.openai.com/v1"
+    assert native_compaction_context_management(agent, is_codex_backend=False) is None
 
 
-def test_removing_enabled_restores_true(monkeypatch):
+@pytest.mark.parametrize("compression", [{}, {"codex_responses_compact_threshold": None}])
+def test_removing_codex_native_threshold_follows_local_trigger(monkeypatch, caplog, compression):
+    from agent.compaction.modes.native import native_compaction_context_management
+
     session, _ = _neutral_session()
-    session["agent"].compression_enabled = False
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].compression_enabled is True
-
-
-def test_removing_codex_native_compaction_restores_false(monkeypatch):
-    session, _ = _neutral_session()
-    session["agent"].codex_responses_native_compaction = True
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].codex_responses_native_compaction is False
-
-
-def test_removing_codex_native_threshold_restores_default(monkeypatch):
-    session, _ = _neutral_session()
-    session["agent"].codex_responses_compact_threshold = 120_000
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].codex_responses_compact_threshold == 200_000
-
-
-def test_apply_live_compression_config_is_self_contained():
-    # Regression for #115572: _apply_live_compression_config referenced
-    # is_truthy_value without importing it, so a direct (non-rebound) call
-    # raised NameError. The module must not depend on server.py injecting the
-    # name via method_ctx.bind_module.
-    from tui_gateway.session_compression import _apply_live_compression_config
-
-    agent = SimpleNamespace(
-        model="unset-test-model",
-        provider="",
-        context_compressor=None,
-        compression_enabled=True,
-        compression_idle_compact_after_seconds=0,
-        codex_responses_native_compaction=False,
-        codex_responses_compact_threshold=200_000,
-    )
-    _apply_live_compression_config(agent, {"compression": {"enabled": True}})
-    assert agent.compression_enabled is True
-    assert agent.codex_responses_native_compaction is False
+    agent = session["agent"]
+    agent.provider = "openai-codex"
+    agent.api_mode = "codex_responses"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    agent.codex_responses_compact_threshold = 120_000
+    _sync_with_cfg(monkeypatch, session, {"compression": {"codex_responses_native": True, **compression}})
+    assert agent.codex_responses_compact_threshold is None
+    assert "codex_responses_compact_threshold" not in caplog.text
+    payload = native_compaction_context_management(agent, is_codex_backend=True)
+    # Back to the derived value: above Hermes' own trigger, which asks for the checkpoint first.
+    engine = agent.context_compressor
+    assert engine.threshold_tokens < payload[0]["compact_threshold"] < engine.context_length

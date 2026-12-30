@@ -51,20 +51,27 @@ class ProxyStreamEnding:
 
     def __init__(self) -> None:
         self.cause = ""
+        self.pieces, self.from_hermes = 0, False
 
-    def note(self, frame: dict) -> None:
+    def note(self, frame: dict, content: Any) -> None:
         """Read one stream frame. A length stop also carries an ``error``, but its text is the reply."""
+        self.pieces += bool(content)
         choices, error = frame.get("choices"), frame.get("error")
         finish = choices[0].get("finish_reason") if choices else "error" if error else None
         if finish in ("error", "cancelled"):
             message = error.get("message") if isinstance(error, dict) else error
             self.cause = str(message or f"no details sent (finish_reason={finish})")
+            self.from_hermes = "hermes" in frame
 
-    def settle(self, text: str, proxy: str) -> dict[str, Any]:
-        """Log the cause for the operator and return the turn result's ``proxy_error``."""
+    def settle(self, text: str, cut_off: str, proxy: str) -> dict[str, Any]:
+        """Log the cause for the operator and return the turn result's ``proxy_error`` and, when the stream
+        failed or was ``cut_off``, the model's ``answer_text``. A remote Hermes that failed before it streamed
+        anything sends its own failure copy as one content frame: that is not an answer."""
         if self.cause:
             logger.warning("Proxy stream from %s ended in an error: %s", proxy, self.cause[:500])
-        return {"proxy_error": bool(self.cause) or not text}
+        runtime_text = bool(self.cause) and (self.cause in text or (self.from_hermes and self.pieces == 1))
+        kept = {"answer_text": text} if (self.cause or cut_off) and not runtime_text else {}
+        return {"proxy_error": bool(self.cause) or not text, **kept}
 
 
 def is_exhausted_empty_terminal(result: dict, text: str) -> bool:
@@ -118,7 +125,8 @@ def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
     exact attachment-tag suffix the runner auto-appended (``auto_media_suffix``, recorded at append
     time): it is split off by that provenance before classifying, so a runtime notice stays one under
     an attachment, and kept so the files are still delivered. A bot gets no runtime copy (a failed
-    turn's attachments are dropped too, as on every failed turn), a GitHub PR one neutral line instead; a human
+    turn's attachments are dropped too, as on every failed turn), a GitHub PR one neutral line instead,
+    after what the model wrote before the run failed (``answer_text``); a human
     gets the localized empty-turn notice. The agent result is never changed.
     """
     media = str(result.get("auto_media_suffix") or "")
@@ -127,7 +135,11 @@ def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
     else:
         media = ""
     if text.strip() and (public := public_failure_notice()):
-        return (public, "") if _public_runtime_copy(result, text) else (text, media)
+        from agent.turn_failure_copy import without_stream_notices
+        if written := without_stream_notices(str(result.get("answer_text") or "").strip()):
+            return f"{written}\n\n{public}", ""
+        text = without_stream_notices(text)
+        return (public, "") if not text or _public_runtime_copy(result, text) else (text, media)
     if runtime_copy_withheld(source, result, text):
         return "", "" if result.get("failed") else media
     if media:

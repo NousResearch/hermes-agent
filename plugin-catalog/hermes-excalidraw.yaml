@@ -1,0 +1,22 @@
+name: hermes-excalidraw
+title: Inline Excalidraw
+repo: https://github.com/SirEdvin/hermes-excalidraw
+sha: 98860d6d572fe3d71808d792e42d3962913ee61d
+version: "0.4.0"
+requires_hermes: ">=1.1.2"
+maintainer: SirEdvin
+tier: community
+category: desktop
+description: "View and edit Excalidraw diagrams in Hermes chat. Pan, zoom or download a snapshot, or send an edit back as a separate revision for the agent to compare. Snapshots persist in the active profile beyond chat deletion. Optional PNG previews run Node and Chromium locally."
+docs_url: https://github.com/SirEdvin/hermes-excalidraw/blob/98860d6d572fe3d71808d792e42d3962913ee61d/README.md
+image: https://raw.githubusercontent.com/SirEdvin/hermes-excalidraw/92d74f2f3c64c9386677113ab330caefd191ec6f/docs/marketplace/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/SirEdvin/hermes-excalidraw/92d74f2f3c64c9386677113ab330caefd191ec6f/docs/marketplace/viewer.png
+  - https://raw.githubusercontent.com/SirEdvin/hermes-excalidraw/92d74f2f3c64c9386677113ab330caefd191ec6f/docs/marketplace/editor.png
+capabilities:
+  provides_tools:
+    - excalidraw_get
+    - excalidraw_publish
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

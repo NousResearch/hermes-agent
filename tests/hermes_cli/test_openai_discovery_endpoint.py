@@ -19,6 +19,9 @@ Contracts pinned here:
 
 from __future__ import annotations
 
+from io import BytesIO
+from secrets import token_hex
+from types import SimpleNamespace
 from unittest.mock import patch as mock_patch
 
 import pytest
@@ -151,3 +154,52 @@ class TestRegionalCatalogFiltering:
         ):
             ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
         assert ids == self._RAW_DUMP
+
+
+def _add_local_openai_key(tmp_path, monkeypatch, base_url):
+    from hermes_cli.auth_commands import auth_add_command
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    (tmp_path / "config.yaml").write_text(
+        f"model:\n  provider: openai-api\n  base_url: {base_url}\n", encoding="utf-8"
+    )
+    key = token_hex(24)
+    auth_add_command(SimpleNamespace(
+        provider="openai-api", api_key=key, auth_type="api-key", label="catalog"
+    ))
+    return key
+
+
+class TestManualPoolCatalog:
+    def test_local_manual_key_queries_canonical_catalog(self, tmp_path, monkeypatch):
+        from agent.runtime_scope import bind_profile_scope
+
+        key = _add_local_openai_key(tmp_path, monkeypatch, "https://api.openai.com/v1")
+        auth = tmp_path / "auth.json"
+        before = auth.read_bytes()
+        response = BytesIO(b'{"data": [{"id": "gpt-5.4"}, {"id": "whisper-1"}]}')
+        # Like model.options, bind the launch profile. Its secret mapping has no foreign-home stamp.
+        with (
+            bind_profile_scope(tmp_path, hydrate_secrets=False),
+            mock_patch.object(models_mod, "_urlopen_model_catalog_request", return_value=response) as opener,
+        ):
+            ids = models_mod.provider_model_ids("openai-api", force_refresh=True)
+
+        assert opener.call_count == 1
+        request = opener.call_args.args[0]
+        assert request.get_method() == "GET"
+        assert request.full_url == "https://api.openai.com/v1/models"
+        assert request.get_header("Authorization") == f"Bearer {key}"
+        assert ids == ["gpt-5.4"]
+        assert auth.read_bytes() == before
+
+    def test_canonical_env_url_does_not_override_relay_for_pool(self, tmp_path, monkeypatch):
+        _add_local_openai_key(tmp_path, monkeypatch, "https://relay.test/v1")
+        monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+        with mock_patch.object(models_mod, "_urlopen_model_catalog_request") as opener:
+            models_mod.provider_model_ids("openai-api", force_refresh=True)
+        opener.assert_not_called()

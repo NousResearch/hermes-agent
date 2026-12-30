@@ -99,13 +99,28 @@ describe('model route dialog: Fallback models', () => {
   it.each([
     ['redesign', true],
     ['classic', false]
-  ])('has its heading, count and description in the %s shell', (_shell, redesign) => {
+  ])('renders standard bordered form controls with no nested page card in the %s shell', (_shell, redesign) => {
     $shellChoice.set(redesign)
     mount({ ...BASE, fallback_providers: [SOL, QWEN] })
 
-    expect(
-      globalThis.document.querySelector('[data-slot="route-fallbacks"] [data-slot="portal-section"]') !== null
-    ).toBe(redesign)
+    const root = globalThis.document.querySelector('[data-slot="route-fallbacks"]')
+    expect(root).not.toBeNull()
+    expect(root?.querySelector('[data-slot="portal-section"]')).toBeNull()
+    expect(root?.querySelector('[data-slot="portal-card"]')).toBeNull()
+    expect(root?.querySelector('.fallback-models-card')).toBeNull()
+
+    const primaryProvider = globalThis.document.getElementById('delegation-route-provider')
+    const fallbackProvider = screen.getByRole('combobox', { name: 'Fallback 1 Provider' })
+    const fallbackModel = screen.getByRole('combobox', { name: 'Fallback 1 Model' })
+
+    expect(primaryProvider?.classList.contains('desktop-input-chrome')).toBe(true)
+    expect(fallbackProvider.classList.contains('desktop-input-chrome')).toBe(true)
+    expect(fallbackModel.classList.contains('desktop-input-chrome')).toBe(true)
+    expect(fallbackProvider.classList.contains('fallback-models-select')).toBe(false)
+    expect(fallbackModel.classList.contains('fallback-models-select')).toBe(false)
+    expect(fallbackProvider.getAttribute('data-field-size')).toBe(primaryProvider?.getAttribute('data-field-size'))
+    expect(fallbackModel.getAttribute('data-field-size')).toBe(primaryProvider?.getAttribute('data-field-size'))
+
     expect(section().getAllByRole('heading', { name: 'Fallback models' })).toHaveLength(1)
     expect(section().getByText('2 configured')).toBeTruthy()
     expect(section().getByText(/Backup provider and model pairs/)).toBeTruthy()
@@ -198,14 +213,16 @@ describe('model route dialog: Fallback models', () => {
     expect((await save(onSave)).fallback_providers).toEqual([SOL])
   })
 
-  it('removes a row without submitting the form', async () => {
+  it('adds and removes a row without submitting the form', async () => {
     const { onSave } = mount({ ...BASE, fallback_providers: [SOL, QWEN] })
     const submit = vi.fn()
     globalThis.document.querySelector('[data-slot="delegation-route-dialog"] form')!.addEventListener('submit', submit)
 
+    add()
+    expect(removeButtons()).toHaveLength(3)
     fireEvent.click(removeButtons()[0])
 
-    expect(removeButtons()).toHaveLength(1)
+    expect(removeButtons()).toHaveLength(2)
     expect(submit).not.toHaveBeenCalled()
     expect(onSave).not.toHaveBeenCalled()
   })

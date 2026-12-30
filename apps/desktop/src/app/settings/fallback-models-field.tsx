@@ -85,6 +85,24 @@ function endpointKey(url: unknown): string {
   return typeof url === 'string' ? url.trim().replace(/\/+$/, '').toLowerCase() : ''
 }
 
+const ROW_LAYOUT = {
+  card: {
+    row: 'fallback-models-row flex items-center gap-2',
+    provider: 'fallback-models-select min-w-24 flex-1 [&_[data-slot=select-value]]:truncate',
+    model: 'fallback-models-select min-w-0 grow-0 basis-44 [&_[data-slot=select-value]]:truncate'
+  },
+  dialog: {
+    row: 'fallback-models-row grid min-w-0 grid-cols-[auto_auto_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2',
+    provider: 'min-w-0 [&_[data-slot=select-value]]:truncate',
+    model: 'min-w-0 [&_[data-slot=select-value]]:truncate'
+  },
+  inline: {
+    row: 'fallback-models-row flex flex-wrap items-center gap-2',
+    provider: 'min-w-36',
+    model: 'min-w-52 flex-1'
+  }
+} as const
+
 /**
  * Structured editor for the top-level `fallback_providers` config list — a
  * chain of `{provider, model}` pairs tried in order when the default model
@@ -112,8 +130,9 @@ export function FallbackModelsField({
   scope?: ProfileScope
   /** False where the card sits in a dialog and must not bleed past the text edge. */
   bleed?: boolean
-  /** `card`: the agent Model page's numbered list card ending in "+ Add fallback" (895:10560). */
-  variant?: 'card' | 'inline'
+  /** `card`: the agent Model page's numbered list card ending in "+ Add fallback" (895:10560).
+   *  `dialog`: bordered form controls aligned in equal columns without a nested page card. */
+  variant?: 'card' | 'dialog' | 'inline'
 }) {
   const { t } = useI18n()
   const m = t.settings.model
@@ -249,9 +268,10 @@ export function FallbackModelsField({
     const providerRow =
       providers.find(provider => provider.slug === entry.provider) ?? findCatalogProvider(providers, entry.provider)
     const isCard = variant === 'card'
+    const layout = ROW_LAYOUT[variant]
 
     return (
-      <div className={cn('fallback-models-row flex items-center gap-2', !isCard && 'flex-wrap')} key={id}>
+      <div className={layout.row} key={id}>
         <div className="fallback-models-stepper" data-slot="fallback-reorder">
           <button
             aria-label={`Move fallback ${index + 1} up`}
@@ -284,10 +304,7 @@ export function FallbackModelsField({
         <Select onValueChange={provider => updateRow(index, { provider, model: '' })} value={entry.provider}>
           <SelectTrigger
             aria-label={`Fallback ${index + 1} ${m.provider}`}
-            className={cn(
-              isCard ? 'fallback-models-select min-w-24 flex-1 [&_[data-slot=select-value]]:truncate' : 'min-w-36',
-              CONTROL_TEXT
-            )}
+            className={cn(layout.provider, CONTROL_TEXT)}
           >
             <SelectValue placeholder={m.provider} />
           </SelectTrigger>
@@ -306,11 +323,7 @@ export function FallbackModelsField({
         ) : null}
         <ModelSelect
           aria-label={`Fallback ${index + 1} ${m.model}`}
-          className={cn(
-            isCard
-              ? 'fallback-models-select min-w-0 grow-0 basis-44 [&_[data-slot=select-value]]:truncate'
-              : 'min-w-52 flex-1'
-          )}
+          className={layout.model}
           models={providerRow?.models ?? []}
           onValueChange={model => updateRow(index, { model })}
           provider={providerRow}
@@ -342,12 +355,14 @@ export function FallbackModelsField({
     )
   }
 
+  const isDialog = variant === 'dialog'
+
   return (
-    <div className="grid w-full gap-1.5">
+    <div className={cn('grid w-full min-w-0', isDialog ? 'gap-2' : 'gap-1.5')}>
       {rows.length === 0 && <p className="text-xs text-muted-foreground">{m.fallbackEmpty}</p>}
       {rows.map(renderRow)}
       <div>
-        <Button onClick={addRow} size="sm" variant="textStrong">
+        <Button onClick={addRow} size="sm" type="button" variant={isDialog ? 'outline' : 'textStrong'}>
           <Plus className="size-3.5" />
           {m.fallbackAdd}
         </Button>

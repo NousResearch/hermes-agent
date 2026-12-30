@@ -345,32 +345,33 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // A file found by its text need not match the search by name, so it can be missing from `rows`.
   const foundFiles = useMemo(() => inside.scan?.hits.map(hit => hit.item) ?? [], [inside.scan])
 
-  // The machine each item came from: a chat copied to another one names the same file, and id, twice.
+  // The machine and profile each item came from: a chat copied to another one names the same file,
+  // and id, twice.
   const machineOf = useMemo(() => {
     const machine = new Map<ArtifactRecord, string>()
 
     for (const chat of Object.values(chats)) {
       for (const item of chat.items) {
-        machine.set(item, chat.connectionId)
+        machine.set(item, `${chat.connectionId ?? ''}\n${chat.profile}`)
       }
     }
 
     return machine
   }, [chats])
   // A refresh replaces the records in `chats`, while a hit keeps the one it was found on; the hit's
-  // own machine keeps the two spelling the same file.
-  const hitMachine = useMemo(() => {
+  // own owner keeps the two spelling the same file.
+  const hitOwner = useMemo(() => {
     const machine = new Map<ArtifactRecord, string>()
 
     for (const hit of inside.scan?.hits ?? []) {
-      machine.set(hit.item, hit.machine)
+      machine.set(hit.item, `${hit.machine}\n${hit.profile}`)
     }
 
     return machine
   }, [inside.scan])
   const itemKey = useCallback(
-    (item: ArtifactRecord) => `${machineOf.get(item) ?? hitMachine.get(item) ?? ''}\n${item.id}`,
-    [hitMachine, machineOf]
+    (item: ArtifactRecord) => `${machineOf.get(item) ?? hitOwner.get(item) ?? ''}\n${item.id}`,
+    [hitOwner, machineOf]
   )
 
   const previewed = usePreviewedItem(preview, images, rows, foundFiles, itemKey)
@@ -392,7 +393,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
   // newest mention of a repeated file, while a filtered source lists its own older mention.
   const stillIndexed =
-    preview === null || Object.values(chats).some(chat => chat.items.some(item => item.id === preview))
+    preview === null || Object.values(chats).some(chat => chat.items.some(item => itemKey(item) === preview))
 
   if (!stillIndexed) {
     closePreview()
@@ -623,7 +624,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           )}
           <LibraryTextResults
             chats={chats}
-            onOpen={item => openItem(item, textHitKey(item))}
+            onOpen={hit => openItem(hit.item, textHitKey(hit))}
             search={inside}
             tab={tab}
           />

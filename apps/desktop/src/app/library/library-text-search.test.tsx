@@ -331,42 +331,45 @@ it("names a local chat's own machine when the window is connected to another one
 })
 
 it('reads a kept hit on its own machine after a refresh replaces the records', () => {
-  const record = (at: number): ArtifactRecord => ({
+  const record = (at: number, profile = 'design'): ArtifactRecord => ({
     href: '',
     id: 'art:/out/notes.md',
     kind: 'file',
     label: 'notes.md',
-    profile: 'design',
+    profile,
     sessionId: 'art',
     sessionTitle: 'Moodboard',
     timestamp: at,
     value: '/out/notes.md'
   })
-  const chat = (connectionId: string): IndexedChat => ({
+  const chat = (connectionId: string, profile = 'design'): IndexedChat => ({
     connectionId,
-    items: [record(1)],
-    key: `${connectionId}:design:art`,
+    items: [record(1, profile)],
+    key: `${connectionId}:${profile}:art`,
     lastActive: 10,
     marker: null,
-    profile: 'design',
+    profile,
     sessionId: 'art',
     title: 'Moodboard',
     updatedAt: 0
   })
-  const chats = { local: chat('local'), studio: chat('studio') }
+  const chats = { local: chat('local'), studio: chat('studio'), second: chat('studio', 'other') }
   const found = { before: '', match: 'Cobalt', after: '' }
   const kept = [
-    { excerpt: found, item: record(0), machine: 'studio' },
-    { excerpt: found, item: record(0), machine: 'gone' }
+    { excerpt: found, item: record(0), machine: 'studio', profile: 'design' },
+    { excerpt: found, item: record(0), machine: 'studio', profile: 'other' },
+    { excerpt: found, item: record(0), machine: 'gone', profile: 'design' }
   ]
 
-  // The other machine also lists that id: only the machine the hit was read from may name it.
-  const [hit] = hitsOnTheirMachines(kept, chats)
+  // The machine and the profile both hold that id: only the owner a hit was read from may name it.
+  const [first, second] = hitsOnTheirMachines(kept, chats)
 
-  expect(kept[0]?.item).not.toBe(hit?.item)
-  expect(hit?.item).toBe(chats.studio.items[0])
-  expect(chatOfItem(chats, hit!.item)?.connectionId).toBe('studio')
-  expect(hitsOnTheirMachines([kept[1]!], chats)).toEqual([])
+  expect(kept[0]?.item).not.toBe(first?.item)
+  expect(first?.item).toBe(chats.studio.items[0])
+  expect(chatOfItem(chats, first!.item)?.connectionId).toBe('studio')
+  expect(second?.item).toBe(chats.second.items[0])
+  expect(chatOfItem(chats, second!.item)?.profile).toBe('other')
+  expect(hitsOnTheirMachines([kept[2]!], chats)).toEqual([])
 })
 
 it('quotes the passage around a match without splitting an emoji', () => {

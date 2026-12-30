@@ -33,6 +33,8 @@ export interface TextHit {
   excerpt: TextExcerpt
   /** The machine the file was read from: a hit outlives the item record a refresh replaces. */
   machine: string
+  /** The profile on that machine: two of them can hold the same copied chat. */
+  profile: string
 }
 
 /** Why a file's text was not (fully) searched. */
@@ -172,7 +174,14 @@ export async function scanTextFiles({ chats, files, onProgress, phrase, signal }
       const outcome = outcomes.get(index)
 
       if (outcome?.excerpt) {
-        progress.hits.push({ excerpt: outcome.excerpt, item, machine: chatOfItem(chats, item)?.connectionId ?? '' })
+        const chat = chatOfItem(chats, item)
+
+        progress.hits.push({
+          excerpt: outcome.excerpt,
+          item,
+          machine: chat?.connectionId ?? '',
+          profile: chat?.profile ?? item.profile ?? ''
+        })
       }
 
       // Not a fallback for a miss: what a file found and what it could not read are both reported.

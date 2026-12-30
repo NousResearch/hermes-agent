@@ -5,20 +5,22 @@ import { Button } from '@/components/ui/button'
 import { PathText } from '@/components/ui/path-text'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 
-import type { ArtifactFilter, ArtifactRecord } from '../artifacts/artifact-utils'
+import type { ArtifactFilter } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem } from './library-actions'
 import { useLibraryTextCopy } from './library-text-copy'
+import type { TextHit } from './library-text-search'
 import type { LibraryTextSearch } from './use-library-text-search'
 
-/** A result's own return key: the same file can also be a row in the list below. */
-export const textHitKey = (item: ArtifactRecord) => `text:${item.id}`
+/** A result's own return key: the same file can also be a row in the list below, and a chat copied to
+ *  another machine or profile lists the same path under the same id there. */
+export const textHitKey = (hit: TextHit) => `text:${hit.machine}\n${hit.profile}\n${hit.item.id}`
 
 interface LibraryTextResultsProps {
   chats: Record<string, IndexedChat>
-  onOpen: (item: ArtifactRecord) => void
+  onOpen: (hit: TextHit) => void
   search: LibraryTextSearch
   tab: ArtifactFilter
 }
@@ -87,24 +89,26 @@ export function LibraryTextResults({ chats, onOpen, search, tab }: LibraryTextRe
       {scan.hits.length > 0 && (
         <PageCard className="library-text-hits">
           <ul>
-            {scan.hits.map(({ excerpt, item }) => (
-              <li key={item.id}>
+            {scan.hits.map(hit => (
+              <li key={textHitKey(hit)}>
                 <button
                   className="library-text-hit"
-                  data-library-id={textHitKey(item)}
-                  onClick={() => onOpen(item)}
+                  data-library-id={textHitKey(hit)}
+                  onClick={() => onOpen(hit)}
                   type="button"
                 >
-                  <span className="library-text-hit-name">{item.label}</span>
+                  <span className="library-text-hit-name">{hit.item.label}</span>
                   <span className="library-text-hit-excerpt" dir="auto">
-                    {excerpt.before}
-                    <mark>{excerpt.match}</mark>
-                    {excerpt.after}
+                    {hit.excerpt.before}
+                    <mark>{hit.excerpt.match}</mark>
+                    {hit.excerpt.after}
                   </span>
                   <span className="library-text-hit-source">
-                    <span className="library-text-hit-chat">{chatOfItem(chats, item)?.title ?? item.sessionTitle}</span>
+                    <span className="library-text-hit-chat">
+                      {chatOfItem(chats, hit.item)?.title ?? hit.item.sessionTitle}
+                    </span>
                     <span aria-hidden>·</span>
-                    <PathText path={item.value} />
+                    <PathText path={hit.item.value} />
                   </span>
                 </button>
               </li>

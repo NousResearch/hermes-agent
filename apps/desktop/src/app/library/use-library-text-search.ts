@@ -9,20 +9,20 @@ import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
 import { isTextFileItem, scanTextFiles, type TextHit, type TextScanProgress } from './library-text-search'
 
-/** The hits named by the records the list holds now, on the machine each was found on: a background
- *  refresh replaces those records, and a hit whose machine no longer lists the file is dropped so it
- *  cannot be pinned on the other machine a copied chat shares its id with. */
+/** The hits named by the records the list holds now, on the machine and profile each was found on: a
+ *  background refresh replaces those records, and a hit whose owner no longer lists the file is
+ *  dropped so it cannot be pinned on another machine or profile the copied chat shares its id with. */
 export function hitsOnTheirMachines(hits: readonly TextHit[], chats: Record<string, IndexedChat>): TextHit[] {
-  const byMachine = new Map<string, ArtifactRecord>()
+  const byOwner = new Map<string, ArtifactRecord>()
 
   for (const chat of Object.values(chats)) {
     for (const item of chat.items) {
-      byMachine.set(`${chat.connectionId ?? ''}\n${item.id}`, item)
+      byOwner.set(`${chat.connectionId ?? ''}\n${chat.profile}\n${item.id}`, item)
     }
   }
 
   return hits.flatMap(hit => {
-    const item = byMachine.get(`${hit.machine}\n${hit.item.id}`)
+    const item = byOwner.get(`${hit.machine}\n${hit.profile}\n${hit.item.id}`)
 
     return item ? [{ ...hit, item }] : []
   })

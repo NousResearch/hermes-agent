@@ -1,0 +1,96 @@
+import type { EditorState } from '@codemirror/state'
+import { EditorView } from '@codemirror/view'
+import { type ReactNode, useCallback, useRef } from 'react'
+
+import {
+  requestComposerAttachText,
+  requestComposerFocus,
+  requestComposerInsert,
+  requestComposerInsertRefs
+} from '@/app/chat/composer/focus'
+import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
+import { shouldConvertPasteToAttachment } from '@/app/chat/composer/large-paste'
+import { registerSelectionSender } from '@/app/chat/composer/selection-chord'
+import { contextPath } from '@/lib/chat-runtime'
+import { $currentCwd } from '@/store/session'
+
+function selectedCode({ doc, selection }: EditorState) {
+  const { from, to } = selection.main
+  const last = doc.lineAt(to)
+  const start = doc.lineAt(from).number
+
+  // Ending at column 0 selects the break before that line, not the line.
+  return { end: to === last.from ? Math.max(start, last.number - 1) : last.number, start, text: doc.sliceString(from, to) }
+}
+
+/** `text` as a fenced block under its file and lines. The fence outgrows any backticks inside. */
+export function codeBlockForChat(path: string, start: number, end: number, text: string): string {
+  const longest = Array.from(text.matchAll(/`+/g)).reduce((most, [run]) => Math.max(most, run.length), 0)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+
+  // The name is in backticks, or a message that starts with `/notes.txt:1` reads as a slash command.
+  return `\`${path}:${end > start ? `${start}-${end}` : start}\`\n${fence}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}`
+}
+
+function sendBlock(block: string): void {
+  if (!shouldConvertPasteToAttachment(block) || !requestComposerAttachText(block)) {
+    requestComposerInsert(block)
+  }
+}
+
+/**
+ * The box around the file editor. ⌘/Ctrl+L in the focused editor sends its selection to the chat. While
+ * the file on disk holds the text, that is the same line reference the read view sends. With unsaved
+ * changes, or a file that changed on disk (`conflict`), it is the text itself, because the agent would
+ * read other text at those lines.
+ */
+export function EditorSelectionToChat({
+  children,
+  conflict,
+  dirty,
+  filePath
+}: {
+  children: ReactNode
+  conflict: boolean
+  dirty: boolean
+  filePath: string
+}) {
+  const latest = useRef({ filePath, unsaved: dirty || conflict })
+  latest.current = { filePath, unsaved: dirty || conflict }
+
+  const rootRef = useCallback((root: HTMLElement | null) => {
+    if (!root) {
+      return
+    }
+
+    return registerSelectionSender(root, () => {
+      const dom = root.querySelector<HTMLElement>('.cm-editor')
+      const view = dom && EditorView.findFromDOM(dom)
+
+      if (!view?.hasFocus || view.state.selection.main.empty) {
+        return null
+      }
+
+      const { filePath: path, unsaved: inline } = latest.current
+      const { end, start, text } = selectedCode(view.state)
+      const cwd = $currentCwd.get()
+      const ref = droppedFileInlineRef({ line: start, lineEnd: end > start ? end : undefined, path }, cwd)
+
+      return () => {
+        if (inline || !ref) {
+          sendBlock(codeBlockForChat(contextPath(path, cwd), start, end, text))
+        } else {
+          requestComposerInsertRefs([ref])
+        }
+
+        requestComposerFocus('active')
+      }
+    })
+  }, [])
+
+  return (
+    <div className="min-h-0 flex-1 overflow-hidden" ref={rootRef}>
+      {children}
+    </div>
+  )
+}

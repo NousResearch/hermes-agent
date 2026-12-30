@@ -30,8 +30,9 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.stubs import elide
+from agent.compaction._tail_limits import MAX_TAIL_MESSAGE_FLOOR as _MAX_TAIL_MESSAGE_FLOOR, lean_trigger_limit
 from agent.compaction.attempt import (
-    lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor, unread_delegation_result_cut,
+    tail_cut_pricer, tail_cut_progress_floor, unread_delegation_result_cut,
 )
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
@@ -83,7 +84,6 @@ _AUTO_FOCUS_MAX_TURNS = 3
 _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
 _ACTIVE_TASK_MAX_CHARS = 1400
-_MAX_TAIL_MESSAGE_FLOOR = 8
 # Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"

@@ -193,6 +193,26 @@ def test_bare_git_commit_aborts_instead_of_opening_the_inherited_editor(tmp_path
         env.cleanup()
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_do_nothing_editor_the_user_set_still_continues_a_rebase(tmp_path, monkeypatch):
+    """``GIT_EDITOR=true`` is how unattended git already runs: ``commit --amend`` must not start failing on it."""
+    from terminal_backends.environment_session_env import noninteractive_git_env
+    from terminal_backends.local import LocalEnvironment
+
+    monkeypatch.setenv("GIT_EDITOR", "true")
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
+    git = "git -c user.email=a@b.invalid -c user.name=a"
+    try:
+        env.execute(f"git init -q; echo x > f; git add f; {git} commit -qm one; echo y > f; git add f")
+        result = env.execute(f"{git} commit --amend -q")
+        assert result["returncode"] == 0, result["output"]
+    finally:
+        env.cleanup()
+    assert noninteractive_git_env({"GIT_EDITOR": "true"})["GIT_EDITOR"] == "true"
+    assert noninteractive_git_env({"GIT_EDITOR": "vim"})["GIT_EDITOR"] == "false"
+
+
 class TestAtomicSnapshotWrite:
     """Regression for #38249: concurrent terminal calls in one session both
     source AND rewrite the shared env snapshot. A non-atomic ``export -p >

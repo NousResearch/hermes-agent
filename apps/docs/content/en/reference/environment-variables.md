@@ -926,7 +926,8 @@ Hermes sets these itself to carry state across a boundary where no `config.yaml`
 Agent shells have no terminal to type into, so Hermes also forces `GIT_EDITOR=false`, `GIT_SEQUENCE_EDITOR=false`,
 `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never` there: a git command that would open an editor or ask for a password
 fails at once with git's own message instead of hanging. Set one on the command itself to override it
-(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). Background processes started with a PTY keep your editor.
+(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). A `GIT_EDITOR` you already set to `true` or `:` is kept, and background
+processes started with a PTY keep your editor.
 
 Terminal session snapshots do not persist injected session/agent attribution
 variables. Hermes supplies the current values for each command; an export

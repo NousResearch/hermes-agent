@@ -211,6 +211,8 @@ describe('ConfigSettings voice providers', () => {
     const none = await fieldCombobox('stt.provider')
     await waitFor(() => expect(none.textContent).toBe('Automatic: nothing ready'))
     expect(await screen.findByText(/No speech-to-text provider can run for this agent yet/)).toBeTruthy()
+    // The setup note names the provider, never its internal hook key.
+    expect(screen.getByText(/one-time install \(Local transcription\)/)).toBeTruthy()
   })
 
   it('names the credential autodetect bills, an off state when STT is disabled, and an unentitled plan', async () => {

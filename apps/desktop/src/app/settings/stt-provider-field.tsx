@@ -302,6 +302,7 @@ function SttProviderSetup({ row, notice, profile, oauthPending, onSignIn, onChan
           fallback={
             <PostSetupRunner
               installed={false}
+              name={row.name}
               onComplete={onChanged}
               postSetupKey={row.post_setup}
               profile={profile}

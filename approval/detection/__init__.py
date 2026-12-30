@@ -10,6 +10,7 @@
 - ``env_split``: the GNU ``env -S`` projection.
 - ``deny_projection``: the executable projections the ``approvals.deny`` matcher reads.
 - ``home_fold``: folds the user home and ``HERMES_HOME`` to ``~/`` and ``~/.hermes/``.
+- ``resolved_paths``: writes out `..` and names relative to a `cd` for the path rules.
 - ``hermes_store``: shell-path patterns for the Hermes home and its protected stores.
 - ``grep_spans``: quoted grep operand spans (inert data, not commands).
 - ``config_set``: the ``hermes config set|unset`` approval-policy pattern.

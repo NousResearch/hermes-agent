@@ -17,6 +17,8 @@ import { useMarketCopy } from './market-copy'
 import { scheduleLabel, useScheduleWords } from './schedule-label'
 
 const ROUTINE = /^routine:([^:]+)(?::(name|delivery|prompt|schedule|add-paused))?$/
+/** How the gateway names a newly required key among the changes. */
+const REQUIRED_KEY = /^required key: (.+)$/
 
 /** One change: what it is about, and what it says. */
 function Change({ title, children }: { title: ReactNode; children: ReactNode }) {
@@ -82,8 +84,11 @@ function RoutineChange({ routine, choices, disabled, onChange }: ChoiceProps & {
     if (field === 'delivery') {
       return deliveryLabel({ deliver: value } as CronJob)
     }
-    // The exact expression stays visible: a friendly label can hide a detail.
-    return field === 'schedule' && value.split(/\s+/).length === 5 ? `${scheduleLabel(value, words)} · ${value}` : value
+    if (field !== 'schedule' || value.split(/\s+/).length !== 5) {
+      return value
+    }
+    const label = scheduleLabel(value, words)
+    return label === words.copy.schedule.custom ? value : label
   }
 
   return (
@@ -177,7 +182,8 @@ function UpdateBody({ update, canApply, requires, choices, disabled, onChange }:
   const label = useItemLabel(update.routineNames)
   const { sourceChange, conflicts, routines = [] } = update
   const described = (id: string) => routines.find(row => row.id === id)
-  const files = update.changes.filter(path => !ROUTINE.test(path))
+  const keys = update.requiredEnv ?? update.changes.flatMap(path => REQUIRED_KEY.exec(path)?.[1] ?? [])
+  const files = update.changes.filter(path => !ROUTINE.test(path) && !REQUIRED_KEY.test(path))
   const lists = {
     // The entries above already show these.
     changes: update.changes.filter(path => {
@@ -214,9 +220,14 @@ function UpdateBody({ update, canApply, requires, choices, disabled, onChange }:
       {routines.map(routine => (
         <RoutineChange choices={choices} disabled={disabled} key={routine.id} onChange={onChange} routine={routine} />
       ))}
-      {requires.length > 0 && (
+      {(keys.length > 0 || requires.length > 0) && (
         <Change title={c.newRequirement}>
           <ul>
+            {keys.map(name => (
+              <li key={name}>
+                <code dir="ltr">{name}</code>
+              </li>
+            ))}
             {requires.map(title => (
               <li key={title}>{title}</li>
             ))}

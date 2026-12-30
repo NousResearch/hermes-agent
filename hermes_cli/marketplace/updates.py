@@ -196,6 +196,7 @@ def preview_market_update(key: str, name: str) -> dict[str, Any] | None:
                 *candidate.preview.changes,
                 *(f"required key: {name}" for name in candidate.needs_env),
             ),
+            "required_env": list(candidate.needs_env),
             "can_apply": candidate.can_apply,
             "plugins": [row.to_dict() for row in candidate.plugins],
         }

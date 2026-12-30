@@ -37,6 +37,8 @@ export interface AppPackUpdate {
   to: string
   reviewId: string
   changes: readonly string[]
+  /** Keys this release newly requires. Older gateways name them only in `changes`. */
+  requiredEnv?: readonly string[]
   preserved: readonly string[]
   conflicts: readonly string[]
   /** Conflicts can be accepted only when the preview explicitly keeps every affected item. */

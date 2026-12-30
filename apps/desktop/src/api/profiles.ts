@@ -258,7 +258,8 @@ export interface CatalogUpdate {
   retired: string[]
   removed_dependencies: string[]
   active_routines: string[]
-  /** Older backends send neither of these. */
+  /** Older backends send none of these three. */
+  required_env?: string[]
   routines?: CatalogRoutineChange[]
   source_change?: { old: string; new: string } | null
   can_apply: boolean

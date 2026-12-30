@@ -872,7 +872,8 @@ class HandoffAndInflightMixin:
         """Keep the in-flight turn actionable after the summary when a steer carries it: the summary prefix says
         to act only on user messages after it, and a steer only refines the ask before it. The ask and every
         steer that no longer stands after the summary are restated together, oldest first, in one frame, so a
-        correction ("do not push") is never dropped while the instruction it corrected comes back.
+        correction ("do not push") is never dropped while the instruction it corrected comes back. Restate
+        repeated requests at their last occurrence so a withdrawn instruction never reads as newer.
 
         Placement, right after the summary and before the kept tail, never touching two user rows: after a
         user-role carrier's end marker; else on a user row directly after the carrier (and its tool results);
@@ -892,7 +893,8 @@ class HandoffAndInflightMixin:
         if carrier_idx < 0:
             return compressed
         present = self._requests_after_summary(compressed, carrier_idx)
-        missing = [unit for unit in dict.fromkeys(turn.units) if unit not in present]
+        newest_first = dict.fromkeys(reversed(turn.units))
+        missing = [unit for unit in reversed(newest_first) if unit not in present]
         if not missing:
             return compressed
         restated = _INFLIGHT_TASK_REPLAY_HEADER + "\n" + "\n\n".join(missing)

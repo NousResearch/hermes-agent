@@ -7,8 +7,8 @@ network call is made.
 1. Every skill a compaction prunes from the middle is named by exactly one ``[SKILL_PRUNED: name]`` marker,
    however many times it was loaded there, with the summary model up or down (deterministic fallback).
 2. When a mid-tool steer carries the active turn, the turn's opening ask and every steer of it stay
-   actionable: each is a user row's own words (as the model reads them) after the summary, once, oldest
-   first, with tool pairs whole and no summary row next to a same-role row.
+   actionable after the summary in last-occurrence order, with tool pairs whole and no summary row
+   next to a same-role row.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,9 +26,14 @@ from hypothesis import strategies as st
 from agent.compaction.stubs import _skill_pruned_marker
 from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, MODEL_ONLY_DISPLAY_METADATA_KEY, TODO_INJECTION_HEADER
 from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.persistence.store import commit_compaction
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
+from persistence.conversation.messages import ConversationRequest
+from persistence_assembly import open_persistence, profile_scope
 from session_rules.turns import _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, COMPRESSED_SUMMARY_METADATA_KEY
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 Row = dict[str, Any]
 
@@ -229,6 +235,60 @@ def _steered_turn(ask: str, steer: str, *, interim: Row | None = None, nudge: Ro
 def _after_summary(rows: list[Row]) -> str:
     newest = max(i for i, row in enumerate(rows) if _is_summary(row))
     return "\n".join(_carried_text(row) for row in rows[newest:] if row.get("role") == "user")
+
+
+def _repeated_steer_turn(ids: _Ids) -> tuple[list[Row], list[str]]:
+    ask, main, dev, last = "Fix the login test.", "Compare with main.", "Compare with dev.", "Put it in a table."
+    rows: list[Row] = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": ask}]
+    for steer in (main, dev, main):
+        rows += [*ids.terminal(3), steer_user_row(steer)]
+    for _ in range(6):
+        rows += ids.terminal(3)
+    rows.append(steer_user_row(last))
+    return rows, [ask, dev, main, last]
+
+
+def test_a_repeated_steer_is_restated_at_its_last_position() -> None:
+    rows, expected = _repeated_steer_turn(_Ids())
+    carried = _after_summary(_compressor(32_000).compress(rows, force=True))
+
+    assert [carried.count(words) for words in expected] == [1] * len(expected)
+    assert sorted(expected, key=carried.index) == expected
+
+
+def test_repeated_steer_order_survives_reopen_and_recompaction(tmp_path: Path) -> None:
+    """A fresh compressor must recover the corrections from the stored replay, not the archived turn."""
+    ids = _Ids()
+    rows, expected = _repeated_steer_turn(ids)
+    system, *first = rows
+    followup = "Keep it short."
+    more = [row for _ in range(8) for row in ids.terminal(3)]
+    more.append(steer_user_row(followup))
+
+    scope = profile_scope(home=tmp_path)
+    replay = ConversationRequest(repair_alternation=True)
+    with open_persistence(scope) as db:
+        sid = seed_session(db, "sid", "cli")
+
+    for additions, order in ((first, expected), (more, [*expected, followup])):
+        with open_persistence(scope) as db:
+            seed_messages(db, sid, *additions)
+            live = [system, *conversation(db, sid, replay)]
+            comp = _compressor(32_000)
+            out = comp.compress(live, force=True)
+            assert comp.compression_count == 1, "a previous summary alone must not satisfy this pass"
+            compacted = [row for row in out if row["role"] != "system"]
+            commit_compaction(None, db, sid, compacted)
+
+        with open_persistence(scope) as db:
+            restored = conversation(db, sid, replay)
+        carried = _after_summary(restored)
+        assert sorted(order, key=carried.rindex) == order
+        assert [(row["message_uid"], row["role"]) for row in restored] == [
+            (row["message_uid"], row["role"]) for row in compacted
+        ]
+        _check_alternation(restored)
+        _check_tool_pairs(restored)
 
 
 _INTERIM_REPLIES = {

@@ -40,11 +40,36 @@
   overflow: clip;
 }
 
-/* A zone's header is the 48px chat bar or a tab row; the zone itself paints the panel surface. */
+/* A zone header is the 48px chat bar or a tab row; the zone itself paints the surface. `container`
+   makes the header the inline-size query container for its own drag square: the content box already
+   excludes the wide trailing padding reserved for Windows/Linux window controls, so a narrow side
+   panel or split pane can hide the reserve instead of overflowing it (HADESK-1367). */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] {
+  container: portal-panel-header / inline-size;
   gap: 0.25rem;
   padding-inline: 0.5rem;
   background-color: transparent;
+}
+
+/* The header's reserved drag square: the width lives here, not in an inline style, so the container
+   query below can drop it when the bar is too narrow. */
+:root[data-shell='portal'] .portal-header-drag-handle {
+  min-inline-size: 3rem;
+}
+
+/* An inline-size under 18rem is a 280px side panel or a narrow right split once the WCO padding is
+   booked: no room left for the 48px square beside the tablist. */
+@container portal-panel-header (max-width: 18rem) {
+  .portal-header-drag-handle {
+    display: none;
+  }
+}
+
+/* The header's reserved window-drag square (HeaderDragReserve, HADESK-1367) keeps the window
+   grabbable when tabs fill the strip. A browser host has no titlebar to drag, so there it would only
+   open a 48px hole in the bar. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-drag-handle {
+  display: none;
 }
 
 /* 1px tab-bar bottom divider (Figma 2366:20737). */
@@ -59,8 +84,7 @@
   -webkit-app-region: no-drag;
 }
 
-/* The columns inside the frame meet square. The tree clips them to the frame's own outer radius
-   (below), so no inner panel carries a corner of its own. */
+/* The columns inside the frame meet square. Only the outer edges follow the frame radius. */
 
 /* ── Workspace frame ── the chat sidebar and the stage (or a page's nav and body), and in developer
    mode the side tool panes, sit in one card on the canvas, the artwork around it (Content
@@ -158,12 +182,103 @@
     box-shadow: var(--portal-shadow-workspace-highlight);
   }
 
-  /* Only the frame rounds: its tree clips every column to the outer 15px corners and carries the
-     1px perimeter stroke (Panels card 2366:20540). */
+  /* Only the frame rounds: keep the 1px perimeter stroke and 15px corners without clipping on this
+     ancestor (Panels card 2366:20540). Chromium's compositor hit-test rejects rounded-corner
+     overflow: clip/hidden ancestors above a scroller and forces a synchronous main-thread hit test
+     (Failed Hit Test) on every GestureScrollBegin; each child [data-tree-group] already clips its
+     own rectangle. */
   :root[data-shell='portal'] [data-slot='layout-tree'] {
-    overflow: clip;
-    border: 1px solid var(--portal-stroke-hairline);
+    --frame-stroke-width: 1px;
+    overflow: visible;
+    border: var(--frame-stroke-width) solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
+  }
+
+  /* Cover the four outer corner spandrels outside the 15px frame radius without adding
+     `overflow: clip` + `border-radius` above any scroller. Two frame-radius-tall strips (`::before`
+     top, `::after` bottom) avoid promoting a full-viewport layer over the scrolling chat body and
+     round all four outer corners regardless of sidebar or right-panel state. */
+  :root[data-shell='portal'] [data-slot='layout-tree']::before,
+  :root[data-shell='portal'] [data-slot='layout-tree']::after {
+    --corner-r: var(--portal-radius-frame);
+    --corner-inner: calc(var(--corner-r) - 1.25px);
+    --corner-stroke-in: calc(var(--corner-r) - 0.75px);
+    --corner-stroke-out: calc(var(--corner-r) - 0.25px);
+    --corner-outer: calc(var(--corner-r) + 0.25px);
+
+    content: '';
+    position: absolute;
+    z-index: var(--portal-layer-frame-corners);
+    inset-inline: -1px;
+    block-size: var(--corner-r);
+    pointer-events: none;
+  }
+
+  :root[data-shell='portal'] [data-slot='layout-tree']::before {
+    inset-block-start: -1px;
+    background:
+      radial-gradient(
+          circle at 100% 100%,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        0 0 / var(--corner-r) var(--corner-r) no-repeat,
+      radial-gradient(
+          circle at 0 100%,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        100% 0 / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  :root[data-shell='portal'] [data-slot='layout-tree']::after {
+    inset-block-end: -1px;
+    background:
+      radial-gradient(
+          circle at 100% 0,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        0 100% / var(--corner-r) var(--corner-r) no-repeat,
+      radial-gradient(
+          circle at 0 0,
+          transparent var(--corner-inner),
+          var(--portal-stroke-hairline) var(--corner-stroke-in) var(--corner-stroke-out),
+          var(--portal-surface-canvas) var(--corner-outer)
+        )
+        100% 100% / var(--corner-r) var(--corner-r) no-repeat;
+  }
+
+  /* The docked sidebar sits over artwork or native Glass, not a flat canvas. Round only the outer
+     corners it actually reaches inside the frame stroke; the zone and content column already clip
+     overflow square. */
+  :root[data-shell='portal']
+    [data-tree-group][data-zone-pane='sessions'][data-window-start][data-window-top]:not([data-zone-header])
+    .portal-sidebar {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    overflow: visible;
+    border-start-start-radius: var(--frame-inner-radius);
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-zone-pane='sessions'][data-window-start][data-window-bottom]
+    .portal-sidebar {
+    --frame-inner-radius: calc(var(--portal-radius-frame) - var(--frame-stroke-width));
+    overflow: visible;
+    border-end-start-radius: var(--frame-inner-radius);
+  }
+
+  /* Leave the real backdrop visible through each sidebar-owned outer corner while keeping the
+     opposite masks anchored. Target `.portal-layout-tree` (not `[data-slot='layout-tree']`) so
+     toggling the root corner flags never invalidates every `[data-slot]` element in the document. */
+  :root[data-shell='portal'][data-sessions-corner-top]:not([data-sessions-fold-preview]) .portal-layout-tree::before,
+  :root[data-shell='portal'][data-sessions-corner-bottom]:not([data-sessions-fold-preview]) .portal-layout-tree::after {
+    padding-inline-start: var(--corner-r);
+    background-origin: border-box;
+    background-clip: content-box;
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] {
@@ -172,6 +287,7 @@
   }
 
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised] {
+    overflow: visible;
     border: 1px solid var(--portal-stroke-hairline);
     border-radius: var(--portal-radius-frame);
     box-shadow: var(--portal-shadow-workspace);
@@ -846,32 +962,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   align-self: flex-start;
   inline-size: calc(max(var(--portal-rail-width), var(--window-native-start, 0px)) - 2.5rem + 1rem * var(--nav-p));
 }
-@supports not selector(::-webkit-scrollbar) {
-  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
-    scrollbar-color: var(--portal-stroke-control) transparent;
-    scrollbar-width: thin;
-  }
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+  scrollbar-color: var(--portal-stroke-control) transparent;
+  scrollbar-width: thin;
 }
 
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar {
-  width: var(--portal-scrollbar-size);
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--portal-radius-round);
-  background: var(--portal-stroke-control);
-  background-clip: content-box;
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-strong);
-  background-clip: content-box;
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-text-secondary);
-  background-clip: content-box;
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover {
+  scrollbar-color: var(--portal-stroke-strong) transparent;
 }
 /* Short (breakpoints.ts SHORT_QUERY: a landscape phone, a raised keyboard): the rail's rhythm
    tightens and the whole rail scrolls as one column, destinations and footer alike, so every
@@ -1067,22 +1164,37 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 /* ── Zone tab strips ──────────────────────────────────────────────────────────────────────── */
 
-/* Multi-tab titlebar strip: speaks the same chrome tile family as the single-tab pill
-   (.portal-session-tab-title, Figma 16292:15297) — crisp r3 corners, quiet transparent inactive
-   tabs over the band, and a calm filled tile (--portal-surface-chrome + hairline rim) for the
-   active tab with no accent underline bar. */
+/* Multi-tab strip: quiet transparent inactive tabs over the header band, and a lifted active pill
+   that stays lighter than the surrounding band in both modes (HADESK-1364). In dark mode, 10%
+   light ink lifts cleanly over the stage, side panes, artwork, and Window Glass without punching
+   an opaque cutout. In light mode, --portal-surface-elevated (#ffffff) lifts above both the
+   #f9f9f9 conversation veil and the #fcfcfc new-chat landing veil instead of darkening like an
+   ink-10 chip. */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
   --pane-tab-strip-bg: transparent;
-  --pane-tab-active-bg: transparent;
+  --pane-tab-active-bg: var(--portal-nav-fill-selected);
   align-items: center;
   gap: 0.25rem;
   padding-inline: 0;
   background-color: transparent;
 }
 
+:root[data-shell='portal']:not(.dark) [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
+  --pane-tab-active-bg: var(--portal-surface-elevated);
+}
+
+:root[data-shell='portal']:not(.dark)[data-hermes-glass]:not([data-hermes-glass-scope='sidebar'])
+  [data-tree-group]
+  > [data-panel-header]
+  [data-zone-tabstrip] {
+  --pane-tab-active-bg: color-mix(in srgb, var(--portal-surface-elevated) 82%, transparent);
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] {
   align-items: center;
   gap: 0.25rem;
+  padding-block: 0.1875rem;
+  margin-block: -0.1875rem;
 }
 
 /* Feather overflowing tab edges smoothly into the scroll buttons instead of hard-clipping text. */
@@ -1211,15 +1323,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
+/* Lifted active tab pill: crisp perimeter hairline and soft elevation shadow keep the selected
+   tab unmistakably elevated above transparent inactive tabs without clipping an underline inside
+   the rounded pill. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
-  background-color: var(--portal-nav-fill-selected);
-  box-shadow: none;
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
   color: var(--portal-nav-ink-active);
   font-weight: var(--portal-weight-medium);
 }
 
+/* Hovering the active tab keeps its lifted state without adding a darkening hover wash. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
-  background-color: var(--portal-nav-fill-selected);
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-floating-menu),
+    0 1px 2px var(--portal-raw-shadow-8);
+  color: var(--portal-nav-ink-active);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {
@@ -1288,7 +1410,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 
   /* The icon is the first of TWO children; a tab without one has only its label. */
-  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:']):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
+  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:'], [data-clipped]):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
     opacity: 0;
   }
 
@@ -1342,6 +1464,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* A tab the strip cuts off keeps its close button to itself: the button could be most of what shows,
+   so a click meant to open the tab closed it. The press lands on the tab, which scrolls into view. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-clipped] [data-slot='pane-tab-close'] {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-clipped] > .pane-tab-content {
+  mask-image: none;
 }
 
 /* Default (Simple) mode quiet in-flow top strip above the chat scroller so the 32px right-sidebar
@@ -1687,6 +1819,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: min(24rem, calc(100vw - var(--workspace-left, 0px) - var(--workspace-right, 0px) - 2rem));
 }
 
+@supports (right: anchor(--a right, 0px)) and (width: anchor-size(--a width, 0px)) {
+  :where(:root[data-shell='portal']) .hermes-toast-region {
+    right: calc(anchor(--portal-workspace right, var(--workspace-right, 0px)) + 1rem + var(--portal-safe-end));
+    width: min(24rem, calc(anchor-size(--portal-workspace width, 100vw) - 2rem));
+  }
+}
+
 @supports (bottom: anchor(--a top, 0px)) {
   :where(:root[data-shell='portal']:not([data-discovery-splash])) .hermes-toast-region {
     /* The dock's own floor band is stage-coloured padding: rest on the card, not on that band. */
@@ -1728,10 +1867,10 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 
-/* A live Light/Dark switch paints the new mode at once (themes/context.tsx holds transitions for its
-   first frames): an easing colour would otherwise cross the new background and blank its label. The
-   one !important here: it must beat every transition declaration, whatever its specificity. */
-:root[data-shell='portal'][data-theme-switching] :is(*, ::before, ::after) {
+/* Paint the new palette at once so labels never ease through their new background.
+   Opacity-only fades don't interpolate colours, and their transitionend can release
+   resources (e.g. the generated image placeholder's canvas). */
+:root[data-shell='portal'][data-theme-switching] :is(*, ::before, ::after):not(.transition-opacity) {
   transition: none !important;
 }
 
@@ -1748,7 +1887,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 /* The chat bar is an in-flow 48px row at the top of the chat column (tree-group), so the find bar
    rests under it rather than under a window band. A covered chat and the HUD keep the frame's own
    inset. */
-:root[data-shell='portal']:not([data-route-covered], [data-hud-window]) [data-slot='find-bar'] {
+/* Class selector instead of `[data-slot='find-bar']` so toggling `data-route-covered`
+   on `:root` does not invalidate every `[data-slot]` element in Blink's RuleFeatureSet. */
+:root[data-shell='portal']:not([data-route-covered], [data-hud-window]) .portal-find-bar {
   top: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height));
 }
 
@@ -1775,6 +1916,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   border-color: var(--portal-stroke-hairline);
   box-shadow: var(--portal-shadow-floating);
   overscroll-behavior: contain;
+}
+
+/* The sheet's live pane body (keep-alive-panes.tsx) sits outside it and is anchored to a slot inside it.
+   Only a fixed box can anchor to a slot in a fixed sheet: an absolute one collapses to its content. */
+:root[data-shell='portal'] [data-pane-host][data-pane-overlay] {
+  position: fixed;
+  z-index: var(--portal-layer-sheet);
 }
 
 :root[data-shell='portal'] [data-narrow-overlay-side='left'] {
@@ -1914,16 +2062,16 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   position: fixed;
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
+  /* Sized by its insets: the root's 100% height (styles.css) would win over the bottom one and run
+     the composer past the bottom of the screen by the top inset. */
+  height: auto;
   contain: layout;
 }
 
 /* Under resizes-content browsers with an open software keyboard, #root stays without
-   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
-   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
-   the top inset, so only this state sizes it from its insets. */
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. */
 html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
   #root:not([data-browser-viewport]) {
-  height: auto;
   inset-block-end: 0;
 }
 
@@ -2101,13 +2249,13 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   text-transform: none;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-visible {
   display: inline;
   flex-grow: 0;
   container-type: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) > * {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-visible > * {
   display: inline;
   inline-size: auto;
   font-size: inherit;
@@ -2115,7 +2263,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   white-space: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > [aria-hidden] {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-measure {
   display: none;
 }
 

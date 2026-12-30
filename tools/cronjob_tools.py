@@ -4,6 +4,7 @@
 import contextlib
 import json
 import logging
+import re
 import sys
 import threading
 import time
@@ -48,6 +49,7 @@ from tools import cronjob_consent as consent
 from cron.constants import NOT_RUNNABLE_ERROR
 from cron.extra_fire import release_unstarted_manual_claim
 from cron.prompt_scan import _scan_cron_prompt
+from cron.scheduler_failure_copy import source_failure_for_model
 from cron.job_args import (
     _apply_continuity,
     _canonical_skills,
@@ -561,6 +563,9 @@ def _run_session_usage(job_id: str, execution_id: Optional[str]) -> dict[str, An
     return {"api_calls": sum(int(r.api_call_count or 0) for r in rows), **({"model": model} if model else {})}
 
 
+_SOURCE_FAILED_DOC = re.compile(r"^\*\*Status:\*\* (?:script failed|monitor source failed)$", re.MULTILINE)
+
+
 def _manual_run_completion(
     res: dict[str, Any], job_id: str, job_name: str, deliver: str, started_at: float,
     execution_id: Optional[str] = None) -> dict[str, Any]:
@@ -568,10 +573,12 @@ def _manual_run_completion(
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
     refreshed = get_job(job_id) or {}
+    # This block is read by the model: a script or monitor failure travels as its vetted line.
+    source_failure = source_failure_for_model(job_id, str(res.get("error") or ""))
+    error = source_failure or res.get("error")
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
-        f"Result: {'ok' if res.get('success') else 'FAILED'}"
-        + (f" — {res.get('error')}" if res.get("error") else ""),
+        f"Result: {'ok' if res.get('success') else 'FAILED'}" + (f" — {error}" if error else ""),
         f"Delivery target: {deliver}" + _manual_run_delivery_note(deliver, refreshed),
     ]
     if refreshed.get("next_run_at"):
@@ -587,11 +594,16 @@ def _manual_run_completion(
     elif (execution_id and refreshed.get("last_delivery_reached_none")
           and refreshed.get("last_delivery_reached_none_execution_id") == execution_id):
         excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
-    if excerpt:
+    # The newest saved file can be a failed script or monitor run's, this run's or (after a
+    # cancelled or interrupted one) an earlier run's: that document is the captured output itself.
+    # Only the run header says so: a script's output or an agent's prompt can quote the line, and
+    # the title above the header is the job's name, which can hold either separator.
+    header = (excerpt or "").partition(f"\n**Job ID:** {job_id}\n")[2].split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
+    if excerpt and not _SOURCE_FAILED_DOC.search(header):
         lines += ["--- JOB OUTPUT ---", excerpt]
     return {
         "status": "completed" if res.get("success") else "error", "summary": "\n".join(lines),
-        "error": res.get("error"), "duration_seconds": duration, **_run_session_usage(job_id, execution_id),
+        "error": error, "duration_seconds": duration, **_run_session_usage(job_id, execution_id),
     }
 
 
@@ -924,6 +936,14 @@ def _wrap_response_override(value: Any) -> Any:
     return value
 
 
+def _resolve_update_deliver(job: dict[str, Any], deliver: Optional[str]) -> Optional[str]:
+    """Keep literal 'origin' when the edited job already owns one; else resolve as on create."""
+    owned = job.get("origin") or any(
+        "origin" in [p.strip().lower() for p in (_normalize_deliver_param(job.get(k)) or "").split(",")]
+        for k in ("deliver", "failure_deliver"))
+    return deliver if owned else _resolve_cron_context_deliver(deliver)
+
+
 def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
     """prompt / name / deliver / skills / model pins; returns an error string or None."""
     prompt, deliver, skill, skills = a["prompt"], a["deliver"], a["skill"], a["skills"]
@@ -940,17 +960,17 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         bot_chat_error = _validate_bot_chat_deliver(_normalize_deliver_param(deliver))
         if bot_chat_error:
             return bot_chat_error
-        updates["deliver"] = _resolve_cron_context_deliver(_normalize_deliver_param(deliver))
+        updates["deliver"] = _resolve_update_deliver(job, _normalize_deliver_param(deliver))
     if a["failure_deliver"] is not None:
         # '' clears the override (failures fall back to deliver); non-empty values share
-        # deliver's validation AND its cron-context origin resolution (a job created from
-        # inside a cron run must never store literal 'origin').
+        # deliver's validation AND its update-path origin resolution (an origin-less job edited
+        # from inside a cron run still resolves the running job's ephemeral origin).
         _norm_fd = _normalize_deliver_param(a["failure_deliver"])
         if _norm_fd:
             bot_chat_error = _validate_bot_chat_deliver(_norm_fd)
             if bot_chat_error:
                 return bot_chat_error
-            _norm_fd = _resolve_cron_context_deliver(_norm_fd)
+            _norm_fd = _resolve_update_deliver(job, _norm_fd)
         updates["failure_deliver"] = _norm_fd
     if a["catch_up"] is not None:
         updates["catch_up"] = a["catch_up"]
@@ -1391,12 +1411,27 @@ _HANDLER_FORWARDED_ARGS = (
     "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
 
 
+def _trim_source_failures_for_model(result: str) -> str:
+    """Model-tool results only: a job row's stored script/monitor failure shrinks to its vetted
+    line. `hermes cron list`, Desktop and the API call ``cronjob`` directly and keep the text."""
+    payload = json.loads(result)
+    trimmed = False
+    for row in (payload.get("job"), *(payload.get("jobs") or ())):
+        if not isinstance(row, dict):
+            continue
+        for key in ("last_error", "execution_error"):
+            short = source_failure_for_model(str(row.get("job_id")), str(row.get(key) or ""))
+            if short:
+                row[key], trimmed = short, True
+    return _dumps(payload) if trimmed else result
+
+
 def _cronjob_handler(args, **kw):
     """Model-tool dispatch: resolves the one model-facing ``monitor`` field into the stored
     ``monitor_script``/``monitor_url`` pair (legacy field names still accepted). A model-initiated
     create or update waits for the user's approval first."""
     _mon_script, _mon_url = _split_monitor_arg(args.get("monitor"), args.get("monitor_script"), args.get("monitor_url"))
-    return cronjob(
+    return _trim_source_failures_for_model(cronjob(
         action=args.get("action", ""),
         include_disabled=args.get("include_disabled", True),
         monitor_script=_mon_script,
@@ -1405,7 +1440,7 @@ def _cronjob_handler(args, **kw):
         paused=args.get("paused", False),
         approve=True, raw_args=args,
         **{key: args.get(key) for key in _HANDLER_FORWARDED_ARGS},
-    )
+    ))
 
 
 registry.register(

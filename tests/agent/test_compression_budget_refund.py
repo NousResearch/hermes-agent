@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.context_engine.contract import ContextEngine
 from agent.conversation_loop import _should_rearm_compression_budget
 from run_agent import AIAgent
 
@@ -148,7 +149,7 @@ def _coherent_compressor() -> MagicMock:
     real coupling: pressure at/over threshold → compress; pressure gone →
     healthy. That coupling is what makes the refund safe.
     """
-    compressor = MagicMock()
+    compressor = MagicMock(spec=ContextEngine, last_real_prompt_tokens=0)
     compressor.protect_first_n = 3
     compressor.protect_last_n = 20
     compressor.threshold_tokens = THRESHOLD
@@ -158,7 +159,7 @@ def _coherent_compressor() -> MagicMock:
     compressor.awaiting_real_usage_after_compression = False
     compressor.should_compress.side_effect = lambda t=None: (t or 0) >= THRESHOLD
     compressor.should_defer_preflight_to_real_usage.return_value = False
-    compressor.get_active_compression_failure_cooldown.return_value = None
+    compressor.get_active_compression_failure_cooldown = MagicMock(return_value=None)
 
     def _update_from_response(usage):
         compressor.last_prompt_tokens = int(usage.get("prompt_tokens", 0) or 0)
@@ -231,7 +232,7 @@ def _run_marathon_turn(
         patch(
             "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps(
-                {"ok": True, "payload": BIG_TOOL_RESULT}
+                {"ok": True, "payload": f"{args}:{BIG_TOOL_RESULT}"}
             ),
         ),
     ):

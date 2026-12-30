@@ -6,6 +6,7 @@ import {
   changeNoticeConnectionMatches,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
+import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
 import { updateProjectTreeForOwner } from '@/store/projects'
 import { sessionMatchesStoredId } from '@/store/session'
 
@@ -23,12 +24,6 @@ function finiteNum(value: null | number | undefined): number {
 
 function rowTokens(row: Pick<SessionInfo, 'input_tokens' | 'output_tokens'>): number {
   return finiteNum(row.input_tokens) + finiteNum(row.output_tokens)
-}
-
-function rowCostUsd(row: Pick<SessionInfo, 'actual_cost_usd' | 'estimated_cost_usd'>): number {
-  const actual = finiteNum(row.actual_cost_usd)
-
-  return actual || finiteNum(row.estimated_cost_usd)
 }
 
 function findCachedProjectRow(
@@ -63,10 +58,7 @@ function findCachedProjectRow(
 }
 
 function hasFiniteTotals(project: SidebarProjectTree): boolean {
-  return (
-    (typeof project.totalTokens === 'number' && Number.isFinite(project.totalTokens)) ||
-    (typeof project.totalCostUsd === 'number' && Number.isFinite(project.totalCostUsd))
-  )
+  return typeof project.totalTokens === 'number' && Number.isFinite(project.totalTokens)
 }
 
 function applyProjectTotalsDelta(
@@ -74,18 +66,13 @@ function applyProjectTotalsDelta(
   previousRow: SessionInfo | undefined,
   nextRow: SessionInfo | undefined,
   nextProjectCount?: number
-): { totalCostUsd?: number; totalTokens?: number } {
-  const out: { totalCostUsd?: number; totalTokens?: number } = {}
+): { totalTokens?: number } {
+  const out: { totalTokens?: number } = {}
   const hasTokens = typeof project.totalTokens === 'number' && Number.isFinite(project.totalTokens)
-  const hasCost = typeof project.totalCostUsd === 'number' && Number.isFinite(project.totalCostUsd)
 
   if (nextProjectCount === 0) {
     if (hasTokens) {
       out.totalTokens = 0
-    }
-
-    if (hasCost) {
-      out.totalCostUsd = 0
     }
 
     return out
@@ -98,14 +85,6 @@ function applyProjectTotalsDelta(
   if (hasTokens) {
     const nextTokens = nextRow ? rowTokens(nextRow) : 0
     out.totalTokens = Math.max(0, project.totalTokens! + (nextTokens - rowTokens(previousRow)))
-  }
-
-  if (hasCost) {
-    const nextCost = nextRow ? rowCostUsd(nextRow) : 0
-    out.totalCostUsd = Math.max(
-      0,
-      Number((project.totalCostUsd! + (nextCost - rowCostUsd(previousRow))).toFixed(8))
-    )
   }
 
   return out
@@ -136,7 +115,15 @@ function projectNodeMatchesOwner(
 }
 
 function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionInfo {
-  const merged: SessionInfo = { ...existing, ...updated }
+  const merged: SessionInfo = {
+    ...existing,
+    ...updated,
+    ...(updated.is_running !== undefined
+      ? { is_running: Boolean(updated.is_running) }
+      : updated.ended_at != null && existing.is_running
+        ? { is_running: false }
+        : {})
+  }
 
   if (!updated.preview?.trim() && existing.preview?.trim()) {
     merged.preview = existing.preview
@@ -284,7 +271,7 @@ function buildPatchedProjectNode(
     repos: SidebarProjectTree['repos']
     sessionIds: string[] | undefined
     shelfSessions: SessionInfo[] | undefined
-    totals: { totalCostUsd?: number; totalTokens?: number }
+    totals: { totalTokens?: number }
   }
 ): SidebarProjectTree {
   const next: SidebarProjectTree = { ...project, ...fields.totals, repos: fields.repos }
@@ -354,9 +341,50 @@ function patchProjectTreeNode(
   }
 }
 
+function unmatchedRowMayBelongToTruncatedProject(
+  ownerProjects: readonly SidebarProjectTree[],
+  truncatedOwnerIds: ReadonlySet<string>,
+  updated: SessionInfo
+): boolean {
+  if (!truncatedOwnerIds.size) {
+    return false
+  }
+
+  // Explicit pin: refresh only if the target project is not yet present in the tree.
+  if (updated.project_id) {
+    return !ownerProjects.some(project => project.id === updated.project_id)
+  }
+
+  const hasTruncatedNoProject = () =>
+    ownerProjects.some(project => project.isNoProject && truncatedOwnerIds.has(project.id))
+
+  // Explicitly detached (`project_id === ''`): can only live in a truncated Home bucket.
+  if (updated.project_id === '') {
+    return hasTruncatedNoProject()
+  }
+
+  // Unpinned row: match `cwd` / `git_repo_root` against active folder-backed projects
+  // (same deepest-segment matcher as `portal-project-delta.ts`).
+  const folderCandidates = ownerProjects
+    .filter(project => !project.isNoProject)
+    .map(project => ({
+      archived: project.archived,
+      folders: project.folders ?? undefined,
+      id: project.id,
+      path: project.path
+    }))
+  const matchedFolderId = matchActiveFolderPortalProject(folderCandidates, [updated.cwd, updated.git_repo_root])
+
+  if (matchedFolderId) {
+    return truncatedOwnerIds.has(matchedFolderId)
+  }
+
+  return hasTruncatedNoProject()
+}
+
 /** Patch one updated session row across `owner`'s `$projectTree` preview, shelf,
  *  and hydrated repo lanes in place without triggering a `projects.tree` rebuild.
- *  When a paged/truncated owner project cannot claim the row (or a claimed row has
+ *  When a paged/truncated owner project could own an unmatched row (or a claimed row has
  *  no cached baseline to delta-adjust finite project totals), signals `needsProjectTreeRefresh`. */
 export function patchProjectTreeSessionRow(
   owner: { connectionId: null | string; profile: string },
@@ -364,12 +392,17 @@ export function patchProjectTreeSessionRow(
 ): { matched: boolean; needsProjectTreeRefresh: boolean } {
   const bumpedLastActive = recencyOf(updated)
   let matchedAny = false
-  let hasTruncatedOwnerProject = false
   let needsTotalsRefresh = false
+  const ownerProjects: SidebarProjectTree[] = []
+  const truncatedOwnerIds = new Set<string>()
 
   updateProjectTreeForOwner(owner, current => {
     let changedAny = false
     const next = current.map(project => {
+      if (projectNodeMatchesOwner(project, owner)) {
+        ownerProjects.push(project)
+      }
+
       const result = patchProjectTreeNode(project, owner, updated, bumpedLastActive)
 
       if (result.matched) {
@@ -377,7 +410,7 @@ export function patchProjectTreeSessionRow(
       }
 
       if (result.truncatedOwner) {
-        hasTruncatedOwnerProject = true
+        truncatedOwnerIds.add(project.id)
       }
 
       if (result.needsRefresh) {
@@ -396,7 +429,8 @@ export function patchProjectTreeSessionRow(
 
   return {
     matched: matchedAny,
-    needsProjectTreeRefresh: needsTotalsRefresh || (!matchedAny && hasTruncatedOwnerProject)
+    needsProjectTreeRefresh:
+      needsTotalsRefresh || (!matchedAny && unmatchedRowMayBelongToTruncatedProject(ownerProjects, truncatedOwnerIds, updated))
   }
 }
 

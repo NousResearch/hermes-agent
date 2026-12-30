@@ -119,6 +119,15 @@ class TestHelperFunctions(unittest.TestCase):
         self.assertNotIn("<p>", result)
         self.assertNotIn("<b>", result)
 
+    def test_strip_html_does_not_double_decode_entities(self):
+        from plugins.platforms.email.adapter import _strip_html
+
+        self.assertEqual(
+            _strip_html("The token is &amp;lt;APIKEY&amp;gt;"),
+            "The token is &lt;APIKEY&gt;",
+        )
+        self.assertEqual(_strip_html("<p>Don&#39;t &rsquo;&nbsp;&quot;x&quot;</p>"), "Don't \u2019 \"x\"")
+
 
 class TestExtractTextBody(unittest.TestCase):
     """Test email body extraction from different message formats."""
@@ -1261,6 +1270,36 @@ class TestSenderAuthentication(unittest.TestCase):
             authserv_id="mx.ourserver.com",
         )
         self.assertTrue(ok, reason)
+
+    def test_spf_aliases_require_alignment(self):
+        for name in ("smtp.mail", "mailfrom", "return-path"):
+            for domain, expected in (("example.com", True), ("other.test", False)):
+                with self.subTest(name=name, domain=domain):
+                    ok, reason = self._verify(
+                        "user@example.com", [f"mx.ourserver.com; spf=pass {name}=bounce@{domain}"],
+                    )
+                    self.assertEqual(ok, expected, reason)
+
+    def test_spf_identities_that_disagree_are_refused(self):
+        for props in ("smtp.mailfrom=other.test smtp.mail=user@example.com",
+                      "smtp.mailfrom=user@example.com smtp.mail=other.test"):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; spf=pass {props}"])
+                self.assertFalse(ok, reason)
+
+    def test_dkim_identity_precedence(self):
+        for props, expected in (
+            ("header.i=@example.com", True),
+            ("header.i=@other.test", False),
+            ("header.d=other.test header.i=@example.com", False),
+            ("header.i=@other.test header.d=example.com", True),
+            ("header.i=@example.com header.i=@other.test", False),
+            ("header.from=example.com", False),
+            ("", False),
+        ):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; dkim=pass {props}"])
+                self.assertEqual(ok, expected, reason)
 
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():

@@ -124,6 +124,9 @@ function observeVisibility(
   }
 }
 
+/** Scroll containers whose far-off content waits to be seen: the transcript, and anything marked. */
+export const SEEN_ROOT_SELECTOR = '[data-slot="aui_thread-viewport"], [data-seen-root]'
+
 export interface UseSeenOnceOptions {
   /**
    * Extra distance around the viewport that still counts as seen, so

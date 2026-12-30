@@ -355,10 +355,10 @@ agent creation/import/activation, and agent rename/delete are not granted by
 this primary-agent credential. Native clients must not rewrite `all` to `current`
 or borrow the primary grant to hide a cross-agent failure.
 
-Creating an agent from native Desktop uses a separate, same-user
+Creating or importing an agent from native Desktop uses a separate, same-user
 `purpose: "native-profile-create"` grant carrying only `profiles:create`. It is
-accepted exclusively by `POST /api/profiles`; it does not authorize agent reads,
-import, activation, rename, deletion, or WebSocket access. The existing create
+accepted exclusively by `POST /api/profiles` and `POST /api/profiles/import` (which
+refuses a name that exists); it does not authorize agent reads, activation, rename, deletion, or WebSocket access. The existing create
 handler validates the name and clone options. Optional `soul` content is written
 inside the staged agent before publication, so creation does not need a follow-up
 write or a running new-agent gateway; `soul_set` confirms it was applied. Older
@@ -475,6 +475,9 @@ ordinary calls never reinstall a missing service based only on stored preference
 Clients (Desktop, `hermes chat`, the TUI) discover or start the agent's session
 runtime with `hermes gateway ensure --json --timeout 60`; the summary is in the
 [CLI reference](../reference/cli-commands.md#local-runtime-discovery-and-startup).
+On Linux and macOS a Desktop launch first asks the
+[local control socket](#local-control-socket-public-client-contract), and runs `ensure` only when
+that does not name a ready gateway running the installed commit.
 
 The timeout is a finite, positive total deadline in seconds (default `60`, enough for a
 cold daemon boot on a loaded host). An
@@ -859,15 +862,14 @@ plugins/platforms/                  # plugin-packaged adapters (one dir each)
 ├── matrix/adapter.py       # Matrix via mautrix (optional E2EE)
 ├── mattermost/adapter.py   # Mattermost WebSocket API
 ├── email/adapter.py        # Email via IMAP/SMTP
-├── sms/adapter.py          # SMS via Twilio
 ├── line/adapter.py         # LINE Messaging API
 ├── teams/adapter.py        # Microsoft Teams
 ├── signal/adapter.py       # Signal via signal-cli HTTP daemon (SSE + JSON-RPC)
 ├── irc/adapter.py          # IRC (canonical scoped-lock example)
 ├── bluebubbles/adapter.py  # Apple iMessage via BlueBubbles macOS server
-└── …                       # google_chat, ntfy, photon, raft, simplex, a2a, …
-                            # (feishu, weixin, qqbot, homeassistant, dingtalk,
-                            #  wecom, yuanbao ship as catalog plugins)
+└── …                       # google_chat, ntfy, photon, a2a, …
+                            # (feishu, sms, weixin, qqbot, homeassistant, dingtalk, simplex,
+                            #  wecom, yuanbao, raft ship as catalog plugins)
 
 gateway/platforms/                  # core base + HTTP ingress adapters
 ├── base.py              # BasePlatformAdapter — shared logic for all platforms

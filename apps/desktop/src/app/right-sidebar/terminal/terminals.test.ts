@@ -10,12 +10,17 @@ async function loadTerminalStore() {
   vi.doMock('@/store/session', () => ({
     $currentCwd
   }))
+  // One chat, in the first tab: the chat in front is the main one.
+  vi.doMock('@/store/session-focus', () => ({ $focusedSessionIsTile: atom(false) }))
+  vi.doMock('@/store/session-states', () => ({ $focusedWorkspaceCwd: $currentCwd }))
 
   return { ...(await import('./terminals')), $currentCwd }
 }
 
 afterAll(() => {
   vi.doUnmock('@/store/session')
+  vi.doUnmock('@/store/session-focus')
+  vi.doUnmock('@/store/session-states')
 })
 
 describe('terminal store persistence', () => {

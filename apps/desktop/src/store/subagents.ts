@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { capitalize } from '@/lib/text'
@@ -28,7 +29,6 @@ export interface SubagentProgress {
   startedAt: number
   updatedAt: number
   durationSeconds?: number
-  costUsd?: number
   inputTokens?: number
   outputTokens?: number
   toolCount?: number
@@ -52,6 +52,102 @@ const PREVIEW_MAX = 220
 const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
+
+/** How one pruned child ended: what its delegate card row needs, nothing more. */
+export type SettledSubagentOutcome = Pick<
+  SubagentProgress,
+  'delegationId' | 'durationSeconds' | 'goal' | 'id' | 'model' | 'sessionId' | 'status' | 'taskIndex'
+> & { stream: SubagentStreamEntry[] }
+
+/**
+ * Children that settled and were then pruned from the live list (a turn
+ * boundary, Stop). The list is a display of what is running; a delegate card
+ * still has to say how its finished children ended, so a compact outcome is
+ * kept here until the session itself is cleared.
+ *
+ * Only children that name their call are kept (a delegation id, or the
+ * delegate fallback's tool-call id prefix): a card reads just its own call's
+ * outcomes, so an unscoped child could only ever be matched by goal into some
+ * other call. The bound is whole calls, oldest first, so a large fan-out never
+ * loses some of its outcomes and reads as still waiting.
+ */
+export const $settledSubagentsBySession = atom<Record<string, SettledSubagentOutcome[]>>({})
+
+// A call is kept while it is among the newest MAX_HISTORY_CALLS calls OR the
+// newest MAX_HISTORY_TASKS tasks: many one-child calls are covered as far back
+// as a few big fan-outs (the backend's outcome read is 512 unit rows), and a
+// big call is never kept in part.
+const MAX_HISTORY_CALLS = 32
+const MAX_HISTORY_TASKS = 512
+
+/** `items` minus its oldest whole calls past the history bound; order kept. */
+function keepRecentCalls<T>(items: readonly T[], callOf: (item: T) => string): T[] {
+  // Newest call first (by its latest item), with its task count.
+  const sizes = new Map<string, number>()
+
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const call = callOf(items[index])
+    sizes.set(call, (sizes.get(call) ?? 0) + 1)
+  }
+
+  const kept = new Set<string>()
+  let tasks = 0
+
+  for (const [call, size] of sizes) {
+    tasks += size
+
+    if (kept.size >= MAX_HISTORY_CALLS && tasks > MAX_HISTORY_TASKS) {
+      break
+    }
+
+    kept.add(call)
+  }
+
+  return kept.size === sizes.size ? [...items] : items.filter(item => kept.has(callOf(item)))
+}
+
+/** The call a child belongs to; async units of one call (`…-1`, `…-2`) share it. */
+export const subagentCallKey = (item: Pick<SubagentProgress, 'delegationId' | 'id'>): string => {
+  if (item.delegationId) {
+    return item.delegationId.replace(/-\d+$/, '')
+  }
+
+  return item.id.startsWith('delegate-tool:') ? item.id.slice(0, item.id.lastIndexOf(':') + 1) : ''
+}
+
+// Live events identify the call, durable failures may identify a split delivery unit. Both
+// carry the original task index, including when several tasks share a unit.
+const delegationTaskId = (delegationId: string, taskIndex: number) =>
+  `delegation:${subagentCallKey({ delegationId, id: '' })}:${taskIndex}`
+
+const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
+  delegationId: item.delegationId,
+  durationSeconds: item.durationSeconds,
+  goal: item.goal,
+  id: item.id,
+  model: item.model,
+  sessionId: item.sessionId,
+  status: item.status,
+  stream: item.stream.slice(-1),
+  taskIndex: item.taskIndex
+})
+
+// A continued run reuses its subagent_id under a new delegation_id; each run settles separately.
+const settledRun = (item: Pick<SubagentProgress, 'delegationId' | 'id'>) => `${item.id}\0${item.delegationId ?? ''}`
+
+function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
+  const scoped = dropped.filter(item => subagentCallKey(item))
+
+  if (!scoped.length) {
+    return
+  }
+
+  const map = $settledSubagentsBySession.get()
+  const runs = new Set(scoped.map(settledRun))
+  const merged = [...(map[sid] ?? []).filter(item => !runs.has(settledRun(item))), ...scoped.map(settledOutcome)]
+
+  $settledSubagentsBySession.set({ ...map, [sid]: keepRecentCalls(merged, subagentCallKey) })
+}
 
 // A turn prunes display rows, not child runs. Keep retired batch keys
 // ((subagent_id, delegation_id) plus bare id for legacy frames) with the
@@ -127,6 +223,7 @@ function setSessionSubagents(
       retired.add(`${item.id}\0bare`)
       if (item.delegationId) {
         retired.add(runKey(item.id, item.delegationId))
+        retired.add(delegationTaskId(item.delegationId, item.taskIndex))
       }
     }
   }
@@ -135,6 +232,12 @@ function setSessionSubagents(
   if (retired.size) {
     retiredSubagents.set(next, retired)
   }
+
+  const nextRuns = new Set(next.map(settledRun))
+  keepSettled(
+    sid,
+    previous.filter(item => TERMINAL.has(item.status) && !nextRuns.has(settledRun(item)))
+  )
 
   // Pruning finished children must not erase when we last heard from them, or an
   // older roster read listing them would read as newer and resurrect their count.
@@ -189,7 +292,7 @@ const compact = (text: string, max = PREVIEW_MAX) => {
     return ''
   }
 
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  return line.length > max ? `${clipUnits(line, max - 1)}…` : line
 }
 
 const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name
@@ -279,6 +382,33 @@ function streamFromPayload(
   return out
 }
 
+function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType: string) {
+  // A queued announcement replayed after start must not move a child back to waiting.
+  return eventType === 'subagent.spawn_requested'
+    ? (prev?.status ?? 'queued')
+    : asStatus(payload.status, eventType === 'subagent.complete')
+}
+
+type ProgressUsage = Pick<
+  SubagentProgress,
+  'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
+>
+
+/** Usage counters: a frame's value when it carries one, else the previous frame's. */
+function progressUsage(payload: SubagentPayload, prev: SubagentProgress | undefined): ProgressUsage {
+  return {
+    durationSeconds: num(payload.duration_seconds) ?? prev?.durationSeconds,
+    inputTokens: num(payload.input_tokens) ?? prev?.inputTokens,
+    outputTokens: num(payload.output_tokens) ?? prev?.outputTokens,
+    toolCount: num(payload.tool_count) ?? prev?.toolCount
+  }
+}
+
+/** A child's clock starts when it leaves the queue: time spent waiting to start is not time it ran. */
+function progressStartedAt(prev: SubagentProgress | undefined, status: SubagentStatus, at: number): number {
+  return prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at
+}
+
 function toProgress(
   payload: SubagentPayload,
   prev: SubagentProgress | undefined,
@@ -286,7 +416,7 @@ function toProgress(
   runPrev?: SubagentProgress
 ): SubagentProgress {
   const at = Date.now()
-  const status = asStatus(payload.status, eventType === 'subagent.complete')
+  const status = progressStatus(payload, runPrev, eventType)
   const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, runPrev?.stream ?? [])
   const filesRead = strList(payload.files_read)
@@ -301,14 +431,11 @@ function toProgress(
     model: str(payload.model) || prev?.model,
     status,
     taskCount: num(payload.task_count) ?? runPrev?.taskCount ?? 1,
-    taskIndex: num(payload.task_index) ?? runPrev?.taskIndex ?? 0,
-    startedAt: runPrev?.startedAt ?? at,
+    // An older roster with no index must not claim task zero before the goal fallback.
+    taskIndex: num(payload.task_index) ?? runPrev?.taskIndex ?? -1,
+    startedAt: progressStartedAt(runPrev, status, at),
     updatedAt: at,
-    durationSeconds: num(payload.duration_seconds) ?? runPrev?.durationSeconds,
-    costUsd: num(payload.cost_usd) ?? runPrev?.costUsd,
-    inputTokens: num(payload.input_tokens) ?? runPrev?.inputTokens,
-    outputTokens: num(payload.output_tokens) ?? runPrev?.outputTokens,
-    toolCount: num(payload.tool_count) ?? runPrev?.toolCount,
+    ...progressUsage(payload, runPrev),
     filesRead: filesRead.length ? filesRead : (runPrev?.filesRead ?? []),
     filesWritten: filesWritten.length ? filesWritten : (runPrev?.filesWritten ?? []),
     stream,
@@ -348,7 +475,40 @@ function projectSnapshotChild(
   return stored
 }
 
-const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
+function appendFailedDelegations(
+  next: SubagentProgress[],
+  failedDelegations: SubagentPayload[],
+  retired: Set<string> | undefined
+) {
+  const covered = new Set<string>()
+  for (const item of next) {
+    covered.add(item.id)
+    if (item.delegationId) {
+      covered.add(delegationTaskId(item.delegationId, item.taskIndex))
+    }
+  }
+
+  for (const payload of failedDelegations) {
+    const delegationId = str(payload.delegation_id)
+    const id = delegationTaskId(delegationId, num(payload.task_index) ?? 0)
+
+    if (!delegationId || retired?.has(id) || covered.has(id)) {
+      continue
+    }
+
+    covered.add(id)
+    const at = (num(payload.completed_at) ?? 0) * 1000 || Date.now()
+    const startedAt = (num(payload.dispatched_at) ?? 0) * 1000 || at
+
+    next.push({
+      ...toProgress({ ...payload, subagent_id: id, summary: str(payload.error) }, undefined, 'subagent.complete'),
+      durationSeconds: Math.max(0, Math.round((at - startedAt) / 1000)),
+      id,
+      startedAt,
+      updatedAt: at
+    })
+  }
+}
 
 /** Reconcile a scoped, race-checked snapshot without replacing stream history.
  *  `failedDelegations` are durable failed tasks the live roster no longer holds
@@ -362,7 +522,16 @@ export function reconcileSubagentSnapshot(
   const map = $subagentsBySession.get()
   const previous = getSubagentsForSession(map, sid) ?? []
   const ids = new Set(children.map(p => str(p.subagent_id)).filter(Boolean))
-  const next = previous.filter(item => TERMINAL.has(item.status) || ids.has(item.id))
+  // A roster may list only admitted children. A waiting child it omits is
+  // still waiting while its own call has a child on the roster; once none
+  // does, the call is over and the leftover row is stale.
+  const liveCalls = new Set(children.map(p => subagentCallKey({ delegationId: str(p.delegation_id), id: '' })))
+  const next = previous.filter(
+    item =>
+      TERMINAL.has(item.status) ||
+      ids.has(item.id) ||
+      (item.status === 'queued' && !!item.delegationId && liveCalls.has(subagentCallKey(item)))
+  )
 
   const retired = retiredSubagents.get(previous)
   const retiredRuns: string[] = []
@@ -392,29 +561,8 @@ export function reconcileSubagentSnapshot(
     }
   }
 
-  for (const payload of failedDelegations) {
-    const id = failedDelegationId(payload)
-    const delegationId = str(payload.delegation_id)
-    const taskIndex = num(payload.task_index) ?? 0
-
-    if (
-      !delegationId ||
-      isRetired(retired, id, delegationId, false) ||
-      next.some(item => item.id === id || (item.delegationId === delegationId && item.taskIndex === taskIndex))
-    ) {
-      continue
-    }
-
-    const at = (num(payload.completed_at) ?? 0) * 1000 || Date.now()
-    const startedAt = (num(payload.dispatched_at) ?? 0) * 1000 || at
-
-    next.push({
-      ...toProgress({ ...payload, subagent_id: id, summary: str(payload.error) }, undefined, 'subagent.complete'),
-      durationSeconds: Math.max(0, Math.round((at - startedAt) / 1000)),
-      id,
-      startedAt,
-      updatedAt: at
-    })
+  if (failedDelegations.length) {
+    appendFailedDelegations(next, failedDelegations, retired)
   }
 
   if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
@@ -422,7 +570,73 @@ export function reconcileSubagentSnapshot(
   }
 }
 
+/** How one task of a background call ended, as `subagent.list` `outcomes` report it: status only. */
+export interface DelegationTaskOutcome {
+  delegationId: string
+  status: SubagentStatus
+  taskIndex: number
+}
+
+/**
+ * Terminal task outcomes the durable store still knows after the live roster
+ * (and a renderer reload) forgot the children. They carry no goal or summary,
+ * so a delegate card uses them only to settle a row of the exact call and task
+ * that nothing live describes. Bounded like the settled store: whole calls,
+ * oldest first.
+ */
+export const $delegationOutcomesBySession = atom<Record<string, DelegationTaskOutcome[]>>({})
+
+// Only a terminal report settles a row; a running/queued/unknown-empty one leaves it parked.
+const outcomeStatus = (v: unknown): SubagentStatus | undefined => {
+  const status = str(v).toLowerCase()
+
+  if (!status || status === 'running' || status === 'queued' || status === 'dispatched') {
+    return undefined
+  }
+
+  return status === 'ok' ? 'completed' : asStatus(status, true)
+}
+
+const outcomeCall = (item: DelegationTaskOutcome) => subagentCallKey({ delegationId: item.delegationId, id: '' })
+
+export function recordDelegationOutcomes(sid: string, payloads: readonly SubagentPayload[]) {
+  const incoming: DelegationTaskOutcome[] = []
+
+  for (const payload of payloads) {
+    const delegationId = str(payload?.delegation_id)
+    const taskIndex = num(payload?.task_index)
+    const status = outcomeStatus(payload?.status)
+
+    if (delegationId && taskIndex !== undefined && taskIndex >= 0 && status) {
+      incoming.push({ delegationId, status, taskIndex })
+    }
+  }
+
+  if (!incoming.length) {
+    return
+  }
+
+  // `subagent.list` lists outcomes oldest first, so the newest calls sit last,
+  // where keepRecentCalls looks for them.
+  const key = (item: DelegationTaskOutcome) => `${item.delegationId}\u0000${item.taskIndex}`
+  const map = $delegationOutcomesBySession.get()
+  const fresh = new Set(incoming.map(key))
+  const merged = [...(map[sid] ?? []).filter(item => !fresh.has(key(item))), ...incoming]
+  const next = keepRecentCalls(merged, outcomeCall)
+
+  if (JSON.stringify(next) !== JSON.stringify(map[sid] ?? [])) {
+    $delegationOutcomesBySession.set({ ...map, [sid]: next })
+  }
+}
+
 export function clearSessionSubagents(sid: string) {
+  const outcomes = $delegationOutcomesBySession.get()
+
+  if (Object.hasOwn(outcomes, sid)) {
+    const { [sid]: _outcomes, ...outcomesRest } = outcomes
+    $delegationOutcomesBySession.set(outcomesRest)
+  }
+
   const map = $subagentsBySession.get()
 
   if (!hasSubagentsForSession(map, sid)) {
@@ -431,6 +645,8 @@ export function clearSessionSubagents(sid: string) {
 
   const { [sid]: _drop, ...rest } = map
   $subagentsBySession.set(rest)
+  const { [sid]: _settled, ...settledRest } = $settledSubagentsBySession.get()
+  $settledSubagentsBySession.set(settledRest)
 }
 
 /**
@@ -462,7 +678,7 @@ export function pruneFinishedSessionSubagents(sid: string) {
   setSessionSubagents(sid, list, next)
 }
 
-export function pruneDelegateFallbackSubagents(sid: string) {
+export function pruneDelegateFallbackSubagents(sid: string, toolId?: string) {
   const map = $subagentsBySession.get()
   const list = getSubagentsForSession(map, sid)
 
@@ -470,13 +686,29 @@ export function pruneDelegateFallbackSubagents(sid: string) {
     return
   }
 
-  const next = list.filter(item => !item.id.startsWith('delegate-tool:'))
+  const call = toolId ? `delegate-tool:${toolId}:` : null
+  const next = list.filter(item => !item.id.startsWith('delegate-tool:') || (call && subagentCallKey(item) !== call))
 
   if (next.length === list.length) {
     return
   }
 
   setSessionSubagents(sid, list, next)
+}
+
+// A refresh can beat the native completion to the renderer. A durable failure is already
+// terminal, even if a later event uses the child's real id instead of the snapshot id.
+function snapshotAlreadySettled(
+  list: SubagentProgress[],
+  retired: Set<string> | undefined,
+  delegationId: string,
+  taskIndex: number | undefined
+) {
+  if (!delegationId || taskIndex === undefined || taskIndex < 0) {
+    return false
+  }
+  const taskId = delegationTaskId(delegationId, taskIndex)
+  return retired?.has(taskId) || list.some(item => item.id === taskId)
 }
 
 export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMissing = true, eventType?: string) {
@@ -489,6 +721,10 @@ export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMi
   const retired = retiredSubagents.get(list)
 
   if (isRetired(retired, id, delegationId, !!prev && !TERMINAL.has(prev.status)) || (idx < 0 && !createIfMissing)) {
+    return
+  }
+
+  if (!prev && snapshotAlreadySettled(list, retired, delegationId, num(payload.task_index))) {
     return
   }
 

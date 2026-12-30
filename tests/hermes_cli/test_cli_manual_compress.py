@@ -1,12 +1,14 @@
 from contextlib import nullcontext
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _queue_context_engine_compression_notification,
 )
+from agent.compaction.host_defaults import CompactionHostDefaults
 from cli import HermesCLI
+from tests.fixtures.context_engine_doubles import HookEngine
 
 
-class DummyAgent:
+class DummyAgent(CompactionHostDefaults):
     def __init__(self):
         self.compression_enabled = True
         self._cached_system_prompt = "FULL CACHED SYSTEM PROMPT SHOULD NOT BE NESTED"
@@ -16,8 +18,12 @@ class DummyAgent:
         self.flush_error = None
         self.host_events = []
         self.boundary_calls = []
-        self.context_compressor = type("ContextEngineStub", (), {})()
-        self.context_compressor.on_session_start = self._record_boundary
+        self.context_compressor = HookEngine(self._record_boundary)
+        # Slots the real AIAgent always has (init / CompactionHostDefaults).
+        self.platform = None
+        self.tools = None
+        self._gateway_session_key = None
+        self._pending_context_engine_compression_notification = None
 
     def _record_boundary(self, session_id, **kwargs):
         self.host_events.append("notify")
@@ -76,7 +82,7 @@ def test_manual_compress_does_not_pass_cached_system_prompt(monkeypatch):
     cli._busy_command = lambda _message, **_kwargs: nullcontext()
 
     monkeypatch.setattr(
-        "agent.manual_compression_feedback.summarize_manual_compression",
+        "agent.compaction.ui.display.summarize_manual_compression",
         lambda *args, **kwargs: {
             "noop": False,
             "headline": "compressed",

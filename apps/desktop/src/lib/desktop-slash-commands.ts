@@ -21,6 +21,12 @@ export interface CommandCatalogMeta {
   desktop?: string | null
   /** Subcommands the desktop surface may offer and forward; absent = all. */
   desktop_subcommands?: readonly string[] | null
+  /** Only the bare command is offered: its argument forms act on another surface (a shared
+   *  gateway session's `/suggestions accept` schedules mail to a messaging chat). A separate
+   *  flag, never `desktop_subcommands: ['']`: older desktop builds read an empty-looking
+   *  allowlist as "nothing allowed" and refuse the bare command too. Standalone backends that
+   *  run the family themselves leave it out. */
+  desktop_bare_only?: boolean | null
 }
 
 export interface CommandsCatalogLike {
@@ -84,6 +90,7 @@ export type DesktopActionId =
   | 'history'
   | 'import'
   | 'journey'
+  | 'memory'
   | 'new'
   | 'palette'
   | 'pet'
@@ -179,13 +186,17 @@ export interface DesktopCommandSpec {
    *  outlives the space after the name (`options` commands always do). */
   picksArgument?: boolean
   /**
-   * Subcommands (first argument token) the desktop may forward when the
-   * command is exec-routed. Absent = the whole family is allowed. Registry
-   * commands declare this as `desktop_subcommands` so a desktop-relevant
-   * review slice can be exposed without widening CLI-hub mutations
-   * (e.g. `/skills install`).
+   * Argument forms the desktop may forward when the command is exec-routed:
+   * subcommands (first argument token); `''` (the bare command itself) is
+   * synthesized for a `desktopBareOnly` command. Absent = every form is
+   * allowed. Registry commands declare this as `desktop_subcommands` so a
+   * desktop-relevant review slice can be exposed without widening CLI-hub
+   * mutations (e.g. `/skills install`).
    */
   desktopSubcommands?: readonly string[]
+  /** Only the bare form is offered here (`desktop_bare_only`): picking it commits the chip and
+   *  opens no argument step, and every argument form is refused as unavailable. */
+  desktopBareOnly?: boolean
 }
 
 const exec = (): DesktopCommandSurface => ({ kind: 'exec' })
@@ -268,6 +279,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     aliases: ['/learning', '/memory-graph'],
     surface: action('journey')
   },
+  // `/memory pending` (and bare `/memory`) opens the write-approval review;
+  // every other subcommand (`approve`, `reject`, `approval`) still runs on the
+  // backend through the handler's `runExec` fallback.
+  { name: '/memory', surface: action('memory') },
 
   // Overlay pickers
   { name: '/model', description: 'Switch the model for this session', surface: picker('model'), hidden: true },
@@ -640,7 +655,8 @@ function specFromCatalog(command: string): DesktopCommandSpec | null {
     surface: exec(),
     hidden: entry.desktop === 'hidden',
     argumentMode: asArgumentMode(entry.argument_mode),
-    desktopSubcommands: asSubcommandList(entry.desktop_subcommands)
+    desktopSubcommands: asSubcommandList(entry.desktop_subcommands),
+    desktopBareOnly: entry.desktop_bare_only === true
   }
 }
 
@@ -649,7 +665,8 @@ function asSubcommandList(value: unknown): readonly string[] | undefined {
     return undefined
   }
 
-  return value.filter((sub): sub is string => typeof sub === 'string' && sub.trim() !== '')
+  // Trimmed, but kept: `''` is the bare form's own first token, not noise.
+  return value.filter((sub): sub is string => typeof sub === 'string').map(sub => sub.trim())
 }
 
 function isAliasCommand(command: string): boolean {
@@ -681,6 +698,10 @@ export function resolveDesktopCommand(command: string): DesktopCommandSpec | nul
   const local = SPEC_BY_NAME.get(canonical)
   const catalog = specFromCatalog(command)
 
+  if (local && catalog?.desktopBareOnly) {
+    return { ...local, desktopBareOnly: true }
+  }
+
   if (local && catalog?.desktopSubcommands !== undefined) {
     return { ...local, desktopSubcommands: catalog.desktopSubcommands }
   }
@@ -692,18 +713,26 @@ export function resolveDesktopCommand(command: string): DesktopCommandSpec | nul
   return local ?? catalog
 }
 
-/** Subcommands the desktop may forward for *command*; null = unrestricted. */
+/** Argument forms the desktop may forward for *command*; null = unrestricted. A bare-only
+ *  command's only form is `''` (the bare command itself), which keeps the exec gate's message
+ *  and the completion filter exact without exposing a fake allowlist on the wire. */
 export function desktopSubcommandAllowlist(command: string): readonly string[] | null {
-  return resolveDesktopCommand(command)?.desktopSubcommands ?? null
+  const spec = resolveDesktopCommand(command)
+
+  if (spec?.desktopBareOnly) {
+    return ['']
+  }
+
+  return spec?.desktopSubcommands ?? null
 }
 
 /**
- * Execution gate for exec-routed commands whose spec narrows the family to a
- * subcommand allowlist (see `desktop_subcommands` on the Python registry).
- * The first argument token must name an allowed subcommand — anything else
- * (including a bare command, which the CLI would answer with its interactive
- * hub) stays off the desktop exec path. Returns the message to render instead
- * of forwarding, or null when the command may run.
+ * Execution gate for exec-routed commands whose spec narrows the family to an
+ * argument allowlist (see `desktop_subcommands` on the Python registry). The
+ * first argument token must be an allowed form; `''` in the list allows the
+ * bare command itself. Anything else — including a bare command the CLI would
+ * answer with its interactive hub — stays off the desktop exec path. Returns
+ * the message to render instead of forwarding, or null when the command may run.
  */
 export function desktopSubcommandUnavailableMessage(command: string, arg: string): string | null {
   const allowed = desktopSubcommandAllowlist(command)
@@ -713,22 +742,28 @@ export function desktopSubcommandUnavailableMessage(command: string, arg: string
   }
 
   const display = command.trim().startsWith('/') ? command.trim() : `/${command.trim()}`
-
-  if (allowed.length === 0) {
-    return `${display} is not available in the desktop app — use the terminal for it.`
-  }
-
+  // `''` is the bare form itself: never a subcommand to name or list.
+  const subcommands = allowed.filter(sub => sub !== '')
   const first = arg.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
 
   if (!first) {
-    return `${display} needs a subcommand here: ${allowed.join(', ')}.`
+    if (allowed.includes('')) {
+      return null
+    }
+
+    return subcommands.length
+      ? `${display} needs a subcommand here: ${subcommands.join(', ')}.`
+      : `${display} is not available in the desktop app — use the terminal for it.`
   }
 
-  if (!allowed.some(sub => sub.toLowerCase() === first)) {
-    return `${display} ${first} is not available in the desktop app — use the terminal for it. Available here: ${allowed.join(', ')}.`
+  if (subcommands.some(sub => sub.toLowerCase() === first)) {
+    return null
   }
 
-  return null
+  return (
+    `${display} ${first} is not available in the desktop app — use the terminal for it.` +
+    (subcommands.length ? ` Available here: ${subcommands.join(', ')}.` : '')
+  )
 }
 
 /**
@@ -1000,7 +1035,14 @@ export function desktopSlashDescription(command: string, fallback = ''): string 
 }
 
 export function desktopSlashCommandArgumentMode(command: string): DesktopSlashArgumentMode | null {
-  return resolveDesktopCommand(command)?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
+  const spec = resolveDesktopCommand(command)
+
+  // A bare-only command has nothing to pick: commit the chip instead of opening an empty step.
+  if (spec?.desktopBareOnly) {
+    return null
+  }
+
+  return spec?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
 }
 
 /** Whether the slash menu stays open past `/command ` to list the choices. A

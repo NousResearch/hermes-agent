@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
-from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
+from home_retirement import per_home
+from tools.context import ToolNotStarted, bound_dispatched_call, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -218,11 +219,13 @@ _CHECK_FN_FAILURE_GRACE_SECONDS = 60.0
 # catalog read or tool_call, which a probe that fails by timing out would block for its full duration.
 _CHECK_FN_GRACE_REUSE_SECONDS = 5.0
 _CHECK_FN_CACHE_MAX = 512
-_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = {}
-_check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = {}
-_check_fn_ever_good: set[tuple[Callable, Optional[str]]] = set()  # probes that admitted tools this process
-_check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = set()  # once-per-process WARNING gate
 _check_fn_cache_lock = threading.Lock()
+_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = per_home({}, _check_fn_cache_lock)
+_check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = per_home({}, _check_fn_cache_lock)
+# probes that admitted tools this process
+_check_fn_ever_good: set[tuple[Callable, Optional[str]]] = per_home(set(), _check_fn_cache_lock)
+# once-per-process WARNING gate
+_check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = per_home(set(), _check_fn_cache_lock)
 CHECK_FN_CACHE_BYPASS = ""
 _NO_CACHE_CHECK_FNS: set[Callable] = set()
 # Bumped by invalidate_check_fn_cache(): anything derived from the dropped verdicts is void.
@@ -518,6 +521,15 @@ def invalidate_check_fn_cache() -> None:
         _check_fn_core_drop_warned.clear()
 
 
+def forget_checks_of(package: str) -> None:
+    """*package* (a plugin's) was unloaded: its next load brings new check functions, so the verdicts on these are
+    never read again and would only keep every module they came from."""
+    with _check_fn_cache_lock:
+        for store in (_check_fn_cache, _check_fn_last_good, _check_fn_ever_good, _check_fn_core_drop_warned):
+            for key in [k for k in store if f"{getattr(k[0], '__module__', None)}.".startswith(f"{package}.")]:
+                store.pop(key) if isinstance(store, dict) else store.discard(key)
+
+
 def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:
     """Cached verdict for *fn* if its TTL is still valid, else None. NEVER runs the probe:
     for read-only surfaces (dashboard panels) that must not do network/auth/SDK work."""
@@ -801,6 +813,15 @@ class ToolRegistry:
             raise ValueError(
                 f"Tool {name!r}: schema['parameters'] must be an object (JSON Schema dict), "
                 f"got {type(params).__name__}")
+        # Every request serializes the whole tool list, so one value JSON can't encode (a Path or
+        # set default, NaN) fails every turn with "not JSON serializable" (kilocode#15921). Only this
+        # tool is left out, like a rejected shadow below: raising would drop the plugin's other tools.
+        try:
+            json.dumps(schema, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            logger.error("Tool registration REJECTED: '%s' (toolset '%s'): schema is not JSON-serializable: %s",
+                         name, toolset, exc)
+            return
         handler_owner = self._plugin_owner_of(handler)
         caller_owner = self._plugin_namespace_of_module(self._caller_module())
         owner = caller_owner or handler_owner
@@ -1046,7 +1067,8 @@ class ToolRegistry:
             async def invoke_async():
                 return await invoke()
 
-            result = run_async(invoke_async()) if entry.is_async else invoke()
+            with bound_dispatched_call():
+                result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
         except ToolNotStarted as e:
             logger.info("Tool %s not started: %s", name, e)

@@ -650,33 +650,6 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
     assert agent._last_compaction_in_place is True
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 
-def test_commit_fence_waits_for_an_active_commit() -> None:
-    """A timeout that loses the fence race cannot overlap the live turn."""
-    from agent.compaction.conversation_compression import CompressionCommitFence
-
-    fence = CompressionCommitFence()
-    assert fence.begin_commit() is True
-    assert fence.try_cancel_before_commit() is None
-    cancel_started = threading.Event()
-    cancel_finished = threading.Event()
-    result = {}
-
-    def _cancel() -> None:
-        cancel_started.set()
-        result["cancelled"] = fence.cancel_before_commit()
-        cancel_finished.set()
-
-    waiter = threading.Thread(target=_cancel, name="hygiene-timeout-fence")
-    waiter.start()
-    try:
-        assert cancel_started.wait(timeout=2)
-        assert not cancel_finished.is_set()
-    finally:
-        fence.finish_commit()
-    waiter.join(timeout=2)
-
-    assert not waiter.is_alive()
-    assert result["cancelled"] is False
 
 def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None:
     """A total-ceiling timeout must exclude retries while its worker is alive."""

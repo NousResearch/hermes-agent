@@ -110,3 +110,28 @@ def test_an_encoded_email_or_path_in_the_url_stays_readable(profile, value):
 def test_an_opaque_value_is_masked_whatever_its_name_or_punctuation(profile, name, value, printed):
     _connect_inputs("leaky", {"command": "python3", "env": {name: value}})
     assert printed not in redact.redact_sensitive_text(f"rejected {value}")
+
+
+DOTTED = "9f8a7b6c5d4e3f2a.1b0c9d8e7f6a5b4c"  # reads as a host name
+
+
+@pytest.mark.parametrize("config, value", [
+    ({"command": "python3", "env": {"DB_PASSWORD": DOTTED}}, DOTTED), ({"command": "python3", "env": {"API_KEY": DOTTED}}, DOTTED),
+    ({"command": "python3", "env": {"DB_PASSWORD": "fake7x.word9y.blue"}}, "fake7x.word9y.blue"),
+    ({"url": f"https://mcp.example.com/mcp?password={DOTTED}"}, DOTTED),
+])
+def test_a_credential_shaped_like_a_host_name_is_masked(profile, config, value):
+    _connect_inputs("leaky", config)
+    assert redact.redact_sensitive_text(f"rejected {value} for team blue") == "rejected «redacted:secret-source» for team blue"
+
+
+@pytest.mark.parametrize("config, value", [
+    ({"command": "python3", "env": {"DB_HOST": "db1.prod7.example.com"}}, "db1.prod7.example.com"),
+    ({"command": "python3", "env": {"API_URL": "https://api1.example.com/v2"}}, "https://api1.example.com/v2"),
+    ({"command": "python3", "env": {"PROXY_AUTH": "proxy1.corp.example.com"}}, "proxy1.corp.example.com"),
+    ({"command": "python3", "env": {"X_AUTH": "redis2.cache.node01"}}, "redis2.cache.node01"),
+    ({"url": "https://mcp.example.com/mcp?auth=tenant-1a2b.eu.example.com"}, "tenant-1a2b.eu.example.com"),
+])
+def test_a_host_name_or_url_stays_readable(profile, config, value):
+    _connect_inputs("web", config)
+    assert redact.redact_sensitive_text(f"calling {value} now") == f"calling {value} now"

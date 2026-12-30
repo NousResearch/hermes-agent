@@ -64,7 +64,7 @@ def _handle(error, messages, api_kwargs):
         api_request_id="synthetic", api_start_time=time.time(),
         effective_task_id="synthetic", turn_id="synthetic",
     )
-    return agent, retry, verdict
+    return agent, verdict
 
 
 def test_capture_keeps_response_semantics_and_warns_that_oversized_checkpoint_cannot_replay(caplog):
@@ -88,12 +88,12 @@ def test_capture_keeps_response_semantics_and_warns_that_oversized_checkpoint_ca
 def test_persisted_oversized_checkpoint_replay_fails_without_changing_context():
     # Exercise the production persistence row and serializer without opening a database.
     from agent.session_persistence import _db_flush_row
-    from hermes_state_messages import SessionMessagesMixin
+    from persistence.sqlite.conversation._store.messages import _reasoning_json_text
 
     messages = _history("x" * (CAP + 1))
     row = _db_flush_row(SimpleNamespace(), messages[2], False)
     sidecar = row["codex_reasoning_items"]
-    messages[2]["codex_reasoning_items"] = json.loads(SessionMessagesMixin._reasoning_json_text(sidecar))
+    messages[2]["codex_reasoning_items"] = json.loads(_reasoning_json_text(sidecar))
     before = _fingerprint(messages)
     kwargs = ResponsesApiTransport().build_kwargs(
         "gpt-5.4", messages, instructions="Synthetic stable system.",
@@ -102,7 +102,7 @@ def test_persisted_oversized_checkpoint_replay_fails_without_changing_context():
     assert kwargs["input"][0]["type"] == "compaction"
     with pytest.raises(ValueError, match="encrypted_content.*exceeds") as caught:
         _preflight_codex_api_kwargs(kwargs)
-    agent, retry, verdict = _handle(caught.value, messages, kwargs)
+    agent, verdict = _handle(caught.value, messages, kwargs)
     assert verdict.action == "return"
     assert verdict.result["failure_retryable"] is False
     assert verdict.result["messages"] is messages
@@ -110,7 +110,7 @@ def test_persisted_oversized_checkpoint_replay_fails_without_changing_context():
     agent._disable_codex_reasoning_replay.assert_not_called()
     agent._dump_api_request_debug.assert_not_called()
     agent._persist_session.assert_not_called()
-    assert not retry.invalid_encrypted_content_retry_attempted
+    agent._try_activate_fallback.assert_not_called()
 
 
 def test_structured_remote_field_cap_is_terminal_before_encrypted_recovery():
@@ -123,7 +123,7 @@ def test_structured_remote_field_cap_is_terminal_before_encrypted_recovery():
     }}
     messages = _history("synthetic-opaque-context")
     before = _fingerprint(messages)
-    agent, retry, verdict = _handle(error, messages, {"input": deepcopy(messages)})
+    agent, verdict = _handle(error, messages, {"input": deepcopy(messages)})
     assert verdict.action == "return"
     assert verdict.result["failure_reason"] == "encrypted_content_too_large"
     assert verdict.result["failure_retryable"] is False
@@ -133,7 +133,7 @@ def test_structured_remote_field_cap_is_terminal_before_encrypted_recovery():
     agent._recover_with_credential_pool.assert_not_called()
     agent._dump_api_request_debug.assert_not_called()
     agent._persist_session.assert_not_called()
-    assert not retry.invalid_encrypted_content_retry_attempted
+    agent._try_activate_fallback.assert_not_called()
     classified = classify_api_error(error, provider="openai-codex")
     assert classified.reason.value == "encrypted_content_too_large"
     assert not any((classified.retryable, classified.should_compress,
@@ -183,7 +183,7 @@ def test_superseded_oversized_checkpoint_does_not_block_valid_newest_context():
     before = _fingerprint(messages)
     agent = SimpleNamespace(api_mode="codex_responses", model="gpt-5.6",
                             provider="openai-codex", base_url="https://chatgpt.com/backend-api/codex",
-                            codex_responses_native_compaction=True)
+                            codex_responses_native_compaction=True, runtime_capabilities={"native_compaction": True})
     assert not has_oversized_latest_checkpoint(agent, messages)
     kwargs = ResponsesApiTransport().build_kwargs(
         "gpt-5.4", messages, instructions="Synthetic stable system.",

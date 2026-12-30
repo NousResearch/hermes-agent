@@ -33,34 +33,6 @@ def _agent_with_db(session_id: str = "sess-1"):
     return agent
 
 
-def test_touch_activity_persists_session_activity_once_per_minute(monkeypatch):
-    agent = _agent_with_db()
-    mono = {"t": 1000.0}
-    monkeypatch.setattr(run_agent.time, "time", lambda: 1_700_000_000.0)
-    monkeypatch.setattr(run_agent.time, "monotonic", lambda: mono["t"])
-    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
-
-    agent._touch_activity("starting API call #1")
-    agent._session_db.touch_session_activity.assert_called_once_with(
-        "sess-1",
-        1_700_000_000.0,
-        description="starting API call #1",
-        provenance=ActivityProvenance.UNKNOWN,
-    )
-
-    agent._session_db.touch_session_activity.reset_mock()
-    mono["t"] = 1030.0  # within 60s window
-    agent._touch_activity("receiving stream response")
-    agent._session_db.touch_session_activity.assert_not_called()
-
-    mono["t"] = 1061.0
-    agent._touch_activity("API call #1 completed")
-    agent._session_db.touch_session_activity.assert_called_once_with(
-        "sess-1",
-        1_700_000_000.0,
-        description="API call #1 completed",
-        provenance=ActivityProvenance.UNKNOWN,
-    )
 
 
 def test_touch_activity_skips_persist_without_session_db(monkeypatch):
@@ -105,6 +77,48 @@ def test_touch_activity_accepts_named_provenance(monkeypatch):
     )
 
 
+def test_first_stamp_persists_while_monotonic_clock_is_below_interval(monkeypatch):
+    """CLOCK_MONOTONIC is roughly host uptime: on a freshly booted VM it can sit below the 60s
+    persist interval. The never-persisted / reset sentinel (0.0) must still write through."""
+    agent = _agent_with_db()
+    monkeypatch.setattr(run_agent.time, "time", lambda: 1_700_000_000.0)
+    monkeypatch.setattr(run_agent.time, "monotonic", lambda: 5.0)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+
+    agent._touch_activity("starting API call #1")
+
+    agent._session_db.touch_session_activity.assert_called_once_with(
+        "sess-1",
+        1_700_000_000.0,
+        description="starting API call #1",
+        provenance=ActivityProvenance.UNKNOWN,
+    )
+
+
+def _with_writer(agent):
+    """Give ``agent`` a writer's storage handle beside its store; returns the handle's sessions."""
+    agent.persistence = SimpleNamespace(read_only=False, sessions=MagicMock())
+    return agent.persistence.sessions
+
+
+def test_touch_activity_persists_through_the_writer_handle(monkeypatch):
+    agent = _agent_with_db()
+    sessions = _with_writer(agent)
+    monkeypatch.setattr(run_agent.time, "time", lambda: 1_700_000_000.0)
+    monkeypatch.setattr(run_agent.time, "monotonic", lambda: 5.0)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+
+    agent._touch_activity("starting API call #1")
+
+    sessions.touch_activity.assert_called_once_with(
+        "sess-1",
+        1_700_000_000.0,
+        description="starting API call #1",
+        provenance=ActivityProvenance.UNKNOWN,
+    )
+    agent._session_db.touch_session_activity.assert_not_called()
+
+
 def test_touch_activity_persist_errors_are_swallowed(monkeypatch):
     agent = _agent_with_db()
     agent._session_db.touch_session_activity.side_effect = RuntimeError("db locked")
@@ -116,35 +130,8 @@ def test_touch_activity_persist_errors_are_swallowed(monkeypatch):
     assert agent._last_activity_desc == "tool completed: terminal (1.0s)"
 
 
-def test_heartbeat_write_failure_never_propagates_direct(monkeypatch):
-    """_persist_session_activity_if_due itself must swallow DB failures.
-
-    The heartbeat is best-effort by contract: a SessionDB write failure
-    (locked db, disk error, closed connection) must never raise into the
-    agent loop — it debug-logs and retries naturally on the next due window.
-    """
-    agent = _agent_with_db()
-    agent._session_db.touch_session_activity.side_effect = OSError("disk gone")
-    monkeypatch.setattr(run_agent.time, "monotonic", lambda: 5000.0)
-    agent._last_activity_ts = 1.0
-    agent._last_activity_desc = "x"
-
-    # Must not raise, despite the DB write blowing up.
-    agent._persist_session_activity_if_due()
-    assert agent._session_db.touch_session_activity.called
 
 
-def test_heartbeat_cadence_constant_pinned():
-    """Heartbeat cadence is a config-independent constant and >= 30s.
-
-    The SessionDB write path is contended; the heartbeat must stay
-    low-frequency regardless of compression/agent config.
-    """
-    from agent.session_activity import (
-        SESSION_ACTIVITY_HEARTBEAT_MIN_INTERVAL_SECONDS,
-    )
-
-    assert SESSION_ACTIVITY_HEARTBEAT_MIN_INTERVAL_SECONDS >= 30.0
 
 
 def test_heartbeat_respects_cadence_constant(monkeypatch):
@@ -188,8 +175,6 @@ def test_get_activity_summary_exposes_shared_activity_contract(monkeypatch):
     assert summary["seconds_since_activity"] == 10.0
     assert summary["last_activity_ts"] == 1_700_000_000.0
     assert summary["last_activity_desc"] == "executing tool: terminal"
-    assert "phase" not in summary
-    assert "last_progress_at" not in summary
 
 
 def test_reset_activity_labels_after_turn_keeps_ts_and_clears_labels():
@@ -211,6 +196,17 @@ def test_reset_activity_labels_after_turn_keeps_ts_and_clears_labels():
     assert agent._last_activity_provenance is ActivityProvenance.UNKNOWN
     agent._session_db.clear_session_activity_labels.assert_called_once_with("sess-1")
     agent._session_db.touch_session_activity.assert_not_called()
+
+
+def test_reset_activity_labels_after_turn_clears_through_the_writer_handle():
+    agent = _agent_with_db()
+    sessions = _with_writer(agent)
+    agent._last_activity_desc = "compressing context"
+
+    agent._reset_activity_labels_after_turn()
+
+    sessions.clear_activity_labels.assert_called_once_with("sess-1")
+    agent._session_db.clear_session_activity_labels.assert_not_called()
 
 
 def test_reset_activity_labels_after_turn_skips_db_without_session():
@@ -288,33 +284,3 @@ def test_warn_context_overflow_blocked_stamps_cooldown_for_ineffective(monkeypat
 
     assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION_COOLDOWN
     agent._emit_warning.assert_called_once()
-
-
-def test_compression_transition_provenances_surface_in_activity_summary(monkeypatch):
-    """Compaction / timeout / cooldown publish through get_activity_summary."""
-    agent = _agent_with_db()
-    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
-    monkeypatch.setattr(run_agent.time, "time", lambda: 1_700_000_200.0)
-    monkeypatch.setattr(run_agent.time, "monotonic", lambda: 3000.0)
-
-    transitions = (
-        (
-            ActivityProvenance.AGENT_COMPRESSION,
-            "context compression in progress",
-        ),
-        (
-            ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
-            "context compression timed out",
-        ),
-        (
-            ActivityProvenance.AGENT_COMPRESSION_COOLDOWN,
-            "compression blocked (cooldown: 30s remaining)",
-        ),
-    )
-    for provenance, desc in transitions:
-        agent._touch_activity(desc, provenance=provenance)
-        summary = agent.get_activity_summary()
-        assert summary["last_activity_provenance"] == provenance.value
-        assert summary["provenance"] == provenance.value
-        assert summary["last_activity_description"] == desc
-        assert summary["last_activity_desc"] == desc

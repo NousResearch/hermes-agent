@@ -11,12 +11,19 @@ here — keep walking the ladder". The ladder ORDER is behavior (see ``_LADDER``
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
 from difflib import get_close_matches
 from typing import Any, Callable, Optional
 
 from utils import base_url_host_matches
 from hermes_constants import openrouter_variant_base
+
+# Full-budget ceiling for custom-endpoint /models discovery: gateways that build the authed
+# catalog server-side (per-key entitlement lists) answer in ~8s TTFB, so the historical 5s
+# starved them out of the picker and the add-model validation deterministically (#134735).
+# Only the full path uses it — the picker's fast first paint stays at 1.5s.
+CUSTOM_ENDPOINT_PROBE_TIMEOUT: float = 15.0
 
 
 # ── Verdicts ─────────────────────────────────────────────────────────────
@@ -49,7 +56,7 @@ class _Match:
     exact: bool = False
     suggestion_text: str = ""
 
-    def verdict(self, req: "_Request") -> Optional[dict[str, Any]]:
+    def verdict(self, req: _Request) -> Optional[dict[str, Any]]:
         """Accept on exact membership, else None so the branch composes its own message."""
         return _accept() if self.exact else None
 
@@ -96,13 +103,14 @@ def _match_in_catalog(
 @dataclass
 class _Request:
     requested: str
-    lookup: str                 # id used for catalog membership (copilot-normalized / preset base)
+    lookup: str                 # id used for catalog membership (profile-normalized / preset base)
     provider: Optional[str]     # raw caller value (Ollama checks look at this, not ``normalized``)
     normalized: str
     api_key: Optional[str]
     base_url: Optional[str]
     api_mode: Optional[str]
     headers: Optional[dict[str, str]]
+    declared: bool = False      # the user's config lists this id for this provider
 
 
 # ── Provider branches (None = not decided here) ─────────────────────────
@@ -121,9 +129,141 @@ def _validate_moa(req: _Request) -> dict[str, Any]:
 
 
 def _reject_whitespace(req: _Request) -> Optional[dict[str, Any]]:
-    if any(ch.isspace() for ch in req.requested):
+    # Cloud catalogs never contain spaces. Self-hosted servers and a user-configured
+    # base_url do (VLLM "My Custom Model", a local router's "Go reasoning"). The
+    # step stays here — later branches must not see a cloud id the catalog cannot serve.
+    if any(ch.isspace() for ch in req.requested) and not _whitespace_allowed(req):
         return _reject("Model names cannot contain spaces.")
     return None
+
+
+_SELF_HOSTED_PROVIDERS = frozenset({
+    "lmstudio", "ollama", "local", "vllm", "llamacpp", "llama.cpp", "llama-cpp",
+})
+
+
+def _provider_token(provider: Optional[str]) -> str:
+    return str(provider or "").strip().lower()
+
+
+def _is_self_hosted_provider(provider: Optional[str]) -> bool:
+    """Local servers and the custom endpoint bucket, including aliases that normalize to it."""
+    raw = _provider_token(provider)
+    if not raw:
+        return False
+    if raw == "custom" or raw.startswith("custom:"):
+        return True
+    from hermes_cli import models as _m
+
+    normalized = _m.normalize_provider(raw)
+    if normalized == "custom" or normalized.startswith("custom:"):
+        return True
+    return raw in _SELF_HOSTED_PROVIDERS or normalized in _SELF_HOSTED_PROVIDERS
+
+
+def _non_public_host(host: str) -> bool:
+    """Loopback, LAN, and single-label hosts are a user's endpoint, never a vendor catalog."""
+    host = (host or "").lower().rstrip(".")
+    if not host or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.endswith(".localhost"):
+        return bool(host)
+    if host.endswith((".local", ".lan", ".internal", ".home", ".localdomain")):
+        return True
+    if "." not in host:
+        return True
+    parts = host.split(".")
+    if len(parts) == 4 and all(part.isdigit() for part in parts):
+        octets = [int(part) for part in parts]
+        if octets[0] in {10, 127} or (octets[0] == 192 and octets[1] == 168):
+            return True
+        if octets[0] == 172 and 16 <= octets[1] <= 31:
+            return True
+    return False
+
+
+def _stock_host(provider: str) -> str:
+    """Vendor host for *provider*, offline. Empty when this install cannot name one.
+
+    ``get_provider`` can answer with a different id (``openai`` → the OpenRouter
+    overlay when models.dev is cold). A foreign row is not this provider's stock
+    endpoint — using it would exempt the real cloud host.
+    """
+    from hermes_cli.providers import get_provider
+    from utils import base_url_hostname
+
+    token = _provider_token(provider)
+    if not token:
+        return ""
+    try:
+        pdef = get_provider(token, allow_network=False)
+    except Exception:
+        return ""
+    if pdef is None or _provider_token(pdef.id) != token:
+        return ""
+    return base_url_hostname(pdef.base_url or "")
+
+
+def provider_allows_model_whitespace(provider: Optional[str], base_url: Optional[str] = None) -> bool:
+    """True when a spaced id is a real selection, not a cloud-catalog typo.
+
+    Self-hosted providers always qualify. A base_url qualifies when the user
+    configured it: a non-public host, or a public host that is not this
+    provider's own stock endpoint. A public host with no stock to compare
+    against stays rejected, so a cloud URL cannot slip through a cold catalog.
+    """
+    if _is_self_hosted_provider(provider):
+        return True
+    url = str(base_url or "").strip()
+    if not url:
+        return False
+    from utils import base_url_hostname
+
+    host = base_url_hostname(url)
+    if not host:
+        return False
+    if _non_public_host(host):
+        return True
+    raw = _provider_token(provider)
+    from hermes_cli import models as _m
+
+    normalized = _m.normalize_provider(raw) if raw else ""
+    stock = _stock_host(normalized or raw)
+    return bool(stock) and host != stock
+
+
+def _whitespace_allowed(req: _Request) -> bool:
+    # The openrouter→custom rewrite lives on ``normalized``; aliases live on the raw value.
+    if _is_self_hosted_provider(req.normalized) or _is_self_hosted_provider(req.provider):
+        return True
+    return provider_allows_model_whitespace(req.provider or req.normalized, req.base_url)
+
+
+def offered_model_ids(models, provider: Optional[str], base_url: Optional[str] = None) -> list:
+    """Ids a picker may show. Drops whitespace the validator will refuse; keeps the rest."""
+    ids = list(models or [])
+    if provider_allows_model_whitespace(provider, base_url):
+        return ids
+    return [model_id for model_id in ids if not (isinstance(model_id, str) and any(ch.isspace() for ch in model_id))]
+
+
+def drop_unofferable_model_ids(rows: list) -> None:
+    """In-place: picker rows must not offer an id ``validate_requested_model`` will refuse for whitespace."""
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        provider = row.get("slug")
+        base_url = row.get("api_url") or row.get("base_url")
+        models = row.get("models")
+        if isinstance(models, list):
+            filtered = offered_model_ids(models, provider, base_url)
+            removed = len(models) - len(filtered)
+            if removed:
+                row["models"] = filtered
+                total = row.get("total_models")
+                if isinstance(total, int):
+                    row["total_models"] = max(0, total - removed)
+        featured = row.get("featured_models")
+        if isinstance(featured, list):
+            row["featured_models"] = offered_model_ids(featured, provider, base_url)
 
 
 def _parse_openrouter_preset(req: _Request) -> Optional[dict[str, Any]]:
@@ -145,6 +285,70 @@ def _parse_openrouter_preset(req: _Request) -> Optional[dict[str, Any]]:
         return _soft_accept(None)
     req.lookup = preset_base
     return None
+
+
+def _known_on_custom_endpoint(req: _Request) -> bool:
+    from agent.command_token_source import CommandTokenSource
+    from hermes_cli import models as _m
+
+    if req.declared:
+        return True
+    if callable(req.api_key) and not isinstance(req.api_key, CommandTokenSource):
+        return False  # no identity to match without minting a token
+    # The picker saves a list under the entry as configured; the route arrives resolved, with a
+    # placeholder for no key and a derived api_mode for none.
+    key = "" if req.api_key == "no-key-required" else req.api_key
+    return any(
+        req.lookup in (_m.cached_fetch_api_models(
+            key, req.base_url, api_mode=mode, headers=req.headers, cache_only=True, ttl_seconds=sys.maxsize) or ())
+        for mode in dict.fromkeys((req.api_mode, None)))
+
+
+def _known_on_nous(req: _Request) -> bool:
+    from hermes_cli.auth import _decode_jwt_claims
+    from hermes_cli.models_pricing import cached_nous_row
+
+    row = cached_nous_row(req.base_url or "", req.api_key, req.lookup)
+    if row is not None:
+        return row.get("tools") is not False and not row.get("generation")
+    # An org policy, or a key that does not say, needs the current list: older names prove nothing.
+    return _decode_jwt_claims(req.api_key).get("policy_present") is False and (
+        req.declared or _curated_for_own_host(req))
+
+
+def _curated_for_own_host(req: _Request) -> bool:
+    """The curated list describes the provider's own service, not a relay behind the same slug."""
+    from hermes_cli import models as _m
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from providers import get_provider_profile
+    from utils import base_url_hostname
+
+    if req.lookup not in _m.static_catalog(req.normalized):
+        return False
+    host = base_url_hostname(req.base_url or "")
+    return bool(host) and host in {
+        base_url_hostname(getattr(get_provider_profile(req.normalized), "base_url", "") or ""),
+        base_url_hostname(getattr(PROVIDER_REGISTRY.get(req.normalized), "inference_base_url", "") or "")}
+
+
+def _validate_known(req: _Request) -> Optional[dict[str, Any]]:
+    """Accept a name Hermes already holds for this endpoint and account, without asking the provider.
+    A name proves spelling, not access: a revoked model fails on its first request. Any doubt
+    returns None and the listing checks below decide as usual."""
+    from hermes_cli.models_cache_lock import saved_catalog_lists
+
+    if _is_custom(req):
+        known = _known_on_custom_endpoint(req)
+    elif not isinstance(req.api_key, str):
+        return None
+    elif req.normalized == "nous":
+        known = _known_on_nous(req)
+    else:
+        # Headers can pick the account (a workspace id), and a saved list does not say which it was read with.
+        known = not req.headers and saved_catalog_lists(req.normalized, req.lookup, req.api_key, req.base_url)
+        if not known and not _openai_listing_decides(req) and not _owns_catalog_endpoint(req.normalized, req.base_url):
+            known = req.declared or _curated_for_own_host(req)
+    return _accept() if known else None
 
 
 def _validate_lmstudio(req: _Request) -> dict[str, Any]:
@@ -226,10 +430,15 @@ def _validate_ollama_native(req: _Request) -> Optional[dict[str, Any]]:
 def _validate_custom(req: _Request) -> dict[str, Any]:
     from hermes_cli import models as _m
 
-    # Probe with the auth shape the api_mode expects.
+    # Probe with the auth shape the api_mode expects. The user is validating an explicit
+    # add-model entry, so give the slowest live catalogs the full discovery budget instead of
+    # inheriting probe_api_models' snappier default: an entitlement gateway answering in ~8s TTFB
+    # was reported unreachable on every attempt (#134735).
     anthropic_style = req.api_mode == "anthropic_messages"
     probe_kwargs = {"api_mode": req.api_mode} if anthropic_style else {}
-    probe = _m.probe_api_models(req.api_key, req.base_url, request_headers=req.headers, **probe_kwargs)
+    probe = _m.probe_api_models(
+        req.api_key, req.base_url, request_headers=req.headers,
+        timeout=CUSTOM_ENDPOINT_PROBE_TIMEOUT, **probe_kwargs)
     api_models = probe.get("models")
     if api_models is not None:
         match = _match_in_catalog(req.lookup, api_models, suggest_query=req.requested)
@@ -281,6 +490,44 @@ _STATIC_FAMILY_PREFIXES = {
     "xai-oauth": ("grok-",),
 }
 _STATIC_LABELS = {"openai-codex": "OpenAI Codex", "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)"}
+
+
+def _family_head(model_id: str) -> str:
+    """Vendor family token of a model id: ``gpt-5.5`` → ``gpt``, ``claude-opus-5`` → ``claude``."""
+    return re.split(r"[-./:]", model_id.strip().lower(), maxsplit=1)[0]
+
+
+def static_model_provider_conflict(model_name: str, provider: Optional[str], *, limit: int = 5) -> Optional[dict[str, Any]]:
+    """Offline model×provider coherence from the curated catalogs only (no network: this runs on
+    ``session.create``). ``None`` = coherent or undecidable — custom / aggregator / catalog-less
+    providers, names in the provider's own family (a newer ``gpt-*`` the curated list lacks) and
+    names no vendor lists (hidden or preview slugs) stay permissive. A conflict is a name outside
+    the provider's family that another native vendor's catalog lists — or any foreign-family name
+    on the OAuth catalogs with a strict family gate (``_STATIC_FAMILY_PREFIXES``) (#96817).
+    The family exemption reads ``owned_models``: a relisted id (MiniMax's ``DeepSeek-Flash``)
+    does not claim its vendor's whole family for the reseller."""
+    from hermes_cli import models as _m
+    from hermes_cli.models_detect import owned_models
+
+    requested = (model_name or "").strip()
+    normalized = _m.normalize_provider(provider)
+    catalog = list(_m.static_catalog(normalized))
+    if not requested or not catalog or normalized == "moa" or normalized in _m._AGGREGATOR_PROVIDERS:
+        return None
+    if _m._model_in_provider_catalog(requested.lower(), _m._provider_keys(normalized)):
+        return None
+    if _family_head(requested) in {_family_head(m) for m in owned_models(normalized)}:
+        return None
+    strict = normalized in _STATIC_FAMILY_PREFIXES
+    if not strict and next(_m._static_catalog_matches(requested, normalized), None) is None:
+        return None
+    suggestions = get_close_matches(requested, catalog, n=limit, cutoff=0.4) or catalog[:limit]
+    label = _m._PROVIDER_LABELS.get(normalized, normalized)
+    return {
+        "model": requested, "provider": normalized, "suggestions": suggestions,
+        "message": (f"Model `{requested}` is not served by provider `{normalized}` ({label}). "
+                    f"Closest {label} models: " + ", ".join(f"`{s}`" for s in suggestions) + "."),
+    }
 
 
 def _validate_static_catalog(req: _Request) -> Optional[dict[str, Any]]:
@@ -364,16 +611,25 @@ def _validate_anthropic(req: _Request) -> Optional[dict[str, Any]]:
 
 
 def _validate_anthropic_messages(req: _Request) -> dict[str, Any]:
-    """Anthropic Messages transport: many proxies don't implement /v1/models — probe, and accept
-    with a warning when the probe fails or the model isn't listed."""
+    """Anthropic Messages transport: probe /v1/models and soft-accept either way, but say which
+    happened — a proxy that never implemented the listing is a different situation from a reachable
+    listing that simply doesn't name the slug (vendors alias ids: ``kimi-k3`` is served as ``k3``)."""
     from hermes_cli import models as _m
 
     models = _m.fetch_api_models(req.api_key, req.base_url, api_mode=req.api_mode)
-    verdict = _match_in_catalog(req.lookup, models).verdict(req) if models is not None else None
-    return verdict or _soft_accept(
-        f"Note: could not verify `{req.requested}` against this endpoint's model listing.  Many "
-        "Anthropic-compatible proxies do not implement GET /v1/models.  The model name has been accepted "
-        "without verification."
+    if models is None:
+        return _soft_accept(
+            f"Note: could not verify `{req.requested}` against this endpoint's model listing.  Many "
+            "Anthropic-compatible proxies do not implement GET /v1/models.  The model name has been accepted "
+            "without verification."
+        )
+    # Vendor alias pairs sit below the default 0.5 similarity cutoff (kimi-k3 vs k3 ≈ 0.44).
+    match = _match_in_catalog(req.lookup, models, case_insensitive=True, suggest_query=req.requested,
+                              suggest_cutoff=0.4)
+    return match.verdict(req) or _soft_accept(
+        f"Note: `{req.requested}` is not named in this endpoint's model listing (it may still serve it "
+        f"under an alias).{match.suggestion_text}"
+        "\n  The model name has been accepted without verification."
     )
 
 
@@ -393,11 +649,87 @@ def _nous_portal_recommended_names() -> set[str]:
         return set()
 
 
+def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
+    """The managed llama.cpp runtime: the staged library on disk is the source of truth, not the
+    live listing. The router's model list is spawn-only (a GGUF landed after its start is
+    invisible to GET /models until a bounce), so validating a freshly downloaded model against
+    the live listing rejects the very file the user just staged — the Local Models "Use" flow
+    and the composer picker could never succeed for a non-catalog model. A staged id accepts
+    (case-insensitive: typing matches the file name, the router registers the preset id);
+    anything else falls through to the live listing, which stays authoritative for ids that
+    were never downloaded here."""
+    from hermes_cli.local_runtime.bootstrap import staged_model_ids
+
+    staged = {sid.lower() for sid in staged_model_ids()}
+    if req.lookup.strip().lower() in staged:
+        return _accept_with_note(
+            f"Note: `{req.requested}` was not found in the live /v1/models listing "
+            "but is downloaded in the managed local-models library — accepted."
+        )
+    return None
+
+
+def _owns_catalog_endpoint(normalized: str, base_url: Optional[str]) -> bool:
+    """The profile lists models from an endpoint of its own, so only that listing decides (#116667)."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(normalized)
+    if profile is None or not profile.models_url:
+        return False
+    own = (profile.base_url or "").rstrip("/")
+    return (not base_url or base_url.rstrip("/") == own) and profile.models_url.rstrip("/") != own + "/models"
+
+
+def _openai_listing_decides(req: _Request) -> bool:
+    """Official OpenAI listings are scoped to the key: a model absent from one is a 400 at first use."""
+    from hermes_cli.providers import is_official_openai_host
+
+    return req.normalized in ("openai", "openai-api") and is_official_openai_host(req.base_url or "")
+
+
+def _profile_catalog(normalized: str, base_url: Optional[str] = None) -> tuple[list[str], bool]:
+    """``(catalog, authoritative)`` for a profile whose catalog is not the generic
+    ``{base_url}/models`` listing — it overrides ``fetch_models`` or points ``models_url``
+    elsewhere — so that listing is not authoritative for it (a relay may 200 with a different
+    product catalog, #101705). The catalog is *authoritative* (a miss is a reject, never an
+    acceptance by the generic listing, #116667) when the profile serves it from an endpoint of
+    its own and it is available; a bare ``fetch_models`` override may just re-shape the generic
+    listing, and an unavailable/empty catalog keeps the generic listing as the validator.
+    ``([], False)`` for profiles without a catalog of their own."""
+    from providers import get_provider_profile
+    from providers.base import ProviderProfile
+
+    profile = get_provider_profile(normalized)
+    if profile is None:
+        return [], False
+    # A non-default runtime base_url is a user-configured relay/proxy; its own /models listing
+    # decides validation, not the provider profile's canonical catalog endpoint.
+    if base_url and (base_url.rstrip("/") != (profile.base_url or "").rstrip("/")):
+        return [], False
+    own_endpoint = _owns_catalog_endpoint(normalized, base_url)
+    if not own_endpoint and type(profile).fetch_models is ProviderProfile.fetch_models:
+        return [], False
+    catalog = _static_catalog(normalized)
+    return catalog, own_endpoint and bool(catalog)
+
+
 def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     """Generic live /v1/models probe. Returns None when the API was unreachable (the caller then
-    tries Bedrock discovery / the curated catalog)."""
+    tries Bedrock discovery / the curated catalog). A profile that owns its catalog is validated
+    against that catalog (``provider_model_ids`` — the picker's list) before the generic listing."""
     from hermes_cli import models as _m
 
+    catalog, authoritative = _profile_catalog(req.normalized, req.base_url)
+    if catalog:
+        match = _match_in_catalog(req.lookup, catalog, suggest_query=req.requested)
+        if match.exact:
+            return _accept()
+        if authoritative:
+            # The catalog endpoint the profile declares decides: a miss there is a reject, never
+            # an acceptance by the generic listing, which for such relays lists a different
+            # product line.
+            return _reject(
+                f"Model `{req.requested}` was not found in this provider's catalog.{match.suggestion_text}")
     api_models = _m.fetch_api_models(req.api_key, req.base_url)
     if api_models is None:
         return None
@@ -420,12 +752,7 @@ def _validate_live_listing(req: _Request) -> Optional[dict[str, Any]]:
     # residency regional) — their listing is access-scoped and authoritative, so an absent model
     # is one this key CANNOT serve; a soft-accept would 400 at first use. Custom OpenAI-compatible
     # proxies keep the fallback.
-    listing_authoritative = False
-    if req.normalized in ("openai", "openai-api"):
-        from hermes_cli.providers import is_official_openai_host
-
-        listing_authoritative = is_official_openai_host(req.base_url)
-    if not listing_authoritative and _m._model_in_provider_catalog(
+    if not _openai_listing_decides(req) and _m._model_in_provider_catalog(
         (variant_base or req.lookup).lower(), _m._provider_keys(req.normalized)
     ):
         return _accept_with_note(f"Note: `{req.requested}` was not found in the live /v1/models listing "
@@ -460,6 +787,27 @@ def _validate_bedrock(req: _Request) -> Optional[dict[str, Any]]:
         return None
 
 
+def _validate_external_process(req: _Request) -> Optional[dict[str, Any]]:
+    """Process providers have no HTTP listing: the picker's list (``provider_model_ids`` — the
+    CLI's live catalog merged with the declared one) plus the profile's short aliases is the whole
+    truth, so a listed id is accepted outright and an unlisted one gets the catalog verdict without
+    the misleading "endpoint was unreachable" note."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(req.normalized)
+    if profile is None or profile.auth_type != "external_process":
+        return None
+    if req.lookup.lower() in {k.lower() for k in profile.model_aliases}:
+        return _accept()
+    catalog = _static_catalog(req.normalized) or list(profile.fallback_models)
+    match = _match_in_catalog(req.lookup, catalog, case_insensitive=True)
+    if match.exact:
+        return _accept()
+    return match.verdict(req) or _soft_accept(
+        f"Note: `{req.requested}` is not declared by {profile.display_name or profile.name}."
+        f"{match.suggestion_text}\n  The model may still work if the local client accepts it.")
+
+
 def _validate_catalog_fallback(req: _Request) -> dict[str, Any]:
     """/models unreachable: validate against the curated ``provider_model_ids()`` list so gateway
     /model switches keep working while a provider's endpoint is down (otherwise switch_model() would
@@ -492,25 +840,37 @@ def _is_custom(req: _Request) -> bool:
     return req.normalized == "custom" or req.normalized.startswith("custom:")
 
 
+def _is_openrouter_host(req: _Request) -> bool:
+    """Native OpenRouter, or a custom provider pointed at openrouter.ai: its account-scoped presets are
+    absent from /v1/models either way, so probing one only yields a false "not found" note (#97907)."""
+    return req.normalized == "openrouter" or bool(req.base_url and base_url_host_matches(req.base_url, "openrouter.ai"))
+
+
 def _for(*providers: str) -> Callable[[_Request], bool]:
     return lambda req: req.normalized in providers
 
 
+_MANAGED_LOCAL = ("llamacpp", "llama.cpp", "llama-cpp")
+
 # (gate, branch): the branch runs when the gate passes; the first non-None verdict wins. ORDER IS
-# BEHAVIOR: moa → whitespace → OpenRouter preset parse → LM Studio → Ollama native → custom →
-# codex/xai static → MiniMax → Anthropic native → Anthropic Messages → live listing → Bedrock →
-# curated-catalog fallback (always decides).
+# BEHAVIOR: moa → whitespace (skipped only for self-hosted providers and a user-configured
+# base_url) → OpenRouter preset parse (native or openrouter.ai host) → LM Studio → Ollama native → already known → custom →
+# codex/xai static → MiniMax → managed local (staged library) → Anthropic native →
+# Anthropic Messages → external process → live listing → Bedrock → curated-catalog fallback (always decides).
 _LADDER: tuple[tuple[Callable[[_Request], bool], Callable[[_Request], Optional[dict[str, Any]]]], ...] = (
     (_for("moa"), _validate_moa),
     (lambda req: True, _reject_whitespace),
-    (_for("openrouter"), _parse_openrouter_preset),
+    (_is_openrouter_host, _parse_openrouter_preset),
     (_for("lmstudio"), _validate_lmstudio),
     (lambda req: True, _validate_ollama_native),
+    (lambda req: req.normalized not in _MANAGED_LOCAL, _validate_known),
     (_is_custom, _validate_custom),
     (_for("openai-codex", "xai-oauth"), _validate_static_catalog),
     (_for("minimax", "minimax-cn"), _validate_minimax),
+    (_for(*_MANAGED_LOCAL), _validate_managed_local),
     (_for("anthropic"), _validate_anthropic),
     (lambda req: req.api_mode == "anthropic_messages", _validate_anthropic_messages),
+    (lambda req: True, _validate_external_process),
     (lambda req: True, _validate_live_listing),
     # API unreachable — accept and persist, but warn so typos don't silently break things.
     (_for("bedrock"), _validate_bedrock),
@@ -526,24 +886,25 @@ def validate_requested_model(
     base_url: Optional[str] = None,
     api_mode: Optional[str] = None,
     headers: Optional[dict[str, str]] = None,
+    declared: bool = False,
 ) -> dict[str, Any]:
     """Validate a ``/model`` value for the active provider → dict with ``accepted`` (switch now),
     ``persist`` (safe to save to config), ``recognized`` (matched a known provider catalog),
-    ``message`` (optional warning / guidance). The requested id is never rewritten: what the user
-    selected is what the wire sees."""
+    ``message`` (optional warning / guidance). ``declared``: the user's config lists the id for this
+    provider. The requested id is never rewritten: what the user selected is what the wire sees."""
     from hermes_cli import models as _m
 
     requested = (model_name or "").strip()
     normalized = _m.normalize_provider(provider)
     if normalized == "openrouter" and base_url and not base_url_host_matches(base_url, "openrouter.ai"):
         normalized = "custom"
-    lookup = requested
-    if normalized == "copilot":
-        lookup = _m.normalize_copilot_model_id(requested, api_key=api_key) or requested
+    from providers import get_provider_profile
+    profile = get_provider_profile(normalized) if normalized else None
+    lookup = (profile.normalize_model_id(requested, api_key=api_key or "") if profile is not None else None) or requested
 
     if not requested:
         return _reject("Model name cannot be empty.")
-    req = _Request(requested, lookup, provider, normalized, api_key, base_url, api_mode, headers)
+    req = _Request(requested, lookup, provider, normalized, api_key, base_url, api_mode, headers, declared)
     for gate, branch in _LADDER:
         if gate(req):
             verdict = branch(req)

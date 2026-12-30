@@ -12,9 +12,46 @@
 import type { Contribution } from '@/contrib/types'
 import { effectiveTabStripMode } from '@/store/tabstrip-prefs'
 
+import { resolveRememberedActivePane } from '../../workspace-scope'
 import type { TabStripMode } from '../model'
 
 import { paneChrome } from './track-model'
+
+export interface DisplayedGroupPanesOptions {
+  hiddenPanes: ReadonlySet<string>
+  memoryKey?: string
+  narrow: boolean
+  paneFor: (id: string) => Contribution | undefined
+  revealsHidden?: boolean
+  routeCollapsed?: ReadonlySet<string>
+}
+
+/** Shared displayed-pane and active-pane calculation for `TreeGroup`, `store.ts`,
+ *  and `ShellMenuItems`. Callers pass `routeCollapsed` explicitly when off-route
+ *  collapsed zones should drop out (store / shell menu) and omit it when panes
+ *  must remain mounted inside a hidden zone (`TreeGroup`). */
+export function resolveDisplayedGroupPanes(
+  group: { active?: string; panes: readonly string[] },
+  { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden = false, routeCollapsed }: DisplayedGroupPanesOptions
+): { activeId: string; shown: string[] } {
+  const shown = group.panes.filter(id => {
+    const pane = paneFor(id)
+
+    return (
+      Boolean(pane) &&
+      (revealsHidden || !hiddenPanes.has(id)) &&
+      !routeCollapsed?.has(id) &&
+      !(narrow && paneChrome(pane).collapsible)
+    )
+  })
+
+  const activeId =
+    group.active && shown.includes(group.active)
+      ? group.active
+      : ((memoryKey ? resolveRememberedActivePane(memoryKey, shown) : undefined) ?? shown[0] ?? '')
+
+  return { activeId, shown }
+}
 
 export interface StripPane {
   /** A tool panel (terminal / logs) that collapses rather than closes. */
@@ -38,12 +75,13 @@ export interface StripZone {
 
 /**
  * A pane is STRANDED without a strip when the strip is the only thing carrying
- * its handle: a lone closeable tile needs its ✕, a lone tool panel needs a chip
- * to grab. The uncloseable workspace is not strandable — it cannot be closed
- * or lost, so a lone chat is free to be chromeless. Hide-only chrome (sessions
- * / Bots) is the same: the panes stay, Show/Hide is a separate verb, and a
- * hidden strip comes back via ⌘⌥T. Treating it as stranded at any count made
- * Hide tabs a silent no-op on the sessions sidebar.
+ * its handle: a lone main tile needs its ✕ and +, a lone tool panel needs a
+ * chip to grab. The workspace cannot leave the tree, but Close still empties
+ * it to a draft and + still opens a tab — chromeless is a dead zone for those
+ * handles. Hide-only chrome (sessions / Bots) is different: the panes stay,
+ * Show/Hide is a separate verb, and a hidden strip comes back via ⌘⌥T.
+ * Treating side chrome as stranded at any count made Hide tabs a silent no-op
+ * on the sessions sidebar.
  *
  * This outranks an explicit `never` on purpose. "Hide the strip" is a request
  * about chrome, never a request to make a surface unreachable, and a zone that
@@ -64,7 +102,7 @@ function stranded(shown: readonly StripPane[]): boolean {
 
   const [only] = shown
 
-  return only.collapsePane || (!only.uncloseable && only.placement === 'main')
+  return only.collapsePane || only.placement === 'main'
 }
 
 export function resolveTabStripVisible(zone: StripZone): boolean {
@@ -87,8 +125,9 @@ export function resolveTabStripVisible(zone: StripZone): boolean {
     return zone.mode === 'always'
   }
 
-  // Auto: a lone pane is not a "tab", so it goes without a strip; two or more
-  // need one to switch between them.
+  // Auto: two or more panes need a strip to switch between them. A lone main
+  // tile never reaches here (it is stranded above), so what is left alone is
+  // standing side chrome, which goes without.
   return zone.shown.length > 1
 }
 

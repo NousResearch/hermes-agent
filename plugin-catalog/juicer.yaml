@@ -1,0 +1,22 @@
+name: juicer
+title: Juicer
+repo: https://github.com/juicer-io/skills
+sha: 4171471d6f17a9e6237333cd7a527d7d466a0d86
+subdir: hermes
+version: "2.0.1"
+description: "Juicer connects Hermes to your Juicer account: look up public social posts and profiles for a keyword, hashtag or handle across Reddit, X, Instagram, TikTok, YouTube and more, build, moderate and embed social feeds on a website, read feed analytics, and schedule or publish posts to your connected social channels. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/) submitted by Juicer, which runs the service. It contains no local code: it adds one skill and one remote MCP server (Streamable HTTP at https://api.juicer.io/mcp). Hermes stores the sign-in token; none is in the package. You need a Juicer account. Disclosure — hosted-only connector with no local code: every tool call goes to Juicer (api.juicer.io) after you sign in with `hermes mcp login juicer`, and acts on your Juicer account with your own role. Signing in creates a named API key on your Juicer account, which you can revoke in the Juicer API dashboard. What the tools return reaches your model provider through the session: your feeds, sources, collected and scheduled posts, analytics, team members, and the public posts and profiles a lookup returns. The tool list comes from the Juicer server at run time, so a pinned commit does not fix it. Publishing tools send posts to your connected social accounts, and a published post is public; they can also reschedule, retry and delete scheduled posts. Feed tools create, change and delete feeds and sources and approve, reject, pin and delete posts. Team and webhook tools create and delete users on your account and create, change and delete webhooks. Each connected publishing channel is billed monthly on your Juicer plan, and get_data_posts and get_data_profiles spend Juicer credits per call. Setup asks you to add a `mcp_servers.juicer` entry to config.yaml, which replaces the package's entry, so keep `trust: untrusted` in it: with it, Hermes asks before every tool the server does not mark read-only and refuses them in unattended runs. No background process, no self-update, no telemetry from the package."
+maintainer: Juicer
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://developers.juicer.io/mcp-server
+readme: true
+platforms: []
+known_issues:
+  - "The package's mcp.json cannot complete sign-in, because Agent Plugins v1 has no OAuth field. Add mcp_servers.juicer to ~/.hermes/config.yaml with url https://api.juicer.io/mcp, auth: oauth and trust: untrusted, then run `hermes mcp login juicer` and `hermes mcp test juicer`, and start a new session or run /reload-mcp. A config.yaml entry replaces the package's, so keep trust: untrusted in it."
+  - "Publishing tools post to your real social accounts, and data lookups spend Juicer credits. Hermes asks before each of these calls."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

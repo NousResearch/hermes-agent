@@ -6,24 +6,13 @@ import { FIELD_LABELS, SECTIONS } from './constants'
 import { credentialRowLabel } from './credential-key-ui'
 import { fieldCopyForSchemaKey } from './field-copy'
 import { prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
+import { settingsSubpageForTarget } from './subpages'
 import type { DesktopConfigSection, SettingsView } from './types'
 
-export type CredentialSettingsView = 'settings' | 'tools'
-
-export const APPEARANCE_SETTING_IDS = {
-  appActions: 'appearance.app-actions',
-  backdrop: 'appearance.backdrop',
-  embeds: 'appearance.embeds',
-  introSplash: 'appearance.intro-splash',
-  language: 'appearance.language',
-  theme: 'appearance.theme',
-  toolView: 'appearance.tool-view',
-  translucency: 'appearance.translucency',
-  uiScale: 'appearance.ui-scale',
-  userBubble: 'appearance.user-bubble'
-} as const
+export type CredentialSettingsView = 'custom' | 'settings' | 'tools'
 
 export interface SettingsSearchTarget {
+  subpage?: string
   field?: string
   key?: string
   keysView?: CredentialSettingsView
@@ -49,6 +38,7 @@ interface ConfigSearchCopy {
 }
 
 interface CredentialSearchCopy {
+  custom: string
   settings: string
   tools: string
 }
@@ -64,6 +54,10 @@ export function credentialSettingsView(info: EnvVarInfo): CredentialSettingsView
 
   if (info.category === 'setting' || info.category === 'messaging') {
     return 'settings'
+  }
+
+  if (info.category === 'custom') {
+    return 'custom'
   }
 
   return null
@@ -133,7 +127,7 @@ export function buildCredentialSearchEntries(
 
       return [
         {
-          context: view === 'tools' ? copy.tools : copy.settings,
+          context: copy[view],
           description: info.description || undefined,
           icon: icons[view],
           id: `credential:${key}`,
@@ -200,6 +194,11 @@ export function filterSettingsSearchEntries(entries: SettingsSearchEntry[], quer
 export function settingsSearchTargetQuery(target: SettingsSearchTarget): string {
   const params = new URLSearchParams()
   params.set('tab', target.view)
+  const subpage = target.subpage ?? settingsSubpageForTarget(target.view, target.field, target.setting)
+
+  if (subpage) {
+    params.set('page', subpage)
+  }
 
   if (target.providerView) {
     params.set('pview', target.providerView)

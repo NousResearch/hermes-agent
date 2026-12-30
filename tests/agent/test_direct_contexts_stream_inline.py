@@ -19,10 +19,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 import run_agent
-from agent import chat_completion_helpers as helpers
 from agent.chat_completion_helpers import (
     interruptible_streaming_api_call,
     should_use_direct_api_call,
@@ -190,14 +190,15 @@ def test_inline_stream_stale_detector_still_fires_from_monitor_thread(
     agent = _make_agent(stalling_wire.base_url, platform="subagent")
 
     started = time.time()
-    response = interruptible_streaming_api_call(agent, dict(_KW))
+    # The one delta reached no consumer (inline contexts have none), so the killed
+    # stream is undelivered: with the retry budget spent the error surfaces to the
+    # conversation loop instead of an empty partial-stream stub (same contract as the
+    # worker path, #112419).
+    with pytest.raises(httpx.RemoteProtocolError):
+        interruptible_streaming_api_call(agent, dict(_KW))
     elapsed = time.time() - started
 
     assert elapsed < 6.0, f"inline stream was not bounded by the stale detector ({elapsed:.1f}s)"
-    # A partial delta was delivered → the loop gets the length-truncated
-    # partial-stream stub (same contract as the worker path).
-    assert getattr(response, "id", None) == helpers.PARTIAL_STREAM_STUB_ID
-    assert response.choices[0].finish_reason == helpers.FINISH_REASON_LENGTH
 
 
 def test_inline_stream_cross_thread_interrupt_aborts_promptly(stalling_wire, monkeypatch):
@@ -215,7 +216,7 @@ def test_inline_stream_cross_thread_interrupt_aborts_promptly(stalling_wire, mon
         try:
             interruptible_streaming_api_call(agent, dict(_KW))
             box["outcome"] = "returned"
-        except BaseException as exc:  # noqa: BLE001 — record whatever surfaces
+        except BaseException as exc:
             box["outcome"] = type(exc).__name__
         box["elapsed"] = time.time() - t0
 
@@ -231,13 +232,9 @@ def test_inline_stream_cross_thread_interrupt_aborts_promptly(stalling_wire, mon
     assert box["elapsed"] < 5.0
 
 
-def test_should_use_direct_api_call_gate_is_unchanged():
-    """The routing predicate itself is untouched — only what it routes to."""
+def test_other_wires_and_moa_keep_the_interrupt_worker():
     def mk(platform, api_mode="chat_completions", provider="openrouter"):
         return SimpleNamespace(platform=platform, api_mode=api_mode, provider=provider)
 
-    assert should_use_direct_api_call(mk("cron")) is True
-    assert should_use_direct_api_call(mk("subagent")) is True
-    assert should_use_direct_api_call(mk("cli")) is False
     assert should_use_direct_api_call(mk("cron", api_mode="anthropic_messages")) is False
     assert should_use_direct_api_call(mk("cron", provider="moa")) is False

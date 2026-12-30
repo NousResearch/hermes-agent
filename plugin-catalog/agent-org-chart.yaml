@@ -1,0 +1,24 @@
+name: agent-org-chart
+title: "Agent Org Chart"
+version: "1.0.1"
+repo: https://github.com/raribeiro/hermes-agent-org-chart
+sha: 5247635796d885431d3570c011521e69031f8b0c
+description: "A live org chart of your Hermes agents for Hermes Desktop and the web dashboard: the main agent at the top, every other profile below it (optionally grouped into teams), and a light on whoever has a running Kanban card or a turn in progress in a session. Works with zero configuration; owner, main agent, teams, board and language are optional plugin settings. Disclosure: read-only. Reads the profile list and each profile.yaml display_name, its own settings through Hermes's config loader, the selected Kanban databases (card id, title, assignee, status, creator, timestamps) and, in each profile's state.db, only unexpired session_turn_leases rows plus the source and title of those sessions, all opened with mode=ro; never reads message content or credentials, writes nothing, no network calls, no shell commands, no background processes, no telemetry."
+maintainer: raribeiro
+tier: community
+category: desktop
+requires_hermes: ">=1.0"
+docs_url: https://github.com/raribeiro/hermes-agent-org-chart#readme
+image: https://raw.githubusercontent.com/raribeiro/hermes-agent-org-chart/5247635796d885431d3570c011521e69031f8b0c/docs/assets/card.jpg
+screenshots:
+  - https://raw.githubusercontent.com/raribeiro/hermes-agent-org-chart/5247635796d885431d3570c011521e69031f8b0c/docs/screenshots/teams-dark.png
+  - https://raw.githubusercontent.com/raribeiro/hermes-agent-org-chart/5247635796d885431d3570c011521e69031f8b0c/docs/screenshots/default-dark.png
+  - https://raw.githubusercontent.com/raribeiro/hermes-agent-org-chart/5247635796d885431d3570c011521e69031f8b0c/docs/screenshots/panel-light.png
+  - https://raw.githubusercontent.com/raribeiro/hermes-agent-org-chart/5247635796d885431d3570c011521e69031f8b0c/docs/screenshots/settings-dark.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -27,6 +27,27 @@ sys.modules.pop("cron.{store}", None)
 import cron.{store}
 """
 
+_OCCURRENCES_SKEW_SCRIPT = """
+from datetime import datetime, timedelta, timezone
+import cron.jobs as jobs
+
+# Model a daemon that loaded cron.jobs before these constants existed, then
+# lazy-loads the newer occurrences module from disk during a due scan.
+for name in ("FIRE_CLAIM_SKEW_SECONDS", "FIRE_CLAIM_TTL_SECONDS"):
+    delattr(jobs, name)
+
+from cron.occurrences import completed_occurrence, unclaimed_pending_slot
+
+assert not completed_occurrence({"id": "job"}, "2026-01-01T00:00:00+00:00")
+
+# A slot stamped by another owner whose lease has lapsed is restored: the TTL comparison runs.
+now = datetime.now(timezone.utc)
+stale = (now - timedelta(hours=1)).isoformat()
+job = {"id": "job", "schedule": {"kind": "interval"},
+       "pending_slot": {"scheduled_at": stale, "at": stale, "by": "other-machine"}}
+assert unclaimed_pending_slot(job, now) == stale
+"""
+
 
 @pytest.mark.parametrize("store", ["notepad", "incidents", "executions", "delivery_queue"])
 def test_lazy_cron_stores_import_against_pre_upgrade_sqlite_util(store):
@@ -40,3 +61,40 @@ def test_lazy_cron_stores_import_against_pre_upgrade_sqlite_util(store):
     )
 
     assert result.returncode == 0, result.stderr
+
+
+def test_occurrences_resolve_fire_claim_constants_without_cached_jobs_exports():
+    repo_root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-c", _OCCURRENCES_SKEW_SCRIPT],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_pre_upgrade_queue_can_still_drain_after_loading_new_outcomes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    script = """
+import inspect, sys
+from cron import delivery_queue as queue
+
+queue.enqueue("pending", {"id": "job"}, "answer")
+# A scheduler that loaded the queue before delivery reporting read it holds only the public
+# functions the queue had then; the reporter it lazy-loads from disk must not need any other.
+PRE_UPGRADE = {"queue_path", "enqueue", "get_status", "claim_next", "recover_abandoned", "drain",
+               "enqueue_and_wait"}
+for name, value in list(vars(queue).items()):
+    if (inspect.isfunction(value) and value.__module__ == queue.__name__
+            and not name.startswith("_") and name not in PRE_UPGRADE):
+        delattr(queue, name)
+sys.modules.pop("cron.delivery_outcome")
+sent = []
+queue.drain(lambda job, text, failed: sent.append(text))
+assert sent == ["answer"]
+assert queue.get_status("pending")["status"] == "delivered"
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).resolve().parents[2], check=True)

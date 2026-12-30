@@ -1,6 +1,9 @@
 """Responses encrypted fields are opaque context, never truncatable text."""
 
+import re
 from typing import Any
+
+from agent.retry_utils import _from_cause_chain
 
 # Provider field limit in characters, unrelated to the model's token window.
 MAX_ENCRYPTED_CONTENT_CHARS = 20_971_520
@@ -13,15 +16,22 @@ def has_oversized_latest_checkpoint(agent: Any, messages: Any) -> bool:
     pruning before compression can replace context needed for an actual replay.
     Ineligible routes retain their existing omission/no-pruning behavior.
     """
-    from agent.codex_responses_adapter import _native_responses_replay_items
+    if getattr(agent, "api_mode", None) != "codex_responses" or not isinstance(messages, list):
+        return False
 
-    items = _native_responses_replay_items(agent, messages)
-    return any(
-        item.get("type") == "compaction"
-        and isinstance(item.get("encrypted_content"), str)
-        and len(item["encrypted_content"]) > MAX_ENCRYPTED_CONTENT_CHARS
-        for item in items or []
-    )
+    def oversized(item):
+        return (isinstance(item, dict) and item.get("type") == "compaction"
+                and isinstance(item.get("encrypted_content"), str)
+                and len(item["encrypted_content"]) > MAX_ENCRYPTED_CONTENT_CHARS)
+
+    # Avoid a second wire conversion on normal turns.
+    if not any(oversized(item) for row in messages if isinstance(row, dict)
+               if isinstance(items := row.get("codex_reasoning_items"), list) for item in items):
+        return False
+    from agent.codex_responses_adapter import native_replay_route, native_responses_replay_items
+
+    selected = native_responses_replay_items(native_replay_route(agent), messages)
+    return any(oversized(item) for item in selected or [])
 
 
 class EncryptedContentTooLarge(ValueError):
@@ -33,3 +43,28 @@ class EncryptedContentTooLarge(ValueError):
             f"exceeds the {MAX_ENCRYPTED_CONTENT_CHARS}-character limit. "
             "Encrypted context cannot be truncated or silently removed."
         )
+
+
+def is_encrypted_content_limit_error(error: Exception, status: int | None, body: dict) -> bool:
+    """Only a local guard or an exact provider field error, never message prose."""
+    if _from_cause_chain(error, lambda exc: True if isinstance(exc, EncryptedContentTooLarge) else None, False):
+        return True
+    detail = body.get("error", body)
+    return (status == 400 and isinstance(detail, dict) and detail.get("code") == "string_above_max_length"
+            and isinstance(detail.get("param"), str)
+            and re.fullmatch(r"input\[\d+\]\.encrypted_content", detail["param"]) is not None)
+
+
+def encrypted_content_limit_result(agent: Any, messages: Any, api_calls: int) -> dict[str, Any]:
+    summary = (
+        "Cannot continue: Responses encrypted_content exceeds the provider's character limit. "
+        "Hermes stopped without removing or truncating encrypted context. "
+        "Start a new session with the context you need."
+    )
+    agent._flush_status_buffer()
+    agent._emit_status(summary)
+    return {
+        "final_response": summary, "messages": messages, "api_calls": api_calls,
+        "completed": False, "failed": True, "error": summary,
+        "failure_reason": "encrypted_content_too_large", "failure_retryable": False,
+    }

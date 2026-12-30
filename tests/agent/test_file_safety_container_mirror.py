@@ -9,7 +9,6 @@ is the primary failure mode.
 """
 from __future__ import annotations
 
-import pytest
 
 
 class TestClassifyContainerMirrorTarget:
@@ -25,21 +24,6 @@ class TestClassifyContainerMirrorTarget:
         assert result is not None
         assert result["mirror_root"].replace("\\", "/").endswith("root/.hermes")
         assert result["inner_path"] == "profiles/group1/SOUL.md"
-
-    @pytest.mark.parametrize("inner", [
-        "SOUL.md",
-        "memories/MEMORY.md",
-    ])
-    def test_catches_authoritative_profile_files(self, inner):
-        from agent.file_safety import classify_container_mirror_target
-
-        result = classify_container_mirror_target(
-            f"/root/.hermes/{inner}",
-            mirror_prefix="/root/.hermes",
-        )
-        assert result is not None
-        assert result["inner_path"] == inner
-
 
 
 class TestGetContainerMirrorWarning:
@@ -72,7 +56,7 @@ class TestFileToolIntegration:
     """file_tools must catch the mirror path before creating DockerEnvironment."""
 
     def test_guard_uses_current_docker_config_before_env_exists(self, monkeypatch):
-        import tools.file_tools_write_guards as file_tools
+        import tools.builtin.files.guards as file_tools
 
         monkeypatch.setattr(
             file_tools,

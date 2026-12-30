@@ -676,6 +676,53 @@ def _late_user_stop_pending(agent) -> bool:
     return is_user_stop(agent)
 
 
+def _confirm_finalized_turn(agent, result, *, turn_id, effective_task_id, api_call_count,
+                            interrupted, failed, turn_exit_reason, saved, vetoed, completed,
+                            late_stop_seen) -> bool:
+    """Settle the leftover steer, then confirm the authoritative durable-success eligibility
+    HERE — after the settlement consumed the pending Stop — never at the pre-settlement snapshot
+    observation. A Stop that landed after the early ``_late_stop_seen`` read is invisible to that
+    snapshot but disqualifies the turn here: the settlement's own verdict is the authority. The
+    snapshot observation and the legacy hook stay exactly as they were. Fail-open. Returns the
+    settlement's ``stopped`` verdict for the caller's post-turn gates."""
+    from agent.conversation_loop import logger
+    stopped = _settle_leftover_steer(agent, result)
+    try:
+        from agent.context_engine.admission import with_route_identity
+        from agent.context_engine.contract import TurnSnapshot
+        from agent.context_engine.host import confirm_turn_finalization
+        # Current-execution binding: the final event reads the capture through the
+        # policy-safe access path — the ACTIVE admission scope witness is the authority, and
+        # the projected mutable attribute alone is never proof. An absent, stale, mismatched
+        # or unproven binding denies (None -> legacy inline, no job) even if an old projection
+        # remains on the agent. The projection is still consumed here (one-turn binding),
+        # and the unsupported-version denial stays in ``with_route_identity`` below.
+        from gateway.session_admission_source import bound_admission_source
+        admission_capture = bound_admission_source(agent)
+        agent._admission_source = None
+        # Host adapter supply: this turn's trusted-admission payload for the producer
+        # contract ends with the turn — it never outlives the admission it was
+        # captured for (the next turn re-captures unconditionally at its own boundary).
+        agent._turn_trusted_admission = None
+        confirm_turn_finalization(
+            getattr(agent, "context_compressor", None), turn_id=turn_id,
+            eligible=TurnSnapshot(
+                (), None, turn_id, effective_task_id, api_call_count, interrupted, failed,
+                turn_exit_reason, saved, vetoed, completed, late_stop_seen or stopped,
+            ).is_durable_success,
+            settled_user_stop=stopped,
+            # The trusted per-admission metadata of THIS turn, when its admission
+            # projected one; the turn's actual route identity is read here, before
+            # ``end_voice_turn_route`` restores the session route. An unsupported version fails
+            # closed to ``None`` inside ``with_route_identity``. No capture -> ``None`` ->
+            # legacy inline, no job.
+            admission=with_route_identity(admission_capture, agent),
+        )
+    except Exception as exc:  # health: allow BLE001 -- fail-open context-engine boundary; the warning logs the traceback
+        logger.warning("finalized-turn eligibility confirmation failed: %s", exc, exc_info=True)
+    return stopped
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -850,9 +897,7 @@ def finalize_turn(
     # Context engine observation hook: the turn finished with the finalized transcript.
     # Fail-open. ``_last_turn_usage`` is the last response's canonical usage dict, or
     # ``None`` on turns that never reached a provider response — by contract.
-    # ``_late_stop_seen`` is the EARLY live pending-Stop read for this observation only; the
-    # authoritative eligibility is confirmed after the settlement below, which may
-    # still consume a Stop this early read missed.
+    # Early live pending-Stop read for this observation; the settlement below may still consume one.
     _late_stop_seen = _late_user_stop_pending(agent)
     try:
         from agent.conversation_loop import _notify_context_engine_turn_complete
@@ -860,15 +905,8 @@ def finalize_turn(
             agent, messages, usage=getattr(agent, "_last_turn_usage", None), logger=logger,
             turn_id=turn_id, task_id=effective_task_id, api_call_count=api_call_count,
             interrupted=interrupted, failed=failed, turn_exit_reason=_turn_exit_reason,
-            # Actual durable post-persist outcome: ``saved`` is the real
-            # ``_persist_session`` result (False when the guarded persist step raised);
-            # ``vetoed``/``completed`` are this turn's explicit verdicts; ``late_user_stop``
-            # is the live pending-Stop read (the settlement below has not consumed it yet).
-            # Fail-closed: the engine treats anything but literal ``saved=True`` on a completed,
-            # non-failed, non-interrupted, non-vetoed, non-stopped turn with the successful
-            # text-response exit marker as NOT success.
-            saved=saved, vetoed=vetoed, completed=completed,
-            late_user_stop=_late_stop_seen,
+            # Durable outcome; ``is_durable_success`` (contract.py) is the fail-closed verdict.
+            saved=saved, vetoed=vetoed, completed=completed, late_user_stop=_late_stop_seen,
         )
     except Exception as exc:
         logger.warning("on_turn_complete notification failed: %s", exc)
@@ -953,45 +991,10 @@ def finalize_turn(
     agent._reused_response_text = None
     if interrupted and agent._interrupt_message:
         result["interrupt_message"] = agent._interrupt_message
-    stopped = _settle_leftover_steer(agent, result)
-    # Authoritative durable-success eligibility is confirmed HERE — after the
-    # settlement above consumed the pending Stop — never at the pre-settlement snapshot
-    # observation. A Stop that landed after the early ``_late_stop_seen`` read is invisible to
-    # that snapshot but disqualifies the turn here: ``stopped`` is the settlement's own verdict.
-    # The snapshot observation and the legacy hook above stay exactly as they were. Fail-open.
-    try:
-        from agent.context_engine.admission import with_route_identity
-        from agent.context_engine.contract import TurnSnapshot
-        from agent.context_engine.host import confirm_turn_finalization
-        # Current-execution binding: the final event reads the capture through the
-        # policy-safe access path — the ACTIVE admission scope witness is the authority, and
-        # the projected mutable attribute alone is never proof. An absent, stale, mismatched
-        # or unproven binding denies (None -> legacy inline, no job) even if an old projection
-        # remains on the agent. The projection is still consumed here (one-turn binding),
-        # and the unsupported-version denial stays in ``with_route_identity`` below.
-        from gateway.session_admission_source import bound_admission_source
-        admission_capture = bound_admission_source(agent)
-        agent._admission_source = None
-        # Host adapter supply: this turn's trusted-admission payload for the producer
-        # contract ends with the turn — it never outlives the admission it was
-        # captured for (the next turn re-captures unconditionally at its own boundary).
-        agent._turn_trusted_admission = None
-        confirm_turn_finalization(
-            getattr(agent, "context_compressor", None), turn_id=turn_id,
-            eligible=TurnSnapshot(
-                (), None, turn_id, effective_task_id, api_call_count, interrupted, failed,
-                _turn_exit_reason, saved, vetoed, completed, _late_stop_seen or stopped,
-            ).is_durable_success,
-            settled_user_stop=stopped,
-            # The trusted per-admission metadata of THIS turn, when its admission
-            # projected one; the turn's actual route identity is read here, before
-            # ``end_voice_turn_route`` restores the session route. An unsupported version fails
-            # closed to ``None`` inside ``with_route_identity``. No capture -> ``None`` ->
-            # legacy inline, no job.
-            admission=with_route_identity(admission_capture, agent),
-        )
-    except Exception as exc:
-        logger.warning("finalized-turn eligibility confirmation failed: %s", exc)
+    stopped = _confirm_finalized_turn(agent, result, turn_id=turn_id, effective_task_id=effective_task_id,
+                                      api_call_count=api_call_count, interrupted=interrupted, failed=failed,
+                                      turn_exit_reason=_turn_exit_reason, saved=saved, vetoed=vetoed,
+                                      completed=completed, late_stop_seen=_late_stop_seen)
     agent._stream_callback = None  # don't leak into future calls
 
     # A voice turn's model route ends with the turn: memory sync and the background review

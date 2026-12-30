@@ -151,7 +151,7 @@ def test_prefetch_delivers_false_for_a_text_turn(manager):
 
 
 def test_queue_prefetch_delivers_the_flag_to_declaring_provider(manager):
-    mgr, decl, plain = manager
+    mgr, decl, _plain = manager
     mgr.queue_prefetch_all(QUERY, session_id="s", chat_voice_mode=True)
     assert mgr.flush_pending(timeout=5)
     assert decl.queue_calls == [(QUERY, True)]
@@ -269,7 +269,7 @@ def test_actual_path_text_turn_delivers_false(monkeypatch):
     from tests.agent.test_turn_context import _build
 
     agent, _mgr, mnem, _plain = _real_manager_agent(monkeypatch)
-    ctx = _build(agent, user_message=QUERY)
+    _build(agent, user_message=QUERY)
 
     assert agent._turn_chat_voice_mode is False
     assert mnem.prefetch_calls == [(QUERY, False)]

@@ -28,7 +28,7 @@ from tests.agent.test_admission_source_seam import _FinalizeEngine, _StubAgent, 
 
 
 def test_proven_scoped_normal_completion_delivers_the_same_immutable_record(
-        facade_env, monkeypatch):
+        facade_env, monkeypatch):  # health: allow F811 -- pytest injects the imported facade_env fixture by parameter name
     # The native positive: the genuine wrapper runs inside the ACTIVE admission scope, the
     # finalizer reads the current binding and delivers the very record the authority bound —
     # same immutable metadata after settlement, plus the turn's actual route identity.
@@ -53,7 +53,7 @@ def test_proven_scoped_normal_completion_delivers_the_same_immutable_record(
 # ── (b) every host exit: pre-try refusal, setup failure, cleanup failure ─────
 
 
-def test_pretry_refusal_clears_the_stale_projection_and_unbound_denies(facade_env, monkeypatch):
+def test_pretry_refusal_clears_the_stale_projection_and_unbound_denies(facade_env, monkeypatch):  # health: allow F811 -- pytest injects the imported facade_env fixture by parameter name
     # Synthetic A1: a genuine TurnFacadeMixin refusal BEFORE the main try (the
     # home-runs-here fence) leaves no stale projection behind, and the later unbound
     # finalization emits nothing.
@@ -72,7 +72,7 @@ def test_pretry_refusal_clears_the_stale_projection_and_unbound_denies(facade_en
     assert engine.finalized[0].admission is None
 
 
-def test_setup_failure_inside_the_wrapper_leaves_nothing_reusable(facade_env, monkeypatch):
+def test_setup_failure_inside_the_wrapper_leaves_nothing_reusable(facade_env, monkeypatch):  # health: allow F811 -- pytest injects the imported facade_env fixture by parameter name
     # A setup failure (the lease admission raising) exits through the cleanup paths without
     # leaving a reusable capture; the later unbound finalization denies.
     engine = _FinalizeEngine()
@@ -90,7 +90,7 @@ def test_setup_failure_inside_the_wrapper_leaves_nothing_reusable(facade_env, mo
     assert engine.finalized[0].admission is None
 
 
-def test_cleanup_failure_does_not_leave_the_stale_projection(facade_env, monkeypatch):
+def test_cleanup_failure_does_not_leave_the_stale_projection(facade_env, monkeypatch):  # health: allow F811 -- pytest injects the imported facade_env fixture by parameter name
     # The cleanup-failure path: the lease teardown itself raises; the projected capture is
     # still cleared (the clear sits in its own finally, ahead of nothing that can be skipped),
     # and the later unbound finalization denies.

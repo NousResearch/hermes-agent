@@ -29,6 +29,8 @@ const CODE_TOKEN =
 const CLOSER: Record<string, string> = { '{': '}', '[': ']', '(': ')', '`': '`' }
 const ASSIGNS = /^(?:=|\+\+|--|(?:\*\*|&&|\|\||\?\?|<<|>>>?|[-+*/%&|^])=)$/
 
+/** Before a method or accessor's name. */
+const MODIFIES = /^(?:get|set|async|static|\*)$/
 const DECLARES = /^(?:const|let|var)$/
 
 /** The end of the quoted or template text whose opening character is at *at*, or -1 when it never ends. A
@@ -318,38 +320,31 @@ export function staticPluginId(source: string, ranges: Ranges): null | string {
     return all[value]?.kind === 'text' ? all[value].value || null : null
   }
 
-  const open = objectAt(defaultExport())
-
-  if (open < 0) {
-    return null
-  }
-
-  let id: null | string = null
-  let found = false
-
-  for (let at = open; at < close.get(open)!; at += 1) {
-    if (at !== open && !(parent[at] === open && is(at, ','))) {
-      continue
-    }
-
-    const key = at + 1
-    // A spread, a computed key, or one with an escape in it: it can be `id` too.
-    const spread = is(key, '...') || is(key, '[') || (all[key].kind === 'other' && !/^\d/.test(all[key].value))
-    const accessor = /^(?:get|set|async|static|\*)$/.test(all[key].value) && all[key + 1]?.value === 'id'
-    const named = all[key].value === 'id' && (isName(key) || all[key].kind === 'text')
-
-    if (found && (spread || accessor || named)) {
+  /** What `id` the property that starts at *key* gives the object: undefined when it gives none, null when that
+   *  cannot be told. */
+  const idFrom = (key: number): null | string | undefined => {
+    // A spread, a computed key, or one with an escape in it can be `id` too.
+    if (is(key, '...') || is(key, '[') || (all[key].kind === 'other' && !/^\d/.test(all[key].value))) {
       return null
     }
 
-    if (named && isName(key) && (is(key + 1, ',') || is(key + 1, '}'))) {
-      id = stringAt(key)
-      found = true
-    } else if (named || accessor) {
-      id = named && is(key + 1, ':') ? stringAt(key + 2) : null
-      found = true
+    if (all[key].value !== 'id') {
+      return MODIFIES.test(all[key].value) && all[key + 1]?.value === 'id' ? null : undefined
     }
+
+    if (is(key + 1, ':')) {
+      return stringAt(key + 2)
+    }
+
+    return isName(key) && (is(key + 1, ',') || is(key + 1, '}')) ? stringAt(key) : null
   }
 
-  return id
+  const open = objectAt(defaultExport())
+  const end = close.get(open) ?? -1
+  const keys = all.flatMap((_, at) => (at === open || (at < end && parent[at] === open && is(at, ',')) ? [at + 1] : []))
+  const ids = keys.map(idFrom)
+  const at = keys.findIndex(key => all[key].value === 'id')
+
+  // What comes before the id is replaced by it; anything after it may replace it.
+  return at < 0 || ids.slice(at + 1).some(id => id !== undefined) ? null : (ids[at] ?? null)
 }

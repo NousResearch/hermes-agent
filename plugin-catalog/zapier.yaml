@@ -1,0 +1,19 @@
+name: zapier
+title: Zapier
+repo: https://github.com/zapier/mcp
+sha: "d42ab6bdab59320619ca3c830a74365c35017f28"
+subdir: plugins/hermes
+version: "1.0.0"
+description: "Zapier for Hermes: automate workflows across 10,000+ app integrations through Zapier MCP. No-code automation in plain English. Send Slack messages, draft Gmail email replies, book Google Calendar events, add rows to Google Sheets spreadsheets, create Jira and Linear tickets, update HubSpot and Salesforce CRM records, and save notes to Notion. Build automations with triggers and actions that keep running on Zapier after you close Hermes, or find a ready-made Zap for lead intake, sales follow-up, customer support, reporting and more. Hosted server, OAuth sign-in, no keys in config. Disclosure — OAuth tool calls go to mcp.zapier.com and can read or change data in the apps you connect, and create automations that keep running after Hermes closes. The package marks the server untrusted, so Hermes asks before its tool calls unless you have turned approvals off. Hosted tools can change independently of the pin. Optional README steps search zapier.sh and run a separately downloaded zap-pack CLI outside this pin."
+requires_hermes: ">=0.21.6"
+maintainer: Zapier
+tier: community
+category: automation
+docs_url: https://docs.zapier.com/mcp/home
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

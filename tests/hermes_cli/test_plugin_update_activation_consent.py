@@ -309,3 +309,26 @@ def test_unattended_update_of_an_already_active_provider_still_applies(world):
 
     assert result["ok"] is True, result
     assert _version(world.target) == "2"
+
+
+@pytest.mark.parametrize("world", ["clone:model-provider"], indirect=True)
+def test_one_update_walks_the_bundled_plugins_once_and_asks_no_question_twice(world, monkeypatch):
+    """Each activity check reads every profile's selection, so repeats multiply with profiles (#179486)."""
+    from hermes_cli import plugin_identity
+    from hermes_cli.plugins_transaction import update_plugin
+    from pm import workspace
+
+    walks, asked = [], []
+    walk, active = plugin_identity._walk, workspace.staged_plugin_active
+    bundled = plugin_identity.bundled_plugins_dir()
+    monkeypatch.setattr(plugin_identity, "_walk", lambda root, *a, **kw: (
+        walks.append(root) if root == bundled else None, walk(root, *a, **kw))[1])
+    monkeypatch.setattr(workspace, "staged_plugin_active", lambda staged, target: (
+        asked.append((staged, target)), active(staged, target))[1])
+    _push_version(world, "2", "model-provider")
+
+    update_plugin(world.target)
+
+    assert _version(world.target) == "2"
+    assert len(walks) <= 1
+    assert len(asked) == len(set(asked)) > 0

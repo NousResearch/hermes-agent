@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Any
 import shutil
 
+from hermes_cli.plugin_identity import one_bundled_walk
+
 
 def recover_plugin_publication(project: Path, row: dict, journal: Path) -> None:
     """Recover a shipped caller's row through the stdlib boot-journal owner."""
@@ -59,7 +61,7 @@ def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactiv
     from pm.plugin_declarations import needs_workspace_member, read_python_declaration
     from pm.workspace import staged_plugin_active
 
-    if not staged_plugin_active(staged, target) or staged_plugin_active(target, target):
+    if staged_plugin_active(target, target) or not staged_plugin_active(staged, target):
         return
     try:
         if needs_workspace_member(read_python_declaration(staged)) and interactive:
@@ -144,6 +146,7 @@ def _refresh_declared_dependencies(
             f"Update declined: {reason}. The installed plugin and active environment are unchanged.")
 
 
+@one_bundled_walk()  # every activity check below reads every home's selection
 def update_plugin(
     target: Path,
     *,

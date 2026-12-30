@@ -543,3 +543,38 @@ def test_saving_a_result_from_another_profile_prunes_where_it_wrote(reg, monkeyp
     with two_profiles("bob"):
         results.save_completed_result(jobs[0])
     assert [path.stem for path in alice.glob("logs/process-results/*")] == [jobs[0].id]
+
+
+def test_background_subagent_belongs_to_the_profile_that_dispatched_it(reg, monkeypatch, two_profiles):
+    """Its worker can start late, when the profile's name already belongs to a new profile."""
+    import threading
+
+    from agent.subagents import background
+
+    ended, seen, submit = threading.Event(), {}, background._submit_counted
+
+    def unit():
+        try:
+            seen["session"] = reg.spawn_local(_WAITS, task_id="conv", session_key="conv")
+            return {"status": "completed", "summary": "ok"}
+        finally:
+            ended.set()
+
+    def renamed_first(job, pool_size):
+        old.rename(old.with_name("new"))
+        with two_profiles("old"):
+            return submit(job, pool_size)
+
+    monkeypatch.setattr(background, "_submit_counted", renamed_first)
+    with two_profiles("old") as old:
+        got = background.dispatch_async_delegation(goal="g", context=None, toolsets=None, role="leaf", model=None,
+                                                   session_key="conv", parent_session_id="conv", runner=unit)
+    assert got["status"] == "dispatched", got
+    assert ended.wait(60)
+    try:
+        with two_profiles("old"):
+            assert _status(monkeypatch, seen["session"]) == ["not_found"]
+        with two_profiles("new"):
+            assert _status(monkeypatch, seen["session"]) == ["running"]
+    finally:
+        reg.kill_process(seen["session"].id)

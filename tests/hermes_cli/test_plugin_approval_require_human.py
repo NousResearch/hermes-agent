@@ -66,14 +66,15 @@ def wire(tmp_path, monkeypatch):
 
 @pytest.fixture
 def answer():
-    """``answer(choice)``: register the CLI prompt; returns the prompts it was shown."""
+    """``answer(choice)``: register the CLI prompt; returns the prompts it was shown (``reasons``: why each asked)."""
     from tools.terminal_tool import set_approval_callback
 
-    def register(choice, automated=False):
-        prompts = []
+    def register(choice, automated=False, reasons=None):
+        prompts, reasons = [], [] if reasons is None else reasons
 
         def callback(command, description, **kw):
             prompts.append(description)
+            reasons.append(kw.get("why"))
             return choice
 
         callback._is_auto_approve = automated
@@ -158,6 +159,14 @@ def test_one_refused_rule_blocks_the_call_whatever_the_next_rule_got(wire, answe
     prompts = answer("deny")
     ran, _ = wire(_rule("a", True), _rule("b", True), approvals={}, env={"HERMES_INTERACTIVE": "1"})
     assert prompts == ["Rule a"] and not ran
+
+
+@pytest.mark.parametrize("mode, manual", [("off", False), ("manual", True)])
+def test_the_prompt_names_manual_mode_only_when_it_is_set(wire, answer, mode, manual):
+    reasons = []
+    answer("deny", reasons=reasons)
+    wire(_NATIVE % _HUMAN, approvals={"mode": mode}, env={"HERMES_INTERACTIVE": "1"})
+    assert [bool(why and "set to Manual" in why) for why in reasons] == [manual]
 
 
 def test_a_plugins_own_question_nobody_can_answer_stays_out_of_the_circuit_breaker(wire, monkeypatch):

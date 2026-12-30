@@ -1405,12 +1405,12 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # Opt-in (approvals.shared_chat_always: false): a shared chat with request-scoped approvers grants
     # at most this chat's session, so no Always rule lets every later member's identical command through.
     allow_permanent = not one_shot and not ((is_gateway or is_ask) and _shared_chat_withholds_always())
-    # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode
-    # never ran the review and is not in Manual mode either: no policy line rather than a false one.
+    # Only a prompt smart review actually escalated says so. A plugin or file-write approval in Smart mode, or a
+    # ``require_human`` one in Off, never ran it and is not in Manual mode either: no policy line rather than a false one.
     # A job card (kind != command) asks whatever approvals.mode says, so no mode line fits it either.
     layer = (None if kind != "command" else "smart_denied" if smart_denied else "one_run" if one_shot
              else "smart_escalated" if smart
-             else None if approval_context._get_approval_mode() == "smart" else "manual")
+             else "manual" if approval_context._get_approval_mode() == "manual" else None)
     why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
 
     def deny(template: str, outcome: str, **fmt) -> dict:

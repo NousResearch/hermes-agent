@@ -273,6 +273,9 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
 
     servers, plugin, flow_home = await asyncio.to_thread(_read)
     cfg = dict(servers[name])
+    from tools.mcp.network_intent import network_intent_error
+    if error := network_intent_error(cfg):
+        raise HTTPException(status_code=400, detail=error)
     if not cfg.get("url"):
         raise HTTPException(status_code=400, detail="stdio servers authenticate via env keys, not OAuth")
     if cfg.get("headers") and cfg.get("auth") != "oauth":

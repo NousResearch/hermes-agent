@@ -265,6 +265,30 @@ A server with `headers` and no `auth: oauth` authenticates with those headers on
 
 HTTP and SSE servers honor the standard proxy settings: `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (a `socks://` alias is normalized to `socks5://`, and a value without a scheme such as `proxy.corp:3128` is read as `http://proxy.corp:3128`, as `curl` reads it), then the OS proxy (Windows registry, macOS system settings), with `NO_PROXY` hosts — including CIDR ranges and `*.example.com` patterns — connecting directly.
 
+### MCP servers on the Windows host of a WSL installation
+
+For a Windows loopback server under WSL NAT, choose **Windows** under Network in
+Desktop, or run `hermes mcp add editor --url http://localhost:8765/sse --transport sse --network windows`.
+Use the server's actual path. For Streamable HTTP omit `transport`.
+
+```yaml
+mcp_servers:
+  editor:
+    url: "http://localhost:8765/sse"
+    transport: sse
+    network: windows
+```
+
+- Omitted or `local` (Backend) always uses the backend network, including WSL mirrored networking.
+- `windows` requires a static loopback HTTP(S) URL. Native Windows connects directly.
+  WSL uses Windows interop and powershell.exe to forward the selected origin
+  over a private Unix socket without publishing a TCP listener. The original
+  URL, Host and TLS name stay intact. Other backends reject this selection.
+- Explicit `auto` tries local TCP first for loopback in WSL. Only an unavailable
+  local listener selects Windows. An authentication or protocol failure does
+  not retry credentials in another namespace. Prefer an explicit choice when
+  the same port may be occupied on both systems.
+
 ### OAuth-authenticated HTTP servers
 
 Most hosted MCP servers (Cloudflare, Linear, Sentry, Atlassian, Asana, Figma, Stripe, …) require OAuth 2.1 instead of a static bearer token. Set `auth: oauth` and Hermes handles discovery, client identification, PKCE, token exchange, refresh, and step-up auth via the MCP Python SDK.

@@ -438,6 +438,8 @@ class AutomationBlueprintInstantiate(BaseModel):
 class MCPServerCreate(BaseModel):
     name: str
     url: Optional[str] = None
+    transport: Optional[Literal["http", "sse"]] = None
+    network: Optional[Literal["local", "windows", "auto"]] = None
     command: Optional[str] = None
     args: list[str] = []
     env: dict[str, str] = {}  # KEY=VALUE for stdio servers (API keys, etc.)

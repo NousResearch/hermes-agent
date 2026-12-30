@@ -207,7 +207,9 @@ def run_worker(
     outcome under *origin* (who asked); a sign-in for a server already configured is not, and a
     cancel before the commit is neither a success nor a failure."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.mcp.network_intent import require_network_intent
     try:
+        require_network_intent(cfg)
         from agent.secret_scope import (
             build_profile_secret_scope, reset_secret_scope, set_secret_scope)
         from tools.mcp.auth.flows import dashboard_oauth_flow
@@ -410,6 +412,8 @@ def start(
         raise RuntimeError(f"'{server_name}' is not a configured MCP server")
     if not cfg.get("url"):
         raise RuntimeError(f"'{server_name}' is a stdio server: it takes env keys, not OAuth")
+    from tools.mcp.network_intent import require_network_intent
+    require_network_intent(cfg)
     if cfg.get("headers") and cfg.get("auth") != "oauth":
         raise RuntimeError(f"'{server_name}' uses header/API-key auth, not OAuth")
     cfg["auth"] = "oauth"

@@ -1312,7 +1312,8 @@ async def login_device(name, server_url, oauth_config):
     )
     httpx = sdk_httpx()
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        from tools.mcp.windows import oauth_options
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False, **oauth_options(httpx, server_url)) as client:
             await _discover(client, provider)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)

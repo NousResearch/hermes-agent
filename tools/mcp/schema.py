@@ -499,6 +499,8 @@ def config_fingerprint(config: dict) -> str:
         "tools_include": sorted(tools_filter.get("include") or []),
         "tools_exclude": sorted(tools_filter.get("exclude") or []),
     }
+    if "network" in config and (config["network"] != "local" or not config.get("url") or config.get("command")):
+        payload["network"] = config["network"]
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 

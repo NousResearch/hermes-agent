@@ -630,6 +630,8 @@ class ServerSpec:
         raw_args = cfg.get("args")
         args_tuple = tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
         non_view = {k: v for k, v in cfg.items() if k not in _VIEW_POLICY_KEYS}
+        if is_http and not is_stdio and non_view.get("network") == "local":
+            non_view.pop("network")
 
         identity = TransportIdentity(
             transport=transport,

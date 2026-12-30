@@ -5,6 +5,7 @@ resource limits (CPU, memory, disk), and optional filesystem persistence via
 bind mounts.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -650,6 +651,9 @@ _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
 # total time; a candidate past the cap is not tried even if it would pass.
 _REUSE_CANDIDATE_LIMIT = 5
 
+# Seconds before a container whose environment could not be read is asked for it again.
+_HOMES_RETRY_S = 60.0
+
 
 def _volume_spec_parts(spec: str) -> tuple[str, str, str] | None:
     """``host:container[:mode]`` → ``(host, container, mode)`` (mode ``""`` when absent).
@@ -759,8 +763,8 @@ class DockerEnvironment(BaseEnvironment):
         self._sandbox_mounts: list[tuple[str, str]] = []
         # The last existing container whose mounts were read, and those mounts.
         self._inspected_mounts: tuple[str, tuple[MountEntry, ...] | None] = ("", None)
-        # The last existing container taken over, and the ``HOME`` it was created with.
-        self._inspected_homes: tuple[str, list[str]] = ("", [])
+        # The container last asked for the ``HOME`` it was created with, the answer (None: it failed), when to ask again.
+        self._inspected_homes: tuple[str, list[str] | None, float] = ("", None, 0.0)
         logger.info("DockerEnvironment volumes: %s", volumes)
         if volumes is not None and not isinstance(volumes, list):
             logger.warning("docker_volumes config is not a list: %r", volumes)
@@ -847,6 +851,7 @@ class DockerEnvironment(BaseEnvironment):
             self._container_id = self._docker_run(cwd)
         else:  # it never stopped, so no teardown stripped what it left
             strip_sandbox_privileges(self._docker_exe, self._container_id)
+        self._created_homes()  # asked now, so that the attachment check need not
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
 
         # Init-time env forwarding args seed the snapshot.
@@ -1277,6 +1282,7 @@ class DockerEnvironment(BaseEnvironment):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
                 logger.error("Recovery: failed to create new container: %s", e)
                 return False
+        self._created_homes()
 
         try:
             self._snapshot_ready = False
@@ -1381,27 +1387,34 @@ class DockerEnvironment(BaseEnvironment):
 
     def container_homes(self) -> list[str]:
         """Each ``HOME`` the container was started with, whatever the settings say by now: from ``docker_extra_args``
-        and ``docker_env``, the one its session got, and the one an attached container was created with."""
+        and ``docker_env``, the one its session got, and the one the container was created with."""
         given = [value for flag, value in pairwise(self._all_run_args) if flag in ("-e", "--env")]
         given += [arg.removeprefix("--env=") for arg in self._all_run_args if arg.startswith("--env=")]
         homes = [value.removeprefix("HOME=") for value in given if value.startswith("HOME=")]
         homes += [self._run_env_values.get("HOME", ""), self._init_env_values.get("HOME", "")]
-        container_id, inspected = self._inspected_homes
-        homes += inspected if container_id == self._container_id else []
-        return [home for home in dict.fromkeys(homes) if home]
+        return [home for home in dict.fromkeys([*homes, *self._created_homes()]) if home]
 
-    def _created_homes(self, container_id: str) -> list[str]:
-        """``HOME`` in the environment *container_id* was created with. Its commands keep it, and the reuse
-        fingerprint leaves ``docker_env`` out, so the settings here can name another one or none."""
+    def _created_homes(self) -> list[str]:
+        """``HOME`` in the environment the current container was created with: its commands keep it, and it can come
+        from the image or from settings edited since. The answer is kept. An inspect that failed is asked again,
+        but not at every call: the attachment check runs on the event loop."""
+        container_id = self._container_id  # read once: cleanup on another thread sets it to None
+        if not container_id:
+            return []
+        asked, homes, retry_at = self._inspected_homes
+        if asked == container_id and (homes is not None or time.monotonic() < retry_at):
+            return homes or []
+        homes = None
         result = _docker_query(
-            [self._docker_exe, "inspect", "--format", "{{json .Config.Env}}", container_id], timeout=10,
+            [self._docker_exe, "inspect", "--format", "{{json .Config.Env}}", container_id], timeout=5,
             fail="docker inspect Env failed: %s", nonzero="docker inspect Env returned %d: %s")
-        try:
-            env = json.loads(result.stdout) if result is not None else None
-        except ValueError:
-            env = None
-        return [entry.removeprefix("HOME=") for entry in (env if isinstance(env, list) else ())
-                if isinstance(entry, str) and entry.startswith("HOME=")]
+        if result is not None:
+            with contextlib.suppress(ValueError):  # not JSON: as if it had failed
+                env = json.loads(result.stdout)
+                homes = [entry.removeprefix("HOME=") for entry in (env if isinstance(env, list) else ())
+                         if isinstance(entry, str) and entry.startswith("HOME=")]
+        self._inspected_homes = (container_id, homes, time.monotonic() + _HOMES_RETRY_S)
+        return homes or []
 
     def real_paths(self, paths: list[str]) -> dict[str, str]:
         """Where the running container's own links lead each of ``paths`` (``readlink -f`` in there). One bounded
@@ -1461,7 +1474,6 @@ class DockerEnvironment(BaseEnvironment):
         candidates.sort(key=lambda c: c[1] != "running")
         for cid, state in candidates[:_REUSE_CANDIDATE_LIMIT]:
             if (refusal := self._cwd_bind_refusal(cid)) is None:
-                self._inspected_homes = (cid, self._created_homes(cid))
                 return cid, state
             logger.warning("Existing container %s is not reused: %s — left in place (task=%s, profile=%s).",
                            cid[:12], refusal, task_label, profile_label)

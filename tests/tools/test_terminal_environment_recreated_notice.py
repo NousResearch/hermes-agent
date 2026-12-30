@@ -38,6 +38,7 @@ def test_docker_recovery_marks_pending_and_finalizer_warns(monkeypatch):
         docker_env.DockerEnvironment, "_find_reusable_container",
         lambda self, *a: ("newcid", "running"))
     monkeypatch.setattr(docker_env.DockerEnvironment, "init_session", lambda self: None)
+    monkeypatch.setattr(docker_env.DockerEnvironment, "_created_homes", lambda self: [])
     assert env._recreate_container() is True
     assert getattr(env, "_recreated_notice_pending", False) is True
 

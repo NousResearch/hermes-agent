@@ -30,6 +30,7 @@ class FakeDocker:
         self.containers: list[tuple] = []
         self.same_fingerprint = False
         self.created_with: str | None = "null"  # ``.Config.Env`` of each of them; ``None`` makes that inspect fail
+        self.image_env = "null"  # the same of a container started here
 
     def _mounts(self, cmd):
         binds = {cid: b for cid, _, b in self.containers}.get(cmd[-1])
@@ -56,9 +57,9 @@ class FakeDocker:
         elif sub == "inspect" and "{{.Config.Image}}" in cmd:
             out = "python:3.11\n"
         elif sub == "inspect" and "{{json .Config.Env}}" in cmd:
-            if self.created_with is None:
+            out = self.created_with if cmd[-1] in [cid for cid, *_ in self.containers] else self.image_env
+            if out is None:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: No such object")
-            out = self.created_with
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
 
     def ran(self, sub):
@@ -421,3 +422,32 @@ def test_container_homes_of_an_attached_container_are_its_own(docker, make_env, 
     assert env._container_id == "owner" and env.container_homes() == homes
     env._container_id = "fresh-container"  # it was replaced
     assert env.container_homes() == []
+
+
+@pytest.mark.parametrize("recreated", [False, True])
+def test_container_homes_of_a_fresh_container_include_the_images(docker, make_env, layout, recreated):
+    docker.image_env = '["PATH=/bin", "HOME=/workspace"]'
+    docker.containers = [("owner", "running", [(layout["project"], "/workspace")])] if recreated else []
+    env = make_env()
+    if recreated:
+        assert env._container_id == "owner" and env.container_homes() == []
+        docker.containers = []
+        assert env._recreate_container()
+    docker.calls.clear()  # asked at the start, not during a check
+    assert env._container_id == "fresh-container" and env.container_homes() == ["/workspace"]
+    assert not docker.calls
+
+
+def test_a_failed_look_at_the_containers_home_is_repeated_later(docker, make_env, layout, monkeypatch):
+    """The daemon stalled once. One that keeps failing is not asked at every check: it runs on the event loop."""
+    docker.containers, docker.created_with = [("owner", "running", [(layout["project"], "/workspace")])], None
+    env, now = make_env(), docker_env.time.monotonic()
+    docker.calls.clear()
+    assert env.container_homes() == env.container_homes() == [] and not docker.calls
+    monkeypatch.setattr(docker_env.time, "monotonic", lambda: now + 3600)
+    assert env.container_homes() == env.container_homes() == [] and len(docker.calls) == 1
+    docker.created_with = '["HOME=/workspace"]'
+    monkeypatch.setattr(docker_env.time, "monotonic", lambda: now + 7200)
+    assert env.container_homes() == ["/workspace"] and len(docker.calls) == 2
+    monkeypatch.setattr(docker_env.time, "monotonic", lambda: now + 10800)  # an answer is kept
+    assert env.container_homes() == ["/workspace"] and len(docker.calls) == 2

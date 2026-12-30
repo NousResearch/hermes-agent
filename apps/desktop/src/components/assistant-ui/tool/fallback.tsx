@@ -49,6 +49,7 @@ import { useI18n } from '@/i18n'
 import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
+import { parseExactJson } from '@/lib/json-precision'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
 import { toolInputEntries, type ToolInputEntry, toolPrimaryTarget, toolServiceSubject } from '@/lib/tool-service-logo'
@@ -215,9 +216,7 @@ function prettyTechnicalValue(value: unknown): string {
     }
 
     try {
-      const parsed = JSON.parse(value)
-
-      return parsed && typeof parsed === 'object' ? JSON.stringify(parsed, null, 2) : value
+      return JSON.stringify(parseExactJson(value), null, 2)
     } catch {
       return value
     }

@@ -63,10 +63,10 @@ class GatewayPluginSessionControlMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL, _gateway_platform_value
 
         entries: list[dict] = []
-        for key, agent in self._running_agent_items():
+        for key, agent in self._running_agent_items():  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if agent is None:
                 continue
-            if not self._plugin_session_key_admissible(key, plugin_home=plugin_home, plugin_id=plugin_id):
+            if not self._plugin_session_key_admissible(key, plugin_home=plugin_home, plugin_id=plugin_id):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 continue
             if agent is _AGENT_PENDING_SENTINEL:
                 entries.append({
@@ -100,12 +100,12 @@ class GatewayPluginSessionControlMixin:
             return False
         if not session_key:
             return False
-        if not self._plugin_session_key_admissible(session_key, plugin_home=plugin_home, plugin_id=plugin_id):
+        if not self._plugin_session_key_admissible(session_key, plugin_home=plugin_home, plugin_id=plugin_id):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return False
         from gateway.run import _AGENT_PENDING_SENTINEL
 
         agent = next(
-            (candidate for key, candidate in self._running_agent_items() if key == session_key), None
+            (candidate for key, candidate in self._running_agent_items() if key == session_key), None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         )
         if agent is None or agent is _AGENT_PENDING_SENTINEL:
             logger.info("Plugin session interrupt refused: plugin=%s session=%s has no running turn",
@@ -132,8 +132,8 @@ class GatewayPluginSessionControlMixin:
                 coro.close()
                 logger.warning("Plugin session interrupt scheduling failed", exc_info=True)
                 return False
-            self._background_tasks.add(future)
-            future.add_done_callback(self._background_tasks.discard)
+            self._background_tasks.add(future)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            future.add_done_callback(self._background_tasks.discard)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         else:
             from gateway.run import safe_schedule_threadsafe
 
@@ -157,7 +157,7 @@ class GatewayPluginSessionControlMixin:
         from persistence.core.errors import AuthorityRefusal
 
         authority = authority_for_home(self, plugin_home) if plugin_home is not None else None
-        entry = self.session_store.lookup_by_session_key(session_key)
+        entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         session_id = None
         if authority is not None and entry is not None:
             session_id = authority.logical_owner(entry.session_id)

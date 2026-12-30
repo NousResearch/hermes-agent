@@ -821,7 +821,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         try:
             with _facade()._plugin_home_scope(self._manager.owner_home):
                 cfg = _facade().load_config_readonly() or {}
-        except Exception:
+        except Exception:  # health: allow BLE001 -- reading this plugin's config opt-in must never break the capability gate; a failed read means "not allowed", mirroring the injection gate above
             return False
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get(
             "allow_gateway_session_control") is True

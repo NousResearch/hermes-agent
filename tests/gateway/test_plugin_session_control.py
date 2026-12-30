@@ -41,7 +41,7 @@ def _runner(entry: SessionEntry | None) -> GatewayRunner:
     runner._draining = False
     runner._background_tasks = set()
     runner._gateway_loop = None
-    runner._running_agent_items = lambda: []
+    runner._running_agent_items = list
     # The profile boundary reads the served-profile registry; pin it so the tests exercise the
     # key-level checks, not home bookkeeping (the injection tests do the same by construction).
     runner._served_profile_for_home = lambda home: "main" if home is not None else None

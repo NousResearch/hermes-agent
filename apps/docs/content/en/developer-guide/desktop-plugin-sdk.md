@@ -298,6 +298,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Kanban card badges | `KANBAN_CARD_AREAS.badges` | `data: KanbanCardBadgeContribution` — short text labels per card, painted by the board |
 | Appearance settings | `APPEARANCE_AREAS.extra` | `render` — controls appended to Settings → Appearance |
 | Tool media | `TOOL_MEDIA_RENDERER_AREA` (`'transcript.toolMedia'`) | `data: { tools, render }` — draw the `MEDIA:` files your package's own tools produced ([Tool media renderers](#tool-media-renderers)) |
+| User message | `USER_MESSAGE_AREA` (`'transcript.userMessage'`) | `data: { resolve }` — take your plugin's part out of a sent message's bubble and draw it below ([User messages](#user-messages)) |
 | Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children?, hideAgentSettings? })` — your own entry (with sub-pages) under Settings → Plugins |
 
 ### Panes
@@ -1491,6 +1492,42 @@ Before this area existed, a plugin had to make the model emit its own
 non-Desktop users with a raw directive line. With a renderer, the tool returns
 the ordinary `MEDIA:` tag every surface understands and Desktop alone upgrades
 it.
+
+### User messages — draw what your plugin put in a sent message [#user-messages]
+
+A plugin that adds text to the user's message, such as a quoted passage, can
+show that part as a component instead of raw text:
+
+```javascript
+import * as sdk from '@hermes/plugin-sdk'
+import { jsx } from 'react/jsx-runtime'
+
+// Older Desktops don't export the area: they keep showing the plain text.
+if (typeof sdk.USER_MESSAGE_AREA === 'string') {
+  ctx.register({
+    id: 'quote-card',
+    area: sdk.USER_MESSAGE_AREA,
+    data: {
+      resolve: ({ text }) => {
+        const match = /^> (.*)\n\n([\s\S]+)$/.exec(text)
+        return match && { text: match[2], below: jsx('blockquote', { children: match[1] }) }
+      }
+    }
+  })
+}
+```
+
+`resolve({ text })` returns `{ text, below }`: what the bubble shows, and what
+goes below it. Return `null` for a message that is not yours. It runs during
+render for every user message, new or from history, so keep it synchronous and
+side-effect free. `below` sits outside the bubble's edit button and line clamp,
+so it can hold buttons.
+
+- **Display only.** The model, edit and restore keep the full text. Reply quotes
+  what the bubble shows.
+- **First claim wins,** in registration order.
+- **Fail-safe:** if `resolve` or `below` throws, or the new `text` is blank, the
+  bubble shows the full text.
 
 ### Mount-scoped chrome (`Contribute`)
 

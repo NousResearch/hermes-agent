@@ -27,6 +27,7 @@ import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timel
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
 import { renderUserMessageText, UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { useUserMessageView } from '@/components/assistant-ui/thread/user-message-view'
 import {
   replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
   UserReplyActionButton, UserReplyHeader
@@ -774,15 +775,17 @@ export const UserMessage: FC<{
   useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
 
+  const { below, text: bubbleText } = useUserMessageView(messageText)
+
   const startReply = useCallback(
-    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
-    [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
+    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: bubbleText }),
+    [bubbleText, messageId, readOnly, rootRowId, scope.sessionKey, scope.target]
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
   const { body, media } = useMemo(
-    () => renderUserMessageText({ className: 'wrap-anywhere', separateMedia: true, text: messageText }),
-    [messageText]
+    () => renderUserMessageText({ className: 'wrap-anywhere', separateMedia: true, text: bubbleText }),
+    [bubbleText]
   )
 
   const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
@@ -844,7 +847,10 @@ export const UserMessage: FC<{
           // it. No negative margin: -mt-* pulls the row up into the sticky box,
           // where the sticky-prompt clip hides its top even at rest. Image refs
           // render as thumbnails, file refs as chips; no border.
-          chipOnlyTurn ? null : <UserMessageAttachments media={media} refs={attachmentRefs} />
+          <>
+            {below}
+            {chipOnlyTurn ? null : <UserMessageAttachments media={media} refs={attachmentRefs} />}
+          </>
         }
         messageId={messageId}
         replyEnabled={canReply}

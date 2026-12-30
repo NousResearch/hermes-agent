@@ -661,6 +661,13 @@
   text-align: end;
 }
 
+/* What a plugin shows below the bubble shares its edge and width. */
+:root[data-shell='portal'] [data-slot='aui_user-message-below'] {
+  width: fit-content;
+  max-width: min(100%, max(23.75rem, 60%));
+  align-self: flex-end;
+}
+
 :root[data-shell='portal']
   :is([data-slot='aui_user-message-attachments'], [data-slot='aui_user-bubble-actions'], [data-room-message='user'])
   [data-slot='aui_embedded-images'] {

@@ -46,3 +46,11 @@ export {
   type ToolMediaRendererContribution,
   type ToolMediaRendererProps
 } from '@/lib/tool-media-renderers'
+/** Take the part of a sent user message your plugin wrote (a quote, say) out of
+ *  its bubble and draw it below. */
+export {
+  USER_MESSAGE_AREA,
+  type UserMessageContribution,
+  type UserMessageProps,
+  type UserMessageView
+} from '@/lib/user-message-view'

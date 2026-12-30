@@ -606,7 +606,9 @@ def active_memory_provider_commands() -> set[str]:
     :func:`discover_plugin_cli_commands` imports).
     Never raises (config read errors count as no provider)."""
     name = _get_active_memory_provider()
-    provider_dir = find_provider_dir(name) if name else None
+    if not name:
+        return set()
+    provider_dir = find_provider_dir(name)
     if provider_dir is None or not (provider_dir / "cli.py").exists() or _explicitly_disabled(name, provider_dir):
         return set()
     return {name}
@@ -713,7 +715,9 @@ def discover_plugin_cli_commands() -> list[dict]:
     (``register_cli(subparser)``), never the provider module, so it is safe during
     argparse setup. At most one dict: name/help/description/setup_fn/handler_fn/plugin."""
     active_provider = _get_active_memory_provider() if _MEMORY_PLUGINS_DIR.is_dir() else None
-    plugin_dir = find_provider_dir(active_provider) if active_provider else None
+    if not active_provider:
+        return []
+    plugin_dir = find_provider_dir(active_provider)
     if not plugin_dir or not (plugin_dir / "cli.py").exists() or _explicitly_disabled(active_provider, plugin_dir):
         return []
 

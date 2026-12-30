@@ -86,6 +86,12 @@ class ReplacementCoordinator:
                         lease.finalize()
             finally:
                 live = [item for item in leases if item.active]
+                # A live successor needs the same rollback target, not the disposed generation's
+                # callbacks and registry snapshots. Splice it out even when finalization failed.
+                for successor in live:
+                    if successor.predecessor is lease:
+                        successor.predecessor = lease.predecessor
+                        successor.previous = lease.previous
                 if live:
                     self._active[lease.slot] = live
                 elif leases:

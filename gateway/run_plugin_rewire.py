@@ -121,7 +121,8 @@ class GatewayPluginRewireMixin:
         return count
 
 
-def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callable[..., dict]:
+def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop, *,
+                        published_only: bool = False) -> Callable[..., dict]:
     """Control-socket ``reload-plugins``: force re-discovery under the requested home's scope so a plugin
     installed/enabled by another process (CLI, Desktop, ``plugins.manage``) loads now; the loaded event
     then re-wires that profile's adapters. Only the gateway home and served profile homes are accepted.
@@ -137,6 +138,10 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
         from hermes_cli.plugins_activation import activation_summaries, dependency_blocked_summaries
         from gateway.run import _profile_runtime_scope
         params = params or {}
+        updated = params.get("updated_plugin")
+        if published_only or "updated_plugin" in params:
+            if not isinstance(updated, str) or not updated.strip():
+                return {"reloaded": False, "error": "Missing plugin name"}
         gateway_home = Path(get_hermes_home())
         requested = Path(str(params.get("home") or gateway_home)).expanduser()
         req_key = hermes_home_key(requested)
@@ -152,7 +157,19 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
                  else contextlib.nullcontext())
         before = _on_loop(loop, _live_adapters(runner, profile_name), 5.0) or {}
         with scope:
-            discover_plugins(force=True)
+            from hermes_cli.plugins_revision import activate_published, publication_versions
+            applied = activate_published(get_plugin_manager(), updated) if updated else None
+            if updated and applied is None:
+                # Only a first install or re-enable can require a discovery pass.
+                try:
+                    if updated not in publication_versions(requested):
+                        applied = False
+                except (OSError, ValueError):
+                    applied = False
+            if applied is False:
+                return {"reloaded": False, "home": str(requested), "error": "Previous plugin version retained"}
+            if applied is None:
+                discover_plugins(force=True)
             manager = get_plugin_manager()
             # A plugin that failed on a dependency this gateway booted without rides along, so the
             # enabling caller asks for the restart that loads it.

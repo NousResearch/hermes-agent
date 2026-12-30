@@ -257,3 +257,42 @@ def test_an_installed_version_the_requirement_rejects_is_missing(home, monkeypat
     assert missing_python_dependencies(PluginManifest(name="depprobe", python_dependencies=[raised])) == [raised]
     assert installed_in_selected_environment([raised]) is True
     assert installed_in_selected_environment([f"{DIST}>=1.8"]) is False
+
+
+@pytest.mark.parametrize("in_process", [True, False])
+def test_published_backend_refusal_survives_gateway_success(home, monkeypatch, in_process):
+    from hermes_cli import plugins_revision
+
+    monkeypatch.setattr(plugins_revision, "publication_versions", lambda root: {"probe": (2, "a" * 64)})
+    monkeypatch.setattr(plugins_revision, "activate_published", lambda manager, key: False)
+    monkeypatch.setattr(plugins_activation, "notify_serve_backend",
+                        lambda name, root: {"error": "Plugin did not load in the backend"})
+    requests = []
+
+    def gateway(root, verb, *, params, timeout):
+        requests.append((verb, params.get("updated_plugin")))
+        return {"reloaded": True, "activations": [{"name": "probe", "key": "probe"}]}
+
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control", gateway)
+    result = plugins_activation.activate_plugin_now("probe", in_process=in_process)
+    assert result["gateway_reloaded"]
+    assert result.get("backend_error")
+    assert result["activation"] is None
+    assert result["restart_required"]
+    assert requests == [("reload-published-plugin", "probe")]
+
+
+def test_targeted_reload_never_downgrades_malformed_requests_to_full_discovery(home, monkeypatch):
+    from gateway.run_plugin_rewire import reload_plugins_verb
+
+    def unexpected(**kwargs):
+        pytest.fail("a targeted request must not unload every plugin")
+
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", unexpected)
+    loop = asyncio.new_event_loop()
+    try:
+        reload_one = reload_plugins_verb(SimpleNamespace(adapters={}), loop, published_only=True)
+        for params in ({}, {"updated_plugin": 1}, {"updated_plugin": "   "}):
+            assert reload_one(params)["reloaded"] is False
+    finally:
+        loop.close()

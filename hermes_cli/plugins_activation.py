@@ -158,19 +158,31 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     ``backend``, the Desktop / dashboard process): a running process never switches to the dependency
     generation an enable just installed, so only restarting that process loads them. ``backend_error``,
     when present, reports a separate dashboard / Desktop activation failure even if the gateway
-    reloaded successfully."""
+    reloaded successfully. A published update refused by either process also requires a restart."""
     from hermes_constants import get_hermes_home
-    activation: Optional[dict[str, Any]] = load_and_go_live(name) if in_process else None
-    backend = None
-    if not in_process:
-        backend = notify_serve_backend(name, Path(get_hermes_home()))
-        activation = (backend or {}).get("activation")
-    answer = reload_running_gateway()
+    activation: Optional[dict[str, Any]]
+    if in_process:
+        activation, failed = go_live_outcome(name)
+        backend_error = "Plugin did not load in the backend" if failed and activation is None else None
+    else:
+        backend = notify_serve_backend(name, Path(get_hermes_home())) or {}
+        activation = backend.get("activation")
+        backend_error = backend.get("error")
+    # Old or unmanaged installations keep the original discovery request. A publication
+    # in flight cannot safely fall back to unloading the running version.
+    from hermes_cli.plugins_revision import publication_versions
+    try:
+        published = name in publication_versions(Path(get_hermes_home()))
+    except (OSError, ValueError):
+        published = False
+        answer = None
+    else:
+        answer = reload_running_gateway(updated_plugin=name) if published else reload_running_gateway()
     reloaded = bool(answer and answer.get("reloaded"))
     gateway_activation = find_activation((answer or {}).get("activations"), name) if reloaded else None
     gaps = {"gateway": (gateway_activation or {}).get("missing_dependencies") or [],
             "backend": (activation or {}).get("missing_dependencies") or []}
-    if reloaded and activation is None:
+    if reloaded and activation is None and not backend_error:
         activation = gateway_activation
     missing = sorted({*gaps["gateway"], *gaps["backend"]})
     if missing:
@@ -178,19 +190,22 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
                       "missing_in": [process for process, deps in gaps.items() if deps]}
     if gateway_error := (gateway_activation or {}).get("load_error"):
         # The gateway's own import result decides what the gateway serves, whatever this process loaded.
-        now = {k: v for k, v in ((activation or {}).get("activated_now") or {}).items() if k != "provider"}
-        activation = {**(activation or gateway_activation), "activated_now": now, "load_error": gateway_error}
+        live: dict[str, Any] = (activation or {}).get("activated_now") or {}
+        now = {k: v for k, v in live.items() if k != "provider"}
+        activation = {**(activation or gateway_activation or {}), "activated_now": now, "load_error": gateway_error}
     result = {"gateway_reloaded": reloaded, "activation": activation,
-              "restart_required": not reloaded or bool(missing)}
+              "restart_required": not reloaded or bool(missing) or (published and bool(backend_error))}
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])
-    if backend and backend.get("error"):
-        result["backend_error"] = backend["error"]
+    if backend_error:
+        result["backend_error"] = backend_error
+    if published and not reloaded and answer and answer.get("error"):
+        result["gateway_error"] = answer["error"]
     return result
 
 
-def reload_running_gateway() -> Optional[dict[str, Any]]:
+def reload_running_gateway(*, updated_plugin: str = "") -> Optional[dict[str, Any]]:
     """Ask the gateway serving this profile (its own socket, else the multiplexer's for a served
     secondary) to force plugin re-discovery, so an enable loads and a disable unloads in the running
     gateway now. The ``reload-plugins`` answer, or None when no gateway answered."""
@@ -198,11 +213,12 @@ def reload_running_gateway() -> Optional[dict[str, Any]]:
         from gateway.control_socket import reload_gateway_plugins
         from hermes_constants import get_default_hermes_root, get_hermes_home
         home = Path(get_hermes_home())
-        answer = reload_gateway_plugins(home)
+        extra: dict[str, Any] = {"updated_plugin": updated_plugin} if updated_plugin else {}
+        answer = reload_gateway_plugins(home, **extra)
         if answer is None:
             root = Path(get_default_hermes_root())
             if root.resolve() != home.resolve():  # a served secondary: the multiplexer's socket
-                answer = reload_gateway_plugins(root, profile_home=home)
+                answer = reload_gateway_plugins(root, profile_home=home, **extra)
         return answer
     except Exception:
         logger.debug("gateway reload-plugins nudge failed", exc_info=True)
@@ -255,8 +271,13 @@ def _go_live(name: str) -> tuple[Optional[dict[str, Any]], bool]:
         manager = get_plugin_manager()
         # Other forced passes (a reload-plugins verb, the dashboard) do not take the go-live lock, so the
         # reads share the discovery lock with the pass that produced them.
+        from hermes_cli.plugins_revision import activate_published
+        applied = activate_published(manager, name)
+        if applied is False:
+            return None, True
         with manager._discovery_lock:
-            manager.discover_and_load(force=True)
+            if applied is None:
+                manager.discover_and_load(force=True)
             activation = find_activation(activation_summaries(manager), name)
             blocked = None if activation else find_activation(dependency_blocked_summaries(manager), name)
             failed = activation is None and _plugin_load_failed(manager, name)
@@ -395,6 +416,8 @@ def activation_hint(result: dict[str, Any]) -> str:
     if result.get("backend_error"):
         lines.insert(0, f"Dashboard / Desktop backend activation failed: {result['backend_error']}. "
                      "Restart that backend to load the plugin.")
+    if result.get("gateway_error"):
+        lines.append(f"Gateway activation failed: {result['gateway_error']}. Restart the gateway to apply the update.")
     if missing := act.get("missing_dependencies"):
         return "\n".join([*lines, dependency_restart_hint(missing, act.get("missing_in") or [])])
     if failed := act.get("dashboard_api_failed"):
@@ -406,7 +429,7 @@ def activation_hint(result: dict[str, Any]) -> str:
     if not result.get("gateway_reloaded"):
         # Live in open chats, or no gateway runs or is installed for this profile (first-time setup):
         # a messaging gateway that starts later loads it at boot, so a restart applies to nothing.
-        if has_activation_details or not _gateway_present():
+        if result.get("gateway_error") or has_activation_details or not _gateway_present():
             return "\n".join(lines)
         return "\n".join([*lines, "Restart the gateway for the plugin to take effect:\n  hermes gateway restart"])
     now, deferred = act.get("activated_now") or {}, act.get("deferred") or {}

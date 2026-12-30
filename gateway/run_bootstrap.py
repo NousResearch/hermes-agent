@@ -500,6 +500,7 @@ async def _start_gateway_start_control_socket(runner):
                            # A plugin installed/enabled by another process loads now and re-wires the
                            # live adapters' handlers (#87770); tools/prompt still wait for the next session.
                            "reload-plugins": reload_plugins_verb(runner, _main_loop),
+                           "reload-published-plugin": reload_plugins_verb(runner, _main_loop, published_only=True),
                            # A platform saved by another process (dashboard, Desktop, `config set`)
                            # starts/restarts/stops now; the answer is each platform's live state.
                            "reconcile-platforms": reconcile_platforms_verb(runner, _main_loop),

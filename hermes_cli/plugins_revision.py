@@ -14,8 +14,15 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+import time
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
+    from hermes_cli.plugins_manifest import PluginManifest
 
 # Never source: bytecode and vendored front-end packages.
 _SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
@@ -55,6 +62,103 @@ def source_digest(root: Any) -> str:
             digest.update(path.relative_to(base).as_posix().encode("utf-8", "surrogatepass"))
             digest.update(b"\0" + hashlib.sha256(body).digest())
     return digest.hexdigest()[:16]
+
+
+class ReloadResult(Enum):
+    ACTIVATED = "activated"
+    REJECTED = "rejected"
+    UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True)
+class ReloadFailure:
+    """Only the active plugin owns its last failed receipt. Replacement drops this state."""
+
+    version: tuple[int, str]
+    delay: float
+    retry_at: float
+
+    def blocks(self, version: tuple[int, str]) -> bool:
+        return self.version == version and time.monotonic() < self.retry_at
+
+    @classmethod
+    def record(cls, version: tuple[int, str], previous: ReloadFailure | None, *, transient: bool) -> ReloadFailure:
+        # An incompatible contract or failed register() can have side effects. Only
+        # an explicit request or a different publication may try that code again.
+        # A preflight error on a manual retry must not re-enable a rejected registration.
+        if previous is not None and previous.version == version and not previous.delay:
+            return previous
+        if not transient:
+            return cls(version, 0, float("inf"))
+        prior = previous.delay if previous is not None and previous.version == version else 0
+        delay = min(900, 2 * prior) if prior else 60
+        return cls(version, delay, time.monotonic() + delay)
+
+
+def scan_publication(
+    manager: PluginManager, staged: dict[str, dict[str, bytes] | str] | None = None,
+) -> tuple[dict, dict[str, PluginManifest]]:
+    """Stage the winning manifests without changing the live manager."""
+    from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins
+    from pm.environments import published_plugin_records
+
+    index = published_plugin_records(manager.owner_home)
+    winners = manager._winning_manifests()
+    if index != published_plugin_records(manager.owner_home):
+        raise BlockingIOError("Plugin publication changed during discovery")
+    if staged is not None and index:
+        # Unload callbacks can span a second publication. Pin eligible Python packages
+        # before teardown so both their entry points and lazy imports match this scan.
+        manager._stage_managed_sources(staged, winners, index, _get_disabled_plugins(), _get_enabled_plugins())
+        if index != published_plugin_records(manager.owner_home):
+            raise BlockingIOError("Plugin publication changed while staging sources")
+    return index, winners
+
+
+def publication_versions(home: Path) -> dict[str, tuple[int, str]]:
+    """One committed installation index per poll. Never treat a writable tree as immutable."""
+    from pm.environments import published_plugin_records
+
+    records = published_plugin_records(home)
+    return {key: version for key, record in records.items() if (version := publication_id(record))}
+
+
+def publication_id(record: Any) -> tuple[int, str] | None:
+    if isinstance(record, dict):
+        generation, digest = record.get("generation"), record.get("published_digest")
+        if (type(generation) is int and generation > 0 and isinstance(digest, str)
+                and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)):
+            return generation, digest
+    return None
+
+
+def published_sources(root: Path, record: dict, version: tuple[int, str]) -> dict[str, bytes]:
+    """Pin lazy imports on first activation. A discarded bytecode cache is recoverable."""
+    import base64
+    import json
+
+    checksum = record.get("source_archive")
+    if checksum:
+        try:
+            cache = root / "__pycache__"
+            archive = cache / "hermes-sources.json"
+            directory = cache.lstat()
+            if (not stat.S_ISDIR(directory.st_mode) or getattr(directory, "st_reparse_tag", 0)
+                    or not stat.S_ISREG(archive.lstat().st_mode)):
+                raise OSError("Published source cache must be a regular file in a private directory")
+            data = archive.read_bytes()
+        except FileNotFoundError:
+            data = b""
+        if data and hashlib.sha256(data).hexdigest() == checksum:
+            return {key: base64.b64decode(value, validate=True) for key, value in json.loads(data).items()}
+
+    from pm.store import tree_digest
+
+    sources: dict[str, bytes] = {}
+    reload_revision(root, sources=sources)
+    if tree_digest(root) != version[1]:
+        raise ImportError("Plugin changed while recovering its published sources")
+    return sources
 
 
 def reload_revision(plugin_dir: Path, *, sources: dict[str, bytes] | None = None,
@@ -99,6 +203,68 @@ def reload_revision(plugin_dir: Path, *, sources: dict[str, bytes] | None = None
             digest.update(b"\0" + hashlib.sha256(body).digest())
         pending.extend(reversed(subdirs))
     return digest.hexdigest()
+
+
+def activate_published(manager: Any, key: str) -> bool | None:
+    """True if activated, False if the running version must stay, None for ordinary discovery."""
+    can_reload = getattr(manager, "can_reload_tools", None)
+    if not key or can_reload is None:
+        return None
+    try:
+        version = publication_versions(manager.owner_home).get(key)
+        if version is None:
+            return None
+        with manager._discovery_lock:
+            current = manager._plugins.get(key)
+            # A receipt is attached before import. Failed loads still need discovery.
+            if current is None or not current.enabled or current.error:
+                return None
+            if current.publication == version:
+                return True
+            if not can_reload(key):
+                return False
+        if key in manager.reload_changed_plugins({key}):
+            return True
+        with manager._discovery_lock:
+            current = manager._plugins.get(key)
+            return current is not None and current.enabled and not current.error and current.publication == version
+    except (OSError, ValueError):
+        return False
+
+
+def reconcile_publications(manager: Any, *, audit: bool) -> None:
+    """Recover missed update notifications without unloading unrelated plugins or running loose edits."""
+    with manager._discovery_lock:
+        active = {key: plugin for key, plugin in manager._plugins.items() if manager.can_reload_tools(key)}
+    if not active:
+        return
+    versions = publication_versions(manager.owner_home)
+    # A legacy module has no attested generation. Never label it with a later receipt.
+    pending = {key for key, plugin in active.items()
+               if key in versions and plugin.publication != versions[key]
+               and (plugin.reload_failure is None or not plugin.reload_failure.blocks(versions[key]))}
+    if pending:
+        manager.reload_changed_plugins(pending, automatic=True)
+    if audit:
+        _audit_publications(manager.owner_home, active, versions)
+
+
+def _audit_publications(home: Path, active: dict, versions: dict) -> None:
+    """Report local drift without executing uncommitted edits or blocking other plugins."""
+    import logging
+    from pm.store import tree_digest
+
+    logger = logging.getLogger("hermes_cli.plugins")
+    for key, plugin in active.items():
+        version = versions.get(key)
+        if not version or plugin.publication != version:
+            continue
+        root = home / "plugins" / key
+        try:
+            if root.is_symlink() or not root.is_dir() or tree_digest(root) != version[1]:
+                logger.warning("Plugin %s differs from the published version; retaining its loaded code", key)
+        except OSError:
+            logger.warning("Cannot verify plugin %s; retaining its loaded code", key, exc_info=True)
 
 
 def plugin_revision(loaded: Any) -> str:

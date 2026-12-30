@@ -3546,3 +3546,21 @@ def handler(args, **kwargs):
 # Good — model knows exactly when and how
 "description": "Evaluate a mathematical expression. Use for arithmetic, trig, logarithms. Supports: +, -, *, /, **, sqrt, sin, cos, log, pi, e."
 ```
+
+## Updating a running Python plugin
+
+Restart the dashboard and gateway once after upgrading the host. Install or update the
+plugin through the package manager. A managed release has a generation and content digest.
+For eligible Python packages the installer also prepares a disposable source archive.
+The first import pins those bytes, including modules imported later by an old handler.
+Removing the cache does not remove the installation. Recovery verifies the installed tree.
+
+An active, in-process, standalone user plugin that registers only tools can replace their
+implementation without changing an open conversation's tool definitions. Keep the same
+tool names, schemas, availability, argument checks, platform scope and dependencies.
+A change that requires new permissions, a different environment, or mixed registrations
+requires a fresh activation.
+
+Version isolation covers Python source loaded by package-relative imports. It does not
+freeze a file reopened by path, an external service, a native extension or a process
+started by the plugin. Store version-dependent data separately when old calls need it.

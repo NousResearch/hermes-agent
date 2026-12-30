@@ -329,7 +329,7 @@ async def test_deleted_profile_is_torn_down_and_unrouted_others_untouched(tmp_pa
         gamma_adapter = runner._profile_adapters["gamma"][Platform.DISCORD]
         runner._agent_cache = {"agent:gamma:discord:dm:1": ("agent",), "agent:alpha:discord:dm:1": ("agent",)}
         evicted = []
-        runner._evict_cached_agent = evicted.append
+        runner._evict_cached_agent = lambda key, **_: evicted.append(key)
         reconnect = asyncio.get_running_loop().create_task(asyncio.sleep(3600))
         runner._profile_failed_platforms = {"gamma": {Platform.TELEGRAM: reconnect}}
 

@@ -346,6 +346,9 @@ def _emit_compression_attempt_telemetry(
         if spliced and commit_status != "committed":
             from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
 
+            if state is not None and not history_rewritten and state.has_saved_result():
+                logger.info("prepared compaction: retained after failed commit session=%s attempt=%s",
+                            seed["session_id"], seed["attempt_id"])
             record_prepared_compaction("compaction_failed", failure_class=payload.get("failure_class") or "")
     except Exception as exc:
         logger.debug("failed to emit compression attempt telemetry: %s", exc, exc_info=True)

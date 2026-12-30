@@ -1849,10 +1849,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # taken before the adapters were released; a run whose handler task was cancelled at disconnect
         # has already left it, so that term under-counts — the live worker-scoped count below covers
         # the cancelled-handler case (#116535).
-        _cron_live = self._active_cron_job_count()
-        _api_live = ctx.api_live
-        _api_worker_live = self._active_api_worker_count()
-        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + GatewayRunner._delegation_ledger_ops_live(resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0)  # + authority turns/mutations, ledger writes
+        _cron_live, _api_live, _api_worker_live = self._active_cron_job_count(), ctx.api_live, self._active_api_worker_count()
+        from agent.compaction.modes.prepared import shutdown_handoffs
+        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + shutdown_handoffs()
+        _deferred_live += GatewayRunner._delegation_ledger_ops_live(resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0)  # + authority turns/mutations, ledger writes
         if _cron_live or _api_live or _api_worker_live or _deferred_live:
             logger.warning(
                 "Shutdown phase: %d cron job(s) / %d API-server run(s) / %d API-server worker(s) / "

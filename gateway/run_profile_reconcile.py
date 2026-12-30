@@ -652,10 +652,13 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 self._served_profile_signatures.pop(name, None)
             from gateway.session import _session_key_namespace
             prefix = _session_key_namespace(name) + ":"
+            from agent.compaction.modes.prepared import cancel_running
+            from hermes_constants import hermes_home_key
+            cancel_running(hermes_home_key(home))
             cache = getattr(self, "_agent_cache", None)
             for key in [k for k in list(cache or {}) if str(k).startswith(prefix)]:
                 with _log_suppressed(logging.DEBUG, "agent eviction failed for %s", key, exc_info=True):
-                    self._evict_cached_agent(key)
+                    self._evict_cached_agent(key, end_session=True)
             if not retired:
                 # A writer outlived its Stop and may still write this home: the profile leaves the
                 # served set (ingress is gone above) but keeps its reservation and store handles until

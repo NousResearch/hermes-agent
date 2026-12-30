@@ -164,6 +164,70 @@ async def test_stored_row_is_clean_and_sidecar_replays_byte_identical(
     assert captured[1]["input"][:len(captured[0]["input"])] == captured[0]["input"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observed, edited, timestamps", [
+    (None, False, False), ("earlier group chatter", False, False), ("earlier group chatter", True, False),
+    (None, False, True), (None, True, True),
+])
+async def test_prepared_picture_survives_gateway_replay(monkeypatch, tmp_path, chat_agent, observed, edited, timestamps):
+    from agent.compaction.modes import prepared as pc
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.turn_context import TurnContext
+    from tests.agent.test_prepared_compaction import _grow, _summary_row
+    from tests.agent.test_prepared_compaction_saved import _stub_summaries
+
+    image, message, persist, ts = await _prepare(monkeypatch, tmp_path, "bike?", "ok", timestamps)
+    make_agent, _, db, sid = chat_agent
+    calls, live = [], []
+
+    def build():
+        agent = make_agent()
+        cc = agent.context_compressor
+        cc.context_length, cc.threshold_tokens, cc.tail_token_budget = 40960, 20000, 2500
+        cc.protect_first_n, cc.protect_last_n = 0, 5
+        _stub_summaries(agent, calls)
+        return agent
+
+    first = build()
+    finalize = first._apply_persist_user_message_override
+
+    def prepare_before_finalization(rows):
+        # Extend the turn far enough to put its user row inside the prepared window.
+        live.extend(_grow(deepcopy(rows), 28))
+        first.context_compressor.last_prompt_tokens = 19500
+        thread = pc.maybe_prepare(first, live, origin="tool-batch")
+        assert thread is not None
+        thread.join(5)
+        finalize(rows)
+
+    monkeypatch.setattr(first, "_apply_persist_user_message_override", prepare_before_finalization)
+    source = SessionSource(platform=Platform.LOCAL, chat_id="desk", chat_type="dm", user_id="u1")
+    ctx = TurnContext(message=message, source=source, session_id=sid, session_key="local:desk")
+    turn = TurnRunner(_runner(), ctx)
+    result = turn._run_conversation_with_approval(first, [], observed, persist, ts)
+    assert result["completed"] and calls == [True]
+    assert "A red bicycle" in live[0]["content"]
+    if observed:
+        assert observed in live[0]["content"]
+    saved = db.sessions.get_model_config_value(sid, pc.SAVED_SUMMARY_KEY)
+    entry = pc._from_saved_row(saved)
+    assert entry is not None and pc._mismatch(entry, live, sid, entry.compress_start) is None
+    first.release_clients()
+    stored = conversation(db, sid)
+    assert stored[0]["content"] == f"bike?\n@image:{image}"
+    if edited:
+        stored[0]["content"] = f"bus?\n@image:{image}"
+    replay, _ = _build_gateway_agent_history(stored, inject_timestamps=timestamps)
+    assert replay[0]["api_content"] == live[0]["api_content"]
+    assert replay[0]["message_uid"] == live[0]["message_uid"]
+    second = build()
+    cc = second.context_compressor
+    compressed = cc.compress(_grow(replay, 28), current_tokens=21000)
+    assert calls == ([True, False] if edited else [True])
+    assert ("INLINE" if edited else "PREPARED") in _summary_row(compressed)["content"]
+    assert [len(row) for row in saved["identities"]] == [4] + [3] * (saved["compress_end"] - 1)
+
+
 def test_an_image_sidecar_sent_without_the_row_stamp_is_restamped_not_dropped():
     """Turned on after the turn, or another stamp: the description stays, under the row's own stamp."""
     from gateway.message_timestamps import format_message_timestamp, render_user_content_with_timestamp

@@ -98,6 +98,7 @@ def test_pass_and_splice_outcomes_are_counted_in_the_owning_profile(tmp_path, ma
         spliced = _compressor()
         _run_pass(spliced, msgs, "tool-batch")
         spliced.compress(_grow(msgs, 4), current_tokens=spliced.threshold_tokens + 1)
+        spliced.prepared_compaction.consumed()
 
         memory = _compressor()
         _run_pass(memory, msgs, "turn-end")
@@ -217,3 +218,14 @@ def test_waste_modes_say_why(monkeypatch, marks):
     assert ("pass_cancelled", "tool_batch", "wait_timeout", "none", "none") in rows
     assert ("compaction_failed", "none", "none", "session_split_failed", "none") in rows
     assert ("pass_failed", "tool_batch", "none", "summary_auth_failure", "none") in rows
+
+
+def test_replacement_events_are_accepted_by_the_counter_and_export_schema(marks):
+    from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
+
+    for event in ("left", "taken_over"):
+        record_prepared_compaction(event)
+    assert [row[0] for row in _events(marks)] == ["left", "taken_over"]
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    fields = schema["$defs"]["prepared_compaction_counter"]["properties"]["dimensions"]["properties"]
+    assert {"left", "taken_over"} <= set(fields["event"]["enum"])

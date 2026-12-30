@@ -183,6 +183,18 @@ def test_gates_start_no_pass(setup):
     assert cc.calls == []
 
 
+def test_busy_window_reports_one_refusal_and_the_jump_at_compaction(monkeypatch, caplog):
+    caplog.set_level("INFO", logger=pc.__name__)
+    cc, msgs = _compressor(), _messages(30)
+    monkeypatch.setattr(pc, "_slots", threading.Semaphore(0))
+    for _ in range(2):
+        assert pc.maybe_prepare(_agent(cc), msgs, origin="tool-batch") is None
+    cc.last_prompt_tokens = 22000
+    cc.compress(_grow(msgs, 6), current_tokens=22000)
+    assert caplog.text.count("no slot free") == 1
+    assert "nothing prepared" in caplog.text and "19500->22000" in caplog.text and "jump=2500" in caplog.text
+
+
 def test_auto_only_defers_preparation_on_official_codex():
     cc = _compressor()
     agent = _agent(cc)
@@ -262,7 +274,7 @@ def test_growth_past_the_candidate_beyond_the_tail_budget_still_splices_keeping_
     kept = later[window.compress_end:]
     for original, row in zip(kept, compressed[-len(kept):]):
         assert original["content"] in row["content"]
-    assert cc.prepared_compaction._entry is None
+    assert cc.prepared_compaction._entry is not None  # compress() alone has not committed
 
 
 @pytest.mark.parametrize("pass_state", ["completed", "running"])
@@ -296,7 +308,7 @@ def test_a_fresh_cut_before_the_candidate_boundary_still_splices_and_the_boundar
     assert kept, "the pass planned its own tail"
     for original, row in zip(kept, compressed[-len(kept):]):
         assert original["content"] in row["content"]
-    assert cc.prepared_compaction._entry is None
+    assert cc.prepared_compaction._entry is not None  # compress() alone has not committed
 
 
 def _drop_pair_and_regrow(cc, live, start):
@@ -403,7 +415,7 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
     assert [c["worker"] for c in cc.calls] == [True], "the pass's summary was spliced, no inline call"
     assert "Summary v1" in _summary_row(compressed)["content"]
     assert host_progress == ["compaction-prepare"], "pass progress reached the waiting host"
-    assert cc.prepared_compaction._pending is None and cc.prepared_compaction._entry is None
+    assert cc.prepared_compaction._pending is None and cc.prepared_compaction._entry is not None
 
 
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
@@ -661,13 +673,13 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
     assert telemetry["method"] == "aux_fallback_main"
     assert telemetry["summary_output_chars"] == len(entry.body)
 
+    cc.on_session_start("S1", boundary_reason="compression", old_session_id="S1")
     # A later fresh request must discard the pending body and measure its own inline result.
     pending = _prepare(cc, msgs)
     cc.compress(msgs, current_tokens=cc.threshold_tokens + 1, fresh_summary=True)
     assert not cc._last_compression_telemetry["prepared_summary"]
     assert cc._last_compression_telemetry["summary_output_chars"] == len(cc._previous_summary)
     assert len(cc._previous_summary) != len(pending.body)
-
 
 
 # --------------------------------------------------------------------------- the real turn loop

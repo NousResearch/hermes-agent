@@ -70,6 +70,10 @@ def test_plain_manual_compress_splices_the_prepared_summary(tmp_path, monkeypatc
                 assert cc.prepared_compaction._entry is not None
             result = compress_now(agent, history, parse_compress_args(args), system_message="")
             thread.join(10)
+            from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+            assert bool(db.sessions.get_model_config_value("sid", pc.SAVED_SUMMARY_KEY)) is not fresh
+            finalize_context_engine_compression_notification(agent, committed=result.committed)
+            assert db.sessions.get_model_config_value("sid", pc.SAVED_SUMMARY_KEY) is None
     finally:
         db.close()
 

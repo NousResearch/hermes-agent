@@ -26,6 +26,7 @@ from agent.memory_context import TurnRecall, compose_user_api_content, sanitize_
 from agent.turn_api_content_backfill import backfill_committed_api_content as _backfill_committed_api_content
 from agent.turn_api_content_backfill import restamp_turn_row as _restamp_turn_row
 from agent.memory_provider import is_trivial_prompt
+from session_rules.machinery_kind import effective_machinery_kind
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
@@ -1580,11 +1581,11 @@ def build_turn_context(
     if recovered_history is not None:
         conversation_history = recovered_history
         record_data_use(data_use_requirement(recovered_history))  # the turn's floor was seeded from the stale history
+    # The kind machinery decisions read. Set every turn so a cached agent never carries a wake turn's into a human turn.
+    agent._turn_display_kind = effective_machinery_kind(persist_user_display_kind, persist_user_display_metadata)
     # After recovery, so the bot-to-bot chain is keyed by the session id this turn's sends use.
     from agent.bot_chain import on_turn_start as _bot_chain_turn_start
-    _bot_chain_turn_start(agent, turn_author, persist_user_display_kind, persist_user_message or user_message)
-    # Set every turn so a cached agent never carries a wake turn's kind into the human turn after it.
-    agent._turn_display_kind = persist_user_display_kind
+    _bot_chain_turn_start(agent, turn_author, agent._turn_display_kind, persist_user_message or user_message)
 
     # Tag log records on this thread with the session ID for ``hermes logs``; bind the
     # skill write-origin ContextVar; restore the primary runtime after a fallback turn.

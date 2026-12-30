@@ -178,7 +178,8 @@ async def test_receipt_marker_cleanup_is_eligible_only_and_keeps_transform_origi
             runner._record_room_silence_decision = AsyncMock()
             runner._deliver_queued_first_response = AsyncMock(return_value=False)
             runner._pop_post_delivery_callback = lambda *a: None
-            context = SimpleNamespace(source=source, persist_user_display_kind=kind, reply_expected=None,
+            context = SimpleNamespace(source=source, persist_user_display_kind=kind, persist_user_display_metadata=None,
+                                      reply_expected=None,
                                       mute_notification_reply=False, session_key=None,
                                       stream_consumer_holder=[None], _status_thread_metadata={},
                                       event_message_id="m", inbound_message_id="m", run_generation=1)

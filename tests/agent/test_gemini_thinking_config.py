@@ -275,3 +275,12 @@ def test_gemma_4_gets_only_the_two_levels_it_accepts(model):
     for effort, level in (("low", "minimal"), ("medium", "minimal"), ("high", "high"), ("max", "high")):
         assert _build_gemini_thinking_config(model, {"effort": effort}) == {"includeThoughts": True, "thinkingLevel": level}
     assert _build_gemini_thinking_config("gemma-3-27b-it", {"enabled": False}) is None
+
+
+def test_gemma_4_keeps_the_output_cap_the_user_set():
+    """Gemma runs on Ollama, vLLM and aggregators; a 4,096 cap sent as 65,535 can overflow a local server's window."""
+    from agent.transports.chat_completions import _raise_gemini_thinking_max_tokens
+
+    for model in ("gemma4:31b", "google/gemma-4-31b-it"):
+        assert _raise_gemini_thinking_max_tokens(model, {"effort": "high"}, 4096) == 4096
+    assert _raise_gemini_thinking_max_tokens("gemini-3-pro-preview", {"effort": "high"}, 4096) > 4096

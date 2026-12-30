@@ -203,3 +203,25 @@ def test_curl_verbose_output_masks_a_custom_key_header():
 ])
 def test_other_key_words_and_references_stay(text):
     assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("name", ["x-acme-key", "x-api-key"])
+@pytest.mark.parametrize("flag", ["-H", "-H ", "--header=", "--header "])
+@pytest.mark.parametrize("line", ['curl "{}: {}" https://example.com', "curl '{}:{}' https://example.com", "['curl', '{}:{}', 'https://example.com']"])
+def test_a_quote_before_the_curl_flag_keeps_the_header_masked(name, flag, line):
+    from hermes_cli.debug_redaction import redact_debug_support_text
+    from hermes_cli.mcp_config import redact_mcp_probe_text
+
+    text = line.format(flag + name, "abc-def-ghi")
+    masked = text.replace("abc-def-ghi", "***")
+    assert redact_sensitive_text(text, force=True) == masked
+    assert redact_terminal_output(text, "cat run.sh", force=True) == masked
+    assert "abc-def" not in redact_debug_support_text(text) + redact_mcp_probe_text(text)
+
+
+@pytest.mark.parametrize("text", [
+    "curl -H x-api-key: https://example.com/a", 'curl "-Hx-acme-key:" https://example.com/a', "curl '-H x-api-key: ' https://example.com/a",
+    'curl "-Hx-cache-key: app-v12" https://example.com/a', "foo-hx-acme-key: a1", '"foo-hx-acme-key: a1"',
+])
+def test_an_empty_curl_header_and_other_names_stay(text):
+    assert redact_sensitive_text(text, force=True) == text

@@ -252,9 +252,10 @@ _MASKED_VALUE_RE = re.compile(r"(?:\*{3}|«redacted(?::[^»\s]*|-secret)»|\[RED
 
 
 def _redact_inline_secret_header(m: re.Match) -> str:
-    """Mask an inline header token without stealing an empty curl header's URL."""
+    """Mask an inline header token without stealing an empty curl header's URL. A quote that opens
+    before the flag (``"-Hx-api-key: …"``) ends the argument itself, so no URL can follow in it."""
     before = m.string[max(0, m.start() - 32):m.start()]
-    if re.search(r"(?:-H|--header)(?:[ \t]*|=)[\"']?$", before, re.IGNORECASE):
+    if re.search(r"(?<![\"'])(?:-H|--header)(?:[ \t]*|=)[\"']?$", before, re.IGNORECASE):
         return m.group(0)
     if is_reference_value(m.group(2)) or _reference_at(m.string, m.start(2)):
         return m.group(0)

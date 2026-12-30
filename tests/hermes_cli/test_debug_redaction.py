@@ -26,6 +26,7 @@ SECRET_LINES = [
     f'cfg {{"api_key": "{V}", "token": "{V}"}}', f"login user=me pwd={V}",
     f"set password = '{V}'",
     f"['--header', 'x-acme-key', '{V}']", f"--header x-acme-key {V}", f"{{'x-acme-key': '{V}'}}", f"x-acme-key: Bearer {V}",
+    f"GET /\\nx-acme-key={V}",
 ]
 
 # Ordinary log text with a secret-ish word: the key is not a secret name (or the value is no

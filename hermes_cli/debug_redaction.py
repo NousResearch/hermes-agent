@@ -10,7 +10,7 @@ from agent.redact import (
     _canonical_url_param_name,
     redact_sensitive_text,
 )
-from agent.redaction.header_names import SECRET_HEADER_NAMES
+from agent.redaction.header_names import HEADER_NAME_START, SECRET_HEADER_NAMES
 
 _REDACTED = "[REDACTED]"
 _EMAIL_ADDRESS_RE = re.compile(
@@ -88,7 +88,7 @@ _SCHEME = (
     rf"(?!(?:{_HEADER_NAME_PATTERN})\b\s*[:=])"
 )
 _BARE_HEADER_RE = re.compile(
-    rf"(?P<prefix>\b(?:{_HEADER_NAME_PATTERN})\b\s*[:=]\s*)"
+    rf"(?P<prefix>(?:\b|{HEADER_NAME_START})(?:{_HEADER_NAME_PATTERN})\b\s*[:=]\s*)"
     rf"(?P<value>(?>(?:{_SCHEME})?)(?!\[REDACTED\])[^\s,}}\]]+)",
     re.IGNORECASE,
 )

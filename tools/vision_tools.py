@@ -563,7 +563,7 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
         return True
     if p in _GEMINI_PROVIDERS:
         m = model.strip().lower() if isinstance(model, str) else ""
-        return any(tag in m for tag in ("gemini-3", "gemini-pro-3", "gemini-flash-3"))
+        return any(tag in m for tag in ("gemini-3", "gemini-4", "gemini-helium", "gemini-pro-3", "gemini-flash-3"))
     try:
         from providers import get_provider_profile
         profile = get_provider_profile(p)

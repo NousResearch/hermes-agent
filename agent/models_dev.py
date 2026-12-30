@@ -736,7 +736,28 @@ _DEEPSEEK_FLASH_VISION: dict[str, Any] = {
     "family": "deepseek-flash",
 }
 
+_GEMINI4_VISION: dict[str, Any] = {
+    "limit": {"context": 1_048_576, "output": 65_536},
+    "modalities": {"input": ["text", "image"], "output": ["text"]},
+    "tool_call": True,
+    "reasoning": True,
+    "family": "gemini-4",
+}
+
 _BUILTIN_MODEL_METADATA: dict[tuple[str, str], dict[str, Any]] = {
+    **{
+        (prov, mid): _GEMINI4_VISION
+        for prov in ("google", "google-vertex", "vertex")
+        for base in (
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-carbon",
+            "gemini-4-argon",
+            "gemini-helium",
+            "gemini-4-helium",
+        )
+        for mid in (base, f"google/{base}")
+    },
     # https://developers.openai.com/api/docs/models/gpt-6.2-astra (Sol shares these limits).
     **{("openai", slug): {
         "limit": {"context": 1_050_000, "input": 922_000, "output": 128_000},

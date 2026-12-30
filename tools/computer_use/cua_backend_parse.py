@@ -153,15 +153,24 @@ _MODIFIER_NAMES = frozenset({"cmd", "command", "shift", "option", "alt", "ctrl",
 _KEY_ALIASES = {"command": "cmd", "option": "alt", "control": "ctrl"}
 
 def _parse_key_combo(keys: str) -> tuple[Optional[str], list[str]]:
-    """Parse 'cmd+s' / 'ctrl-alt-t' into (key, modifiers); last non-modifier wins."""
+    """Parse 'cmd+s' / 'ctrl-alt-t' / 'cmd++' / '+' into (key, modifiers); last non-modifier wins."""
+    s = keys.strip()
+    if s in {"+", "-"}:
+        return s, []
+    trailing_symbol: Optional[str] = None
+    if len(s) >= 2 and s[-1] in {"+", "-"} and s[-2] in {"+", "-"}:
+        trailing_symbol = s[-1]
+        s = s[:-2]
     modifiers: list[str] = []
     key = None
-    for part in (p.strip().lower() for p in re.split(r'[+\-]', keys) if p.strip()):
+    for part in (p.strip().lower() for p in re.split(r'[+\-]', s) if p.strip()):
         normalized = _KEY_ALIASES.get(part, part)
         if normalized in _MODIFIER_NAMES:
             modifiers.append(normalized)
         else:
             key = part
+    if trailing_symbol is not None:
+        key = trailing_symbol
     return key, modifiers
 
 def _tool_envelope(data: Any, images: list[str], structured: Any, is_error: bool,

@@ -434,6 +434,10 @@ class _InputMixin:
             return _refuse("key", f"Could not parse key from '{keys}'.")
         if modifiers:  # hotkey requires at least one modifier + one key
             return self._run_input_action("hotkey", {**args, "keys": modifiers + [key_name]}, delivery_mode, bring_to_front)
+        # cua-driver's press_key only accepts named keys and [a-z0-9]; bare printable symbols (+, -, *, /, =)
+        # sent on their own use type_text, while unrecognized modifier prefixes (e.g. win+.) stay on press_key.
+        if keys.strip() == key_name and len(key_name) == 1 and not key_name.isalnum():
+            return self.type_text(key_name, delivery_mode=delivery_mode, bring_to_front=bring_to_front)
         return self._run_input_action("press_key", {**args, "key": key_name}, delivery_mode, bring_to_front)
 
     def set_value(self, value: str, element: Optional[int] = None) -> ActionResult:

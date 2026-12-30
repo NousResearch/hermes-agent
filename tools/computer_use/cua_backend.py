@@ -633,8 +633,15 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def set_agent_cursor_enabled(self, enabled: bool, *, cursor_id: Optional[str] = None) -> ActionResult:
         """Toggle the agent cursor overlay's visibility for this run."""
-        return self._action("set_agent_cursor_enabled",
-                            {"enabled": bool(enabled), **({"cursor_id": cursor_id} if cursor_id else {})})
+        args: dict[str, Any] = {"enabled": bool(enabled)}
+        # cua-driver >= 0.52 publishes a strict schema ({enabled, session}, additionalProperties: false)
+        # that rejects cursor_id; only attach cursor_id before discovery or when advertised.
+        if cursor_id and (
+            not self._session.capabilities_discovered
+            or self._session.supports_input_property("set_agent_cursor_enabled", "cursor_id")
+        ):
+            args["cursor_id"] = cursor_id
+        return self._action("set_agent_cursor_enabled", args)
 
     def set_config(self, **config) -> ActionResult:
         """Set cua-driver config keys (e.g. ``max_image_dimension``); unknown keys pass through — cua-driver validates."""

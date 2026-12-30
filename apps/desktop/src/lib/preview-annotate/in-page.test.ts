@@ -581,6 +581,32 @@ describe('annotate on every kind of page', () => {
     api.teardown()
   })
 
+  it('takes an area whose drag ends on the scrollbar, and cuts it at the edge of the page', async () => {
+    const api = start()
+    const host = window.document.querySelector('hermes-annotate') as HTMLElement
+    over(window.document, window.document.body)
+
+    for (const [x, y] of [
+      [window.innerWidth - 5, 330],
+      [window.innerWidth + 300, -40]
+    ]) {
+      const pending = api.wait()
+      host.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 60, clientY: 60 }))
+      // The browser gives what is not over the overlay to the page itself.
+      const to = { bubbles: true, clientX: x, clientY: y }
+      window.document.documentElement.dispatchEvent(new MouseEvent('mousemove', to))
+      window.document.documentElement.dispatchEvent(new MouseEvent('mouseup', to))
+
+      const right = Math.min(x, window.innerWidth)
+      expect(await pending).toMatchObject({
+        rect: { height: Math.abs(Math.max(0, y) - 60), width: right - 60, x: 60, y: Math.min(60, Math.max(0, y)) },
+        type: 'pick-area'
+      })
+    }
+
+    api.teardown()
+  })
+
   it('says so when the page will not tell where the element is', async () => {
     document.body.innerHTML = '<b>Here</b>'
     document.body.firstElementChild!.getBoundingClientRect = () => ({}) as DOMRect

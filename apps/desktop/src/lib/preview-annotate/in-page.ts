@@ -697,18 +697,23 @@ function annotateInPageCore(
     doc.documentElement.appendChild(host)
   }
 
+  /** From where a drag began to here, or to the edge of the page past which
+   *  the mouse has gone. */
+  const dragged = (from: { x: number; y: number }, event: MouseEvent): AnnotatePageRect => {
+    const x = Math.max(0, Math.min(event.clientX, win ? win.innerWidth : event.clientX))
+    const y = Math.max(0, Math.min(event.clientY, win ? win.innerHeight : event.clientY))
+
+    return { height: Math.abs(y - from.y), width: Math.abs(x - from.x), x: Math.min(from.x, x), y: Math.min(from.y, y) }
+  }
+
   const onMove = (event: MouseEvent) => {
-    if (!hoverBox) {
+    if (!hoverBox || (!drag && event.target !== host)) {
       return
     }
 
     if (drag && marquee) {
-      const x = Math.min(drag.x, event.clientX)
-      const y = Math.min(drag.y, event.clientY)
-      const width = Math.abs(event.clientX - drag.x)
-      const height = Math.abs(event.clientY - drag.y)
       style(marquee, { display: 'block' })
-      place(marquee, { height, width, x, y })
+      place(marquee, dragged(drag, event))
       style(hoverBox, { display: 'none' })
 
       return
@@ -747,9 +752,8 @@ function annotateInPageCore(
 
     const start = drag
     drag = null
-    const width = Math.abs(event.clientX - start.x)
-    const height = Math.abs(event.clientY - start.y)
-    const isArea = areaForced || width > 8 || height > 8
+    const area = dragged(start, event)
+    const isArea = areaForced || area.width > 8 || area.height > 8
     areaForced = false
 
     if (marquee) {
@@ -757,12 +761,7 @@ function annotateInPageCore(
     }
 
     if (isArea) {
-      const rect = {
-        height: Math.max(8, height),
-        width: Math.max(8, width),
-        x: Math.min(start.x, event.clientX),
-        y: Math.min(start.y, event.clientY)
-      }
+      const rect = { ...area, height: Math.max(8, area.height), width: Math.max(8, area.width) }
 
       // The area belongs to what is in its middle, and scrolls along with it.
       const el = underPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -840,8 +839,10 @@ function annotateInPageCore(
     }
 
     host.addEventListener('mousedown', onDown, true)
-    host.addEventListener('mousemove', onMove, true)
-    host.addEventListener('mouseup', onUp, true)
+    // On the window: a drag can go on, and end, over the page's scrollbar,
+    // which the overlay itself never hears of.
+    win?.addEventListener('mousemove', onMove, true)
+    win?.addEventListener('mouseup', onUp, true)
     host.addEventListener('wheel', onWheel, { passive: false })
     win?.addEventListener('keydown', onKey, true)
     win?.addEventListener('scroll', relocate, true)
@@ -853,8 +854,8 @@ function annotateInPageCore(
 
   const unbind = () => {
     host?.removeEventListener('mousedown', onDown, true)
-    host?.removeEventListener('mousemove', onMove, true)
-    host?.removeEventListener('mouseup', onUp, true)
+    win?.removeEventListener('mousemove', onMove, true)
+    win?.removeEventListener('mouseup', onUp, true)
     host?.removeEventListener('wheel', onWheel)
     win?.removeEventListener('keydown', onKey, true)
     win?.removeEventListener('scroll', relocate, true)

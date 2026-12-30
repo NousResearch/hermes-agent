@@ -147,6 +147,22 @@ def _hardline_block_result(description: str, command: str = "") -> dict:
     return {"approved": False, "hardline": True, "message": message}
 
 
+_SCAN_INCOMPLETE_BLOCK_MESSAGE = (
+    "BLOCKED: this command is too long or complex for the approval guard to read to the end, so "
+    "only a human may approve it, and {why}. Split it into smaller commands the guard can read, "
+    "or ask the user to run it themselves. Do not run it from a file to get around this check."
+)
+
+
+def _disk_wipe_block(description: str, why: str = "no human is present to answer") -> dict:
+    """Refusal for a command that erases a disk where no person can be asked. No mode, allowlist entry or
+    earlier answer stands in for one, so the message names none of them."""
+    return {"approved": False, "pattern_key": description.partition(":")[0], "description": description, "message": (
+        f"BLOCKED: this command erases a disk ({description}). A person must approve that each time, and {why}. "
+        "It works in an interactive chat (CLI, TUI, Desktop or a messaging app), where Hermes asks first. Do NOT "
+        "retry it here or by another route; leave it for the user and report that it is waiting for them.")}
+
+
 def _sudo_stdin_block_result(description: str) -> dict:
     """Build the standard block result for sudo stdin guard."""
     return {"approved": False, "message": (

@@ -172,7 +172,6 @@ The blocklist is the floor below `--yolo`. It trips **before** the approval laye
 | `:(){ :\|:& };:` (bash fork bomb) | Pegs the host until reboot |
 | `mkfs.*` on a mounted root device | Formats the live system |
 | `dd if=/dev/zero of=/dev/sd*` | Zeroes a physical disk |
-| `wipefs -a`, `sgdisk --zap-all`/`--clear`, `blkdiscard`, `shred`, `mke2fs`, `mkswap`, `newfs_*`, `diskutil eraseDisk`/`zeroDisk`/`partitionDisk` on a whole disk, partition or LVM/RAID volume (`/dev/sda1`, `/dev/disk0`, `/dev/mapper/*`); rehearsals (`wipefs -n`, `mke2fs -n`, `sgdisk --pretend`), disk images and loop devices still run | Erases a disk |
 | `format C:`, `Format-Volume`, `Clear-Disk`, `rd /s /q C:\`, `Remove-Item -Recurse C:\` (a literal `-Include *.tmp` filter and a plain `Clear-Disk -WhatIf` preview stay approvable) | Windows analogues: format/wipe a volume or recursively delete a drive root |
 | `Restart-Computer` / `Stop-Computer` (a plain `-WhatIf` preview stays approvable) | Windows analogue of `shutdown`/`reboot` |
 | Piping untrusted URLs to `sh` at the rootfs top level | Remote-code-execution attack vector too broad to approve |
@@ -182,6 +181,26 @@ If you hit the blocklist, the tool call returns an explanatory error to the agen
 The floor also fails closed on a command whose shell quoting cannot be parsed (`grep 'unterminated`): the error says `malformed executable payload`. Quoting is judged on the command exactly as written, so shell-valid escapes inside a quoted pattern (`grep -o "[^\"]*" file`) are not malformed, and an escaped quote before a separator (`echo "a\"b"; reboot`) does not hide the command that follows it.
 
 Where the dangerous-command checks are active (not in the isolated container backends under **Container bypass** below, where only deny rules apply), a command that may expand a variable as a prompt string (any `${name@P}`, quoted, commented or not) or that contains the text `PS4` anywhere (it is expanded as a prompt string for each `set -x` trace line, and a name glued to an option such as `printf -vPS4` still sets it) is handled like a command too complex to scan fully; both are also looked for after `$'…'` escapes are decoded (`bash -c $'${a@\x50}'`). Only a person may approve such a command, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. With Bash's `promptvars` option (on by default), prompt expansion runs command substitutions held in such a value, which the scan reads as plain data. Because quoting cannot be judged reliably here, a literal `@P}` or `PS4` in a quoted argument (a `grep` pattern, an `echo` text) gets the same prompt. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) do not perform prompt expansion and are unaffected.
+
+### Erasing a disk
+
+Tools that only erase or format a disk are not on the blocklist, because wiping a spare disk is a normal job, but
+Hermes asks a person every single time:
+
+| Command | On |
+|---|---|
+| `wipefs -a`, `sgdisk --zap-all`/`--clear`, `blkdiscard`, `shred`, `mke2fs`, `mkswap`, `newfs_*`, `diskutil eraseDisk`/`zeroDisk`/`partitionDisk` | A whole disk, partition or LVM/RAID volume (`/dev/sda1`, `/dev/disk0`, `/dev/mapper/*`) |
+
+- **With a person there** (CLI, TUI, Desktop, a messaging app) the card shows the full command and the disk, also under
+  `--yolo`, `/yolo` and `approvals.mode: off`. The answer is **once** or **deny** and covers that one command. It cannot
+  be saved, a `command_allowlist` entry does not skip it, and smart approval does not decide it.
+- **With nobody there** (cron, `-q`, `hermes -z`, webhook and API sessions without a client that answers, turns Hermes
+  starts itself) it is refused, also with `cron_mode`, `single_query_mode` or `unattended_mode` set to `approve`. The
+  message says to run it from an interactive chat.
+
+Rehearsals (`wipefs -n`, `mke2fs -n`, `sgdisk --pretend`), disk images, loop devices and commands sent to another
+machine (`ssh host '...'`, `adb shell ...`, `fastboot ...`) are not affected, and neither is an isolated container
+backend. Commands on the blocklist above, such as `mkfs` and `dd of=/dev/sda`, stay refused.
 
 ### User-Defined Deny Rules (`approvals.deny`)
 

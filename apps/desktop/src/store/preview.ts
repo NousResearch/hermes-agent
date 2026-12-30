@@ -32,6 +32,7 @@ import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
+import { type LinkedLine, requestPreviewLine } from './preview-line'
 import {
   $pendingRuntimeByTab,
   $rotatedSessionIds,
@@ -75,7 +76,7 @@ import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBr
 /** How an HTML file target shows: the live page, or its source. */
 export type PreviewRenderMode = 'preview' | 'source'
 
-export interface PreviewTarget {
+export interface PreviewTarget extends LinkedLine {
   agentFile?: AgentFile
   binary?: boolean
   byteSize?: number
@@ -1543,6 +1544,7 @@ export function openPreview(
 
   const id =
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
+  const { leftLine, page } = requestPreviewLine(id, target)
 
   const tabConnectionId = resolveOpenPreviewConnectionId(
     owner,
@@ -1561,7 +1563,7 @@ export function openPreview(
     // An artifact is one tab per artifact; opening it from another session
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
-    target: withRenderMode(target, existing?.target)
+    target: withRenderMode(page, leftLine ? undefined : existing?.target)
   }
 
   // An explicit open in the wide redesign is an intent to SEE the page in the

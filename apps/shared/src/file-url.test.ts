@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fileUrlToNativePath, pathToFileUrl } from './file-url'
+import { fileUrlToNativePath, pathToFileUrl, lineReference } from './file-url'
 
 describe('fileUrlToNativePath', () => {
   it.each([
@@ -98,5 +98,23 @@ describe('pathToFileUrl', () => {
     ['data:text/html;base64,PGgxPg==', 'data:text/html;base64,PGgxPg==']
   ])('converts %s to %s', (input, expected) => {
     expect(pathToFileUrl(input)).toBe(expected)
+  })
+})
+
+describe('lineReference', () => {
+  it.each([
+    ['src/main.py:42', 'src/main.py', 42, 42],
+    ['src/main.py:42:3', 'src/main.py', 42, 42],
+    ['src/main.py:42-58', 'src/main.py', 42, 58],
+    ['src/main.py#L42', 'src/main.py', 42, 42],
+    ['src/main.py#L42-L58', 'src/main.py', 42, 58],
+    ['src/main.py#L58-42', 'src/main.py', 42, 58],
+    ['src/main.py:0', 'src/main.py', 1, 1]
+  ])('%s', (link, path, start, end) => {
+    expect(lineReference(link)).toEqual({ end, path, start })
+  })
+
+  it.each(['src/main.py', 'guide.md#install', 'report.pdf#page=3', 'C:\\work\\main.py', ':42'])('%s has none', link => {
+    expect(lineReference(link)).toBeNull()
   })
 })

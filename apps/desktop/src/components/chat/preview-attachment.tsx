@@ -106,7 +106,8 @@ export function PreviewAttachment({ target }: { target: string }) {
   const requestTokenRef = useRef(0)
   const targetRef = useRef(target)
   const name = previewName(target)
-  const isActive = openSources.includes(target)
+  // A link to a line goes back to that line on every click, so it never turns into Hide.
+  const isActive = openSources.includes(target) && !withoutLineReference(target)
   const reached = reachedPath(localTarget)
 
   cwdRef.current = cwd

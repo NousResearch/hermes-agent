@@ -47,9 +47,9 @@ def is_known_session_id(value: str) -> bool:
     """
     return any(pattern.match(value) for pattern in SESSION_ID_RECOGNIZERS)
 
-# Interactive surfaces (CLI, TUI, agent, branches, imports) share 6 hex chars: the Desktop's
-# session-id candidate regex is pinned to that width. Gateway keys are 8, portability imports 12
-# (many rows minted in the same second).
+# Interactive surfaces (CLI, TUI, agent, branches, imports) share 6 hex chars. Gateway keys
+# are 8, portability imports 12 (many rows minted in the same second). The Desktop recognizes exactly
+# these widths (``isSessionIdCandidate`` in apps/desktop/src/lib/session-ids.ts).
 DEFAULT_HEX_LEN = 6
 
 

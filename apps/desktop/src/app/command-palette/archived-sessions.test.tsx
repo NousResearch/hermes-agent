@@ -55,6 +55,32 @@ function Location() {
   )
 }
 
+it('offers to go to a pasted id of a chat started in the app', async () => {
+  const id = `local-${'0a'.repeat(32)}`
+  vi.mocked(listAllProfileSessions).mockResolvedValue({ limit: 200, offset: 0, sessions: [], total: 0 })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  $commandPaletteOpen.set(true)
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <CommandPalette />
+        <Location />
+      </MemoryRouter>
+    </QueryClientProvider>
+  )
+
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: id } })
+  const row = await waitFor(() => {
+    const found = screen.getByRole('dialog').querySelector(`[data-value$="goto-${id}"]`)
+    expect(found).not.toBeNull()
+
+    return found!
+  })
+  fireEvent.click(row)
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain(id))
+  client.clear()
+})
+
 it('lists only archived rows, not live pin backfill, and opens the selected archive id', async () => {
   const row = (id: string, profile: string, archived: boolean, pinned: boolean): SessionInfo => ({
     archived,

@@ -19,6 +19,13 @@ from typing import Optional
 _UTF8_BOM = b"\xef\xbb\xbf"
 # What both write lanes say after a directory target's path.
 DIRECTORY_TARGET_ERROR = "is a directory, not a file. Pass the path of a file inside it."
+# What both write lanes say after the path of a file its owner made read-only.
+READ_ONLY_TARGET_ERROR = ("is marked read-only and was not changed. If the user wants it edited, "
+                          "make it writable with `chmod u+w` and try again.")
+# The shell writer's temp ($tmp) already has the mode of the target ($t), so `cat` would fail on it and name the
+# temp, not the file.
+READ_ONLY_SHELL_CHECK = ("[ -O \"$t\" ] && [ ! -w \"$tmp\" ] && { printf 'Permission denied: %s %s' \"$t\" "
+                         f"'{READ_ONLY_TARGET_ERROR}'; exit 1; }}; ")
 
 
 def _open_regular(path: str) -> Optional[int]:
@@ -81,7 +88,7 @@ def write_refusal(path: str) -> Optional[str]:
             return None
         me = os.geteuid()  # windows-footgun: ok (this writer runs on POSIX only)
         if st.st_uid == me and not st.st_mode & stat.S_IWUSR:
-            return f"Permission denied: {path} (the file is read-only)"
+            return f"Permission denied: {path} {READ_ONLY_TARGET_ERROR}"
         # Asked here so a multi-file patch learns it before its first change, not from the failed rename.
         folder = os.path.dirname(os.path.realpath(path))
         parent = os.stat(folder)
@@ -155,4 +162,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["DIRECTORY_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of", "write_refusal"]

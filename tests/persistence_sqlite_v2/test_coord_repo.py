@@ -48,7 +48,7 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def backend(home: Path) -> Iterator[SQLiteV2Backend]:
-    built = SQLiteV2Backend({str(home): home / "state.db"})
+    built = SQLiteV2Backend({ProfileScope(profile_dir=home, name="default").hermes_home_key: home / "state.db"})
     try:
         yield built
     finally:
@@ -93,10 +93,13 @@ def epoch(store: Any) -> int:
                       "FROM epochs RETURNING epoch")[0][0]
 
 
-def dead_pid() -> int:
+def dead_pid() -> str:
+    """The pid of an exited process, stamped as real holders stamp it: Linux probes only its own PID namespace."""
+    from process_identity import holder_namespace_token
+
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     assert proc.wait(timeout=60.0) == 0
-    return proc.pid
+    return f"{proc.pid}{holder_namespace_token()}"
 
 
 @contextmanager

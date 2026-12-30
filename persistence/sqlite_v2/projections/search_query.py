@@ -214,10 +214,10 @@ _SAME_PARTS = """NOT EXISTS (SELECT 1 FROM parts a WHERE a.message_id = {x} AND 
 _ONE_LEFT_COPY = f"""(m.legacy_uid IS NULL OR m.legacy_uid = '' OR NOT EXISTS (
     SELECT 1 FROM messages k INDEXED BY messages_legacy_uid
     WHERE k.session_id = m.session_id AND k.legacy_uid = m.legacy_uid AND k.id <> m.id AND k.kind IN {MSG_KINDS}
-      AND (CASE WHEN {_archived('k.session_id', 'k.seq')} THEN 1 WHEN {_rewound('k.session_id', 'k.seq')} THEN 0 END
-           > {_archived('m.session_id', 'm.seq')}
-           OR (CASE WHEN {_archived('k.session_id', 'k.seq')} THEN 1 WHEN {_rewound('k.session_id', 'k.seq')} THEN 0 END
-               = {_archived('m.session_id', 'm.seq')} AND k.id < m.id))
+      AND (CASE WHEN {_rewound('k.session_id', 'k.seq')} THEN 0 WHEN {_archived('k.session_id', 'k.seq')} THEN 1 END
+           > (NOT {_rewound('m.session_id', 'm.seq')})
+           OR (CASE WHEN {_rewound('k.session_id', 'k.seq')} THEN 0 WHEN {_archived('k.session_id', 'k.seq')} THEN 1 END
+               = (NOT {_rewound('m.session_id', 'm.seq')}) AND k.id < m.id))
       AND NOT EXISTS (SELECT 1 FROM parts h WHERE h.message_id = k.id AND h.ordinal = 8 AND h.body = 'hidden')
       AND NOT {_EDITED.format(r='k')} AND NOT {_EDITED.format(r='m')}
       AND {_SAME_PARTS.format(x='m.id', y='k.id')} AND {_SAME_PARTS.format(x='k.id', y='m.id')}))"""

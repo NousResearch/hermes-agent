@@ -247,7 +247,7 @@ def test_the_only_producer_of_a_records_unit_id_is_the_string_the_batch_assigns(
     found: dict[str, list[str]] = {}
     for path in sorted(root.rglob("*.py")):
         for what, value in _sites(ast.parse(path.read_text(encoding="utf-8"))):
-            found.setdefault(f"{path.relative_to(root.parent)}:{what}", []).append(ast.unparse(value))
+            found.setdefault(f"{path.relative_to(root.parent).as_posix()}:{what}", []).append(ast.unparse(value))
     producers = {k: v for k, v in found.items() if k.endswith((":attribute", ":dict", ":subscript"))}
     assert producers == {
         "agent/subagents/batch.py:attribute": ["unit.unit_id"],

@@ -160,7 +160,8 @@ CREATE INDEX subscriptions_session_all ON subscriptions(session_id);
 -- prompt and the tools text are held once each in their body tables, named here by the sha256 of the text (NULL for
 -- an unset text). Provider writes insert the body before the prefix that names it, in the same transaction; the two
 -- foreign keys refuse a new prefix row naming a body the store lacks (salvage and the migration copy with foreign keys
--- off and check after). No child-side index: nothing deletes a body row or changes its key.
+-- off and check after). A session delete removes the prefixes and bodies no entry names any more; the two child-side
+-- indexes serve its probe and the foreign-key action.
 CREATE TABLE prefixes (
     sha256               TEXT PRIMARY KEY CHECK (length(sha256) = 64),
     system_prompt_sha256 TEXT REFERENCES prefix_prompts(sha256)
@@ -175,6 +176,8 @@ CREATE TABLE prefixes (
     created_at           REAL NOT NULL
 ) STRICT;
 CREATE INDEX p1_prefixes_narrow ON prefixes(sha256, model, model_config_json, cwd);
+CREATE INDEX prefixes_prompt ON prefixes(system_prompt_sha256) WHERE system_prompt_sha256 IS NOT NULL;
+CREATE INDEX prefixes_tools ON prefixes(tools_sha256) WHERE tools_sha256 IS NOT NULL;
 CREATE TABLE prefix_prompts (
     sha256        TEXT PRIMARY KEY CHECK (length(sha256) = 64),
     system_prompt TEXT NOT NULL

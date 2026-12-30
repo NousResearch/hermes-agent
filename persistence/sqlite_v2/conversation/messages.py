@@ -219,15 +219,17 @@ class SQLiteV2MessageRepository(TranscriptVerbs):
     def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
         # A single-session page is one statement (its spilled bodies, read after, never change): no transaction.
         with translated(), self._read(snapshot=twin_snapshot(request)) as conn:
-            if (request.include_lineage and request.view is TranscriptView.DISPLAY and request.limit != 0
-                    and conn.execute(_CARRIED_ACROSS, (str(session_id),)).fetchone()[0]):
-                return _lineage_display_page(conn, str(session_id), request)
+            if request.include_lineage and request.view is not TranscriptView.ALL and request.limit != 0:
+                carried = _lineage_carried_page(conn, str(session_id), request)
+                if carried is not None:
+                    return carried
             return read_page(conn, str(session_id), request)
 
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500,
                               after_row_id: int = 0) -> SessionTimeline:
         with translated(), self._read() as conn:
-            return read_timeline(conn, str(session_id), limit=limit, after_row_id=after_row_id)
+            chain = _resume_chain(conn, str(session_id))[1]
+            return read_timeline(conn, chain, limit=limit, after_row_id=after_row_id, carried=_carried_rows(conn, chain))
 
     def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *,
                            limit: int) -> tuple[MessageRecord, ...]:
@@ -570,8 +572,9 @@ class SQLiteV2MessageRepository(TranscriptVerbs):
 
 
 # Whether a segment of the session's resume lineage (the session and the ancestors its continuation links climb to)
-# holds a copy of a row an older segment holds (same uid: a compression's handoff or copied tail); False at once for a
-# session with no ancestor.
+# may hold a copy of a row an older segment holds (a compression's handoff or copied tail): a row of the same uid, or,
+# as rotations stored them before the uid was carried, of the same clock and role (``display_set`` then compares the
+# content); False at once for a session with no ancestor.
 _CARRIED_ACROSS = sql_registry.declare(
     "messages.lineage.carried_across", "user read",
     f"""WITH RECURSIVE up(id, depth) AS (
@@ -584,29 +587,44 @@ SELECT CASE WHEN (SELECT MAX(depth) FROM up) > 0 THEN EXISTS (
     WHERE m.legacy_uid IS NOT NULL AND EXISTS (
         SELECT 1 FROM up p CROSS JOIN messages o INDEXED BY messages_legacy_uid
             ON o.session_id = p.id AND o.legacy_uid = m.legacy_uid
-        WHERE p.depth > c.depth)) ELSE 0 END""",
+        WHERE p.depth > c.depth)) OR EXISTS (
+    SELECT 1 FROM up c CROSS JOIN messages m ON m.session_id = c.id
+    WHERE m.kind IN ('message', 'observation', 'compaction')
+    GROUP BY m.created_at, m.role HAVING COUNT(DISTINCT m.session_id) > 1) ELSE 0 END""",
     reason="a recursive climb of one session's continuation links (at most MAX_DEPTH rows); only for a lineage of more "
            "than one segment, its segments' uid index ranges (covering: no row is read), each probing the older "
-           "segments' (session_id, legacy_uid) index",
+           "segments' (session_id, legacy_uid) index, then its segments' rows grouped by clock and role",
     expect="USING COVERING INDEX messages_legacy_uid",
 )
 
 
-def _lineage_display_page(conn: Any, session_id: str, request: TranscriptRead) -> TranscriptPage:
-    """A DISPLAY page over a resume lineage whose segments carry copies of older segments' rows: the lineage's
-    deduped display set (each message once, as its live copy, in its first row's place), paged from the newest or
-    oldest end or before a cursor (its durable row, else its position); the next cursor names the page's oldest
-    message by its first durable row."""
+def _carried_rows(conn: Any, chain: Sequence[str], *, view: TranscriptView = TranscriptView.DISPLAY,
+                  positions: Optional[dict[int, int]] = None) -> Optional[tuple[list[Row], dict[int, int]]]:
+    """``(rows, first_ids)`` of the resume lineage ``chain`` when its segments carry copies of older segments' rows:
+    each message once, as its live copy, in its first row's place, and the id of its first durable row by shown row
+    id; None for a lineage without copies."""
+    if len(chain) < 2 or not conn.execute(_CARRIED_ACROSS, (chain[-1],)).fetchone()[0]:
+        return None
+    active = view is TranscriptView.ACTIVE
+    rows = [row for sid in chain for row in load_page(conn, sid, view="active" if active else "all")[0]]
+    first_ids: dict[int, int] = {}
+    chosen = display_set(rows, first_ids=first_ids, sort_positions=positions, active_only=active)
+    return chosen, first_ids
+
+
+def _lineage_carried_page(conn: Any, session_id: str, request: TranscriptRead) -> Optional[TranscriptPage]:
+    """A DISPLAY or ACTIVE page over a resume lineage whose segments carry copies (:func:`_carried_rows`, None without
+    copies), paged from the newest or oldest end or before a cursor (its durable row, else its position); the next
+    cursor names the page's oldest message by its first durable row."""
+    positions: dict[int, int] = {}
     resolved, chain = _resume_chain(conn, session_id)
+    found = _carried_rows(conn, chain, view=request.view, positions=positions)
+    if found is None:
+        return None
+    chosen, first_ids = found
     cursor = request.before_cursor
     if cursor is not None and not cursor.matches_lineage([session_id, resolved, *chain]):
         raise ValueError("transcript cursor belongs to another session")
-    rows: list[Row] = []
-    for sid in chain:
-        rows += load_page(conn, sid, view="all")[0]
-    first_ids: dict[int, int] = {}
-    positions: dict[int, int] = {}
-    chosen = display_set(sorted(rows, key=lambda r: r.id), first_ids=first_ids, sort_positions=positions)
     limit, offset = request.limit, int(request.offset)
     if cursor is not None:
         target = int(cursor.durable_id)
@@ -640,9 +658,18 @@ FROM messages m WHERE m.id = ?1""",
 def _prompt_page(conn: Any, session_id: str, row_id: int, *, limit: int, preview: Optional[int],
                  extra_whole: frozenset[str]) -> Optional[PromptPage]:
     """See ``MessageRepository.read_prompt_page``: the anchor read by id, the page read forward from it across the
-    lineage, and the rows before and after it counted on the index. An anchor segment whose compactions left copies
-    is read off its display index (each message once, in its slot)."""
+    lineage, and the rows before and after it counted on the index. A lineage whose segments carry copies is paged
+    over its deduped rows, as its transcript pages are (:func:`_carried_rows`)."""
     _resolved, chain = _resume_chain(conn, session_id)
+    carried = _carried_rows(conn, chain)
+    if carried is not None:
+        shown = carried[0]
+        start = next((i for i, row in enumerate(shown) if row.id == row_id), None)
+        if start is None or not prompt_preview(shown[start]):
+            return None
+        served = present(conn, shown[start:start + limit], preview=preview, extra_whole=extra_whole)
+        return PromptPage(messages=tuple(served), row_id=MessageId(row_id), limit=limit, returned=len(served),
+                          offset=start, total=len(shown), has_older=start > 0, has_newer=start + len(served) < len(shown))
     found = conn.execute(_PROMPT_OWNER, (int(row_id),)).fetchone()
     if found is None or found[0] not in chain:
         return None

@@ -14,17 +14,18 @@ otherwise drive from the big table), and every lease probe reads ``+l.expires_at
 
 The victim pass, in one transaction: the victims' presenting entries (their ``messages.id``, the search docids, in-flight
 unfed rows included) are collected; the media their admissions hold and the archives their rows point at become
-retirement candidates; turns and runs are retired to tombstone receipts (payloads dropped, digests kept); the log,
-ledgers and controller rows are deleted child before parent; surviving children are detached (their link keeps its kind
-and loses its parent); each deleted id gets its retirement fence (expiring for a housekeeping sweep's); the session rows
-go last, taking the rest by the schema's cascades.
+retirement candidates; turns and runs are retired to tombstone receipts (payloads and transcript copies dropped, digests
+kept) and the mutation receipts lose the text they quote; the log, ledgers and controller rows are deleted child before
+parent, then the prefixes, system prompts and tool lists no session names any more; each deleted id gets its retirement
+fence (expiring for a housekeeping sweep's, unless the id was generated); surviving children are detached (their link
+keeps its kind and loses its parent); the session rows go last, taking the rest by the schema's cascades.
 
 After the commit, ``post_commit_purge`` drops the victims' ``session_rollup`` rows and queues their docids (fed docs by
 ``search_doc_session`` plus the docids collected in the transaction) into ``search_purge``. It never deletes a
 ``search_doc`` row: the search drain reads ``search_doc.flags`` to remove the postings and record the BM25 debt in the
 same transaction that removes the doc.
 
-A requested id names a session row or nothing. Lease guards read the session's own id.
+A requested id names a session row or nothing. Lease guards read the session's own id and its conversation's.
 """
 
 from __future__ import annotations
@@ -46,7 +47,10 @@ from session_rules.media import (
 
 from .. import sql_registry
 from .._holder import register_open_hook
-from ..conversation._session_graph import Graph
+from ..authority._admissions_rows import encode_result, load_result
+from ..authority._shared import CONVERSATION_KEY_REASON, conversation_key_of
+from ..conversation._payloads import fetch_bodies
+from ..conversation._session_graph import Graph, newest_prefix, voice_chat_sql
 from ..conversation._session_listing import _local_lineages
 from ..ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
 
@@ -65,6 +69,8 @@ MAX_DEPTH = 64
 
 _MSG = "('message','observation','compaction')"
 _TRANSCRIPT_RESULT_FIELDS = ("messages", "last_reasoning", "tools", "_turn_user_row")
+#: The members of a mutation receipt's result that quote the conversation.
+_TRANSCRIPT_MUTATION_FIELDS = ("target_message", "summary", "title")
 _TEMP_REASON = "drives the victim set (a TEMP _del_* table, O(victims) by construction); every probe from it is an index seek"
 
 
@@ -115,17 +121,28 @@ _CLOSURE = _q("closure", f"""INSERT OR IGNORE INTO _del_closure(root, session_id
         SELECT root, session_id, 0 FROM _del_closure
         UNION
         SELECT c.root, k.session_id, c.depth + 1 FROM c CROSS JOIN links k
-        WHERE k.from_session_id = c.sid AND k.kind = 'delegation' AND c.depth < {MAX_DEPTH})
+        WHERE k.from_session_id = c.sid AND k.kind IN ('delegation', 'continuation') AND c.depth < {MAX_DEPTH}
+          AND (k.kind = 'delegation' OR EXISTS (  -- a compressed sub-agent's next session carries the marker too
+              SELECT 1 FROM prefixes x WHERE x.sha256 = {newest_prefix('k.session_id', 'dm')}
+                AND json_valid(x.model_config_json)
+                AND json_extract(x.model_config_json, '$._delegate_from') IS NOT NULL)))
     SELECT root, sid, MIN(depth) FROM c GROUP BY root, sid""",
     reason=_TEMP_REASON + "; the recursive walk seeks links_from per frontier row and its GROUP BY sorts closure rows "
                           "only", expect="links_from (from_session_id=? AND kind=?)")
 
 
 def leased(session: str, now: str, resource: Optional[str] = None) -> str:
-    """SQL: a live lease (of ``resource``, or any) on the session ``session`` names."""
+    """SQL: a live lease (of ``resource``, or any) on the session ``session`` names. A turn leases its conversation (the
+    root of the compression chain), so a turn lease there counts too, unless compression closed the session: the
+    turn runs on its live successor."""
     of = f" AND l.resource = '{resource}'" if resource else ""
-    return (f"(EXISTS (SELECT 1 FROM leases l WHERE l.session_id = {session}{of} AND l.holder IS NOT NULL "
-            f"AND +l.expires_at > {now}))")
+    live = f"AND l.holder IS NOT NULL AND +l.expires_at > {now}"
+    own = f"EXISTS (SELECT 1 FROM leases l WHERE l.session_id = {session}{of} {live})"
+    if resource == "compaction":
+        return f"({own})"
+    return f"""({own} OR (
+        EXISTS (SELECT 1 FROM leases l WHERE l.session_id = {conversation_key_of(session)} AND l.resource = 'turn' {live})
+        AND NOT EXISTS (SELECT 1 FROM sessions z WHERE z.id = {session} AND z.end_reason = 'compression')))"""
 
 
 _TURN_LIVE = "EXISTS (SELECT 1 FROM turns t WHERE t.session_id = c.session_id AND t.status {test})"
@@ -159,7 +176,8 @@ _EMPTY_SELECT = _q("empty.select", f"""INSERT OR IGNORE INTO _del_victims(sessio
                       AND (v.archived IS NOT NULL OR v.pinned = 1))
       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.kind IN {_MSG})
       AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.status != 'terminal')
-      AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.id AND r.status != 'terminal')""",
+      AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.id AND r.status != 'terminal')
+      AND NOT {voice_chat_sql('s.id')}""",
     reason="the delete-empty sweep: one pass over sessions (O(sessions), never O(messages)); each probe is an index "
            "seek", expect="SCAN s")
 _STALE_SELECT = _q("stale.select", f"""SELECT s.id FROM sessions s INDEXED BY sessions_open
@@ -241,7 +259,37 @@ _DELIVERIES = _q("deliveries", """DELETE FROM deliveries WHERE turn_id IN
     reason=_TEMP_REASON, expect="SCAN _del_victims")
 _USAGE = _q("usage", "DELETE FROM usage WHERE session_id IN (SELECT session_id FROM _del_victims)")
 _MESSAGES = _q("messages", "DELETE FROM messages WHERE session_id IN (SELECT session_id FROM _del_victims)")
+# The prefixes the victims name (prompt, tools, folder), read before their entries go; after, each that no entry names
+# any more is deleted, then each of its two bodies that no prefix names (a system prompt can quote the user: memory,
+# project files).
+_PREFIXES_NAMED = _q("prefixes.named", """SELECT DISTINCT x.sha256, x.system_prompt_sha256, x.tools_sha256
+    FROM _del_victims CROSS JOIN messages m INDEXED BY messages_edits ON m.session_id = _del_victims.session_id
+    CROSS JOIN prefixes x ON x.sha256 = m.prefix_sha256 WHERE m.kind != 'message' AND m.kind = 'prefix'""",
+    reason=_TEMP_REASON + "; the DISTINCT holds the victims' prefixes only", expect="SCAN _del_victims")
+_PREFIXES = _q("prefixes", """DELETE FROM prefixes WHERE sha256 IN (SELECT value FROM json_each(?1))
+    AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.prefix_sha256 = prefixes.sha256)""",
+    reason="the victims' prefixes (a JSON array), each a primary-key seek and a messages_prefix_sha probe",
+    expect="messages_prefix_sha")
+_PREFIX_PROMPTS = _q("prefix_prompts", """DELETE FROM prefix_prompts WHERE sha256 IN (SELECT value FROM json_each(?1))
+    AND NOT EXISTS (SELECT 1 FROM prefixes x WHERE x.system_prompt_sha256 = prefix_prompts.sha256)""",
+    reason="the victims' prompts (a JSON array), each a primary-key seek and a prefixes_prompt probe",
+    expect="prefixes_prompt")
+_PREFIX_TOOLS = _q("prefix_tools", """DELETE FROM prefix_tools WHERE sha256 IN (SELECT value FROM json_each(?1))
+    AND NOT EXISTS (SELECT 1 FROM prefixes x WHERE x.tools_sha256 = prefix_tools.sha256)""",
+    reason="the victims' tools texts (a JSON array), each a primary-key seek and a prefixes_tools probe",
+    expect="SCAN json_each")
 _TURNS = _q("turns", "DELETE FROM turns WHERE session_id IN (SELECT session_id FROM _del_victims)")
+# The mutation receipts naming a victim, as requested or in their result (a rewind of an older release's chain names the
+# segment it took the message from).
+_MUTATIONS = _q("mutations", """SELECT r.key, r.result_json FROM receipts r INDEXED BY receipts_mutation_ops
+    WHERE r.kind = 'mutation' AND EXISTS (SELECT 1 FROM _del_victims v WHERE v.session_id IN (r.session_id, r.r_session_id,
+        json_extract(r.result_json, '$.target_message.session_id'), json_extract(r.result_json, '$.target_session_id'),
+        json_extract(r.result_json, '$.previous_target_session_id')))""",
+    reason="one pass over the mutation receipts (their partial index, one per rewind, rename or other command)",
+    expect="receipts_mutation_ops")
+_REDACT_MUTATION = _q("mutation.redact", f"""UPDATE receipts SET result_json = ?2,
+        {', '.join(f"{column} = ?{n}" for n, column in enumerate(RECEIPT_TYPED, 3))}
+    WHERE key = ?1 AND kind = 'mutation'""")
 _SUB_RUNTIME = _q("subscription_runtime", """DELETE FROM subscription_runtime WHERE subscription_id IN
     (SELECT s.id FROM _del_victims CROSS JOIN subscriptions s ON s.session_id = _del_victims.session_id)""",
     reason=_TEMP_REASON, expect="SCAN _del_victims")
@@ -254,16 +302,35 @@ _CREATE_RECEIPTS = _q("create_receipts", """DELETE FROM receipts
       AND COALESCE(json_extract(r_lineage, '$[#-1]'), session_id)
           IN (SELECT session_id FROM _del_victims)""",
     reason=_TEMP_REASON, expect="SCAN _del_victims")
+_API_RECEIPTS = _q("api_receipts", """DELETE FROM receipts
+    WHERE session_id IN (SELECT session_id FROM _del_victims) AND kind IN ('bind', 'declared_key')""")
+# The victims with a generated id, by the rules of the current store (``_local_conversations``, ``_DERIVED_API_SQL``):
+# every id of a Bot Chat or agent-to-agent conversation, read from its creation receipt; a hosted-room member; an API
+# session no caller named.
+_GENERATED = _q("generated", f"""SELECT v.session_id FROM _del_victims v
+        CROSS JOIN session_origins o ON o.session_id = v.session_id
+        WHERE o.source = 'bot_room' OR (o.source = 'api_server' AND v.session_id GLOB 'api-{'[0-9a-f]' * 16}')
+    UNION
+    SELECT v.session_id FROM receipts r
+        CROSS JOIN json_each(json_insert(COALESCE(r.r_lineage, '[]'), '$[#]', r.r_session_id, '$[#]', r.r_target)) j
+        CROSS JOIN _del_victims v ON v.session_id = j.value
+        WHERE r.key >= 'create:' AND r.key < 'create;' AND r.kind = 'create'
+          AND (COALESCE(r.request_id, json_extract(r.result_json, '$.request_id')) GLOB 'bot-chat:*'
+               OR COALESCE(r.request_id, json_extract(r.result_json, '$.request_id')) GLOB 'a2a:*')""",
+    reason=_TEMP_REASON + "; the creation receipts' key range (one per local conversation), as every local lineage read",
+    expect="SCAN v")
 _DETACH = _q("detach", """UPDATE links SET from_session_id = NULL
     WHERE from_session_id IN (SELECT session_id FROM _del_victims)
       AND session_id NOT IN (SELECT session_id FROM _del_victims)""")
 _RETIRED = _q("retired", """INSERT OR REPLACE INTO receipts(key, kind, session_id, expiring, created_at)
-    SELECT 'retired_session:' || id, 'retired_session', id, ?2, ?1 FROM _del_ids""",
+    SELECT 'retired_session:' || id, 'retired_session', id, ?2 AND id NOT IN (SELECT value FROM json_each(?3)), ?1
+    FROM _del_ids""",
     reason=_TEMP_REASON, expect="SCAN _del_ids")
 # A deleted chat's per-session state_meta keys (its open prompts, persistent turn and queue hold) and its provider-
 # outage records, one per route: the route digest holds no ':', so a key with one after '<prefix><sid>:' belongs to
 # another chat whose id starts with '<sid>:' (main 25a897b61a0, 18a711608f6, b358b1e6a80, 99ff4d04ccf).
-_SESSION_KEY_PREFIXES = json.dumps(["gateway.prompts.v1.", "codex.persistent_turn.v1.", "gateway.queue_hold.v1."])
+_SESSION_KEY_PREFIXES = json.dumps(["gateway.prompts.v1.", "codex.persistent_turn.v1.", "gateway.queue_hold.v1.",
+                                    "gateway.api.settings.v1."])
 _SESSION_META = _q("session_meta", """DELETE FROM state_meta
     WHERE key IN (SELECT p.value || v.session_id FROM _del_victims v CROSS JOIN json_each(?1) p)
        OR rowid IN (SELECT s.rowid FROM _del_victims v CROSS JOIN state_meta s
@@ -280,7 +347,8 @@ _EMPTY_FACTS = _q("if_empty.facts", f"""SELECT s.title IS NULL,
             OR EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.id AND r.status = 'unknown'),
         EXISTS (SELECT 1 FROM turns t WHERE t.session_id = s.id AND t.status != 'terminal')
             OR EXISTS (SELECT 1 FROM runs r WHERE r.session_id = s.id AND r.status != 'terminal')
-    FROM sessions s WHERE s.id = ?1""")
+    FROM sessions s WHERE s.id = ?1""",
+    reason="one session by primary key, each fact an index seek, and " + CONVERSATION_KEY_REASON, expect="SEARCH l USING")
 
 # ------------------------------------------------------------------ projections.db, after the commit
 
@@ -397,18 +465,32 @@ def _resolve(conn: Any, root_ids: Sequence[str]) -> dict[str, str]:
 
 def compact_result(text: Optional[str]) -> Optional[str]:
     """A retired turn's stored result without the transcript copies it carries (the final response, flags and usage
-    stay); text that is not a plain result object is kept as stored."""
+    stay); text that is not a result object is kept as stored."""
     if not text:
         return text
     try:
-        value = json.loads(text)
+        value = load_result(text)
     except ValueError:
         return text
-    inner = value.get("result") if isinstance(value, dict) and "_stored" not in value else None
+    inner = value.get("result") if isinstance(value, dict) else None
     if not isinstance(inner, dict):
         return text
     value["result"] = {**{k: v for k, v in inner.items() if k not in _TRANSCRIPT_RESULT_FIELDS}, "messages": []}
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(encode_result(value), ensure_ascii=False, separators=(",", ":"))
+
+
+def _redact_mutations(conn: Any) -> None:
+    """Drop the conversation text the victims' mutation receipts quote (a rewound message, a summary, a title); the
+    digest, ids and revision stay for an exact retry."""
+    redacted = []
+    for key, text in _rows(conn, _MUTATIONS):
+        result = json.loads(text)
+        if any(result.get(field) is not None for field in _TRANSCRIPT_MUTATION_FIELDS):
+            result.update((field, None) for field in _TRANSCRIPT_MUTATION_FIELDS if field in result)
+            text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+            redacted.append((key, text, *receipt_typed(result, text)))
+    if redacted:
+        conn.executemany(_REDACT_MUTATION, redacted)
 
 
 def _media_of(payload_json: str, request_id: str, media_root: Optional[str]) -> list[dict[str, Any]]:
@@ -441,6 +523,10 @@ def _victim_pass(conn: Any, *, now: float, expiring: bool, media_root: Optional[
             path = reference["path"]
             key = hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()
             media.setdefault(key, (sid, json.dumps(reference), path))
+        if sha is not None:                               # a spilled result: compacted, it is kept with its tombstone
+            with _reader(conn) as reader:
+                result = fetch_bodies(reader, [sha]).get(sha)
+            sha = sha if result is None else None
         record = {"id": tid, "ordinal": ordinal, "intent": intent, "status": status, "outcome": outcome,
                   "result_sha256": sha, "result_text": compact_result(result), "admitted_at": admitted,
                   "settled_at": settled, "retired_at": now, "owner_epoch": owner_epoch, "generation": generation}
@@ -457,20 +543,28 @@ def _victim_pass(conn: Any, *, now: float, expiring: bool, media_root: Optional[
                                              for name in sorted(archives)])
     if tombstones:
         conn.executemany(_TOMB_TURN, tombstones)
+    _redact_mutations(conn)
     conn.execute(_TOMB_RUNS, (now,))
     conn.execute(_RUN_RECEIPTS)
     conn.execute(_RUNS)
     conn.execute(_DELIVERIES)
     conn.execute(_USAGE)          # before turns: their ON DELETE SET NULL then finds nothing to rewrite
+    prefixes = _rows(conn, _PREFIXES_NAMED)
     conn.execute(_MESSAGES)       # parts and reactions go by the cascade
+    for statement, named in zip((_PREFIXES, _PREFIX_PROMPTS, _PREFIX_TOOLS), zip(*prefixes)):
+        conn.execute(statement, (json.dumps([sha for sha in dict.fromkeys(named) if sha]),))
     conn.execute(_TURNS)
     conn.execute(_SUB_RUNTIME)
     if drop_routes:
         conn.execute(_ROUTES)
     conn.execute(_RUNTIME)
+    # A sweep's fence expires, except a generated id's: the search for its conversation's live session stops at the
+    # first id that is not retired, so an expired fence would send the next message back to the swept session.
+    generated = [r[0] for r in _rows(conn, _GENERATED)] if expiring else []
+    conn.execute(_RETIRED, (now, int(expiring), json.dumps(generated)))
     conn.execute(_CREATE_RECEIPTS)
+    conn.execute(_API_RECEIPTS)   # a declared conversation key naming a deleted session refuses every later request
     conn.execute(_DETACH)
-    conn.execute(_RETIRED, (now, int(expiring)))
     conn.execute(_SESSION_META, (_SESSION_KEY_PREFIXES, PROVIDER_OUTAGE_PREFIX))
     conn.execute(_SESSIONS)       # cascades: links, origins, views, subscriptions, handoffs, leases, automations
     bump_session_projection_revision(conn)
@@ -524,6 +618,10 @@ def execute_delete_in_txn(conn: Any, root_ids: Iterable[str], *, mode: DeleteMod
     if mode == "empty":
         conn.execute(_EMPTY_SELECT)
         _drop_pinned_tails(conn)
+        found = [r[0] for r in _rows(conn, _VICTIM_ROWS)]
+        partial = sorted(set(found) - set(whole_conversations(conn, found)))   # a local conversation goes only whole
+        if partial:
+            conn.execute(_DROP_VICTIMS, (json.dumps(partial),))
         return _sweep(conn, mode, media_root=root, now=now)
     if mode == "stale_open":
         cutoff = now - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()

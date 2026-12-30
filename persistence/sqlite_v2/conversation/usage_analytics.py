@@ -227,8 +227,10 @@ SELECT m.session_id,
 FROM ids CROSS JOIN messages m ON m.id = ids.id"""),
         # The tool-call payloads that name a skill tool: the substring test the engine applies to each entry's calls.
         "skill_calls": _declare(f"insight.skill_calls{tag}", f"""WITH {window}
-SELECT '[' || group_concat(p.body, ', ') || ']' AS tool_calls, m.created_at AS timestamp {log}
+SELECT '[' || group_concat(COALESCE(CAST(pl.data AS TEXT), p.body), ', ') || ']' AS tool_calls,
+       m.created_at AS timestamp {log}
 CROSS JOIN parts p ON p.message_id = m.id AND p.ordinal >= 100
+LEFT JOIN pl.payloads pl ON pl.sha256 = p.blob_sha256
 WHERE m.kind IN {_MSG} AND m.role = 'assistant' GROUP BY m.id
 HAVING instr(tool_calls, 'skill_view') > 0 OR instr(tool_calls, 'skill_manage') > 0"""),
         "message_stats": _declare(f"insight.message_stats{tag}", f"""WITH {window}

@@ -556,3 +556,128 @@ def test_backfill_session_owners_takes_no_writer_when_nothing_is_left(store: Any
         conn.execute("UPDATE session_origins SET profile_name = NULL WHERE session_id = 'o'")
     _write(store, clear)
     assert store.sessions.backfill_session_owners(stamp="default") == 1
+
+
+def test_delete_empty_keeps_a_voice_only_chat(store: Any):
+    """A voice-only chat holds no message by design; ``count_empty`` already leaves it out."""
+    for name, config in (("voice", {"_voice_chat": True}), ("abandoned", None)):
+        store.sessions.create(NewSession(SessionId(name), "desktop", model_config=config))
+        store.sessions.end(SessionId(name), "tui_close")
+    assert store.sessions.count_empty() == 1
+    assert store.sessions.delete_empty(media_root="") == ("abandoned",)
+    assert store.sessions.get(SessionId("voice")) is not None
+
+
+def test_a_voice_only_chat_keeps_its_title_when_another_chat_asks_for_it(store: Any):
+    """An ended, empty chat yields its title; a voice-only chat holds no message by design."""
+    from persistence.conversation.sessions import TitleConflict, TitleSource
+
+    for name, config in (("voice", {"_voice_chat": True}), ("abandoned", None)):
+        store.sessions.create(NewSession(SessionId(name), "desktop", model_config=config))
+        store.sessions.set_auto_title(SessionId(name), f"Title of {name}", source=TitleSource.DERIVED)
+        store.sessions.end(SessionId(name), "tui_close")
+    store.sessions.create(NewSession(SessionId("other"), "desktop"))
+    with pytest.raises(TitleConflict):
+        store.sessions.set_title(SessionId("other"), "Title of voice")
+    assert store.sessions.get_title(SessionId("voice")) == "Title of voice"
+    assert store.sessions.set_title(SessionId("other"), "Title of abandoned")
+
+
+def test_a_turn_holds_one_lease_across_a_chain_of_200_sessions(store: Any):
+    """A lease taken on the first session of a chat older releases split is the one its newest session checks: a second
+    turn cannot start there, the running one can write, and a delete of the newest session is refused."""
+    from persistence.core.errors import HandoffUnsettled, SessionWriteGuarded
+
+    parts = [SessionId(f"part-{n:03}") for n in range(200)]
+    for parent, part in zip([None, *parts], parts):
+        if parent is not None:
+            store.sessions.end(parent, "compression")
+        store.sessions.create(NewSession(part, "cli", parent_session_id=parent))
+    first, tip, coord = parts[0], parts[-1], store.coordination
+    store.messages.append(tip, NewMessage("user", "ask"))
+    assert store.lineage.tip(first) == tip
+    assert coord.try_acquire_turn_lease(session_id=first, holder="first")
+    assert coord.refresh_turn_lease(session_id=tip, holder="first")
+    store.messages.append_batch(tip, [NewMessage("assistant", "reply")], turn_lease_holder="first")
+    assert not coord.try_acquire_turn_lease(session_id=tip, holder="second")
+    with pytest.raises(HandoffUnsettled, match="session_busy"):
+        coord.check_handoff_settled(session_id=first)
+    with pytest.raises(SessionWriteGuarded):
+        store.sessions.delete(tip, refuse_guarded=True, media_root="")
+    assert store.sessions.delete_many([tip], skip_guarded=True, media_root="").skipped_guarded == (tip,)
+    coord.release_turn_lease(session_id=tip, holder="first")
+    assert store.sessions.delete(tip, refuse_guarded=True, media_root="") == (tip,)
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_a_chat_whose_messages_were_all_undone_is_below_a_minimum_of_one(store: Any, folded: bool):
+    """The list and its count leave it out; the delete-empty sweep, which keeps it, does not count it."""
+    from persistence.conversation.sessions import SessionQuery, SessionWindow
+
+    for name in ("undone", "kept", "empty"):
+        store.sessions.create(NewSession(SessionId(name), "cli"))
+        if name != "empty":
+            store.messages.append_batch(SessionId(name), [NewMessage("user", "ask"), NewMessage("assistant", "reply")])
+    if folded:
+        rollup.fold_now(store.holder())
+    store.messages.rewind_user_turn(SessionId("undone"), -1)
+    for window in (SessionWindow(limit=10), SessionWindow(limit=None)):
+        listed = store.sessions.list_sessions(SessionQuery(min_message_count=1), window=window)
+        assert [e.session.session_id for e in listed] == ["kept"]
+    assert store.sessions.count_sessions(SessionCountQuery(min_message_count=1)) == 1
+    assert [e.session.session_id for e in store.sessions.search_sessions(skip_launch_stubs=True)] == ["kept"]
+    for name in ("undone", "empty"):
+        store.sessions.end(SessionId(name), "tui_close")
+    assert store.sessions.count_empty() == 1
+    assert store.sessions.delete_empty(media_root="") == ("empty",)
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_a_listing_previews_the_first_message_the_user_can_see(store: Any, folded: bool):
+    from persistence.conversation.sessions import SessionQuery
+
+    store.sessions.create(NewSession(SessionId("welcome"), "local"))
+    store.messages.append_batch(SessionId("welcome"), [
+        NewMessage("user", "hidden opening", display_kind="hidden"), NewMessage("assistant", "Hello")])
+    if folded:
+        rollup.fold_now(store.holder())
+    assert [e.preview for e in store.sessions.list_sessions(SessionQuery())] == [""]
+    store.messages.append(SessionId("welcome"), NewMessage("user", "visible question"))
+    if folded:
+        rollup.fold_now(store.holder())
+    assert [e.preview for e in store.sessions.list_sessions(SessionQuery())] == ["visible question"]
+    with store.holder().read() as conn:
+        assert rollup.read_batch_previews(conn, ["welcome"]) == {"welcome": "visible question"}
+
+
+def test_a_read_only_stores_records_are_read_after_it_closes(store: Any):
+    """A cron completion, a plugin and resume-most-recent close their reader before they read the record."""
+    from persistence.conversation.sessions import SessionQuery
+    from persistence.sqlite_v2._backend import SQLiteV2Backend
+
+    for name in ("root", "tip"):
+        parent = SessionId("root") if name == "tip" else None
+        store.sessions.create(NewSession(SessionId(name), "cli", system_prompt=f"prompt of {name}",
+                                         parent_session_id=parent))
+        store.messages.append_batch(SessionId(name), [NewMessage("user", "ask"), NewMessage("assistant", "reply")])
+        store.usage.queue_usage(SessionId(name), UsageDelta(tokens=TokenCounts(input_tokens=7), api_call_count=2,
+                                                            route=BillingRoute("m", "p")))
+        if name == "root":
+            store.sessions.end(SessionId("root"), "compression")
+    store.sessions.set_title(SessionId("tip"), "Titled")
+    assert store.usage.flush_usage()
+
+    def records(handle: Any) -> list[Any]:
+        s = handle.sessions
+        return [s.get(SessionId("tip")), s.get_by_title("Titled"), s.summary(SessionId("tip")).session,
+                *(e.session for e in s.list_sessions(SessionQuery(project_compression_tips=True))),
+                *(e.session for e in s.list_sessions(SessionQuery(), compact_rows=True)),
+                *(e.session for e in s.search_sessions())]
+
+    backend = SQLiteV2Backend({store.scope.hermes_home_key: store.store_path}, read_only=True)
+    try:
+        read = records(backend.open(store.scope))
+    finally:
+        backend.close()
+    assert [r.as_session_row() for r in read] == [r.as_session_row() for r in records(store)]
+    assert read[0].api_call_count == 2 and read[0].message_count == 2 and read[-1].system_prompt == "prompt of root"

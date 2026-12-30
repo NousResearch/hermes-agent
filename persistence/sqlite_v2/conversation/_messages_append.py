@@ -37,6 +37,7 @@ from .._backend import translated
 from ._messages_log import CALL_UIDS, append_edit, fence, insert_entries, insert_parts, transcript_write
 from ._messages_reads import uid_rows
 from ._messages_rows import Row, carried_to, load_ids, on_display, reaction_epoch
+from ._session_handoff import part_cell
 from ._messages_wire import transcript_row
 from ._parts import (
     CONTENT_SLOT, RAW_TOOL_CALLS_SLOT, Part, entry_kind, entry_role, epochs, parts_from_cells, row_snapshot,
@@ -44,7 +45,7 @@ from ._parts import (
 )
 from ._payloads import fill, spill
 
-__all__ = ["append_batch", "encode", "prepare"]
+__all__ = ["append_batch", "drop_shadowed_checkpoints", "encode", "prepare"]
 
 TYPED_ASK = "typed_ask"
 
@@ -101,6 +102,48 @@ def _mirror_reactions(conn: Any, session_id: str, rows: Sequence[tuple[int, NewM
     taken = [rid for rid, was_seen in zip(ids, seen) if was_seen]
     if taken:
         conn.execute(_MIRROR_TAKEN, (json.dumps(taken), now))
+
+
+# The active assistant rows before ?2 whose reasoning items hold a compaction checkpoint, or may (a spilled body's inline
+# preview can end before it).
+_CHECKPOINT_ROWS = sql_registry.declare(
+    "messages.append.checkpoint_rows", "hot write",
+    f"""SELECT m.id FROM messages m WHERE m.session_id = ?1 AND +m.id < ?2
+  AND m.kind IN ('message', 'observation', 'compaction') AND m.role = 'assistant'
+  AND {part_cell(_REASONING_ITEMS_SLOT, "p.blob_sha256 IS NOT NULL OR instr(p.body, '" + '"compaction"' + "') > 0")}
+  AND NOT EXISTS (SELECT 1 FROM messages c INDEXED BY messages_edits_seq
+                  WHERE c.session_id = ?1 AND c.kind != 'message' AND c.kind IN ('compaction', 'prune', 'rewind')
+                    AND c.seq > m.seq AND m.seq BETWEEN c.from_seq AND c.to_seq)
+  AND NOT EXISTS (SELECT 1 FROM messages e INDEXED BY messages_edit_target
+                  WHERE e.session_id = ?1 AND e.kind = 'edit' AND e.to_seq = m.seq AND e.edit_op = 'deactivate')
+ORDER BY m.seq""",
+    reason="one session's entries by its (session_id, seq) range, each assistant row's reasoning part by primary key: read "
+           "only when a written reply carries a native compaction checkpoint",
+    expect="sqlite_autoindex_messages_1 (session_id=?",
+)
+
+
+def drop_shadowed_checkpoints(conn: Any, holder: Any, session_id: str,
+                              written: Sequence[tuple[int, NewMessage]], now: float) -> None:
+    """Keep only the newest native compaction checkpoint among the active rows: when a row just ``written`` carries a
+    usable one, every earlier active row drops its own and keeps its other reasoning items (as the current store's
+    insert does; ``agent.session_persistence`` mirrors it on the live transcript). A ``display`` edit: the row's
+    ownership version stands, since the caller still holds the row as written."""
+    carrier = max((mid for mid, message in written if message.role == "assistant"
+                   and has_compaction_checkpoint(message.codex_reasoning_items)), default=None)
+    if carrier is None:
+        return
+    rows = load_ids(conn, session_id, [r[0] for r in conn.execute(_CHECKPOINT_ROWS, (session_id, carrier))],
+                    in_write=True)[0]
+    fill(holder, rows, skip_content=True)
+    for row in rows:
+        try:
+            kept = without_checkpoints(json.loads(row.cells["codex_reasoning_items"]))
+        except ValueError:
+            continue
+        if kept is not None:
+            (parts,) = spill(holder, [[slot_part("codex_reasoning_items", kept or None)]], patience_s=60.0)
+            append_edit(conn, session_id, row.seq, "display", parts, now=now)
 
 
 def _uids_text(value: Any) -> Optional[dict]:
@@ -167,6 +210,8 @@ def _same(row: Row, message: NewMessage, parts: Sequence[Part], *, keep: frozens
     A row older than ``checkpoint_below`` (a tool-write retry's limit, :func:`_retry_limits`) whose reasoning items
     differ is compared with the message's checkpoint items left out (legacy ``_same_as_stored``, main 655c7c2e680)."""
     fresh, stored = _slots(parts, keep), _slots(row.parts, keep)
+    if not message.tool_call_uids:
+        fresh.pop(12, None)                                    # minted for this write: the caller named none
     for ordinal in _MAY_OMIT:
         if ordinal not in fresh and ordinal in stored:
             fresh[ordinal] = stored[ordinal]
@@ -320,8 +365,10 @@ def _repair(conn: Any, holder: Any, session_id: str, row: Row, message: NewMessa
             return _outcome(row, RowDisposition.ADOPTED, uids, _decoded(row))
         if not _same(row, message, parts, keep=_OWNED):
             edit = [p for p in parts if p.ordinal in _OWNED or p.ordinal >= RAW_TOOL_CALLS_SLOT]
-            dropped = _OWNED - _MAY_OMIT - {p.ordinal for p in parts}
-            edit += [unset_part_at(o) for o in sorted(dropped) if any(q.ordinal == o for q in row.parts)]
+            given_slots = {p.ordinal for p in parts}
+            uid_map = {12} if message.role == "assistant" and not message.tool_calls else set()   # goes with its calls
+            edit += [unset_part_at(q.ordinal) for q in row.parts if q.ordinal not in given_slots
+                     and (q.ordinal in (_OWNED - _MAY_OMIT) | uid_map or q.ordinal >= RAW_TOOL_CALLS_SLOT)]
             meta = row.display_metadata() or {}
             given = message.display_metadata if isinstance(message.display_metadata, dict) else {}
             moved = _slots(parts, frozenset({CONTENT_SLOT})) != _slots(row.parts, frozenset({CONTENT_SLOT}))
@@ -422,6 +469,8 @@ def _write_chunk(holder: Any, raw_id: str, chunk: list[tuple[NewMessage, RowUids
         insert_parts(conn, session_id, rows)
         _mirror_reactions(conn, session_id, [(message_id, chunk[i][0]) for i, (message_id, _seq) in zip(fresh, placed)],
                           now)
+        drop_shadowed_checkpoints(conn, holder, session_id,
+                                  [(message_id, chunk[i][0]) for i, (message_id, _seq) in zip(fresh, placed)], now)
         for i, (message_id, seq) in zip(fresh, placed):
             _message, uids, _parts = chunk[i]
             resolved[i] = RowOutcome(id=MessageId(message_id), disposition=RowDisposition.APPENDED, timestamp=times[i],

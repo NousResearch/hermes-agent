@@ -461,9 +461,10 @@ def restore_cooldown(holder: Any, raw_id: str, snapshot: CooldownSnapshot) -> No
 
 _META_MATCH = sql_registry.declare(
     "messages.meta_match", "hot write",
-    """SELECT m.id FROM messages m CROSS JOIN parts p ON p.message_id = m.id AND p.ordinal = 7
+    """SELECT m.id, p.blob_sha256 FROM messages m CROSS JOIN parts p ON p.message_id = m.id AND p.ordinal = 7
 WHERE m.session_id = ?1 AND m.kind IN ('message', 'observation') AND m.role = 'user'
-  AND json_extract(p.body, ?2) = ?3 AND COALESCE(json_extract(p.body, ?4), '') = ?5
+  AND CASE WHEN p.blob_sha256 IS NOT NULL THEN 1            -- a spilled body is a cut preview: matched whole below
+           ELSE json_extract(p.body, ?2) = ?3 AND COALESCE(json_extract(p.body, ?4), '') = ?5 END
 ORDER BY m.seq DESC""",
     reason="one session's user entries (its (session_id, seq) autoindex range), each one parts PK seek",
     expect="SEARCH p USING INDEX sqlite_autoindex_parts_1 (message_id=? AND ordinal=?)",
@@ -482,9 +483,14 @@ def append_once(holder: Any, raw_id: str, message: NewMessage, key: tuple[str, A
         from .lineage import resume_lineage_in
         resolved = resolve_session_id(conn, raw_id) or raw_id
         for sid in reversed(resume_lineage_in(conn, resolved)):
-            found = conn.execute(_META_MATCH, (sid, path, value, path2, value2 or "")).fetchone()
-            if found is not None:
-                return int(found[0])
+            for mid, sha in conn.execute(_META_MATCH, (sid, path, value, path2, value2 or "")).fetchall():
+                if sha is None:
+                    return int(mid)
+                row = load_ids(conn, sid, [mid], in_write=True)[0][0]
+                fill(holder, [row])
+                meta = row.display_metadata() or {}
+                if meta.get(path[2:]) == value and (meta.get(path2[2:]) or "") == (value2 or ""):
+                    return row.id
         return None
 
     def guard(conn: Any) -> Optional[int]:
@@ -578,5 +584,5 @@ def queue_purge(holder: Any, session_id: str, ids: Sequence[int]) -> None:
         conn.execute(_DROP_ROLLUP, (session_id,))
     try:
         holder.write(projections, file="projections")
-    except Exception:                                      # reconciliation catches a missed queue entry
+    except Exception:                                      # missed postings stay, unreturned, until a rebuild
         logger.warning("sqlite-v2: queueing the search purge of %s failed", session_id, exc_info=True)

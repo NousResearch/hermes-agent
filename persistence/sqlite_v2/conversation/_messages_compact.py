@@ -29,15 +29,17 @@ from persistence import CompressionInProgress, HeldRowRewritten, MessageId, RowV
 from persistence.conversation.messages import (
     CompactionResult, HeldCoverage, HeldMessage, NewMessage, RowStamp, Watermark,
 )
+from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.turns import STEER_DISPLAY_KIND, _loaded_view_content
 
 from ..housekeeping.projections_maint import bump_session_projection_revision
-from ._messages_append import _CLONE_SLOTS, _slots, encode
+from ._messages_append import _CLONE_SLOTS, _slots, drop_shadowed_checkpoints, encode
 from ._messages_display import _restated_uids, display_key, handoff_key, model_only
 from ._messages_log import append_edit, fence, insert_parts, transcript_write
 from ._messages_rows import LIVE_CARRY_SLOT, Row, carried_to, on_display
 from ._messages_rewrites import (
-    _COMPACTION, _LEASES, _clone, _cover, _insert, _patch_config, _retire, _rows, held_mismatches,
+    _COMPACTION, _LEASES, _clone, _cover, _insert, _patch_config, _retire, _rows, carry_reactions, held_mismatches,
+    held_reactions,
 )
 from ._parts import (
     CONTENT_SLOT, RAW_TOOL_CALLS_SLOT, TEXT_SLOT_ORDINALS, TOOL_FIELDS_SLOT, Part, _epoch as _epoch_of,
@@ -268,6 +270,7 @@ def _merged_run(active: Sequence[Row], held: HeldMessage, mark: Optional[int]) -
     width, content = held.merged_durable_rows, held.content
     if held.role != "user" or not isinstance(content, str) or width < 2:
         return []
+    content = strip_leading_timestamp_prefixes(content)        # the gateway renders a clock the stored rows lack
     retired: set[int] = set()
     for record in held.retired_durable_rows:
         if record.own_row:
@@ -645,7 +648,15 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
             _cover(conn, session_id, "prune", active[0].seq, active[-1].seq, now)
         stamped = [dc_replace(m, timestamp=t) for m, t in zip(replacement[first:], times[first:])]
         stamps += _insert(conn, session_id, stamped, write_uids[first:], write_parts[first:], now)
+        # The carried copy of a retired row is the message from here on: it takes the row's reactions. A row that stays
+        # shown (its copy is the model's only) keeps its own.
+        reactions = held_reactions(conn, [r for r in active if r.id in retired])
+        for i, original in enumerate(replayed):                     # a replay keeps its own minted uid
+            if original is not None and original.cells["message_uid"] in reactions:
+                reactions[write_uids[i].message_uid] = reactions.pop(original.cells["message_uid"])
+        carry_reactions(conn, session_id, reactions, stamps)
         _clone(conn, session_id, clones)
+        drop_shadowed_checkpoints(conn, holder, session_id, [(s.id, m) for s, m in zip(stamps, replacement)], now)
         live_carried_originals += retired_replays           # a retired original's marker carries no display cells
         if live_carried_originals:
             by_idx_seq = {i: int(s.id) for i, s in enumerate(stamps)}

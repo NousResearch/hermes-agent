@@ -113,6 +113,37 @@ def test_retry_does_not_revive_the_replaced_exchange(store: Any, compaction: Any
     assert stored <= _stored(store, {"s", sid})
 
 
+@pytest.mark.parametrize("uids", ["carried", "new"])
+def test_every_lineage_read_shows_a_carried_message_once(store: Any, uids: str):
+    """The pages, the timeline and the jump to a prompt of a chat an older release split, its copied tail stored under
+    the same uids or, by a still older one, under new ones."""
+    store.sessions.create(NewSession("parent", "test"))
+    store.messages.append_batch("parent", _new([_message(*row) for row in OLD + LAST]))
+    tail = _live(store, "parent")[-2:]
+    if uids == "new":
+        tail = [{key: row[key] for key in ("role", "content", "timestamp")} for row in tail]
+    _rotate(store, "parent", "child", [{**SUMMARY, "_compressed_summary": True}, *tail])
+    store.messages.append("child", NewMessage("user", "next"))
+    assert _pages(store, "child") == [*OLD, *LAST, ("user", "next")]
+    active = store.messages.read_transcript("child", TranscriptRead(view=TranscriptView.ACTIVE, include_lineage=True,
+                                                                    latest=True, limit=500))
+    assert [row.content for row in active].count(LAST[0][1]) == 2      # asked twice, in OLD and in LAST
+
+    prompts = [text for role, text in [*OLD, *LAST, ("user", "next")] if role == "user"]
+    timeline = store.messages.read_session_timeline("child")
+    assert [e.preview for e in timeline.entries] == prompts and timeline.total == len(prompts)
+    paged, after = [], 0
+    while (step := store.messages.read_session_timeline("child", limit=1, after_row_id=after)).entries:
+        paged += [e.preview for e in step.entries]
+        if (after := step.next_cursor) is None:
+            break
+    assert paged == prompts
+    jump = store.messages.read_prompt_page("child", timeline.entries[-2].row_id, limit=2)
+    assert [m.content for m in jump.messages] == [text for _role, text in LAST]
+    display = store.messages.read_transcript("child", TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True))
+    assert (jump.offset, jump.total, jump.has_newer) == (len(OLD), len(display), True)
+
+
 def test_removing_a_merged_question_takes_its_archived_parts_back(store: Any):
     """Two unanswered questions restored as one merged row: retrying it hides both archived originals, in the pages
     as in the full read, and an equal question with its own uid stays."""
@@ -126,9 +157,7 @@ def test_removing_a_merged_question_takes_its_archived_parts_back(store: Any):
     assert _full(store, "s") == _pages(store, "s") == [("user", "part two"), ("assistant", "first")]
 
 
-@pytest.mark.parametrize("copied", [False, pytest.param(True, marks=pytest.mark.xfail(strict=True, reason=(
-    "the lineage pages show a rotation's copies under new uids twice, before any retry as after it: legacy pairs them "
-    "in its pages already at the port's base c8a7fdd9ebf, older than main's C5 commits (cu-c REPORT.md)")))])
+@pytest.mark.parametrize("copied", [False, True])
 def test_retry_keeps_an_equal_question_asked_in_the_same_second(store: Any, copied: bool):
     """Two equal questions of one segment on one clock tick (coarse imported history) are two messages: taking the
     second back keeps the first. *copied*: the child holds the parent's rows under new uids, as rotations stored

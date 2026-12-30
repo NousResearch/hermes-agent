@@ -55,6 +55,13 @@ RESET_END_REASONS = ("session_reset", "session_switch", "idle", "daily", "suspen
 _LINK_KINDS = {SessionLineageKind.NONE: "continuation", SessionLineageKind.DELEGATE: "delegation",
                SessionLineageKind.BRANCH: "branch", SessionLineageKind.RESET: "reset"}
 _MARKER_OF_KIND = {kind: key for key, kind in MARKERS}
+
+
+def _link_kind(config: Mapping[str, Any], parent_id: str) -> str:
+    """The kind of the edge to ``parent_id``: the marker naming it (most callers pass only that), else a continuation."""
+    return next((_LINK_KINDS[kind] for key, kind in MARKERS if config.get(key) == parent_id), "continuation")
+
+
 _ROUTING = ("user_id", "session_key", "chat_id", "chat_type", "thread_id")
 _ORIGIN = ("source", "created_source", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name",
            "origin_text", "transport_profile", "profile_name")
@@ -442,7 +449,7 @@ def create_in_txn(conn: Any, spec: NewSession, *, own_profile: Optional[str], no
     conn.execute(_INSERT_SESSION, (sid, LOCAL_PRINCIPAL, spec.source, now, None))
     conn.execute(_INSERT_ORIGIN, (sid, *(origin[k] for k in _ORIGIN), now))
     if parent is not None:
-        conn.execute(_INSERT_LINK, (sid, _LINK_KINDS[spec.lineage_kind], parent["sid"], now))
+        conn.execute(_INSERT_LINK, (sid, _link_kind(config, parent["sid"]), parent["sid"], now))
     if any(value is not None for value in facets.values()):
         append_prefix(conn, sid, None, facets, "config", now)        # its bump covers the rows above
     else:
@@ -491,7 +498,7 @@ def _fill_existing(conn: Any, row: Row, spec: NewSession, config: Mapping[str, A
         conn.execute(_UPDATE_ORIGIN, (*(filled[k] for k in _ORIGIN), now, row["sid"]))
         bump_session_projection_revision(conn)
     if adds_parent and parent is not None:
-        conn.execute(_INSERT_LINK, (row["sid"], _LINK_KINDS[spec.lineage_kind], parent["sid"], now))
+        conn.execute(_INSERT_LINK, (row["sid"], _link_kind(config, parent["sid"]), parent["sid"], now))
         bump_session_projection_revision(conn)
         if row["project_id"] is None:
             new_config = json.loads(facets["model_config_json"]) if facets["model_config_json"] else {}

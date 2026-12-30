@@ -2,7 +2,7 @@
 fences (epoch, per-session generation and revision on the ``turns`` lease row), the steering transfer, the worker
 (``runs``) scope of a turn, the stored-result codec and the refusal translation.
 
-An admission is one ``turns`` row: ``seq`` is the per-session ``ordinal`` (one autoindex seek for the next), the
+An admission is one ``turns`` row: ``seq`` is its ``ordinal``, allocated store-wide when the turn is admitted, and the
 settled result lives inline in ``result_text``. A session's execution generation and runtime revision are the
 ``generation`` and ``revision`` of its ``leases`` row for resource ``turn`` (upserted; the lease holder columns are the
 coordination repository's). A retired session's admissions are ``turn_tombstone`` receipts (payload dropped, digest
@@ -21,7 +21,7 @@ from dataclasses import fields
 from typing import Any, Generator, Iterable, Mapping, Optional, get_args, overload
 
 from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission, SteerEvidence, SteerTransfers
-from persistence.authority.vocabulary import admission_fingerprint, retry_input
+from persistence.authority.vocabulary import REPLY_SURFACES, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_dumps, canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
 from persistence.workers.vocabulary import CHILD_SEPARATOR
@@ -400,7 +400,8 @@ def encoded_admission(session_id: str, payload: Any, intent: str) -> tuple[str, 
         whole = [*top, ("surface_v1", key, _object_text(stamp))] if isinstance(surface, dict) else top
         stored = _object_text(whole)
         if stored.isascii() or _utf8(stored):
-            rest = [member for member in stamp if member[0] != "client"]
+            rest = [member for member in stamp if member[0] != "client"      # what retry_input leaves out
+                    and not (member[0] == "surface" and surface.get("surface") in REPLY_SURFACES)]
             if len(rest) == len(stamp):
                 retry = stored
             else:

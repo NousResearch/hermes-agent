@@ -19,7 +19,7 @@ from persistence import (
     CompressionClosed, CooldownRestoreRefused, MessageId, RowVisibility, SessionId, SessionRowMissing, TurnLeaseLost,
 )
 from persistence.conversation.messages import (
-    ConversationPeer, ConversationRequest, CooldownSnapshot, DelegationDelivery, NewMessage, RowDisposition,
+    ConversationPeer, ConversationRequest, CooldownSnapshot, DelegationDelivery, NewMessage, ReplaceMode, RowDisposition,
     TranscriptCursor, TranscriptRead, TranscriptView, batch_progress,
 )
 from persistence.sqlite_v2._backend import SQLiteV2Backend
@@ -75,6 +75,29 @@ def take_lease(store: Any, sid: str, holder: str, *, expires_in: float = 300.0) 
 
 def call(call_id: str, name: str = "terminal") -> dict[str, Any]:
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": json.dumps({"cmd": "ls"})}}
+
+
+def test_a_newer_compaction_checkpoint_removes_the_older_ones(store: Any):
+    """Codex's native compaction writes a cumulative checkpoint of about 120 KB with every reply; only the newest is
+    ever replayed. The rows keep their other reasoning items and their ownership version."""
+    from persistence.sqlite_v2.conversation._messages_rows import load_page
+
+    sid = seed_session(store, "codex")
+
+    def reply(n: int, size: int) -> list[NewMessage]:
+        items = [{"type": "reasoning", "id": f"r{n}"}] if n else []
+        return [NewMessage("user", f"q{n}"), NewMessage("assistant", f"a{n}", codex_reasoning_items=[
+            *items, {"type": "compaction", "encrypted_content": f"{n}" * size}])]
+
+    outcomes = [o for n, size in enumerate((120_000, 50, 120_000)) for o in store.messages.append_batch(
+        sid, reply(n, size)).outcomes]
+    replies = [m.codex_reasoning_items for m in store.messages.read_conversation(sid) if m.role == "assistant"]
+    assert replies == [None, [{"type": "reasoning", "id": "r1"}], reply(2, 120_000)[1].codex_reasoning_items]
+    with store.holder().read() as conn:
+        assert [r.snapshot for r in load_page(conn, sid)[0]] == [o.db_row_snapshot for o in outcomes]
+    # An empty marker supersedes nothing.
+    store.messages.append(sid, NewMessage("assistant", "a3", codex_reasoning_items=[{"type": "compaction"}]))
+    assert store.messages.read_conversation(sid)[5].codex_reasoning_items == replies[2]
 
 
 def exchange(tag: str, *, tool_body: str = "total 0\n" * 40, tool_name: str = "terminal") -> list[NewMessage]:
@@ -585,6 +608,35 @@ def test_reactions(store: Any):
     assert store.messages.take_unseen_reactions(sid) == ()
     assert [r.emoji for r in store.messages.set_reaction(sid, mid, "❤", author="user")] == ["🎉"]
     assert store.messages.set_reaction(sid, MessageId(424242), "x", author="user") is None
+
+
+@pytest.mark.parametrize("write", ["compact", "replace"])
+def test_a_carried_copy_takes_its_rows_reactions_seen_or_not(store: Any, write: str):
+    """The rows a compaction or a whole-transcript replace carries on are the same messages: a reaction not yet told to
+    the agent is announced once, one it was told about is not, and a second click takes either off."""
+    sid = seed_session(store, "carry")
+    m = store.messages
+    ids = [o.id for o in m.append_batch(sid, [
+        NewMessage("user", "old", timestamp=1.0), NewMessage("assistant", "older", timestamp=2.0),
+        NewMessage("user", "ask", timestamp=3.0), NewMessage("assistant", "answer", timestamp=4.0)]).outcomes]
+    m.set_reaction(sid, ids[2], "👀", author="user")
+    assert [u.emoji for u in m.take_unseen_reactions(sid)] == ["👀"]
+    m.set_reaction(sid, ids[3], "👍", author="user")
+    held = [NewMessage.from_live(x.as_openai_message()) for x in m.read_conversation(
+        sid, ConversationRequest(include_row_ids=True))]
+    if write == "compact":
+        m.compact(sid, [NewMessage("assistant", "[summary]", compressed_summary=True), *held[2:]], carried_tail_count=2,
+                  watermark=m.active_watermark(sid))
+    else:
+        m.replace_transcript(sid, held, ReplaceMode.DESTRUCTIVE)
+    ask, answer = m.read_transcript(sid)[-2:]
+    assert (ask.content, answer.content) == ("ask", "answer") and answer.id != ids[3]
+    assert [(u.row_id, u.emoji) for u in m.take_unseen_reactions(sid)] == [(answer.id, "👍")]
+    assert m.take_unseen_reactions(sid) == ()
+    assert m.set_reaction(sid, answer.id, "👍", author="user") == ()
+    assert m.set_reaction(sid, ask.id, "👀", author="user") == ()
+    shown = m.read_transcript(sid, TranscriptRead(view=TranscriptView.DISPLAY))
+    assert not any((row.display_metadata or {}).get("reactions") for row in shown)
 
 
 def test_compression_cooldown(store: Any):
@@ -1265,19 +1317,36 @@ def test_a_segment_page_reads_only_its_rows(store: Any, hydrated: list[int]):
 
 # ------------------------------------------------------------------ review regressions: usage
 
-def test_default_usage_totals_read_the_folded_rollup_state(store: Any):
-    sid = seed_session(store, "u-fold")
-    store.messages.append(sid, NewMessage("user", "x"))
-    store.usage.queue_usage(sid, delta(0))
-    store.usage.flush_usage()
-    assert store.usage.usage_totals().tokens == 110                       # never folded: the ledgers, exactly
-    store.holder().write(lambda conn: conn.execute(
-        "INSERT INTO rollup_state(singleton, folded_at, total_tokens, total_cost_usd) VALUES (1, 5, 7, 0.25) "
-        "ON CONFLICT(singleton) DO UPDATE SET folded_at = 5, total_tokens = 7, total_cost_usd = 0.25"),
-        file="projections")
+def test_default_totals_and_counts_do_not_wait_for_the_next_fold(store: Any):
+    """The fold runs about every five minutes, and only while a process has the store open for writing."""
+    from persistence.sqlite_v2.projections import rollup
+
+    m = store.messages
+    for name in ("folded", "archived", "unfolded"):
+        sid = seed_session(store, name)
+        m.append_batch(sid, [NewMessage("user", "hello"), NewMessage("assistant", "hi")])
+        store.usage.queue_usage(sid, delta(0))
+        assert store.usage.flush_usage()
+        if name == "archived":
+            rollup.fold_now(store.holder())
+        if name != "archived":
+            m.append_batch(sid, [NewMessage("user", "where?"), NewMessage("assistant", "", tool_calls=(call("c"),)),
+                                 NewMessage("tool", "/home", tool_call_id="c", tool_name="terminal")])
+    m.append_batch(SessionId("folded"), [NewMessage("assistant", "home")])
+    m.rewind_user_turn(SessionId("unfolded"), -1)
+    store.sessions.set_archived(SessionId("archived"), True)
+    assert store.sessions.count_sessions() == 2 and store.usage.usage_totals().tokens == 220
+    counts = {r["id"]: (r["message_count"], r["tool_call_count"])
+              for r in store.usage_analytics.insight_sessions(started_since=0.0)}
+    assert counts == {"folded": (6, 1), "unfolded": (2, 0), "archived": (2, 0)}
+    assert counts == {sid: (r.message_count, r.tool_call_count) for sid in counts
+                      if (r := store.sessions.get(SessionId(sid)))}
+    m.rewind_user_turn(SessionId("folded"), -1)                    # an undo past the fold's row
+    rows = store.usage_analytics.insight_sessions(started_since=0.0)
+    assert {r["id"]: r["message_count"] for r in rows}["folded"] == 2
+    assert sum(r["tool_calls"] for r in store.usage_analytics.session_tool_calls_by_route(started_after=0.0)) == 0
     with budgets.measuring(store) as window:
-        totals = store.usage.usage_totals()
-    assert (totals.tokens, totals.cost_usd) == (7, 0.25)
+        store.usage.usage_totals()
     assert_within(window, 1, "default usage totals")
 
 

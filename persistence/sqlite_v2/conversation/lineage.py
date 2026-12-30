@@ -273,16 +273,6 @@ def _tool_rotation_root(graph: Graph, sid: str) -> Optional[Node]:
     return node
 
 
-def _continued_parent(graph: Graph, node: Optional[Node]) -> Optional[Node]:
-    """The parent ``node`` continues over a compression edge (no fork marker at all, no tool row), else None."""
-    if node is None or not node.parent_id or node.source == "tool":
-        return None
-    if node.has_any_fork_marker():
-        return None
-    parent = graph.get(node.parent_id)
-    return parent if parent is not None and parent.end_reason == END_REASON_COMPRESSION else None
-
-
 def _descent(child: Node) -> bool:
     """A child a forward chain step may take: no fork marker at all, not a tool row."""
     return child.source != "tool" and not child.has_any_fork_marker()
@@ -336,11 +326,11 @@ def compression_component(conn: Any, sid: str) -> list[str]:
         node = graph.get(current)
         if node is None:
             continue
-        parent = _continued_parent(graph, node)
-        if parent is not None and parent.id not in seen:
-            seen.append(parent.id)
-        if node.end_reason == END_REASON_COMPRESSION:
-            seen.extend(child.id for child in _kids(graph, node) if child.id not in seen and _descent(child))
+        parent = graph.continued_parent(node)
+        if parent is not None and parent not in seen:
+            seen.append(parent)
+        seen.extend(child.id for child in _kids(graph, node)
+                    if child.id not in seen and graph.continued_parent(child) == node.id)
         if len(seen) > _CHAIN_CAP:
             break
     return seen

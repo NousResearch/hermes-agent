@@ -236,9 +236,9 @@ def test_an_existing_store_without_its_payloads_refuses_to_open(home: Path):
     with pytest.raises(_ddl.StoreFileMissing, match="payloads.db"):
         StoreHolder(home / "state.db")
     assert not (home / "payloads.db").exists()
-    backend = SQLiteV2Backend({str(home): home / "state.db"})
+    backend = SQLiteV2Backend({_scope(home).hermes_home_key: home / "state.db"})
     with pytest.raises(StoreUnavailable, match="cannot be rebuilt"):
-        backend.open(ProfileScope(profile_dir=home, name="default")).ready()
+        backend.open(_scope(home)).ready()
     backend.close()
 
 
@@ -644,6 +644,7 @@ def test_a_deadline_progress_handler_interrupts_a_read_in_either_mode(holder: St
         assert conn.execute("SELECT 1").fetchone() == (1,)       # the handler is gone once the block exits
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to delete or replace a file the store holds open")
 @pytest.mark.parametrize("damage", ["sibling-wal-lost", "state-replaced"])
 @pytest.mark.parametrize("raised", [sqlite3.IntegrityError, ValueError])
 def test_a_write_failing_in_its_block_on_a_fenced_store_reports_the_fence(holder: StoreHolder, home: Path,
@@ -788,8 +789,8 @@ def test_a_file_of_another_kind_is_refused_before_any_read(home: Path):
     legacy.close()
     with pytest.raises(_ddl.StoreKindMismatch, match="migrate-store"):
         StoreHolder(home / "state.db")
-    backend = SQLiteV2Backend({str(home): home / "state.db"})
-    store = backend.open(ProfileScope(profile_dir=home, name="default"))
+    backend = SQLiteV2Backend({_scope(home).hermes_home_key: home / "state.db"})
+    store = backend.open(_scope(home))
     with pytest.raises(PermanentStoreError, match="not a sqlite-v2 state.db"):
         store.ready()
     backend.close()
@@ -1048,6 +1049,7 @@ def test_a_read_only_holder_never_writes_or_creates(home: Path):
 
 # ------------------------------------------------------------------ generation fence
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_a_replaced_state_file_fences_the_writer(observer_mode, holder: StoreHolder, home: Path, tmp_path: Path):
     other = tmp_path / "other"
     other.mkdir()
@@ -1059,6 +1061,7 @@ def test_a_replaced_state_file_fences_the_writer(observer_mode, holder: StoreHol
                 pass
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 @pytest.mark.parametrize("read_only", [False, True])
 def test_a_holder_never_lends_a_reader_on_a_replacing_store(observer_mode, home: Path, tmp_path: Path, read_only: bool):
     StoreHolder(home / "state.db").close()
@@ -1079,6 +1082,7 @@ def test_a_holder_never_lends_a_reader_on_a_replacing_store(observer_mode, home:
         holder.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_a_write_that_waited_while_the_store_was_replaced_is_refused(observer_mode, holder: StoreHolder, home: Path, tmp_path: Path,
                                                                     monkeypatch):
     other = tmp_path / "other"
@@ -1113,6 +1117,7 @@ def test_a_write_that_waited_while_the_store_was_replaced_is_refused(observer_mo
         moved.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_a_store_replaced_during_the_transaction_body_never_commits(observer_mode, holder: StoreHolder, home: Path, tmp_path: Path):
     other = tmp_path / "other"
     other.mkdir()
@@ -1133,6 +1138,7 @@ def test_a_store_replaced_during_the_transaction_body_never_commits(observer_mod
             conn.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_a_store_replaced_while_commit_runs_is_reported_replaced(observer_mode, home: Path, tmp_path: Path):
     other = tmp_path / "other"
     other.mkdir()
@@ -1171,6 +1177,7 @@ def test_a_store_replaced_while_commit_runs_is_reported_replaced(observer_mode, 
         current.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to delete a WAL file the store holds open")
 def test_a_deleted_wal_generation_of_any_file_stops_every_write(observer_mode, holder: StoreHolder, home: Path):
     with holder.write_txn(file="payloads") as conn:
         conn.execute("INSERT INTO payloads(sha256, size, media_type, data, created_at) VALUES (?, 1, 'text/plain', x'00', 0)",
@@ -1181,6 +1188,7 @@ def test_a_deleted_wal_generation_of_any_file_stops_every_write(observer_mode, h
             pass
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to delete a WAL file the store holds open")
 def test_a_deleted_wal_generation_stops_writes_on_that_file(observer_mode, holder: StoreHolder, home: Path):
     with holder.write_txn(file="projections") as conn:
         conn.execute("UPDATE rollup_state SET folded_at = 1")
@@ -1650,6 +1658,7 @@ def test_registry_shares_one_holder_per_store_and_closes_on_last_release(home: P
     assert _registry.stats() == {"live_generations": 0, "retired_generations": 0, "total_refcounts": 0}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_registry_retires_a_replaced_store_and_sweeps_by_directory(tmp_path: Path):
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()
@@ -1667,6 +1676,7 @@ def test_registry_retires_a_replaced_store_and_sweeps_by_directory(tmp_path: Pat
     assert _registry.close_all() == 1 and other.closed and other._closed_by_close_all
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_a_new_handle_gets_the_current_generation_after_a_replacement(tmp_path: Path):
     home = tmp_path / "home"
     home.mkdir()
@@ -1726,6 +1736,7 @@ def test_store_handle_carries_every_persistence_store_attribute(home: Path):
         store.require_open()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace or move a file the store holds open")
 def test_a_reader_and_a_writer_on_one_store_serve_the_same_store(home: Path, tmp_path: Path):
     scope = _scope(home)
     writer = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})

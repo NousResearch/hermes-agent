@@ -331,6 +331,77 @@ def test_counts_and_census(store: Any):
 # ------------------------------------------------------------------ deletion delegates to the shared delete engine
 
 
+def test_a_deleted_chat_leaves_none_of_its_text_in_receipts_results_or_prompts(store: Any):
+    """A rewind receipt quotes the message taken back, a settled turn result holds a transcript copy (inline or
+    spilled), and a prompt can quote the user; what an exact retry needs stays."""
+    from persistence.sqlite_v2.authority._admissions_rows import encode_result, load_result
+    from persistence.sqlite_v2.conversation._payloads import _PUT
+
+    s = store.sessions
+    for name, prompt in (("gone", "only gone's prompt"), ("sibling", "a shared prompt"), ("kept", "a shared prompt")):
+        s.create(new(name, system_prompt=prompt))
+    s.update_system_prompt(sid("gone"), "a shared prompt")
+    history = [{"role": "user", "content": "private ask"}, {"role": "assistant", "content": "the reply"}]
+    result = json.dumps(encode_result({"result": {"final_response": "the reply", "messages": history,
+                                                  "last_reasoning": "private thought", "completed": True}, "usage": {}}))
+    spilled = hashlib.sha256(result.encode()).hexdigest()
+    store.holder().write(lambda conn: conn.execute(_PUT, (spilled, len(result), "application/json", result.encode(), 1.0)),
+                         file="payloads")
+    rewind = json.dumps({"session_id": "gone", "revision": 3, "target_message": {"session_id": "gone", "content": "private ask"}})
+    rename = json.dumps({"session_id": "kept", "title": "Kept title"})
+
+    def seed(conn: Any) -> None:
+        for ordinal, (text, sha) in enumerate(((result, None), (None, spilled)), 1):
+            conn.execute("INSERT INTO turns(id, session_id, ordinal, principal_id, request_id, intent, status, outcome, "
+                         "payload_json, payload_digest, admitted_at, settled_at, result_text, result_sha256) "
+                         "VALUES (?, 'gone', ?, 'p', ?, 'queue', 'terminal', 'completed', '{}', 'd', 1, 2, ?, ?)",
+                         (f"t{ordinal}", ordinal, f"r{ordinal}", text, sha))
+        for name, body in (("gone", rewind), ("kept", rename)):
+            conn.execute(f"INSERT INTO receipts(key, kind, session_id, digest, result_json, created_at, {TYPED}) "
+                         f"VALUES (?, 'mutation', ?, 'digest', ?, 1, {TYPED_SLOTS})",
+                         (f"m-{name}", name, body, *receipt_typed_text(body)))
+    store.holder().write(seed)
+    assert s.delete(sid("gone"), media_root="") == ("gone",)
+    stored = dict(raw(store, "SELECT key, result_json FROM receipts WHERE kind IN ('mutation', 'turn_tombstone')"))
+    assert "private" not in "".join(stored.values())
+    assert json.loads(stored["m-gone"]) == {"session_id": "gone", "revision": 3, "target_message": None}
+    assert stored["m-kept"] == rename
+    assert raw(store, f"SELECT {TYPED} FROM receipts WHERE key = 'm-gone'") == [receipt_typed_text(stored["m-gone"])]
+    for turn in ("t1", "t2"):
+        tomb = json.loads(stored[f"turn_tombstone:{turn}"])
+        assert tomb["result_sha256"] is None
+        assert load_result(tomb["result_text"])["result"] == {"final_response": "the reply", "messages": [], "completed": True}
+    assert raw(store, "SELECT system_prompt FROM prefix_prompts") == [("a shared prompt",)]
+    s.delete_many([sid("sibling"), sid("kept")], media_root="")
+    assert raw(store, "SELECT (SELECT COUNT(*) FROM prefixes), (SELECT COUNT(*) FROM prefix_prompts)") == [(0, 0)]
+
+
+def test_a_sweep_never_lets_a_generated_ids_retirement_expire(store: Any):
+    """The search for a generated conversation's live session stops at the first id that is not retired, so the ids of
+    an agent-to-agent, Bot Chat, header-less API or hosted-room conversation stay retired; any other swept id expires."""
+    s = store.sessions
+    api = "api-" + "0" * 16
+    for name, source in (("a2a-1", "local"), ("a2a-2", "local"), ("bot", "local"), ("plain", "local"),
+                         ("room", "bot_room"), (api, "api_server"), ("api-named", "api_server"), ("cli-1", "cli")):
+        s.create(new(name, source))
+        s.end(sid(name), "agent_close")
+
+    def seed(conn: Any) -> None:
+        for owner, request, lineage in (("a2a-1", "a2a:" + "0" * 64, ["a2a-1", "a2a-2"]), ("bot", "bot-chat:x", None),
+                                        ("plain", "client-request", None)):
+            body = {"session_id": owner, "request_id": request, "entry": {"session_id": (lineage or [owner])[-1]}}
+            if lineage:
+                body["lineage"] = lineage
+            text = json.dumps(body)
+            conn.execute(f"INSERT INTO receipts(key, kind, session_id, request_id, result_json, created_at, {TYPED}) "
+                         f"VALUES (?, 'create', ?, ?, ?, 1, {TYPED_SLOTS})",
+                         (f"create:{owner}", owner, request, text, *receipt_typed_text(text)))
+    store.holder().write(seed)
+    assert len(s.delete_empty(media_root="")) == 8
+    fences = dict(raw(store, "SELECT session_id, expiring FROM receipts WHERE kind = 'retired_session'"))
+    assert fences == {"a2a-1": 0, "a2a-2": 0, "bot": 0, "room": 0, api: 0, "plain": 1, "api-named": 1, "cli-1": 1}
+
+
 def test_delete_runs_the_engine_inside_its_open_transaction_and_purges_after_commit(store: Any,
                                                                                     monkeypatch: pytest.MonkeyPatch):
     calls: list[tuple] = []
@@ -1221,3 +1292,18 @@ def test_folded_listing_keeps_subagents_and_search_keeps_launched_turn_stubs(sto
         skip_launch_stubs=True, window=SessionWindow(limit=1),
     )]
     assert resumed == ["launched"]
+
+
+@pytest.mark.parametrize("marker, kind", [("_reset_from", "reset"), ("_branched_from", "branch"),
+                                          ("_delegate_from", "delegation")])
+def test_a_child_named_only_by_its_config_marker_is_no_continuation(store: Any, marker: str, kind: str):
+    """The gateway's /new, a TUI or CLI branch and an in-process sub-agent pass the marker and no ``lineage_kind``."""
+    from persistence.conversation.messages import TranscriptRead
+
+    store.sessions.create(new("parent"))
+    store.messages.append(sid("parent"), NewMessage("user", "the parent's message"))
+    store.sessions.create(new("child", parent_session_id=sid("parent"), model_config={marker: "parent"}))
+    assert raw(store, "SELECT kind FROM links WHERE session_id = 'child'") == [(kind,)]
+    assert store.messages.read_transcript(sid("child"), TranscriptRead(include_lineage=True)) == ()
+    removed = store.sessions.delete(sid("parent"), refuse_guarded=True, media_root="")
+    assert set(removed) == ({"parent", "child"} if kind == "delegation" else {"parent"})

@@ -50,7 +50,9 @@ __all__ = [
     "drain_before_read",
     "effective_config_text",
     "live_counts",
+    "load_now",
     "load_texts",
+    "record_source",
     "marker",
     "read_rows",
     "same_json",
@@ -821,6 +823,34 @@ def projected_revisions(holder: Any, root: Row, tip: Row) -> Callable[[], dict[s
             rewinds, revised = rd.execute(_PROJECTED_REWINDS, (root["sid"], tip["sid"])).fetchone()
         return {"rewind_count": int(rewinds or 0), "transcript_revision": int(revised or 0)}
     return revisions
+
+
+class _LentReader:
+    """The read side of a read-only holder, over the one connection a listing already holds."""
+
+    read_only = True
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    @contextmanager
+    def read(self, *, snapshot: bool = False) -> Iterator[Any]:
+        yield self._conn
+
+
+def record_source(holder: Any, conn: Any) -> Any:
+    """What a listing's records load from: a writable holder on first access; a read-only store's ``conn``, before the
+    listing returns (:func:`load_now`)."""
+    return _LentReader(conn) if holder.read_only else holder
+
+
+def load_now(source: Any, records: Sequence[SessionRecord]) -> None:
+    """Load every value ``records`` would read from a read-only store later (one field per group): callers use a
+    reader's records after they close it."""
+    if source.read_only:
+        for record in records:
+            for name in (COUNT_FIELDS[0], USAGE_FIELDS[0], REVISION_FIELDS[0], "system_prompt"):
+                getattr(record, name)
 
 
 def totals_loader(holder: Any, row: Row, *, conn: Any = None) -> TotalsLoader:

@@ -8,7 +8,8 @@ every id of the store (``sessions.catalog``: the listings, counts and sweeps), f
 one statement per hop and a listing reads the store once, never one statement per session.
 
 The edges, evaluated when read as the contract defines them: a child *continues* its parent over a compression edge
-when the parent ended by compression and the child carries no branch, delegate or reset marker and is no ``tool`` row.
+when the parent ended by compression and the child carries no branch, delegate or reset marker naming it and is no
+``tool`` row.
 
 The node row keeps the cells a folded segment once filled (``seg``, ``first_seq``, ``next_start``, ``next_seq``,
 ``prev_segment``, ``link_from_segment``) as constants (NULL, 1, NULL, NULL, NULL, NULL), so every reader of a node keeps
@@ -82,10 +83,20 @@ _NEWEST = f"""
        AND t.kind IN {_MSG} AND t.created_at BETWEEN 0 AND {_EPOCH_MAX}),
     CASE WHEN ru.last_msg_at BETWEEN 0 AND {_EPOCH_MAX} THEN ru.last_msg_at END"""
 
-# The ``min_message_count`` probe: whether the node holds at least ?2 message entries (a walk of ?2 entries at most).
+# The resume descent's probe: whether the node holds at least ?2 message entries, live or not (a walk of ?2 entries).
 _HAS_MIN = f"""
     CASE WHEN ?2 > 0 THEN (SELECT 1 FROM messages c WHERE c.session_id = q.sid AND c.seq < {_SEQ_END}
         AND c.kind IN {_MSG} ORDER BY c.seq LIMIT 1 OFFSET MAX(?2 - 1, 0)) IS NOT NULL ELSE 1 END"""
+
+# The ``min_message_count`` probe of every other node read: whether at least ?2 of them are live (no later compaction,
+# prune or rewind covers them), newest first: a chat whose messages were all undone is below a minimum of one.
+_HAS_LIVE = f"""
+    CASE WHEN ?2 > 0 THEN (SELECT 1 FROM messages c WHERE c.session_id = q.sid AND c.seq < {_SEQ_END}
+        AND c.kind IN {_MSG} AND NOT EXISTS (
+            SELECT 1 FROM messages v INDEXED BY messages_edits_seq
+            WHERE v.session_id = q.sid AND v.kind != 'message' AND v.kind IN ('compaction','prune','rewind')
+              AND v.seq > c.seq AND c.seq BETWEEN v.from_seq AND v.to_seq)
+        ORDER BY c.seq DESC LIMIT 1 OFFSET MAX(?2 - 1, 0)) IS NOT NULL ELSE 1 END"""
 
 
 def _node_statement(name: str, targets: str, *, reason: str, expect: str, rollup: bool = True,
@@ -99,7 +110,7 @@ def _node_statement(name: str, targets: str, *, reason: str, expect: str, rollup
     return sql_registry.declare(
         name, "user read",
         f"""WITH {ctes}q({', '.join(NODE_COLUMNS[:-4])}) AS MATERIALIZED (SELECT {_NODE_SELECT} FROM {source} {_NODE_JOINS})
-        SELECT q.*, {_NEWEST}, {_HAS_MIN}, {walk_key}
+        SELECT q.*, {_NEWEST}, {_HAS_LIVE}, {walk_key}
         FROM q {joined}""",
         reason=reason, expect=expect,
     )
@@ -141,7 +152,7 @@ _G_RECENT = f"""rs(m, r, f) AS (SELECT COALESCE(MAX(msg_through), 0), COALESCE(M
         UNION ALL
         SELECT id, created_at FROM sessions INDEXED BY sessions_created WHERE created_at > (SELECT f FROM rs)),
     top(sid, at) AS (SELECT r.session_id, r.last_activity_at FROM pj.session_rollup r INDEXED BY session_rollup_recent
-                     WHERE (?7 <= 0 OR r.entry_count >= ?7 OR (?7 <= 1 AND {voice_chat_sql('r.session_id')}))
+                     WHERE (?7 <= 0 OR r.live_count >= ?7 OR (?7 <= 1 AND {voice_chat_sql('r.session_id')}))
                        AND (?8 IS NULL OR ((r.last_activity_at < ?8 OR (r.last_activity_at = ?8 AND r.session_id > ?9))
                             AND NOT EXISTS (SELECT 1 FROM tail tt WHERE tt.sid = r.session_id
                                             AND (tt.at > ?8 OR (tt.at = ?8 AND tt.sid <= ?9)))))
@@ -160,8 +171,8 @@ _G_RECENT = f"""rs(m, r, f) AS (SELECT COALESCE(MAX(msg_through), 0), COALESCE(M
     """ + _G_FROM_T
 
 
-def is_voice_chat(node: Node) -> bool:
-    """``voice_chat_sql`` on a node's config: ``_voice_chat`` is JSON true or the number 1."""
+def is_voice_chat(node: Node | Row) -> bool:
+    """``voice_chat_sql`` on a node's or row's config: ``_voice_chat`` is JSON true or the number 1."""
     value = node.config.get("_voice_chat")
     return value is True or (isinstance(value, (int, float)) and not isinstance(value, bool) and value == 1)
 
@@ -632,10 +643,9 @@ class Graph:
         return self._children
 
     def continued_parent(self, node: Optional[Node]) -> Optional[str]:
-        """The parent ``node`` continues over a compression edge, else None."""
-        if node is None or not node.parent_id or node.source == "tool":
-            return None
-        if node.has_any_fork_marker():
+        """The parent ``node`` continues over a compression edge, else None. A fork marker counts only when it names
+        that parent: the continuation of a branch carries the branch's marker, which names an older session."""
+        if node is None or not node.parent_id or node.is_fork_of_parent(include_reset=True):
             return None
         parent = self.get(node.parent_id)
         if parent is None or parent.end_reason != END_REASON_COMPRESSION:

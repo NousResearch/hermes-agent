@@ -274,8 +274,9 @@ def load_items(conn: Any, session_id: str, *, view: str, latest: bool = False, a
         rows = load_page(conn, session_id, view=view, latest=latest, after=after, limit=want, offset=skipped,
                          full=full, cursor_id=cursor_id, cursor_pos=cursor_pos)[0]
     truncated = want >= 0 and len(rows) >= want
-    near = rows[-1].seq if latest else rows[0].seq     # the loaded edge next to the skipped entries
-    far = rows[0].seq if latest else rows[-1].seq
+    if rows:
+        near = rows[-1].seq if latest else rows[0].seq     # the loaded edge next to the skipped entries
+        far = rows[0].seq if latest else rows[-1].seq
     if not rows:
         placed, before = ([] if skipped else in_range), 0
     elif latest:
@@ -497,23 +498,29 @@ def later_prompts(conn: Any, session_id: str, message_id: int, *, limit: int) ->
         size = min(size * 2, 64)
 
 
-def read_timeline(conn: Any, session_id: str, *, limit: int, after_row_id: int) -> SessionTimeline:
-    """See ``MessageRepository.read_session_timeline``: the lineage's shown user rows only (their inline text), the
-    prompts among them counted for the total and paged from the cursor."""
-    _resolved, chain = _resume_chain(conn, session_id)
-    users = [row for sid in chain for row in load_page(conn, sid, view="display", full=False, role="user")[0]]
+def read_timeline(conn: Any, chain: Sequence[str], *, limit: int, after_row_id: int,
+                  carried: Optional[tuple[list[Row], dict[int, int]]] = None) -> SessionTimeline:
+    """See ``MessageRepository.read_session_timeline``: the shown user rows of the lineage ``chain`` (their inline
+    text), the prompts among them counted for the total and paged from the cursor. ``carried`` holds the deduped rows of
+    a lineage whose segments carry copies, with each one's first durable row id (its cursor)."""
+    if carried is not None:
+        users, first_ids = carried
+    else:
+        users = [row for sid in chain for row in load_page(conn, sid, view="display", full=False, role="user")[0]]
+        first_ids = {}
     prompts = [(row, preview) for row in users if (preview := prompt_preview(row))]
     total = len(prompts)
     start = 0
     if after_row_id:
-        start = next((i + 1 for i, (row, _p) in enumerate(prompts) if row.id == after_row_id), 0)
+        start = next((i + 1 for i, (row, _p) in enumerate(prompts) if first_ids.get(row.id, row.id) == after_row_id), 0)
     window = prompts[start:start + limit + 1]
     has_more = len(window) > limit
     page = window[:limit]
     entries = tuple(TimelineEntry(row_id=MessageId(row.id), preview=preview, timestamp=float(row.cells["timestamp"]))
                     for row, preview in page)
-    return SessionTimeline(entries=entries, limit=limit, after_row_id=after_row_id, returned=len(entries),
-                           total=total, has_more=has_more, next_cursor=page[-1][0].id if has_more and page else None)
+    last = page[-1][0].id if has_more and page else None
+    return SessionTimeline(entries=entries, limit=limit, after_row_id=after_row_id, returned=len(entries), total=total,
+                           has_more=has_more, next_cursor=None if last is None else first_ids.get(last, last))
 
 
 def read_prompt_page(conn: Any, session_id: str, row_id: int, *, limit: int, preview: Optional[int],

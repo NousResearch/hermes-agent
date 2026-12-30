@@ -2,8 +2,9 @@
 
 A session id resolves through ``sessions`` alone. A session's lineage is its continuation chain
 (``links.kind = 'continuation'``): the ancestors it continues, itself, and the descendants that continue it (each
-session's oldest continuation child), oldest first. Compression no longer starts a session, so the chain is short;
-both walks are recursive CTEs over the ``links`` primary key and ``links_from``, capped at :data:`MAX_DEPTH` hops.
+session's oldest continuation child), oldest first. Compression no longer starts a session, but a chat an older release
+compressed is a chain of up to a few hundred; both walks are recursive CTEs over the ``links`` primary key and
+``links_from``, capped at :data:`MAX_DEPTH` hops.
 Every repository resolves ids and lineages through these two functions only.
 """
 
@@ -15,8 +16,9 @@ from . import sql_registry
 
 __all__ = ["MAX_DEPTH", "lineage_session_ids", "resolve_session_id"]
 
-#: Hops either walk follows at most; a deeper chain is cut there (a cycle can never loop).
-MAX_DEPTH = 64
+#: Hops any walk of a chain follows at most (the current store's bound); it ends a malformed cycle. Real chains of about
+#: 180 sessions exist, and one cut short has the wrong root: its turn lease is then taken under two keys.
+MAX_DEPTH = 1000
 
 _RESOLVE = sql_registry.declare(
     "lineage.resolve", "hot read",

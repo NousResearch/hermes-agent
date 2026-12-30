@@ -146,13 +146,13 @@ _OWNER_ROWS = sql_registry.declare(
     f"""WITH r(v) AS MATERIALIZED (SELECT :sid)
 SELECT m.id, m.seq FROM messages m CROSS JOIN parts p ON p.message_id = m.id AND p.ordinal = 7
 LEFT JOIN pl.payloads pl ON pl.sha256 = p.blob_sha256
-WHERE m.session_id = (SELECT v FROM r) AND m.kind = 'message' AND m.role = 'user' AND {_OWNER_META}
+WHERE m.session_id = (SELECT v FROM r) AND m.kind IN ('message', 'compaction') AND m.role = 'user' AND {_OWNER_META}
 UNION
 SELECT t.id, t.seq FROM messages e INDEXED BY messages_edits
 CROSS JOIN parts p ON p.message_id = e.id AND p.ordinal = 7
 LEFT JOIN pl.payloads pl ON pl.sha256 = p.blob_sha256
 CROSS JOIN messages t ON t.session_id = e.session_id AND t.seq = e.to_seq
-WHERE e.session_id = (SELECT v FROM r) AND e.kind != 'message' AND e.kind = 'edit' AND t.kind = 'message'
+WHERE e.session_id = (SELECT v FROM r) AND e.kind != 'message' AND e.kind = 'edit' AND t.kind IN ('message', 'compaction')
   AND t.role = 'user'
   AND {_OWNER_META}
 ORDER BY 2 DESC""",

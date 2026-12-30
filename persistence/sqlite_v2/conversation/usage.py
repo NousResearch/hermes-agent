@@ -45,8 +45,8 @@ ROUTE_ROW = """(SELECT u.id FROM usage u WHERE u.session_id = s.id
 
 #: Per-session facts as correlated expressions over ``s`` (a ``sessions`` row): its model (its newest prefix entry's,
 #: else its newest main-loop call's), billing provider (newest ``route`` entry or main-loop call naming one; a reader of
-#: the base URL too joins :data:`ROUTE_ROW` instead), billing mode, and its message and tool-call counts (the rollup row
-#: when folded, else its entries). The billing mode is the session's own as stored: its newest ``route`` entry carrying
+#: the base URL too joins :data:`ROUTE_ROW` instead), billing mode, and its live message and tool-call counts (exact: the
+#: rollup row only while it covers the whole log). The billing mode is the session's own as stored: its newest ``route`` entry carrying
 #: one (``''`` included, as set), else its newest main-loop call carrying a non-empty one. A migrated attribution row
 #: holds ``''`` for a mode its session never had (legacy's ``session_model_usage`` stores unset as ``''``), and the
 #: call path never writes ``''`` itself, so a call's ``''`` is no mode. The write paths resolve a session's current mode
@@ -63,11 +63,8 @@ SESSION_FACTS = {
     "billing_mode": """(SELECT u.billing_mode FROM usage u WHERE u.session_id = s.id
          AND u.entry IN ('route', 'call') AND u.task = '' AND u.billing_mode IS NOT NULL
          AND (u.entry = 'route' OR u.billing_mode != '') ORDER BY u.id DESC LIMIT 1)""",
-    "message_count": f"""COALESCE((SELECT r.live_count FROM pj.session_rollup r WHERE r.session_id = s.id),
-        (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.kind IN {_MSG}))""",
-    "tool_call_count": f"""COALESCE((SELECT r.tool_call_count FROM pj.session_rollup r WHERE r.session_id = s.id),
-        (SELECT COUNT(*) FROM messages m CROSS JOIN parts p ON p.message_id = m.id AND p.kind = 'tool_call'
-         WHERE m.session_id = s.id AND m.kind IN {_MSG}))""",
+    "message_count": rollup.LIVE_COUNT_FACT,
+    "tool_call_count": rollup.CALL_COUNT_FACT,
 }
 
 #: The session's ledger sum of ``{col}`` since its latest ``absolute`` baseline (``call`` and ``absolute`` entries).
@@ -215,15 +212,15 @@ WHERE NOT EXISTS (SELECT 1 FROM links k WHERE k.session_id = s.id AND k.from_ses
   AND (:archived OR NOT EXISTS (SELECT 1 FROM session_views v WHERE v.session_id = s.id
                                 AND v.principal_id = s.owner_principal_id AND v.archived IS NOT NULL))
   AND (:floor = 0 OR (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.kind IN {_MSG}
+                        AND NOT EXISTS (SELECT 1 FROM messages c INDEXED BY messages_edits_seq
+                                        WHERE c.session_id = s.id AND c.kind != 'message'
+                                          AND c.kind IN ('compaction','prune','rewind')
+                                          AND c.seq > m.seq AND m.seq BETWEEN c.from_seq AND c.to_seq)
                       LIMIT 1 OFFSET :floor - 1) IS NOT NULL)""",
-    reason="totals for a non-default filter, or before the rollup job first folded: every root session (O(sessions), "
+    reason="the store-wide totals: every root session (O(sessions), "
            "the analytics class), each its own usage_session and log ranges; the message floor stops at the floor's "
            "entry",
     expect="SCAN s",
-)
-_FOLDED_TOTALS = sql_registry.declare(
-    "usage.totals.folded", "user read",
-    "SELECT total_tokens, total_cost_usd FROM pj.rollup_state WHERE singleton = 1 AND folded_at > 0",
 )
 _CLOCK = sql_registry.declare(
     "usage.clock.read", "hot read",
@@ -460,15 +457,10 @@ class SQLiteV2UsageRepository:
                           api_call_count=int(calls or 0))
 
     def usage_totals(self, query: UsageTotalsQuery = UsageTotalsQuery()) -> UsageTotals:
-        # The default filter reads the totals the rollup job folded into rollup_state (minutes stale, one row); a
-        # store never folded, or another filter, sums the root sessions' ledgers.
+        # Always the ledgers: totals folded minutes ago still count a chat archived or deleted since.
         with translated(), self._store.holder().read() as conn:
-            folded = conn.execute(_FOLDED_TOTALS).fetchone() if query == UsageTotalsQuery() else None
-            if folded is not None:
-                tokens, cost = folded
-            else:
-                tokens, cost = conn.execute(_TOTALS, {"archived": 1 if query.include_archived else 0,
-                                                      "floor": int(query.min_message_count)}).fetchone()
+            tokens, cost = conn.execute(_TOTALS, {"archived": 1 if query.include_archived else 0,
+                                                  "floor": int(query.min_message_count)}).fetchone()
         return UsageTotals(tokens=int(tokens or 0), cost_usd=float(cost or 0.0))
 
     def auxiliary_usage_by_task(self, session_id: SessionId) -> Mapping[str, AuxiliaryTaskUsage]:

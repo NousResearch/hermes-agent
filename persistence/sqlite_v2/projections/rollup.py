@@ -17,7 +17,7 @@ every ``call`` entry after it (``aux`` and ``route`` entries never count); the b
 and each cost label the latest call's that carried one. A cost stays None until a counted entry carried one (the row
 stores 0 for both, so a folded 0 asks the ledger which it was).
 
-Previews: the first user entry's first text part, cut to :data:`PREVIEW_CHARS` characters. The row keeps the seq of that
+Previews: the first shown user entry's first text part, cut to :data:`PREVIEW_CHARS` characters. The row keeps the seq of that
 entry (``first_user_seq``) and a preview is read through it, so a redacted body is never served from the rollup.
 
 The fold (``fold_now``, the job runner's, DESIGN.md section 1.8) reads one state.db snapshot, visits the sessions the
@@ -43,6 +43,7 @@ from typing import Any, Iterable, Optional, Sequence
 from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
 
 from .. import sql_registry
+from ..conversation._parts import DISPLAY_KIND_SLOT
 
 __all__ = [
     "FOLD_CHUNK", "PREVIEW_CHARS", "RECONCILE_CHUNK", "SessionTotals", "fold_now", "read_batch_previews",
@@ -273,22 +274,44 @@ _EDITS = sql_registry.declare(
     WHERE session_id = ?1 AND kind != 'message' AND (kind IN {_COVERS} OR edit_op IN {_REWRITES})""",
 )
 
+
+
+def _entry_calls(sid: str) -> str:
+    """The tool calls of message entry ``m`` of session ``sid``: its latest rewriting edit's when one replaced its
+    parts, else its own."""
+    return f"""(SELECT COUNT(*) FROM parts p WHERE p.kind = 'tool_call' AND p.message_id = COALESCE(
+                   (SELECT e.id FROM messages e INDEXED BY messages_edit_target
+                    WHERE e.session_id = {sid} AND e.kind = 'edit' AND e.to_seq = m.seq
+                      AND (e.edit_op = 'prune_rewrite'
+                           OR (e.edit_op IN ('content', 'api_content') AND EXISTS (
+                               SELECT 1 FROM messages rc INDEXED BY messages_edits_seq
+                               WHERE rc.session_id = {sid} AND rc.kind != 'message' AND rc.kind = 'edit'
+                                 AND rc.edit_op = 'recount' AND rc.seq > e.seq)))
+                    ORDER BY e.seq DESC LIMIT 1),
+                   m.id))"""
+
+
+def _count_fact(column: str, value: str) -> str:
+    """A count of :func:`read_session_counts` as a correlated expression over ``s`` (a ``sessions`` row): the rollup
+    row's ``column`` when the log holds nothing past the row, else ``value`` over the session's live entries."""
+    return f"""COALESCE(
+        (SELECT r.{column} FROM pj.session_rollup r WHERE r.session_id = s.id AND NOT EXISTS (
+            SELECT 1 FROM messages t WHERE t.session_id = s.id AND t.seq > r.head_seq)),
+        (SELECT {value} FROM messages m WHERE m.session_id = s.id AND m.kind IN {_MSG} AND NOT EXISTS (
+            SELECT 1 FROM messages c INDEXED BY messages_edits_seq
+            WHERE c.session_id = s.id AND c.kind != 'message' AND c.kind IN {_COVERS}
+              AND c.seq > m.seq AND m.seq BETWEEN c.from_seq AND c.to_seq)))"""
+
+
+LIVE_COUNT_FACT = _count_fact("live_count", "COUNT(*)")
+CALL_COUNT_FACT = _count_fact("tool_call_count", f"COALESCE(SUM({_entry_calls('s.id')}), 0)")
+
 #: ?2 is a JSON array of ``[channel, lo, hi, sign]``: channel 0 counts live entries and their tool calls, channel 1
 #: entries only; each range adds (sign 1) or subtracts (sign -1) the message entries of seqs lo..hi.
 _WALK = sql_registry.declare(
     "p3.walk", "user read",
     f"""SELECT json_extract(w.value, '$[0]'), SUM(json_extract(w.value, '$[3]')),
-           SUM(CASE WHEN json_extract(w.value, '$[0]') = 0 THEN json_extract(w.value, '$[3]') * (
-               SELECT COUNT(*) FROM parts p WHERE p.kind = 'tool_call' AND p.message_id = COALESCE(
-                   (SELECT e.id FROM messages e INDEXED BY messages_edit_target
-                    WHERE e.session_id = ?1 AND e.kind = 'edit' AND e.to_seq = m.seq
-                      AND (e.edit_op = 'prune_rewrite'
-                           OR (e.edit_op IN ('content', 'api_content') AND EXISTS (
-                               SELECT 1 FROM messages rc INDEXED BY messages_edits_seq
-                               WHERE rc.session_id = ?1 AND rc.kind != 'message' AND rc.kind = 'edit'
-                                 AND rc.edit_op = 'recount' AND rc.seq > e.seq)))
-                    ORDER BY e.seq DESC LIMIT 1),
-                   m.id)) ELSE 0 END)
+           SUM(CASE WHEN json_extract(w.value, '$[0]') = 0 THEN json_extract(w.value, '$[3]') * {_entry_calls('?1')} ELSE 0 END)
     FROM json_each(?2) w
     CROSS JOIN messages m ON m.session_id = ?1
         AND m.seq BETWEEN json_extract(w.value, '$[1]') AND json_extract(w.value, '$[2]')
@@ -332,6 +355,9 @@ _CACHE_FULL = sql_registry.declare(
 
 # ------------------------------------------------------------------ previews
 
+#: Message ``m`` is shown to the user: a hidden one (an onboarding prompt) is written for the model only.
+PREVIEW_SHOWN = f"""NOT EXISTS (SELECT 1 FROM parts h WHERE h.message_id = m.id AND h.ordinal = {DISPLAY_KIND_SLOT}
+                           AND h.body = 'hidden')"""
 #: The entry whose parts a preview reads for the message ``m``: its newest ``content`` edit, which rewrote what the
 #: user's message says, else the message itself (main fe933998a32: a listing previews the edited prompt).
 PREVIEW_SOURCE = """COALESCE((SELECT e.id FROM messages e INDEXED BY messages_edit_target
@@ -343,7 +369,7 @@ _PREVIEW_AT = f"""(SELECT substr(p.body, 1, {PREVIEW_CHARS}) FROM messages m
 _PREVIEW_FIND = f"""(SELECT substr(p.body, 1, {PREVIEW_CHARS}) FROM messages m
          CROSS JOIN parts p ON p.message_id = {PREVIEW_SOURCE}
          WHERE m.session_id = j.value AND m.seq > COALESCE(r.head_seq, 0) AND m.kind = 'message' AND m.role = 'user'
-           AND p.kind = 'text' ORDER BY m.seq, p.ordinal LIMIT 1)"""
+           AND p.kind = 'text' AND {PREVIEW_SHOWN} ORDER BY m.seq, p.ordinal LIMIT 1)"""
 _PREVIEWS = sql_registry.declare(
     "rollup.previews", "user read",
     f"""SELECT j.value, CASE WHEN r.first_user_seq IS NOT NULL THEN {_PREVIEW_AT} ELSE {_PREVIEW_FIND} END
@@ -355,8 +381,9 @@ _PREVIEWS = sql_registry.declare(
 )
 _FIRST_USER = sql_registry.declare(
     "rollup.fold.first_user", "maintenance",
-    """SELECT m.seq FROM messages m CROSS JOIN parts p ON p.message_id = m.id
+    f"""SELECT m.seq FROM messages m CROSS JOIN parts p ON p.message_id = m.id
     WHERE m.session_id = ?1 AND m.seq > ?2 AND m.kind = 'message' AND m.role = 'user' AND p.kind = 'text'
+      AND {PREVIEW_SHOWN}
     ORDER BY m.seq, p.ordinal LIMIT 1""",
 )
 

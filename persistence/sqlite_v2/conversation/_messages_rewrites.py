@@ -24,7 +24,7 @@ from persistence import (
 )
 from persistence.conversation.messages import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, HeldMessage, MarkerPurgeReport, NewMessage,
-    PrunedRowChange, PruneRewriteResult, ReplaceMode, ReplaceResult, RowStamp,
+    PrunedRowChange, PruneRewriteResult, Reaction, ReplaceMode, ReplaceResult, RowStamp,
 )
 from persistence.core.canonical import canonical_json
 from process_identity import holder_process_is_dead
@@ -36,7 +36,7 @@ from session_rules.turns import (
 
 from .. import sql_registry
 from ..housekeeping.projections_maint import bump_session_projection_revision
-from ._messages_append import encode
+from ._messages_append import drop_shadowed_checkpoints, encode
 from ._messages_edits import _REACT, _TAKE, queue_purge
 from ._messages_edits import _current as current_reactions
 from ._messages_log import append_edit, fence, insert_entries, insert_parts, transcript_write
@@ -51,8 +51,9 @@ from ._session_rows import SIDECAR_CONFIG_KEYS, same_json, sidecars_of
 from ._session_writes import prefix_cells, put_prefix_bodies, put_sidecars
 
 __all__ = [
-    "HISTORY_CHANGED", "RewindTargetUnavailableError", "held_mismatches", "plan_from", "plan_rewind", "purge_markers",
-    "replace", "retain_refused", "rewind_result", "rewind_write", "rewrite_pruned", "rewritten_held",
+    "HISTORY_CHANGED", "RewindTargetUnavailableError", "carry_reactions", "held_mismatches", "held_reactions",
+    "plan_from", "plan_rewind", "purge_markers", "replace", "retain_refused", "rewind_result", "rewind_write",
+    "rewrite_pruned", "rewritten_held",
 ]
 
 HISTORY_CHANGED = "session history changed before the rewind could be persisted"
@@ -230,11 +231,27 @@ def _clone(conn: Any, session_id: str, rows: Sequence[Row]) -> None:
                                                      p.effect, p.body, p.blob_sha256) for p in r.parts], {})
                                     for (mid, seq), r in zip(placed, rows)])
     for (mid, _seq), r in zip(placed, rows):
-        if r.reactions:                                  # a clone carries its row's current reactions, seen or not
-            for reaction in current_reactions(conn, r.id):
-                cur = conn.execute(_REACT, (mid, session_id, reaction.author, reaction.emoji, reaction.at))
-                if reaction.seen:
-                    conn.execute(_TAKE, (cur.lastrowid, reaction.at))
+        _put_reactions(conn, session_id, mid, current_reactions(conn, r.id) if r.reactions else ())
+
+
+def _put_reactions(conn: Any, session_id: str, message_id: int, reactions: Sequence[Reaction]) -> None:
+    """Give a copy of a row that row's current ``reactions``, seen or not."""
+    for reaction in reactions:
+        cur = conn.execute(_REACT, (message_id, session_id, reaction.author, reaction.emoji, reaction.at))
+        if reaction.seen:
+            conn.execute(_TAKE, (cur.lastrowid, reaction.at))
+
+
+def held_reactions(conn: Any, rows: Sequence[Row]) -> dict[str, list[Reaction]]:
+    """The current reactions of ``rows`` by message uid: what a write that takes those rows out of the transcript hands
+    to the rows it writes for the same messages (:func:`carry_reactions`). Read before a write that deletes them."""
+    return {r.cells["message_uid"]: found for r in rows if r.reactions and r.cells.get("message_uid")
+            and (found := current_reactions(conn, r.id))}
+
+
+def carry_reactions(conn: Any, session_id: str, held: dict[str, list[Reaction]], written: Sequence[RowStamp]) -> None:
+    for stamp in written:
+        _put_reactions(conn, session_id, int(stamp.id), held.pop(stamp.message_uid, ()))
 
 
 def _patch_config(conn: Any, session_id: str, patch: Mapping[str, Any], cause: str, now: float, *,
@@ -378,9 +395,9 @@ def _rewind_in(conn: Any, holder: Any, session_id: str, target_id: int, *,
     fill(holder, [target])
     _handoff, live = split_user_originated_turn({"role": "user", "content": target.cells["content"],
                                                  "display_metadata": target.display_metadata()})
-    if live is None:
+    if live is None and not keep_target:
         raise ValueError("rewind target is not a user-originated turn")
-    live_content = live.get("content")
+    live_content = None if live is None else live.get("content")
     if isinstance(live_content, str):
         live_content = sanitize_context(live_content).strip()
     if expected_content is not None and live_content != expected_content:
@@ -533,6 +550,7 @@ def replace(holder: Any, raw_id: str, messages: Sequence[NewMessage], mode: Repl
                 _cover_runs(conn, session_id, rows, {r.id for r in rows
                                                      if r.visibility is RowVisibility.COMPACTION_ARCHIVED}, "prune", now)
         else:
+            fill(holder, active[:len(messages)])               # a spilled body is compared whole, not by its preview
             while start < min(len(active), len(messages)) and _repeats(active[start], messages[start]):
                 row = active[start]
                 kept.append(RowStamp(id=MessageId(row.id), timestamp=float(row.cells["timestamp"]),
@@ -542,10 +560,13 @@ def replace(holder: Any, raw_id: str, messages: Sequence[NewMessage], mode: Repl
             if kept:
                 conn.execute(_RECOUNT, (session_id, now))
                 bump_session_projection_revision(conn)
+        reactions = held_reactions(conn, active[start:])
         if deleted:
             conn.execute(_DELETE, (session_id, json.dumps(deleted)))
             bump_session_projection_revision(conn)
         stamps = _insert(conn, session_id, messages[start:], uids[start:], parts[start:], now)
+        carry_reactions(conn, session_id, reactions, stamps)
+        drop_shadowed_checkpoints(conn, holder, session_id, [(s.id, m) for s, m in zip(stamps, messages[start:])], now)
         return ReplaceResult(rows=tuple(kept + stamps)), deleted
 
     result, deleted = transcript_write(holder, write)
@@ -602,6 +623,8 @@ def rewrite_pruned(holder: Any, raw_id: str, changes: Sequence[PrunedRowChange],
                 row = named[0] if len(named) == 1 else None
             if row is None:
                 raise PruneRowUnresolved(SessionId(raw_id))
+            if held.db_row_snapshot is None:
+                fill(holder, [row])                            # without a version the bodies are compared, whole
             if _rewritten(row, held):
                 raise PruneRowStale(SessionId(raw_id))
             plans.append((row, _changed(change.before, change.replacement)))

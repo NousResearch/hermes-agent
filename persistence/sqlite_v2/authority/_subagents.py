@@ -4,8 +4,8 @@ rows of state.db, each verb one ledger write transaction or one read.
 The record columns are typed; ``record_text`` holds the run record the caller decodes as ``document``. A write whose
 record the caller computed from a row it read applies only while the stored row still equals that row, compared inside
 the write. The parent-supersession check walks the compression chain down to its live tip on the verb's own
-connection. A verb on a profile whose store does not exist creates nothing: reads answer empty, writes answer as a
-write that did nothing.
+connection. A read on a profile whose store does not exist creates nothing and answers empty. A write does nothing when
+the profile's directory is gone, and creates the store in an existing one.
 """
 
 from __future__ import annotations

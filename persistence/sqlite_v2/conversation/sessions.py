@@ -3,7 +3,7 @@
 A write is one ``BEGIN IMMEDIATE`` transaction on state.db (``_session_writes`` says where each fact lands); a read is
 one read connection, in one snapshot where its statements must agree. ``get`` reads one statement (``p1.get.core``)
 and never reads a total: the counts and usage of a record load on first access (``_session_rows.LazySessionRecord``
-through ``projections.rollup``). Listings, counts and sweeps read the store's session graph once (``_session_graph``)
+through ``projections.rollup``), or at once on a read-only store, whose records outlive it. Listings, counts and sweeps read the store's session graph once (``_session_graph``)
 and apply the contract's rules over it, then read the full rows of the ids they return in one statement, never one per
 session.
 
@@ -37,15 +37,15 @@ from persistence.conversation.sessions import (
 
 from .. import sql_registry
 from .._backend import register_repository, translated
-from .._holder import ACTIVITY_WRITE_PATIENCE_S, WRITE_PATIENCE_S
+from .._holder import ACTIVITY_WRITE_PATIENCE_S, TRANSCRIPT_WRITE_PATIENCE_S, WRITE_PATIENCE_S
 from ..housekeeping import delete_engine
 from ..housekeeping.projections_maint import bump_session_projection_revision
 from . import _session_listing as listing
-from ._session_graph import RESET_REASONS, Graph, children_of, last_active, nodes
+from ._session_graph import RESET_REASONS, Graph, children_of, is_voice_chat, last_active, nodes
 from .lineage import restore_turn_clock
 from ._session_handoff import DISPLAY_METADATA_SLOT, PART_TEXT, part_cell
 from ._session_rows import (
-    LATEST_PREFIX, SIDECAR_CONFIG_KEYS, Row, build_record, effective_config_text, read_rows, sidecars_of,
+    LATEST_PREFIX, SIDECAR_CONFIG_KEYS, Row, build_record, effective_config_text, load_now, read_rows, sidecars_of,
     title_source_of, totals_loader,
 )
 from ._session_writes import (
@@ -380,7 +380,10 @@ class SQLiteV2SessionRepository:
             yield conn
 
     def _record(self, row: Row, *, resolve_pin: bool = True) -> SessionRecord:
-        return build_record(row, resolve_pin=resolve_pin, loader=totals_loader(self._holder(), row))
+        holder = self._holder()
+        record = build_record(row, resolve_pin=resolve_pin, loader=totals_loader(holder, row))
+        load_now(holder, [record])
+        return record
 
     @staticmethod
     def _row(conn: Any, session_id: Any, *, texts: bool = True) -> Optional[Row]:
@@ -410,7 +413,7 @@ class SQLiteV2SessionRepository:
             if spec.parent_session_id:
                 stamp_ancestors(conn, str(sid))
             return sid
-        return self._write(write)
+        return self._write(write, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
 
     def create_exclusive(self, session_id: SessionId, *, source: str, model: Optional[str] = None,
                          model_config: Optional[Mapping[str, JsonValue]] = None, system_prompt: Optional[str] = None,
@@ -572,7 +575,7 @@ class SQLiteV2SessionRepository:
 
     def _free_title(self, conn: Any, session_id: str, title: str) -> None:
         """Free ``title`` for ``session_id`` or raise :class:`TitleConflict`: a compression ancestor hands it on, a
-        retired canonical Bot Chat and an ended, empty, visible ghost yield it."""
+        retired canonical Bot Chat and an ended, empty, visible ghost (never a voice-only chat) yield it."""
         holder_id = title_holder(conn, title, excluding=session_id)
         if holder_id is None:
             return
@@ -590,7 +593,7 @@ class SQLiteV2SessionRepository:
                 set_title_cells(conn, holder, None, None)
                 return
         if (holder.effective_end[0] is not None and holder["archived"] is None and not holder["hidden"]
-                and listing.is_message_less(conn, holder)):
+                and listing.is_message_less(conn, holder) and not is_voice_chat(holder)):
             set_title_cells(conn, holder, None, None)
             return
         raise TitleConflict(title, SessionId(holder_id))
@@ -1038,7 +1041,7 @@ class SQLiteV2SessionRepository:
             from .lineage import running_claim_started_at
 
             conn.execute(_CLEAR_LABELS, (sid, time.time(), running_claim_started_at(conn, sid)))
-        self._write(write)
+        self._write(write, patience_s=ACTIVITY_WRITE_PATIENCE_S)
 
     # ── reads ──
 

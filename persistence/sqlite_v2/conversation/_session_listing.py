@@ -1,9 +1,9 @@
 """Listings, counts and multi-row reads of the sqlite-v2 session repository.
 
-Each verb reads the store's session graph once (``sessions.catalog``, narrow rows) and applies the contract's filters,
-orders and lineage rules over it, then reads the full rows of the ids it returns in one statement (``sessions.rows``),
-their previews in one (the rollup module's ``read_batch_previews``) and any branch first messages in one: a constant number of
-statements per call, never one per listed session.
+An unbounded listing reads the store's session graph once (``sessions.catalog``, narrow rows); a bounded one walks
+growing batches of candidates. Each applies the contract's filters, orders and lineage rules, then reads the full rows
+of the ids it returns in one statement (``sessions.rows``), their previews in one and any branch first messages in one,
+never one per listed session.
 """
 
 from __future__ import annotations
@@ -34,11 +34,11 @@ from ..projections import rollup
 from ._session_handoff import CONTENT_SLOT, DISPLAY_METADATA_SLOT, PART_TEXT, SLOT_OF_CELL, SUMMARY_SLOT, part_cell
 from ._session_graph import (
     RESET_REASONS, Graph, Node, _trusted_start, activity_nodes, bounded_nodes, delegate_children, descendant_nodes,
-    is_listable_child, is_voice_chat, newest_prefix, nodes, nodes_since, recency_key, walk_end,
+    is_listable_child, is_voice_chat, newest_prefix, nodes, recency_key, walk_end,
 )
 from ._session_rows import (
-    BOUNDS, SIDECAR_CONFIG_KEYS, ListedPrompts, Row, TotalsLoader, build_record, listed_digests, live_counts, read_rows,
-    projected_revisions, totals_loader,
+    BOUNDS, SIDECAR_CONFIG_KEYS, ListedPrompts, Row, TotalsLoader, build_record, listed_digests, live_counts, load_now,
+    projected_revisions, read_rows, record_source, totals_loader,
 )
 
 if TYPE_CHECKING:
@@ -272,12 +272,6 @@ _CONFIG_KEY_IDS_SIDECARS = sql_registry.declare(
     reason="as sessions.config_key_ids, each probed row also reading its runtime row by primary key",
     expect="sessions_created",
 )
-_ROLLUP_COUNT = sql_registry.declare(
-    "sessions.rollup_count", "user read",
-    "SELECT COALESCE(MAX(session_count), 0), COALESCE(MAX(folded_at), 0) FROM pj.rollup_state",
-    reason="the singleton row of rollup_state (one row by its CHECK)",
-    expect="SCAN pj.rollup_state",
-)
 _RESOLVE_PREFIX = sql_registry.declare(
     "sessions.resolve_prefix", "user read",
     """SELECT id FROM sessions WHERE id >= ?1 AND id < ?2 LIMIT 2""",
@@ -316,6 +310,13 @@ _MESSAGE_LESS = sql_registry.declare(
     "sessions.message_less", "hot read",
     "SELECT NOT EXISTS (SELECT 1 FROM messages WHERE session_id = ?1 AND kind IN ('message','observation','compaction'))",
 )
+_STORED_NONE = sql_registry.declare(
+    "sessions.stored_none", "user read",
+    f"""SELECT COUNT(*) FROM json_each(?1) j
+    WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = j.value AND m.kind IN {_MSG})""",
+    reason="one probe of its log per ended session without a live message (the JSON array)",
+    expect="SCAN j",
+)
 _EMPTY_FACTS = sql_registry.declare(
     "sessions.empty_facts", "user read",
     """SELECT NOT EXISTS (SELECT 1 FROM messages WHERE session_id = ?1 AND kind IN ('message','observation','compaction')),
@@ -349,7 +350,7 @@ def _preview_statement() -> str:
          WHERE m.session_id = j.value AND m.seq = r.first_user_seq AND p.kind = 'text' ORDER BY p.ordinal LIMIT 1)"""
     find = f"""(SELECT {raw} {source}
          WHERE m.session_id = j.value AND m.seq > COALESCE(r.head_seq, 0) AND m.kind = 'message' AND m.role = 'user'
-           AND p.kind = 'text' ORDER BY m.seq, p.ordinal LIMIT 1)"""
+           AND p.kind = 'text' AND {rollup.PREVIEW_SHOWN} ORDER BY m.seq, p.ordinal LIMIT 1)"""
     return f"""SELECT j.value, CASE WHEN r.first_user_seq IS NOT NULL THEN {at} ELSE {find} END
     FROM json_each(?1) j LEFT JOIN pj.session_rollup r ON r.session_id = j.value"""
 
@@ -531,7 +532,7 @@ def _compact(row: Row) -> Row:
 def _entries(repo: SQLiteV2SessionRepository, conn: Any, graph: Graph, picks: Sequence[_Pick], *,
              compact: bool = False, include_preview: bool = True, branches: bool = True) -> list[SessionListEntry]:
     """The listing entries of ``picks``: their rows in one statement, previews in one, branch first messages in one."""
-    holder = repo._holder()
+    holder = record_source(repo._holder(), conn)
     wanted = [p.node.id for p in picks] + [p.surfaced for p in picks if p.surfaced != p.node.id]
     rows = {row["id"]: row for row in read_rows(conn, wanted, listed=True)}
     prompts = ListedPrompts(holder)
@@ -565,6 +566,7 @@ def _entries(repo: SQLiteV2SessionRepository, conn: Any, graph: Graph, picks: Se
             lineage_ids=tuple(SessionId(s) for s in pick.lineage_ids),
             continuation_kind="compression" if pick.root_id else None, compact=compact,
             first_branch_message=firsts.get(pick.node.id)))
+    load_now(holder, [entry.session for entry in out])
     return out
 
 
@@ -853,14 +855,6 @@ def _hidden_counted(query: SessionCountQuery) -> bool:
 
 def count_sessions(repo: SQLiteV2SessionRepository, query: SessionCountQuery) -> int:
     hidden_ok = _hidden_counted(query)
-    if query == SessionCountQuery():
-        # The default filter: the rollup's count plus the sessions created since its fold, admitted the same way.
-        with repo._read() as conn:
-            folded, at = conn.execute(_ROLLUP_COUNT).fetchone()
-            graph = Graph.lazy(conn)
-            tail = nodes_since(conn, at)
-            graph.add(tail)
-            return int(folded) + sum(1 for n in tail if _matches(graph, n, query, False))
     if query.min_message_count > 0:                     # a chain's message counts: the graph walks the catalog
         with repo._read() as conn:
             graph = Graph(conn, min_messages=query.min_message_count)
@@ -907,14 +901,16 @@ def _recency(nodes_: Sequence[Node]) -> list[tuple[Optional[float], Node]]:
 
 def _recency_entries(repo: SQLiteV2SessionRepository, conn: Any,
                      pairs: Sequence[tuple[Optional[float], Node]]) -> tuple[SessionRecencyEntry, ...]:
-    holder = repo._holder()
+    holder = record_source(repo._holder(), conn)
     rows = {row["id"]: row for row in read_rows(conn, [n.id for _, n in pairs], listed=True)}
     prompts = ListedPrompts(holder)
-    return tuple(SessionRecencyEntry(session=build_record(rows[n.id], resolve_pin=False, digests=listed_digests(rows[n.id]),
-                                                          listed_prompt=prompts.of(listed_digests(rows[n.id])[0]),
-                                                          loader=totals_loader(holder, rows[n.id])),
-                                     last_active=last_active)
-                 for last_active, n in pairs if n.id in rows)
+    out = tuple(SessionRecencyEntry(session=build_record(rows[n.id], resolve_pin=False, digests=listed_digests(rows[n.id]),
+                                                         listed_prompt=prompts.of(listed_digests(rows[n.id])[0]),
+                                                         loader=totals_loader(holder, rows[n.id])),
+                                    last_active=last_active)
+                for last_active, n in pairs if n.id in rows)
+    load_now(holder, [entry.session for entry in out])
+    return out
 
 
 def search_sessions(repo: SQLiteV2SessionRepository, *, sources: Optional[Sequence[str]],
@@ -1463,8 +1459,10 @@ def count_empty(conn: Any) -> int:
     kept = set(pinned)
     for sid in pinned:
         kept.update(graph.chain_members(sid))
-    return sum(1 for n in graph.values() if n.id not in kept and n.ended_at is not None and not n.archived
-               and not n["has_min"] and not is_voice_chat(n))
+    empty = [n.id for n in graph.values() if n.id not in kept and n.ended_at is not None and not n.archived
+             and not n["has_min"] and not is_voice_chat(n)]
+    # The sweep deletes only a chat that stores no message, so one whose messages were all undone is not counted.
+    return int(conn.execute(_STORED_NONE, (json.dumps(empty),)).fetchone()[0]) if empty else 0
 
 
 def rows_matching(conn: Any, predicate: Callable[[Node], bool]) -> list[Row]:

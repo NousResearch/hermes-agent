@@ -158,3 +158,23 @@ def test_a_session_build_still_records_the_opt_ins_that_count(build_agent):
             build(label)
             assert blocked(home) == label
         assert len(approvals(home)) == 1
+
+
+def test_a_later_session_build_frees_the_tools_of_a_guard_that_left_the_config(build_agent, monkeypatch):
+    """``dashboard.sessions: legacy``: no gateway re-syncs the hooks of the process's own profile."""
+    monkeypatch.delenv('HERMES_ACCEPT_HOOKS')
+    add_profile, build = build_agent
+    home = add_profile('launch')
+    config = home / 'config.yaml'
+    with_guard = yaml.safe_load(config.read_text(encoding='utf-8'))
+    without = {**with_guard, 'hooks': {}}
+    relaxed = {**with_guard, 'hooks': {'pre_tool_call': [{**with_guard['hooks']['pre_tool_call'][0], 'fail_closed': False}]}}
+    with serving(home):
+        for n, freeing in enumerate((without, relaxed)):
+            config.write_text(yaml.safe_dump(with_guard), encoding='utf-8')
+            build(f'guarded-{n}')
+            assert 'not approved for this profile' in blocked(home)
+            config.write_text(yaml.safe_dump(freeing), encoding='utf-8')
+            build(f'freed-{n}')
+            assert blocked(home) is None
+    assert not (home / 'ran-launch').exists()

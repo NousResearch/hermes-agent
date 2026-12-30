@@ -93,3 +93,54 @@ async def test_consent_change_registers_and_revokes_hook_without_restart(tmp_pat
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions=True)
         shell_hooks.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_guard_removed_from_the_managed_config_frees_its_tools(tmp_path, monkeypatch):
+    """The administrator's config.yaml is part of a home's config, but no file of the home changes with it."""
+    home, managed = tmp_path / ".hermes", tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    shell_hooks.reset_for_tests()
+    (home / "config.yaml").write_text("model: kept\n", encoding="utf-8")
+    guard = f"hooks:\n  pre_tool_call:\n    - command: {tmp_path / 'guard.sh'}\n      fail_closed: true\n"
+    (managed / "config.yaml").write_text(guard, encoding="utf-8")
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=False)
+    runner._served_profile_homes = None
+    try:
+        await runner._sync_hooks_on_consent_change()
+        assert _hooks_in(home) == ["stand-in"]
+        (managed / "config.yaml").write_text("display:\n  compact: true\n", encoding="utf-8")
+        await runner._sync_hooks_on_consent_change()
+        assert _hooks_in(home) == []
+    finally:
+        shell_hooks.reset_for_tests()
+
+
+@pytest.mark.parametrize("read", ["signature", "load"])
+def test_a_home_whose_config_is_unavailable_does_not_stop_the_other_homes(tmp_path, monkeypatch, read):
+    from gateway import run, run_profile_reconcile
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    down, up = tmp_path / "down", tmp_path / "up"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    shell_hooks.reset_for_tests()
+    for home in (down, up):
+        home.mkdir()
+        (home / "config.yaml").write_text("model: kept\n", encoding="utf-8")
+    owner, name = (run_profile_reconcile, "_config_signature") if read == "signature" else (run, "_load_gateway_config")
+    real = getattr(owner, name)
+
+    def unavailable(path):
+        if "down" in path.parts:
+            raise ConfigBackendUnavailable("HTTP 503")
+        return real(path)
+
+    monkeypatch.setattr(owner, name, unavailable)
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=True)
+    assert set(runner._resync_changed_hook_consent([down, up], {})) == {str(up)}
+    shell_hooks.reset_for_tests()

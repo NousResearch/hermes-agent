@@ -42,7 +42,7 @@ _launch_consent: set[tuple[str, str, str]] = set()
 
 _skip_logged: set[tuple[str, str, str]] = set()
 
-# Routed homes (never the process's own) -> the (allowlist, config.yaml) state last synced on delivery.
+# Routed homes (never the process's own) -> the (allowlist, config, managed config, secrets bound) last synced on delivery.
 _armed_homes: dict[str, tuple] = {}
 
 
@@ -176,8 +176,8 @@ def arm_routed_home() -> None:
     """Register the active home's hooks before a delivery through its manager, when that home is not the
     process's own. Startup registers only the launch home, and only the gateway re-syncs the homes it
     serves; any other in-process turn under a routed home (the desktop cron ticker, a pooled backend)
-    would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or a
-    ``config.yaml`` (the home's or the managed one) changes, and on every delivery while a file of the
+    would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or the
+    config (the home's or the managed one) changes, and on every delivery while a file of the
     home cannot be read. Only adds: a process that is not the gateway keeps a removed or revoked hook
     until it restarts, so no half-saved file can take a guard away here."""
     if is_process_home(get_hermes_home()):
@@ -185,11 +185,7 @@ def arm_routed_home() -> None:
     home_key = hermes_home_key()
     # The secret scope: a hook command's ${VAR} may only resolve once the profile's own values are bound.
     managed = get_managed_dir()
-    paths = (allowlist_path(), get_hermes_home() / "config.yaml", managed and managed / "config.yaml")
-    state = (*(_file_state(path) for path in paths), current_secret_scope() is not None)
-    if _armed_homes.get(home_key) == state:
-        return
-    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
     from hermes_cli.config_effective import load_user_config_effective
     complete = True
 
@@ -202,6 +198,11 @@ def arm_routed_home() -> None:
             return load_user_config_effective()
 
     try:
+        # The config backend's version: a remote config changes without touching config.yaml.
+        state = (_file_state(allowlist_path()), config_cache_version_or_none(get_hermes_home() / "config.yaml"),
+                 _file_state(managed and managed / "config.yaml"), current_secret_scope() is not None)
+        if _armed_homes.get(home_key) == state:
+            return
         complete = sync_from_config(load, remove=False) and complete
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- arming never breaks the delivery, and never fails silently
         logger.warning("shell hooks could not be armed for %s; retrying on the next delivery", home_key, exc_info=True)

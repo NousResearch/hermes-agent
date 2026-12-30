@@ -118,9 +118,14 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix
 # values would otherwise leak when a curl command is echoed into tool output.
 SECRET_HEADER_NAME_LIST = ("x-api-key", "x-goog-api-key", "api-key", "apikey", "x-api-token", "x-auth-token", "x-access-token")
-_SECRET_HEADER_NAMES = rf"(?:{'|'.join(SECRET_HEADER_NAME_LIST)})"
+# ``x-<name>-key`` (``x-functions-key``, the ``x-acme-key`` of a self-hosted server). Whole dash segments, so
+# ``x-monkey`` and ``inbox-key`` are no match; the named kinds of key identify a record, not a caller.
+_X_KEY_HEADER_NAME = (r"(?<![A-Za-z0-9_\-])x-(?!(?:[a-z0-9]+-)*(?:cache|foreign|hermes-session|idempotency|partition|primary|public"
+                      r"|routing|sort|surrogate)-key)(?:[a-z0-9]+-)*key")
+_SECRET_HEADER_NAMES = rf"(?:{'|'.join(SECRET_HEADER_NAME_LIST)}|{_X_KEY_HEADER_NAME})"
+# ``5|`` in front is read_file's line number: a quoted header value behind it matched no rule.
 _SECRET_HEADER_LINE_RE = re.compile(
-    rf"(^[ \t]*(?:[<>][ \t]+)?{_SECRET_HEADER_NAMES}[ \t]*:[ \t]*)([^\r\n]+)",
+    rf"(^[ \t]*(?:[0-9]+\|[ \t]*)?(?:[<>][ \t]+)?{_SECRET_HEADER_NAMES}[ \t]*:[ \t]*)([^\r\n]+)",
     re.IGNORECASE | re.MULTILINE,
 )
 _SECRET_HEADER_INLINE_RE = re.compile(

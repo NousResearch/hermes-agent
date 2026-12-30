@@ -5,7 +5,7 @@ import shlex
 
 import pytest
 
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_sensitive_text, redact_terminal_output
 
 
 def test_json_headers_remain_parseable_without_exposing_credentials():
@@ -161,3 +161,39 @@ def test_an_object_start_is_found_across_read_steps():
     for size in range(80):
         text = '{"comment":"Authorization ' + "x" * size + '\\\\\\"' + "y" * 20 + f'",{_NAME},{_VALUE}}}'
         assert "9f8e7d6c5b4a39281706f5e4d3c2b1a0" not in redact_sensitive_text(text, force=True, file_read=True)
+
+
+OPAQUE = "fakeAcmeKeyValue0123456789abcdef"
+
+
+@pytest.mark.parametrize("template", [
+    "x-acme-key: {v}", "      x-acme-key: {v}", "X-Acme-Key: {v}", 'x-acme-key: "{v}"', "x-functions-key: {v}",
+    "x-key: {v}", "x-amz-server-side-encryption-customer-key: {v}", '{{"x-acme-key": "{v}"}}',
+    "curl -H 'x-acme-key: {v}' http://127.0.0.1:8000/mcp", 'curl -H "x-acme-key: {v}" http://127.0.0.1:8000/mcp',
+])
+def test_custom_key_headers_are_masked(template):
+    text = template.format(v=OPAQUE)
+    for options in ({}, {"file_read": True, "secret_file": True}):
+        out = redact_sensitive_text(text, force=True, **options)
+        assert OPAQUE not in out
+        assert out.split(OPAQUE[:6])[0].startswith(text[:text.lower().index("key") + 3])
+
+
+@pytest.mark.parametrize("name", ["x-acme-key", "x-api-key"])
+def test_a_quoted_header_behind_a_line_number_is_masked(name):
+    assert redact_sensitive_text(f'5|      {name}: "{OPAQUE}"', force=True, file_read=True) == f"5|      {name}: ***"
+
+
+def test_curl_verbose_output_masks_a_custom_key_header():
+    out = redact_terminal_output(f"> x-acme-key: {OPAQUE}\n< HTTP/1.1 200 OK", "curl -v http://127.0.0.1/mcp", force=True)
+    assert out == "> x-acme-key: ***\n< HTTP/1.1 200 OK"
+
+
+@pytest.mark.parametrize("text", [
+    "x-monkey: banana", "x-keyboard: us", "x-request-id: 1234567890abcdef", "inbox-key: meeting notes",
+    "primary-key: id", "sort-key: name", "the api-key-rotation-key: guide", "hot-key: ctrl-k",
+    "x-cache-key: /static/app.js?v=12", "x-idempotency-key: 7d3c1f0a", "x-amz-public-key: ssh-ed25519",
+    "x-acme-key-id: 7d3c1f0a", "X-Hermes-Session-Key: agent:main:webui:dm:user-42", "max-key: 40", "prefix-x-key: a1", "x-acme-key: ${ACME_KEY}",
+])
+def test_other_key_words_and_references_stay(text):
+    assert redact_sensitive_text(text, force=True) == text

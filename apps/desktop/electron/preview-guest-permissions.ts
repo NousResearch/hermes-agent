@@ -62,8 +62,11 @@ interface GuestPage {
   /** Refused by the user; the page does not ask for it again. */
   blocked: Set<PreviewCapture>
   inUse: Set<PreviewCapture>
+  /** The window that shows the page. Kept, because a destroyed guest throws when asked for it. */
+  owner: WebContents
   /** The first one not `granting` is on screen; the rest wait their turn. */
   requests: CaptureRequest[]
+  webContentsId: number
 }
 
 const MEDIA_KINDS: Record<string, PreviewCapture> = { audio: 'microphone', video: 'camera' }
@@ -96,20 +99,18 @@ function requestedKinds(details: MediaAccessPermissionRequest): PreviewCapture[]
   return kinds.every(Boolean) ? kinds.sort() : []
 }
 
-function announce(guest: WebContents, page: GuestPage, systemRefused?: boolean): void {
-  const owner = guest.hostWebContents
-
-  if (!owner || owner.isDestroyed()) {
+function announce(page: GuestPage, systemRefused?: boolean): void {
+  if (page.owner.isDestroyed()) {
     return
   }
 
   const open = page.requests.find(request => !request.granting)
 
-  owner.send(PREVIEW_PERMISSION_CHANNEL, {
+  page.owner.send(PREVIEW_PERMISSION_CHANNEL, {
     inUse: [...page.inUse],
     request: open ? { id: open.id, origin: open.origin, wants: open.wants } : null,
     systemRefused,
-    webContentsId: guest.id
+    webContentsId: page.webContentsId
   } satisfies PreviewPermissionEvent)
 }
 
@@ -140,7 +141,7 @@ async function grant(guest: WebContents, page: GuestPage, request: CaptureReques
   request.kinds.forEach(kind => (granted ? page.inUse : page.blocked).add(kind))
   settle(page, request, granted)
   settleWaiting(guest, page)
-  announce(guest, page, granted ? undefined : true)
+  announce(page, granted ? undefined : true)
 }
 
 /** One answer may cover what else the page is waiting for. */
@@ -184,7 +185,7 @@ function requestCapture(
   page.requests.push(request)
 
   if (wants.length) {
-    announce(guest, page)
+    announce(page)
   } else {
     void grant(guest, page, request)
   }
@@ -215,7 +216,13 @@ export function installPreviewGuestPermissionPolicy(session: Session): void {
 }
 
 export function watchPreviewGuestPermissions(guest: WebContents, askSystem: SystemCaptureAccess): void {
-  const page: GuestPage = { askSystem, blocked: new Set(), inUse: new Set(), requests: [] }
+  const { hostWebContents: owner, id: webContentsId } = guest
+
+  if (!owner) {
+    return
+  }
+
+  const page: GuestPage = { askSystem, blocked: new Set(), inUse: new Set(), owner, requests: [], webContentsId }
   pages.set(guest, page)
 
   const refuseAll = () => [...page.requests].forEach(request => settle(page, request, false))
@@ -224,7 +231,7 @@ export function watchPreviewGuestPermissions(guest: WebContents, askSystem: Syst
     refuseAll()
     page.blocked.clear()
     page.inUse.clear()
-    announce(guest, page)
+    announce(page)
   }
 
   watchGuestPage(guest, {
@@ -233,7 +240,7 @@ export function watchPreviewGuestPermissions(guest: WebContents, askSystem: Syst
     // The page may stay after all (a download, a cancelled load) with what it was given or refused.
     leaving: () => {
       refuseAll()
-      announce(guest, page)
+      announce(page)
     }
   })
 }
@@ -266,7 +273,7 @@ export function answerPreviewPermission(
   }
 
   settleWaiting(guest, page)
-  announce(guest, page)
+  announce(page)
 }
 
 /** "Stop" in the browser bar. A reload ends the page's streams, and it has to ask again afterwards. */

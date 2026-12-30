@@ -87,12 +87,11 @@ import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { watchPreviewPageUse } from './preview-page-hold'
+import { PreviewPagePrompts, usePreviewPagePrompts } from './preview-page-prompts'
 import { readPreviewPageText } from './preview-page-text'
 import { pageRectInPane, usePageZoom } from './preview-page-zoom'
-import { PreviewPermission, usePreviewPermission } from './preview-permission'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
-import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 import { PreviewStartPage } from './preview-start-page'
 import { useKeptTabLocation } from './preview-tab-location'
 import { readPreviewView } from './preview-view'
@@ -498,8 +497,7 @@ export function PreviewPane({
   const steerRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
-  const signIn = usePreviewSignIn(webviewRef)
-  const permission = usePreviewPermission(webviewRef)
+  const pagePrompts = usePreviewPagePrompts(webviewRef)
   usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
@@ -1527,7 +1525,7 @@ export function PreviewPane({
             annotateMode={annotate.mode}
             canGoBack={history.back}
             canGoForward={history.forward}
-            capture={permission}
+            capture={pagePrompts.permission}
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
@@ -1551,7 +1549,7 @@ export function PreviewPane({
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
             pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
-            signInUrl={signIn.open?.request.address}
+            signInUrl={pagePrompts.signIn.open?.request.address}
             tabId={tabId}
             url={currentUrl}
             zoom={pageZoom}
@@ -1598,8 +1596,7 @@ export function PreviewPane({
               restarting={restartingServer}
             />
           )}
-          <PreviewPermission {...permission} />
-          <PreviewSignIn {...signIn} />
+          <PreviewPagePrompts {...pagePrompts} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}
             annotate={annotate}

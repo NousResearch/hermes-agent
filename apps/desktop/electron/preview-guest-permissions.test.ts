@@ -216,14 +216,22 @@ describe('camera and microphone', () => {
     const tab = openTab()
     const callback = tab.ask(['video'])
     const id = tab.last()!.request!.id
+
+    if (event === 'destroyed') {
+      // Electron throws from every getter of a destroyed guest.
+      Object.defineProperty(tab.guest, 'hostWebContents', { get: () => { throw new TypeError('Object has been destroyed') } })
+    }
+
     tab.guest.emit(event, payload)
 
     expect(callback).toHaveBeenCalledExactlyOnceWith(false)
     expect(tab.last()?.request).toBeNull()
 
-    await tab.answer(true, id)
-    expect(callback).toHaveBeenCalledOnce()
-    expect(tab.check('video')).toBe(false)
+    if (event !== 'destroyed') {
+      await tab.answer(true, id)
+      expect(callback).toHaveBeenCalledOnce()
+      expect(tab.check('video')).toBe(false)
+    }
   })
 
   it("drops the user's yes when the page leaves while the operating system still asks", async () => {

@@ -252,6 +252,35 @@ def in_process_runtime(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("linux")
+def test_checking_the_browsers_sandbox_does_not_hold_up_other_profiles_starts(in_process_runtime, monkeypatch):
+    """The dock's Exec line may start the browser once to check its sandbox, for up to 30 s when it hangs. The
+    host-wide display lock must be free meanwhile, and the launcher must still get the line."""
+    import fcntl
+
+    from browser import desktop_profile
+
+    scratch, free = in_process_runtime, []
+
+    def check(exe):
+        with open(scratch / "alloc.lock", "a+", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                free.append(False)
+            else:
+                free.append(True)
+        return True
+
+    monkeypatch.setattr(desktop_profile, "executable", lambda: "/opt/chrome")
+    monkeypatch.setattr(desktop_profile, "_sandbox_bypass_for", check)
+    (scratch / "launcher.sh").write_text(
+        'echo "$HERMES_BD_BROWSER_EXEC | $HERMES_BD_BROWSER_EXEC_LINE"; exit 1\n', encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r'/opt/chrome \| Exec="/opt/chrome" .*"--no-sandbox"'):
+        runtime.start(wait_seconds=10)
+    assert free == [True]
+
+
+@pytest.mark.platforms("linux")
 @pytest.mark.live_system_guard_bypass  # the orphan is reparented to init: signalling it is the point
 def test_orphaned_x_server_of_a_dead_launcher_is_reaped_on_next_start(in_process_runtime):
     """SIGKILL the launcher and its Xvnc survives, holding the display and rfb.sock. status() keys on the

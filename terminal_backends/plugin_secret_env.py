@@ -94,17 +94,17 @@ def _manifest_stamp(root: str, depth: int = 0) -> tuple:
 def plugin_secret_env() -> frozenset:
     """Upper-folded secret names of the plugins installed in the bound profile's ``<home>/plugins``
     (bundled plugins are not scanned)."""
-    declared, headers = _home_names()
+    declared, headers = plugin_env_names()
     return declared | headers
 
 
 def plugin_mcp_header_env() -> frozenset:
     """The ``mcp.json`` header names alone: no stdio MCP server gets one implicitly, whereas a
     plugin's declared secret may be meant for the plugin's own server."""
-    return _home_names()[1]
+    return plugin_env_names()[1]
 
 
-def _home_names() -> tuple[frozenset, frozenset]:
+def plugin_env_names() -> tuple[frozenset, frozenset]:
     """``(declared secrets, MCP header names)`` of the bound profile, cached per home on the manifest stamp."""
     if safe_worker_enabled():
         return frozenset(), frozenset()

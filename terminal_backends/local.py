@@ -44,7 +44,7 @@ from terminal_backends.local_env_policy import (
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
-from terminal_backends.plugin_secret_env import plugin_mcp_header_env, plugin_secret_env
+from terminal_backends.plugin_secret_env import plugin_env_names
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -334,7 +334,8 @@ def _withheld_plugin_env() -> frozenset[str]:
     """The upper-folded names withheld for the installed plugins. Hermes itself uses the variable an
     ``mcp.json`` header names, so its ``<NAME>_<PROFILE>`` spelling goes with it; the suffixed spelling of
     a secret a plugin only declares is an ordinary name."""
-    return plugin_secret_env() | _profile_suffixed(plugin_mcp_header_env())
+    declared, headers = plugin_env_names()
+    return declared | headers | _profile_suffixed(headers)
 
 
 def _filter_secret_env(

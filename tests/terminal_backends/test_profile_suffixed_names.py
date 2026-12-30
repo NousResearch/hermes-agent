@@ -150,7 +150,7 @@ def test_suffixed_spelling_of_a_plugin_secret_stays_in_the_live_session(isolated
     """A plugin's own secret may be declared for passthrough by name, so its suffixed spelling is an
     ordinary name: an export of it inside the session is still there on the next command."""
     _serve_profile(isolated_home, monkeypatch)
-    monkeypatch.setattr(local, "plugin_secret_env", lambda: frozenset({"PROBE_CUSTOM_TOKEN"}))
+    monkeypatch.setattr(local, "plugin_env_names", lambda: (frozenset({"PROBE_CUSTOM_TOKEN"}), frozenset()))
     env = local.LocalEnvironment(cwd=str(isolated_home), timeout=30)
     try:
         env.execute("export PROBE_CUSTOM_TOKEN_WORK=kept")

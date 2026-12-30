@@ -1,8 +1,8 @@
 name: smolvm_remote
 title: smolvm server
 repo: https://github.com/jbielick/hermes-smolvm-remote
-sha: 6fbd08554fe9a893003221110a16b4cb4ec4bef4
-version: "0.6.0"
+sha: 9d6526301993f6322d8c4f83f58ae0437b7b0b2a
+version: "0.7.0"
 description: >-
   Runs Hermes's terminal, file and code tools in microVMs on another computer that runs
   `smolvm serve`, one microVM per chat. Can ask before a microVM reaches a new site, and can have

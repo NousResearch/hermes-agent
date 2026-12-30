@@ -254,7 +254,9 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
 
   return runs.map(({ completedAt, run, startedAt }) => {
     const own = startedAt !== undefined && completedAt !== undefined ? Math.round(completedAt - startedAt) : 0
-    const durationS = lines === 1 ? turnDurationS : own > 0 ? own : undefined
+    // A run longer than its turn mixes two clocks (a gateway whose clock differs), so it names no length.
+    const fits = own > 0 && own <= (turnDurationS ?? own) + 1
+    const durationS = lines === 1 ? turnDurationS : fits ? own : undefined
 
     return { ...run, ...(durationS !== undefined ? { durationS } : {}) }
   })

@@ -25,6 +25,7 @@ import {
   survivorRowIdsFrom,
   truncateSubmitParams
 } from './rewind'
+import { stoppedTurnState } from './stop-turn'
 
 vi.mock('@/api/client', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -904,13 +905,28 @@ describe('optimistic rewind/reload turn-clock seeding (#86795)', () => {
 
   it.each(['edit', 'restore'])('timestamps the resent prompt at the start of the new turn on %s', verb => {
     const source = row('u2', 'user', 'original', { rowId: 13, timestamp: 100 })
-    const state = seeded()
+    const state = seeded({})
     const edited = verb === 'edit' ? { ...source, parts: [textPart('edited')] } : undefined
     const messages = [...state.messages, source, row('a2', 'assistant', 'old reply')]
     const next = applyRewindOptimistic({ ...state, messages }, 2, edited)
 
     expect(next.messages).toEqual([...state.messages, { ...(edited ?? source), timestamp: next.turnStartedAt! / 1000 }])
     expect(source.timestamp).toBe(100)
+  })
+
+  it('a refreshed or stopped rerun counts from the resend, not the first send (#178248)', () => {
+    const old = [row('u1', 'user', 'first', { rowId: 11, timestamp: 100 }), row('a1', 'assistant', 'old reply')]
+    const rerun = applyReloadOptimistic(seeded({ messages: old }), planReload(old, null)!)
+
+    expect(rerun.messages[0]).toEqual({ ...old[0], timestamp: rerun.turnStartedAt! / 1000 })
+    expect(old[0].timestamp).toBe(100)
+
+    const live = { ...rerun, messages: [...rerun.messages, row('a2', 'assistant', 'partial', { pending: true })], streamId: 'a2' }
+    const length = (state: typeof live) => stoppedTurnState(state).messages.at(-1)!.durationS
+
+    expect(length({ ...live, turnStartedAt: Date.now() - 5_000 })).toBe(5)
+    // Joined midway: the start is the gateway's stamp, whose clock may differ from this one.
+    expect(length({ ...live, adoptedRunningTurn: true, turnStartedAt: Date.now() - 5_000 })).toBeUndefined()
   })
 
   it('applyReloadOptimistic arms busy with a fresh turn clock', () => {

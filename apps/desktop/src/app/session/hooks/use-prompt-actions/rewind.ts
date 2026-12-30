@@ -949,6 +949,12 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
   return (await confirmDeep()) ? { ...plan, confirmDeepTruncate: true } : null
 }
 
+/** A prompt sent again, dated from the resend: without a measured length, "Worked for" counts from its timestamp. */
+const resentAt = (prompt: ChatMessage, startedAtMs: number): ChatMessage => ({
+  ...prompt,
+  timestamp: startedAtMs / 1000
+})
+
 /** Optimistic reload state: keep the user turn, hide the branch's assistants. Later turns, a delivered
  *  result's included, leave with the backend cut. */
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
@@ -976,6 +982,13 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
       messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
     }
   }
+
+  const turnStartedAt = Date.now()
+
+  if (messages[plan.userIndex]) {
+    messages[plan.userIndex] = resentAt(messages[plan.userIndex], turnStartedAt)
+  }
+
   return {
     ...state,
     awaitingResponse: true,
@@ -989,7 +1002,7 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
     // with no clock is settled by the first running=false heartbeat, so a
     // regenerate racing a heartbeat would lose its spinner mid-flight.
     turnLive: false,
-    turnStartedAt: Date.now()
+    turnStartedAt
   }
 }
 
@@ -1239,9 +1252,8 @@ export function applyRewindOptimistic(
   const messages = state.messages.slice(0, sourceIndex)
   const prompt = editedMessage ?? state.messages[sourceIndex]
 
-  // Without a measured duration, "Worked for" counts from the prompt's timestamp.
   if (prompt) {
-    messages.push({ ...prompt, timestamp: turnStartedAt / 1000 })
+    messages.push(resentAt(prompt, turnStartedAt))
   }
 
   return {

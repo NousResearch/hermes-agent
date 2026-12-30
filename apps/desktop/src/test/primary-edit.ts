@@ -2,6 +2,7 @@ import { act } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { ensureGatewayForAgent, isActivePrimary } from '@/store/gateway'
 import { setSessionsWaitingOnCard } from '@/store/session-card-wait'
 import { $attentionSessionIds, dropSessionState, publishSessionState, recordSessionEventScope } from '@/store/session-states'
 
@@ -51,6 +52,37 @@ export function primaryEditCases(
       dropSessionState('approval')
       dropSessionState('turn')
     }
+  })
+
+  it('redials a primary edited in the background as soon as it is picked again', async () => {
+    const { connectionId } = primary
+    let target = { ...primary, mode: 'remote', registryScoped: true }
+    const other = { ...target, connectionId: 'other', wsUrl: 'wss://other.example.com/api/ws' }
+    let changed!: (event: { connectionId: string; reason: 'updated' }) => void
+    const pick = async (id: string) => {
+      const picked = ensureGatewayForAgent(id, 'default')
+      await act(() => vi.advanceTimersByTimeAsync(50))
+      await picked
+    }
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
+      ...fakeDesktop(),
+      connections: { onChanged: (cb: typeof changed) => void (changed = cb) },
+      getConnection: async () => target,
+      getConnectionFor: async (id: string) => (id === 'other' ? other : target),
+      getGatewayWsUrlFor: async ({ connectionId: id }: { connectionId: string }) => (id === 'other' ? other : target).wsUrl
+    }
+    await boot()
+    const original = FakeWebSocket.instances[0]!
+    await pick('other')
+    expect(isActivePrimary()).toBe(false)
+
+    target = { ...target, wsUrl: 'wss://edited.example.com/api/ws' }
+    act(() => changed({ connectionId, reason: 'updated' }))
+    await pick(connectionId)
+
+    expect(isActivePrimary()).toBe(true)
+    expect(original.readyState).toBe(3)
+    expect(FakeWebSocket.instances.at(-1)?.url).toBe(target.wsUrl)
   })
 
   it('leaves an edited SSH primary to its own recovery: windows share its tunnel', async () => {

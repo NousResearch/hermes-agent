@@ -3,7 +3,7 @@ import type { MutableRefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
-import { $signedOutMachines, machineSignedIn } from '@/store/machine-sign-in'
+import { machineSignedIn } from '@/store/machine-sign-in'
 import {
   $resumeExhaustedSessionId,
   _resetSessionOwnerHintsForTests,
@@ -899,9 +899,7 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
       expect(resumeSession).toHaveBeenCalledTimes(1)
       resumeSession.mockClear()
 
-      $signedOutMachines.set({
-        'conn-oauth': () => undefined
-      })
+      // Only the chat's own prompt: a socket still open from before never marks its machine signed out.
       $historySignIn.set({
         connectionId: 'conn-oauth',
         pending: false,
@@ -939,7 +937,6 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
       expect($historySignIn.get()).toBeNull()
     } finally {
       $historySignIn.set(null)
-      $signedOutMachines.set({})
     }
   })
 })

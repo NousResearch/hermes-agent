@@ -505,7 +505,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
         with self._lock, self._store_synced(counters=preserve_disk_order):
             rows = self._savable_rows()
-            if self._entries and not rows:
+            if self._entries and not rows and not removed_ids:
                 return
             written = persist_pool_entries(
                 self.provider, [entry.to_dict() for entry in rows], removed_ids=removed_ids,

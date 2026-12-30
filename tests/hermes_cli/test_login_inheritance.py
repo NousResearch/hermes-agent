@@ -239,6 +239,22 @@ def test_a_running_pool_saves_the_state_of_the_profiles_own_key_only(root, work,
     assert borrowed.next_available_at() is None and borrowed._is_sole_credential()
 
 
+def test_removing_the_last_own_key_from_a_running_pool_is_saved_after_the_opt_out(root, work, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds-own")
+    _write_store(root, pool={"deepseek": [_key_row("root")]})
+    pool = load_pool("deepseek")
+    own = next(e for e in pool.entries() if e.source == "env:DEEPSEEK_API_KEY")
+    saved = [row["id"] for row in _store(work)["credential_pool"]["deepseek"]]
+    assert own.id in saved
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    index, _entry, _error = pool.resolve_target(own.id)
+    assert index is not None and pool.remove_index(index) is not None
+
+    left = [row["id"] for row in _store(work)["credential_pool"]["deepseek"]]
+    assert left == [row_id for row_id in saved if row_id != own.id]
+
+
 def test_an_own_login_seeded_over_a_borrowed_row_is_not_saved_under_its_id(root, work):
     """Saved so, turning the key on again would take it for a copy of the default profile's login."""
     _write_store(root, pool={"openai-codex": [{**_codex_row("root"), "source": "device_code"}]})

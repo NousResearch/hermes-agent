@@ -54,6 +54,7 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchPlaceholder: '搜索分支…',
   baseBranchNone: '未找到分支',
   startWorkFailed: '无法创建工作树',
+  checkoutHookFailed: '分支已签出，但此仓库的 post-checkout 钩子未成功完成。',
   worktreeStaleBackend: '请更新 Hermes 后端以在此远程连接上创建工作树 —— 该后端早于 git 工作树 API。',
   lowDiskTitle: '磁盘空间不足，无法创建新工作树',
   lowDiskBody: (free, need) =>

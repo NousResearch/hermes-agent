@@ -7293,6 +7293,7 @@
     "sidebar.projects.branchSwitchHome",
     "sidebar.projects.branchTrackRemote",
     "sidebar.projects.branchesLoading",
+    "sidebar.projects.checkoutHookFailed",
     "sidebar.projects.convertBranch",
     "sidebar.projects.convertBranchDesc",
     "sidebar.projects.convertBranchInstead",

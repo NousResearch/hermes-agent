@@ -55,6 +55,7 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchPlaceholder: 'Поиск веток…',
   baseBranchNone: 'Ветки не найдены',
   startWorkFailed: 'Не удалось создать worktree',
+  checkoutHookFailed: 'Ветка извлечена, но хук post-checkout этого репозитория не завершился успешно.',
   worktreeStaleBackend:
     'Обновите бэкенд Hermes, чтобы создавать worktrees по этому удалённому соединению — он старше git worktree API.',
   lowDiskTitle: 'Недостаточно места на диске для нового worktree',

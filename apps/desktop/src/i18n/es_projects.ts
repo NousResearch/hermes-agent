@@ -57,6 +57,7 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   baseBranchPlaceholder: 'Buscar ramas…',
   baseBranchNone: 'No se encontraron ramas',
   startWorkFailed: 'No se pudo crear el worktree',
+  checkoutHookFailed: 'La rama está activa, pero el hook post-checkout de este repositorio no terminó correctamente.',
   worktreeStaleBackend:
     'Actualiza el backend de Hermes para crear worktrees por esta conexión remota: es anterior a la API de git worktree.',
   lowDiskTitle: 'No hay espacio en disco suficiente para un worktree nuevo',

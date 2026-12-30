@@ -580,6 +580,17 @@ describe('startWorkInRepo remote capability gate (#81724)', () => {
   })
 })
 
+describe('a checkout whose post-checkout hook failed', () => {
+  it('still starts work in the worktree and shows what the hook printed', async () => {
+    desktopGit.mockReturnValue({
+      worktreeAdd: vi.fn(async () => ({ branch: 'x', hookError: 'setup broke', path: '/repo/.worktrees/x', repoRoot: '/repo' }))
+    } as never)
+
+    await expect(startWorkInRepo('/repo', { branch: 'x' })).resolves.toEqual({ branch: 'x', path: '/repo/.worktrees/x' })
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ detail: 'setup broke', kind: 'warning', persistent: true }))
+  })
+})
+
 describe('startWorkInRepo on a nearly full disk', () => {
   it('asks the same question for the Electron and REST refusals and "Create anyway" retries with ignoreDiskSpace', async () => {
     const detail = { code: 'worktree_low_disk', path: '/srv/repo', free_bytes: 1024 ** 3, need_bytes: 3 * 1024 ** 3 }

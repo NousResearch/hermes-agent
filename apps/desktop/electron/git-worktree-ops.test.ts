@@ -96,6 +96,53 @@ test('switchBranch: switches a normal checkout branch', async () => {
   }
 })
 
+// Windows runs hooks through Git's own sh, but the fixtures below rely on POSIX file modes.
+test.skipIf(process.platform === 'win32')('a failing post-checkout hook does not undo a finished checkout', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-hook-'))
+  const branchAt = (cwd: string) => execFileSync('git', ['branch', '--show-current'], { cwd, encoding: 'utf8' }).trim()
+
+  try {
+    await ensureGitRepo('git', dir)
+    execFileSync('git', ['branch', 'existing'], { cwd: dir })
+    execFileSync('git', ['branch', 'other'], { cwd: dir })
+    const hooks = path.join(dir, '.git', 'hooks')
+
+    fs.mkdirSync(hooks, { recursive: true })
+    fs.writeFileSync(path.join(hooks, 'post-checkout'), '#!/bin/sh\necho setup broke >&2\nexit 2\n', { mode: 0o755 })
+
+    for (const options of [{ branch: 'fresh', name: 'fresh' }, { existingBranch: 'existing' }]) {
+      const added = await addWorktree(dir, options, 'git')
+
+      assert.match(added.hookError ?? '', /setup broke/)
+      assert.equal(branchAt(added.path), added.branch)
+    }
+
+    assert.match((await switchBranch(dir, 'other', 'git')).hookError ?? '', /setup broke/)
+    assert.equal(branchAt(dir), 'other')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a checkout git could not finish is still an error', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-checkout-fail-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' })
+
+  try {
+    await ensureGitRepo('git', dir)
+    fs.writeFileSync(path.join(dir, '.gitattributes'), 'a.txt filter=broken\n')
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'a\n')
+    git('add', '-A')
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-qm', 'filtered file')
+    git('config', 'filter.broken.smudge', 'false')
+    git('config', 'filter.broken.required', 'true')
+
+    await assert.rejects(addWorktree(dir, { branch: 'fresh', name: 'fresh' }, 'git'))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('listBranches: lists locals and flags the checked-out branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-branches-'))
 

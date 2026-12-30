@@ -727,13 +727,14 @@ declare global {
         worktreeAdd: (
           repoPath: string,
           options?: HermesWorktreeAddOptions
-        ) => Promise<{ path: string; branch: string; repoRoot: string }>
+        ) => Promise<{ path: string; branch: string; repoRoot: string; hookError?: string }>
         worktreeRemove: (
           repoPath: string,
           worktreePath: string,
           options?: { force?: boolean }
         ) => Promise<{ removed: string }>
-        branchSwitch: (repoPath: string, branch: string) => Promise<{ branch: string }>
+        // `hookError`: the checkout is done, but the repo's post-checkout hook failed; this is what git printed.
+        branchSwitch: (repoPath: string, branch: string) => Promise<{ branch: string; hookError?: string }>
         // The local branches, plus the remote-tracking refs that have no local
         // branch, for the "convert a branch into a worktree" picker.
         branchList: (repoPath: string) => Promise<HermesGitBranch[]>

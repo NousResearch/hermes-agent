@@ -22,11 +22,10 @@ _MAX_CARRIED = 3
 _CASE_RE, _ESAC_RE = re.compile(r"\bcase\s[^;\n]*?\sin\b"), re.compile(r"\besac\b")
 _EXPANSION_RE = re.compile(r"\\.|\$\(|`", re.DOTALL)
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*=)(.*)", re.DOTALL)
-# A pipeline launching one of these may run its heredoc body; any other body is that program's input.
-_RUNS_HEREDOC = frozenset({"sh", "bash", "zsh", "ksh", "dash", "ssh", "su", "runuser", "eval", "source", "xargs"})
-
 _LOGIN_SHELLS = frozenset({"sudo", "doas"})  # left bare once wrappers are peeled: `sudo -i`
 _SHELLS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish", "csh", "tcsh", "ash"})
+# A pipeline launching one of these may run its heredoc body; any other body is that program's input.
+_RUNS_HEREDOC = _SHELLS | _LOGIN_SHELLS | {"ssh", "su", "runuser", "eval", "source", "xargs"}
 
 
 class ShellCommand(NamedTuple):
@@ -196,7 +195,7 @@ def _runs_heredoc(command: ShellCommand, remote: bool) -> bool:
     if not sent or "<<" in sent:  # no remote command, or the body is part of it (`ssh host "$(cat <<EOF`)
         return True
     launched = list(_commands(sent))
-    return not launched or any(program.name in _LOGIN_SHELLS or _runs_heredoc(program, remote) for program in launched)
+    return not launched or any(_runs_heredoc(program, remote) for program in launched)
 
 
 def _without(command: str, spans: list[tuple[int, int]]) -> str:
@@ -219,10 +218,10 @@ def _runs_script(command: ShellCommand) -> bool:
 
 def _only_checks_syntax(command: ShellCommand) -> bool:
     """`bash -n`, `sh -nv`: the shell reads its input and runs none of it. An interactive shell ignores -n."""
-    from approval.detection.patterns import _BASH_OPTIONS_WITH_ARG, _SHELL_NAMES
+    from approval.detection.patterns import _BASH_OPTIONS_WITH_ARG
 
     checks, args = False, iter(command.argv[1:])
-    if command.name not in _SHELL_NAMES:
+    if command.name not in _SHELLS:
         return False
     for arg in args:
         if arg in ("-", "--") or arg[:1] not in ("-", "+"):

@@ -71,7 +71,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 import { EditorSelectionToChat } from './editor-selection-to-chat'
 import { DiskConflictNotice, type DiskText, fileEditScopeKey, lostBytes, useDiskConflict } from './preview-disk-conflict'
 import { usePreviewEditKey } from './preview-edit-key'
-import { resolveBinaryPreviewDataUrl } from './preview-file-watch'
+import { previewFileIsWatched, resolveBinaryPreviewDataUrl } from './preview-file-watch'
 import { useLeaveEdit } from './preview-leave-edit'
 import { type LineSelection, useLineSelection } from './preview-line-selection'
 import { MarkdownSpan } from './preview-math'
@@ -1368,6 +1368,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setSelfReload(n => n + 1)
   }
 
+  // A restored draft can be older than the file just loaded, and no `conflict` says so.
+  const diskMatches = () => !conflict && baselineRef.current === state.text && previewFileIsWatched(sessionId)
+
   const leaveEdit = useLeaveEdit({ editing, editorApi: editorRef, label: target.label, savingRef, tabId }, () => {
     setSaveError(null)
     setConflict(null)
@@ -1497,7 +1500,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <DiskConflictNotice conflict={conflict} onDiscard={discardAndReload} onKeepBoth={keepBoth} onOverwrite={() => void saveEdit({ force: true, stayOpen: stayOpenRef.current })} />
         <SaveError reason={saveError} />
         <EditorPlaceBox place={placeRef}>
-          <EditorSelectionToChat conflict={conflict !== null} dirty={dirty} filePath={filePath} tabId={tabId}>
+          <EditorSelectionToChat dirty={dirty} diskMatches={diskMatches} filePath={filePath} tabId={tabId}>
           <CodeEditor
             apiRef={editorRef}
             filePath={filePath}

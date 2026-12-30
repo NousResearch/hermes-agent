@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
+import { useEffect, useRef } from 'react'
 
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
+import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import { registerSelectionSender } from '@/app/chat/composer/selection-chord'
 
 import { activatePreviewChat } from './preview-chat-target'
@@ -27,6 +30,25 @@ interface SelectionEnd {
 interface SelectionEnds {
   anchor: SelectionEnd
   focus: SelectionEnd
+}
+
+/** The clicked line numbers, in the one file (`owner`, its view) they were clicked in. One for the whole
+ *  window: a click in another file or newly selected text is newer, and Ctrl+L sends the newest. */
+const $clickedLines = atom<{ lines: LineSelection; owner: object } | null>(null)
+
+const linesClickedIn = (owner: object) => {
+  const clicked = $clickedLines.get()
+
+  return clicked?.owner === owner ? clicked.lines : null
+}
+
+/** The page's selection, unless it is in a message box: that is text to send with, not to send. */
+function selectionOutsideComposer(): null | Selection {
+  const selection = window.getSelection()
+  const { anchorNode } = selection ?? {}
+  const element = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement
+
+  return element?.closest(`[data-slot="${RICH_INPUT_SLOT}"]`) ? null : selection
 }
 
 const ROWS = '[data-find-row-start]'
@@ -119,15 +141,22 @@ function linesOf({ anchor, focus }: SelectionEnds, rows: readonly string[]): Lin
 
 /**
  * The lines of a read-only file that ⌘/Ctrl+L sends to the chat: the clicked line numbers or the
- * selected text, whichever is newer. Selecting text clears the clicked numbers, so the highlight
+ * selected text, whichever is newer. Selecting text anywhere clears the clicked numbers, so the highlight
  * never names lines that would not be sent. `rootRef` goes on an element around the rows; `tabId` is the
  * preview tab they are in, whose chat gets the lines.
  */
 export function useLineSelection(filePath: string | undefined, text: string, tabId: string) {
   const rootRef = useRef<HTMLDivElement>(null)
-  const [clicked, setClicked] = useState<LineSelection | null>(null)
-  const clickedRef = useRef(clicked)
-  clickedRef.current = clicked
+  useStore($clickedLines)
+
+  useEffect(
+    () => () => {
+      if (linesClickedIn(rootRef)) {
+        $clickedLines.set(null)
+      }
+    },
+    []
+  )
 
   useEffect(() => {
     const root = rootRef.current
@@ -159,13 +188,16 @@ export function useLineSelection(filePath: string | undefined, text: string, tab
     }
 
     const onSelectionChange = () => {
-      if (selectedLines()) {
-        setClicked(null)
+      // Read on every change, so an end that scrolling unmounts later keeps its line.
+      selectedLines()
+
+      if (selectionOutsideComposer()?.isCollapsed === false) {
+        $clickedLines.set(null)
       }
     }
 
     const unregister = registerSelectionSender(root, () => {
-      const lines = selectedLines() ?? clickedRef.current
+      const lines = selectedLines() ?? linesClickedIn(rootRef)
 
       if (!lines) {
         return null
@@ -190,16 +222,13 @@ export function useLineSelection(filePath: string | undefined, text: string, tab
     }
   }, [filePath, tabId, text])
 
-  /** Clicked numbers are newer than any selected text, which goes. */
+  /** Clicked numbers are newer than any selected text, which goes, and this file takes the focus: a
+   *  Shift-click leaves it in an editor whose own selection would still answer. */
   const clickLines = (lines: LineSelection | null) => {
-    const selection = window.getSelection()
-
-    if (selection?.anchorNode && rootRef.current?.contains(selection.anchorNode)) {
-      selection.removeAllRanges()
-    }
-
-    setClicked(lines)
+    selectionOutsideComposer()?.removeAllRanges()
+    rootRef.current?.querySelector<HTMLElement>('[data-preview-body]')?.focus({ preventScroll: true })
+    $clickedLines.set(lines && { lines, owner: rootRef })
   }
 
-  return { clickLines, rootRef, selection: clicked }
+  return { clickLines, rootRef, selection: linesClickedIn(rootRef) }
 }

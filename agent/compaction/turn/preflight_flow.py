@@ -460,7 +460,8 @@ def _idle_compaction(
     ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate.
     Returns True when a compaction pass ran and an interrupt is pending after it."""
     from agent.context_engine import automatic_compaction_status_message
-    from agent.compaction.conversation_compression import conversation_history_after_compression, IDLE_COMPACTION_STATUS_TEMPLATE
+    from agent.compaction.conversation_compression import IDLE_COMPACTION_STATUS_TEMPLATE
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.turn_interrupt_exit import is_interrupt_requested
     messages = out.messages
     from agent.compaction.turn.admission import compaction_config
@@ -655,8 +656,9 @@ def _run_preflight_passes(
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.context_engine import automatic_compaction_status_message
     from agent.compaction.conversation_compression import (
-        compression_skipped_due_to_lock, conversation_history_after_compression, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
+        compression_skipped_due_to_lock, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     )
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent import turn_context as _tc
 
@@ -790,7 +792,7 @@ def _engine_preflight_maintenance(
     """Engine-driven sub-threshold preflight maintenance: engines overriding
     ``should_compress_preflight()`` get exactly ONE ``compress()`` pass; a no-op never
     touches ``blocked``."""
-    from agent.compaction.conversation_compression import conversation_history_after_compression
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.context_engine.contract import ContextEngine
 
     # An optional engine hook: duck-typed engines outside the contract may publish it too.
@@ -1102,9 +1104,9 @@ def run_preflight_compression(
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.turn_interrupt_exit import is_interrupt_requested
-    from agent.compaction.conversation_compression import (
-        context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
-    )
+    from agent.compaction.conversation_compression import PRE_API_COMPRESSION_STATUS_TEMPLATE
+    from agent.compaction.persistence.locks import context_compression_timed_out
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
@@ -1347,7 +1349,8 @@ def compress_after_tool_results(
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
     from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.compaction.route_plan import route_plan_for_agent
-    from agent.compaction.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
+    from agent.compaction.conversation_compression import compression_skipped_due_to_lock
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
         _should_skip_model_call_for_reference_handoff,
@@ -1751,7 +1754,7 @@ def publish_committed_prune(
 ) -> list:
     """After a tool-result prune committed (proactive, or provider-overflow recovery with ``overflow_reason``):
     publish it and reset the repeat-read dedup. Returns ``pruned_msgs``."""
-    from agent.compaction.conversation_compression import _reset_read_dedup_caches
+    from agent.tool_guardrails import _reset_read_dedup_caches
     from agent.compaction.ui.display import publish_prune
 
     # The proactive prune keeps the four-argument call: ``ui.display`` loads with the agent, so a process that

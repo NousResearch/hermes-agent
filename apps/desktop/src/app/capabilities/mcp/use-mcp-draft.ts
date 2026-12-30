@@ -9,7 +9,8 @@ import { parseServersDoc, scanServerBlocks, type ServerBlock, STARTER_ENTRY, uni
 
 export interface McpDraft {
   activeBlock: null | ServerBlock
-  addServer: () => void
+  /** Adds a starter server to the draft; the text it made, or null when the draft cannot be written. */
+  addServer: () => null | string
   /** The document as last loaded or saved, before the user's edits. */
   baseline: string
   blocks: ServerBlock[]
@@ -128,7 +129,7 @@ export function useMcpDraft({ config, names, profilePending, servers, writable }
 
   const addServer = () => {
     if (!writable) {
-      return
+      return null
     }
 
     const base = draftBase()
@@ -139,6 +140,8 @@ export function useMcpDraft({ config, names, profilePending, servers, writable }
     setDirty(true)
     setDocVersion(version => version + 1)
     focusKeyIn(nextDraft, key)
+
+    return nextDraft
   }
 
   const importServers = (entries: McpImportEntry[]) => {

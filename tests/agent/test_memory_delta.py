@@ -106,6 +106,31 @@ def test_a_chats_own_batch_replays_to_what_the_file_holds(chat, operations):
     assert set(known["memory"]) == set(store.saved_entries("memory", []))
 
 
+def test_a_shortened_review_history_still_tells_every_memory_change(chat):
+    """The rows a review on another model leaves out, and the note on the first row it keeps, both count."""
+    from agent.background_review import _digest_history
+    from session_rules.turns import repair_message_sequence
+    chat.save(PORT)
+    store = MemoryStore()
+    store.load_from_disk()
+    prompt = store.format_for_system_prompt("memory")
+    args = {"target": "memory", "operations": [{"action": "add", "content": KEPT}]}
+    call = {"id": "c", "type": "function", "function": {"name": "memory", "arguments": json.dumps(args)}}
+    note = _HEAD + f'\nChanged in memory: "{PORT}" -> "{TABS}"'
+    messages = [
+        {"role": "user", "content": "save it"}, {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "c", "content": json.dumps(store.apply_batch("memory", args["operations"]))},
+        {"role": "assistant", "content": "saved"}, {"role": "user", "content": "next", "api_content": f"next\n\n{note}"},
+        {"role": "assistant", "content": "ok"}]
+    told = _known_entries(prompt, messages)
+    assert {KEPT, TABS} < set(told["memory"]) and PORT not in told["memory"]
+    for tail in (2, 1):  # the first kept row is the user's, then the assistant's
+        short = _digest_history(copy.deepcopy(messages), tail=tail, memory_prompt=prompt)
+        repair_message_sequence(None, short)
+        assert _known_entries(prompt, short) == told
+    assert "api_content" not in _digest_history(messages, tail=2)[0]
+
+
 def test_an_image_turn_carries_the_note_without_changing_what_the_user_sent(chat):
     chat.save(PORT)
     chat.send("one")

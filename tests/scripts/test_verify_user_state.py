@@ -172,6 +172,38 @@ def test_a_profile_log_the_gateway_appends_to_is_advisory(tmp_path, external, na
     assert not _verify(home, snap)["ok"]
 
 
+@pytest.mark.parametrize("external", [False, True], ids=["home-profiles", "profiles-dir"])
+def test_the_plugin_check_record_an_update_clears_is_advisory(tmp_path, monkeypatch, external):
+    # Observed on Windows v1.0.0 -> HEAD legs: the update moved a catalog pin, cleared the
+    # profile's marker so its gateway checks again, and the gateway sometimes already had.
+    from hermes_cli import plugins_auto_update
+
+    home = _home(tmp_path)
+    profiles_dir = str(tmp_path / "ext-profiles") if external else None
+    profile = os.path.join(profiles_dir or os.path.join(home, "profiles"), "second")
+    checks = os.path.join(profile, "plugin-update-checks")
+    soul = os.path.join(profile, "SOUL.md")
+    _write(os.path.join(checks, "last-run"), "1")
+    _write(os.path.join(checks, "results.json"), "{}")
+    _write(soul, "me\n")
+    snap = vus.snapshot_home(str(home), profiles_dir)
+    if profiles_dir:
+        snap["_profiles_dir"] = profiles_dir
+
+    monkeypatch.setattr(plugins_auto_update, "catalog_pins_behind", lambda _home: ["google"])
+    plugins_auto_update.report_catalog_updates_after_hermes_update(Path(profile), [])
+    report = _verify(home, snap)
+    assert report["ok"], report
+    assert "profiles/second/plugin-update-checks/last-run" in report["advisory"]["deleted"]
+
+    _write(os.path.join(checks, "last-run"), "2")
+    _write(os.path.join(checks, "results.json"), '{"google": {}}')
+    assert _verify(home, snap)["ok"]
+
+    os.remove(soul)
+    assert not _verify(home, snap)["ok"]
+
+
 # --- the contract -----------------------------------------------------------
 
 
@@ -687,6 +719,27 @@ def _write_good_backup(base_dir, stamp, body="model: a\n"):
     path = os.path.join(base_dir, "backups", "config", f"config.yaml.good.{stamp}")
     _write(path, body)
     return path
+
+
+@pytest.mark.parametrize(("name", "tolerated"), [("config.yaml.good.20260101-000000", True), ("notes.txt", False)])
+def test_only_a_rotated_backup_may_vanish_before_its_digest(tmp_path, monkeypatch, name, tolerated):
+    """The gateway's rotation drops the oldest backup between the walk's stat and its read."""
+    home = _home(tmp_path)
+    gone = home / "profiles" / "work" / "backups" / "config" / name
+    _write(str(gone), "model: a\n")
+    real = vus._sha256_file
+
+    def racing(path):
+        if Path(path) == gone:
+            gone.unlink()
+        return real(path)
+
+    monkeypatch.setattr(vus, "_sha256_file", racing)
+    if tolerated:
+        assert f"profiles/work/backups/config/{name}" not in _snapshot(home)["entries"]
+    else:
+        with pytest.raises(vus.ScanError):
+            _snapshot(home)
 
 
 @pytest.mark.parametrize("name", ["work", "profiles"])

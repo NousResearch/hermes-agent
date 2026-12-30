@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { PREVIEW_SCRIPT_CAPABILITY } from '@/contrib/plugin-preview'
-import type { PluginRecord } from '@/contrib/plugins-store'
+import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
 import { useI18n } from '@/i18n'
 import { notify } from '@/store/notifications'
 import { $previewScriptGrants, revokePreviewScript } from '@/store/plugin-preview-grants'
@@ -19,19 +19,21 @@ interface PluginPageAccessProps {
  * The revocation side of `ctx.preview.executeJavaScript` consent, shown on a
  * Desktop plugin's row: every page origin the user allowed it to script, each
  * with its own revoke. A revoked origin asks again on the plugin's next call.
- * Rendered only for plugins that declared the capability.
+ * Rendered only for plugins that declared the capability, or that were allowed a
+ * page and have not been loaded since.
  */
 export function PluginPageAccess({ plugin, pluginName }: PluginPageAccessProps) {
   const { t } = useI18n()
   const copy = t.skills.plugins
   const grants = useStore($previewScriptGrants)
 
-  if (!plugin?.capabilities?.includes(PREVIEW_SCRIPT_CAPABILITY)) {
+  const pluginId = (plugin && pluginGrantId(plugin.id)) ?? ''
+  const origins = grants[pluginId] ?? []
+
+  // What a plugin that was never loaded declares is not known; the pages it was allowed are.
+  if (plugin?.capabilities ? !plugin.capabilities.includes(PREVIEW_SCRIPT_CAPABILITY) : origins.length === 0) {
     return null
   }
-
-  const pluginId = plugin.id
-  const origins = grants[pluginId] ?? []
 
   return (
     <div

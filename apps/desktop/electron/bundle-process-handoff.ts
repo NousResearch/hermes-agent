@@ -200,12 +200,13 @@ export async function stopInstalledMacApp(
       { timeout: 5_000 }
     )
   } catch {
-    // Re-query executable paths before SIGTERM so recycled PIDs or unrelated processes are never signaled.
+    // Re-query executable paths before signaling so recycled PIDs or unrelated processes are never signaled.
+    // SIGINT, not SIGTERM: Hermes may still ask about running chats, and refusing the quit above lands here too.
     const verifiedPids = await findRunningPids()
 
     for (const pid of verifiedPids) {
       try {
-        process.kill(pid, 'SIGTERM')
+        process.kill(pid, 'SIGINT')
       } catch {
         // Already exited.
       }
@@ -244,10 +245,10 @@ export async function stopInstalledLinuxApp(
     return { stopped: true }
   }
 
-  log(`[install] sending SIGTERM to running older AppImage (pid ${lockPid})`)
+  log(`[install] asking running older AppImage to quit (pid ${lockPid})`)
 
   try {
-    process.kill(lockPid, 'SIGTERM')
+    process.kill(lockPid, 'SIGINT') // SIGTERM means the session is ending and skips the question about running chats.
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
       return { stopped: true }
@@ -273,23 +274,26 @@ function escapeSystemdDoubleQuoted(value: string): string {
     .replace(/\$/g, () => '$$')
 }
 
+/** `value` as a quoted word of this unit line: systemd reads `$$` as `$` in commands only. */
+function escapeForSystemdLine(line: string, value: string): string {
+  const escaped = escapeSystemdDoubleQuoted(value)
+
+  return SYSTEMD_EXEC_LINE.test(line) ? escaped : escaped.replace(/\$\$/g, () => '$')
+}
+
+function replaceSpellings(text: string, spellings: string[], replacement: string): string {
+  return spellings.reduce((updated, spelling) => updated.split(spelling).join(replacement), text)
+}
+
 function replaceQuotedSystemdSegments(line: string, newPayloadRoot: string, prevTrimmed: string): string {
-  const newQuoted = escapeSystemdDoubleQuoted(newPayloadRoot)
-  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
+  const newQuoted = escapeForSystemdLine(line, newPayloadRoot)
+  // Older releases wrote Environment= values unescaped.
+  const previous = [escapeForSystemdLine(line, prevTrimmed), escapeSystemdDoubleQuoted(prevTrimmed), prevTrimmed]
 
-  return line.replace(/"((?:\\.|[^"\\])*)"/g, (_full, inner: string) => {
-    let updated = inner
-
-    if (updated.includes(prevQuoted)) {
-      updated = updated.split(prevQuoted).join(newQuoted)
-    }
-
-    if (updated.includes(prevTrimmed)) {
-      updated = updated.split(prevTrimmed).join(newQuoted)
-    }
-
-    return `"${updated}"`
-  })
+  return line.replace(
+    /"((?:\\.|[^"\\])*)"/g,
+    (_full, inner: string) => `"${replaceSpellings(inner, previous, newQuoted)}"`
+  )
 }
 
 function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTrimmed: string): string {
@@ -301,6 +305,13 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
 
   const key = line.slice(0, eqIdx)
   let value = line.slice(eqIdx + 1)
+
+  // Takes the rest of the line without unquoting it; only `%` is doubled.
+  if (key.trim() === 'WorkingDirectory') {
+    const literal = (dir: string): string => dir.replace(/%/g, '%%')
+
+    return `${key}=${replaceSpellings(value, [literal(prevTrimmed), prevTrimmed], literal(newPayloadRoot))}`
+  }
 
   if (!value.includes(prevTrimmed)) {
     return line
@@ -324,11 +335,58 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
         return `${key}="${escapeSystemdDoubleQuoted(fullExe)}"${suffixMatch[2]}`
       }
     } else if (trimmedKey === 'Environment' && !value.startsWith('"')) {
-      return `${key}="${escapeSystemdDoubleQuoted(value)}"`
+      return `${key}="${escapeForSystemdLine(line, value)}"`
     }
   }
 
   return `${key}=${value}`
+}
+
+function unescapeSystemd(value: string): string {
+  return value.replace(/\\([\\"])|%(%)|\$(\$)/g, (_full, escaped, percent, dollar) => escaped ?? percent ?? dollar)
+}
+
+/** A directory's real path. An already removed payload still resolves through its symlinked parents. */
+function canonicalDir(dir: string): string {
+  try {
+    return fs.realpathSync(dir)
+  } catch {
+    const parent = path.dirname(dir)
+
+    return parent === dir ? dir : path.join(canonicalDir(parent), path.basename(dir))
+  }
+}
+
+/**
+ * Every spelling of `payloadRoot` the unit uses, longest first. With `/home` linked to `/var/home` the
+ * unit names `/var/home/...` while Desktop holds `/home/...`; replacing the shorter one first would
+ * rewrite the tail of the longer one and keep its prefix.
+ */
+function payloadSpellings(unitText: string, payloadRoot: string): string[] {
+  const root = payloadRoot.replace(/\/+$/, '')
+  const real = canonicalDir(root)
+  const tail = `/${path.basename(path.dirname(root))}/${path.basename(root)}`
+  const tails = [...new Set([tail, escapeSystemdDoubleQuoted(tail)])].map(escapeRegExp).join('|')
+  const spellings = new Set([root])
+
+  for (const line of unitText.split('\n')) {
+    for (const match of line.matchAll(new RegExp(`(?:${tails})(?=[/:"'\\s]|$)`, 'g'))) {
+      const upTo = line.slice(0, match.index + match[0].length)
+
+      // The text before may hold other paths (`PATH=/usr/bin:/var/home/...`), so try each path start.
+      for (const start of upTo.matchAll(/(?<=^|[\s=:"'@+!-])\//g)) {
+        const candidate = unescapeSystemd(upTo.slice(start.index))
+
+        if (canonicalDir(candidate) === real) {
+          spellings.add(candidate)
+
+          break
+        }
+      }
+    }
+  }
+
+  return [...spellings].sort((a, b) => b.length - a.length)
 }
 
 function extractReferencedBundlePayloadRoots(unitText: string): string[] {
@@ -336,11 +394,9 @@ function extractReferencedBundlePayloadRoots(unitText: string): string[] {
   const re = /(?:^|(?<=[=:"']))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/gm
 
   for (const match of unitText.matchAll(re)) {
-    const candidate = match[1]?.replace(/\\"/g, '"').replace(/\\\\/g, '\\').replace(/\/+$/, '')
-
-    if (candidate) {
-      roots.add(candidate)
-    }
+    // As systemd reads it, and as written: older releases left `%` single in Environment= values.
+    // The spelling that names no folder has no install stamp, so the caller drops it.
+    roots.add(unescapeSystemd(match[1])).add(match[1])
   }
 
   return [...roots]
@@ -362,15 +418,9 @@ export function rewriteSystemdBundlePayloadPaths(
     return unitText
   }
 
-  const prevQuoted = escapeSystemdDoubleQuoted(prevTrimmed)
-
   return unitText
     .split('\n')
     .map(line => {
-      if (!line.includes(prevTrimmed) && !line.includes(prevQuoted)) {
-        return line
-      }
-
       if (line.includes('"')) {
         const quotedPass = replaceQuotedSystemdSegments(line, normalizedNew, prevTrimmed)
 
@@ -450,6 +500,41 @@ function retargetMissingPrivateLauncher(unitText: string, payloadRoot: string): 
   }
 
   return { text: lines.join('\n') }
+}
+
+/** Move the unit off its superseded payload (unless `repairOnly`), then off a launcher the new one lacks. */
+function rewriteUnitForPayload(
+  unitText: string,
+  newPayloadRoot: string,
+  opts: { previousPayloadDir?: string | null; repairOnly?: boolean }
+): { text: string } | { error: string } {
+  let superseded: string[] = []
+
+  if (!opts.repairOnly) {
+    superseded = opts.previousPayloadDir
+      ? payloadSpellings(unitText, opts.previousPayloadDir)
+      : extractReferencedBundlePayloadRoots(unitText)
+          .filter(
+            root =>
+              canonicalDir(root) !== canonicalDir(newPayloadRoot) && isStableBundledStamp(readPayloadInstallStamp(root))
+          )
+          .flatMap(root => payloadSpellings(unitText, root))
+          .sort((a, b) => b.length - a.length)
+  }
+
+  let text = superseded.reduce((unit, root) => rewriteSystemdBundlePayloadPaths(unit, newPayloadRoot, root), unitText)
+
+  for (const root of payloadSpellings(text, newPayloadRoot)) {
+    const retargeted = retargetMissingPrivateLauncher(text, root)
+
+    if ('error' in retargeted) {
+      return retargeted
+    }
+
+    text = retargeted.text
+  }
+
+  return { text }
 }
 
 type UnitRewrite = { unitPath: string; name: string; before: string; after: string }
@@ -574,33 +659,15 @@ export async function refreshLinuxBundledGatewayService(
 
     try {
       const text = await fs.promises.readFile(unitPath, 'utf8')
-      let rewritten = text
+      const result = rewriteUnitForPayload(text, newPayloadRoot, opts)
 
-      if (opts.repairOnly) {
-        // Only the private-launcher retarget below.
-      } else if (opts.previousPayloadDir) {
-        rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
-      } else {
-        for (const candidateRoot of extractReferencedBundlePayloadRoots(text)) {
-          if (path.resolve(candidateRoot) === path.resolve(newPayloadRoot)) {
-            continue
-          }
-
-          if (isStableBundledStamp(readPayloadInstallStamp(candidateRoot))) {
-            rewritten = rewriteSystemdBundlePayloadPaths(rewritten, newPayloadRoot, candidateRoot)
-          }
-        }
-      }
-
-      const retargeted = retargetMissingPrivateLauncher(rewritten, newPayloadRoot)
-
-      if ('error' in retargeted) {
+      if ('error' in result) {
         failedAny = true
-        opts.log(`[install] left systemd unit ${entry.name} unchanged: ${retargeted.error}`)
+        opts.log(`[install] left systemd unit ${entry.name} unchanged: ${result.error}`)
         continue
       }
 
-      rewritten = retargeted.text
+      const rewritten = result.text
 
       if (rewritten !== text) {
         await replaceUnit(unitPath, text, rewritten)

@@ -5,6 +5,8 @@ summarizer prompt, so ``_redact_compaction_text()`` applies strict mode
 (``force=True, redact_url_credentials=True``) at each boundary:
 
 - serializer input (``_serialize_for_summary``: message content + tool args)
+- quoted user messages (``_build_verbatim_user_section``)
+- anchor index (``_build_anchor_index``)
 - deterministic fallback summary (``_build_static_fallback_summary``)
 - summarizer LLM output (``_generate_summary`` return / ``_previous_summary``)
 - focus text (manual ``/compress <focus>`` and ``_derive_auto_focus_topic``)
@@ -21,9 +23,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     SUMMARY_PREFIX,
+    _build_anchor_index,
+    _build_verbatim_user_section,
     _redact_compaction_text,
 )
 
@@ -31,6 +35,14 @@ SECRET = "sk-proj-" + ("a" * 40)
 OAUTH_URL = (
     "https://localhost/callback?code=opaque-code-123"
     "&access_token=opaque-token-456&state=keep"
+)
+
+ARRAY_OAUTH_URLS = (
+    ("https://localhost/callback?access_token[]=array-token-123", "array-token-123"),
+    (
+        "https://localhost/callback?access_token%5B%5D=encoded-array-token-456",
+        "encoded-array-token-456",
+    ),
 )
 
 
@@ -42,7 +54,7 @@ def _redaction_globally_disabled(monkeypatch):
 
 def _compressor() -> ContextCompressor:
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100000,
     ):
         return ContextCompressor(model="test/model", quiet_mode=True)
@@ -70,6 +82,15 @@ def test_helper_is_strict_even_when_redaction_disabled():
     _assert_clean(result)
     # None-safety: helper is used on optional fields.
     assert _redact_compaction_text(None) == ""
+
+
+@pytest.mark.parametrize(("url", "secret"), ARRAY_OAUTH_URLS)
+def test_helper_redacts_array_style_url_credentials(url, secret):
+    result = _redact_compaction_text(url)
+
+    assert secret not in result
+    assert "access_token" in result
+    assert "=***" in result
 
 
 def test_serializer_input_redacts_content_and_tool_args():
@@ -117,7 +138,7 @@ def test_summary_output_redacts_llm_echoed_secrets():
     leaked = f"Summary leaked OPENAI_API_KEY {SECRET} and {OAUTH_URL}"
 
     with patch(
-        "agent.context_compressor.call_llm", return_value=_response(leaked)
+        "agent.compaction.context_compressor.call_llm", return_value=_response(leaked)
     ):
         summary = c._generate_summary([{"role": "user", "content": "hi"}])
 
@@ -135,7 +156,7 @@ def test_manual_focus_topic_redacted_before_summary_prompt():
     ]
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response("## Goal\nSafe summary."),
     ) as mock_call:
         result = c._generate_summary(
@@ -167,7 +188,7 @@ def test_previous_summary_redacted_before_iterative_prompt_reentry():
     c._previous_summary = f"Old summary leaked {SECRET} and {OAUTH_URL}"
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response("updated summary"),
     ) as mock_call:
         result = c._generate_summary(
@@ -190,7 +211,7 @@ def test_previous_summary_redacted_before_iterative_prompt_reentry():
 def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     """Persisted handoff messages may contain pre-fix secrets after resume."""
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100000,
     ):
         c = ContextCompressor(
@@ -213,7 +234,7 @@ def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     ]
 
     with patch(
-        "agent.context_compressor.call_llm",
+        "agent.compaction.context_compressor.call_llm",
         return_value=_response("updated summary"),
     ) as mock_call:
         c.compress(messages)
@@ -221,3 +242,98 @@ def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
     assert "PREVIOUS SUMMARY:" in prompt
     _assert_clean(prompt)
+
+
+_KEY_LINES = [f"{i:02d}" + "Qk9HVVMx" * 7 + "Zm9v" for i in range(90)]  # made up: 90 lines of base64
+_PRIVATE = "PRIVATE " + "KEY"  # in two parts, so that no secret scanner takes this file for a key
+_PUTTY_HEAD = "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\nComment: k\nPublic-Lines: 1\nAAAA\n"
+
+
+@pytest.mark.parametrize("before", ["", "Some context first. " * 150], ids=["key first", "key behind text"])
+@pytest.mark.parametrize("head, lines, tail", [
+    (f"-----BEGIN OPENSSH {_PRIVATE}-----\n", 50, f"-----END OPENSSH {_PRIVATE}-----"),
+    (f"-----BEGIN PGP {_PRIVATE} BLOCK-----\n\n", 90, f"-----END PGP {_PRIVATE} BLOCK-----"),
+    (_PUTTY_HEAD + "Private-Lines: 30\n", 30, "Private-MAC: " + "0f" * 32),
+], ids=["OpenSSH", "PGP", "PuTTY"])
+def test_a_private_key_in_a_quoted_user_message_is_redacted(head, lines, tail, before):
+    """The section cuts a message to 4,000 chars and puts "> " in front of each line: the key has to go first."""
+    key = head + "\n".join(_KEY_LINES[:lines]) + "\n" + tail
+    section = _redact_compaction_text(
+        _build_verbatim_user_section([{"role": "user", "content": f"{before}Use this key:\n{key}\nThen deploy."}])
+    )
+    assert not [line for line in _KEY_LINES if line in section]
+    assert "Use this key:" in section and "Then deploy." in section
+
+
+def test_a_long_pasted_key_leaves_no_line_in_the_built_summary():
+    """The same through the summary the compressor builds when no summarizer model answers."""
+    key = f"-----BEGIN PGP {_PRIVATE} BLOCK-----\n\n" + "\n".join(_KEY_LINES) + f"\n-----END PGP {_PRIVATE} BLOCK-----"
+    turns = [{"role": "user", "content": f"Use this key:\n{key}\nThen deploy."}, {"role": "assistant", "content": "ok"}]
+    summary = _compressor()._build_static_fallback_summary(turns, reason="test outage")
+    assert "## User Messages" in summary and "> Then deploy." in summary
+    assert not [line for line in _KEY_LINES if line in summary]
+
+
+_FOOTER = "Resolve any relative paths against that directory, then run them with the terminal tool using the absolute path."
+_AUTO_LOADED = (
+    '[IMPORTANT: The "deploy" skill is auto-loaded. Follow its instructions for this session.]\n\n'
+    f"BODY-LINE api_key={SECRET}\n\n{_FOOTER}"
+)
+_SKILL_TURNS = {
+    "skill": (
+        '[IMPORTANT: The user has invoked the "deploy" skill, indicating they want you to follow its instructions. '
+        "The full skill content is loaded below.]\n\nBODY-LINE\n\n"
+        "The user has provided the following instruction alongside the skill invocation: {typed}"
+    ),
+    "bundle": (
+        '[IMPORTANT: The user has invoked the "/deploy /check" skill bundle, loading 2 skills.]\n\n'
+        "Skills loaded: deploy, check\nUser instruction: {typed}\n\n[Loaded as part of the bundle]\nBODY-LINE"
+    ),
+    "auto-load": _AUTO_LOADED + "\n\n{typed}",
+}
+
+
+@pytest.mark.parametrize("scaffold", list(_SKILL_TURNS))
+@pytest.mark.parametrize("count", [6, 30])
+@pytest.mark.parametrize("head", [
+    _PUTTY_HEAD + "Private-Lines: 30\n", f"-----BEGIN OPENSSH {_PRIVATE}-----\n",
+], ids=["PuTTY", "no END line"])
+def test_a_private_key_typed_with_a_skill_reaches_no_part_of_the_summary(head, count, scaffold):
+    """A skill turn is reduced to what the user typed; that text keeps its line breaks until the key is redacted."""
+    from session_rules.turns import register_auto_load_scaffold
+
+    register_auto_load_scaffold(_AUTO_LOADED)  # as the gateway does: the skill text has to be found unredacted
+    typed = "Use this key:\n" + head + "\n".join(_KEY_LINES[:count]) + "\n\nThen deploy."
+    turns = [{"role": "user", "content": _SKILL_TURNS[scaffold].replace("{typed}", typed)}, {"role": "assistant", "content": "ok"}]
+    c = _compressor()
+    outputs = {
+        "quote": _build_verbatim_user_section(turns),
+        "fallback": c._build_static_fallback_summary(turns, reason="test outage"),
+        "focus": c._derive_auto_focus_topic(turns),
+        "task": c._latest_user_task_snapshot(turns),
+        "language": c._user_language_reference(turns),
+    }
+    for name, text in outputs.items():
+        assert "Use this key:" in text, name
+        assert not [line for line in _KEY_LINES if line[:24] in text], name
+        assert "BODY-LINE" not in text, name
+    assert "> Then deploy." in outputs["quote"] and "Then deploy." in outputs["task"]
+
+
+def test_a_long_request_typed_with_a_skill_is_the_task_not_the_skill_body():
+    """Line breaks count towards the task cap; past it the snapshot still shows the request."""
+    typed = "Check these hosts:\n" + "\n\n\n\n".join(f"host-{i}" for i in range(400))
+    snapshot = _compressor()._latest_user_task_snapshot([{"role": "user", "content": _SKILL_TURNS["skill"].replace("{typed}", typed)}])
+    assert "Check these hosts:" in snapshot and "BODY-LINE" not in snapshot
+
+
+@pytest.mark.parametrize("role", ["user", "assistant", "tool"])
+def test_the_anchor_index_holds_no_part_of_a_long_password(role):
+    """The index cuts URLs and error lines; the message has to be redacted before that."""
+    password = "sEcReT123456" * 10
+    index = _build_anchor_index([{"role": role, "content": (
+        f"clone https://user:{password}@host.example/x for #12345\n"
+        f"ConnectionError: {'could not fetch ' * 4}https://user:{password}@host.example/x"
+    )}])
+    assert "#12345" in index and "@host.example/x" in index and "ConnectionError" in index
+    assert "sEcReT" not in index

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     _err: Callable[..., dict]
     _resolve_model: Callable[[], str]
     _model_picker_context: Callable[..., Any]
+    _name_key: Callable[[str], str]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -219,7 +220,7 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
     else:
         entries = _backend_dir_entries(search_dir, session_key)
     for entry, is_dir in entries:
-        if match and not entry.lower().startswith(match.lower()):
+        if match and not _name_key(entry).startswith(_name_key(match)):
             continue
         if is_context and (entry in _FUZZY_FALLBACK_EXCLUDES or (not prefix_tag and entry.startswith("."))):
             continue

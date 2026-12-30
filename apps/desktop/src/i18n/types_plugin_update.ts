@@ -13,6 +13,17 @@ export interface PluginFolderAccessTranslations {
   loadFailed: (name: string) => string
 }
 
+/** Copy for the notice after removing a plugin whose id could not be told, while saved access is left. */
+export interface PluginLeftoverAccessTranslations {
+  title: string
+  /** *ids*: the plugin ids the access is saved under. */
+  message: (name: string, ids: string) => string
+  uncertain: string
+  clear: string
+  cleared: string
+  clearFailed: string
+}
+
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override,
  *  plus the plugin's folder access. */
 export interface PluginUpdateTranslations {
@@ -20,8 +31,10 @@ export interface PluginUpdateTranslations {
   pinInspectionFailed: (pin: string, reason: string) => string
   pinInspectionMismatch: (pin: string) => string
   folderAccess: PluginFolderAccessTranslations
+  leftoverAccess: PluginLeftoverAccessTranslations
   updateToPin: (sha: string) => string
   updateFailed: (name: string) => string
+  updateDesktopHalfFailed: (name: string, reason: string) => string
   updated: (name: string) => string
   updateConsentTitle: (name: string) => string
   updateConsentBody: (name: string, sha: string) => string

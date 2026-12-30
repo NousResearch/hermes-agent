@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
+from agent.media_input import MediaDigests
 from utils import atomic_write_bytes, base_url_host_matches
 
 logger = logging.getLogger(__name__)
@@ -62,11 +63,19 @@ class _Group(NamedTuple):
     part: int
     path: str
     key: str  # path + the frames themselves: one clip, whatever position it moves to
-    frames_size: int
+    parts: list  # the frames and soundtrack the file stands in for
+
+    @property
+    def frames_size(self) -> int:
+        return len(json.dumps(self.parts, default=str))
 
 
-def _video_groups(messages: list) -> list[_Group]:
-    from agent.media_input import frames_digest
+class _File(NamedTuple):
+    size: int  # raw bytes
+    url: str  # encoded once: every later request repeats it
+
+
+def _video_groups(messages: list, digests: MediaDigests) -> list[_Group]:
     from agent.transports.video_read import _real_group_path
 
     found = []
@@ -75,23 +84,22 @@ def _video_groups(messages: list) -> list[_Group]:
         if not isinstance(content, list):
             continue
         for j in range(len(content)):
-            if path := _real_group_path(content, j):
+            if path := _real_group_path(content, j, digests.frames):
                 rest = itertools.takewhile(lambda p: isinstance(p, dict) and p.get("type") != "text", content[j + 1:])
-                size = len(json.dumps(list(rest), default=str))
-                found.append(_Group(i, j, path, f"{path}|{frames_digest(content[j + 1:])}", size))
+                found.append(_Group(i, j, path, f"{path}|{digests.frames(content[j + 1:])}", list(rest)))
     return found
 
 
-def attach_native_videos(agent: Any, api_messages: list, cfg: Any) -> list:
+def attach_native_videos(agent: Any, api_messages: list, cfg: Any, digests: Optional[MediaDigests] = None) -> list:
     """*api_messages* with video groups replaced by the file itself, as first decided for each clip on this
     route. Input never mutated; returned unchanged on any other route."""
     if not route_takes_video(agent, cfg):
         return api_messages
     if not isinstance(getattr(agent, "_videos_sent", None), dict):
         agent._videos_sent = {}
-    groups = _video_groups(api_messages)
+    groups = _video_groups(api_messages, digests or MediaDigests())
     held = agent._videos_sent.get(_route_key(agent), {})
-    sent: dict[str, Optional[bytes]] = {g.key: held[g.key] for g in groups if g.key in held}
+    sent: dict[str, Optional[_File]] = {g.key: held[g.key] for g in groups if g.key in held}
     agent._videos_sent[_route_key(agent)] = sent
     if any(g.key not in sent for g in groups):
         # By host, not provider name: the Portal is also reached as a custom endpoint.
@@ -99,27 +107,30 @@ def attach_native_videos(agent: Any, api_messages: list, cfg: Any) -> list:
         _place_new(groups, sent, len(json.dumps(api_messages, default=str)), _NOUS_LIMITS if nous else _LIMITS)
     out = list(api_messages)
     for i in {g.message for g in groups if sent[g.key]}:
-        files = {g.part: g for g in groups if g.message == i and sent[g.key]}
-        out[i] = {**out[i], "content": _swap(out[i]["content"], files, sent)}
+        files = {g.part: (g.path, file.url) for g in groups if g.message == i and (file := sent[g.key])}
+        out[i] = {**out[i], "content": _swap(out[i]["content"], files)}
         agent._native_video_sent = True
     return out
 
 
-def _place_new(groups: list[_Group], sent: dict[str, Optional[bytes]], body: int, limits: tuple[int, int]) -> None:
+def _place_new(groups: list[_Group], sent: dict[str, Optional[_File]], body: int, limits: tuple[int, int]) -> None:
     """Decide what each clip not yet in *sent* goes out as, newest first. *body* is the request's size with
     every group as frames."""
+    frames_size = [g.frames_size for g in groups]
     new = list({g.key: g for g in reversed(groups) if g.key not in sent}.values())
 
     def room() -> int:
-        files = [(len(data), g.frames_size) for g in groups if (data := sent.get(g.key))]
-        swapped = body + sum(size * 4 // 3 - frames for size, frames in files) - sum(g.frames_size for g in groups if g.key not in sent)
+        files = [(file.size, frames) for g, frames in zip(groups, frames_size) if (file := sent.get(g.key))]
+        swapped = (body + sum(size * 4 // 3 - frames for size, frames in files)
+                   - sum(frames for g, frames in zip(groups, frames_size) if g.key not in sent))
         return max(0, min(limits[0] - sum(size for size, _ in files), (limits[1] - swapped) * 3 // 4))
 
-    earlier = sum(len(data or b"") for data in sent.values())
+    earlier = sum(file.size for file in sent.values() if file)
     if earlier * 4 > limits[0] and sum(_size_wanted(g.path) for g in new) > room():
         sent.update(dict.fromkeys(sent))  # the newest clips matter most: earlier ones that crowd them make way, once
     for n, g in enumerate(new):
-        sent[g.key] = _mp4_within(g.path, room() // (len(new) - n))
+        data = _mp4_within(g.path, room() // (len(new) - n))
+        sent[g.key] = _File(len(data), "data:video/mp4;base64," + base64.b64encode(data).decode("ascii")) if data else None
 
 
 def _size_wanted(path: str) -> float:
@@ -133,13 +144,13 @@ def _size_wanted(path: str) -> float:
     return encoded
 
 
-def _swap(content: list, files: dict[int, _Group], sent: dict[str, Optional[bytes]]) -> list:
+def _swap(content: list, files: dict[int, tuple[str, str]]) -> list:
     parts: list = []
     skipping = False
     for j, part in enumerate(content):
         if j in files:
-            url = "data:video/mp4;base64," + base64.b64encode(sent[files[j].key] or b"").decode("ascii")
-            parts += [{"type": "text", "text": f"[Video file with its soundtrack: {files[j].path}]"}, {"type": "video_url", "video_url": {"url": url}}]
+            path, url = files[j]
+            parts += [{"type": "text", "text": f"[Video file with its soundtrack: {path}]"}, {"type": "video_url", "video_url": {"url": url}}]
             skipping = True
         elif isinstance(part, dict) and part.get("type") == "text":
             skipping = False

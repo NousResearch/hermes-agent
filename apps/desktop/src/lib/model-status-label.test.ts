@@ -182,6 +182,21 @@ describe('model-status-label', () => {
       expect(currentPickerSelection(store, options)).toEqual(store)
     })
 
+    it('checks the primary pick when the composer shows the serving fallback', () => {
+      const catalog = { ...options, serving_fallback: store }
+      expect(currentPickerSelection(store, catalog)).toEqual(options)
+
+      const sameModel = { model: store.model, provider: 'other' }
+      expect(currentPickerSelection(store, { ...sameModel, serving_fallback: store })).toEqual(sameModel)
+    })
+
+    it('keeps a newer selection when an old fallback catalog resolves', () => {
+      const catalog = { ...options, serving_fallback: store }
+      for (const newer of [{ ...store, model: 'sonnet' }, { ...store, provider: 'other' }]) {
+        expect(currentPickerSelection(newer, catalog)).toEqual(newer)
+      }
+    })
+
     it('falls back to options when the store is empty', () => {
       expect(currentPickerSelection({ model: '', provider: '' }, options)).toEqual(options)
     })

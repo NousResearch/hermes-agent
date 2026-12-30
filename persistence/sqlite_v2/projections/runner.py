@@ -372,7 +372,7 @@ class _Background:
             if self._runner is not None:
                 try:
                     self._runner.release()
-                except Exception:  # health: allow BLE001 -- lease release best-effort
+                except Exception:  # health: allow BLE001,S110 -- best-effort: a lease not released here expires by itself
                     pass
 
     def resume(self) -> None:

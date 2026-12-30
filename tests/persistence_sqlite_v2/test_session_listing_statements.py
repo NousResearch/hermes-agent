@@ -16,8 +16,8 @@ from persistence import SessionId
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence.sqlite_v2 import sql_registry
+from tests.contracts._waiting import wait_past
 from tests.persistence_sqlite_v2.test_session_graph_statements import ALIAS_OR_SEGMENT
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 LISTING_STATEMENTS = (
     "sessions.last_rows", "sessions.last_lines", "sessions.last_replies", "sessions.first_user_texts",
@@ -37,11 +37,11 @@ def _seed(store: Any) -> None:
     m.append_batch(SessionId("abc-1"), [NewMessage("user", "first question"), NewMessage("assistant", "an answer"),
                                         NewMessage("user", "second question")])
     s.set_title(SessionId("abc-1"), "Plan #1")
-    time.sleep(0.01)
+    wait_past(time.time())                               # the next session is strictly newer
     s.create(NewSession(SessionId("abd-2"), "cli", model_config={"probe": 2}))
     m.append_batch(SessionId("abd-2"), [NewMessage("user", "hello"), NewMessage("assistant", "a reply")])
     s.set_title(SessionId("abd-2"), "plan #2")
-    time.sleep(0.01)
+    wait_past(time.time())                               # the next session is strictly newer
     s.create(NewSession(SessionId("xyz-3"), "cli", parent_session_id=SessionId("abc-1")))
     s.create(NewSession(SessionId("empty"), "cli"))
 

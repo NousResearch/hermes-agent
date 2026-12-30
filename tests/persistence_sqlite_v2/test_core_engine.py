@@ -34,6 +34,7 @@ from persistence.sqlite_v2._usage_buffer import UsageBuffer
 from persistence.sqlite_v2.housekeeping import delete_engine, projections_maint
 from persistence.sqlite_v2.projections import rollup
 from tests.persistence_sqlite_v2 import statement_counting
+from tests.waiting import wait_until
 
 
 # ------------------------------------------------------------------ fixtures and seeding
@@ -730,7 +731,7 @@ def test_the_read_pool_lends_at_most_its_ceiling_and_waits_for_a_slot(holder: St
 
     waiter = threading.Thread(target=wait_for_a_slot)
     waiter.start()
-    time.sleep(0.05)
+    wait_until(lambda: holder._pool_waiters == 1, what="the reader to wait for a slot")
     assert not got                                       # still waiting for a slot
     leases.pop().__exit__(sqlite3.DatabaseError, sqlite3.DatabaseError("x"), None)   # an unhealthy return frees one
     waiter.join(5)

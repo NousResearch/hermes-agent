@@ -69,7 +69,7 @@ def _successor(text: str) -> Optional[str]:
     return None
 
 
-def _prefix_ranges(prefix: str) -> list[list[str]]:
+def _prefix_ranges(prefix: str) -> list[list[Optional[str]]]:
     """Disjoint ``[low, high)`` key ranges holding every key that ASCII-case-folds to start with ``prefix``: one per
     case spelling of the prefix's head (up to :data:`_RANGE_LETTERS` ASCII letters, so at most 16 ranges). A None
     high bound is the open end (the statement compares it as a BLOB, above every TEXT key)."""
@@ -121,7 +121,7 @@ class SQLiteV2StateMetaRepository:
 
     def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
         _require_key(key)
-        kwargs = {} if patience_s is None else {"patience_s": max(0.0, float(patience_s))}
+        kwargs: dict[str, Any] = {} if patience_s is None else {"patience_s": max(0.0, float(patience_s))}
         with translated():
             with self._store.holder().write_txn(**kwargs) as conn:
                 conn.execute(_SET, (key, value))

@@ -29,9 +29,9 @@ from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_handoff, _session_rows
 from persistence.sqlite_v2.conversation.lineage import _CONVERSATION_KEYS
 from persistence.sqlite_v2.housekeeping import delete_engine
-# The store fixture and the statement trace come with the budget helpers.
+# The statement trace comes with the budget helpers.
 from tests.persistence_sqlite_v2.test_stmt_budgets import (
-    _traced_connections, assert_independent_of_n, assert_within, measuring, store,
+    _traced_connections, assert_independent_of_n, assert_within, measuring,
 )
 from persistence.sqlite_v2.ddl.state import RECEIPT_TYPED, receipt_typed, receipt_typed_text
 from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY as REJECTED

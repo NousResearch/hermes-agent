@@ -492,7 +492,7 @@ class ListedSessionRecord(LazySessionRecord):
     __slots__ = ()
 
 
-ListedSessionRecord.system_prompt = _Deferred("system_prompt")  # type: ignore[assignment]
+ListedSessionRecord.system_prompt = _Deferred("system_prompt")  # ty: ignore[invalid-assignment]  # a descriptor over the slot, as LazySessionRecord's fields
 
 _GROUPS_SLOT = LazySessionRecord.__dict__["_lazy_groups"]
 

@@ -29,6 +29,7 @@ from persistence.sqlite_v2.conversation import _payloads
 from persistence.sqlite_v2.conversation._messages_rows import load_ids, load_page
 from persistence.sqlite_v2.conversation._parts import Part, cells_from_parts, part_of, sqlite_length
 from persistence.sqlite_v2.projections.runner import PAYLOAD_GC_AGE_S
+from tests.contracts._waiting import wait_past
 from tests.persistence_sqlite_v2 import test_stmt_budgets as budgets
 from tests.persistence_sqlite_v2.test_stmt_budgets import measuring
 
@@ -327,7 +328,7 @@ def test_a_recent_respilled_body_is_not_rewritten(store: Any):
     body = WIDE * 20_000
     store.messages.append(sid, NewMessage("tool", body, tool_call_id="c1", tool_name="terminal"))
     sha, first = _stamp(store)
-    time.sleep(0.01)
+    wait_past(first)                                     # a rewrite would now carry a later stamp
     store.messages.append(sid, NewMessage("tool", body, tool_call_id="c2", tool_name="terminal"))
     assert _stamp(store) == (sha, first)
 

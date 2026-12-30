@@ -30,14 +30,12 @@ from typing import Any, Callable, Iterator, Optional
 
 import pytest
 
-import persistence_assembly
 from persistence import AuthorityRefusal, SessionId
 from persistence.authority.admissions import AdmissionOutcome
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView, ConversationRequest
 from persistence.conversation.sessions import NewSession, SessionLineageKind, SessionQuery, SessionWindow
 from persistence.conversation.usage import TokenCounts, UsageDelta
-from persistence.sqlite_v2 import _holder, _lineage, _registry
-from persistence.sqlite_v2._backend import SQLiteV2Backend
+from persistence.sqlite_v2 import _holder, _lineage
 from persistence.sqlite_v2._holder import StoreHolder
 from tests.persistence_sqlite_v2.statement_counting import (
     TrackedConnection, TrackedCursor, add_statement_observer, is_counted,
@@ -218,22 +216,6 @@ def assert_no_projection_writes(window: Window, what: str) -> None:
 
 
 # ------------------------------------------------------------------ stores
-
-@pytest.fixture
-def store(tmp_path: Path) -> Iterator[Any]:
-    """A sqlite-v2 store handle over a fresh profile home, opened (its holder's connections carry the trace)."""
-    home = tmp_path / "home"
-    home.mkdir()
-    scope = persistence_assembly.profile_scope(home=home)
-    backend = SQLiteV2Backend({scope.hermes_home_key: home / "state.db"})
-    handle = backend.open(scope)
-    handle.ready()
-    try:
-        yield handle
-    finally:
-        backend.close()
-        _registry.close_all()
-
 
 @pytest.fixture
 def holder(tmp_path: Path) -> Iterator[StoreHolder]:

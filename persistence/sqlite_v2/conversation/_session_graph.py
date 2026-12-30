@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.sessions import END_REASON_COMPRESSION, parse_model_config
@@ -28,6 +28,8 @@ from persistence.core.conventions import stored_instant
 
 from .. import sql_registry
 
+if TYPE_CHECKING:
+    from ._session_rows import Row
 
 __all__ = [
     "RESET_REASONS", "Graph", "Node", "activity_nodes", "bounded_nodes", "children_of", "delegate_children",
@@ -595,10 +597,10 @@ class Graph:
         self._continuations: dict[str, list[str]] = {}
 
     @classmethod
-    def lazy(cls, conn: Any, found: Mapping[str, Node] = (), *, min_messages: int = 0) -> Graph:
+    def lazy(cls, conn: Any, found: Optional[Mapping[str, Node]] = None, *, min_messages: int = 0) -> Graph:
         """A graph over nodes already read that reads the rest on demand through ``conn``."""
         graph = cls.__new__(cls)
-        graph.by_id = dict(found)
+        graph.by_id = dict(found) if found else {}
         graph._conn = conn
         graph._min = int(min_messages)
         graph._children = None

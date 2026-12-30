@@ -31,7 +31,7 @@ from persistence.sqlite_v2._holder import StoreHolder
 from persistence.sqlite_v2.conversation import lineage
 from persistence.sqlite_v2.conversation._session_graph import Graph
 from persistence.sqlite_v2.housekeeping.projections_maint import bump_session_projection_revision
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, measuring
 
 NOW = 1_800_000_000.0
 DAY = 86400.0

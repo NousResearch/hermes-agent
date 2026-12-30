@@ -20,7 +20,10 @@ import pytest
 from persistence import SessionId
 from persistence.core.errors import PermanentStoreError
 from tests.persistence_sqlite_v2 import test_orphan_compression_sweep as c3
-from tests.persistence_sqlite_v2.test_orphan_compression_sweep import DAY, NOW, pinned  # pinned: the fixture
+from tests.persistence_sqlite_v2.test_orphan_compression_sweep import DAY, NOW
+
+# The fixture of ``test_orphan_compression_sweep``, bound here so this module's tests resolve it.
+pinned = c3.pinned
 
 _HUGE = '{"n":' + "9" * 5000 + "}"         # past Python's default integer-string limit, pinned below
 

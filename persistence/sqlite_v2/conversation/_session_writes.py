@@ -337,7 +337,7 @@ def is_retired(conn: Any, session_id: str) -> bool:
     return conn.execute(_RETIRED, (session_id,)).fetchone() is not None
 
 
-def advance_peer_generation(conn: Any, row: Row, reason: str, now: float) -> None:
+def advance_peer_generation(conn: Any, row: Mapping[str, Any], reason: str, now: float) -> None:
     """Append the next peer boundary of the row's ``(source, session_key)`` when ``reason`` is a reset boundary."""
     if reason not in RESET_END_REASONS:
         return

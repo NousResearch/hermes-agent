@@ -148,7 +148,7 @@ def _write(pj: Any, lo: int, hi: int, docs: dict[int, Doc], own: set[int], targe
     # document above the cursor is ever written (a batch writes ids at or below its own ``hi``, a rebuild empties the
     # index with the cursor), so the batch's own entries need no probe; a twin's entry is probed for the purge queue.
     probed = sorted({i for i in candidates if i in targets}
-                    | {int(docs[i].message_id) for i in candidates if docs[i].twin and docs[i].message_id is not None})
+                    | {int(entry) for i in candidates if docs[i].twin and (entry := docs[i].message_id) is not None})
     probe = pj.execute(_PRESENT, (json.dumps(probed),)).fetchall() if probed else []
     present = {int(r[0]): (int(r[1]), bool(r[2])) for r in probe if r[1] is not None}
     queued = {int(r[0]) for r in probe if r[2]}

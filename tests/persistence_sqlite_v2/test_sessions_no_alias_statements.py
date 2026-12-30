@@ -18,8 +18,7 @@ import pytest
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_rows
 from persistence.sqlite_v2.conversation._session_rows import live_counts, read_rows
-# The store fixture comes with the budget helpers.
-from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections, store
+from tests.persistence_sqlite_v2.test_stmt_budgets import _traced_connections
 from tests.persistence_sqlite_v2.test_sessions_repo import add_messages, new, sid
 
 ALIAS_TABLE = re.compile(r"\bsession_aliases\b")

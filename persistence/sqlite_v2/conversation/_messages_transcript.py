@@ -18,6 +18,7 @@ from persistence.conversation.messages import (
     PruneRewriteResult, ReplaceMode, ReplaceResult, RewindPlan, RowStamp, RewindTargetUnavailable, SegmentPage, TranscriptRow,
     UserTurnRewind, Watermark,
 )
+from persistence.core.errors import RewindRefusalReason
 from persistence.core.identity import JsonValue
 from session_rules.turns import classify_summary_content
 
@@ -165,11 +166,14 @@ def _indexed_segment_page(index: DisplayIndex, sid: str, *, latest: bool, after:
 
 
 class TranscriptVerbs:
-    """Whole-transcript verbs; the host class provides ``_holder()``, ``_read()`` and ``_rows()``."""
+    """Whole-transcript verbs; the host class provides ``_holder()``, ``_read()``, ``_rows()``,
+    ``active_message_ids()`` and ``read_conversation()``."""
 
     _holder: Any
     _read: Any
     _rows: Any
+    active_message_ids: Any
+    read_conversation: Any
 
     # ---------------------------------------------------------------- display-index reads
 
@@ -346,8 +350,8 @@ class TranscriptVerbs:
     def _plan_rewind(self, session_id: SessionId, user_ordinal: int, **kwargs: Any) -> dict[str, Any]:
         """The rewind plan on its three durable reads (the active ids, then the stored and the repaired projection
         through ``read_conversation``); the write pins what they read."""
-        expected = self.active_message_ids(session_id)                           # type: ignore[attr-defined]
-        stored, durable = ([m.as_openai_message() for m in self.read_conversation(  # type: ignore[attr-defined]
+        expected = self.active_message_ids(session_id)
+        stored, durable = ([m.as_openai_message() for m in self.read_conversation(
             session_id, ConversationRequest(include_row_ids=True, repair_alternation=repair))]
             for repair in (False, True))
         return rewrites.plan_from(expected, stored, durable, user_ordinal, **kwargs)
@@ -375,7 +379,7 @@ class TranscriptVerbs:
                                            boundary_row_id=None if boundary_row_id is None else int(boundary_row_id))
 
 
-_REWIND_REASONS = {
+_REWIND_REASONS: dict[str, RewindRefusalReason] = {
     rewrites.HISTORY_CHANGED: "history_changed",
     "active transcript changed before the rewind could be persisted": "history_changed",
     "rewind target has no durable row identity": "target_unidentified",
@@ -395,4 +399,4 @@ def _rewind_refusals(session_id: SessionId) -> Iterator[None]:
         reason = _REWIND_REASONS.get(str(exc))
         if reason is None:
             raise
-        raise RewindRefused(SessionId(session_id), reason, str(exc)) from exc  # type: ignore[arg-type]
+        raise RewindRefused(SessionId(session_id), reason, str(exc)) from exc

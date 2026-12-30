@@ -57,8 +57,8 @@ __all__ = [
     "get_meta",
     "ledger_sorted",
     "live",
-    "local_relatives",
     "load_result",
+    "local_relatives",
     "lookup",
     "payload_text",
     "physical_target",
@@ -401,7 +401,8 @@ def encoded_admission(session_id: str, payload: Any, intent: str) -> tuple[str, 
         stored = _object_text(whole)
         if stored.isascii() or _utf8(stored):
             rest = [member for member in stamp if member[0] != "client"      # what retry_input leaves out
-                    and not (member[0] == "surface" and surface.get("surface") in REPLY_SURFACES)]
+                    and not (member[0] == "surface" and isinstance(surface, dict)
+                             and surface.get("surface") in REPLY_SURFACES)]
             if len(rest) == len(stamp):
                 retry = stored
             else:
@@ -670,7 +671,8 @@ def retire_workers(conn: Any, row: Mapping[str, Any], owner_epoch: Any, detached
     detached-worker declaration and hold go first, unless ``detached`` is False (the caller read that it has none)."""
     if detached:
         from ..workers._core import ADMISSION_WORKER_PREFIX
-        from ..workers.executions import clear_detached_reservation
+        # ``executions`` is still the stub here; the function lands with the worker repositories, before any caller.
+        from ..workers.executions import clear_detached_reservation  # ty: ignore[missing-module-member]
         clear_detached_reservation(conn, ADMISSION_WORKER_PREFIX + row["id"])
     if row["generation"] is None or owner_epoch is None:
         return

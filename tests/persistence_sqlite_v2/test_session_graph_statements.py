@@ -17,7 +17,6 @@ from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation import _session_graph as graph_mod
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 GRAPH_STATEMENTS = (
     "sessions.catalog", "sessions.nodes", "sessions.children", "sessions.recent_nodes", "sessions.activity_nodes",

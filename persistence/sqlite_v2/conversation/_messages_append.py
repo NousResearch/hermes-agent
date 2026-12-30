@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import replace
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import (
@@ -89,11 +89,12 @@ def _mirror_reactions(conn: Any, session_id: str, rows: Sequence[tuple[int, NewM
             continue
         authors: set[str] = set()
         for item in listed:
-            if not isinstance(item, dict) or not isinstance(item.get("author"), str) or item["author"] in authors:
+            if (not isinstance(item, dict) or not isinstance(author := item.get("author"), str)
+                    or author in authors):
                 continue
-            authors.add(item["author"])
+            authors.add(author)
             emoji = item.get("emoji")
-            mirrors.append([int(message_id), item["author"], str(emoji) if emoji else None,
+            mirrors.append([int(message_id), author, str(emoji) if emoji else None,
                             reaction_epoch(item.get("at"))])
             seen.append(bool(item.get("seen")))
     if not mirrors:
@@ -209,7 +210,8 @@ def _same(row: Row, message: NewMessage, parts: Sequence[Part], *, keep: frozens
     included); a slot the message omits reads as the stored one, and stored text is compared as a load returns it.
     A row older than ``checkpoint_below`` (a tool-write retry's limit, :func:`_retry_limits`) whose reasoning items
     differ is compared with the message's checkpoint items left out (legacy ``_same_as_stored``, main 655c7c2e680)."""
-    fresh, stored = _slots(parts, keep), _slots(row.parts, keep)
+    fresh: dict[int, Any] = _slots(parts, keep)
+    stored = _slots(row.parts, keep)
     if not message.tool_call_uids:
         fresh.pop(12, None)                                    # minted for this write: the caller named none
     for ordinal in _MAY_OMIT:
@@ -238,6 +240,19 @@ def _outcome(row: Row, disposition: RowDisposition, uids: RowUids, canonical: Op
                       message_uid=row.cells.get("message_uid") or uids.message_uid,
                       tool_call_uids=stored_call_uids if stored_call_uids is not None else uids.tool_call_uids,
                       tool_call_uid=row.cells.get("tool_call_uid") or uids.tool_call_uid)
+
+
+def _decode_reasoning(cells: Mapping[str, Any], msg: dict[str, Any]) -> None:
+    """An assistant row's reasoning and provider items onto ``msg`` (set columns only)."""
+    for column in ("reasoning", "reasoning_content"):
+        if cells.get(column) is not None:
+            msg[column] = cells[column]
+    for column in ("reasoning_details", "codex_reasoning_items", "codex_message_items"):
+        if cells.get(column):
+            try:
+                msg[column] = json.loads(cells[column])
+            except ValueError:
+                msg[column] = None
 
 
 def _decoded(row: Row) -> dict[str, Any]:
@@ -280,15 +295,7 @@ def _decoded(row: Row) -> dict[str, Any]:
     if meta is not None:
         msg["display_metadata"] = meta
     if row.role == "assistant":
-        for column in ("reasoning", "reasoning_content"):
-            if cells.get(column) is not None:
-                msg[column] = cells[column]
-        for column in ("reasoning_details", "codex_reasoning_items", "codex_message_items"):
-            if cells.get(column):
-                try:
-                    msg[column] = json.loads(cells[column])
-                except ValueError:
-                    msg[column] = None
+        _decode_reasoning(cells, msg)
     return msg
 
 
@@ -513,7 +520,7 @@ def append_batch(holder: Any, raw_id: str, messages: Sequence[NewMessage], *, le
                         uids[start + offset] = replace(uids[start + offset], tool_call_uid=outcome.tool_call_uid)
     except BaseException as exc:
         try:
-            exc.batch_progress = BatchAppendProgress(outcomes=tuple(outcomes), uids=tuple(uids))  # type: ignore[attr-defined]
+            exc.batch_progress = BatchAppendProgress(outcomes=tuple(outcomes), uids=tuple(uids))  # ty: ignore[missing-attribute]  # dynamic attachment read by batch_progress()
         except AttributeError:
             pass
         raise

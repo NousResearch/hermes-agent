@@ -492,7 +492,8 @@ class SQLiteV2UsageRepository:
 
     def prompt_cache_generation(self, session_id: SessionId) -> int:
         with translated(), self._store.holder().read() as conn:
-            return int(conn.execute(_GENERATION, (str(session_id),)).fetchone()[0])
+            generation = int(conn.execute(_GENERATION, (str(session_id),)).fetchone()[0])
+        return generation
 
     # ── queue and barrier ─────────────────────────────────────────────────────
 
@@ -557,7 +558,7 @@ class SQLiteV2UsageRepository:
                 holder.drain_usage(patience_s=max(0.0, float(timeout)))
                 _write_clocks(holder)
             return True
-        except Exception:
+        except Exception:  # health: allow BLE001 -- the contract's flush never raises: False says the queue was not applied
             return False
 
 

@@ -758,6 +758,7 @@ def _drifted(conn: Any, session_id: str, fresh: dict[str, Any]) -> list[str]:
     if stored is None:
         return []
     folded = _fold_row(conn, session_id, fresh["usage_through"])
+    assert folded is not None                            # ``fresh`` was folded from the same snapshot
     out = []
     for c in _COMPARED:
         a, b = folded[c], fresh[c]

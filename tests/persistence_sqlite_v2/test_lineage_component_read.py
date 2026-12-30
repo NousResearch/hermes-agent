@@ -14,7 +14,6 @@ from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.sqlite_v2 import sql_registry
 from persistence.sqlite_v2.conversation._lineage_graph import component_graph
 from tests.persistence_sqlite_v2.test_session_graph_statements import ALIAS_OR_SEGMENT
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
 
 
 def test_the_component_read_inside_a_write_names_no_alias_table_and_no_segment_column():

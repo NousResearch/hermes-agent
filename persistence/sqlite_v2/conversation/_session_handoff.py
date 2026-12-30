@@ -25,7 +25,7 @@ import sqlite3
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence, cast
 
 from persistence import MessageId
 from persistence.conversation.messages import NewMessage, RowStamp, RowUids
@@ -444,7 +444,7 @@ def _durable_copies(conn: Any, session_id: str, messages: Sequence[NewMessage],
     its text stripped is the message's. Only the stored row changes; the model reads the message as given. An
     original spilled to payloads.db is read whole on ``holder``'s reader (as :func:`._payloads.fill` reads one) and its
     copy names the same body; without a ``holder`` it keeps the stripped copy."""
-    uids = sorted({m.message_uid for m in messages if _carries_text(m)})
+    uids = sorted({m.message_uid for m in messages if m.message_uid and _carries_text(m)})
     if not uids:
         return parts_per_row
     originals: dict[str, tuple] = {}
@@ -486,7 +486,7 @@ def write_handoff(conn: Any, session_id: str, messages: Sequence[NewMessage], ui
                for m, u, at in zip(messages, uids, times)]
     placed = _insert(conn, session_id, entries, parts_per_row, call_seqs)
     return tuple(RowStamp(id=MessageId(message_id), timestamp=at, db_row_snapshot=_snapshot(message_id, seq),
-                          message_uid=u.message_uid, tool_call_uids=u.tool_call_uids, tool_call_uid=u.tool_call_uid)
+                          message_uid=cast(str, u.message_uid), tool_call_uids=u.tool_call_uids, tool_call_uid=u.tool_call_uid)
                  for (message_id, seq), u, at in zip(placed, uids, times))
 
 

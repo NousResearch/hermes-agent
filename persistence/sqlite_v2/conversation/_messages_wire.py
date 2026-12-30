@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from persistence import MessageId, SessionId
 from persistence.conversation.messages import ConversationMessage, MessageRecord, TranscriptRow
@@ -72,6 +72,22 @@ def message_record(row: Row) -> MessageRecord:
     )
 
 
+def _openai_reasoning(cells: Mapping[str, Any], msg: dict[str, Any]) -> None:
+    """An assistant row's finish reason, reasoning and provider items onto its replay dict ``msg``."""
+    get = cells.get
+    for col in ("finish_reason", "reasoning"):
+        value = get(col)
+        if value:
+            msg[col] = value
+    value = get("reasoning_content")
+    if value is not None:
+        msg["reasoning_content"] = value
+    for col in ("reasoning_details", "codex_reasoning_items", "codex_message_items"):
+        value = get(col)
+        if value:
+            msg[col] = _json(value, None)
+
+
 def _openai(row: Row, *, include_row_id: bool, snapshot: bool, summary_marker: bool) -> dict[str, Any]:
     cells = row.cells
     get = cells.get
@@ -122,17 +138,7 @@ def _openai(row: Row, *, include_row_id: bool, snapshot: bool, summary_marker: b
     if get("observed"):
         msg["observed"] = True
     if role == "assistant":
-        for col in ("finish_reason", "reasoning"):
-            value = get(col)
-            if value:
-                msg[col] = value
-        value = get("reasoning_content")
-        if value is not None:
-            msg["reasoning_content"] = value
-        for col in ("reasoning_details", "codex_reasoning_items", "codex_message_items"):
-            value = get(col)
-            if value:
-                msg[col] = _json(value, None)
+        _openai_reasoning(cells, msg)
     return msg
 
 

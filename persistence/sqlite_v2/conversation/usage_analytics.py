@@ -261,7 +261,8 @@ class SQLiteV2UsageAnalytics:
         with translated(), self._store.holder().read() as conn:
             cursor = conn.execute(sql, params)
             names = [d[0] for d in cursor.description]
-            return [dict(zip(names, row)) for row in cursor.fetchall()]
+            rows = [dict(zip(names, row)) for row in cursor.fetchall()]
+        return rows
 
     def _insight(self, key: str, started_since: float, source: Optional[str]) -> list[dict[str, JsonValue]]:
         params: dict[str, Any] = {"cutoff": float(started_since)}

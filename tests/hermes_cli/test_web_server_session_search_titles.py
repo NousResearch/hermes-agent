@@ -22,6 +22,7 @@ import hermes_cli.web_server_sessions as _web_server_sessions
 import hermes_cli.web_routers.sessions as _rt_sessions
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import SessionLineageKind
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -85,3 +86,18 @@ def test_search_lists_a_rotated_chat_once(real_db, db_path_for_profile):
                                               [NewMessage("user", "quokka summary")], require_compression_lease=False)
     results = asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]
     assert [(row["session_id"], row["lineage_root"]) for row in results] == [("chat-2", "chat")]
+
+
+def test_search_keeps_the_live_segment_and_the_subagents_of_an_old_rotated_chat(real_db, db_path_for_profile):
+    """Later segments copy the /new marker, which stops the tip walk: the live one must still be listed."""
+    seed_session(real_db, "mon", "cli")
+    real_db.sessions.end("mon", "session_reset")
+    seed_session(real_db, "tue", "cli", parent_session_id="mon", lineage_kind=SessionLineageKind.RESET)
+    seed_session(real_db, "worker", "subagent", parent_session_id="tue")
+    for sid in ("tue", "worker"):
+        seed_messages(real_db, sid, {"role": "user", "content": "quokka plan"})
+    real_db.lineage.publish_compression_child("tue", CompressionChild("tue-2", "cli", model_config={"_reset_from": "mon"}),
+                                              [NewMessage("user", "quokka summary")], require_compression_lease=False)
+    rows = {row["session_id"]: row["lineage_root"] for row in
+            asyncio.run(_rt_sessions.search_sessions(q="quokka", limit=10))["results"]}
+    assert rows["tue-2"] == "tue" and rows["worker"] == "worker"

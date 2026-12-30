@@ -534,7 +534,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     if session_id in excluded_roots or lineage_root in excluded_roots:
         return None
     if after_ts is not None or before_ts is not None:
-        root_meta = _get_session_meta(persistence, lineage_root) or _get_session_meta(persistence, session_id)
+        root_meta = _get_session_meta(persistence, _conversation_root(persistence, session_id))
         if not _in_time_window(_coerce_started_ts(root_meta.started_at if root_meta else None), after_ts, before_ts):
             return None
     # Same-lineage title hits are in-context only while the session is live;

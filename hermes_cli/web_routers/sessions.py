@@ -545,18 +545,18 @@ async def search_sessions(
                         tip_cache[session_id] = session_id
                 return tip_cache[session_id]
 
-            # One keyspace for id-hits and content-hits, keyed by lineage root;
-            # first hit wins, and ID matches run first.
+            # One keyspace for id-hits and content-hits, keyed by the tip that is shown: segments that reach
+            # another tip stay listed. First hit wins, and ID matches run first.
             seen: dict = {}
 
             def add_lineage_result(raw_sid: str, payload: dict) -> None:
                 if not raw_sid:
                     return
-                root = compression_root(raw_sid)
-                if root in seen or len(seen) >= safe_limit:
-                    return
-                payload = dict(payload)
                 sid = lineage_tip(raw_sid)
+                if sid in seen or len(seen) >= safe_limit:
+                    return
+                root = compression_root(raw_sid)
+                payload = dict(payload)
                 payload["session_id"] = sid
                 payload["lineage_root"] = root
                 payload["profile"] = row_profile
@@ -588,7 +588,7 @@ async def search_sessions(
                         "archived": row.archived})
                 else:
                     payload["id"] = sid
-                seen[root] = payload
+                seen[sid] = payload
 
             def hit_payload(snippet: str, role, source, model, session_started, last_active=None) -> dict:
                 # `last_active` rides only on id-match rows (sessions table); FTS

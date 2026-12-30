@@ -30,7 +30,7 @@ MODULE = "hermes_cli.windows_appinstaller_update"
 @pytest.mark.parametrize("state,code,available", [
     ("not-packaged", 0, False), ("AVAILABLE", 2, True), ("REQUIRED", 2, True),
     ("NO_UPDATES", 0, False), ("UNKNOWN", 1, None), ("ERROR", 1, None),
-    ("no-source", 1, None), ("check-error", 1, None), ("identity-error", 1, None),
+    ("no-source", 1, None), ("source-error", 1, None), ("check-error", 1, None), ("identity-error", 1, None),
     ("missing-projection", 1, None), ("missing-current", 1, None),
 ])
 def test_projection_outcomes(monkeypatch, capsys, state, code, available):
@@ -42,6 +42,8 @@ def test_projection_outcomes(monkeypatch, capsys, state, code, available):
     availability = enum.IntEnum("Availability", "UNKNOWN NO_UPDATES AVAILABLE REQUIRED ERROR", start=0)
     class PackageInstance:
         def get_app_installer_info(self):
+            if state == "source-error":
+                raise RuntimeError("source boom")
             return None if state == "no-source" else SimpleNamespace(
                 uri=SimpleNamespace(absolute_uri="https://registered.example/updates.appinstaller"))
 
@@ -83,6 +85,12 @@ def test_projection_outcomes(monkeypatch, capsys, state, code, available):
         if state == "no-source":
             assert payload["reason"] == "no-app-installer-source"
             assert ".appinstaller" in payload["error"]
+        if state in ("UNKNOWN", "ERROR", "check-error"):
+            # The registered source was read before the check failed: the
+            # desktop still needs it to stage the update once the feed answers.
+            assert payload["source_uri"] == "https://registered.example/updates.appinstaller"
+        else:
+            assert "source_uri" not in payload
 
 
 def test_script_import_failure_json_and_exit(tmp_path):

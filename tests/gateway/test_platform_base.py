@@ -746,6 +746,27 @@ class TestMediaDeliveryDefaultMode:
                     "boxes/docker/t/home/out.pdf", "boxes/docker/t/workspace/out.pdf"]
         assert self._delivered(user, stores + ordinary) == ordinary
 
+    @pytest.mark.parametrize("moved", [True, False])
+    @pytest.mark.parametrize("allowed", ["{boxes}/docker/t", "{boxes}/docker/t/home", "{kanban}/kanban/boards", "{kanban}/kanban/boards/team",
+                                         "home/.hermes/profiles/beta/sandboxes/docker/t"])
+    def test_a_folder_listed_inside_the_boards_or_sandboxes_shares_their_files_only(self, tmp_path, monkeypatch, moved, allowed):
+        """Listing one sandbox or the boards shares the output and attachments there, not sign-in files and databases."""
+        self._homes(tmp_path, monkeypatch)
+        if moved:
+            monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "home/shared"))
+            monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(tmp_path / "home/boxes"))
+        folder = tmp_path / allowed.format(boxes="home/boxes" if moved else "home/.hermes/sandboxes",
+                                           kanban="home/shared" if moved else "home/.hermes")
+        monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(folder))
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "1")  # only the listed folder can admit a file
+        stores, ordinary = {
+            "t": (["home/.codex/auth.json", "home/.claude.json", "home/.ssh/id_rsa"], ["home/out.pdf", "workspace/out.pdf"]),
+            "home": ([".codex/auth.json", ".claude.json", ".ssh/id_rsa"], ["out.pdf"]),
+            "boards": (["team/kanban.db", "team/kanban.db-wal", "_archived/old-1/kanban.db"], ["team/attachments/a.pdf", "team/notes.pdf"]),
+            "team": (["kanban.db", "kanban.db-wal"], ["attachments/a.pdf", "notes.pdf"]),
+        }[folder.name]
+        assert self._delivered(folder, stores + ordinary) == ordinary
+
     def test_a_sandbox_or_kanban_folder_that_is_the_user_home_leaves_other_folders_deliverable(self, tmp_path, monkeypatch):
         """Only the sandboxes and boards below such a folder hold stores of Hermes, not the folder around them."""
         self._homes(tmp_path, monkeypatch)

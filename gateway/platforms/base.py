@@ -23,7 +23,7 @@ from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, media_link_spans, pad_inline_flags
-from gateway.platforms.base_kanban_media import _in_own_cache, _kanban_attachment_roots, _kanban_board_db_paths, _store_homes_in
+from gateway.platforms.base_kanban_media import _in_own_cache, _kanban_attachment_roots, _kanban_board_db_paths, _sandbox_dirs, _store_homes_in
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
@@ -841,9 +841,8 @@ def _media_delivery_denied_paths() -> list[Path]:
     """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes."""
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
-    active = _or_default(lambda: [get_sandbox_dir()], [], exc=(OSError,))
     homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(
-        h for d in (*active, *(r / "sandboxes" for r in _credential_home_roots()))
+        h for d in _sandbox_dirs()
         for h in _or_default(lambda d=d: list(d.glob("docker/*/home")), [], exc=(OSError,)))]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),

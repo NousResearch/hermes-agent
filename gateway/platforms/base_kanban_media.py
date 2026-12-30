@@ -58,15 +58,24 @@ def _in_own_cache(resolved: Path) -> bool:
         for root in _automatic_media_roots() if (at := base._resolve_path(root, expand=True)))
 
 
+def _sandbox_dirs() -> list[Path]:
+    """Every folder that holds Docker sandboxes: the active one and each Hermes home's default one."""
+    from gateway.platforms import base
+    dirs = base._or_default(lambda: [base.get_sandbox_dir()], [], exc=(OSError,))
+    return list(dict.fromkeys([*dirs, *(home / "sandboxes" for home in base._credential_home_roots())]))
+
+
 def _store_homes_in(root: Path, resolved_root: Path) -> list[Path]:
     """The places with denied entries that the allowed *root* contains, as configured and as resolved: every Hermes
-    home, the boards and the Docker sandboxes, which settings can move out of the home. For a root that no operator
-    listed it is all of them: when such a folder links into a store, nobody chose to send that store."""
+    home, the boards and the Docker sandboxes, which settings can move out of the home. The boards and sandboxes
+    also count when *root* lies inside them: listing one shares its files, not its database or sign-in files. For a
+    root that no operator listed it is all of them: when such a folder links into a store, nobody chose to send it."""
     from gateway.platforms import base
     automatic = root in (*_automatic_media_roots(), *_kanban_attachment_roots())
-    sandboxes = base._or_default(lambda: [base.get_sandbox_dir() / "docker"], [], exc=(OSError,))
     # Not the Kanban root or the sandbox folder itself: either may be the user's own home.
-    boards = [_kanban_root() / name for name in ("kanban", *base._sqlite_files("kanban.db"))]
-    return [path for home in (*base._credential_home_roots(), *boards, *sandboxes)
-            if (at := base._resolve_path(home, expand=True)) and (automatic or base.deny_path_under(at, resolved_root))
+    trees = [_kanban_root() / "kanban", *(d / "docker" for d in _sandbox_dirs())]
+    stores = [*base._credential_home_roots(), *(_kanban_root() / name for name in base._sqlite_files("kanban.db"))]
+    return [path for home in (*stores, *trees)
+            if (at := base._resolve_path(home, expand=True)) and (
+                automatic or base.deny_path_under(at, resolved_root) or (home in trees and base.deny_path_under(resolved_root, at)))
             for path in (home, at)]

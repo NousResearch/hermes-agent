@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
@@ -306,6 +307,8 @@ export function openLink(
 
       return
     }
+
+    noteUserOpen(target)
 
     if (options.newTab) {
       openUrlInNewBrowserTab(target, hostPathLabel(target))

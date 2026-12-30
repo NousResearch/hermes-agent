@@ -15,11 +15,10 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, useEffect, useState } from 'react'
+import { type ComponentProps, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { CopyButton } from '@/components/ui/copy-button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,20 +27,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
-import { isSubmitEnter } from '@/lib/ime'
 import { ANNOTATE_BLUE } from '@/lib/preview-annotate'
 import { cn } from '@/lib/utils'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { PreviewAddressField } from './preview-address-field'
 import { PreviewVaultButton } from './preview-vault-picker'
+
+export { normalizePreviewAddress } from './preview-address'
 
 interface PreviewBrowserBarProps {
   nativeControls?: boolean
@@ -51,6 +51,8 @@ interface PreviewBrowserBarProps {
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
+  /** The last load failed: `url` is not the page the user asked for. */
+  failed?: boolean
   loading: boolean
   onBack: () => void
   /** The pane's Close — the one visible way out of a full-width Browser. */
@@ -62,59 +64,18 @@ interface PreviewBrowserBarProps {
   onPopIn?: () => void
   onPopOut?: () => void
   onReload: () => void
+  /** Ends the load in progress. Not offered over the Webapp's frame, which cannot. */
+  onStop?: () => void
   onToggleAnnotate?: () => void
   onToggleConsole: () => void
   onToggleDevTools: () => void
+  /** Whose recent pages the address field offers (`recentPagesOwner`). */
+  pagesOwner?: string
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
    *  target the tab was opened with. */
   url: string
-}
-
-/**
- * What the user typed, as something a webview can load — or `null` if it isn't
- * loadable. A bare host is the common case in an address bar, and here it is
- * usually a dev server, so loopback gets `http` (nothing is listening on 443
- * and there's no certificate) and anything else gets `https`.
- *
- * The blocklist is deliberately narrow: `javascript:` and `data:` execute in
- * the guest partition rather than navigating it, so an address bar is not the
- * place to reach them. Everything a browser normally loads — including
- * `about:blank` and `file://` — goes through, because this IS a browser and
- * the person typing already owns the machine it runs on.
- */
-export function normalizePreviewAddress(value: string): null | string {
-  const address = value.trim()
-
-  if (!address) {
-    return null
-  }
-
-  // `://`, not a leading-scheme regex: `localhost:5173` and `example.com:8080`
-  // both match `scheme:` and would be read as an unknown protocol instead of a
-  // host and a port. `about:blank` has no `://` either, hence the explicit
-  // scheme test before the host guess.
-  const scheme = /^(about|blob|chrome|data|devtools|file|ftp|https?|javascript|view-source):/i.exec(address)?.[1]
-  const loopback = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(address)
-  const candidate = scheme ? address : `${loopback ? 'http' : 'https'}://${address}`
-
-  // Script-bearing schemes run INSIDE the page the user is looking at (or mint
-  // a document with an attacker-chosen body) — that's injection wearing a
-  // navigation's clothes, and no browser's address bar honors it either.
-  if (scheme && /^(data|javascript)$/i.test(scheme)) {
-    return null
-  }
-
-  try {
-    // A parse failure is the real filter for junk: `://broken`, `htp:/x`, and
-    // half-typed nonsense all land here.
-    new URL(candidate)
-
-    return candidate
-  } catch {
-    return null
-  }
 }
 
 export function PreviewBrowserToolbar(props: PreviewBrowserBarProps) {
@@ -136,6 +97,7 @@ export function PreviewBrowserBar({
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
+  failed = false,
   loading,
   nativeControls = true,
   onBack,
@@ -147,40 +109,21 @@ export function PreviewBrowserBar({
   onPopIn,
   onPopOut,
   onReload,
+  onStop,
   onToggleAnnotate,
   onToggleConsole,
   onToggleDevTools,
+  pagesOwner = 'default',
   tabId,
   url
 }: PreviewBrowserBarProps) {
   const { t } = useI18n()
   const copy = t.preview.web
-  // Null while the field is idle, so the address tracks navigation on its own;
-  // a string once the user takes it over, so typing survives a page load.
-  const [draft, setDraft] = useState<null | string>(null)
-  // The address we asked for and are still waiting on. Without it, committing
-  // dropped the field straight back to `url` — the page you were LEAVING —
-  // so every navigation flashed the old address before the new one arrived.
-  const [pending, setPending] = useState<null | string>(null)
-  // Only while the user is typing: a page that navigates itself is never the
-  // user's mistake to flag.
-  const invalid = draft !== null && draft.trim().length > 0 && !normalizePreviewAddress(draft)
-  const shown = draft ?? pending ?? url
+  const [stopped, setStopped] = useState(0)
 
-  // The page moved (or a redirect landed somewhere else entirely), so the real
-  // address supersedes what we asked for.
-  useEffect(() => setPending(null), [url])
-
-  const commit = (value: string) => {
-    const address = normalizePreviewAddress(value)
-
-    if (!address) {
-      return
-    }
-
-    setDraft(null)
-    setPending(address)
-    onNavigate(address)
+  const stop = () => {
+    onStop?.()
+    setStopped(count => count + 1)
   }
 
   const portal = usePortalShell()
@@ -205,60 +148,19 @@ export function PreviewBrowserBar({
         onBack={onBack}
         onForward={onForward}
         onReload={onReload}
+        onStop={stop}
         portal={portal}
       />
-      {/* The copy control lives INSIDE the field, on its right edge — the
-          same pre-faded inline icon code blocks use, not a toolbar button.
-          It copies what the field shows: on a remote gateway, that is the
-          reach-resolved address. */}
-      <div className="relative min-w-0 flex-1">
-        {/* Progress lives IN the field, where the address it belongs to is —
-            the reload glyph also spins, but it sits in a row of four and
-            reads as chrome rather than as this page's state. */}
-        {loading && (
-          <Codicon
-            className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground"
-            name="loading"
-            size="0.75rem"
-            spinning
-          />
-        )}
-        <Input
-          aria-invalid={invalid || undefined}
-          aria-label={copy.address}
-          className={cn('pr-7', loading && 'pl-6')}
-          inputMode="url"
-          onBlur={() => setDraft(null)}
-          onChange={event => setDraft(event.target.value)}
-          onFocus={event => {
-            setDraft(shown)
-            event.currentTarget.select()
-          }}
-          onKeyDown={event => {
-            if (isSubmitEnter(event)) {
-              commit(event.currentTarget.value)
-              event.currentTarget.blur()
-            }
-
-            if (event.key === 'Escape') {
-              setDraft(null)
-              event.currentTarget.blur()
-            }
-          }}
-          placeholder={copy.addressPlaceholder}
-          size="xs"
-          spellCheck={false}
-          value={shown}
-        />
-        <CopyButton
-          appearance="inline"
-          className="absolute right-1 top-1/2 -translate-y-1/2 rounded-sm p-1"
-          iconClassName="size-3"
-          label={t.contextMenu.link.copyUrl}
-          showLabel={false}
-          text={url}
-        />
-      </div>
+      <PreviewAddressField
+        failed={failed}
+        loading={loading}
+        nativeControls={nativeControls}
+        onNavigate={onNavigate}
+        onStop={stop}
+        owner={pagesOwner}
+        stopped={stopped}
+        url={url}
+      />
       {portal ? (
         <PortalBrowserTrailingControls
           annotateMode={annotateMode}
@@ -309,12 +211,14 @@ function BrowserHistoryControls({
   onBack,
   onForward,
   onReload,
+  onStop,
   portal
 }: Pick<
   PreviewBrowserBarProps,
-  'canGoBack' | 'canGoForward' | 'loading' | 'nativeControls' | 'onBack' | 'onForward' | 'onReload'
+  'canGoBack' | 'canGoForward' | 'loading' | 'nativeControls' | 'onBack' | 'onForward' | 'onReload' | 'onStop'
 > & { copy: ReturnType<typeof useI18n>['t']['preview']['web']; portal: boolean }) {
   const Glyph = portal ? PortalBarGlyph : PaneStripGlyph
+  const stop = portal && nativeControls && loading ? onStop : undefined
 
   return (
     <>
@@ -335,9 +239,9 @@ function BrowserHistoryControls({
         </>
       )}
       <Glyph
-        icon={<Codicon name="refresh" size="0.8125rem" spinning={loading} />}
-        label={copy.reload}
-        onSelect={onReload}
+        icon={stop ? <Codicon name="close" size="0.8125rem" /> : <Codicon name="refresh" size="0.8125rem" spinning={loading} />}
+        label={stop ? copy.stopLoading : copy.reload}
+        onSelect={stop ?? onReload}
       />
     </>
   )

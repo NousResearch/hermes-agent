@@ -194,3 +194,23 @@ def test_moa_presets_offer_no_effort_or_speed_controls():
         "default": {"fast": False, "reasoning": False},
         "BeastMode": {"fast": False, "reasoning": False},
     }
+
+
+def test_provider_efforts_follow_model_and_explicit_override(monkeypatch):
+    from types import SimpleNamespace
+
+    levels = {"dynamic": ("low", "high", "max"), "disabled": ()}
+    profile = SimpleNamespace(supported_reasoning_efforts=levels.get)
+    monkeypatch.setattr("providers.get_provider_profile", lambda slug: profile if slug == "plugin-test" else None)
+    monkeypatch.setattr("agent.reasoning_effort.explicit_route_efforts", lambda *args: ())
+    monkeypatch.setattr("agent.models_dev.get_model_capabilities", lambda *args, **kwargs: None)
+    rows = [{"slug": "plugin-test", "models": ["dynamic", "cold", "disabled"]}]
+    inv._apply_capabilities(rows)
+    caps = rows[0]["capabilities"]
+    assert caps["dynamic"]["reasoning_efforts"] == ["low", "high", "max"]
+    assert "reasoning_efforts" not in caps["cold"]
+    assert caps["disabled"]["reasoning"] is False
+
+    monkeypatch.setattr("agent.reasoning_effort.explicit_route_efforts", lambda *args: ("medium",))
+    inv._apply_capabilities(rows)
+    assert rows[0]["capabilities"]["dynamic"]["reasoning_efforts"] == ["medium"]

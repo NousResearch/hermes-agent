@@ -252,3 +252,32 @@ def test_budget_notices_preserve_the_original_across_the_next_window(home, monke
     listing = archive_list_for_summary([ref], partial)
     assert Path(listing.splitlines()[-1].removeprefix("- ")).expanduser() == original
     assert not archive_list_for_summary([ref], [{"role": "assistant", "content": listing}])
+
+
+@pytest.mark.parametrize("read_back", [False, True], ids=["late-spill-link", "read-back"])
+def test_summary_keeps_an_unstored_preview_when_the_row_leaves_the_window(home, read_back, caplog):
+    from tools.results import maybe_persist_tool_result, write_pruned_original
+
+    msgs = _transcript(n=12)
+    preview = maybe_persist_tool_result("line\n" * 22000, "terminal", "c0", threshold=1000)
+    assistant, result = msgs[10:12]  # inside the summarized window, outside the protected head and tail
+    call = assistant["tool_calls"][0]["function"]
+    if read_back:
+        host, stub = write_pruned_original(preview, "s1", "terminal", "earlier")
+        call["arguments"] = json.dumps({"path": host})
+        result["content"] = preview
+    else:
+        call.update(name="terminal", arguments="{}")
+        result["content"] = "\u754c" * 6000 + preview  # spill link beyond the 16 KiB scan
+
+    c = _compressor()
+    with _no_pointer_summary():
+        compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
+    summary, = [m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
+    assert all(m.get("tool_call_id") != result["tool_call_id"] for m in compressed)
+    if read_back:
+        assert stub in summary
+    else:
+        saved, = [f for f in _archived(home) if f.read_bytes() == result["content"].encode()]
+        assert f"cache/pruned/{saved.name}" in summary
+    assert "could not be archived" not in caplog.text

@@ -779,13 +779,15 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
 
 
 def archive_pruned_originals(
-    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str,
+    messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str, *, summarized: bool = False,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
     """Write the original of every tool row *pruned* changed; returns ``(rows, written host paths, reverted)``.
 
     A changed row whose archive write fails is put back to its original (``reverted`` counts them),
     so the caller re-checks its reclaim gate and never commits a stub without a file behind it. A row
     that already names its archive is left as the prune made it: its original is on disk.
+    With ``summarized=True`` the summary replaces the changed rows, so putting back a preview
+    cannot preserve it. Save it or reuse its read-back path even before the first flush.
     """
     # One pairing rule with compaction: a repeated id must not hand an older result a later call's arguments
     # (a read-back would then skip saving that result's own original).
@@ -808,7 +810,7 @@ def archive_pruned_originals(
         read_back = _readback_archive_path(tool_name, tool_args)
         # Before the first flush, the sweep can find a spill only through the replacement
         # or the head of its new archive. A reused read-back file may not hold this preview.
-        if not original.get(_DB_PERSISTED_MARKER) and PERSISTED_OUTPUT_TAG in text:
+        if not summarized and not original.get(_DB_PERSISTED_MARKER) and PERSISTED_OUTPUT_TAG in text:
             linked = spillover_names_in_text(_row_text(replacement))
             if read_back is None:
                 head = text.encode("utf-8")[:_LINK_HEAD_BYTES].decode("utf-8", errors="replace")
@@ -935,19 +937,20 @@ def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -
     whatever the summarizer wrote. Bounded by ``bounded_archive_list``, which keeps the newest: pass *named*
     oldest first (``ordered_pruned_archive_refs``); an unordered set is listed sorted."""
 
-    ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
-    if not ordered:
+    missing = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
+    if not missing:
         return ""
     home = hermes_constants.get_hermes_home()
-    if _backend_reads_host_files():
+    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
         # A suffix alone keeps the file from expiring, but is not a path read_file can open.
-        pointer = re.compile(re.escape(prefix + "/") + r"(cache/pruned/" + _ARCHIVE_NAME_RE.pattern + ")")
-        present = {ref for row in kept for ref in pointer.findall(_row_text(row))}
-        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in ordered if ref not in present]
+        pointer = re.compile(re.escape(f"{prefix}/{PRUNED_SUBDIR}/") + _ARCHIVE_NAME_RE.pattern)
+        present = {path for row in kept for path in pointer.findall(_row_text(row))}
+        paths = [path for path in paths if path not in present]
     else:
         present = pruned_archive_refs(kept)
-        paths = _sandbox_archive_paths(home, [ref for ref in ordered if ref not in present])
+        paths = _sandbox_archive_paths(home, [ref for ref in missing if ref not in present])
     return bounded_archive_list(paths)
 
 

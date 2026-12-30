@@ -21,11 +21,11 @@ print("Authorization: Bearer %(secret)s", file=sys.stderr, flush=True)
 """
 
 
-def _failure(tmp_path, name: str, script: str) -> str:
+def _failure(tmp_path, name: str, script: str, *args: str, **env: str) -> str:
     server = tmp_path / f"{name}.py"
     server.write_text(script, encoding="utf-8")
     with pytest.raises(Exception) as caught:
-        _probe_single_server(name, {"command": sys.executable, "args": [str(server)]}, connect_timeout=8)
+        _probe_single_server(name, {"command": sys.executable, "args": [str(server), *args], "env": env}, connect_timeout=8)
     return str(caught.value)
 
 
@@ -44,3 +44,13 @@ def test_servers_failing_side_by_side_each_quote_only_their_own_masked_output(he
 
 def test_a_server_that_printed_nothing_keeps_the_plain_error(hermes_home, tmp_path):
     assert "The server wrote" not in _failure(tmp_path, "silent", "import sys\nsys.exit(1)\n")
+
+
+def test_the_servers_configured_secrets_are_masked_and_its_plain_settings_are_not(hermes_home, tmp_path, monkeypatch):
+    monkeypatch.setenv("SHOP_LOGIN", "r5t8y2u6i9o3")
+    secrets = {"SHOP_KEY": "qz7mX9pL2vK8", "DB_PASSWORD": 'pa"s\\w7', "FROM_REF": "${SHOP_LOGIN}"}
+    output = _failure(tmp_path, "dump", "import json, os, sys\nprint(sys.argv[1:], json.dumps({k: os.environ[k] for k in (\"SHOP_KEY\", \"DB_PASSWORD\", \"FROM_REF\", \"STAGE\")}), file=sys.stderr)\nsys.exit(1)\n",
+                      "--token", "abc987xyz21", "--api-key=k3k3k3k3", "--mode", "production", STAGE="staging-2", **secrets)
+    for secret in ("qz7mX9pL2vK8", "w7", "r5t8y2u6i9o3", "abc987xyz21", "k3k3k3k3"):
+        assert secret not in output.partition("wrote:")[2], output
+    assert "'--mode', 'production'" in output and '"STAGE": "staging-2"' in output

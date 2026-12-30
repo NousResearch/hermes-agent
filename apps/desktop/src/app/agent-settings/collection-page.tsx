@@ -14,7 +14,7 @@ import {
 import { SearchField } from '@/components/ui/search-field'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
-import { $pluginRecords } from '@/contrib/plugins-store'
+import { $pluginRecords, setPluginEnabled } from '@/contrib/plugins-store'
 import { setSkillEnabled, setToolsetEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { MoreHorizontal, Trash2 } from '@/lib/icons'
@@ -36,7 +36,6 @@ import { profileLabel } from '@/store/profile'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
 import { DesktopHalfMismatchNotice } from '../capabilities/plugins/desktop-half-mismatch'
-import { useDesktopPluginToggle } from '../capabilities/plugins/desktop-toggle'
 import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import {
   removableAgentPlugin,
@@ -662,7 +661,6 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   const request = useSettingsGatewayRequest()
   const rows = useStore($agentPlugins)
   const desktopRecords = useStore($pluginRecords)
-  const toggleDesktop = useDesktopPluginToggle()
   const ownerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
   const status = useStore($agentPluginsStatus)
@@ -740,7 +738,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     const record = desktopPlugins.get(item.id)
 
     if (record) {
-      await toggleDesktop(record, enabled, owner, owner.profile)
+      await setPluginEnabled(record.id, enabled)
     }
   }
 

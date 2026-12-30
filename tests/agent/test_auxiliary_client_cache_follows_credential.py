@@ -122,19 +122,26 @@ def test_auto_codex_compression_follows_chat_without_taking_another_turn(isolate
     assert summary().api_key == second
 
 
-@pytest.mark.parametrize("task", ["compression", "title_generation"])
-def test_auto_codex_respects_model_cooldowns_and_pool_endpoints(isolated_home, monkeypatch, task):
-    """An unrelated cooldown leaves the chat usable; a new one for this model invalidates the warm client."""
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+@pytest.mark.parametrize(("task", "override", "model"), [
+    ("compression", "", "gpt-5"),
+    ("title_generation", "", "gpt-5-mini"),
+    ("compression", "gpt-5.4", "gpt-5.4"),
+    ("title_generation", "gpt-5.4", "gpt-5.4"),
+    ("compression", "openai/gpt-5.4", "gpt-5"),  # Slash override rejected on a bare-model route.
+])
+def test_auto_codex_respects_model_cooldowns_and_pool_endpoints(isolated_home, monkeypatch, task, override, model, warm):
+    """Both a cold selection and a cache hit must respect cooldowns on the model actually sent."""
     from agent.credential_pool import CredentialPool, PooledCredential
 
-    provider, model = "openai-codex", "gpt-5"
+    provider = "openai-codex"
     monkeypatch.delenv("HERMES_CODEX_BASE_URL", raising=False)
-    runtime = {"provider": provider, "model": model, "api_key": "chat", "base_url": "https://chat.example/v1"}
-    if task == "title_generation":
-        runtime["model"] = "chat-model"
-        monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {"prefer_fast_model": True})
-        monkeypatch.setattr(aux, "_get_aux_model_for_provider", lambda *a, **kw: model)
-    cooldowns = {"other": time.time() + 3600}
+    runtime = {"provider": provider, "model": "gpt-5", "api_key": "chat", "base_url": "https://chat.example/v1"}
+    config = {"provider": "auto", "model": override, "prefer_fast_model": task == "title_generation"}
+    monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: config)
+    monkeypatch.setattr(aux, "_get_aux_model_for_provider", lambda *a, **kw: "gpt-5-mini")
+    route_provider, requested_model, *_ = aux._resolve_task_provider_model(task)
+    cooldowns = {}
 
     def pool(_provider):
         return CredentialPool(provider, [
@@ -145,12 +152,19 @@ def test_auto_codex_respects_model_cooldowns_and_pool_endpoints(isolated_home, m
     monkeypatch.setattr(aux, "load_pool", pool)
 
     def route():
-        client, resolved = aux._get_cached_client("auto", task=task, main_runtime=runtime)
+        client, resolved = aux._get_cached_client(route_provider, requested_model, task=task, main_runtime=runtime)
         assert resolved == model
         return client.api_key, str(client.base_url).rstrip("/")
 
-    assert route() == ("chat", "https://chat.example/v1")
+    if warm:
+        assert route() == ("chat", "https://chat.example/v1")
     cooldowns[model] = time.time() + 3600
     assert route() == ("other", "https://other.example/v1")
+
+    # Limits on other models (including a replaced default) leave the chat login eligible.
+    cooldowns.clear()
+    unrelated = {"other", runtime["model"], "gpt-5-mini", override} - {model, ""}
+    cooldowns.update(dict.fromkeys(unrelated, time.time() + 3600))
+    assert route() == ("chat", "https://chat.example/v1")
     runtime["api_key"] = "not-in-this-profile"
     assert route() == ("other", "https://other.example/v1")

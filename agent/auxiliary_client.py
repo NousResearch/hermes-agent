@@ -3339,7 +3339,8 @@ def _pool_credential_digest(pool: Any, entry: Any = None) -> str:
     return digest.hexdigest()
 
 
-def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None) -> str:
+def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = None,
+                     task: Optional[str] = None, model_override: Optional[str] = None) -> str:
     """Digest the selected credential (all keys when none is available) so a refresh changes the key (#113022)."""
     normalized = _normalize_aux_provider(provider)
     runtime = _normalize_main_runtime(main_runtime)
@@ -3347,8 +3348,7 @@ def _pool_cache_hint(provider: str, *, main_runtime: Optional[dict[str, Any]] = 
     if normalized == "auto":
         normalized = _normalize_aux_provider(runtime.get("provider") or _read_main_provider())
         if normalized == "openai-codex":
-            # Evaluate cooldowns for the model auto actually picks (including opt-in fast titles).
-            model = _normalize_resolved_model(_main_route_target(runtime, task)[1], normalized)
+            model = _normalize_resolved_model(_main_route_target(runtime, task, model_override)[1], normalized)
     if normalized in {"", "auto", "custom"}:
         return ""
     pool = _load_pool_with_credentials(normalized, " (cache hint)")
@@ -4232,22 +4232,30 @@ def _warn_stale_openai_base_url(runtime_provider: str) -> None:
         _stale_base_url_warned = True
 
 
-def _main_route_target(runtime: dict[str, Any], task: Optional[str]) -> tuple[str, str, str, Any, str]:
-    """Step-1 target: (provider, model, base_url, api_key, api_mode) of the main runtime, after the
-    fast-model opt-in and the MoA aggregator substitution."""
+def _auto_model_override(model: Optional[str], resolved: Optional[str]) -> Optional[str]:
+    """Drop OpenRouter-style overrides on routes that expect a bare model name."""
+    return None if model and "/" in model and resolved and "/" not in resolved else model
+
+
+def _main_route_target(runtime: dict[str, Any], task: Optional[str],
+                       model_override: Optional[str] = None) -> tuple[str, str, str, Any, str]:
+    """Step-1 target: (provider, model, base_url, api_key, api_mode) after task and aggregator selection."""
     main_provider = str(runtime.get("provider", "") or _read_main_provider() or "")
     main_model = str(runtime.get("model") or _read_main_model() or "")
     runtime_base_url = str(runtime.get("base_url") or "")
     runtime_api_key = runtime.get("api_key", "")
     runtime_api_mode = str(runtime.get("api_mode") or "")
-    # Latency-critical tasks (titling only) opt in to the provider's fast model. Opt-in only:
-    # every settings surface defines "auto" as the main model.
+    # Only titling can opt in to the provider's fast model.
     if _task_prefers_fast_model(task) and main_provider and main_provider not in {"auto", ""}:
         fast_model = _get_aux_model_for_provider(fast_catalog_provider(runtime, main_provider), prefer_fast=True)
         if fast_model and fast_model != main_model:
             logger.debug("Auxiliary task %s: preferring fast model %s over main model %s",
                          task, fast_model, main_model)
             main_model = fast_model
+    # Codex checks model cooldowns before building the client, so apply the same guard as the final route.
+    if model_override and main_model and _normalize_aux_provider(main_provider) == "openai-codex":
+        resolved = _normalize_resolved_model(main_model, "openai-codex")
+        main_model = _auto_model_override(model_override, resolved) or main_model
     # MoA virtual provider: the preset name is not a wire model; run aux on the aggregator and drop
     # the facade's "moa://local" base_url / placeholder key so it uses its own credentials.
     if main_provider == "moa":
@@ -4346,7 +4354,7 @@ def _try_discovery_chain() -> tuple[Optional[OpenAI], Optional[str], str]:
 
 
 def _resolve_auto_route(
-    main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None
+    main_runtime: Optional[dict[str, Any]] = None, task: Optional[str] = None, *, model_override: Optional[str] = None,
 ) -> tuple[Optional[OpenAI], Optional[str], str]:
     """Full auto-detection chain, including the selected provider identity. Priority: (1) main provider +
     main model, regardless of provider type ("auto" means "my main model for side tasks too"; explicit
@@ -4355,7 +4363,7 @@ def _resolve_auto_route(
     and no working main client."""
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
-    main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
+    main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task, model_override)
     routed = _try_main_provider_route(main_provider, main_model, base_url, api_key, api_mode)
     if routed is not None:
         return routed
@@ -4658,16 +4666,14 @@ def _route_or_warn(req: _ResolveRequest, client: Any, default: Optional[str], un
 
 def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
     """Auto: try all providers in priority order; tag the client with the effective provider (survives cache reuse)."""
-    client, resolved, effective_provider = _resolve_auto_route(main_runtime=req.main_runtime, task=req.task)
+    client, resolved, effective_provider = _resolve_auto_route(
+        main_runtime=req.main_runtime, task=req.task, model_override=req.model)
     if client is None:
         return None, None
-    model = req.model
-    # An OpenRouter-format model override won't work on a non-OpenRouter provider (e.g. local
-    # server); drop it for the provider's default.
-    if model and "/" in model and resolved and "/" not in resolved:
+    model = _auto_model_override(req.model, resolved)
+    if req.model and not model:
         logger.debug("Dropping OpenRouter-format model %r for non-OpenRouter "
-                     "auxiliary provider (using %r instead)", model, resolved)
-        model = None
+                     "auxiliary provider (using %r instead)", req.model, resolved)
     routed_client, routed_model = _route_client(req, client, model or resolved)
     if routed_client is not None and effective_provider:
         try:
@@ -5463,7 +5469,7 @@ def _client_cache_key(
     # `auto` resolves through the main runtime and task-specific policy, so both join the key.
     runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
-    pool_hint = _pool_cache_hint(provider, main_runtime=runtime, task=task)
+    pool_hint = _pool_cache_hint(provider, main_runtime=runtime, task=task, model_override=model)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
     # share an entry, and the second builder's _store_cached_client would close the first's client.
     model_key = model or runtime.get("model", "")

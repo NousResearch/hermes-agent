@@ -45,7 +45,13 @@ import {
 } from './preview-drive'
 import { activePreviewInput, type PreviewInputHandle } from './preview-input'
 import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
-import { activePreviewScriptRunner, type PreviewScriptRunner } from './preview-script-runner'
+import {
+  activePreviewScriptRunner,
+  isSamePreviewDocument,
+  type PreviewScriptRunner,
+  resolveActivePreviewScriptRunner
+} from './preview-script-runner'
+import { attachUpload } from './preview-upload'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
 const NAV_ACTIONS: readonly (keyof PreviewNavHandle)[] = ['back', 'forward', 'reload']
@@ -882,7 +888,24 @@ export async function actOnActivePreview(
     }
   }
 
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, signal)
+  const binding = action.kind === 'upload' ? resolveActivePreviewScriptRunner(owner) : null
+  const perform = () => {
+    if (action.kind === 'upload') {
+      return attachUpload(action.upload, run, () =>
+        Boolean(
+          binding &&
+          binding.runner === runner &&
+          isSamePreviewDocument(binding) &&
+          activePreviewTabFor(owner)?.id === binding.tabId &&
+          !isOffscreenRequest(owner) &&
+          !signal?.aborted &&
+          mayStart() &&
+          mayAct()
+        )
+      )
+    }
+    return actWithChannels(action as PreviewActAction, run, input, takeFocus, signal)
+  }
 
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.

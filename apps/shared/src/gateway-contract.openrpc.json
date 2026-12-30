@@ -34641,6 +34641,17 @@
               }
             ],
             "default": null
+          },
+          "upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewUpload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -34818,6 +34829,41 @@
           "profile"
         ],
         "title": "PreviewTabRequestParams",
+        "type": "object"
+      },
+      "PreviewUpload": {
+        "additionalProperties": false,
+        "description": "Resolved attachment for the renderer, not a model-supplied path.",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "selector": {
+            "title": "Selector",
+            "type": "string"
+          },
+          "data": {
+            "title": "Data",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mime",
+          "url",
+          "selector",
+          "data"
+        ],
+        "title": "PreviewUpload",
         "type": "object"
       },
       "PreviewVaultOperation": {

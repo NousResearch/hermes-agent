@@ -27,6 +27,26 @@ def wire(monkeypatch):
     server_requests.reset_for_tests()
 
 
+def test_preview_upload_reaches_the_wire_once_without_replay(wire, monkeypatch):
+    upload = {"name": "sample.pdf", "mime": "application/pdf", "data": "JVBERg==",
+              "url": "https://example.org/job", "selector": "#resume"}
+    params = {"action": "upload", "upload": upload}
+    frames = []
+
+    def answer(frame):
+        frames.append(frame)
+        assert server_requests.open_requests("s1") == []
+        server_requests.resolve_response({"jsonrpc": "2.0", "id": frame["id"], "result": {"value": "ok"}})
+
+    monkeypatch.setattr(server_requests, "_write", answer)
+    assert server_requests.send("preview.act", "s1", params, timeout=1) == {"value": "ok"}
+    assert len(frames) == 1
+    assert frames[0]["params"] == {"session_id": "s1", **params}
+    with pytest.raises(ValueError, match="upload"):
+        server_requests.send("preview.act", "s1", {**params, "upload": {**upload, "path": "file"}}, timeout=1)
+    assert len(frames) == 1
+
+
 def test_cancel_racing_the_request_write_reaches_the_wire_after_the_request(wire, monkeypatch):
     write_request = server_requests._write
     cancelled = []

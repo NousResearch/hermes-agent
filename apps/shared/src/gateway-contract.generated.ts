@@ -6626,12 +6626,21 @@ export interface PreviewActRequestParams {
   room_id?: string | null
   profile?: string | null
   vault?: PreviewVaultOperation | null
+  upload?: PreviewUpload | null
 }
 /** Internal vault transport, never arguments exposed to the model. */
 export interface PreviewVaultOperation {
   operation: 'open' | 'evaluate' | 'close'
   target?: string | null
   expression?: string | null
+}
+/** Resolved attachment for the renderer, not a model-supplied path. */
+export interface PreviewUpload {
+  name: string
+  mime: string
+  url: string
+  selector: string
+  data: string
 }
 /** ``tools/tour_tool.py`` field set. */
 export interface TourRequestParams {

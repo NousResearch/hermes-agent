@@ -50,6 +50,23 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     window.localStorage.clear()
   })
 
+  it('pins uploads to the document that passed the URL preflight', async () => {
+    const url = 'https://example.com/'
+    const replacement = vi.fn(async () => true)
+    const runner = vi.fn(async () => {
+      cleanups.push(registerPreviewScriptRunner($rightRailActiveTabId.get()!, replacement))
+      return url
+    })
+    withRunner(runner)
+    const result = await actOnActivePreview({
+      kind: 'upload',
+      upload: { url, selector: '#file', name: 'sample.pdf', mime: 'application/pdf', data: 'JVBERi0xLjQ=' }
+    })
+    expect(result.success).toBe(false)
+    expect(runner).toHaveBeenCalledTimes(1)
+    expect(replacement).not.toHaveBeenCalled()
+  })
+
   it('tells the agent to open a page when no live pane is behind the tab', async () => {
     const result = await actOnActivePreview({ kind: 'elements' })
 

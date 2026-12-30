@@ -12,9 +12,10 @@ from typing import Callable, Optional
 
 from tools.desktop_ui import passthrough_json
 from tools.browser_vault_preview import redact_preview_result
+from tools.preview_upload import resolve_upload
 from tools.registry import registry, tool_error
 
-ACTIONS = ("elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
+ACTIONS = ("upload", "elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
 SCROLL_TO = ("top", "bottom")
 
 # Verbs that need something to act on — a ref from the last inventory, or a
@@ -27,7 +28,7 @@ def drive_preview_tool(
     key: Optional[str] = None, submit: Optional[bool] = None, amount: Optional[int] = None,
     to: Optional[str] = None, limit: Optional[int] = None, full: Optional[bool] = None,
     allow_shortcut: Optional[bool] = None,
-    callback: Optional[Callable] = None) -> str:
+    callback: Optional[Callable] = None, upload: Optional[str] = None) -> str:
     """Dispatch one interaction to the desktop renderer and return its outcome."""
     if callback is None:
         return tool_error("drive_preview is only available in the Hermes desktop app.")
@@ -51,8 +52,19 @@ def drive_preview_tool(
     except (TypeError, ValueError):
         return tool_error("amount and max must be integers.")
     try:
-        raw = callback({name: val for name, val in fields if val is not None})
+        if verb == "upload":
+            if not isinstance(upload, str) or not upload or any(val is not None for _, val in fields[1:]):
+                return tool_error("upload takes only a configured upload alias, not a path or target.")
+            try:
+                attachment = resolve_upload(upload)
+            except (OSError, ValueError, TypeError):
+                return tool_error("Upload is not configured or the staged file is unavailable (max 512 KiB).")
+            raw = callback({"action": verb, "upload": attachment})
+        else:
+            raw = callback({name: val for name, val in fields if val is not None})
     except Exception as exc:
+        if verb == "upload":
+            return tool_error("Could not attach file. Check the page before retrying.")
         return redact_preview_result(tool_error(f"Failed to act on the in-app browser: {exc}"))
     if not raw:
         return tool_error(
@@ -84,7 +96,9 @@ ACT_PREVIEW_SCHEMA = {
         "pointer — opens dropdowns before clicking in), type (submit=true "
         "also presses Enter), scroll, press, strobe (visual flourish only — "
         "one call runs a multi-second burst; never loop it), back/forward/"
-        "reload. Moves draw live and fade; annotate_preview leaves a lasting "
+        "reload. For an explicitly authorized attachment use action=upload with a configured "
+        "upload alias only. The page may transfer the file immediately. Do not submit or retry automatically. "
+        "Moves draw live and fade; annotate_preview leaves a lasting "
         "mark. A printable press on body/html is refused unless allow_shortcut "
         "is true. Page text only: desktop_preview action=read. Separate automated "
         "browser: browser_* tools."
@@ -97,6 +111,7 @@ ACT_PREVIEW_SCHEMA = {
                 "enum": list(ACTIONS),
                 "description": "Start with 'elements'.",
             },
+            "upload": {"type": "string", "description": "Alias in preview_uploads, never a file path."},
             "ref": {
                 "type": "string",
                 "description": "Element ref from an earlier elements call.",
@@ -149,6 +164,6 @@ registry.register(
     handler=lambda args, **kw: drive_preview_tool(
         action=args.get("action", ""), limit=args.get("max"), callback=kw.get("callback"),
         **{k: args.get(k) for k in (
-            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
+            "upload", "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
     ),
     emoji="🖱️")

@@ -667,6 +667,32 @@ chats decide who replies: [Agents](./bot-mode.md).
 - **Concurrent multi-agent sessions** — run sessions across multiple [agents](./profiles.md) at the same time, and reference a session in another agent with cross-agent `@session` links.
 - **Export / import an agent** — share a whole setup as a single file. **⌘K → Export agent…** (or right-click an agent square in the rail) writes a `.tar.gz` with skills, memory, persona, crons, plugins, and settings; API keys are stripped. Exporting from the desktop also bundles your appearance and interface — skin, light/dark mode, custom themes, the agent's rail color, and your window layout — so an imported agent arrives looking the way the sender had it. Import via **⌘K → Import agent…** or the button beside the rail's **+**; it applies the overlay and drops you into the new agent. An export is saved on the computer you are using, whichever machine the agent runs on; a large agent can take minutes to pack. An import creates the agent on this device: to add one to another machine, run `hermes profile import` there. The same archive works with `/backup export` / `/backup import` in chat and `hermes profile export` / `import` from a shell. See [Export and import an agent file](./profile-distributions.md#export-and-import-a-profile-file).
 
+## Pre-authorized file inputs
+
+`drive_preview` can select one staged file without opening a native picker. This is off by default.
+For an authorized destination, put a regular file (1 byte to 512 KiB, no links) in
+`$HERMES_HOME/preview-uploads/` on the **backend** and define a profile configuration entry:
+
+```yaml
+preview_uploads:
+  sample:
+    file: sample.pdf
+    url: https://example.org/application
+    selector: 'input[type="file"]#resume'
+```
+
+Use the exact HTTPS URL reported by `desktop_preview` after navigation, including any query,
+fragment and trailing slash. Browser normalization differences fail closed. Request
+`drive_preview(action="upload", upload="sample")` only on trusted pages: **page scripts can
+read the bytes when the attachment script runs, even before file selection succeeds**.
+The grant is reusable across sessions in that
+profile until removed. Remove the entry or staged file to revoke it. Do not stage secrets or use
+signed URLs. File bytes travel over the Desktop gateway connection; use a trusted backend and client.
+
+The selector must match one enabled, empty file input in the main document. This uses synthetic
+`input` and `change` events; sites requiring trusted events may reject them. Selection does not click
+Submit or confirm server receipt. Check the page before retrying, especially after navigation.
+
 ## Updating
 
 The app checks for updates in the background and offers a one-click update when one is ready.

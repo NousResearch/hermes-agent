@@ -7,7 +7,7 @@ No module state lives here; ``BaseEnvironment`` supplies quoting hooks.
 
 import re
 import shlex
-from typing import Iterable, Mapping
+from typing import Iterable
 
 # Bridged per-session vars (gateway.session_context._VAR_MAP) are injected fresh onto every
 # command's process env and must NEVER persist in the shared bash snapshot: one long-lived
@@ -345,17 +345,16 @@ _GIT_SEQUENCE_EDITOR = (  # git falls back to GIT_EDITOR for the rebase plan
     f"""{_NOOP_EDITOR}) ;; '') eval "$GIT_EDITOR" '"$@"' ;; *) false ;; esac; }}; no_terminal_for_plan""")
 _NONINTERACTIVE_GIT_EDITORS = {"GIT_EDITOR": _GIT_EDITOR, "GIT_SEQUENCE_EDITOR": _GIT_SEQUENCE_EDITOR}
 _NONINTERACTIVE_GIT_PROMPTS = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
-_NONINTERACTIVE_GIT_EXPORTS = "; ".join(
+# Run by the shell itself, after its startup files: a profile's ``export GIT_EDITOR=vim`` would undo an inherited value.
+NONINTERACTIVE_GIT_EXPORTS = "; ".join(
     [f'case "${{{k}-}}" in {_NOOP_EDITOR}) ;; *) {k}={shlex.quote(v)} ;; esac; export {k}'
      for k, v in _NONINTERACTIVE_GIT_EDITORS.items()]
     + ["export " + " ".join(f"{k}={v}" for k, v in _NONINTERACTIVE_GIT_PROMPTS.items())])
 
 
-def noninteractive_git_env(inherited: Mapping[str, str]) -> dict[str, str]:
-    """*inherited* with the settings above; a do-nothing editor it already names stays."""
-    editors = {k: v for k, v in _NONINTERACTIVE_GIT_EDITORS.items()
-               if not re.fullmatch(r"true|:|.*/true", inherited.get(k) or "")}
-    return {**inherited, **editors, **_NONINTERACTIVE_GIT_PROMPTS}
+def refuse_git_prompts(command: str) -> str:
+    """*command* for a shell without a tty: an editor or password prompt fails instead of hanging."""
+    return f"{NONINTERACTIVE_GIT_EXPORTS}\n{command}"
 
 
 def _wrap_command_script(
@@ -407,7 +406,7 @@ def _wrap_command_script(
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
-        _NONINTERACTIVE_GIT_EXPORTS,
+        NONINTERACTIVE_GIT_EXPORTS,
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         _cd_with_fallback(quoted_cwd, cwd_fallback_marker),
         f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"

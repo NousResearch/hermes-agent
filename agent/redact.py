@@ -24,6 +24,7 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.bitwarden import mask_bitwarden_tokens
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.gates import (
     BASIC_PAIR_NAME_LITERALS, CLI_FLAG_LITERALS, CONNSTR_LITERALS, CONTAINER_CLI_LITERALS, COOKIE_LITERALS,
@@ -1534,6 +1535,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token
+        text = mask_bitwarden_tokens(text, _mask)
         if ZHIPU_GATE_RE.search(text):
             text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
         if DISCORD_GATE_RE.search(text):

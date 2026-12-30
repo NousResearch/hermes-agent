@@ -40,6 +40,8 @@ interface ModelSelectProps {
   provider?: ModelOptionProvider
   /** Provider slug the id belongs to. Empty while none is picked. */
   providerSlug: string
+  /** Catalog ID established by a picker that disambiguates saved aliases. */
+  resolvedSlug?: string
   models: readonly string[]
   onValueChange: (model: string) => void
   value: string
@@ -59,6 +61,7 @@ export function ModelSelect({
   onValueChange,
   provider,
   providerSlug,
+  resolvedSlug,
   value
 }: ModelSelectProps) {
   const { t } = useI18n()
@@ -90,8 +93,7 @@ export function ModelSelect({
     }
 
     if (!models.includes(slug)) {
-      // A provider saved under an alias still files the id under its catalog row.
-      addCustomModel(provider?.slug ?? providerSlug, slug, provider)
+      addCustomModel(resolvedSlug ?? providerSlug, slug, provider)
     }
   }
 

@@ -11,7 +11,7 @@ import { fallbackChain } from '../fallback-models-field'
 import { Pill, SectionHeading } from '../primitives'
 
 import { ModelRouteDialog } from './model-route-dialog'
-import { removeRoute, setDefaultRoute, upsertRoute } from './routes'
+import { removeRoute, routeFallbackList, setDefaultRoute, upsertRoute } from './routes'
 import { saveModelRoutes } from './routing-data'
 
 interface ModelRoutesEditorProps {
@@ -108,7 +108,7 @@ function RouteRow({ route, isDefault, providerName, onEdit, onMakeDefault, onDel
 
   const facts = [
     providerName || (route.base_url ? r.baseUrlRoute(route.base_url) : ''),
-    [route.model, ...fallbackChain(route.fallback_providers).map(entry => entry.model)].join(' → '),
+    [route.model, ...fallbackChain(routeFallbackList(route.fallback_providers)).map(entry => entry.model)].join(' → '),
     route.reasoning_effort ? `${r.effortLabel.toLowerCase()} ${route.reasoning_effort}` : '',
     route.service_tier ?? '',
     route.daybreak === true ? r.daybreakLabel : ''

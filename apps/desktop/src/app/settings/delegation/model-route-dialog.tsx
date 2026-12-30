@@ -226,6 +226,7 @@ export function ModelRouteDialog({ route, taken, scope, routeKeys, onClose, onSa
                   onValueChange={chooseModel}
                   provider={selected}
                   providerSlug={draft.provider}
+                  resolvedSlug={selected?.slug}
                   value={modelChoice.baseId}
                 />
               </div>

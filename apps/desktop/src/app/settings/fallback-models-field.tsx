@@ -328,6 +328,7 @@ export function FallbackModelsField({
           onValueChange={model => updateRow(index, { model })}
           provider={providerRow}
           providerSlug={entry.provider}
+          resolvedSlug={providerRow?.slug}
           value={entry.model}
         />
         <Button

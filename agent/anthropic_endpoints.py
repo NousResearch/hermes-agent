@@ -42,6 +42,11 @@ def _is_opencode_endpoint(base_url: str | None) -> bool:
     return base_url_host_matches(base_url or "", "opencode.ai")
 
 
+def _is_openrouter_endpoint(base_url: str | None) -> bool:
+    """OpenRouter's Anthropic Messages relay (openrouter.ai and subdomains)."""
+    return base_url_host_matches(_normalize_base_url_text(base_url), "openrouter.ai")
+
+
 # Kimi / Moonshot family model-name prefixes: official slugs (``kimi-k2.5``, ``kimi_thinking``,
 # ``moonshot-v1-8k``) and release lines (``k1.5-…``, ``k2-thinking``, ``k25-…``, ``k3.x``/``k3-…``).
 # Matched case-insensitively after stripping any ``vendor/`` prefix.

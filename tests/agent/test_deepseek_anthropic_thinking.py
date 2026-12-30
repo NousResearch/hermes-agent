@@ -99,3 +99,30 @@ def test_deepseek_proxy_keeps_unsigned_thinking_in_older_tool_turns_only(model, 
     assistant = next(m for m in result if m["role"] == "assistant")
     assert [b for b in assistant["content"] if b.get("type") in {"thinking", "redacted_thinking"}] == kept
     assert history == snapshot
+
+
+@pytest.mark.parametrize(("url", "extra"), [
+    ("https://openrouter.ai/api", {"signature": ""}),
+    ("https://us.openrouter.ai/api/v1", {"signature": ""}),
+    ("https://proxy.example/anthropic", {}),
+    ("https://openrouter.ai.example.com/api", {}),
+])
+@pytest.mark.parametrize("model", ["deepseek/deepseek-v4", "moonshotai/kimi-k2.5"])
+@pytest.mark.parametrize("carrier", [
+    {"reasoning_content": " "},
+    {"reasoning_details": [{"type": "thinking", "thinking": " "}]},
+])
+def test_only_openrouter_gets_an_empty_signature_on_unsigned_thinking(url, extra, model, carrier):
+    """OpenRouter 400s on a thinking block with no ``signature`` key but accepts "" (#179473)."""
+    import copy
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+    history = [
+        {"role": "user", "content": "inspect"},
+        {"role": "assistant", "content": "checking", **carrier, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "inspect", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+    snapshot = copy.deepcopy(history)
+    _, result = convert_messages_to_anthropic(history, base_url=url, model=model)
+    assert result[1]["content"][0] == {"type": "thinking", "thinking": " ", **extra}
+    assert history == snapshot

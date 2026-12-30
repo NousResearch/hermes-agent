@@ -52,6 +52,19 @@ export const activityEvents = (events: KanbanEvent[]) =>
 
 const PARENT_REOPENED = new Set(['ancestor_reopened', 'parent_reopened'])
 
+const joined = (...parts: (null | string)[]) => parts.filter(Boolean).join(' · ') || undefined
+
+/** How the worker's process ended, for a failure it left no words about. */
+function exitText({ k, p, str }: EventReader): string | undefined {
+  const code = p.exit_code
+
+  if (typeof code !== 'number' || code === 0) {
+    return undefined
+  }
+
+  return str('exit_kind') === 'signaled' ? k.evtSignal(String(code)) : k.evtExitCode(String(code))
+}
+
 const EVENT_LINES: Record<string, (e: EventReader) => EventLine> = {
   archived: ({ k }) => ({ label: k.evtArchived }),
   assigned: ({ k, str }) => {
@@ -61,40 +74,53 @@ const EVENT_LINES: Record<string, (e: EventReader) => EventLine> = {
   },
   attached: ({ k, str }) => ({ label: k.evtAttached, detail: str('filename') ?? undefined }),
   auto_decompose_failed: ({ k, str }) => ({ label: k.evtSplitFailed, detail: str('reason') ?? undefined }),
-  block_loop_detected: ({ k, str }) => ({ label: k.evtBlockLoop, detail: str('reason') ?? undefined }),
+  block_loop_detected: ({ k, str }) => ({
+    label: k.evtBlockLoop(columnLabel(k, 'triage')),
+    detail: str('reason') ?? str('kind')?.replace(/_/g, ' ')
+  }),
   blocked: ({ k, str }) => ({ label: k.evtBlocked, detail: str('reason') ?? undefined }),
   changes_requested: ({ k, str }) => ({ label: k.evtChangesRequested, detail: str('reason') ?? undefined }),
   claim_extended: ({ k }) => ({ label: k.evtClaimExtended }),
   claim_rejected: ({ k, name, str }) => {
     const holder = str('holder')
 
-    return { label: holder ? k.evtWorkspaceBusy(name(holder)) : k.evtNotStartedYet }
+    return holder
+      ? { label: k.evtWorkspaceBusy(name(holder)) }
+      : { label: k.evtNotStartedYet, detail: str('reason') === 'parents_not_done' ? k.evtWaits : undefined }
   },
   claimed: ({ k, str }) => ({
     label: str('source_status') === 'review' ? k.evtClaimedReview : k.evtClaimedWorker
   }),
   commented: ({ k, str }) => ({ label: k.evtCommentBy(str('author') ?? k.someone) }),
   completed: ({ k }) => ({ label: k.evtCompleted }),
-  crashed: ({ k, str }) => ({ label: k.evtCrashed, detail: str('worker_output') ?? undefined }),
+  crashed: e => ({ label: e.k.evtCrashed, detail: e.str('worker_output') ?? e.str('attempt_note') ?? exitText(e) }),
   created: ({ col, k, str }) => ({ label: k.evtCreated(col('status') ?? '', str('assignee') ?? '') }),
-  // `reason` is a machine code when a parent is named, the worker's words otherwise.
+  // `reason` is a machine code when a parent is named or the review was put back, else the worker's words.
   dependency_wait: ({ k, name, str }) => {
     const parent = str('parent')
+    const reason = str('reason')
 
-    return parent ? { label: k.evtWaitsOn(name(parent)) } : { label: k.evtWaits, detail: str('reason') ?? undefined }
+    if (!parent && reason === 'parent_reopened') {
+      return { label: k.evtReviewPaused }
+    }
+
+    return parent ? { label: k.evtWaitsOn(name(parent)) } : { label: k.evtWaits, detail: reason ?? undefined }
   },
   descendant_invalidated: ({ k, name, str }) => ({ label: k.evtRunsAgain(name(str('ancestor') ?? '?')) }),
-  edited: ({ k }) => ({ label: k.evtEdited }),
+  edited: ({ k, str }) => ({ label: k.evtEdited, detail: str('summary') ?? undefined }),
   gave_up: ({ k, str }) => ({ label: k.evtGaveUp, detail: str('error') ?? undefined }),
   linked: ({ k, name, str }) => ({ label: k.evtLinked(name(str('parent') ?? '?')) }),
   model_override_set: ({ k, str }) => {
     const model = str('model')
 
-    return { label: model ? k.evtModelSet(model) : k.evtModelCleared }
+    return model ? { label: k.evtModelSet(model), detail: str('provider') ?? undefined } : { label: k.evtModelCleared }
   },
   owner_admitted: ({ k }) => ({ label: k.evtSessionOpened }),
   promoted: ({ k }) => ({ label: k.evtPromoted }),
-  protocol_violation: ({ k }) => ({ label: k.evtUnfinished }),
+  protocol_violation: ({ k, str }) => ({
+    label: k.evtUnfinished,
+    detail: str('worker_output') ?? str('attempt_note') ?? undefined
+  }),
   reasoning_effort_set: ({ k, str }) => {
     const effort = str('reasoning_effort')
 
@@ -102,28 +128,43 @@ const EVENT_LINES: Record<string, (e: EventReader) => EventLine> = {
   },
   reclaimed: ({ k, str }) => ({ label: k.evtReclaimed, detail: str('reason') ?? undefined }),
   reprioritized: ({ k, p }) => ({ label: k.evtReprioritized(String(p.priority ?? '?')) }),
-  review_reopened: ({ k }) => ({ label: k.evtReviewReopened }),
+  review_reopened: ({ col, k, str }) => {
+    const status = col('status')
+    const implementer = str('implementer')
+
+    return {
+      label: k.evtReviewReopened,
+      detail: joined(status && k.evtMovedTo(status), implementer && k.evtAssignedTo(implementer))
+    }
+  },
   review_requested: ({ k, str }) => ({ label: k.evtReviewRequested, detail: str('summary') ?? undefined }),
   scheduled: ({ k, str }) => ({ label: k.evtScheduled, detail: str('reason') ?? undefined }),
   skipped_nonspawnable: ({ k, str }) => ({ label: k.evtNoProfile(str('assignee') ?? '?') }),
   spawned: ({ k, p }) => ({ label: k.evtWorkerStarted, detail: p.pid != null ? `pid ${p.pid}` : undefined }),
   specified: ({ k }) => ({ label: k.evtSpecified }),
-  status: ({ col, k, str }) => {
+  status: ({ col, k, name, str }) => {
     const reason = str('reason')
 
     return {
       label: k.evtMovedTo(col('status') ?? '?'),
-      detail: reason && PARENT_REOPENED.has(reason) ? k.evtParentReopened(str('parent') ?? '') : (reason ?? undefined)
+      detail: reason && PARENT_REOPENED.has(reason) ? k.evtCardReopened(name(str('parent') ?? '?')) : (reason ?? undefined)
     }
   },
-  timed_out: ({ k }) => ({ label: k.evtTimedOut }),
+  timed_out: ({ k, p, str }) => ({
+    label: k.evtTimedOut,
+    detail:
+      str('error') ??
+      (p.elapsed_seconds != null && p.limit_seconds != null
+        ? k.evtTimeLimit(String(p.elapsed_seconds), String(p.limit_seconds))
+        : undefined)
+  }),
   tip_scratch_workspace: ({ k }) => ({ label: k.evtTemporaryWorkspace }),
   unblocked: ({ col, k }) => ({ label: k.evtUnblocked(col('status') ?? '') }),
   unlinked: ({ k, name, str }) => ({ label: k.evtUnlinked(name(str('parent') ?? '?')) }),
   worker_bound: ({ k }) => ({ label: k.evtWorkerReady }),
-  worker_result: ({ k, str }) => ({
-    label: k.evtSessionEnded,
-    detail: str('failure_reason') ?? str('last_output') ?? undefined
+  worker_result: e => ({
+    label: e.k.evtSessionEnded,
+    detail: joined(e.str('failure_reason'), e.str('last_output')) ?? exitText(e)
   })
 }
 
@@ -188,7 +229,7 @@ export function ActivityFeed({
           return (
             <li className="flex flex-col gap-0.5 text-[0.6875rem]" key={event.id}>
               <div className="flex items-baseline gap-2">
-                <span className="shrink-0 text-(--ui-text-secondary)">{label}</span>
+                <span className="max-w-[75%] shrink-0 text-(--ui-text-secondary) [overflow-wrap:anywhere]">{label}</span>
                 {detail && (
                   <span className="min-w-0 truncate text-[0.625rem] text-(--ui-text-quaternary)" title={detail}>
                     {detail}

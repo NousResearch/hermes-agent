@@ -9,6 +9,7 @@ import { registerPluginLocales } from '@/i18n/plugin-i18n'
 import { bindApi } from './api'
 import { TaskDrawer } from './drawer'
 import { KANBAN_LOCALES } from './i18n'
+import { ago } from './ui'
 
 vi.mock('@/hermes', () => ({ setApiRequestProfile: vi.fn() }))
 
@@ -59,7 +60,7 @@ async function openActivity(...rows: [kind: string, payload: unknown][]) {
   )
   fireEvent.click(await screen.findByRole('button', { name: /^Activity/ }))
 
-  return screen.getAllByRole('listitem').map(row => row.textContent?.replace('2 min. ago', '|'))
+  return screen.getAllByRole('listitem').map(row => row.textContent?.replace(String(ago(now - 120)), '|'))
 }
 
 it('lists what the worker reported and leaves the silent ticks out', async () => {
@@ -103,5 +104,49 @@ it('says what happened on an ordinary run without internal fields, and still sho
     'waiting on Collect the photos|',
     'changes requestedAdd the island times.|',
     'brand new kindsize=3|'
+  ])
+})
+
+it('keeps the recorded cause when a worker fails or times out', async () => {
+  expect(
+    await openActivity(
+      ['crashed', { pid: 5, exit_kind: 'nonzero_exit', exit_code: 1, worker_output: 'No space left on device' }],
+      ['crashed', { pid: 5, attempt_note: 'The machine restarted.' }],
+      ['crashed', { pid: 5, exit_kind: 'signaled', exit_code: 9 }],
+      ['protocol_violation', { pid: 5, exit_code: 0, worker_output: 'All done!' }],
+      ['timed_out', { error: 'Iteration budget exhausted (20/20)' }],
+      ['timed_out', { pid: 5, elapsed_seconds: 1810, limit_seconds: 1800 }],
+      ['worker_result', { exit_code: 75, failure_reason: 'billing', last_output: 'Usage limit reached.' }],
+      ['worker_result', { exit_code: 130, last_output: '' }]
+    )
+  ).toEqual([
+    'worker crashedNo space left on device|',
+    'worker crashedThe machine restarted.|',
+    'worker crashedkilled by signal 9|',
+    'worker stopped without finishing the cardAll done!|',
+    'worker ran out of timeIteration budget exhausted (20/20)|',
+    'worker ran out of timeran 1810 s, limit 1800 s|',
+    'worker session endedbilling · Usage limit reached.|',
+    'worker session endedexit code 130|'
+  ])
+})
+
+it('says why a card waits without claiming more than the board recorded', async () => {
+  expect(
+    await openActivity(
+      ['block_loop_detected', { reason: 'What budget?', kind: 'needs_input', recurrences: 2 }],
+      ['claim_rejected', { reason: 'parents_not_done' }],
+      ['dependency_wait', { reason: 'parent_reopened', source_status: 'review' }],
+      ['dependency_wait', { reason: 'I need the photos first', kind: 'dependency' }],
+      ['status', { status: 'todo', reason: 'ancestor_reopened', parent: 't_parent' }],
+      ['review_reopened', { status: 'todo', implementer: 'writer' }]
+    )
+  ).toEqual([
+    'blocked again — moved to TriageWhat budget?|',
+    'could not start yetwaiting on another card|',
+    'review paused — a card it depends on was reopened|',
+    'waiting on another cardI need the photos first|',
+    'moved to TodoCollect the photos reopened|',
+    'sent back from reviewmoved to Todo · assigned to writer|'
   ])
 })

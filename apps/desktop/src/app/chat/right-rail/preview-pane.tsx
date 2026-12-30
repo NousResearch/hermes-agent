@@ -8,7 +8,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
-import { PanelEmpty } from '@/app/overlays/panel'
 import { useRestoredFileRefresh } from '@/components/chat/file-history-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
@@ -35,6 +34,7 @@ import {
 import { handoffPreviewAnnotateStack } from '@/lib/preview-annotate/handoff'
 import { admitPreviewExternalUrl, PREVIEW_EXTERNAL_CHANNEL } from '@/lib/preview-external'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { noteTabOpened, noteUserTouch } from '@/lib/preview-touch'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
 import { $browserPages, noteBrowserPage } from '@/store/browser-pages'
@@ -89,6 +89,8 @@ import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewStartPage } from './preview-start-page'
+import { visitRecorder, watchVisitedPages } from './preview-visits'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -112,6 +114,7 @@ type PreviewWebview = HTMLElement &
     replaceMisspelling?: (word: string) => void
     selectAll?: () => void
     sendInputEvent?: (event: PreviewInputEvent) => void
+    stop?: () => void
     getZoomFactor?: () => number
   }
 
@@ -365,9 +368,14 @@ function PreviewDocumentBody(props: ComponentProps<typeof LocalFilePreview>) {
  *  workspace bucket (#150283 F2) — never the shared default jar, which would expose the default
  *  profile's sign-ins to a named profile's draft workspace. */
 function previewPartitionForTab(sessionId: null | string | undefined, tabId?: null | string): string {
+  return previewPartitionForProfile(previewProfileForTab(sessionId, tabId))
+}
+
+/** The profile whose cookies and recent pages the tab uses. */
+function previewProfileForTab(sessionId: null | string | undefined, tabId?: null | string): string {
   const sessionProfile = knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId))
 
-  return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
+  return sessionProfile ?? previewTabOwnerProfile(tabId)
 }
 
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
@@ -887,6 +895,11 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
+        // Superseded, or stopped by the user: the load that replaced it, or Stop, owns the state now.
+        if (steer.signal.aborted) {
+          return
+        }
+
         setLoadError({ description: error instanceof Error ? error.message : copyRef.current.unreachableDescription, url })
         setLoading(false)
       }
@@ -899,13 +912,31 @@ export function PreviewPane({
 
       // Only typed addresses still need the remote loopback check.
       if (source === 'address') {
+        if (tabId) {
+          noteUserTouch(tabId)
+        }
+
         void reachablePreviewUrl(url).then(load, onError)
       } else {
         load(url)
       }
     },
-    []
+    [tabId]
   )
+
+  /** Leaves what has loaded so far on screen, and the address of the page really there. */
+  const stopLoading = useCallback(() => {
+    steerRef.current?.abort()
+
+    try {
+      webviewRef.current?.stop?.()
+    } catch {
+      return // Not attached yet: its first load has not begun.
+    }
+
+    setLoading(false)
+    setCurrentUrl(guestPage(webviewRef.current).url || 'about:blank')
+  }, [])
 
   const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
   const goForward = useCallback(() => stepHistory(webviewRef.current, 'forward'), [])
@@ -1113,6 +1144,12 @@ export function PreviewPane({
       return
     }
 
+    const profile = () => previewProfileForTab(ownerSessionIdRef.current, tabId)
+
+    if (tabId) {
+      noteTabOpened(tabId, initialUrl)
+    }
+
     // A browser host has no `<webview>` tag: past the guard above, this is
     // exactly `usesBrowserIframe`, so the iframe mounts instead.
     if (!hostHas('webviewPreview')) {
@@ -1120,6 +1157,7 @@ export function PreviewPane({
         host,
         navigationRef,
         onError: url => setLoadError({ description: copyRef.current.unreachableDescription, url }),
+        onLoaded: tabId ? visitRecorder(tabId, profile).land : undefined,
         setCurrentUrl,
         setLoading,
         url: initialUrl
@@ -1362,6 +1400,7 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
+    const stopWatchingVisits = watchVisitedPages(webview, tabId, profile)
     webview.addEventListener('did-navigate', onNavigate)
     webview.addEventListener('did-navigate-in-page', onNavigate)
     webview.addEventListener('did-start-loading', onStart)
@@ -1395,6 +1434,7 @@ export function PreviewPane({
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
+      stopWatchingVisits()
       webview.removeEventListener('did-navigate', onNavigate)
       webview.removeEventListener('did-navigate-in-page', onNavigate)
       webview.removeEventListener('did-start-loading', onStart)
@@ -1431,8 +1471,13 @@ export function PreviewPane({
     consoleState.reset()
     setHistory({ back: false, forward: false })
     setCurrentUrl(nextUrl)
+
+    if (tabId) {
+      noteTabOpened(tabId, nextUrl)
+    }
+
     navigateTo(nextUrl, 'target')
-  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, target.url])
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url])
 
   return (
     <aside
@@ -1523,9 +1568,11 @@ export function PreviewPane({
                 : () => popOutBrowserTab(tabId)
             }
             onReload={reloadPreview}
+            onStop={stopLoading}
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
+            profile={previewProfileForTab(sessionId, tabId)}
             tabId={tabId}
             url={currentUrl}
           />
@@ -1559,11 +1606,7 @@ export function PreviewPane({
               target={target}
             />
           )}
-          {isBlankPage && (
-            <div className="absolute inset-0 grid bg-background">
-              <PanelEmpty description={copy.blankPageBody} icon="globe" />
-            </div>
-          )}
+          {isBlankPage && <PreviewStartPage onOpen={navigateTo} profile={previewProfileForTab(sessionId, tabId)} />}
           {isWebPreview && loadError && (
             <PreviewLoadError
               consoleOpen={consoleOpen}

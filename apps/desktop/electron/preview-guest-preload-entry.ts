@@ -16,6 +16,7 @@
 // nothing there.
 
 import { installGuestExternalHandoff } from './preview-guest-preload'
+import { installGuestUserInput } from './preview-guest-user-input'
 
 const electron = require('electron') as {
   ipcRenderer: { sendToHost(channel: string, ...args: unknown[]): void }
@@ -24,4 +25,9 @@ const electron = require('electron') as {
 installGuestExternalHandoff({
   addEventListener: (type, listener, capture) => document.addEventListener(type, listener, capture),
   sendToHost: (channel, ...args) => electron.ipcRenderer.sendToHost(channel, ...args)
+})
+
+installGuestUserInput({
+  addEventListener: (type, listener, capture) => document.addEventListener(type, listener, capture),
+  sendToHost: channel => electron.ipcRenderer.sendToHost(channel)
 })

@@ -33,7 +33,6 @@ import {
   revealTreePane
 } from '@/components/pane-shell/tree/store'
 import { resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
-import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
@@ -42,6 +41,7 @@ import { readJson, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
+import { migrateBrowserDataForProfile } from './browser-recents'
 import { bindClosedTabScope, dropClosedTabs, pushClosedTab, renameClosedTabs, reopenLastClosedTab } from './closed-tabs'
 import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { migrateComposerReasoningForProfile } from './composer-reasoning-effort'
@@ -2570,7 +2570,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // Sibling family: the rail's profile-keyed buckets move with the rename, or
   // the renamed profile opens with an empty rail and the old name keeps them.
   migratePreviewTabsForProfile(from, to)
-  migrateBrowserProfilePrefs(from, to)
+  migrateBrowserDataForProfile(from, to)
   migrateAgentSidebarPreferences({ connectionId: null, profile: from }, to)
   // Redesign projects live under the same agent key: a rename carries them, or the
   // renamed profile opens with an empty project list while the old name keeps them.

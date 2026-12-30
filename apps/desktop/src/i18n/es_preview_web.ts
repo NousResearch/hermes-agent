@@ -27,7 +27,12 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   goForward: 'Adelante',
   reload: 'Recargar página',
   address: 'Dirección',
-  addressPlaceholder: 'Introduce una dirección',
+  addressPlaceholder: 'Busca o introduce una dirección',
+  stopLoading: 'Detener la carga',
+  searchWeb: text => `Buscar «${text}» en la web`,
+  recentPages: 'Páginas recientes',
+  clearRecentPages: 'Borrar todo',
+  removeRecentPage: page => `Quitar ${page}`,
   blankPageBody: 'Escribe una dirección arriba para navegar o pide a Hermes que abra una página.',
   finishedRestarting: message =>
     `Hermes terminó de reiniciar el servidor de vista previa${message ? `: ${message}` : ''}`,

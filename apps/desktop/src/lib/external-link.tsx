@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
@@ -303,6 +304,7 @@ export function openLink(href: string, options: { native?: boolean; pane?: LinkP
       return
     }
 
+    noteUserOpen(target)
     openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
   })
 }

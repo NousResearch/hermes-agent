@@ -223,7 +223,8 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
         currentName={pendingRename?.name ?? ''}
         isDefault={pendingRename?.is_default ?? false}
         onClose={() => setPendingRename(null)}
-        onRenamed={selectAndRefresh}
+        // The default agent only gets a display name: the open editor stays as it is.
+        onRenamed={name => (pendingRename?.is_default ? refresh() : selectAndRefresh(name))}
         open={pendingRename !== null}
       />
 

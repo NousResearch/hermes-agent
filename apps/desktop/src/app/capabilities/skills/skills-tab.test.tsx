@@ -383,6 +383,30 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull()
   })
 
+  it('asks about unsaved text in the Classic list only when a search selects another skill', async () => {
+    $shellChoice.set(false)
+    $catalogCardView.set(false)
+    const { container } = await renderMarketSkills({ surface: 'all' })
+    await screen.findByRole('heading', { name: 'path-simulation' })
+    fireEvent.click(
+      within(container.querySelector('main')!).getByRole('button', { name: TRANSLATIONS.en.skills.edit })
+    )
+    const editor = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' })
+    fireEvent.change(editor, { target: { value: 'typed' } })
+
+    const search = screen.getByRole<HTMLInputElement>('textbox', { name: TRANSLATIONS.en.catalog.searchSkills })
+    const question = { name: TRANSLATIONS.en.previewDraft.discardTitle }
+    fireEvent.change(search, { target: { value: 'path' } })
+    expect(screen.queryByRole('dialog', question)).toBeNull()
+    expect(search.value).toBe('path')
+    expect(editor.isConnected).toBe(true)
+    expect(editor.value).toBe('typed')
+
+    fireEvent.change(search, { target: { value: 'arxiv' } })
+    expect(await screen.findByRole('dialog', question)).toBeTruthy()
+    expect(editor.isConnected).toBe(true)
+  })
+
   it('closes the Classic skill editor on narrow viewports when a category filter closes detail even if the first entry stays selected', async () => {
     $shellChoice.set(false)
     $catalogCardView.set(false)

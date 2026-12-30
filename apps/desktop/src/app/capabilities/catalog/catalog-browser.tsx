@@ -1187,6 +1187,15 @@ function useAskFirst<Args extends unknown[]>(ask: CatalogBrowserProps['onDetailL
   )
 }
 
+/** A query change that asks first, except where `keeps` says the open detail stays: Classic's list keeps the
+ *  editor beside the results while its entry is the selected one. A search selects the first result; clearing
+ *  it keeps the entry that was picked. */
+function useAskUnless(keeps: (value: string) => boolean, ask: CatalogBrowserProps['onDetailLeave'], change: (value: string) => void) {
+  const asking = useAskFirst(ask, change)
+
+  return (value: string) => (keeps(value) ? change(value) : asking(value))
+}
+
 interface DetailControls {
   changeOpen: (open: boolean) => void
   drill: (value: string) => void
@@ -1509,9 +1518,13 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 
-  const setQuery = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
-  const handleQueryChange = useAskFirst(onDetailLeave, setQuery)
+  const selectedAfter = (value: string) =>
+    (!value && selectedId ? visibleById.get(selectedId) : undefined) ??
+    catalogResults(visible, facets, value, isInstalled, kind, resolveCatalogSort(sortChoice, kind, value), sources)[0]
 
+  const setQuery = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
+  const editing = !inDialog && selected !== undefined && Boolean(renderDetailPane?.(selected))
+  const handleQueryChange = useAskUnless(value => editing && selectedAfter(value)?.id === selected.id, onDetailLeave, setQuery)
   const showSearch = useCallback(
     (value: string) => {
       setQuery(value)

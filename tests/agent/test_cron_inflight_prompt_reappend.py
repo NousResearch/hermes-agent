@@ -414,3 +414,25 @@ def test_replay_replaces_surviving_user_row_with_same_message_uid():
         if msg.get("tool_calls"):
             ids = [c["id"] for c in msg["tool_calls"]]
             assert [m.get("tool_call_id") for m in compressed[i + 1 : i + 1 + len(ids)]] == ids, i
+
+
+def test_a_carrier_that_becomes_a_user_row_drops_its_assistant_reasoning():
+    """A summary merged into a tail assistant row keeps that row's reasoning. When the carrier has to open the
+    window as the user, strict backends refuse reasoning on it and every retry fails the same way (#176416)."""
+    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+
+    uid = "request-uid"
+    carrier = {
+        "role": "assistant",
+        "content": SUMMARY_PREFIX + "\n## Summary\nran steps.\n\n" + _SUMMARY_END_MARKER,
+        COMPRESSED_SUMMARY_METADATA_KEY: True,
+        "reasoning": "thinking", "reasoning_content": "thinking",
+        "reasoning_details": [{"type": "reasoning.text", "text": "thinking"}],
+    }
+    original = {"role": "user", "content": JOB_SENTINEL, "message_uid": uid}
+
+    out = _make_compressor()._reappend_inflight_user_task([original, carrier], {**original})
+
+    assert [m["role"] for m in out] == ["user"]
+    assert JOB_SENTINEL in _text(out[0])
+    assert not {"reasoning", "reasoning_content", "reasoning_details"} & out[0].keys()

@@ -483,7 +483,7 @@ class StreamDeliveryMixin:
             note_streaming()
             self._record_streamed_assistant_text(text)
 
-    def _fire_reasoning_delta(self, text: str, *, inline: bool = False) -> None:
+    def _fire_reasoning_delta(self, text: str, *, inline: bool = False, source_id: str | None = None) -> None:
         """Fire reasoning callback if registered; superseded writers are fenced like content deltas.
 
         ``inline`` marks text recovered from ``<think>`` blocks in content; any other call is a native
@@ -498,9 +498,12 @@ class StreamDeliveryMixin:
             self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
             note_first_output(self, "reasoning")
-        if getattr(self, "reasoning_callback", None) is not None:
+        native_consumer = getattr(self, "reasoning_event_callback", None) if source_id else None
+        if native_consumer is not None or getattr(self, "reasoning_callback", None) is not None:
             note_streaming()
-        self._call_quietly(self.reasoning_callback, text)
+        identified = self._call_quietly(native_consumer, "delta", source_id, text)
+        if not identified:
+            self._call_quietly(getattr(self, "reasoning_callback", None), text)
         # Resolve the opt-in once per stream, not per token: each lookup took _CONFIG_LOCK and
         # serialized every streaming thread in the process behind a config cache hit.
         enabled = getattr(self, "_stream_reasoning_hooks_enabled", None)
@@ -536,6 +539,19 @@ class StreamDeliveryMixin:
             opened = bool(choices) and getattr(choices[0].delta, "reasoning_started", None) is True
         if opened:
             self._fire_reasoning_started()
+
+    def _fire_reasoning_event(self, phase: str, source_id: str, text: str = "") -> None:
+        """Preserve native summary identity without bypassing writer fences or stream observers."""
+        if phase not in {"start", "delta", "end"} or not isinstance(source_id, str) or not source_id:
+            return
+        if phase == "delta":
+            if isinstance(text, str) and text:
+                self._fire_reasoning_delta(text, source_id=source_id)
+            return
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_reasoning_event")
+            return
+        self._call_quietly(getattr(self, "reasoning_event_callback", None), phase, source_id, "")
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""

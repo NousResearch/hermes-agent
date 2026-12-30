@@ -147,6 +147,7 @@ function completeOnNewSocket(activeSessionIdRef: { current: null | string }): vo
       activeSessionIdRef,
       appendAssistantDelta: vi.fn(),
       appendReasoningDelta: vi.fn(),
+      completeReasoningSource: vi.fn(),
       compactedTurnRef: { current: new Set() },
       completeAssistantMessage: vi.fn(),
       failAssistantMessage: vi.fn(),

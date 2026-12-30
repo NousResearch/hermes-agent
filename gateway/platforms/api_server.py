@@ -2400,12 +2400,18 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
     @staticmethod
     def _message_response(message: dict[str, Any]) -> dict[str, Any]:
-        message = _project_client_message(message)
+        return APIServerAdapter._messages_response([message], home=None)[0]
+
+    @staticmethod
+    def _messages_response(messages: list[dict[str, Any]], *, home) -> list[dict[str, Any]]:
+        from agent.history_commentary import project_history_commentary
+        projected = project_history_commentary([_project_client_message(m) for m in messages], home=home)
         safe_keys = (
             "id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
             "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",
-            "display_kind", "content_truncated", "content_bytes", "content_chars")
-        return {key: message.get(key) for key in safe_keys if key in message}
+            "display_kind", "content_truncated", "content_bytes", "content_chars",
+            "display_commentary", "display_reasoning", "display_content", "display_reasoning_items")
+        return [{key: message.get(key) for key in safe_keys if key in message} for message in projected]
 
     async def _read_json_body(self, request: web.Request) -> tuple[dict[str, Any], Optional[web.Response]]:
         try:

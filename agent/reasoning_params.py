@@ -18,6 +18,8 @@ _OPENROUTER_REASONING_PREFIXES = (
 )
 
 # Hosts whose reasoning gate core owns: a plugin claiming one in ``hostnames`` never replaces it.
+logger = logging.getLogger(__name__)
+
 _CORE_REASONING_GATED_HOSTS = ("nousresearch.com", "ai-gateway.vercel.sh", "ollama.com")
 
 # Probe results cache per (model, base_url). Definitive values cache permanently; an
@@ -107,7 +109,7 @@ class ReasoningParamsMixin:
             # Ollama Cloud: /api/show capabilities are authoritative.
             return self._ollama_supports_thinking_cached()
         if not self._is_openrouter_url() or base_url_host_matches(url, "api.mistral.ai"):
-            return False
+            return self._endpoint_catalog_reasoning()
         # Live-catalog metadata first (OpenRouter /v1/models supported_parameters) — the static prefix
         # allowlist repeatedly went stale one vendor at a time. Unknown falls back to the static list.
         try:
@@ -121,6 +123,19 @@ class ReasoningParamsMixin:
             return bool(caps.get("supports_reasoning"))
         model = (self.model or "").lower()
         return any(model.startswith(prefix) for prefix in _OPENROUTER_REASONING_PREFIXES)
+
+    def _endpoint_catalog_reasoning(self) -> bool:
+        """True when a custom endpoint's own ``/models`` catalog lists ``reasoning``."""
+        url = self._base_url_lower
+        if self._is_openrouter_url() or any(
+                base_url_host_matches(url, host) for host in (*_CORE_REASONING_GATED_HOSTS, "api.mistral.ai")):
+            return False
+        try:
+            from agent.model_metadata import endpoint_model_supports_reasoning
+            return endpoint_model_supports_reasoning(self.model, self.base_url, getattr(self, "api_key", "")) is True
+        except Exception:
+            logger.debug("catalog reasoning probe failed", exc_info=True)
+            return False
 
     def _lmstudio_reasoning_options_cached(self) -> list[str]:
         """LM Studio's published reasoning ``allowed_options`` (gate + clamp so toggle models don't 400 on ``high``)."""

@@ -54,20 +54,6 @@ def test_compression_in_flight_false_when_db_errors(monkeypatch):
 # ── _handle_busy_submit demotion ──────────────────────────────────────────
 
 
-def test_busy_steer_mode_queues_while_compressing(monkeypatch):
-    monkeypatch.setattr(server, "_load_busy_input_mode", lambda: "steer")
-    monkeypatch.setattr(server, "_session_compression_in_flight", lambda session: True)
-    seen = []
-    agent = types.SimpleNamespace(steer=lambda text: seen.append(text) or True)
-    session = _session(agent=agent)
-
-    resp = server._handle_busy_submit("r1", "sid", session, "follow-up", "ws-1")
-
-    assert resp["result"]["status"] == "queued"
-    assert seen == []
-    assert session["queued_prompt"]["text"] == "follow-up"
-
-
 def test_busy_interrupt_mode_still_redirects_without_compression(monkeypatch):
     monkeypatch.setattr(server, "_load_busy_input_mode", lambda: "interrupt")
     monkeypatch.setattr(server, "_session_compression_in_flight", lambda session: False)

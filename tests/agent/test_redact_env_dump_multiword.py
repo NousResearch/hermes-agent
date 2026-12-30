@@ -157,6 +157,44 @@ def test_authorization_setting_stays_readable(command, value):
         assert redact_code_output(shown, force=True) == shown
 
 
+def test_comment_after_one_word_under_an_authorization_name_is_kept():
+    text = 'REQUIRE_AUTHORIZATION=enabled # note\nMCP_AUTHORIZATION=hunter2 # note\nMY_AUTHORIZATION="hunter2"  # note'
+    assert redact_terminal_output(text, "cat .env", force=True) == (
+        'REQUIRE_AUTHORIZATION=enabled # note\nMCP_AUTHORIZATION=*** # note\nMY_AUTHORIZATION="***"  # note')
+
+
+@pytest.mark.parametrize("command", ["env", "cat .env"])
+def test_authorization_has_to_be_a_word_of_its_own_in_the_name(command):
+    text = "PREAUTHORIZATION=manual\nSKIP_REAUTHORIZATION=manual review"
+    assert redact_terminal_output(text, command, force=True) == text
+    assert redact_code_output(text, force=True) == text
+
+
+@pytest.mark.parametrize("command,key", [
+    ("env", "DB_PASSWORD"), ("env", "API_KEY"), ("env", "MCP_AUTHORIZATION"), ("cat ~/.bashrc", "MCP_AUTHORIZATION")])
+@pytest.mark.parametrize("value", [
+    'tool --password="first-part\n{}"',
+    'tool --token "first-part\n{}"',
+    'curl -H "x-api-key: \\\n{}"',
+    '{{"a": 1, "api_key":\n"{}"}}',
+], ids=["flag-equals", "flag-space", "header", "json"])
+def test_flag_or_header_value_that_goes_on_below_a_masked_line_is_hidden(command, key, value):
+    masked = redact_terminal_output(f"{key}={value.format(SECRET)}\nPATH=/usr/bin", command, force=True)
+    assert SECRET not in masked and "first-part" not in masked
+    assert masked.startswith(f"{key}=***") and masked.endswith("\nPATH=/usr/bin")
+
+
+@pytest.mark.parametrize("command", ["env", "cat .env"])
+@pytest.mark.parametrize("above", ["# sent as Authorization: Bearer", "# value for Authorization:", "MYSQL_ARGS=\"-u root --password=\""])
+def test_credential_below_a_line_that_ends_in_a_flag_or_header_is_hidden(command, above):
+    assert SECRET not in redact_terminal_output(f'{above}\nDB_PASSWORD="{SECRET}"\nPATH=/usr/bin', command, force=True)
+
+
+def test_comment_kept_after_a_masked_word_is_masked_too():
+    text = f"MCP_AUTHORIZATION=hunter2 # was --password={SECRET}"
+    assert SECRET not in redact_terminal_output(text, "cat .env", force=True)
+
+
 @pytest.mark.parametrize("line", ["AUTHORIZATION=", "AUTHORIZATION =", "AUTHORIZATION = ", "AUTHORIZATION=  # set in the vault"])
 def test_empty_authorization_keeps_the_next_line(line):
     text = f"{line}\nPATH=/usr/bin"

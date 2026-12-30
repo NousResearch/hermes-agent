@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import threading
+from functools import partial
 from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
@@ -1787,9 +1788,9 @@ _NUL_RECORD_RE = re.compile(r"(?:^|\0)[A-Za-z_]\w+=[^\0]*\0(?:[A-Za-z_]\w*=|\0|$
 
 
 def _redact_terminal_text(output: str, force: bool, code_file: bool, secret_file: bool, file_text: bool, raw_env: bool) -> str:
-    if not code_file and (force or _redact_enabled()):  # registered values first: a masked one is not found again
-        output = mask_env_values_with_spaces(_redact_exact_values(output), _should_redact_assignment, env_file=not raw_env)
-    redacted = redact_sensitive_text(output, force=force, code_file=code_file, secret_file=secret_file)
+    general = partial(redact_sensitive_text, force=force, code_file=code_file, secret_file=secret_file)
+    redacted = general(output) if code_file or not (force or _redact_enabled()) else mask_env_values_with_spaces(
+        _redact_exact_values(output), _should_redact_assignment, general=general, env_file=not raw_env)
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.

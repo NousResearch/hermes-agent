@@ -1,8 +1,9 @@
 """The rest of a credential's line in ``env`` output and ``.env`` / shell rc reads.
 
 ``env`` prints ``DB_PASSWORD=first second`` raw and a .env quotes it, but the assignment pass in agent/redact.py ends a
-value at its first space. This pass runs before it and masks a value of several words as a whole. A value of one word
-is left to the general passes.
+value at its first space. This pass judges the lines as they were and masks a value of several words as a whole in what
+the *general* passes return: they need the whole line to find a quoted flag or header value that goes on below it, and
+with the names still in place they hide what they hide without this pass. A value of one word is left to them.
 """
 
 from __future__ import annotations
@@ -31,16 +32,19 @@ _OPAQUE_VALUE = "0" * 32  # what such a marker stands for: a credential under an
 def gate_name(name: str, value: str) -> str:
     """The name to judge *value* under. Only where a whole line is read is ``*AUTHORIZATION`` a credential name: the general
     pass would hide the first word (``Bearer``) and with it what the header passes need to find the token."""
-    return "AUTH" if name.endswith("AUTHORIZATION") and not _SETTING_RE.fullmatch(value) else name
+    return "AUTH" if f"_{name}".endswith("_AUTHORIZATION") and not _SETTING_RE.fullmatch(value) else name
 
 
 @as_read
-def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *, env_file: bool) -> str:
+def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *, env_file: bool,
+                                general: Callable[[str], str] = str) -> str:
     """*text* with each credential of several words masked to the end of its line, a command after it in a shell rc
     included. ``should_redact(name, value)`` is agent.redact's assignment gate. In an *env_file* it gets the word the
     general pass would, so a line that pass leaves readable (a path, a ``$(command ...)``, a title) stays so, and a
     ``#`` after the first word starts a comment; ``env`` prints values raw, so there it is part of the value. A word
     in which an earlier pass replaced a registered value counts as a credential."""
+    masked: dict[tuple[str, str], list[str]] = {}
+
     def _line(m: re.Match[str]) -> str:
         head, key, blanks, value = m.groups()
         body = value.rstrip()  # a CRLF file keeps its line ends
@@ -67,6 +71,13 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
             return m[0]
         if (rest and not open_quote) or body[-1] != quote:
             quote = ""
-        return f"{head}{key}={blanks}{quote}***{quote}{value[len(body):]}"
+        tail = value[len(body):]  # line-end blanks, or a comment, which may hold a credential of its own
+        masked.setdefault((head, key), []).append(f"{head}{key}={blanks}{quote}***{quote}{general(tail) if rest == [] else tail}")
+        return m[0]
 
-    return _LINE_RE.sub(_line, text)
+    def _mask(m: re.Match[str]) -> str:
+        lines = masked.get((m[1], m[2]))
+        return m[0] if not lines else lines.pop(0) if len(lines) > 1 else lines[0]
+
+    _LINE_RE.sub(_line, text)
+    return _LINE_RE.sub(_mask, general(text))

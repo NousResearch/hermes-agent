@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 
 from approval.detection.pipe_launchers import _PIPE_LAUNCHER_VALUE_FLAGS, _PIPE_PATH_PREFIX_RE, _PIPE_WRAPPERS_RE, _pipe_launcher_re
-from approval.detection.quoted_newlines import _heredoc_bodies
+from approval.detection.quoted_newlines import heredoc_bodies_in_code
 from approval.detection.shell_heredoc import _replace_ranges, mask_heredoc_bodies_for_shell_scan
 
 _FETCH_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
@@ -198,8 +198,7 @@ def heredoc_scan_sources(command: str, shell_names_re: str, *, floors: bool = Fa
     drops every body, whoever reads it (`mysql <<EOF`, an unquoted delimiter), when a body holds a quote or `)`.
     """
     data_dropped = mask_heredoc_bodies_for_shell_scan(command, code_consumers=False)
-    bodies = [(start, end) for start, end in _heredoc_bodies(command)
-              if not command[end:].partition("\n")[0].strip().isdigit()]  # the shift `1<<3`
+    bodies = heredoc_bodies_in_code(command)
     quoteless = ((_replace_ranges(command, bodies, keep_newlines=False),)
                  if any(quote in command[start:end] for start, end in bodies for quote in "'\")") else ())
     if floors:

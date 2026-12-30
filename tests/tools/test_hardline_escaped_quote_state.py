@@ -380,6 +380,42 @@ def test_an_apostrophe_in_any_heredoc_body_hides_nothing_after_it(opener):
     assert detect_hardline_command(before + r'''grep -E "\"a|reboot\"" log''') == (False, None)
 
 
-def test_a_shift_is_not_the_start_of_a_heredoc():
-    command = "echo $((1<<3))\ngit commit -m 'v\n3\nreboot'"
+# `<<WORD` in quotes or a comment, escaped, or as a shift opens no heredoc, also when a later line is that word.
+@pytest.mark.parametrize("command", [
+    "echo '<<EOF'\nprintf 'example\nEOF\nreboot'",
+    'echo "<<EOF"\nprintf \'example\nEOF\nreboot\'',
+    "# write it with cat <<EOF\nprintf 'example\nEOF\nreboot'",
+    "echo \\<<EOF\nprintf 'example\nEOF\nreboot'",
+    "echo $((1<<3))\ngit commit -m 'v\n3\nreboot'",
+    "echo \"$(( (1 << bits) - 1 ))\"\ngit commit -m 'v\nbits\nreboot'",
+    "(( x = 1 << bits ))\ngit commit -m 'v\nbits\nreboot'",
+    "a[1<<3]=1\ngit commit -m 'v\n3\nreboot'",
+])
+def test_text_that_looks_like_a_heredoc_opener_is_not_one(command):
     assert detect_hardline_command(command) == (False, None)
+
+
+@pytest.mark.parametrize("before", [
+    "echo '<<B'; ",
+    "# don't <<B\n",
+    'x="$(ls # it\'s\n)"; ',
+    "echo `ls # <<B`; ",
+    "echo $((1<<B)) $(( (1) )); ",
+    "(cd a); ((i++)); ",
+    "mysql a <<A\nit's <<B\nA\n",
+    """echo "costs 5$'"; """,
+])
+@pytest.mark.parametrize("delimiter", ["B", "42", "!"])
+def test_a_heredoc_after_such_text_is_still_found(before, delimiter):
+    command = f"{before}mysql b <<{delimiter}\nit's\n{delimiter}\nmake && sudo reboot"
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("before", [
+    "mysql a <<A\nit's\nA\n",
+    "echo `ls # it's`; ",
+    r"echo $'it\'s'; ",
+])
+def test_a_quote_in_an_earlier_body_or_comment_does_not_hide_a_heredoc(before):
+    command = before + "mysql b <<B\nsay \"\nB\nmake && sudo reboot"
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot")

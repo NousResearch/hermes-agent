@@ -297,7 +297,7 @@ def _apply_model_switch(
     """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
     user's /model pick, so it stays out of the shared-metrics switch count."""
     from hermes_cli.model_switch import parse_model_switch_args, switch_model
-    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+    from hermes_cli.runtime_provider_custom import local_pick_error
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
     if getattr(parsed_flags, "is_reset", False):
@@ -326,7 +326,7 @@ def _apply_model_switch(
         custom_providers=custom_provs)
     if not result.success:
         if result.local_pick_failed:
-            raise LocalRuntimeUnavailableError(result.error_message)
+            raise local_pick_error(result.local_pick_failed, result.error_message)
         raise ValueError(result.error_message or "model switch failed")
     if persist_global:  # the exact plan, incl. conditional clears: still before any confirm or commit
         _refuse_managed_model_pick(reasoning_effort, result)

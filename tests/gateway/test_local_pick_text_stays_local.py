@@ -4,11 +4,12 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
 from tests.fixtures.child_env import hermes_child_env
-from tests.fixtures.local_and_custom_servers import HOLD, REMOTE_MODEL, SPARK, StandIns
+from tests.fixtures.local_and_custom_servers import HOLD, QWEN, REMOTE_MODEL, SPARK, OwnServer, StandIns
 from tests.gateway.fixtures.local_recovery_probe import daemon, websocket
 from tests.waiting import async_wait_until
 
@@ -45,7 +46,7 @@ class _Chat:
 
     async def mutate(self, operation, **payload):
         snap = await self.call("session.resume", session_id=self.sid)
-        return await self.call("session.mutate", session_id=self.sid, request_id=f"pick-{self.count}", operation=operation,
+        return await self.call("session.mutate", session_id=self.sid, request_id=f"pick-{uuid4().hex}", operation=operation,
                                payload=payload, expected_revision=snap["revision"],
                                expected_generation=snap["execution_generation"])
 
@@ -177,6 +178,84 @@ def test_another_model_or_a_reset_releases_a_held_chat(gateway_chat):
         await chat.turn("for the remote model")
         assert "for the remote model" in servers.custom_text()
     run(drive)
+
+
+@pytest.mark.platforms("linux")
+def test_a_missing_local_model_says_so_and_any_other_pick_frees_the_chat(gateway_chat):
+    """The server runs; the picked file was deleted or its name mistyped."""
+    servers, run = gateway_chat
+    servers.start_local()
+
+    async def drive(chat):
+        await chat.open(model="no-such-model", provider="llamacpp")
+        await chat.finish_reply()
+        failed = chat.failed[-1]
+        assert (failed["code"], failed["model"], failed["retryable"]) == ("local_model_not_found", "no-such-model", False)
+        await chat.model(model=REMOTE_MODEL, provider="custom:custom")
+        await chat.turn("for the remote model")
+        assert "for the remote model" in servers.custom_text()
+        # Not when it was sent, and not later as part of the chat's history.
+        assert "PRIVATE" not in servers.custom_text()
+    run(drive)
+
+
+@pytest.mark.platforms("linux")
+def test_an_address_the_user_gave_is_his_own_server_under_the_local_alias(gateway_chat):
+    """``--provider llamacpp --base-url <own server>``, no entry for it, the managed server off, ``providers.custom``
+    elsewhere: a second model stays on that server, also after a gateway restart."""
+    servers, run = gateway_chat
+    own, saved = OwnServer(), {}
+
+    async def first(chat):
+        chat.sid = saved["sid"] = (await chat.call(
+            "session.create", source="cli", request_id="own", toolsets=[], model="m1", provider="llamacpp",
+            base_url=own.url))["session_id"]
+        await chat.turn("own one")
+        await chat.model(model="m2")
+        await chat.turn("own two")
+        assert (own.answered("own one"), own.answered("own two")) == ("m1", "m2")
+
+    async def later(chat):
+        chat.sid = saved["sid"]
+        await chat.call("session.resume", session_id=chat.sid)
+        await chat.turn("own three")
+        await chat.model(model="m1")
+        await chat.turn("own four")
+        assert [own.answered(t) for t in ("own three", "own four")] == ["m2", "m1"]
+    try:
+        run(first)
+        run(later)
+        assert not any(f"own {n}" in servers.custom_text() for n in ("one", "two", "three", "four"))
+    finally:
+        own.close()
+
+
+@pytest.mark.platforms("linux")
+def test_a_managed_chat_follows_its_server_to_another_port(gateway_chat):
+    """The control for the test above: this address came from the managed server, not from the user."""
+    servers, run = gateway_chat
+    servers.start_local()
+    saved = {}
+
+    async def first(chat):
+        chat.sid = saved["sid"] = (await chat.call(
+            "session.create", source="cli", request_id="managed", toolsets=[], model=SPARK, provider="llamacpp"))["session_id"]
+        await chat.turn("PRIVATE one")
+        servers.stop_local()
+        servers.start_local()
+        await chat.model(model=QWEN)
+        await chat.turn("PRIVATE two")
+
+    async def later(chat):
+        chat.sid = saved["sid"]
+        await chat.call("session.resume", session_id=chat.sid)
+        await chat.turn("PRIVATE three")
+    run(first)
+    servers.stop_local()
+    servers.start_local()
+    run(later)
+    assert all(f"PRIVATE {n}" in servers.local_text() for n in ("one", "two", "three"))
+    assert "PRIVATE" not in servers.custom_text()
 
 
 @pytest.mark.parametrize("outcome", ["crash", "busy", "refused"])

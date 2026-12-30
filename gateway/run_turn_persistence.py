@@ -782,7 +782,11 @@ class GatewayTurnPersistenceMixin:
                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
-                await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result), agent_result)
+                # A message held back for the local model is for no other: a model picked later must not read it.
+                owner = (_user_row.get("display_metadata") or {}).get("gateway_input_owner")
+                if not (agent_result.get("held_for_local") and owner
+                        and await self._hmwa_show_only(sid, owner, agent_result["error"])):
+                    await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(agent_result), agent_result)
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.

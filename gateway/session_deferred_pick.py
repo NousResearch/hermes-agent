@@ -61,10 +61,14 @@ def _is_local(authority, live, payload):
     from gateway.session_local import load_profile_config
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import policy_for_source
-    from hermes_cli.providers import managed_local_identity, pick_moves_to_local
+    from hermes_cli.providers import LLAMACPP_ALIASES, managed_local_identity, pick_moves_to_local
     try:
-        block = policy_for_source(authority.runner, live.source).effective(authority, secrets=False)[0].get('model') or {}
+        policy = policy_for_source(authority.runner, live.source)
+        block = policy.effective(authority, secrets=False)[0].get('model') or {}
         current = managed_local_identity(str(block.get('provider') or ''), str(block.get('base_url') or ''))
+        if current in LLAMACPP_ALIASES and block.get('base_url'):  # the managed server, or the user's own address?
+            from gateway.session_mutation_model import _current_route
+            current = _current_route(authority, live, policy)[1].provider
         return pick_moves_to_local(payload['model'], payload.get('provider', ''), current,
                                    load_profile_config(authority_persistence(authority).scope.profile_dir))
     except Exception:
@@ -117,7 +121,7 @@ async def _commit(authority, ref, entry, operation, prepare=None):
         if exc.reason == 'session_busy':
             return None
         result = {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
-        if exc.reason == 'provider_reauth_required' and exc.field:
+        if exc.reason in {'provider_reauth_required', 'model_resolution_failed'} and exc.field:
             result['field'] = exc.field
         if exc.detail and (exc.field == 'payload.effort' or exc.reason in {
                 'provider_reauth_required', 'model_resolution_failed'}):
@@ -216,10 +220,8 @@ async def _prepare_leave(authority, _live, _payload, prepared):
 
 def _refusal(result):
     """Why a local pick did not commit, as the error its next turn stops with."""
-    from hermes_cli.runtime_provider_custom import LocalPickPendingError, LocalRuntimeUnavailableError
-    if result.get('reason') == 'model_resolution_failed' and result.get('detail'):
-        return LocalRuntimeUnavailableError(result['detail'])
-    return LocalPickPendingError(result.get('detail', ''))
+    from hermes_cli.runtime_provider_custom import local_pick_error
+    return local_pick_error(result.get('field'), result.get('detail', ''))
 
 
 async def apply_deferred_pick(authority, ref, live, first=None):

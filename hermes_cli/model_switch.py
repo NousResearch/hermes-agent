@@ -455,11 +455,10 @@ class ModelSwitchResult:
     runtime_capabilities: Optional[dict[str, bool]] = None
     model_info: Optional[ModelInfo] = None
     is_global: bool = False
-    # The resolved direct alias's own ``base_url`` (and the credential decided for it) replaced the
-    # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
-    # entry or a process provider's declared id, which name a model like a plain pick.
+    # The resolved direct alias's own ``base_url`` (and its credential) replaced the provider's route. ``resolved_via_alias``
+    # alone is also set by a built-in shortcut, an endpointless entry or a process provider's declared id (a plain pick).
     alias_endpoint_applied: bool = False
-    local_pick_failed: bool = False  # the managed local server was picked: text typed for it stays off the old route
+    local_pick_failed: str = ""  # the managed local server was picked; what failed: "model", "server", "other"
 
 
 @dataclass(frozen=True)
@@ -1244,8 +1243,9 @@ class _Switch:
         for ``new_model``; headers keep their current value when the resolver returns none."""
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(target_model=self.new_model, **kwargs)
-        self.api_key, self.base_url = rt.get("api_key", ""), rt.get("base_url", "")
-        self.api_mode = rt.get("api_mode", "")
+        self.api_key, self.base_url, self.api_mode = (rt.get(k, "") for k in ("api_key", "base_url", "api_mode"))
+        if self.target_provider in LLAMACPP_ALIASES and rt.get("requested_provider") == "custom":
+            self.target_provider = "custom"  # an alias with an address of its own: the user's own server
         self.validation_headers = rt.get("extra_headers") or self.validation_headers
 
 
@@ -1553,7 +1553,7 @@ def _creds_for_current_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         st.api_mode = determine_api_mode(st.current_provider, st.base_url)
         st.validation_headers = ollama_headers
     else:
-        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError, named_entry_not_serving
         try:
             st.resolve_runtime(requested=st.current_provider)
         except LocalRuntimeUnavailableError as e:
@@ -1565,10 +1565,10 @@ def _creds_for_current_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         # (#74143). Keep the session endpoint + key then (also when the resolver came back empty,
         # whatever host the session is on); a config-backed custom URL still wins so key/endpoint
         # rotation is not pinned to a stale session.
-        if (
-            st.current_provider in {"custom", "local"} and st.current_base_url
-            and (not st.base_url or _fell_back_to_openrouter_default(st))
-        ):
+        # So does a chat on another address than ``providers.custom``: it is not that entry's.
+        if st.current_provider in {"custom", "local"} and st.current_base_url and (
+                not st.base_url or _fell_back_to_openrouter_default(st)
+                or named_entry_not_serving("custom", st.base_url, st.current_base_url)):
             st.base_url, st.api_key = st.current_base_url, st.current_api_key
             st.api_mode = determine_api_mode(st.current_provider, st.base_url)
         elif not st.api_key or not st.base_url:
@@ -1664,9 +1664,7 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
         return st.fail(
             f"`{st.new_model}` is a generation model and cannot be used for chat. "
             "Pick a chat model, or use image generation for image models.",
-            new_model=st.new_model, target_provider=st.target_provider,
-            provider_label=st.provider_label,
-        )
+            new_model=st.new_model, target_provider=st.target_provider, provider_label=st.provider_label)
 
     if st.target_provider.strip().lower() == "ollama":
         headers = {} if st.suppress_ollama_headers else (st.validation_headers or _get_ollama_request_headers())
@@ -1694,13 +1692,13 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     except Exception as e:
         validation = {"accepted": False, "persist": False, "recognized": False, "message": f"Could not validate `{st.new_model}`: {e}"}
 
+    st.validation = validation
     if not validation.get("accepted"):
         if not declared:
             return st.fail(
                 validation.get("message", "Invalid model"), new_model=st.new_model,
                 target_provider=st.target_provider, provider_label=st.provider_label)
-        validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
-    st.validation = validation
+        st.validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
     return None
 
 
@@ -1812,7 +1810,8 @@ def switch_model(
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
         if (fail := step(st)) is not None:
-            fail.local_pick_failed = moves_to_managed_local(current, st.explicit_provider or st.target_provider, user_providers, custom_providers)
+            if moves_to_managed_local(current, st.explicit_provider or st.target_provider, user_providers, custom_providers):
+                fail.local_pick_failed = st.validation.get("failed") or ("server" if step is _resolve_switch_credentials else "other")
             return fail
     return _build_switch_result(st)
 

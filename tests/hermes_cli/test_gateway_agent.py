@@ -1005,6 +1005,16 @@ def test_model_switch_is_the_session_model_mutation_and_a_rebuilt_agent_shows_it
     assert (rebuilt.model, rebuilt.provider) == ("new-model", "anthropic")
 
 
+def test_a_switch_on_the_users_own_address_never_names_the_custom_entry(make_agent):
+    """An address no entry names is ``custom`` here, but ``custom`` is the ``providers.custom`` entry to the
+    owner: a second model on the same address goes without a provider, another address still names its own."""
+    agent, client = make_agent([], model="m1", provider="custom", base_url="http://127.0.0.1:5001/v1")
+    for model, url in (("m2", "http://127.0.0.1:5001/v1/"), ("m3", "http://127.0.0.1:5002/v1")):
+        agent.switch_model(new_model=model, new_provider="custom", base_url=url)
+    assert [p["payload"] for m, p in client.calls if m == "session.mutate"] == [
+        {"model": "m2"}, {"model": "m3", "provider": "custom"}]
+
+
 def test_a_guarded_model_target_commits_only_on_the_users_yes_to_the_owners_warning(make_agent):
     """The owner's guard refusal (cost, data policy, large context) is the user's to answer: its
     warning goes to the CLI's prompt and only a yes re-sends with its token. A no commits nothing;

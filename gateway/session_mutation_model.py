@@ -43,6 +43,7 @@ def _current_route(authority, live, old):
     """
     from gateway.session_policy import profile_read_scope
     from hermes_cli.auth import AuthError
+    from hermes_cli.providers import LLAMACPP_ALIASES
     with profile_read_scope(old, authority):
         config = old.config(authority)
         block = config.get('model') or {}
@@ -56,7 +57,10 @@ def _current_route(authority, live, old):
                          "the configured provider instead", exc)
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
                                   block.get('base_url') or '', '', block.get('api_mode') or '')
-    return config, _Route(block.get('provider') or runtime.get('provider') or '', model or '',
+    provider = block.get('provider') or runtime.get('provider') or ''
+    if provider.strip().lower() in LLAMACPP_ALIASES and runtime.get('requested_provider') == 'custom':
+        provider = 'custom'  # launched with an address: the user's own server under the local alias
+    return config, _Route(provider, model or '',
                           runtime.get('base_url') or '', runtime.get('api_key') or '',
                           runtime.get('api_mode') or block.get('api_mode') or '')
 
@@ -76,7 +80,8 @@ def resolve_model_pick(**kwargs):
             result.api_key if result.success else ''):
         raise AuthorityRefusal('provider_reauth_required', field=slug, detail=expiry.message())
     if not result.success:
-        raise AuthorityRefusal('model_resolution_failed', detail=result.error_message)
+        raise AuthorityRefusal('model_resolution_failed', field=result.local_pick_failed or None,
+                               detail=result.error_message)
     return result
 
 

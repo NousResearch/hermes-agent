@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
+from agent.proxy_bypass import is_loopback_host
 from agent.secret_scope import get_secret_str
 from utils import base_url_hostname
 
@@ -727,6 +728,8 @@ def canonical_custom_identity(*, base_url: Optional[str] = None, config_provider
     identity = find_custom_provider_identity_by_model(model) if model else None
     if identity:
         return identity
+    if is_loopback_host(base_url_hostname(base_url or "")):
+        return None  # an address typed on this machine and named by no entry: not the configured default's
     candidate = str(config_provider or "").strip()
     if not candidate:
         try:
@@ -766,6 +769,11 @@ def named_entry_serving(name: str, base_url: Any, *, config: Optional[dict[str, 
     """The user's entry called *name*, while it still serves *base_url*."""
     entry = _get_named_custom_provider(name, config=config, resolve_credentials=False)
     return entry if entry and _route_key(_entry_url(entry)) == _route_key(base_url) else None
+
+
+def named_entry_not_serving(name: str, resolved: str, current: str) -> bool:
+    """Whether *name* resolved to its own entry (*resolved*) while the chat runs on another address, *current*."""
+    return _route_key(resolved) != _route_key(current) and named_entry_serving(name, resolved) is not None
 
 
 def session_provider_identity(provider: Any, requested_provider: Any, base_url: Any, model: Any = None, *,
@@ -1054,7 +1062,8 @@ class LocalRuntimeUnavailableError(ValueError):
     """
 
     error_code = "local_runtime_unavailable"
-    waiting_model = ""  # the picked local model a held chat waits for: what failed, not the model it still has
+    # The picked local model a held chat waits for ("" when unnamed): what failed, not the model it still has.
+    waiting_model: Optional[str] = None
 
     def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
@@ -1072,6 +1081,21 @@ class LocalPickPendingError(LocalRuntimeUnavailableError):
         super().__init__(" ".join(filter(None, (
             "The switch to the local model has not taken effect, so your message was not sent.", reason,
             "Confirm the switch or pick another model, then send it again."))), retryable=True)
+
+
+class LocalModelNotFoundError(LocalRuntimeUnavailableError):
+    """The managed local server runs, but has no model of the picked name (deleted, or mistyped)."""
+
+    error_code = "local_model_not_found"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"{reason} It may have been deleted, or its name mistyped. Pick another model with /model.")
+
+
+def local_pick_error(failed: Any, reason: str) -> LocalRuntimeUnavailableError:
+    """Why a pick of the managed local model failed, from ``ModelSwitchResult.local_pick_failed``."""
+    kinds: dict[Any, type] = {"model": LocalModelNotFoundError, "server": LocalRuntimeUnavailableError}
+    return kinds.get(failed, LocalPickPendingError)(reason)
 
 
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
@@ -1138,18 +1162,28 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
     return "custom", (existing_base or "").strip() or get_secret_str("OPENAI_BASE_URL", "").strip().rstrip("/") or target_base
 
 
+def typed_address_provider(requested: str, base_url: str) -> str:
+    """The provider of a route asked for by name AND address. With a local alias that is the user's own server,
+    ``custom``: only a route the managed runtime supplied keeps the local name (``on_managed_local_route``)."""
+    if (requested.strip().lower() in _LLAMACPP_ALIASES and not named_entry_serving(requested, base_url)
+            and _endpoint_identity(base_url) != "llamacpp"):
+        return "custom"
+    return requested
+
+
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
                                   explicit_base_url: str) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""
     rp = _rp()
     base_url = explicit_base_url.strip().rstrip("/")
+    requested_provider = typed_address_provider(requested_provider, base_url)
     # Pool first — mirrors the named-custom path so bare `provider: custom` with a configured
     # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
     # launch key still wins over the pool (R2-M1).
     explicit_key = (explicit_api_key or "").strip()
     pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
     if pool_result:
-        pool_result["source"] = "direct-alias"
+        pool_result.update(source="direct-alias", requested_provider=requested_provider)
         return pool_result
     # OLLAMA_API_KEY gets its own gate here: without it a `model_aliases:` entry pointing at
     # Ollama Cloud resolved no key at all.

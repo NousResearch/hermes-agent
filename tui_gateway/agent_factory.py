@@ -157,6 +157,8 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
     # Heal a stale provider persisted by an older build (renamed/removed custom provider → "Unknown provider"):
     # recover ``custom:<name>`` from the stored base_url, then from the entry serving the model; else drop it.
     if provider and not _is_routable_provider(provider):
+        from agent.proxy_bypass import is_loopback_host
+        from utils import base_url_hostname
         healed = None
         try:
             from hermes_cli.runtime_provider import canonical_custom_identity
@@ -167,7 +169,7 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
             logger.info("healed stale session provider %r to %r", provider, healed)
             provider = healed
             base_url = ""  # the healed identity owns a registered endpoint; the snapshot URL must not override it
-        else:
+        elif provider.lower() != "custom" or not is_loopback_host(base_url_hostname(base_url)):  # else: a typed address
             # The route is gone with its endpoint and wire: on the default provider they would send
             # that provider's credentials to the stored URL.
             provider = base_url = api_mode = ""

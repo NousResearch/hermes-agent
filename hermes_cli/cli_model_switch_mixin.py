@@ -918,7 +918,9 @@ class CLIModelSwitchMixin:
         # Always overwrite explicit overrides so stale credentials from the previous provider
         # (e.g. Ollama api_key/base_url) don't leak into the next resolution.
         self._explicit_api_key = result.api_key
-        self._explicit_base_url = result.base_url
+        # The managed local server's address is its supervisor's to give, at every turn.
+        self._explicit_base_url = None if (
+            result.target_provider == "llamacpp" and not result.alias_endpoint_applied) else result.base_url
         if result.api_key:
             self.api_key = result.api_key
         if result.base_url:
@@ -942,6 +944,9 @@ class CLIModelSwitchMixin:
                 if getattr(self, "_model_switch_one_turn", False):
                     # The CLI and agent show the resolved model; the admission sends the alias.
                     fields.update(once=True, alias=getattr(result, "resolved_via_alias", "") or "")
+                elif (result.target_provider == "custom" and result.alias_endpoint_applied
+                      and hasattr(getattr(self, "agent", None), "connection")):
+                    fields["alias"] = result.resolved_via_alias
                 if self.agent.switch_model(**fields) is False:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
                     _rollback_model_switch(self, snapshot, previous_agent)

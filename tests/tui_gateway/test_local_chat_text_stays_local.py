@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.fixtures.child_env import hermes_child_env
-from tests.fixtures.local_and_custom_servers import HOLD, QWEN, SPARK, StandIns
+from tests.fixtures.local_and_custom_servers import HOLD, QWEN, REMOTE_MODEL, SPARK, OwnServer, StandIns
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -200,3 +200,54 @@ def test_a_queued_local_pick_that_needs_a_confirmation_holds_the_message(rig):
     app.call("config.set", session_id=sid, key="model", value=pick, confirm_expensive_model=True)
     assert app.turn(sid, "PRIVATE two")["text"] == "answered by local"
     assert "PRIVATE" not in servers.custom_text()
+
+
+@pytest.mark.platforms("linux")
+def test_a_missing_local_model_says_so_and_any_other_pick_frees_the_chat(rig):
+    """The server runs; the picked file was deleted or its name mistyped."""
+    servers, start = rig
+    servers.config("custom:custom")
+    servers.start_local()
+    app = start()
+    sid = app.call("session.create", cols=80)["result"]["session_id"]
+    app.send(sid, HOLD)
+    assert servers.custom.held.wait(60)
+    app.call("config.set", session_id=sid, key="model", value="no-such-model --provider llamacpp --session")
+    servers.custom.release.set()
+    app.reply()
+    refused = app.turn(sid, "PRIVATE one")
+    surface = refused["error_surface"]
+    assert (surface["code"], surface["retryable"]) == ("local_model_not_found", False), refused
+    assert "no-such-model" in refused["text"] and "not running" not in refused["text"]
+    app.call("config.set", session_id=sid, key="model", value=f"{REMOTE_MODEL} --provider custom:custom --session")
+    assert app.turn(sid, "for the remote model")["text"] == "answered by custom"
+    # Not when it was sent, and not later as part of the chat's history.
+    assert "PRIVATE" not in servers.custom_text()
+
+
+@pytest.mark.platforms("linux")
+def test_a_chat_on_an_address_the_user_gave_stays_there(rig):
+    """An alias for ``llamacpp`` with an address of its own: as ``--provider llamacpp --base-url`` in the CLI."""
+    servers, start = rig
+    own = OwnServer()
+    try:
+        servers.config("custom:custom")
+        path = servers.home / "config.yaml"
+        config = json.loads(path.read_text())
+        config["model_aliases"]["mine"] = {"model": "m1", "provider": "llamacpp", "base_url": own.url}
+        path.write_text(json.dumps(config))
+        app = start()
+        created = app.call("session.create", cols=80)["result"]
+        sid, key = created["session_id"], created["stored_session_id"]
+        app.call("config.set", session_id=sid, key="model", value="mine --session")
+        assert app.turn(sid, "own one")["text"] == "answered by own"
+        app.call("config.set", session_id=sid, key="model", value="m2 --session")
+        assert app.turn(sid, "own two")["text"] == "answered by own"
+        app.close()
+        app = start()
+        sid = app.call("session.resume", session_id=key, cols=80)["result"]["session_id"]
+        assert app.turn(sid, "own three")["text"] == "answered by own"
+        assert (own.answered("own one"), own.answered("own two")) == ("m1", "m2")
+        assert not any(f"own {n}" in servers.custom_text() for n in ("one", "two", "three"))
+    finally:
+        own.close()

@@ -126,7 +126,7 @@ def test_a_local_model_pick_without_a_server_is_refused(monkeypatch, local_libra
                      current_base_url=url)
     assert received == []
     assert not result.success and "local model server" in result.error_message
-    assert result.local_pick_failed is (current != "custom")  # a chat already on Local has no other route to protect
+    assert result.local_pick_failed == ("server" if current != "custom" else "")  # a chat already on Local has no other route to protect
 
 
 @pytest.mark.parametrize("requested, url, expected", [
@@ -185,4 +185,34 @@ def test_a_second_model_typed_on_the_users_own_server_of_that_name_stays_there(t
     finally:
         own.shutdown()
         own.server_close()
+        servers.close()
+
+
+@pytest.mark.parametrize("custom_entry", [True, False])
+@pytest.mark.parametrize("name", ["llamacpp", "llama.cpp", "llama-cpp"])
+def test_a_typed_address_is_the_users_own_server_whatever_the_alias(tmp_path, monkeypatch, name, custom_entry):
+    """``--provider llamacpp --base-url <url>`` then ``/model m2`` on CLI and TUI: same address, same key."""
+    import json
+
+    from hermes_cli.config import load_config
+    from hermes_cli.local_runtime import detect
+    from hermes_cli.model_switch import switch_model
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from tests.fixtures.local_and_custom_servers import OwnServer, StandIns
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(detect, "detect_server", lambda **kw: None)
+    servers, own = StandIns(tmp_path), OwnServer()
+    try:
+        servers.config("custom:custom")
+        if not custom_entry:
+            (tmp_path / "config.yaml").write_text(json.dumps({"model": {"default": "m1"}}))
+        chat = resolve_runtime_provider(requested=name, explicit_base_url=own.url, explicit_api_key="typed-key")
+        assert session_provider_identity(chat["provider"], chat["requested_provider"], own.url) == "custom"
+        result = switch_model("m2", P.managed_local_identity(chat["provider"], own.url, chat["requested_provider"]),
+                              "m1", own.url, "typed-key", user_providers=load_config().get("providers"))
+        assert result.success, result.error_message
+        assert (result.base_url, result.api_key) == (own.url, "typed-key")
+    finally:
+        own.close()
         servers.close()

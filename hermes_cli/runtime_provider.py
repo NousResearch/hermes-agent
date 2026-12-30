@@ -1407,8 +1407,10 @@ def _tag(runtime: Optional[dict[str, Any]], requested_provider: str) -> Optional
 def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
     """Rung 3: a configured named custom provider. Honours the ``model.openai_runtime`` opt-in like the
     pool path does for openai/openai-codex (codex resolves the provider from its own config by id)."""
-    runtime = _tag(_resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                                explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
+    runtime = _resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
+                                            explicit_base_url=explicit_base_url, target_model=target_model)
+    if runtime:
+        runtime.setdefault("requested_provider", requested_provider)
     if runtime and runtime.get("provider") == "custom":
         runtime["api_mode"] = _maybe_apply_codex_app_server_runtime(
             provider="custom", api_mode=runtime.get("api_mode") or "chat_completions", model_cfg=_get_model_config(),

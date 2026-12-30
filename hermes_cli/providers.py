@@ -697,7 +697,7 @@ def pick_moves_to_local(model: str, provider: str, current: str, config: dict[st
         provider = str(block.get("provider") or "") if isinstance(block, dict) else ""
     elif not provider:
         alias = _load_direct_aliases(config).get(name)
-        provider = alias.provider if alias else ""
+        provider = alias.provider if alias and not alias.base_url else ""
     return moves_to_managed_local(current, provider, config.get("providers"), get_compatible_custom_providers(config))
 
 

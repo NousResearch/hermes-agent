@@ -880,8 +880,15 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         # the sync would see "agent model != config model" and clobber the once-override back to the config
         # model before the turn runs (#29923 review defect). Any config.yaml change is adopted on the NEXT
         # turn, after the finally-restore below.
-        _apply_pending_model_switch(sid, session)
-        _sync_agent_model_with_config(sid, session)
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+        try:
+            _apply_pending_model_switch(sid, session)
+            _sync_agent_model_with_config(sid, session)
+        except LocalRuntimeUnavailableError as exc:
+            # Held back for the local model: a model picked later must not read it in the history either.
+            if (row_id := _message_row_id(session.get("_submit_user_row") or {})) is not None:  # ty: ignore[unresolved-reference]
+                _retain_refused_turn(session["agent"], {"refused_turn_boundary_row_id": row_id}, str(exc))
+            raise
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
@@ -1179,7 +1186,7 @@ def _compression_count(agent) -> int | None:
     return engine_outcome(agent_engine(agent)).compression_count
 
 
-def _retain_refused_turn(agent, result: dict) -> None:
+def _retain_refused_turn(agent, result: dict, notice: str = "") -> None:
     """Take the refused turn out of the agent's durable model transcript, keeping it for display."""
     from agent.agent_init_session import agent_interface
     from agent.turn_failure_copy import CONTENT_REFUSED_NOTICE
@@ -1188,9 +1195,9 @@ def _retain_refused_turn(agent, result: dict) -> None:
         return
     try:
         store.messages.retain_refused_turn_for_display(
-            sid, notice=CONTENT_REFUSED_NOTICE, boundary_row_id=result.get("refused_turn_boundary_row_id"))
+            sid, notice=notice or CONTENT_REFUSED_NOTICE, boundary_row_id=result.get("refused_turn_boundary_row_id"))
     except Exception:  # best-effort: a refusal must never crash turn teardown
-        logger.warning("content-policy refusal: could not retain the refused turn for %s", sid, exc_info=True)
+        logger.warning("could not retain the refused turn for %s", sid, exc_info=True)
 
 
 def _pause_mark(session: dict, status: str) -> dict:

@@ -496,6 +496,9 @@ class GatewayAgent:
         only on the user's yes to ``model_confirm_callback``: a no returns False with nothing
         written; with no prompt the refusal raises. Any refusal raises: main's callers roll their
         own fields back."""
+        from hermes_cli.runtime_provider_custom import _route_key
+        if new_provider == "custom" and base_url and _route_key(base_url) == _route_key(self.base_url):
+            new_provider = ""  # stays on an address no entry names: the owner reads ``custom`` as ``providers.custom``
         if once or restore:
             # ``alias``: the ``model_aliases`` entry a ``--once`` pick resolved through (``_route_off_session``).
             self._turn_route = None if restore else self._route_off_session(new_model, new_provider, alias)
@@ -511,7 +514,9 @@ class GatewayAgent:
                 self._turn_route = None
                 return True
         from hermes_cli.gateway_mutations import model_refusal_text
-        payload = {"model": new_model, **({"provider": new_provider} if new_provider else {})}
+        # An alias with an address of its own goes by its name: the owner resolves the address, no provider name does.
+        payload = {"model": alias} if alias else {
+            "model": new_model, **({"provider": new_provider} if new_provider else {})}
         snapshot = self.connection.call("session.resume", session_id=self.session_id)
         fence = dict(session_id=self.session_id, operation="model", expected_revision=snapshot["revision"],
                      expected_generation=snapshot["execution_generation"])
@@ -538,6 +543,7 @@ class GatewayAgent:
                       **({"provider": provider} if provider else {})}
         # The session now runs this route, so a leftover one-turn override must not ride the next submit.
         self._turn_route = None
+        self.base_url = base_url or self.base_url
         self._apply_info(state.info)
         return True
 

@@ -74,6 +74,8 @@ export const ERROR_CODE_KEYS = [
   // The user switched to the local model, and the switch still waits for an answer or failed: the
   // message was held back instead of going to the previous model.
   'local_pick_pending',
+  // The local server runs, but the picked model is not on this computer: only another model helps.
+  'local_model_not_found',
   // The owner did not confirm a forwarded send in time; it may already be queued: no Retry.
   'SESSION_OWNER_UNCONFIRMED',
   'agent_init_failed',
@@ -568,6 +570,7 @@ const CODE_ACTIONS: Partial<Record<ErrorCodeKey, ErrorCardActions>> = {
   session_read_only: { primary: 'start_new_session' },
   workspace_unavailable: { primary: 'retry', secondary: 'start_new_session' },
   local_pick_pending: { primary: 'retry', secondary: 'switch_provider' },
+  local_model_not_found: { primary: 'choose_model' },
   launch_credentials_unavailable: { primary: 'start_new_session' },
   loop_error: { primary: 'retry', secondary: 'start_new_session' }
 }

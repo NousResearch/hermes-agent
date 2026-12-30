@@ -56,6 +56,24 @@ def _server(label, models, record):
     return server
 
 
+class OwnServer:
+    """The user's own multi-model server on this machine: no config entry, only the address he typed."""
+
+    def __init__(self):
+        self.bodies = []
+        self._http = _server("own", ["m1", "m2"], self.bodies.append)
+        self.url = f"http://127.0.0.1:{self._http.server_port}/v1"
+        threading.Thread(target=self._http.serve_forever, daemon=True).start()
+
+    def answered(self, text: str) -> str:
+        """The model of the first request that carried *text*."""
+        return next((json.loads(b)["model"] for b in self.bodies if text in b), "")
+
+    def close(self) -> None:
+        self._http.shutdown()
+        self._http.server_close()
+
+
 class StandIns:
     """``custom_text()`` / ``local_text()``: everything each server was ever sent."""
 

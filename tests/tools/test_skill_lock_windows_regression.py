@@ -243,7 +243,8 @@ def test_windows_write_verbs_refused(locked_home, command):
     "powershell -Command 'copy -Destination {target} -Path outside'",
     "powershell -Command 'move outside -Destination:{target}'",
     "powershell -Command 'del {target} -Exclude a, b'",
-    "powershell -Command 'rm outside,{target}'",
+    "powershell -Command 'erase outside,{target}'",
+    "powershell -Command 'cd {skills}; rm outside,locked/SKILL.md'",
     # ... while another program gets `a,b` as one word
     "powershell -Command 'rsync -a outside/ {skill}/ --chmod=D755,F644'",
     "powershell -Command 'robocopy C:/new,old {skill} /E'",
@@ -309,6 +310,7 @@ def test_windows_write_forms_refused(locked_home, command):
     "powershell -Command 'cd {skill}; rsync -a ./ /tmp/out/ --exclude=a,b'",
     'cd {skill} && New-Item -Path {home} -Name copy.md',
     'New-Item -Path {skills}/other -Name new.md',
+    'New-Item -Path {skills} -Name a, locked/new.md',
     'cd {skill} && LOG_FD=3 && cat SKILL.md >&$LOG_FD',
     'cp {target} outside >&$LOG_FD',
     'copy {target} outside /-Y',

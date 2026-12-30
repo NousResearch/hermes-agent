@@ -374,6 +374,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `compression.context_hard_ceiling_seconds` | `0` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `compression.context_timeout_seconds` | `120` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `compression.context_total_ceiling_seconds` | `600` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `compression.desktop_pending_after_seconds` | `630` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `compression.enabled` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `compression.hygiene_failure_cooldown_seconds` | `300` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `compression.hygiene_hard_message_limit` | `5000` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

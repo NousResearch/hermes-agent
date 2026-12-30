@@ -69,7 +69,7 @@ def rig(monkeypatch):
 def owner(monkeypatch):
     """The socket is bound to a session authority with one restored session, ``live``."""
     class Owner:
-        authority = type("Authority", (), {"sessions": {"live": object()}})()
+        authority = type("Authority", (), {"profile_id": "home", "sessions": {"live": object()}})()
         actor = type("Actor", (), {"profile_id": "home"})()
         host_scoped = False
 
@@ -84,6 +84,7 @@ def owner(monkeypatch):
 
     monkeypatch.setattr(ws_mod, "_authority_connection", lambda *a: Owner())
     monkeypatch.setattr(server, "_skin_home_for", lambda profile_id: None)
+    return Owner
 
 
 @pytest.fixture
@@ -566,3 +567,327 @@ async def test_new_chat_on_a_starting_profile_waits_for_the_change_before_it(rig
         sock.inbound.put_nowait(None)
         await asyncio.wait_for(task, 30)
     assert started(log) == ["shell", "set", "list", "new"]
+
+
+@pytest.mark.parametrize(("yaml_value", "expected"), [
+    (None, 630),
+    ("0.25", 0.25),
+    ("1800", 630),
+    ("0", 630),
+    ("-1", 630),
+    ("true", 630),
+    (".inf", 630),
+    ("slow", 630),
+])
+def test_desktop_compression_wait_reads_config(yaml_value, expected):
+    from hermes_constants import get_hermes_home
+
+    if yaml_value is not None:
+        (get_hermes_home() / "config.yaml").write_text(
+            f"compression:\n  desktop_pending_after_seconds: {yaml_value}\n", encoding="utf-8")
+    assert ws_mod._desktop_compression_wait_seconds() == expected
+
+
+@pytest.fixture
+def desktop_compression_config():
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "compression:\n  desktop_pending_after_seconds: 0.01\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_before_resume", [True, False])
+async def test_desktop_compress_returns_pending_then_publishes_result(rig, owner, monkeypatch, desktop_compression_config, finish_before_resume):
+    sock, gates, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    dispatch = ws_mod._dispatch_request
+
+    async def desktop_dispatch(authority, req, method, transport):
+        if method == "client.capabilities":
+            transport.client_identity = {"kind": "desktop", "name": "hermes-desktop"}
+        response = await dispatch(authority, req, method, transport)
+        if method == "session.mutate":
+            response["result"] = {"session_id": "live", "operation": "compress", "message_count": 12}
+        return response
+
+    monkeypatch.setattr(ws_mod, "_dispatch_request", desktop_dispatch)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        await sock.inbound.put(rpc(1, "client.capabilities"))
+        assert await settle(lambda: any(frame.get("id") == 1 for frame in sock.sent))
+        params = dict(session_id="live", operation="compress", request_id="first", expected_revision=1,
+                      expected_generation=1, payload={})
+        await sock.inbound.put(rpc(2, "session.mutate", **params))
+        assert await settle(lambda: any(frame.get("id") == 2 for frame in sock.sent))
+        pending = next(frame["result"] for frame in sock.sent if frame.get("id") == 2)
+        assert pending["status"] == "pending"
+        assert "done:2" not in log
+
+        await sock.inbound.put(rpc(3, "session.mutate", **params))
+        assert await settle(lambda: any(frame.get("id") == 3 for frame in sock.sent))
+        assert next(frame["result"] for frame in sock.sent if frame.get("id") == 3) == pending
+        assert "start:3" not in log
+        await sock.inbound.put(rpc(5, "session.mutate", **(params | {"request_id": "second"})))
+        assert await settle(lambda: any(frame.get("id") == 5 for frame in sock.sent))
+        assert next(frame["error"]["message"] for frame in sock.sent if frame.get("id") == 5) == "session_busy"
+        assert "start:5" not in log
+
+        def completion(frame):
+            return frame.get("params", {}).get("payload", {}).get("kind") == "compacted"
+
+        if finish_before_resume:
+            release.set()
+            assert await settle(lambda: "done:2" in log)
+            assert not any(completion(frame) for frame in sock.sent)
+            await sock.inbound.put(rpc(6, "session.resume", session_id="live", source="desktop", omit_messages=False))
+            await sock.inbound.put(rpc(7, "session.resume", session_id="live", profile="default"))
+            assert await settle(lambda: all(any(frame.get("id") == request_id for frame in sock.sent)
+                                            for request_id in (6, 7)))
+            assert not any(completion(frame) for frame in sock.sent)
+        await sock.inbound.put(rpc(4, "session.resume", session_id="live", profile="default", source="desktop"))
+        assert await settle(lambda: any(frame.get("id") == 4 for frame in sock.sent))
+        release.set()
+        assert await settle(lambda: any(completion(frame) for frame in sock.sent))
+        resumed = next(i for i, frame in enumerate(sock.sent) if frame.get("id") == 4)
+        finished = [i for i, frame in enumerate(sock.sent) if completion(frame)]
+        assert len(finished) == 1 and finished[0] > resumed
+        assert "12" in sock.sent[finished[0]]["params"]["payload"]["text"]
+    finally:
+        release.set()
+        await sock.inbound.put(None)
+        await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
+async def test_desktop_compress_publishes_on_the_owning_stream_after_disconnect(rig, owner, monkeypatch, refused):
+    from types import SimpleNamespace
+
+    from hermes_constants import get_hermes_home
+
+    secondary_home = get_hermes_home() / "profiles" / "secondary"
+    secondary_home.mkdir(parents=True)
+    (secondary_home / "config.yaml").write_text(
+        "compression:\n  desktop_pending_after_seconds: 0.01\n", encoding="utf-8")
+    profile_id = str(secondary_home)
+    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
+
+    sock, gates, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    events = []
+    shutdown_started, allow_shutdown = asyncio.Event(), asyncio.Event()
+    finish_dispatcher = ws_mod._WSDispatchLanes._end_dispatcher
+
+    async def pause_disconnect(lanes, stalled):
+        shutdown_started.set()
+        await allow_shutdown.wait()
+        await finish_dispatcher(lanes, stalled)
+
+    monkeypatch.setattr(ws_mod._WSDispatchLanes, "_end_dispatcher", pause_disconnect)
+
+    def publish(session_id, payload, *, event_type, execution):
+        assert execution == {}
+        events.append((session_id, event_type, payload))
+
+    actor = object()
+
+    def authorize(request_actor, ref, capability):
+        assert (request_actor, ref.profile_id, ref.session_id, capability) == (actor, profile_id, "live", "session:control")
+
+    secondary = SimpleNamespace(actor=actor, authority=SimpleNamespace(
+        profile_id=profile_id, runner=runner, authorize=authorize,
+        sessions={"live": SimpleNamespace(event_stream=SimpleNamespace(publish=publish))}))
+    monkeypatch.setattr(owner, "serving_connection", lambda self, params: (
+        secondary if params.get("profile") == "secondary" else self))
+    dispatch = ws_mod._dispatch_request
+
+    async def desktop_dispatch(authority, req, method, transport):
+        if method == "client.capabilities":
+            transport.client_identity = {"kind": "desktop", "name": "hermes-desktop"}
+        response = await dispatch(authority, req, method, transport)
+        if method == "session.mutate" and refused:
+            return {"id": req["id"], "error": {"message": "revision_conflict", "data": {"detail": "Private refusal"}}}
+        if method == "session.mutate":
+            response["result"] = {"session_id": "live", "operation": "compress", "message_count": 12}
+        return response
+
+    monkeypatch.setattr(ws_mod, "_dispatch_request", desktop_dispatch)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        await sock.inbound.put(rpc(1, "client.capabilities"))
+        assert await settle(lambda: any(frame.get("id") == 1 for frame in sock.sent))
+        await sock.inbound.put(rpc(2, "session.mutate", session_id="live", profile="secondary",
+            operation="compress", request_id="owner", expected_revision=1, expected_generation=1, payload={}))
+        assert await settle(lambda: any(frame.get("id") == 2 for frame in sock.sent))
+        assert next(frame["result"]["status"] for frame in sock.sent if frame.get("id") == 2) == "pending"
+        await sock.inbound.put(rpc(3, "session.resume", session_id="live", profile="secondary", source="desktop"))
+        assert await settle(lambda: any(frame.get("id") == 3 for frame in sock.sent))
+        await sock.inbound.put(None)
+        await asyncio.wait_for(shutdown_started.wait(), timeout=5)
+        assert "done:2" not in log and not events
+        release.set()
+        assert await settle(lambda: bool(events))
+        if refused:
+            assert [event[1] for event in events] == ["status.update", "notification.show"]
+            assert events[0][2] == {"kind": "ready", "text": "Context compression failed"}
+            assert events[1][2]["level"] == "error"
+            assert all("Private refusal" not in event[2]["text"] for event in events)
+        else:
+            assert events == [("live", "status.update", {"kind": "compacted", "text": "Compressed context: 12 messages retained"})]
+    finally:
+        release.set()
+        allow_shutdown.set()
+        await sock.inbound.put(None)
+        await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("teardown", [
+    "server-cancel", "stalled-lane", "cancel-during-disconnect", "cancel-during-authority-close",
+])
+async def test_desktop_compress_shares_the_dispatch_shutdown_policy(
+    rig, owner, monkeypatch, desktop_compression_config, teardown,
+):
+    from types import SimpleNamespace
+
+    sock, _, _ = rig
+    cancelled, release_cleanup = asyncio.Event(), asyncio.Event()
+    events = []
+    stream = SimpleNamespace(publish=lambda *args, **kwargs: events.append((args, kwargs)))
+    monkeypatch.setitem(owner.authority.sessions, "live", SimpleNamespace(event_stream=stream))
+    monkeypatch.setattr(ws_mod, "_WS_STALLED_DRAIN_WAIT_S", 0.05)
+    worker = None
+    draining, release_drain = asyncio.Event(), asyncio.Event()
+    if teardown == "cancel-during-disconnect":
+        # Keep this mutation in its initial wait, before the pending receipt.
+        monkeypatch.setattr(ws_mod, "_desktop_compression_wait_seconds", lambda: 60)
+        end_control = ws_mod._WSDispatchLanes._end_control
+
+        async def pause_after_dispatcher(lanes, stalled):
+            await end_control(lanes, stalled)
+            draining.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(ws_mod._WSDispatchLanes, "_end_control", pause_after_dispatcher)
+    elif teardown == "cancel-during-authority-close":
+        async def pause_authority_close(self):
+            draining.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(owner, "close", pause_authority_close)
+    elif teardown == "stalled-lane":
+        async def stall_socket_close(*, code):
+            draining.set()
+            await release_drain.wait()
+
+        monkeypatch.setattr(sock, "close", stall_socket_close)
+        queue_request = ws_mod._WSDispatchLanes.queue_request
+
+        async def trip_reader_watchdog(lanes, req, **kwargs):
+            if req["id"] == 3:
+                await lanes._trip_watchdog("pending.put", 0)
+                raise ws_mod._LaneStalled
+            await queue_request(lanes, req, **kwargs)
+
+        monkeypatch.setattr(ws_mod._WSDispatchLanes, "queue_request", trip_reader_watchdog)
+
+    async def dispatch(authority, req, method, transport):
+        nonlocal worker
+        if method == "client.capabilities":
+            transport.client_identity = {"kind": "desktop"}
+        if method == "session.mutate":
+            worker = asyncio.current_task()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release_cleanup.wait()
+            # An owner finishing protected work can still return a receipt after cancellation.
+            return {"id": req["id"], "result": {"session_id": "live", "operation": "compress", "message_count": 12}}
+        return {"id": req["id"], "result": {}}
+
+    monkeypatch.setattr(ws_mod, "_dispatch_request", dispatch)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        await sock.inbound.put(rpc(1, "client.capabilities"))
+        assert await settle(lambda: any(frame.get("id") == 1 for frame in sock.sent))
+        await sock.inbound.put(rpc(2, "session.mutate", session_id="live", operation="compress",
+                                   request_id="first", expected_revision=1, expected_generation=1, payload={}))
+        if teardown == "cancel-during-disconnect":
+            assert await settle(lambda: worker is not None)
+            await sock.inbound.put(None)
+            await asyncio.wait_for(draining.wait(), timeout=5)
+            assert not any(frame.get("id") == 2 for frame in sock.sent)
+        else:
+            assert await settle(lambda: any(frame.get("id") == 2 for frame in sock.sent))
+            assert next(frame["result"]["status"] for frame in sock.sent if frame.get("id") == 2) == "pending"
+            if teardown == "cancel-during-authority-close":
+                await sock.inbound.put(None)
+                await asyncio.wait_for(draining.wait(), timeout=5)
+
+        if teardown == "stalled-lane":
+            await sock.inbound.put(rpc(3, "test.stall"))
+            await asyncio.wait_for(draining.wait(), timeout=5)
+            await asyncio.wait_for(cancelled.wait(), timeout=5)
+            release_drain.set()
+        else:
+            task.cancel()
+        assert await settle(lambda: cancelled.is_set() or task.done())
+        assert cancelled.is_set(), "teardown returned without cancelling the deferred compression"
+        if teardown == "stalled-lane":
+            assert await settle(task.done), "stalled teardown must bound its join"
+            assert not worker.done()
+        else:
+            assert not task.done(), "server shutdown must join the cancelled compression"
+        release_cleanup.set()
+        assert await settle(lambda: worker.done() and task.done())
+        assert not events, "a completion escaped from a shutting-down connection"
+    finally:
+        release_drain.set()
+        release_cleanup.set()
+        if worker is not None and not worker.done() and not worker.cancelling():
+            worker.cancel()
+        await sock.inbound.put(None)
+        await asyncio.gather(task, *([worker] if worker is not None else []), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_desktop_compress_reports_the_late_error_after_resume(rig, owner, monkeypatch, desktop_compression_config):
+    sock, gates, _ = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    dispatch = ws_mod._dispatch_request
+
+    async def desktop_dispatch(authority, req, method, transport):
+        if method == "client.capabilities":
+            transport.client_identity = {"kind": "desktop", "name": "hermes-desktop"}
+        response = await dispatch(authority, req, method, transport)
+        if method == "session.mutate":
+            return {"id": req["id"], "error": {"message": "storage_unavailable", "data": {"detail": "Disk full"}}}
+        if method == "session.resume":
+            response["result"]["replay_epoch"] = "secondary-session-epoch"
+        return response
+
+    monkeypatch.setattr(ws_mod, "_dispatch_request", desktop_dispatch)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        await sock.inbound.put(rpc(1, "client.capabilities"))
+        assert await settle(lambda: any(frame.get("id") == 1 for frame in sock.sent))
+        await sock.inbound.put(rpc(2, "session.mutate", session_id="live", operation="compress", request_id="first",
+                                   expected_revision=1, expected_generation=1, payload={}))
+        assert await settle(lambda: any(frame.get("id") == 2 for frame in sock.sent))
+        assert next(frame["result"]["status"] for frame in sock.sent if frame.get("id") == 2) == "pending"
+        await sock.inbound.put(rpc(3, "session.resume", session_id="live", source="desktop"))
+        assert await settle(lambda: any(frame.get("id") == 3 for frame in sock.sent))
+        release.set()
+        events = lambda: [frame["params"] for frame in sock.sent if frame.get("params", {}).get("session_id") == "live"]
+        assert await settle(lambda: len(events()) == 2)
+        terminal, notice = events()
+        text = "Compression failed: Disk full"
+        assert terminal["payload"] == {"kind": "ready", "text": text}
+        assert notice["payload"]["level"] == "error" and notice["payload"]["text"] == text
+        assert terminal["replay_epoch"] == notice["replay_epoch"] == "secondary-session-epoch"
+    finally:
+        release.set()
+        await sock.inbound.put(None)
+        await asyncio.wait_for(task, timeout=5)

@@ -46383,7 +46383,7 @@
       },
       "SessionMutateResult": {
         "additionalProperties": true,
-        "description": "The committed mutation receipt plus the operation's projection (``title``, ``archived``,\n``branched_session_id``, compress ``status``/``lines``, \u2026). ``revision`` is absent only on a\nread-only compress preview.",
+        "description": "The committed mutation receipt plus the operation's projection (``title``, ``archived``,\n``branched_session_id``, compress ``status``/``lines``, \u2026). ``revision`` is absent on a read-only\ncompress preview or a Desktop pending receipt before compression completes.",
         "properties": {
           "session_id": {
             "title": "Session Id",

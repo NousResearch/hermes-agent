@@ -705,6 +705,10 @@ tool_loop_guardrails:
 #   1M   context, threshold 0.50, ratio 0.20 → 100K tokens of recent tail preserved
 #
 compression:
+  # When Desktop reports that a manual /compress is still running (seconds).
+  # Positive values up to 630 leave room before the Desktop RPC deadline.
+  # desktop_pending_after_seconds: 630
+
   # Enable automatic context compression (default: true)
   # Set to false if you prefer to manage context manually or want errors on overflow
   enabled: true

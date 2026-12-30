@@ -120,8 +120,8 @@ class SessionMutateParams(Params):
 
 class SessionMutateResult(OpenModel):
     """The committed mutation receipt plus the operation's projection (``title``, ``archived``,
-    ``branched_session_id``, compress ``status``/``lines``, …). ``revision`` is absent only on a
-    read-only compress preview."""
+    ``branched_session_id``, compress ``status``/``lines``, …). ``revision`` is absent on a read-only
+    compress preview or a Desktop pending receipt before compression completes."""
 
     session_id: str
     operation: str

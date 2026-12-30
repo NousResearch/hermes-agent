@@ -615,6 +615,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # never abandoned: past the ceiling it is logged (WARNING, then ERROR) and surfaced while the host
         # waits. context_hard_ceiling_seconds: opt-in limit prompt reading can't extend (0 = off).
         "context_total_ceiling_seconds": 600, "context_hard_ceiling_seconds": 0,
+        "desktop_pending_after_seconds": 630,  # Manual Desktop /compress background handoff.
         # Non-system head messages always kept verbatim, in ADDITION to the (always protected)
         # system prompt. 0 = pin nothing but system prompt + summary + tail.
         "protect_first_n": 3,

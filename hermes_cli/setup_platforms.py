@@ -5,7 +5,10 @@ helpers on hermes_cli.setup, so those are imported lazily per function."""
 import contextlib
 import logging
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from hermes_cli.config import load_config
 from hermes_constants import profile_layout_name
@@ -146,14 +149,50 @@ def _obtain_telegram_token():
     return token, setup_result
 
 
-def _setup_telegram():
-    """Configure Telegram bot credentials and allowlist."""
+@dataclass(frozen=True)
+class BotTokenCheck:
+    """What Telegram said about a bot token; ``detail`` is safe to show (never the token)."""
+    status: Literal["ok", "rejected", "unchecked"]
+    name: str = ""
+    reads_all_group_messages: bool = True
+    detail: str = ""
+
+
+def _confirm_telegram_token(token: str | None, check_token: Callable[[str], BotTokenCheck]) -> str | None:
+    """The token to save: one Telegram accepts, one the user keeps although it was rejected, or, when
+    Telegram can't be asked, the token as given. None when the user enters no other token."""
+    from hermes_cli.setup import print_error, print_info, print_success, print_warning, prompt_yes_no
+    while token:
+        print_info("Checking the token with Telegram...")
+        check = check_token(token)
+        if check.status == "rejected":
+            reason = f"Telegram rejected this token ({check.detail}). It may be mistyped, or revoked in @BotFather."
+            print_error(reason)
+            if not prompt_yes_no("Keep this token anyway?", False, reason):
+                token = _prompt_telegram_bot_token()
+                continue
+        elif check.status == "unchecked":
+            print_warning(f"Could not check the token with Telegram ({check.detail}). Saving it unchecked.")
+        else:
+            print_success(f"Token works. Your bot is {check.name}")
+            if not check.reads_all_group_messages:
+                print_info("In groups this bot sees only commands, @mentions and replies to it; to let it see every "
+                           "message, send /setprivacy to @BotFather, pick the bot, choose Disable, then remove the "
+                           "bot from each group and add it again.")
+        return token
+    return None
+
+
+def _setup_telegram(check_token: Callable[[str], BotTokenCheck]):
+    """Configure Telegram bot credentials and allowlist. ``check_token`` is the Telegram plugin's
+    ``check_bot_token``: core has no Bot API client."""
     from hermes_cli.setup import _info, print_info, print_header, print_success, prompt, prompt_yes_no, save_env_value
     print_header("Telegram")
     if declines_reconfigure("Telegram", "Reconfigure Telegram?", "TELEGRAM_BOT_TOKEN"):
         _telegram_allowlist_nudge()
         return
     token, setup_result = _obtain_telegram_token()
+    token = _confirm_telegram_token(token, check_token)
     if not token:
         return
     save_env_value("TELEGRAM_BOT_TOKEN", token)

@@ -163,10 +163,43 @@ def redact_mcp_header_display(name: str, value: object) -> str:
     return "***"
 
 
-def _server_output(server: Any) -> str:
+_SERVER_WROTE = "\nThe server wrote:\n"  # what follows is the server's text, never the reason of the failure
+
+
+def _configured_secrets(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Every form in which a server may print a secret of its own config: a secret-named ``env`` value or
+    argument, and whatever a ``${VAR}`` stood for. Plain words, host names and paths stay readable."""
+    from agent.redact_secret_sources import MIN_KNOWN_SECRET_CHARS, _Applied, _exact_forms
+    from tools.connectors.mcp_launch import _is_secret_name, _mask_arg
+    from tools.mcp.transport import _CONTEXT_VAR_RESOLVERS, _interpolate_env_vars
+
+    env, args = config.get("env") or {}, config.get("args") or []
+    env, args = env if isinstance(env, Mapping) else {}, args if isinstance(args, list) else []
+    found = [(name, value) for name, value in env.items() if _is_secret_name(str(name)) or str(name).lower().endswith("key")]
+    flag = ""
+    for arg in map(str, args):
+        shown, value_follows = _mask_arg(arg)
+        if flag or shown != arg:
+            found.append((flag or arg, arg if flag else arg[len(shown) - len("***"):]))
+        flag = arg if value_follows else ""
+    for value in (*env.values(), *args):
+        found += [(ref, _interpolate_env_vars(f"${{{ref}}}")) for ref in _ENV_VAR_PATTERN.findall(getattr(value, "template", ""))
+                  if ref.strip() not in _CONTEXT_VAR_RESOLVERS]
+    return _exact_forms(_Applied({f"{i}_{name}_SECRET": str(value) for i, (name, value) in enumerate(found)
+                                  if not os.path.isabs(str(value))}, MIN_KNOWN_SECRET_CHARS))
+
+
+def _server_output(server: Any, config: Mapping[str, Any]) -> str:
     """The last lines a stdio server's own process printed, masked like every probe string; ``""`` for none."""
+    secrets = _configured_secrets(config)
+
+    def mask(text: str) -> str:
+        for secret in secrets:
+            text = text.replace(secret, "***")
+        return redact_mcp_probe_text(text)
+
     text = strip_ansi(server.stderr_tail()).strip()
-    lines = [line for line in hidden_tail(text, 2000, redact_mcp_probe_text).splitlines() if line.strip()]
+    lines = [line for line in hidden_tail(text, 2000, mask).splitlines() if line.strip()]
     return "\n".join(f"  {line}" for line in lines[-8:])
 
 
@@ -176,7 +209,7 @@ def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exce
     root = _unwrap_exception_group(exc)
     safe = redact_mcp_probe_text(root)
     if server_output and not isinstance(root, NodeAbiMismatchError):  # that one already explains the output
-        safe += f"\nThe server wrote:\n{server_output}"
+        safe += f"{_SERVER_WROTE}{server_output}"
     if safe == str(root) and isinstance(root, Exception):
         return root
     try:
@@ -552,7 +585,7 @@ def _probe_single_server(
     if failure is None:
         return tools_found
     # Raised outside the handler: as its ``__context__`` the original would be quoted a second time.
-    redacted = _redact_probe_exception(failure, _server_output(claimed[0]) if claimed else "")
+    redacted = _redact_probe_exception(failure, _server_output(claimed[0], config) if claimed else "")
     with contextlib.suppress(Exception):
         redacted.interrupted = isinstance(failure, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
         redacted.failure_class = probe_failure_class(failure)
@@ -1225,7 +1258,7 @@ def _probe_failure_next_step(name: str, exc: BaseException) -> str:
         return f"The server rejected the sign-in. Run: hermes mcp login {name}"
     if isinstance(root, NodeAbiMismatchError):
         return f"After rebuilding it under Hermes's Node as above, run: hermes mcp test {name}"
-    if "missing executable" in _format_connect_error(exc):
+    if "missing executable" in _format_connect_error(exc).partition(_SERVER_WROTE)[0]:
         return (f"Install that command, or set mcp_servers.{name}.command in {display_hermes_home()}/config.yaml "
                 "to its full path.")
     return f"Check the server is running and the URL/command in its config, then run: hermes mcp test {name}"

@@ -863,12 +863,15 @@ class _StderrTee:
         the pipe open); the tail read so far."""
         self.sink.close()
         self._reader.join(timeout)
-        return self.tail()
+        return self._tail.decode("utf-8", errors="replace")
 
     def tail(self) -> str:
-        """The last few KB the child has printed so far (raw); a line cut by that limit is left out."""
+        """What to quote of the output so far (raw): a line cut by the size limit is left out, since a secret
+        cut in half is no longer recognised."""
         text = bytes(self._tail).decode("utf-8", errors="replace")
-        return text.partition("\n")[2] if len(self._tail) >= self._TAIL_BYTES and "\n" in text else text
+        if len(self._tail) < self._TAIL_BYTES:
+            return text
+        return text.partition("\n")[2] or "(one very long line, see logs/mcp-stderr.log)"
 
 
 def _write_stderr_log_header(server_name: str) -> None:

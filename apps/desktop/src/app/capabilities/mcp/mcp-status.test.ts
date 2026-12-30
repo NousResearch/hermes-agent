@@ -18,6 +18,7 @@ describe('statusOf', () => {
 
     expect(statusOf(server, failed(TIMEOUT))).toBe('error')
     expect(statusOf(server, failed(DENIED))).toBe('needs-auth')
+    expect(statusOf(server, failed("Connection closed\nThe server wrote:\n  Cannot find module 'oauth'"))).toBe('error')
   })
 })
 

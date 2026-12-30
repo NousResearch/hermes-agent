@@ -475,6 +475,15 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         }
       }
 
+      const doubtOrTrip = (now: number, playing: boolean) => {
+        if (playing && echoPossible && callbacks.onDoubt && callbacks.silencePlayback) {
+          doubt = { at: now, heardAt: now, quietSince: null, speechMs: 0 }
+          callbacks.silencePlayback(true)
+        } else {
+          trip(now, playing || now <= playbackStoppedAt)
+        }
+      }
+
       const onTalk = (talk: TalkFrame) => {
         const silencePlayback = callbacks.silencePlayback
         echoPossible = !talk.uncancelled
@@ -537,12 +546,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           spanMs >= sustainedMs * SUSTAINED_MAJORITY &&
           aboveCount >= recentAbove.length * SUSTAINED_MAJORITY
         ) {
-          if (playing && echoPossible && callbacks.onDoubt && callbacks.silencePlayback) {
-            doubt = { at: now, heardAt: now, quietSince: null, speechMs: 0 }
-            callbacks.silencePlayback(true)
-          } else {
-            trip(now, playing || now <= playbackStoppedAt)
-          }
+          doubtOrTrip(now, playing)
         } else if (isCurrent && !above && now - segmentStartedAt >= PRE_ROLL_RESTART_MS) {
           // Bound quiet pre-roll only after queued speech has been considered.
           rotateSegment()

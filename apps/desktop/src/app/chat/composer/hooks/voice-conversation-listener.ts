@@ -38,6 +38,9 @@ export interface ConversationListener {
   /** Resolve whether this conversation's owner has a live-STT wire. */
   probeStreaming: (owner: ResolvedOwner) => void
   ensureMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<SharedMic>
+  /** `ensureMic` for a turn that runs without one (unmuted mid-turn). False when it did not open, or
+   *  is being opened already. */
+  reopenMic: (copy: MicRecorderErrorCopy, isCurrent: () => boolean) => Promise<boolean>
   currentMic: () => null | SharedMic
   releaseMic: () => void
   /** Off: the open mic hears silence from now on, while what it already heard is delivered. */
@@ -95,6 +98,20 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     mic = opened
 
     return opened
+  }
+
+  let reopening = false
+
+  const reopenMic: ConversationListener['reopenMic'] = async (copy, isCurrent) => {
+    if (reopening) {
+      return false
+    }
+
+    reopening = true
+    const opened = await ensureMic(copy, isCurrent).catch(() => null)
+    reopening = false
+
+    return opened !== null && isCurrent()
   }
 
   const probeStreaming = (owner: ResolvedOwner) => {
@@ -210,6 +227,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
     liveTranscript,
     probeStreaming,
     releaseMic,
+    reopenMic,
     setMicEnabled
   }
 }
@@ -217,6 +235,8 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
 export interface TranscribeTakeOptions {
   audio: Blob
   conversation: { owner: ResolvedOwner; warmup: Promise<void> }
+  /** The clip's words, already transcribed. */
+  heard?: string
   listener: ConversationListener
   live: () => boolean
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
@@ -231,13 +251,14 @@ export interface TranscribeTakeOptions {
 export async function transcribeListenTake({
   audio,
   conversation,
+  heard,
   listener,
   live,
   onTranscribeAudio,
   take,
   timing
 }: TranscribeTakeOptions): Promise<null | string> {
-  let transcript = take ? await take.finish() : null
+  let transcript = heard ?? (take ? await take.finish() : null)
 
   if (transcript === null) {
     // Readiness first: let the listening-start warm-up settle before

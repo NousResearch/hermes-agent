@@ -1358,7 +1358,7 @@ def get_ticker_success_age() -> Optional[float]:
 def record_ticker_error(message: str) -> None:
     """Persist the latest tick failure so `cron status` (another process) can show WHY, not just
     staleness."""
-    _write_marker("ticker_last_error", f"{time.time()}\n{message.strip()}\n", ".terr_")
+    _write_marker("ticker_last_error", f"{time.time()}\n{jobs_error_text.sanitize_persisted_error(message.strip())}\n", ".terr_")
 
 
 def clear_ticker_error() -> None:

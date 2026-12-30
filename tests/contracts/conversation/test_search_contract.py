@@ -86,7 +86,15 @@ def test_query_syntax_phrases_prefixes_and_operators(backend, scope_a):
         assert set(ids(backend, scope_a, query)) == named(lex, expected), query
 
 
-@pytest.mark.parametrize("query", ["", "   ", ":::", "OR", "AND NOT", '""', "(^~)", "((((", "a OR NOT b", "-quick", "quick.", "fox -brown",
+def test_a_full_stop_or_backtick_never_changes_what_a_query_finds(backend, scope_a):
+    lex = seed_rows(backend, scope_a, "lex", LEXICON)
+    # CONTRACT: full stops ending the query and backticks around a word are no part of it; a dotted word stays a phrase.
+    for query, expected in {"quick fox.": [0, 4, 14], "quick fox...": [0, 4, 14], "`quick` fox": [0, 4, 14],
+                            "my-app.config.ts.": [1], "P2.2.": [13], '"quick brown fox".': [0]}.items():
+        assert set(ids(backend, scope_a, query)) == named(lex, expected), query
+
+
+@pytest.mark.parametrize("query", ["", "   ", ":::", "OR", "AND NOT", '""', "(^~)", "((((", "a OR NOT b", "-quick", "quick. fox", "fox -brown",
                                    "\x00quick", "\x000\x00", "quick AND AND fox", "and"])
 def test_text_with_nothing_searchable_or_rejected_syntax_matches_nothing(backend, scope_a, query):
     store_a = backend.open(scope_a)

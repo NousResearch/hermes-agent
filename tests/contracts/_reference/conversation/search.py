@@ -589,7 +589,7 @@ class InMemorySessionSearch:
             found = _tool_route(pool, text, sort, limit, offset)
         elif any(_is_cjk(char) for char in text):
             unindexed = bool(source_filter) and any(src in _TRIGRAM_EXCLUDED_SOURCES for src in source_filter or ())
-            found = _cjk_route(pool, text, unindexed, sort, limit, offset)
+            found = _cjk_route(pool, text, unindexed, sort, limit, offset, retry=left_live is None)
         else:
             try:
                 found = _word_route(pool, parse_query(text), sort, limit, offset)
@@ -696,15 +696,16 @@ def _pieces_retry(pool: list[_Row], text: str, sort: SearchSort, limit: int, off
     return [(row, like_snippet(row.content, pairs[0][1])) for row in _page(ordered, limit, offset)]
 
 
-def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int) -> list[tuple[_Row, Optional[str]]]:
-    """CJK text: the substring index when every CJK word has three or more CJK characters (retried by character pairs on a miss), else any
+def _cjk_route(pool: list[_Row], text: str, unindexed: bool, sort: SearchSort, limit: int, offset: int, *, retry: bool) -> list[tuple[_Row, Optional[str]]]:
+    """CJK text: the substring index when every CJK word has three or more CJK characters (on a miss retried by character pairs, not for ``compacted_in_session``), else any
     word by LIKE: for RELEVANCE rows with more of the words first, then (and for a date sort only) newest first."""
     raw = _strip_cjk_wildcards(text).strip('"').strip()
     tokens = _non_operator_tokens(raw)
     short = any(_count_cjk(token) < 3 for token in tokens if any(_is_cjk(char) for char in token))
     if _count_cjk(raw) >= 3 and not short and not unindexed:
         try:
-            return _substring_route(pool, parse_query(_quote_tokens(raw)), sort, limit, offset) or _pieces_retry(pool, text, sort, limit, offset)
+            found = _substring_route(pool, parse_query(_quote_tokens(raw)), sort, limit, offset)
+            return found or (_pieces_retry(pool, text, sort, limit, offset) if retry else [])
         except QuerySyntaxError:
             pass
     terms = tokens or [raw]

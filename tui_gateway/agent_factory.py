@@ -171,6 +171,9 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
             # The route is gone with its endpoint and wire: on the default provider they would send
             # that provider's credentials to the stored URL.
             provider = base_url = api_mode = ""
+            from hermes_cli.model_switch_providers import is_default_alias_model
+            if is_default_alias_model(_load_cfg(), model):  # ty: ignore[unresolved-reference] -- bound from server.py
+                model = ""  # stamped by the profile's default alias: no pick
     if model:
         # Same dict-shaped override live /model switches use, so a DB-restored session keeps custom endpoint
         # metadata across resume and rebuilds (/new). Raw api_key is never persisted/restored.
@@ -579,6 +582,10 @@ def _resolve_agent_model_runtime(model_override, provider_override) -> tuple[str
         if provider_override:
             requested_provider = provider_override
         resolve_kwargs = {"requested": requested_provider, "target_model": model or None}
+        from hermes_cli.model_switch_providers import default_alias_request
+        if not (model_override or provider_override or requested_provider or _env_model_seed()) and (
+                alias := default_alias_request(_load_cfg())):  # ty: ignore[unresolved-reference] -- bound from server.py
+            resolve_kwargs, model, requested_provider = alias, alias["target_model"], alias["requested"]
         overrides = {}
     resolution = _resolve_runtime_with_fallback(resolve_kwargs)
     if resolution.used_fallback:

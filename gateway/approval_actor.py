@@ -16,7 +16,8 @@ DM, ``group_allow_admin_from`` in a group, as for slash commands) answer.
 Under the default the chat's slash policy fills in: answering an approval IS ``/approve`` /
 ``/deny`` and answering a slash-command confirmation runs that command, so where the scope sets an
 admin list (``allow_admin_from``) only someone allowed to run that command there (an admin, or
-``user_allowed_commands``) answers, whichever way they answer. A narrowed ``approvers`` is the
+``user_allowed_commands``) answers, whichever way they answer. For a bot that holds without an admin
+list too. A narrowed ``approvers`` is the
 explicit approval setting and takes precedence. Clarify answers run no command. Host surfaces (CLI,
 TUI, Desktop, the API server and the session authority's ``session:approve`` principals) answer as
 the host and never come through here.
@@ -65,11 +66,15 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     """:func:`may_answer`'s decision: ``None`` when allowed, else what the refusal names, taken from
     the check that failed: the answer's admin-only command when the slash policy refused it, else the
     requester."""
+    from gateway.bot_loop_guard import configured_bot_user
+    from gateway.config import PlatformConfig
     from gateway.slash_access import SlashAccessPolicy, _coerce_id_list, policy_for_chat_type
 
     actor = str(actor_id or "").strip()
     if extra is not None:
-        policy = policy_for_chat_type(extra, authority.get("chat_type"))
+        # A click or reaction carries no bot flag, so a peer bot is known by the ``bot_users`` list.
+        policy = policy_for_chat_type(extra, authority.get("chat_type"),
+                                      is_bot=configured_bot_user(PlatformConfig(extra=extra), actor))
     elif isinstance(admin_ids, SlashAccessPolicy):
         policy = admin_ids
     else:

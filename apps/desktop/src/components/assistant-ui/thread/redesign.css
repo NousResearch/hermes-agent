@@ -498,7 +498,9 @@
 
 /* ── Branched chat fork boundary marker (Figma 3159:10935) ─────────────── */
 
-:root[data-shell='portal'] [data-slot='aui_message-group']:has(+ [data-slot='branch-fork-marker']) {
+/* The row names itself (fork-marker.tsx): a sibling `:has(+ …)` here restyled every mounted turn
+   each time a streaming reply added an element. */
+:root[data-shell='portal'] [data-slot='aui_message-group'][data-before-fork] {
   padding-bottom: 0;
 }
 
@@ -1638,7 +1640,10 @@
   --thread-timeline-inset: max(0.375rem, calc(var(--portal-page-scrollbar-gutter) + 0.125rem));
 }
 
-:root[data-shell='portal'] [data-chat-surface]:hover [data-slot='aui_thread-viewport'] {
+/* Keyed on the pane's own hover attribute, never `[data-chat-surface]:hover`: that makes the whole
+   transcript hover-sensitive, so each time the pointer enters it every other `:hover` rule in the
+   app restyles thousands of its elements. */
+:root[data-shell='portal'] [data-chat-hovered] .aui-thread-scroller {
   scrollbar-color: color-mix(in srgb, var(--dt-scrollbar-thumb) 28%, transparent) transparent;
 }
 

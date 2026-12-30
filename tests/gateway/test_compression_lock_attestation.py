@@ -4,13 +4,12 @@ Split from ``test_compression_hold_per_attempt.py``: these run a real ``AIAgent`
 ``compress_context`` (no virtual clock) and check which lock holders the hold may credit.
 """
 
+from types import SimpleNamespace
 from unittest.mock import create_autospec
 
 import pytest
 
-from agent.compaction import compression_lock_attestation as attestation
-
-
+from agent.compaction.persistence import locks as attestation
 @pytest.fixture(autouse=True)
 def isolated_attestations(monkeypatch):
     """Attestations made by one test never leak into another."""
@@ -47,7 +46,7 @@ def _configure_attempt(agent):
 
 def _run_real_attempt(agent, messages, during=lambda: None):
     """Run one real compress_context; returns (holder, attested) read while the summary ran."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     seen = {}
 
@@ -73,7 +72,7 @@ def test_real_in_place_attempt_attests_until_release(tmp_path):
 
 def test_real_in_place_attempt_without_watermark_never_attests(tmp_path, monkeypatch):
     """A failed watermark capture means the in-place commit archives every row: no credit."""
-    from agent import conversation_compression
+    from agent.compaction import conversation_compression
 
     def no_watermark(*_a, **_kw):
         raise RuntimeError("watermark read failed")
@@ -87,9 +86,10 @@ def test_real_in_place_attempt_without_watermark_never_attests(tmp_path, monkeyp
 def test_release_before_attestation_leaves_none(tmp_path):
     """A lease released before attestation (cancel won lock setup) leaves no attestation behind."""
     from agent.context_engine.host import CompactionLifecycle
-    from agent.conversation_compression import _CompressionLease
+    from agent.compaction.conversation_compression import _CompressionLease
 
-    lease = _CompressionLease(object(), db=None, sid="s", ttl=1.0, refresh_interval=None, commit_fence=None,
+    agent = SimpleNamespace(_active_compression_lock_holder=None)
+    lease = _CompressionLease(agent, db=None, sid="s", ttl=1.0, refresh_interval=None, commit_fence=None,
                               lifecycle=create_autospec(CompactionLifecycle, instance=True))
     lease.holder, lease.watermark = "released-holder", 7
     lease.release_holder_only()

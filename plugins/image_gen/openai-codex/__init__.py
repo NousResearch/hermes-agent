@@ -201,7 +201,7 @@ def _post_image_request(
     from agent.codex_headers import codex_cloudflare_headers
 
     base_url = base_url.strip().rstrip("/")
-    headers = codex_cloudflare_headers(token, base_url=base_url)
+    headers = codex_cloudflare_headers(token, base_url=base_url, stream_exclusions=False)
     headers.update({
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -299,8 +299,8 @@ class OpenAICodexImageGenProvider(StaticImageGenProvider):
             return fail("Codex images API response contained no image data", "empty_response")
 
         try:
+            saved_path = save_b64_image(b64, prefix=f"openai_codex_{tier_id}")  # first: it checks the size
             pixel_size = _png_pixel_size(base64.b64decode(b64))
-            saved_path = save_b64_image(b64, prefix=f"openai_codex_{tier_id}")
         except Exception as exc:
             return fail(f"Could not save image to cache: {exc}", "io_error")
         return success_response(

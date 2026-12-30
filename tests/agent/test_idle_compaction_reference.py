@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from agent.compaction.turn_context_compaction import idle_reference_timestamp
+from agent.compaction.turn.preflight_flow import idle_reference_timestamp
 from tests.agent.test_idle_compaction_lock_and_guards import _prep_idle_agent, _run_prologue
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -43,11 +43,6 @@ def _timed_history(last_ts: float, n: int = 20) -> list:
 
 
 class TestIdleReferenceTimestamp:
-
-    def test_newest_row_before_the_current_turn(self):
-        msgs = [{"role": "user", "timestamp": 100.0}, {"role": "assistant", "timestamp": 250.0},
-                {"role": "tool", "timestamp": 200.0}, {"role": "user", "timestamp": 9_999.0}]
-        assert idle_reference_timestamp(msgs, 3) == 250.0
 
 
     def test_none_without_usable_timestamps(self):

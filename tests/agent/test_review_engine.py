@@ -486,3 +486,36 @@ def test_format_dispatch_note_sync_keeps_the_stop_reason_past_the_cap():
 
     assert note.endswith(f"⚠ Review stopped early: {reason}")
     assert "## Long review" in note and len(note.split("results:\n", 1)[1]) <= 4000
+
+
+def test_format_dispatch_note_sync_warns_on_incomplete_non_budget_stop():
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
+    result = {
+        "final_response": "## Partial review",
+        "completed": False,
+        "failed": False,
+        "interrupted": False,
+        "turn_exit_reason": "redirect_restart_limit_exceeded",
+        "failure_reason": "loop_error",
+        "messages": [{"role": "user", "content": "review"},
+                     {"role": "assistant", "content": "## Partial review"}],
+    }
+    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+    assert entry["exit_reason"] == "incomplete" and not entry["truncated"]
+
+    note = format_dispatch_note({"status": "completed", "results": [entry]}, "")
+    assert "Review stopped early" in note
+    assert "Review completed" not in note
+    assert "stopped before finishing" in note
+    assert "iteration budget" not in note
+
+    budget_entry = {"task_index": 0, "status": "completed", "exit_reason": "max_iterations",
+                    "truncated": True, "summary": "## Budget review"}
+    budget_note = format_dispatch_note({"status": "completed", "results": [budget_entry]}, "")
+    assert "Review stopped early" in budget_note
+    assert "iteration budget" in budget_note

@@ -219,7 +219,8 @@ def test_session_compress_reports_pending_and_adopts_late_ack(compute_host_gatew
     assert session["_metadata_mirror"]["model"] == "host-model"
     events = [(event, payload) for event, _sid, payload in emitted]
     assert ("session.info", {"model": "mirrored"}) in events
-    assert ("status.update", {"kind": "compacted", "text": "✓ Context compression complete"}) in events
+    # The terminal edge carries the host result's outcome notice (no token counts in this ack).
+    assert ("status.update", {"kind": "compacted", "text": "Compressed.", "outcome": "compacted"}) in events
 
 
 def test_session_compress_late_control_error_surfaces_as_error_event(compute_host_gateway):
@@ -232,6 +233,13 @@ def test_session_compress_late_control_error_surfaces_as_error_event(compute_hos
 
     assert session["session_key"] == "old-session-key"
     assert ("error", "sid", {"message": "compression failed: provider down"}) in emitted
+    # The pinned compacting edge still closes, framed as a failure that dropped nothing (``outcome`` lets the
+    # Desktop style it as an error).
+    assert [p for e, _sid, p in emitted if e == "status.update"] == [{
+        "kind": "compacted",
+        "text": "⚠ Compression failed. No messages were dropped. Run /compress to retry.",
+        "outcome": "failed",
+    }]
 
 
 def test_session_compress_late_ack_ignored_after_session_closed(compute_host_gateway):
@@ -286,3 +294,18 @@ def test_compress_wait_budget_follows_config_ceiling(monkeypatch):
     assert server._compute_host_compress_wait_seconds(
         {"compression": {"context_total_ceiling_seconds": 99999}}
     ) == server._COMPUTE_HOST_COMPRESS_WAIT_CAP_SECS
+
+
+@pytest.mark.parametrize(("result", "text", "event"), [
+    ({"status": "compressed", "before_tokens": 9000, "after_tokens": 1200}, "Compressed: ~9,000 → ~1,200 tokens",
+     "compacted"),
+    ({"status": "aborted", "summary": {"aborted": True}},
+     "Compression skipped (aborted): no messages were removed.", "skipped"),
+    ({"status": "compressed", "summary": {"noop": True}}, "Compression skipped: no messages were removed.", "skipped"),
+    (None, "Compressed.", "compacted"),  # an older host's ack carries no result fields
+])
+def test_late_ack_terminal_edge_reports_the_host_outcome(result, text, event):
+    from agent.compaction.ui.display import manual_compaction_done_status
+
+    outcome = server._host_compress_outcome(result)
+    assert manual_compaction_done_status(outcome, timestamp=0.0) == {"kind": "compacted", "text": text, "outcome": event}

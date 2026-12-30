@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import time
-from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Literal, NamedTuple, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
 from agent.stream_max_lifetime import StreamLifetimeExceeded
@@ -209,6 +209,66 @@ def is_max_iteration_handoff(result: Any) -> bool:
     return bool(str(result.get("final_response") or "").strip())
 
 
+TurnOutcome = Literal["interrupted", "budget_handoff", "unfinished", "complete"]
+
+
+# The key ``run_conversation`` stamps the verdict under, once, at the turn boundary
+# (``agent/conversation_loop.py``). It is a record for wire readers (SDK, plugins, JSON emitters);
+# in-process surfaces call ``classify_turn_outcome`` on the dict they hold, so a later
+# owner-applied flag (a gateway stop, settlement's ``failed`` stamp) is never shadowed by it.
+TURN_OUTCOME_KEY = "turn_outcome"
+
+
+def classify_turn_outcome(result: Any) -> TurnOutcome:
+    """How a ``run_conversation`` result ended: the one turn-outcome owner. Every surface (gateway
+    settlement and receipts, API run/response/chat status, CLI exit codes and notify, goal judging)
+    projects this value through its own table instead of reading the flags itself.
+
+    ``unfinished`` covers failed turns and cut-off ones, which carry ``partial``/``error`` but no
+    ``failed`` key (``partial_result``); no result at all is unfinished.
+
+    Rule for an explicit ``failed=False`` next to ``error`` (a compression deferral, a soft partial):
+    the turn is ``unfinished``. ``failed`` answers "did the turn fault?" (retry/telemetry), which a
+    deferral may deny; the outcome answers "did the turn finish?", and a turn that carries an
+    ``error``, a ``partial`` or ``completed=False`` did not."""
+    if not isinstance(result, dict):
+        return "unfinished"
+    if result.get("interrupted"):
+        return "interrupted"
+    if is_max_iteration_handoff(result):
+        return "budget_handoff"
+    if result.get("failed") or result.get("error") or result.get("partial") or result.get("completed") is False:
+        return "unfinished"
+    return "complete"
+
+
+def stamp_turn_outcome(result: Any) -> None:
+    """Record ``classify_turn_outcome`` on *result* under :data:`TURN_OUTCOME_KEY` (a no-op for a
+    non-dict). Called at the turn boundary, and again by any owner that rewrites the flags."""
+    if isinstance(result, dict):
+        result[TURN_OUTCOME_KEY] = classify_turn_outcome(result)
+
+
+def kept_answer_text(result: Any) -> bool:
+    """Whether an unfinished turn's ``final_response`` is model answer text worth showing as done.
+    A producer that states ``answer_kept`` decides; otherwise text equal to ``error`` is Hermes's own
+    copy, and a ``failed`` result's text is copy unless it is also ``partial``."""
+    if not isinstance(result, dict):
+        return False
+    text = result.get("final_response")
+    if not (isinstance(text, str) and text.strip()):
+        return False
+    if "answer_kept" in result:
+        return bool(result["answer_kept"])
+    error = str(result.get("error") or "")
+    return bool((result.get("partial") or not result.get("failed")) and text.strip() != error.strip())
+
+
+def is_goal_evidence_turn(result: Any) -> bool:
+    """Whether the turn's reply is an answer the ``/goal`` and ``/loop --until`` judges may grade."""
+    return classify_turn_outcome(result) in ("complete", "budget_handoff")
+
+
 # ---- chat copy tables -----------------------------------------------------------------------
 
 _NEXT_STEPS_RETRY = "Wait a minute and send /retry, or switch models with /model."
@@ -310,6 +370,23 @@ _AUTH_COPY: dict[str, str] = {
     ),
 }
 
+# ``--base-url`` alone on another host than the profile's provider: no saved key was sent. Never names the URL,
+# which can hold a token.
+TYPED_ENDPOINT_KEY_COPY = (
+    "The endpoint you gave with --base-url asks for a key, and none was sent: Hermes does not send a saved "
+    "key to a new address. Start again with --api-key <key>, or with --provider <name> to use that "
+    "provider's saved key (an xAI sign-in works only at xAI's own address)."
+)
+
+
+def typed_endpoint_needs_key(agent: Any) -> bool:
+    """Whether *agent* sent no key to an endpoint typed at launch without a provider."""
+    from gateway.session_policy import on_typed_endpoint, typed_launch_url
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+
+    return bool(typed_launch_url()) and agent.api_key == NO_KEY_PLACEHOLDER and on_typed_endpoint(agent.base_url)
+
+
 CONTENT_POLICY_NEXT_STEPS = (
     "That message has been left out of this conversation, so you're not stuck — just ask "
     "something else and you can keep going. Rewording it, removing any sensitive attachments, "
@@ -377,7 +454,7 @@ _FAILURE_CODE_COPY: dict[str, str] = {
     "truncated": (
         "The model's reply was cut off before it finished (it hit its output length limit), so "
         "Hermes didn't run the incomplete action. Nothing was changed. Send `continue`, ask for "
-        "the work in smaller steps, or raise max_tokens for this model."
+        "the work in smaller steps, or lower reasoning effort with `/reasoning low`."
     ),
     "invalid_response": (
         "{label} sent back an empty or broken reply {attempts} times — it is probably overloaded "
@@ -654,6 +731,8 @@ def nonretryable_copy(
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
+        if typed_endpoint_needs_key(agent):
+            return f"{TYPED_ENDPOINT_KEY_COPY}\n\nProvider said: {summary}"
         template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)

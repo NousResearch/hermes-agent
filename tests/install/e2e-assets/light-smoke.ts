@@ -124,8 +124,7 @@ async function startGateway(options: LightSmokeOptions, mockUrl: string): Promis
 
 /** The steps a person takes to point a fresh Light at an agent they already run. */
 async function connectFromWelcome(page: Page, gateway: Gateway): Promise<void> {
-  await page.getByRole('button', { name: 'Other ways to use Hermes' }).click({ timeout: 120_000 })
-  await page.getByRole('button', { name: 'Connect to a self-hosted agent' }).click()
+  await page.getByRole('button', { name: 'Connect to a self-hosted agent' }).click({ timeout: 120_000 })
   await page.getByLabel('Hermes gateway URL', { exact: true }).fill(gateway.url)
   await page.getByLabel('Session token', { exact: true }).fill(gateway.token, { timeout: 60_000 })
   await page.getByRole('button', { name: 'Test connection', exact: true }).click()

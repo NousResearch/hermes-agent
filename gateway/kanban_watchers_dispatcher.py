@@ -312,9 +312,39 @@ class _KanbanDispatcher:
                 with contextlib.suppress(Exception):
                     conn.close()
 
+    def _board_dispatch_order(self, slugs: list) -> list:
+        """Boards with the highest-priority (then oldest) unclaimed ready/review task go first.
+
+        The global caps are spent in board order, so a name-sorted sweep let an early board's
+        priority-0 card beat another board's priority-90 bug. Ties keep the incoming order; a
+        board that cannot be read keeps its place at the back instead of failing the tick.
+        """
+        from hermes_cli import kanban_db as _kb
+        keys = {}
+        with _kb.pin_first_board_resolution():
+            for slug in slugs:
+                conn = None
+                try:
+                    conn = _kbc().connect(board=slug)
+                    row = conn.execute(
+                        "SELECT priority, created_at FROM tasks "
+                        "WHERE status IN ('ready', 'review') AND assignee IS NOT NULL AND claim_lock IS NULL "
+                        "ORDER BY priority DESC, created_at ASC LIMIT 1"
+                    ).fetchone()
+                    if row is not None:
+                        keys[slug] = (-(row[0] or 0), row[1] or 0)
+                except Exception:  # health: allow BLE001 -- ordering is best effort; dispatch itself reports board errors
+                    continue
+                finally:
+                    if conn is not None:
+                        with contextlib.suppress(Exception):
+                            conn.close()
+        idle = (float("inf"), 0)
+        return sorted(slugs, key=lambda slug: keys.get(slug, idle))
+
     def tick_once(self) -> list[tuple[str, Optional[object]]]:
-        """Run one dispatch_once per board. Returns (slug, result) pairs."""
-        return [(slug, self.tick_once_for_board(slug)) for slug in self._board_slugs()]
+        """Run one dispatch_once per board, most urgent board first. Returns (slug, result) pairs."""
+        return [(slug, self.tick_once_for_board(slug)) for slug in self._board_dispatch_order(self._board_slugs())]
 
     def ready_nonempty(self) -> bool:
         """Is there a ready+assigned+unclaimed task on ANY board the dispatcher would spawn for?

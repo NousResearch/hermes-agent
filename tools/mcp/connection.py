@@ -11,6 +11,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
@@ -30,6 +31,7 @@ from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
+from tools.mcp.docker_containers import ConnectionContainer
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
 from tools.mcp.structured_output import install_lenient_output_validation
@@ -180,6 +182,8 @@ class MCPServerTask:
         self._teardown_race: bool = False
         self._permanent_grace_used: bool = False
         self._stdio_child_pids: set[int] = set()
+        # stderr of this server's own latest starts: a retry that has printed nothing yet must not hide why the last one died.
+        self._stderr_tees: deque[_StderrTee] = deque(maxlen=2)
         self._auth_type: str = ""
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
@@ -199,6 +203,10 @@ class MCPServerTask:
         self._ping_unsupported: bool = False
 
 
+
+    def stderr_tail(self) -> str:
+        """What this server's own process last printed to stderr (raw), ``""`` when nothing."""
+        return next((tail for tee in reversed(self._stderr_tees) if (tail := tee.tail()).strip()), "")
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -1400,6 +1408,9 @@ class MCPServerTask:
             command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
             cwd=stdio_cwd, encoding_error_handler="replace",
         )
+        container = ConnectionContainer.of(self.name, command, args, safe_env, stdio_cwd)
+        if container is not None:
+            server_params.args = container.args
         try:
             from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
             attach_self_to_kill_on_close_job()
@@ -1409,6 +1420,7 @@ class MCPServerTask:
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
+        self._stderr_tees.append(stderr)
         try:
             async with AsyncExitStack() as transport:
                 pids_before = _lifecycle._snapshot_child_pids()
@@ -1419,9 +1431,13 @@ class MCPServerTask:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
                 read_stream, write_stream = self._guard_session_streams(read_stream, write_stream)
-                async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
-                    connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
-                    return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+                try:
+                    async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
+                        connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+                        return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+                finally:
+                    if container is not None:
+                        container.begin_stop()
         except Exception as exc:
             abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
             if abi_error is not None:
@@ -1431,6 +1447,8 @@ class MCPServerTask:
             stderr.close(timeout=0)
             if new_pids:
                 _release_spawned_children(self.name, new_pids)
+            if container is not None:
+                await asyncio.to_thread(container.finish_stop)
 
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():

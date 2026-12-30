@@ -327,8 +327,24 @@ FOOTGUNS: list[Footgun] = [
             "if shutil.which('wmic'):\n"
             "    ... wmic path ...\n"
             "else:\n"
-            "    subprocess.run(['powershell', '-NoProfile', '-Command',\n"
+            "    subprocess.run([system_tool('powershell'), '-NoProfile', '-Command',\n"
             "                    'Get-CimInstance Win32_Process | ...'])"
+        ),
+    ),
+    Footgun(
+        name="bare Windows system tool as argv[0]",
+        # A list literal led by a system tool's bare name, without executable= on the same line.
+        pattern=re.compile(
+            r"""(?<![\w\])])\[\s*['"](?:powershell|taskkill|tasklist|schtasks|whoami|icacls|wmic|cmd|sc|where)(?:\.exe)?['"]\s*[,\]](?!.*\bexecutable=)""",
+            re.IGNORECASE,
+        ),
+        message=(
+            "Windows searches several folders, PATH included, for a bare program name, so a "
+            "same-named program found first runs instead of the Windows one."
+        ),
+        fix=(
+            "from hermes_platform.resolver.windows_system import system_tool\n"
+            "subprocess.run([system_tool('taskkill'), '/PID', str(pid), '/T', '/F'])"
         ),
     ),
     Footgun(
@@ -885,6 +901,8 @@ _DEFAULT_NEEDLES: dict[str, tuple[tuple[str, ...], bool]] = {
     ),
     "subprocess shebang script invocation": (("subprocess.",), False),
     "wmic invocation without shutil.which guard": (("wmic",), False),
+    "bare Windows system tool as argv[0]": (
+        ("powershell", "taskkill", "tasklist", "schtasks", "whoami", "icacls", "wmic", "cmd", "sc", "where"), True),
     "hardcoded ~/Desktop (OneDrive trap)": (("Desktop",), False),
     "asyncio add_signal_handler without try/except": ((".add_signal_handler",), False),
     "subprocess text=True without explicit encoding=": (("text",), False),

@@ -5337,6 +5337,9 @@ export const deOverrides = {
     diskChangedTitle: 'Datei auf der Festplatte geändert',
     diskChangedBody:
       'Diese Datei wurde geändert, seit Sie sie geöffnet haben. Mit Ihrer Version überschreiben oder Ihre Änderungen verwerfen und neu laden?',
+    diskChangedKeepBoth:
+      'Hermes oder ein anderes Programm hat diese Datei geändert, während Sie sie bearbeitet haben. Die Änderungen liegen an verschiedenen Stellen, daher können beide behalten werden.',
+    keepBoth: 'Beide behalten',
     overwrite: 'Überschreiben',
     discardReload: 'Verwerfen & neu laden',
     console: {

@@ -23,8 +23,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
+from hermes_scope import carry
 from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
+from agent.redact import _redact_enabled, _redact_private_key_blocks, redact_log_urls, redact_sensitive_text
 from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
@@ -818,7 +820,10 @@ def _close_mcp_stderr_logs(*, scope: Optional[str] = None) -> None:
 class _StderrTee:
     """A stdio child's stderr, copied into the shared log one stamped line at a time while the last few KB
     stay readable (raw), so a server that dies at startup can say why on the MCP status surfaces instead of
-    only in the log (#124264). ``sink`` is handed to the child; ``close()`` returns the captured tail."""
+    only in the log (#124264). ``sink`` is handed to the child; ``close()`` returns the captured tail.
+
+    The log gets the same masking as ``agent.log``; the raw tail stays in memory. The reader runs in the
+    spawner's context, so a served profile's own ``security.redact_secrets`` and vault values apply."""
 
     _TAIL_BYTES = 16384
 
@@ -826,7 +831,7 @@ class _StderrTee:
         read_fd, write_fd = os.pipe()
         self.sink = os.fdopen(write_fd, "wb", buffering=0)
         self._log, self._tail = log_fh, bytearray()
-        self._reader = threading.Thread(target=self._pump, args=(read_fd,), name="mcp-stderr", daemon=True)
+        self._reader = threading.Thread(target=carry(self._pump), args=(read_fd,), name="mcp-stderr", daemon=True)
         self._reader.start()
 
     def _pump(self, read_fd: int) -> None:
@@ -844,7 +849,11 @@ class _StderrTee:
         if not lines:
             return
         try:
-            self._log.write("".join(stamp_line(line) for line in lines))
+            if _redact_enabled():
+                # Only a private key block spans lines. The other rules get one line at a time: over joined
+                # lines an empty ``NAME=`` would take the start of the next, unrelated line as its value.
+                lines = _redact_private_key_blocks("\n".join(lines)).split("\n")
+            self._log.write("".join(stamp_line(redact_log_urls(redact_sensitive_text(line))) for line in lines))
             self._log.flush()
         except (OSError, ValueError):
             pass
@@ -855,6 +864,14 @@ class _StderrTee:
         self.sink.close()
         self._reader.join(timeout)
         return self._tail.decode("utf-8", errors="replace")
+
+    def tail(self) -> str:
+        """What to quote of the output so far (raw): a line cut by the size limit is left out, since a secret
+        cut in half is no longer recognised."""
+        text = bytes(self._tail).decode("utf-8", errors="replace")
+        if len(self._tail) < self._TAIL_BYTES:
+            return text
+        return text.partition("\n")[2] or "(one very long line, see logs/mcp-stderr.log)"
 
 
 def _write_stderr_log_header(server_name: str) -> None:

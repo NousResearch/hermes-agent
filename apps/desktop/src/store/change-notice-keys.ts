@@ -10,7 +10,11 @@ export function normalizeChangeConnectionId(connectionId: null | string | undefi
 
 /** Canonical profile key for change notices (matches `store/profile.ts` without a circular import). */
 export function normalizeChangeProfile(profile: null | string | undefined): string {
-  return String(profile ?? '').trim().toLowerCase() || 'default'
+  return (
+    String(profile ?? '')
+      .trim()
+      .toLowerCase() || 'default'
+  )
 }
 
 export function changeNoticeOwnerKey(connectionId: null | string | undefined, profile: string): string {

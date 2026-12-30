@@ -291,7 +291,7 @@ function codeSignalsUpTo(limit: number, body: string): number {
 function hasProseLines(needed: number, body: string): boolean {
   let count = 0
 
-  for (let start = 0; start < body.length && count < needed; ) {
+  for (let start = 0; start < body.length && count < needed;) {
     const newline = body.indexOf('\n', start)
     const end = newline === -1 ? body.length : newline
 
@@ -305,8 +305,7 @@ function hasProseLines(needed: number, body: string): boolean {
   return count >= needed
 }
 
-const hasBulletLines = (needed: number, body: string): boolean =>
-  countUpTo(needed, body, BULLET_LINE_RE) === needed
+const hasBulletLines = (needed: number, body: string): boolean => countUpTo(needed, body, BULLET_LINE_RE) === needed
 
 const hasUrlLine = (body: string): boolean => /^\s*https?:\/\/\S+\s*$/im.test(body)
 
@@ -380,7 +379,7 @@ interface LineScan {
 function addLines(body: string, from: number, to: number, scan: LineScan): LineScan {
   const next = { ...scan }
 
-  for (let start = from; start < to; ) {
+  for (let start = from; start < to;) {
     const newline = body.indexOf('\n', start)
     const end = newline === -1 ? to : newline
     const line = body.slice(start, end)
@@ -466,8 +465,7 @@ export function isLikelyProseFence(info: string, body: string): boolean {
   const signals = codeSignalsUpTo(3, trimmed)
 
   return (
-    (signals === 0 && hasProseLines(3, trimmed)) ||
-    (signals <= 2 && hasBulletLines(2, trimmed) && hasMarkdown(trimmed))
+    (signals === 0 && hasProseLines(3, trimmed)) || (signals <= 2 && hasBulletLines(2, trimmed) && hasMarkdown(trimmed))
   )
 }
 

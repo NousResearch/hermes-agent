@@ -94,6 +94,114 @@ logger = logging.getLogger(__name__)
 
 _MATRIX_VOICE_WAVEFORM_BINS = 30
 
+# Seconds to wait for an m.room_key before giving up on a withheld megolm
+# session, and how often to poll the crypto store while waiting.
+_ROOM_KEY_REQUEST_TIMEOUT = 25.0
+_ROOM_KEY_POLL_INTERVAL = 0.5
+
+
+def _megolm_key_routing(content: Any) -> tuple[Any, Any]:
+    """Return (sender_key, device_id) for an m.room.encrypted content."""
+    sender_key = getattr(content, "_sender_key", None) or getattr(content, "sender_key", None)
+    device_id = getattr(content, "_device_id", None) or getattr(content, "device_id", None)
+    return sender_key, device_id
+
+
+def _install_key_requesting_dispatcher(client: Any) -> None:
+    """Replace mautrix's DecryptionDispatcher with one that requests missing room keys.
+
+    mautrix's OlmMachine never asks for a room key on its own — only the
+    high-level bridge does. An m.room.encrypted event whose Megolm session
+    was withheld or arrived late was dropped with one log line and stayed
+    unreadable forever (#126392). This dispatcher requests the key in the
+    background and redispatches every event waiting on that session once
+    it arrives.
+    """
+    from mautrix.client import DecryptionDispatcher
+    from mautrix.errors import DecryptionError, SessionNotFound
+    from mautrix.util import background_task
+
+    class _KeyRequestingDecryptionDispatcher(DecryptionDispatcher):
+        """Request a withheld session, then redeliver every waiting event.
+
+        Concurrent events for one session share a single key request:
+        mautrix keys its request waiter by session id, so parallel requests
+        would strand all but the last event.
+        """
+
+        def __init__(self, client: Any) -> None:
+            super().__init__(client)
+            self._pending: Dict[Any, list] = {}
+
+        async def handle(self, evt: Any) -> None:
+            try:
+                decrypted = await self.client.crypto.decrypt_megolm_event(evt)
+            except SessionNotFound as err:
+                sender_key, device_id = _megolm_key_routing(getattr(evt, "content", None))
+                if not sender_key or not device_id:
+                    logger.warning(
+                        "Matrix: missing session %s for %s from %s - no sender routing, cannot request room key",
+                        err.session_id, evt.event_id, evt.sender)
+                    return
+                if err.session_id in self._pending:
+                    self._pending[err.session_id].append(evt)
+                    return
+                self._pending[err.session_id] = [evt]
+                logger.warning(
+                    "Matrix: missing session %s for %s - requesting room key from %s/%s",
+                    err.session_id, evt.event_id, evt.sender, device_id)
+                background_task.create(self._request_and_retry(err.session_id))
+                return
+            except DecryptionError as exc:
+                logger.warning("Matrix: failed to decrypt %s: %s", evt.event_id, exc)
+                return
+            self.client.dispatch_event(decrypted, evt.source)
+
+        async def _request_and_retry(self, session_id: Any) -> None:
+            crypto = self.client.crypto
+            first = self._pending[session_id][0]
+            sender_key, device_id = _megolm_key_routing(getattr(first, "content", None))
+            try:
+                await crypto.request_room_key(
+                    first.room_id, sender_key, session_id,
+                    # mautrix 0.21.1 prunes the answered device with
+                    # `del from_devices[user_id][device_id]` on the success path while
+                    # send_to_device merely iterates the inner value, so only a
+                    # device->placeholder mapping satisfies both. A list raises TypeError
+                    # after the key actually arrived.
+                    from_devices={first.sender: {device_id: None}},
+                    timeout=0,
+                )
+            except Exception as exc:
+                logger.warning("Matrix: room key request for %s failed: %s", session_id, exc)
+            # request_room_key's own waiter only resolves for forwarded keys, not for a
+            # plain m.room_key, so poll the crypto store instead of trusting its return.
+            try:
+                deadline = time.monotonic() + _ROOM_KEY_REQUEST_TIMEOUT
+                while not await crypto.crypto_store.has_group_session(
+                    first.room_id, session_id
+                ):
+                    if time.monotonic() >= deadline:
+                        logger.warning(
+                            "Matrix: no room key for session %s - %s/%s did not share it",
+                            session_id, first.sender, device_id)
+                        return
+                    await asyncio.sleep(_ROOM_KEY_POLL_INTERVAL)
+                for evt in self._pending.pop(session_id, []):
+                    try:
+                        decrypted = await crypto.decrypt_megolm_event(evt)
+                    except DecryptionError as exc:
+                        logger.warning(
+                            "Matrix: %s still undecryptable after key request: %s",
+                            evt.event_id, exc)
+                        continue
+                    self.client.dispatch_event(decrypted, evt.source)
+            finally:
+                self._pending.pop(session_id, None)
+
+    client.remove_dispatcher(DecryptionDispatcher)
+    client.add_dispatcher(_KeyRequestingDecryptionDispatcher)
+
 
 def _run_media_tool(cmd: list, *, timeout: int, text: bool = False):
     """Run ffmpeg/ffprobe with captured output and no stdin."""
@@ -703,6 +811,7 @@ class MatrixAdapter(BasePlatformAdapter):
         self._crypto_db: Any = None  # mautrix.util.async_db.Database
         self._store_dir: Optional[Path] = None  # pinned per profile in connect()
         self._sync_task: Optional[asyncio.Task] = None
+        self._sas_verification: Any = None  # verification.SasVerificationHandler
         self._invite_join_tasks: dict[str, asyncio.Task] = {}
         self._closing = False
         self._catch_up = MatrixCatchUp(resolve_catch_up_window(config.extra))  # startup replay + skip reports
@@ -1097,6 +1206,11 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.warning("Matrix: share_keys() warning during startup: %s", exc)
             await self._verify_or_bootstrap_cross_signing(olm, client)
             client.crypto = olm
+            try:
+                _install_key_requesting_dispatcher(client)
+            except Exception as exc:
+                logger.warning(
+                    "Matrix: key-requesting decryption dispatcher not installed: %s", exc)
             logger.info(
                 "Matrix: E2EE enabled (%s, store: %s%s)", _crypto_backend.selected_backend(), str(self._crypto_db_path),
                 f", device_id={client.device_id}" if client.device_id else "")
@@ -1212,6 +1326,23 @@ class MatrixAdapter(BasePlatformAdapter):
         client.add_event_handler(EventType.ROOM_MESSAGE, self._on_room_message, wait_sync=True)
         client.add_event_handler(EventType.REACTION, self._on_reaction, wait_sync=True)
         client.add_event_handler(IntEvt.INVITE, self._on_invite, wait_sync=True)
+
+        # Interactive SAS (emoji) verification: lets a human user verify this
+        # bot's device from any Matrix client (Element Web/X, ...). Only active
+        # when E2EE is enabled, since it needs the OlmMachine.
+        if self._encryption and getattr(client, "crypto", None) is not None:
+            try:
+                from .verification import SasVerificationHandler
+
+                self._sas_verification = SasVerificationHandler(self, client, client.crypto)
+                self._sas_verification.register()
+            except Exception as exc:
+                logger.warning(
+                    "Matrix: SAS verification handler could not be enabled: %s", exc
+                )
+                self._sas_verification = None
+        else:
+            self._sas_verification = None
         self._startup_ts = time.time()
         self._catch_up.start_connect()  # disconnect() above flushed any open window; count only this connect
         self._reset_clock_skew_detector()  # a reconnect after an NTP fix starts clean
@@ -1223,6 +1354,21 @@ class MatrixAdapter(BasePlatformAdapter):
             except Exception as exc:
                 logger.warning("Matrix: initial key share failed: %s", exc)
         self._sync_task = asyncio.create_task(self._sync_loop())
+
+        def _sync_loop_watchdog(task: asyncio.Task) -> None:
+            """Never let a dead sync loop pass silently."""
+            if task.cancelled():
+                logger.warning("Matrix: sync loop task cancelled")
+                return
+            exc = task.exception()
+            if exc is not None:
+                logger.error(
+                    "Matrix: sync loop task died with exception: %r", exc,
+                )
+            else:
+                logger.warning("Matrix: sync loop task ended unexpectedly (no exception)")
+
+        self._sync_task.add_done_callback(_sync_loop_watchdog)
         self._mark_connected()
         self._wire_plugin_handlers(self._client)  # plugin-registered native handlers
         return True
@@ -1723,6 +1869,8 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _sync_loop(self) -> None:
         client = self._client
+        # Resume token from the initial sync + heartbeat clock.
+        _heartbeat_ts = time.time()
         next_batch = await client.sync_store.get_next_batch()  # resume from the initial sync
         while not self._closing:
             try:
@@ -1733,6 +1881,14 @@ class MatrixAdapter(BasePlatformAdapter):
                     next_batch = await self._absorb_sync(client, sync_data) or next_batch
                     self._catch_up.flush_backlog()  # quiet room: most startup decrypts are done (a slow one may undercount)
                     await asyncio.sleep(0)  # let fresh invite joins start before the next sync
+                    # Heartbeat: prove the loop is alive at least every 60s.
+                    _now = time.time()
+                    if _now - _heartbeat_ts >= 60.0:
+                        _heartbeat_ts = _now
+                        logger.info(
+                            "Matrix: sync loop heartbeat (rooms=%d)",
+                            len(self._joined_rooms),
+                        )
             except asyncio.CancelledError:
                 return
             except Exception as exc:
@@ -1804,9 +1960,65 @@ class MatrixAdapter(BasePlatformAdapter):
         client = self._client
         if not client or not hasattr(client, "handle_sync"):
             return
+        # --- Olm to_device: decrypt & re-dispatch (SAS verification fix) ---
+        # Element X encrypts SAS verification as Olm to_device events. The
+        # mautrix OlmMachine (handle_to_device_event) decrypts them but only
+        # processes room keys and discards everything else — verification
+        # events would disappear. We decrypt them ourselves here and dispatch
+        # the decrypted events to the event handlers (Class.TO_DEVICE).
+        _all_tasks = []
+        try:
+            crypto = getattr(client, "crypto", None)
+            if crypto is not None:
+                from mautrix.client.syncer import SyncStream
+                from mautrix.types import EventType as _MtxEventType, ToDeviceEvent
+                _td_raw = (sync_data or {}).get("to_device") or {}
+                _raw_events = _td_raw.get("events") or []
+                if _raw_events:
+                    _new_events = []
+                    for _raw in _raw_events:
+                        if str(_raw.get("type") or "") == "m.room.encrypted":
+                            try:
+                                _olm_evt = ToDeviceEvent.deserialize(_raw)
+                                logger.debug(
+                                    "Matrix: decrypting olm to_device from %s (ciphertext for %d keys)",
+                                    _raw.get("sender"),
+                                    len((_raw.get("content") or {}).get("ciphertext", {})),
+                                )
+                                _dec = await crypto._decrypt_olm_event(_olm_evt)
+                            except Exception as _exc:
+                                # Not decryptable -> pass through, the OlmMachine tries anyway.
+                                logger.debug(
+                                    "Matrix: olm to_device decrypt failed for %s: %s",
+                                    _raw.get("sender"), _exc,
+                                )
+                                _new_events.append(_raw)
+                                continue
+                            if _dec.type == _MtxEventType.ROOM_KEY:
+                                await crypto._receive_room_key(_dec)
+                            elif _dec.type == _MtxEventType.FORWARDED_ROOM_KEY:
+                                await crypto._receive_forwarded_room_key(_dec)
+                            else:
+                                # Dispatch the decrypted event (e.g. m.key.verification.*).
+                                logger.debug(
+                                    "Matrix: decrypted to_device type=%s sender=%s",
+                                    _dec.type, _dec.sender,
+                                )
+                                _all_tasks += client.dispatch_event(
+                                    _dec, source=SyncStream.TO_DEVICE
+                                )
+                        else:
+                            _new_events.append(_raw)
+                    _td_raw["events"] = _new_events
+        except Exception as _exc:
+            logger.warning("Matrix: olm to_device preprocessing failed: %s", _exc)
         tasks = client.handle_sync(sync_data)
         if inspect.isawaitable(tasks):
             tasks = await tasks
+        if _all_tasks:
+            # handle_sync may return None when there is nothing to dispatch;
+            # never let list(None) abort the whole sync dispatch.
+            tasks = list(tasks or []) + _all_tasks
         if tasks:
             # return_exceptions=True: one failing handler must not drop its SIBLING events.
             results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -2067,6 +2279,35 @@ class MatrixAdapter(BasePlatformAdapter):
         relates_to: dict) -> None:
         body = source_content.get("body", "") or ""
         if not body:
+            return
+        # Bot-initiated SAS (emoji) verification: "!verify" in a DM starts
+        # an in-room verification request (MSC 2241) that Element X shows
+        # as a prompt — this works even when Element X refuses to send
+        # to-device requests to us (stale device-key cache, #6174).
+        if self._sas_verification is not None and body.strip().lower() in (
+            "!verify", "verify", "!verify device",
+        ):
+            try:
+                started = await self._sas_verification.start_verification(sender, room_id)
+                if started:
+                    await self._send_room_message(room_id, {
+                        "msgtype": "m.notice",
+                        "body": "🔐 **Device verification started!**\n\n"
+                                "Check your Element client — a verification request "
+                                "should appear. Choose **Emoji comparison** and confirm "
+                                "when the emojis match.",
+                    })
+                else:
+                    await self._send_room_message(room_id, {
+                        "msgtype": "m.notice",
+                        "body": "Verification could not be started (no DM room found).",
+                    })
+            except Exception as exc:
+                logger.warning("Matrix: !verify failed: %s", exc)
+                await self._send_room_message(room_id, {
+                    "msgtype": "m.notice",
+                    "body": f"Verification failed: {exc}",
+                })
             return
         # Dict lookup first: the mention regexes only run when a voice is parked or being gated
         # (both only happen under require_mention).

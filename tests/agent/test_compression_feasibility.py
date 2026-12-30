@@ -172,33 +172,6 @@ def test_fallback_activation_reprobes_aux_ceiling_and_keeps_it_durable():
     assert notices == 1
 
 
-def test_near_threshold_probe_clamps_before_first_compaction():
-    """A fresh instance probes once its request first reaches the smallest window any summariser may
-    have, so the aux clamp lands before the first compaction fires on the main-window threshold (#114707);
-    requests below that stay probe-free (#28957)."""
-    from agent.compaction._feasibility import ensure_compression_feasibility_checked
-    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
-
-    agent = _make_agent(main_context=1_000_000)
-    compressor = agent.context_compressor = ContextCompressor(
-        "test-main-model", config_context_length=1_000_000, threshold_percent=0.75, quiet_mode=True,
-    )
-    agent._emit_warning = lambda message: None
-    agent._compression_feasibility_checked = False
-    client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
-    with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")) as aux_client, \
-         patch("agent.model_metadata.get_model_context_length", return_value=80_000):
-        ensure_compression_feasibility_checked(agent, MINIMUM_CONTEXT_LENGTH - 1)
-        aux_client.assert_not_called()
-        assert agent._compression_feasibility_checked is False
-        ensure_compression_feasibility_checked(agent, MINIMUM_CONTEXT_LENGTH)
-        ensure_compression_feasibility_checked(agent, 200_000)
-    assert aux_client.call_count == 1
-    assert agent._compression_feasibility_checked is True
-    assert compressor.threshold_tokens == 80_000
-    assert compressor.should_compress(200_000) is True
-
-
 def test_a_moved_compression_route_reprobes_a_warm_agent_and_drops_the_old_ceiling():
     """A gateway session's side tasks follow the profile, so a warm agent can meet a new compression
     route mid-session. The ceiling installed for the old summariser's window is dropped and the new

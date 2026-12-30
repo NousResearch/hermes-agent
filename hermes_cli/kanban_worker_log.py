@@ -140,8 +140,8 @@ def read_worker_log_from_offset(
     attempt's slice so a large attempt log stays bounded without dipping below ``offset``.
     """
     from hermes_cli import kanban_db as _kb
-    path = _kb.worker_log_path(task_id, board=board)
     try:
+        path = _kb.worker_log_path(task_id, board=board)
         with open(path, "rb") as f:
             size = os.fstat(f.fileno()).st_size
             start = 0 if offset < 0 or offset > size else offset
@@ -154,7 +154,7 @@ def read_worker_log_from_offset(
                 if not f.readline().endswith(b"\n") and f.tell() >= size:
                     f.seek(probe)
             return f.read().decode("utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):  # ValueError: the id names no log file
         return ""
 
 

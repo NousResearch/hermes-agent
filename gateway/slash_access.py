@@ -300,6 +300,22 @@ def is_private_chat(source: Any) -> bool:
             and platform not in BROADCAST_DM_PLATFORMS)
 
 
+def may_claim_home_notices(runner: Any, source: Any) -> bool:
+    """A private recipient explicitly trusted to administer the home that queued the notice."""
+    from gateway.bot_peer_notices import automatic_notices_allowed
+
+    if not is_private_chat(source) or not automatic_notices_allowed(source):
+        return False
+    identity = identity_of(source)
+    if identity is None and getattr(getattr(runner, "config", None), "multiplex_profiles", False):
+        return False
+    if identity and (identity.transport_inferred or identity.authorization_home != identity.runtime_home):
+        return False
+    policy = policy_for_runner_source(runner, source)
+    # With gating disabled is_admin() admits everyone; that's not proof of ownership.
+    return policy.enabled and policy.is_admin(getattr(source, "user_id", None))
+
+
 def primary_profile(runner: Any) -> str:
     return getattr(runner, "_primary_profile_name", None) or "default"
 

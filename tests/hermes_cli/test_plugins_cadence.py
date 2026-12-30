@@ -34,6 +34,40 @@ class _Result:
 
 
 
+@pytest.mark.parametrize("recipient", ["cli", "admin-dm"])
+def test_auto_update_receipt_waits_for_a_verified_audience(homed, recipient):
+    from types import SimpleNamespace
+
+    from agent.status_output import deliver_kept_startup_notices
+    from pm import receipt
+
+    row = _Result("example", update_available=True)
+    row.current, row.latest = "a" * 40, "b" * 40
+    cad.run_scheduled_check(run_checks_fn=lambda _: [row], plugins_dir=homed / "plugins",
+                            apply_updates_fn=lambda _: True, config_get=lambda *_: True)
+    assert receipt.latest()["plugin_checks"] == [row.to_json()]
+
+    seen = []
+    agent = SimpleNamespace(platform="telegram", notice_callback=seen.append, _emit_startup_warning=seen.append)
+    deliver_kept_startup_notices(agent)  # a callback alone does not establish ownership
+    assert not seen
+    from gateway.slash_access import may_claim_home_notices
+
+    runner = SimpleNamespace(config=SimpleNamespace(platforms={"telegram": {}}))
+    source = SimpleNamespace(platform="telegram", user_id="operator", chat_type="dm", chat_id="one")
+    assert not may_claim_home_notices(runner, source)  # ungated slash access isn't ownership
+    runner.config.platforms["telegram"]["allow_admin_from"] = ["operator"]
+    for changes in ({"user_id": "guest"}, {"chat_type": "group"}, {"shared_session": True}, {"is_bot": True}):
+        assert not may_claim_home_notices(runner, SimpleNamespace(**(vars(source) | changes)))
+    if recipient == "cli":
+        agent.platform = "cli"
+    else:
+        agent._may_claim_home_notices = may_claim_home_notices(runner, source)
+    deliver_kept_startup_notices(agent)
+    deliver_kept_startup_notices(agent)
+    assert len(seen) == 1 and "example (aaaaaaaa → bbbbbbbb)" in seen[0]
+
+
 def test_zero_interval_disables(homed):
     assert cad.check_due(now=time.time(), interval_hours=0) is False
 

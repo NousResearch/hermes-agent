@@ -1064,6 +1064,64 @@ describe('a folder whose file now declares another id', () => {
   })
 })
 
+describe('a folder that stays unreadable or keeps changing', () => {
+  const alphaReads = () =>
+    vi.mocked(window.hermesDesktop.readFileText).mock.calls.filter(([file]) => file === fileOf('alpha')).length
+
+  /** Run the loader's own next look, without its wait. */
+  async function runRetries(limit = 12): Promise<number> {
+    for (let count = 0; count < limit; count += 1) {
+      const calls = vi.mocked(globalThis.setTimeout).mock.calls
+      const at = calls.findLastIndex(([, delay]) => delay === 1_000)
+
+      if (at < 0) {
+        return count
+      }
+
+      clearTimeout(vi.mocked(globalThis.setTimeout).mock.results[at].value)
+      const look = calls[at][0] as () => Promise<void>
+      vi.mocked(globalThis.setTimeout).mockClear()
+      await look()
+    }
+
+    return limit
+  }
+
+  it('is read again five times, then by the next rescan', async () => {
+    saveChoices({ alpha: true })
+    folders = { alpha: packageHalf('alpha') }
+    unreadable.add(`${root}/alpha/.hermes-package.json`)
+    await launch()
+    expect(await runRetries()).toBe(5)
+
+    const before = alphaReads()
+    const row = rows().alpha
+    const onChange = onPreviewFileChanged.mock.calls.at(-1)![0] as (event: { id: string }) => void
+    onChange({ id: 'w-root' })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(alphaReads()).toBe(before)
+    expect(rows().alpha).toBe(row)
+
+    unreadable.clear()
+    await loader.discoverRuntimePlugins()
+    expect(g.__register).toEqual(['alpha'])
+  })
+
+  it('is loaded again five times while every load finds it changed', async () => {
+    folders = { alpha: { source: pluginSource('alpha') } }
+    let edits = 0
+    onRead = file => {
+      if (file === fileOf('alpha')) {
+        folders.alpha = { source: `${pluginSource('alpha')}// ${(edits += 1)}` }
+      }
+    }
+
+    await launch()
+    expect(await runRetries()).toBe(5)
+    expect(g.__register).toEqual([])
+  })
+})
+
 /** A plugin whose id only its module can tell. */
 const computed = (id: string) => pluginSource(id).replace(`id: "${id}"`, `id: ['${id}'].join('')`)
 

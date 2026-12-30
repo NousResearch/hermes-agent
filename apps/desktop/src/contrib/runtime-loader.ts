@@ -1108,6 +1108,7 @@ function diskHandle(entry: DiskPlugin): PluginHandle {
 
 async function turnOnDiskPlugin(entry: DiskPlugin, keepUserChoice: boolean): Promise<void> {
   entry.wanted = { keepUserChoice }
+  entry.unsettled = 0
 
   if (!(await loadDiskPlugin(entry))) {
     void scanDiskPlugins()
@@ -1296,9 +1297,8 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     return true
   }
 
-  entry.unsettled = 0
-
   if (off) {
+    entry.unsettled = 0
     entry.switchedOff = off === 'choice'
     publishOffDiskPlugin(entry)
 
@@ -1319,6 +1319,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     // worse, as half a plugin). It is a completed read of an existing file,
     // so report it and keep the registration (true) — everything else is a
     // file vanishing mid-read, where false lets the caller reconcile/unload.
+    entry.unsettled = 0
     console.error(`[plugins] ${entry.origin}: ${source.message}`)
     publishLoadFailure(entry.origin, options, source)
 
@@ -1336,8 +1337,12 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
   await importDiskPlugin(entry, source, { ...options, confirm }, current)
 
-  if (replaced && current()) {
-    leaveUnsettled(entry)
+  if (current()) {
+    if (replaced) {
+      leaveUnsettled(entry)
+    } else {
+      entry.unsettled = 0
+    }
   }
 
   return true
@@ -1538,7 +1543,11 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         const known = disk.get(file)
 
         if (known) {
-          if (reloadKnown || known.unsettled) {
+          if (reloadKnown) {
+            known.unsettled = 0
+          }
+
+          if (reloadKnown || (known.unsettled && known.unsettled <= SETTLE_RETRIES)) {
             // This reads again what the folder is: an install can change that after it loaded (a catalog
             // install adopting a copy an older build left, a Force reinstall that makes it a package's half
             // or a standalone plugin), or the card keeps offering Install until restart.

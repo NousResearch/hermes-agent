@@ -310,15 +310,16 @@ class LlamaServerSupervisor:
         from utils import atomic_json_write
 
         proc = psutil.Process(self.proc.pid)
+        executable = proc.exe()
+        if Path(executable).name == "systemd-run":
+            # ram_gb scope: the launcher is still the live image until it execs the server, and
+            # recorded_process() later compares this record with the live exe.
+            executable = str(self.binary.resolve())
         # create_time stays for runtimes that predate start_time.
         self._state = {"base_url": self.base_url, "api_key": self.api_key,
                        "pid": proc.pid, "create_time": proc.create_time(),
                        "start_time": get_process_start_time(proc.pid),
-                       # The engine binary we asked for, not proc.exe(): a launcher wrapper
-                       # (systemd-run) is still the live image before it execs the server, and
-                       # recorded_process() later compares this with the live exe.
-                       "executable": str(Path(self.binary).resolve()),
-                       "owner_pid": os.getpid(),
+                       "executable": executable, "owner_pid": os.getpid(),
                        "owner_create_time": psutil.Process().create_time(),
                        "owner_start_time": get_process_start_time(os.getpid())}
         path = state_path()

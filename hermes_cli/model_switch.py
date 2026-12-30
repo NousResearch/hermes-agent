@@ -203,7 +203,7 @@ def _clean(value: Any) -> str:
 DIRECT_ALIASES: dict[str, DirectAlias] = {}
 
 
-def _load_direct_aliases(cfg: Optional[dict] = None) -> dict[str, DirectAlias]:
+def _load_direct_aliases(cfg: Optional[dict] = None, *, preserve_case: bool = False) -> dict[str, DirectAlias]:
     """Load direct aliases from config.yaml (or from the caller's *cfg* snapshot).
 
     ``model_aliases:`` entries are dicts (``model``, ``provider``, ``base_url``, optional
@@ -221,7 +221,7 @@ def _load_direct_aliases(cfg: Optional[dict] = None) -> dict[str, DirectAlias]:
             cfg = load_config()
         model_section = cfg.get("model", {})
         current_provider = model_section.get("provider", "") if isinstance(model_section, dict) else ""
-        for key, (section, value) in user_alias_table(cfg, merged).items():
+        for key, (section, value) in user_alias_table(cfg, merged, preserve_case=preserve_case).items():
             if section == "model_aliases":
                 merged[key] = DirectAlias(
                     model=value.get("model", ""), provider=value.get("provider", "custom"),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
 # ``formattedText`` markup for a hyperlink: ``<https://x|label>``.
 _LINK_RE = re.compile(r"<(https?://[^|<>\s]+)\|([^<>]+)>")
@@ -40,3 +40,11 @@ def restore_link_urls(text: str, formatted: Optional[str]) -> str:
     for at, label, url in reversed(placed):
         text = f"{text[:at]}[{label}]({url}){text[at + len(label):]}"
     return f"{text}\n{' '.join(unplaced)}".strip() if unplaced else text
+
+
+def inbound_text(msg: dict[str, Any]) -> str:
+    """The message's text with its links restored; a slash command's arguments stay as typed."""
+    text = (msg.get("argumentText") or msg.get("text") or "").strip()
+    if msg.get("slashCommand") or text.startswith("/"):
+        return text
+    return restore_link_urls(text, msg.get("formattedText"))

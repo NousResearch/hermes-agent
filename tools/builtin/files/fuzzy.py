@@ -15,6 +15,7 @@ import unicodedata
 from difflib import SequenceMatcher
 from typing import Callable, Iterable, Optional
 
+from tools.builtin.files.masks import HIDDEN_VALUE_PREFIX, hidden_value_error
 from tools.builtin.files.models import _with_local_line_endings
 
 Span = tuple[int, int]
@@ -472,9 +473,9 @@ def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string
 def is_already_applied(content: str, old_string: str, new_string: str, error: Optional[str] = None) -> bool:
     """True when the edit is already present (re-sent edit -> success-shaped no-op).
     Conservative: new_string non-trivial (>= 8 chars) and present EXACTLY; old_string gone.
-    ``error``: a match refused over its blank lines was found and still holds the old text, so
+    ``error``: a match refused over blank lines or a hidden value may still hold the old text, so
     new_string elsewhere in the file says nothing about it."""
-    if error == OMITTED_BLANK_LINE_ERROR:
+    if error == OMITTED_BLANK_LINE_ERROR or (error and error.startswith(HIDDEN_VALUE_PREFIX)):
         return False
     if not new_string or len(new_string.strip()) < 8 or new_string not in content:
         return False
@@ -562,7 +563,7 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
         result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep)
     if result is None:
         _note_edit_match(None, "no_match")
-        return content, 0, None, NO_MATCH_ERROR + (
+        return content, 0, None, hidden_value_error(old_string, content) or NO_MATCH_ERROR + (
             GUTTER_MISS_SUFFIX if stripped is not None else "")
     if result[3] is None and correction_note and correction_notes is not None:
         correction_notes.append(correction_note)
@@ -620,6 +621,11 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
         if not matches:
             continue
 
+        if strategy_name in SIMILARITY_STRATEGIES:  # only these can take a mask for the value it hides
+            for start, end in matches:
+                if hidden := hidden_value_error(old_string, content[start:end], by_line=True):
+                    _note_edit_match(None, "no_match")
+                    return content, 0, None, hidden
         if strategy_name == "whitespace_collapsed":
             regions = [content[start:end] for start, end in matches]
             if any(_omits_blank_line(region, old_string) for region in regions):

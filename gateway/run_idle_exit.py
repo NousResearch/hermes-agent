@@ -34,6 +34,7 @@ logger = logging.getLogger("gateway.run")
 
 DEFAULT_IDLE_EXIT_SECONDS = 600.0
 IDLE_EXIT_REASON = "idle_exit"
+_REPORT_HOLD_SECONDS = 300.0
 # Head of the ``exit_reason`` persisted with ``stopped``: a reconnecting client's ``--recover``
 # (ui-tui/scripts/gateway_bootstrap.py) tells this self-ended exit from an operator stop by it.
 IDLE_EXIT_STOP_PREFIX = "auto-started gateway idle"
@@ -139,15 +140,30 @@ def _ledger_busy(runner) -> str | None:
             return f"admissions pending in {authority.profile_id}"
         if store.worker_executions.has_live_worker():
             return f"managed worker live in {authority.profile_id}"
-        # A stopped subagent whose stop promised an automatic resume (or still owes its give-up report) is
-        # this process's scheduler duty (gateway/run_auto_resume.py): exiting would break the promise.
-        if store.coordination.has_owed_subagents():
-            return f"subagent resume owed in {authority.profile_id}"
         service = getattr(authority, "hosted_room_service", None)
         if service is not None:
             status = service.status()
             if status.get("current_tasks") or status.get("leased_rooms"):
                 return f"hosted-room work in {authority.profile_id}"
+    return None
+
+
+def _subagent_resume_busy(runner) -> str | None:
+    """A stopped subagent was promised an automatic resume (gateway/run_auto_resume.py), or its failure report has just
+    been queued. The scheduler resumes a promise or gives it up at ``delegation.auto_resume_deadline_minutes``; it does
+    that only for the profiles still served, so a retiring one never holds the gateway."""
+    from gateway.restart_when_idle import queued_notice_units
+    from gateway.session_authorities import serving_authorities
+    from gateway.session_persistence import authority_persistence
+    for authority in serving_authorities(runner):
+        if (store := authority_persistence(authority)) is not None and store.coordination.has_owed_subagents():
+            return f"subagent resume owed in {authority.profile_id}"
+    # Read after the ledger: the pass claims a promise (no longer owed) before the child it starts counts as live.
+    if getattr(runner, "_auto_resume_pass_running", False):
+        return "subagent resume starting"
+    # Bounded: a report nobody takes stays saved and goes out on the next start.
+    if queued_notice_units(runner, since=time.time() - _REPORT_HOLD_SECONDS):
+        return "subagent report waiting for delivery"
     return None
 
 
@@ -207,6 +223,9 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
             return "agent work in flight"
         if runner._scale_to_zero_has_live_background_work():
             return "background work in flight"
+        # A waiting promise is saved: a client still attached to a pending restart starts the gateway that keeps it.
+        if (count_clients or not getattr(runner, "_idle_exit_clients", 0)) and (reason := _subagent_resume_busy(runner)):
+            return reason
         homes = _served_homes(runner)
         from gateway.run_sessions_only import runner_sessions_only
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)

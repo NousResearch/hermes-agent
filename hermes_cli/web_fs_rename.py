@@ -95,7 +95,7 @@ def _resolve_rename_source(raw_path: str, *, policy: ManagedFilesPolicy) -> Path
     if policy.locked_root is not None:
         if policy.outside(target):
             raise HTTPException(status_code=403, detail="Path is outside allowed workspace")
-        if target in policy.locked_roots:
+        if policy.holds_named_folder(target):
             raise HTTPException(status_code=400, detail="Refusing to rename a protected directory")
     return target
 

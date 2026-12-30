@@ -234,6 +234,101 @@ def test_an_existing_folder_wins_over_two_absolute_parts(client, monkeypatch, tm
     assert client.get("/api/fs/read-text", params={"path": str(sibling / "secret.txt")}).status_code == 403
 
 
+def _delete(client, path) -> int:
+    return client.request("DELETE", "/api/files", json={"path": str(path), "recursive": True}).status_code
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_deleting_a_listed_link_keeps_what_it_points_at(client, roots, kind):
+    first, second, _outside = roots
+    real = second / "project"
+    real.mkdir()
+    (real / "work.txt").write_text("work", encoding="utf-8")
+    link = first / "project"
+    link.symlink_to(real if kind == "folder" else real / "work.txt")
+
+    [entry] = client.get("/api/files").json()["entries"]
+    assert (entry["path"], entry["is_directory"]) == (str(link), kind == "folder")
+    if kind == "folder":  # the listed path still opens
+        opened = client.get("/api/files", params={"path": entry["path"]}).json()
+        assert [item["name"] for item in opened["entries"]] == ["work.txt"]
+    else:
+        assert client.get("/api/files/read", params={"path": entry["path"]}).status_code == 200
+
+    deleted = client.request("DELETE", "/api/files", json={"path": entry["path"], "recursive": kind == "folder"})
+    assert (deleted.status_code, deleted.json()["path"]) == (200, str(link))
+    assert not link.is_symlink()
+    assert (real / "work.txt").read_text(encoding="utf-8") == "work"
+
+
+@pytest.mark.platforms("windows")
+def test_deleting_a_junction_keeps_what_it_points_at(client, roots):
+    first, second, _outside = roots
+    real = second / "project"
+    real.mkdir()
+    (real / "work.txt").write_text("work", encoding="utf-8")
+    link = first / "project"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)], check=True, capture_output=True)
+
+    [entry] = client.get("/api/files").json()["entries"]
+    assert _delete(client, entry["path"]) == 200
+    assert not os.path.lexists(link)
+    assert (real / "work.txt").is_file()
+
+
+@pytest.mark.platforms("posix")
+def test_a_link_outside_the_named_folders_or_to_a_hidden_file_is_not_deleted(client, roots):
+    first, _second, outside = roots
+    (first / "real.txt").write_text("real", encoding="utf-8")
+    (first / ".env").write_text("TOKEN=tok-TEST", encoding="utf-8")
+    into, hidden = outside / "into", first / "hidden"
+    into.symlink_to(first / "real.txt")
+    hidden.symlink_to(first / ".env")
+
+    assert _delete(client, into) == 403
+    assert _delete(client, hidden) == 403
+    assert into.is_symlink() and hidden.is_symlink()
+    assert (first / "real.txt").is_file() and (first / ".env").is_file()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("linked", ["holder/second_link", "holder_link/second"])
+def test_a_named_folder_reached_through_a_link_keeps_that_link(client, monkeypatch, tmp_path, linked):
+    first, elsewhere = tmp_path / "first", tmp_path / "elsewhere"
+    (first / "holder").mkdir(parents=True)
+    (elsewhere / "second").mkdir(parents=True)
+    (elsewhere / "second" / "work.txt").write_text("work", encoding="utf-8")
+    link = first / (linked if linked.startswith("holder/") else "holder_link")
+    link.symlink_to(elsewhere / "second" if linked.startswith("holder/") else elsewhere)
+    named = first / linked
+    # ``elsewhere`` is named too: a link that leads outside every named folder is refused before this check.
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", os.pathsep.join(map(str, (first, named, elsewhere))))
+
+    for place in {link, first / linked.split("/", 1)[0]}:
+        assert _delete(client, place) == 400
+        assert _delete(client, place.relative_to(first)) == 400
+        assert client.post("/api/fs/rename", json={"path": str(place), "name": "moved"}).status_code == 400
+    assert _delete(client, elsewhere / "second") == 400  # the same folder under its real path
+    assert client.get("/api/files", params={"path": str(named)}).json()["entries"][0]["name"] == "work.txt"
+    assert link.is_symlink()
+
+
+@pytest.mark.platforms("posix")
+def test_a_link_to_a_named_folder_is_kept_under_its_other_spelling_too(client, monkeypatch, tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    (first / "holder").mkdir(parents=True)
+    second.mkdir()
+    (first / "alias").symlink_to(first / "holder")
+    link = first / "holder" / "link"
+    link.symlink_to(second)
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", f"{first}{os.pathsep}{first / 'alias' / 'link'}")
+
+    assert _delete(client, link) == 400
+    assert client.post("/api/fs/rename", json={"path": str(link), "name": "moved"}).status_code == 400
+    assert link.is_symlink()
+
+
 @pytest.mark.platforms("posix")  # expanduser() of an unknown user does not fail on Windows
 def test_a_further_folder_that_cannot_be_resolved_opens_nothing_and_blocks_nothing(client, monkeypatch, tmp_path):
     first, outside = tmp_path / "first", tmp_path / "outside"

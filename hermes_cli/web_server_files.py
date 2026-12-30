@@ -15,6 +15,7 @@ from fastapi import HTTPException, Request
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
 
+from pm.filesystem import is_junction
 from utils.files import atomic_write_bytes, default_new_file_mode
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ class ManagedFilesPolicy:
     # Further locked folders. ``locked_root`` stays the first one: relative paths, the listing's
     # start and the ``root`` a client is told all mean that folder.
     more_roots: tuple[Path, ...] = ()
+    # The locked folders as the setting spells them, links not followed.
+    spelled_roots: tuple[Path, ...] = ()
 
     @property
     def locked_roots(self) -> tuple[Path, ...]:
@@ -39,6 +42,13 @@ class ManagedFilesPolicy:
     def outside(self, target: Path) -> bool:
         """True when the files are locked and *target* is in none of the locked folders."""
         return self.locked_root is not None and not any(_path_is_under(r, target) for r in self.locked_roots)
+
+    def holds_named_folder(self, place: Path) -> bool:
+        """True when removing or renaming *place* would take a locked folder away: it is or holds one, or
+        a link the setting goes through to reach one. *place* has its parent resolved."""
+        steps = [Path(os.path.realpath(step.parent), step.name)
+                 for spelled in self.spelled_roots for step in (spelled, *spelled.parents)]
+        return any(_path_is_under(place, root) for root in (*self.locked_roots, *steps))
 
 
 def _resolve_fs_candidate(raw: str, *, cwd: str | None = None) -> Path:
@@ -472,10 +482,12 @@ def _readable_extra_roots(folders: list[str]) -> Iterator[Path]:
 def _managed_files_policy(request: Optional[Request], *, create_root: bool = True) -> ManagedFilesPolicy:
     raw_forced_root = os.environ.get(_MANAGED_FILES_ROOT_ENV, "").strip()
     if raw_forced_root:
-        first, *extra = _forced_folders(raw_forced_root)
+        first, *extra = forced = _forced_folders(raw_forced_root)
         root = _ensure_managed_root(first) if create_root else _canonical_path(Path(first))
         more = map(_ensure_managed_root, extra) if create_root else _readable_extra_roots(extra)
-        return ManagedFilesPolicy(default_path=root, locked_root=root, can_change_path=False, more_roots=tuple(more))
+        return ManagedFilesPolicy(
+            default_path=root, locked_root=root, can_change_path=False, more_roots=tuple(more),
+            spelled_roots=tuple(Path(os.path.expanduser(folder)).absolute() for folder in forced))
 
     # Remote/OAuth access does not imply a hosted container (a gated macOS launchd
     # install still browses its home). Lock to /opt/data only when the Hermes
@@ -488,29 +500,9 @@ def _managed_files_policy(request: Optional[Request], *, create_root: bool = Tru
     return ManagedFilesPolicy(default_path=home, locked_root=None, can_change_path=True)
 
 
-def _resolve_managed_path(
-    raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
-    for_agent_read: bool = False, profile_home: Path | None = None,
-    workspace_key: str = "", workspace_cwd: str = "",
-) -> tuple[ManagedFilesPolicy, Path, str]:
-    policy = _managed_files_policy(request, create_root=create_root)
-    text = _path_text(raw_path)
+def _managed_candidate(policy: ManagedFilesPolicy, text: str) -> Path:
+    """The absolute path *text* names under *policy*, before any link is followed."""
     root = policy.locked_root
-
-    if for_agent_read and text and not text.startswith("file:") and (
-            os.name == "nt" or not os.access(text, os.R_OK)):
-        # Agent-emitted container paths (/workspace/...) resolve to their host
-        # bind mount before the root checks, so the locked-root refusal below
-        # still governs the translated target (#85238). A readable host path wins.
-        # The translation runs in the REQUESTED profile's scope: a container
-        # path names the sandbox of the profile that owns the session, not the
-        # gateway's launch profile (whose sandbox holds a different file).
-        translated = _agent_container_path(
-            text, profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
-        )
-        if translated is not None:
-            text = str(translated)
-
     if root is not None and (not text or text in {".", "/"}):
         candidate = root
     elif not text:
@@ -526,8 +518,46 @@ def _resolve_managed_path(
 
     if ".." in candidate.parts:
         raise HTTPException(status_code=400, detail="Path cannot contain '..'")
+    return candidate
 
-    if for_write and root is not None:
+
+def _managed_link_itself(policy: ManagedFilesPolicy, raw_path: str | None) -> Path | None:
+    """Where the link *raw_path* names sits, or None when it names no link. 403 for a link kept outside the
+    locked folders, even when it points into them."""
+    candidate = _managed_candidate(policy, _path_text(raw_path))
+    if not (candidate.is_symlink() or is_junction(candidate)):
+        return None
+    place = _canonical_path(candidate.parent) / candidate.name
+    if policy.outside(place):
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
+    return place
+
+
+def _resolve_managed_path(
+    raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
+    for_agent_read: bool = False, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
+) -> tuple[ManagedFilesPolicy, Path, str]:
+    policy = _managed_files_policy(request, create_root=create_root)
+    text = _path_text(raw_path)
+
+    if for_agent_read and text and not text.startswith("file:") and (
+            os.name == "nt" or not os.access(text, os.R_OK)):
+        # Agent-emitted container paths (/workspace/...) resolve to their host
+        # bind mount before the root checks, so the locked-root refusal below
+        # still governs the translated target (#85238). A readable host path wins.
+        # The translation runs in the REQUESTED profile's scope: a container
+        # path names the sandbox of the profile that owns the session, not the
+        # gateway's launch profile (whose sandbox holds a different file).
+        translated = _agent_container_path(
+            text, profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+        )
+        if translated is not None:
+            text = str(translated)
+
+    candidate = _managed_candidate(policy, text)
+
+    if for_write and policy.locked_root is not None:
         _refuse_symlink_publish_outside(candidate, policy)
 
     if for_write and not candidate.exists():
@@ -624,7 +654,7 @@ def _managed_file_entry(
     mime_type = None if is_dir else (mimetypes.guess_type(resolved.name)[0] or "application/octet-stream")
     return {
         "name": target.name or resolved.name or str(resolved),
-        "path": str(resolved),
+        "path": str(target),  # a link's own path: a client sends it back to delete the entry it shows
         "is_directory": is_dir,
         "size": None if is_dir else st.st_size,
         "mtime": st.st_mtime,

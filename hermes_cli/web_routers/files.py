@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _path_is_under, _resolve_managed_path, _session_workspace, save_in_place,
+    _managed_link_itself, _resolve_managed_path, _session_workspace, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -1243,23 +1243,26 @@ def create_managed_directory(payload: ManagedDirectoryCreate, request: Request):
 def delete_managed_file(payload: ManagedFileDelete, request: Request):
     policy, target, display_path = _resolve_managed_path(payload.path, request)
     _refuse_sensitive_write(target, payload.path, policy.locked_root)
-    if any(_path_is_under(target, root) for root in policy.locked_roots):  # a named folder, or one holding it
+    link = _managed_link_itself(policy, payload.path)
+    if link is not None:  # the link goes, never what it points at
+        target, display_path = link, str(link)
+    if policy.holds_named_folder(target):
         raise HTTPException(status_code=400, detail="Cannot delete the managed files root")
     if target.parent == target:
         raise HTTPException(status_code=400, detail="Cannot delete the filesystem root")
     if not target.exists():
         raise HTTPException(status_code=404, detail="Path not found")
 
+    is_folder = link is None and target.is_dir()
     try:
-        if target.is_dir():
-            if payload.recursive:
-                shutil.rmtree(target)
-            else:
-                target.rmdir()
-        else:
+        if not is_folder:
             target.unlink()
+        elif payload.recursive:
+            shutil.rmtree(target)
+        else:
+            target.rmdir()
     except OSError as exc:
-        status_code = 409 if target.is_dir() and not payload.recursive else 500
+        status_code = 409 if is_folder and not payload.recursive else 500
         raise HTTPException(status_code=status_code, detail=f"Could not delete path: {exc}")
     return {"ok": True, "path": display_path, **_managed_response_meta(policy)}
 

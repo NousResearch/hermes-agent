@@ -208,6 +208,9 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row(_STT_LABELS["deepinfra"], "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
             _row(_STT_LABELS["gemini"], "free tier", "gemini-transcribe-1 — 93 languages, smart mode drops filler words",
                  [_key("GEMINI_API_KEY", "Gemini API key", "https://aistudio.google.com/app/apikey")], stt_provider="gemini"),
+            _row(_STT_LABELS["xiaomi"], "paid", "mimo-v2.5-asr — Mandarin, English, dialects & code-switching",
+                 [_key("XIAOMI_API_KEY", "Xiaomi MiMo API key", "https://platform.xiaomimimo.com/", aliases=["MIMO_API_KEY"])],
+                 stt_provider="xiaomi"),
         ],
     },
     "web": {

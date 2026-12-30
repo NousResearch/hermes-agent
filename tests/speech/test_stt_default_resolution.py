@@ -12,7 +12,7 @@ import speech.transcription.transcriber as tr
 _PAID_KEYS = {
     "GROQ_API_KEY": "gsk-test", "OPENAI_API_KEY": "sk-test", "VOICE_TOOLS_OPENAI_KEY": "sk-voice",
     "MISTRAL_API_KEY": "mk-test", "XAI_API_KEY": "xai-test", "ELEVENLABS_API_KEY": "el-test",
-    "DEEPINFRA_API_KEY": "di-test", "GEMINI_API_KEY": "gm-test",
+    "DEEPINFRA_API_KEY": "di-test", "GEMINI_API_KEY": "gm-test", "XIAOMI_API_KEY": "xm-test",
 }
 
 

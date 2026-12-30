@@ -1,7 +1,8 @@
 """Cloud STT providers.
 
 OpenAI-SDK-shaped backends (groq, openai, deepinfra), Mistral Voxtral, REST multipart
-backends (xAI, ElevenLabs), Gemini Transcribe (Interactions API, inline audio), and OpenAI audio credential resolution (config > keyless
+backends (xAI, ElevenLabs), Gemini Transcribe (Interactions API, inline audio), Xiaomi MiMo ASR
+(Chat Completions API, inline base64 audio), and OpenAI audio credential resolution (config > keyless
 local server > env > managed Nous gateway). Facade-owned state and helpers
 (``_HAS_OPENAI``, ``_resolve_provider_key``, ``_resolve_stt_language``, ``_load_stt_config``)
 are read lazily from ``speech.transcription.transcriber``.
@@ -13,19 +14,21 @@ import base64
 import json
 import logging
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urljoin
 
+from hermes_cli.config import get_env_value
 from hermes_cli.version_info import hermes_user_agent
 from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
-from speech.transcription.audio import _transcode_audio_for_stt
+from speech.transcription.audio import _find_ffmpeg_binary, _run_quiet, _transcode_audio_for_stt
 from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL,
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
-    XAI_STT_BASE_URL,
+    XAI_STT_BASE_URL, XIAOMI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
     normalize_xai_stt_model, stt_provider_label)
 
@@ -459,6 +462,150 @@ def _transcribe_gemini(
 
     return _rest_provider(file_path, "gemini", "Gemini STT", _post, lambda body: (body.get("error") or {}).get("message", ""),
                           _gemini_transcript_text, _log)
+
+
+# Xiaomi MiMo ASR accepts only WAV and MP3 inline data URLs (max 10 MB base64-encoded).
+_XIAOMI_NATIVE_AUDIO_MIME = {
+    ".wav": ("audio/wav", "wav"),
+    ".mp3": ("audio/mpeg", "mp3"),
+    ".mpga": ("audio/mpeg", "mp3"),
+    ".mpeg": ("audio/mpeg", "mp3"),
+}
+_XIAOMI_MAX_BASE64_BYTES = 10 * 1024 * 1024
+
+
+def _prepare_xiaomi_audio(
+    file_path: str, work_dir: str,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Return ``(audio_path, mime_type, audio_format, error)`` for Xiaomi MiMo ASR.
+
+    Native ``.wav`` / ``.mp3`` inputs pass through directly; other containers (e.g. Telegram
+    ``.ogg``, Desktop ``.webm``, or Hermes's trimmed/split ``.m4a``) are transcoded via ffmpeg
+    to 16 kHz mono MP3, falling back to PCM WAV when ``libmp3lame`` is unavailable."""
+    suffix = Path(file_path).suffix.lower()
+    native = _XIAOMI_NATIVE_AUDIO_MIME.get(suffix)
+    if native is not None:
+        return file_path, native[0], native[1], None
+    ffmpeg = _find_ffmpeg_binary()
+    if not ffmpeg:
+        return None, None, None, (
+            f"Xiaomi MiMo ASR requires WAV or MP3 audio, and ffmpeg was not found to convert '{suffix}'")
+    stem = Path(file_path).stem or "audio"
+    out_mp3 = str(Path(work_dir) / f"{stem}-xiaomi.mp3")
+    try:
+        _run_quiet(
+            [ffmpeg, "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", "16000",
+             "-c:a", "libmp3lame", "-b:a", "32k", out_mp3],
+            timeout=120,
+        )
+        return out_mp3, "audio/mpeg", "mp3", None
+    except (OSError, subprocess.SubprocessError) as mp3_exc:
+        logger.debug("ffmpeg libmp3lame conversion failed for %s (%s); trying WAV fallback", file_path, mp3_exc)
+    out_wav = str(Path(work_dir) / f"{stem}-xiaomi.wav")
+    try:
+        _run_quiet(
+            [ffmpeg, "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out_wav],
+            timeout=120,
+        )
+        return out_wav, "audio/wav", "wav", None
+    except (OSError, subprocess.SubprocessError) as wav_exc:
+        logger.error("ffmpeg WAV fallback failed for Xiaomi MiMo ASR (%s): %s", file_path, wav_exc)
+        return None, None, None, f"Failed to convert '{suffix}' audio for Xiaomi MiMo ASR: {wav_exc}"
+
+
+def _xiaomi_transcript_text(body: dict[str, Any]) -> str:
+    """Extract transcript text from a Xiaomi MiMo ``/chat/completions`` response."""
+    choices = body.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        return "".join(part.get("text") or "" for part in content if isinstance(part, dict)).strip()
+    return ""
+
+
+def _xiaomi_error_detail(body: Any) -> str:
+    """Extract error message from a Xiaomi MiMo API error body."""
+    if not isinstance(body, dict):
+        return ""
+    error = body.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or "")
+    return str(error or body.get("message") or "")
+
+
+def _transcribe_xiaomi(
+    file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
+) -> dict[str, Any]:
+    """Transcribe with Xiaomi MiMo ASR (``POST /v1/chat/completions``, inline base64 audio).
+    Accepts ``XIAOMI_API_KEY`` or ``MIMO_API_KEY``; honors ``stt.xiaomi.base_url`` and
+    ``XIAOMI_STT_BASE_URL`` / ``XIAOMI_BASE_URL`` / ``MIMO_BASE_URL`` (e.g. Token Plan clusters)."""
+    import requests  # health: allow PLC0415 -- same lazy HTTP import as _post_audio_multipart
+    from speech.transcription.transcriber import (  # health: allow PLC0415 -- transcriber imports this module (facade state)
+        _load_stt_config, _resolve_provider_key, _resolve_stt_language)
+    if prompt:
+        _log_prompt_unsupported("STT provider 'xiaomi'")
+    api_key = _resolve_provider_key("XIAOMI_API_KEY", "xiaomi") or _resolve_provider_key("MIMO_API_KEY", "xiaomi")
+    if not api_key:
+        return _error_result("XIAOMI_API_KEY not set. Get one at https://platform.xiaomimimo.com/")
+    stt_config = _load_stt_config()
+    xiaomi_config = _get_stt_section(stt_config, "xiaomi")
+    base_url = str(
+        xiaomi_config.get("base_url")
+        or get_env_value("XIAOMI_STT_BASE_URL")
+        or get_env_value("XIAOMI_BASE_URL")
+        or get_env_value("MIMO_BASE_URL")
+        or XIAOMI_STT_BASE_URL
+    ).strip().rstrip("/")
+    resolved_lang = language or _resolve_stt_language("xiaomi", stt_config) or "auto"
+
+    with tempfile.TemporaryDirectory(prefix="hermes-xiaomi-stt-") as work_dir:
+        prepared_path, mime_type, audio_format, prep_error = _prepare_xiaomi_audio(file_path, work_dir)
+        if prep_error or not prepared_path:
+            return _error_result(prep_error or "Failed to prepare audio for Xiaomi MiMo ASR.")
+        raw_size = Path(prepared_path).stat().st_size
+        if ((raw_size + 2) // 3) * 4 > _XIAOMI_MAX_BASE64_BYTES:
+            return _error_result(
+                f"Audio too large for Xiaomi MiMo ASR ({raw_size / (1024 * 1024):.1f}MB raw; "
+                "base64 payload exceeds the 10MB API limit).")
+
+        def _post() -> Any:
+            audio_b64 = base64.b64encode(Path(prepared_path).read_bytes()).decode("ascii")
+            payload: dict[str, Any] = {
+                "model": model_name,
+                "messages": [{
+                    "role": "user",
+                    "content": [{
+                        "type": "input_audio",
+                        "input_audio": {
+                            "data": f"data:{mime_type};base64,{audio_b64}",
+                            "format": audio_format,
+                        },
+                    }],
+                }],
+                "asr_options": {"language": resolved_lang},
+            }
+            return requests.post(
+                f"{base_url}/chat/completions",
+                data=json.dumps(payload),
+                timeout=120,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": hermes_user_agent(),
+                },
+            )
+
+        def _log(transcript_text: str, _body: dict[str, Any]) -> None:
+            logger.info("Transcribed %s via Xiaomi MiMo (%s, lang=%s, %d chars)",
+                        Path(file_path).name, model_name, resolved_lang, len(transcript_text))
+
+        return _rest_provider(
+            file_path, "xiaomi", stt_provider_label("xiaomi"), _post,
+            _xiaomi_error_detail, _xiaomi_transcript_text, _log)
 
 
 # ---- OpenAI audio credential resolution -----------------------------------

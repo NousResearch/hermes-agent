@@ -161,3 +161,35 @@ class TestPluginSttRows:
         finally:
             transcription_registry._reset_for_tests()
 
+
+class TestXiaomiMiMoSttSetup:
+    """Xiaomi MiMo ASR picker row, env-key detection, and model selection."""
+
+    def test_select_xiaomi_mimo_and_alias_env_ready(self, monkeypatch):
+        from hermes_cli.tools_config import _provider_env_ready
+
+        monkeypatch.delenv("XIAOMI_API_KEY", raising=False)
+        monkeypatch.delenv("MIMO_API_KEY", raising=False)
+        row = _stt_provider_named("Xiaomi MiMo")
+        assert not _provider_env_ready(row)
+
+        monkeypatch.setenv("MIMO_API_KEY", "mimo-alias-key")
+        assert _provider_env_ready(row)
+
+        config = {}
+        with patch("hermes_cli.tools_config.get_nous_subscription_features") as feats:
+            feats.return_value = MagicMock(nous_auth_present=False, account_info=None)
+            apply_provider_selection("stt", "Xiaomi MiMo", config)
+        assert config["stt"]["provider"] == "xiaomi"
+
+    def test_xiaomi_config_marks_xiaomi_row_active(self):
+        row = _stt_provider_named("Xiaomi MiMo")
+        assert _is_provider_active(row, {"stt": {"provider": "xiaomi"}})
+
+    def test_configure_xiaomi_stt_model(self):
+        config = {}
+        with patch("hermes_cli.tools_config._prompt_choice", return_value=0):
+            _configure_stt_model("xiaomi", config)
+        assert config["stt"]["xiaomi"]["model"] == "mimo-v2.5-asr"
+
+

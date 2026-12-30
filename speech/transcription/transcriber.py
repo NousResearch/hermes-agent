@@ -2,7 +2,7 @@
 """Speech-to-text transcription used by the gateway for voice messages.
 
 Built-in providers: local (faster-whisper, the free default), local_command, groq, openai
-(also serves the managed ``nous`` selection), mistral, xai, elevenlabs, deepinfra, gemini; plus
+(also serves the managed ``nous`` selection), mistral, xai, elevenlabs, deepinfra, gemini, xiaomi; plus
 user-declared command providers and plugin providers. ``transcribe_audio(path)`` returns
 ``{"success", "transcript", "error"?, "provider"?}``. This module owns provider resolution,
 the dispatcher and the cached local model + idle-unload state; backends live in
@@ -26,7 +26,7 @@ from utils import is_truthy_value
 from speech.transcription.settings import (
     BUILTIN_STT_PROVIDERS, CLOUD_STT_PROVIDERS, DEFAULT_ELEVENLABS_STT_MODEL, DEFAULT_GEMINI_STT_MODEL,
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
-    DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV,
+    DEFAULT_STT_MODEL, DEFAULT_XIAOMI_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV,
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
 from speech.transcription.audio import (
     _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
@@ -41,7 +41,7 @@ from speech.transcription.local import (
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
     _transcribe_elevenlabs, _transcribe_gemini, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
-    _transcribe_xai)
+    _transcribe_xai, _transcribe_xiaomi)
 from speech.transcription.command import (
     _apply_pre_transcription_hook, _dispatch_to_plugin_provider, _enforce_prompt_length_limit,
     _resolve_command_stt_provider_config, _transcribe_command_stt, _unregistered_stt_provider_error)
@@ -217,6 +217,9 @@ def _local_stt_unavailable() -> str:
 def _has_gemini_key() -> bool:
     return bool(_resolve_provider_key("GEMINI_API_KEY", "gemini") or _resolve_provider_key("GOOGLE_API_KEY", "gemini"))
 
+def _has_xiaomi_key() -> bool:
+    return bool(_resolve_provider_key("XIAOMI_API_KEY", "xiaomi") or _resolve_provider_key("MIMO_API_KEY", "xiaomi"))
+
 # Cloud providers run only when EXPLICITLY picked (autodetect never bills an API key):
 #   name -> (selection probe, reason shown when the pick can't run). openai has its own resolver.
 _CLOUD_PROVIDER_SPECS = {
@@ -227,7 +230,8 @@ _CLOUD_PROVIDER_SPECS = {
     "xai": (_has_xai_stt_credentials, f"xAI speech-to-text needs an xAI sign-in or XAI_API_KEY. {_SETUP_HINT}"),
     "elevenlabs": (_has_elevenlabs_key, f"ElevenLabs speech-to-text needs ELEVENLABS_API_KEY. {_SETUP_HINT}"),
     "deepinfra": (_has_deepinfra_key, f"DeepInfra speech-to-text needs DEEPINFRA_API_KEY. {_SETUP_HINT}"),
-    "gemini": (_has_gemini_key, f"Gemini speech-to-text needs GEMINI_API_KEY or GOOGLE_API_KEY. {_SETUP_HINT}")}
+    "gemini": (_has_gemini_key, f"Gemini speech-to-text needs GEMINI_API_KEY or GOOGLE_API_KEY. {_SETUP_HINT}"),
+    "xiaomi": (_has_xiaomi_key, f"Xiaomi MiMo speech-to-text needs XIAOMI_API_KEY (or MIMO_API_KEY). {_SETUP_HINT}")}
 
 # Explicit selections whose resolution is more than a probe + warning.
 _EXPLICIT_RESOLVERS = {
@@ -523,7 +527,8 @@ _BUILTIN_MODEL_KEYS = {
     "xai": ("xai", "model", "", True),  # blank -> normalize_xai_stt_model resolves env/default
     "elevenlabs": ("elevenlabs", "model_id", DEFAULT_ELEVENLABS_STT_MODEL, False),
     "deepinfra": ("deepinfra", "model", "", True),
-    "gemini": ("gemini", "model", DEFAULT_GEMINI_STT_MODEL, True)}
+    "gemini": ("gemini", "model", DEFAULT_GEMINI_STT_MODEL, True),
+    "xiaomi": ("xiaomi", "model", DEFAULT_XIAOMI_STT_MODEL, True)}
 
 
 def _builtin_model_name(provider: str, stt_config: dict[str, Any], model: Optional[str]) -> str:
@@ -604,7 +609,7 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
     return _error_result(
         "No STT provider available: Local Whisper (faster-whisper) can't be installed here. "
         f"Configure {LOCAL_STT_COMMAND_ENV} or a local whisper CLI, sign in to Nous Portal, or pick "
-        f"a cloud provider (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini). {_SETUP_HINT}")
+        f"a cloud provider (Groq, OpenAI, Mistral, xAI, ElevenLabs, DeepInfra, Gemini, Xiaomi MiMo). {_SETUP_HINT}")
 
 
 def transcribe_audio(

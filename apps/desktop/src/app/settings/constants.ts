@@ -284,7 +284,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.local.model': ['tiny', 'base', 'small', 'medium', 'large-v3', 'turbo'],
   // Speech-to-text backends — kept in sync with BUILTIN_STT_PROVIDERS in
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
-  'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini'],
+  'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra', 'gemini', 'xiaomi'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
   // full-duplex live branches (speech/voice/live_engines.py, delegating to Hermes).
   'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live', 'elevenlabs-live'],
@@ -391,6 +391,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.xai.model': ['grok-voice-transcribe-2.0', 'grok-voice-transcribe-1.0'],
   'stt.gemini.model': ['gemini-transcribe-1'],
   'stt.gemini.mode': ['verbatim', 'smart'],
+  'stt.xiaomi.model': ['mimo-v2.5-asr'],
   'tts.openai.model': ['gpt-4o-mini-tts', 'gpt-realtime-2.1-mini', 'tts-1', 'tts-1-hd'],
   'tts.elevenlabs.model_id': [
     'eleven_v3',
@@ -430,6 +431,7 @@ export const FREE_INPUT_KEYS = new Set([
   'stt.xai.model',
   'stt.deepinfra.model',
   'stt.gemini.model',
+  'stt.xiaomi.model',
   'tts.gemini.model',
   'tts.gemini.voice',
   'tts.xai.voice_id',
@@ -566,6 +568,9 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     gemini: {
       model: 'Gemini STT Model',
       mode: 'Gemini Transcription Mode'
+    },
+    xiaomi: {
+      model: 'Xiaomi MiMo STT Model'
     },
     elevenlabs: {
       modelId: 'ElevenLabs STT Model',
@@ -941,6 +946,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'stt.deepinfra.model',
       'stt.gemini.model',
       'stt.gemini.mode',
+      'stt.xiaomi.model',
       'stt.elevenlabs.model_id',
       'stt.elevenlabs.language_code',
       'stt.elevenlabs.tag_audio_events',

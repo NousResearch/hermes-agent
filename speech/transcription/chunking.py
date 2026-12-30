@@ -35,6 +35,8 @@ _PROVIDER_MAX_BYTES = {
     "elevenlabs": 5 * 1024 * _MB - 1,  # elevenlabs.io speech-to-text convert: "must be less than 5.0GB"
     # aistudio.google.com/docs/file-input-methods: inline data is "100 MB per request"; base64 adds 4/3.
     "gemini": 70 * _MB,
+    # mimo.mi.com/docs Speech Recognition: base64 audio payload is capped at 10 MB; base64 adds 4/3.
+    "xiaomi": 7 * _MB,
 }
 _PROVIDER_MAX_SECONDS = {"mistral": 3600.0}
 # OpenAI per-model duration caps, all measured live (the vendor docs give none in seconds):

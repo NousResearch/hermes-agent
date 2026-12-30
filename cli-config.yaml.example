@@ -1868,6 +1868,11 @@ stt:
   #   model: "gemini-transcribe-1"
   #   language: ""               # blank = stt.language, empty everywhere = auto-detect (93 languages)
   #   mode: "verbatim"           # or "smart": drops fillers, applies spoken self-corrections
+  # xiaomi:
+  #   # Xiaomi MiMo ASR via XIAOMI_API_KEY (or MIMO_API_KEY).
+  #   model: "mimo-v2.5-asr"
+  #   language: ""               # blank = stt.language, empty everywhere = auto-detect ("auto", "zh", "en")
+  #   # base_url: "https://token-plan-cn.xiaomimimo.com/v1"  # optional Token Plan endpoint override
   # Custom command providers (stt.providers.<name>: type: command) can
   # normalize browser WebM/Opus and other input formats to 16 kHz mono m4a
   # before substituting {input_path}. This is opt-in so CLIs that already

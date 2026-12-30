@@ -5594,6 +5594,7 @@
     "settings.fieldLabels.stt.provider",
     "settings.fieldLabels.stt.streaming",
     "settings.fieldLabels.stt.xai.model",
+    "settings.fieldLabels.stt.xiaomi.model",
     "settings.fieldLabels.terminal.backend",
     "settings.fieldLabels.terminal.cwd",
     "settings.fieldLabels.terminal.daytonaImage",

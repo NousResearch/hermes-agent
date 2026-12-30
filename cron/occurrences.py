@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import secrets
+import sqlite3
 import threading
 
 logger = logging.getLogger(__name__)
@@ -104,9 +105,8 @@ def scheduled_instant(value):
         return None
 
 
-# One executions.db connection per due scan instead of one per job (#133883): opening and closing
-# the ledger for every job recreates and deletes its -wal/-shm files each time, plus a pragma/schema
-# run per open. Thread-local (the scan is single-threaded), opened by the first lookup inside it.
+# The due scan's one executions.db connection (#133883): an open per job recreates and deletes the
+# -wal/-shm files and re-runs the pragmas and schema each time. Thread-local; only a scan sets it.
 _scan_ledger = threading.local()
 
 _OCCURRENCE_QUERY = ("SELECT id, finished_at, claimed_at FROM executions "
@@ -115,34 +115,43 @@ _OCCURRENCE_QUERY = ("SELECT id, finished_at, claimed_at FROM executions "
 
 @contextmanager
 def shared_ledger_connection():
-    """Let every ``completed_occurrence()`` call inside this block reuse one read connection.
-
-    Nested scopes join the outermost one. The connection closes when the outermost scope exits,
-    so executions.db's WAL/SHM pair is still cleaned up once per scan, not once per job.
-    """
-    if getattr(_scan_ledger, "active", False):
-        yield
-        return
+    """Let every ``completed_occurrence()`` call inside this block reuse one read connection,
+    opened by the first lookup (a scan with nothing to look up opens none) and closed on exit."""
     _scan_ledger.active, _scan_ledger.conn = True, None
     try:
         yield
     finally:
-        conn, _scan_ledger.conn, _scan_ledger.active = _scan_ledger.conn, None, False
-        if conn is not None:
+        _scan_ledger.active = False
+        _close_scan_ledger()
+
+
+def _close_scan_ledger():
+    from cron.executions import _lock
+
+    conn, _scan_ledger.conn = _scan_ledger.conn, None
+    if conn is not None:
+        with _lock:
             conn.close()
 
 
 def _completed_rows(job_id, instant):
-    """The occurrence rows for one job — on the scan's shared connection when one is open."""
+    """The occurrence rows for one job, on the scan's shared connection when a scan is running."""
     from cron.executions import _connect, _lock, _transaction
 
     if not getattr(_scan_ledger, "active", False):
         with _transaction() as conn:
             return conn.execute(_OCCURRENCE_QUERY, (job_id, instant)).fetchall()
     with _lock:
-        if _scan_ledger.conn is None:
-            _scan_ledger.conn = _connect()
         # Autocommit SELECT: each lookup reads the latest committed state, like a fresh connection.
+        if _scan_ledger.conn is not None:
+            try:
+                return _scan_ledger.conn.execute(_OCCURRENCE_QUERY, (job_id, instant)).fetchall()
+            except sqlite3.Error:
+                # A completion that cannot be read lets its slot run again, so a connection that
+                # broke mid-scan is replaced and only a fresh one's failure counts.
+                logger.debug("Reopening the due scan's ledger connection", exc_info=True)
+                _close_scan_ledger()
+        _scan_ledger.conn = _connect()
         return _scan_ledger.conn.execute(_OCCURRENCE_QUERY, (job_id, instant)).fetchall()
 
 

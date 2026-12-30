@@ -92,7 +92,7 @@ def test_cache_planning_keeps_positions_and_never_marks_guidance(make_facade):
     for transcript in _turns(2, 5):
         prepared = facade.prepare(transcript)
         planned, _tools = facade._plan_aggregator_cache(
-            prepared["messages"], [], moa_loop._guidance_texts(prepared),
+            prepared["messages"], [], prepared["guidance_rows"],
             {"provider": "anthropic", "model": "claude-opus-5-6", "api_mode": "anthropic_messages",
              "base_url": "https://api.anthropic.com"},
         )
@@ -108,3 +108,85 @@ def test_failover_removes_every_block(make_facade):
     peeled = _peel_moa_guidance(prepared["messages"], prepared)
     strip_anthropic_cache_control(peeled)
     assert peeled == transcript
+
+
+def _with_call(arguments="{}", image="AAAA"):
+    """One finished turn whose tool call and image can be rewritten without touching any visible text."""
+    return [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "look"},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}}]},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "f", "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "result"},
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "next"},
+    ]
+
+
+@pytest.mark.parametrize("rewrite", [{"arguments": '{"path": "b"}'}, {"image": "BBBB"}])
+def test_rewriting_an_argument_or_image_drops_the_guidance_after_it(rewrite):
+    messages = _with_call()
+    placed = moa_loop._place_guidance([], messages[:4], "old advice", fresh=True)
+    assert [b.text for b in moa_loop._place_guidance(placed, messages, "new advice", fresh=True)] == ["old advice", "new advice"]
+
+    kept = moa_loop._place_guidance(placed, _with_call(**rewrite), "new advice", fresh=True)
+
+    assert [block.text for block in kept] == ["new advice"]
+
+
+def test_cache_decoration_does_not_count_as_a_rewrite():
+    messages = _with_call()
+    placed = moa_loop._place_guidance([], messages, "advice", fresh=True)
+    decorated = copy.deepcopy(messages)
+    marker = {"type": "ephemeral"}
+    decorated[0]["content"] = [{"type": "text", "text": "sys", "cache_control": marker}]
+    decorated[1]["content"][-1]["cache_control"] = marker
+    decorated[3]["cache_control"] = marker
+
+    assert moa_loop._place_guidance(placed, decorated, None, fresh=False) == placed
+
+
+def test_disabling_the_preset_sends_the_transcript_without_earlier_guidance(make_facade, monkeypatch):
+    facade = make_facade("user_turn")
+    first, second = list(_turns(2, 1))
+    assert facade.prepare(first)["guidance"]
+    preset, raw = moa_loop._resolve_preset_cached("review")
+    monkeypatch.setattr(moa_loop, "_resolve_preset_cached", lambda name: ({**preset, "enabled": False}, raw))
+
+    prepared = facade.prepare(second)
+
+    assert prepared["guidance"] is None
+    assert prepared["messages"] == second
+
+
+def test_a_user_message_equal_to_the_guidance_is_not_removed(make_facade):
+    facade = make_facade("user_turn")
+    transcript = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"}]
+    guidance = facade.prepare(transcript)["guidance"]
+    quoted = [*transcript, {"role": "assistant", "content": "ok"}, {"role": "user", "content": guidance}]
+
+    prepared = facade.prepare(quoted)
+
+    assert _peel_moa_guidance(prepared["messages"], prepared) == quoted
+
+
+def test_catalog_plugins_can_still_attach_and_plan_a_trailing_block():
+    """hermes-council 1.1.0 imports these names and passes its guidance to the planner as one string."""
+    from agent.moa_loop import (
+        _attach_reference_guidance, _tool_activity_since_last_user, peel_reference_guidance,
+    )
+
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"}]
+    attached = copy.deepcopy(messages)
+    _attach_reference_guidance(attached, "council advice")
+    assert peel_reference_guidance(attached, "council advice") == messages
+
+    planned, _tools = moa_loop.MoAChatCompletions("review")._plan_aggregator_cache(
+        attached, [], "council advice",
+        {"provider": "anthropic", "model": "claude-opus-5-6", "api_mode": "anthropic_messages",
+         "base_url": "https://api.anthropic.com"},
+    )
+    assert planned[-1] == {"role": "user", "content": "council advice"}
+    assert "cache_control" in repr(planned[-2])

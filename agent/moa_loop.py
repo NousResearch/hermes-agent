@@ -809,6 +809,19 @@ _ADVISORY_INSTRUCTION = (
 )
 
 
+def _tool_activity_since_last_user(messages: list[dict[str, Any]]) -> bool:
+    """Whether the acting model has already called tools since the last real user turn.
+    Guidance cached from the start of the turn predates those results, so replaying a
+    tool call it suggests can repeat work the transcript already shows as done."""
+    for msg in reversed(messages):
+        role = msg.get("role")
+        if role == "user":
+            return False
+        if role == "tool" or (role == "assistant" and msg.get("tool_calls")):
+            return True
+    return False
+
+
 def _reference_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build the advisory (reference-model) view of the conversation.
 
@@ -998,14 +1011,30 @@ class PlacedGuidance:
     text: str
 
 
+def _undecorated(value: Any) -> Any:
+    """``value`` without cache_control markers, at any depth."""
+    if isinstance(value, dict):
+        return {key: _undecorated(item) for key, item in value.items() if key != "cache_control"}
+    return [_undecorated(item) for item in value] if isinstance(value, list) else value
+
+
+def _canonical_content(content: Any) -> Any:
+    """Message content as sent, with a string and its cache-decorated single text part equal."""
+    content = _undecorated(content)
+    if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) and set(content[0]) == {"type", "text"}:
+        content = content[0]["text"]
+    return content or ""
+
+
 def _prefix_digests(messages: list[dict[str, Any]]) -> list[str]:
-    """Digest of ``messages[:n]`` for every ``n``, blind to cache_control decoration."""
+    """Digest of ``messages[:n]`` for every ``n``: full content (images included) and tool calls, blind
+    only to cache_control decoration."""
     running = hashlib.sha256()
     digests = [running.hexdigest()]
     for msg in messages:
-        call_ids = [call.get("id") for call in msg.get("tool_calls") or [] if isinstance(call, dict)]
-        fields = (msg.get("role"), flatten_message_text(msg.get("content")), msg.get("tool_call_id"), call_ids)
-        running.update(repr(fields).encode("utf-8", "replace"))
+        calls = [(call.get("id"), call.get("function")) for call in msg.get("tool_calls") or [] if isinstance(call, dict)]
+        fields = [msg.get("role"), _canonical_content(msg.get("content")), msg.get("tool_call_id"), calls]
+        running.update(json.dumps(fields, sort_keys=True, default=str).encode("utf-8", "replace"))
         digests.append(running.hexdigest())
     return digests
 
@@ -1062,43 +1091,79 @@ def _insert_guidance(messages: list[dict[str, Any]], blocks: list[tuple[int, dic
 def _with_guidance(
     facade: Any, messages: list[dict[str, Any]], guidance: str | None, *, fresh: bool,
 ) -> dict[str, Any]:
-    """A prepared request's ``messages`` and ``guidance_blocks``; ``facade`` remembers where each block went."""
+    """A prepared request's ``messages`` and ``guidance_rows`` (the ``(index, text)`` of each block in them);
+    ``facade`` remembers where each block went."""
     # Facades built via __new__ (tests, swaps) have no __init__ state.
     placed = _place_guidance(getattr(facade, "_placed_guidance", []), messages, guidance, fresh=fresh)
     facade._placed_guidance = placed
     blocks = [(block.position, {"role": "user", "content": block.text}) for block in placed]
     return {
         "messages": _insert_guidance([dict(message) for message in messages], blocks),
-        "guidance_blocks": [block.text for block in placed],
+        "guidance_rows": [(block.position + earlier, block.text) for earlier, block in enumerate(placed)],
     }
 
 
-def _guidance_texts(prepared: dict[str, Any]) -> list[str]:
-    """Every guidance block inside a prepared request's messages."""
-    blocks = prepared.get("guidance_blocks")
-    if blocks is None:
-        blocks = [prepared["guidance"]] if prepared.get("guidance") else []
-    return [str(block) for block in blocks]
+def _guidance_rows(prepared: dict[str, Any], messages: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    """``(index, text)`` of every guidance block in a prepared request. One without ``guidance_rows``
+    (a catalog plugin's) carries a single trailing block."""
+    rows = prepared.get("guidance_rows")
+    if rows is None:
+        rows = [(len(messages) - 1, str(prepared["guidance"]))] if prepared.get("guidance") else []
+    return rows
 
 
 def split_reference_guidance(
-    messages: list[dict[str, Any]], texts: list[str],
+    messages: list[dict[str, Any]], rows: list[tuple[int, str]],
 ) -> tuple[list[dict[str, Any]], list[tuple[int, dict[str, Any]]]]:
     """``(messages without guidance, [(position, guidance message)])``, the inverse of ``_insert_guidance``.
-    Matches whole user messages only (plain string or cache-decorated single text part)."""
-    wanted = set(texts)
+
+    Each row takes out one user message with exactly its text: the one at its index, or the nearest one
+    if the request was edited since. Other messages with the same text stay.
+    """
+    taken: set[int] = set()
+    for index, text in rows:
+        matches = [
+            i for i, message in enumerate(messages)
+            if i not in taken and isinstance(message, dict) and message.get("role") == "user"
+            and _canonical_content(message.get("content")) == text
+        ]
+        if matches:
+            taken.add(min(matches, key=lambda i: abs(i - index)))
     rest: list[dict[str, Any]] = []
     blocks: list[tuple[int, dict[str, Any]]] = []
-    for message in messages:
-        content = message.get("content") if isinstance(message, dict) and message.get("role") == "user" else None
-        if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict) \
-                and content[0].get("type", "text") == "text":
-            content = content[0].get("text")
-        if isinstance(content, str) and content in wanted:
+    for i, message in enumerate(messages):
+        if i in taken:
             blocks.append((len(rest), message))
         else:
             rest.append(message)
     return rest, blocks
+
+
+# This module no longer uses ``_attach_reference_guidance``, ``peel_reference_guidance`` or
+# ``_tool_activity_since_last_user``. The pinned catalog plugin hermes-council imports all three.
+def _attach_reference_guidance(agg_messages: list[dict[str, Any]], guidance: str) -> None:
+    """Append ``guidance`` as its own trailing user message."""
+    agg_messages.append({"role": "user", "content": guidance})
+
+
+def peel_reference_guidance(messages: list[dict[str, Any]], guidance: Any) -> list[dict[str, Any]]:
+    """Exact inverse of ``_attach_reference_guidance`` (plain string, or its cache-decorated
+    single-text-part form), so a cache breakpoint never lands on the turn-varying guidance.
+    Inputs are not mutated."""
+    if not guidance or not messages:
+        return messages
+    guidance_text = str(guidance)
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "user":
+        return messages
+    content = last.get("content")
+    if content == guidance_text:
+        return list(messages[:-1])
+    if isinstance(content, list) and len(content) == 1:
+        part = content[0]
+        if isinstance(part, dict) and part.get("type", "text") == "text" and (part.get("text") or "") == guidance_text:
+            return list(messages[:-1])
+    return messages
 
 
 class MoAChatCompletions:
@@ -1289,7 +1354,7 @@ class MoAChatCompletions:
         return {**prepared, **_with_guidance(self, messages, str(guidance) if guidance else None, fresh=False)}
 
     def _plan_aggregator_cache(
-        self, agg_messages: list[dict[str, Any]], tools: Any, guidance_texts: list[str] | None, agg_runtime: dict[str, Any],
+        self, agg_messages: list[dict[str, Any]], tools: Any, guidance_rows: list[tuple[int, str]] | str | None, agg_runtime: dict[str, Any],
     ) -> tuple[list[dict[str, Any]], Any]:
         """Cache-breakpoint the aggregator request for its destination.
 
@@ -1299,7 +1364,9 @@ class MoAChatCompletions:
         """
         try:
             from agent.agent_runtime_helpers import plan_cache_sections_for_destination
-            planning_messages, blocks = split_reference_guidance(agg_messages, guidance_texts or [])
+            if isinstance(guidance_rows, str):  # hermes-council passes its one trailing block as text
+                guidance_rows = [(len(agg_messages) - 1, guidance_rows)] if guidance_rows else []
+            planning_messages, blocks = split_reference_guidance(agg_messages, guidance_rows or [])
             # Tri-state cache_disabled: facades built via __new__ have no _agent; forcing
             # False would suppress the planner's config fallback.
             # plan_cache_sections_for_destination never mutates its inputs and always returns request-local
@@ -1331,7 +1398,7 @@ class MoAChatCompletions:
             raise RuntimeError("MoA aggregator cannot be another MoA preset")
         agg_runtime = _slot_runtime(aggregator)
         agg_messages, tools = self._plan_aggregator_cache(
-            prepared["messages"], api_kwargs.get("tools"), _guidance_texts(prepared), agg_runtime
+            prepared["messages"], api_kwargs.get("tools"), _guidance_rows(prepared, prepared["messages"]), agg_runtime
         )
         # The prompt-cache clock reads the resolved destination and the payload actually sent, not the
         # configured slot (which has no base_url/api_mode) or the virtual preset's request.
@@ -1589,6 +1656,8 @@ class MoAChatCompletions:
         reference_models = [
             slot for slot in (preset.get("reference_models") or []) if slot.get("enabled", True)
         ] if preset.get("enabled", True) else []
+        if not reference_models:
+            self._placed_guidance = []
         aggregator = preset.get("aggregator") or {}
         # The MoA path's virtual model/provider have no pricing entry; expose the real slot.
         self.last_aggregator_slot = dict(aggregator) if aggregator else None

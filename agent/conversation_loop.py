@@ -1250,8 +1250,8 @@ def _ensure_cached_system_prompt_static(agent, system_message=None) -> None:
 
 def _peel_moa_guidance(messages: list[dict[str, Any]], prepared: dict[str, Any]) -> list[dict[str, Any]]:
     """Remove every MoA guidance block a prepared request carries."""
-    from agent.moa_loop import _guidance_texts, split_reference_guidance
-    return split_reference_guidance(messages, _guidance_texts(prepared))[0]
+    from agent.moa_loop import _guidance_rows, split_reference_guidance
+    return split_reference_guidance(messages, _guidance_rows(prepared, messages))[0]
 
 
 def _redecorate_prompt_cache_for_provider(

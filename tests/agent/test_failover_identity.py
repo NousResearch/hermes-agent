@@ -277,7 +277,7 @@ class TestPeelReferenceGuidanceRoundTrip:
         block = {"role": "user", "content": self._GUIDANCE}
         attached = _insert_guidance(copy.deepcopy(base), [(len(base), block)])
         assert attached != base, "attach must change the transcript"
-        return split_reference_guidance(attached, [self._GUIDANCE])[0]
+        return split_reference_guidance(attached, [(len(base), self._GUIDANCE)])[0]
 
 
     def test_list_part_shape(self):
@@ -304,5 +304,5 @@ class TestPeelReferenceGuidanceRoundTrip:
                 "content": [{"type": "text", "text": self._GUIDANCE}],
             },
         ]
-        peeled, _blocks = split_reference_guidance(messages, [self._GUIDANCE])
+        peeled, _blocks = split_reference_guidance(messages, [(len(messages) - 1, self._GUIDANCE)])
         assert peeled == messages[:-1]

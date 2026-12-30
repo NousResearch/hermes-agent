@@ -18,7 +18,7 @@ def test_guidance_never_mutates_the_user_turn_it_follows():
     attached = moa_loop._insert_guidance(messages, [(2, block)])
 
     assert attached == [*messages, block]
-    assert moa_loop.split_reference_guidance(attached, ["REFERENCE BLOCK"]) == (messages, [(2, block)])
+    assert moa_loop.split_reference_guidance(attached, [(2, "REFERENCE BLOCK")]) == (messages, [(2, block)])
 
 
 def test_prepared_aggregator_requests_share_a_byte_identical_prefix_across_iterations(monkeypatch):

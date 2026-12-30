@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.output_reservation import route_output_reservation as _compressor_max_tokens
-from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
+from agent.context_engine.host import _callable_tool_names, bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
     walk_init_fallback_chain)
@@ -1113,10 +1113,10 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
     # request: a caller that denylists memory while its default toolset still names it must not get
     # MEMORY.md loaded by an enabled-only check. (Cron agents now run with skip_memory=False and take the
     # normal path here.)
-    _memory_toolset_requested = "memory" not in (agent.disabled_toolsets or []) and (
-        "memory" in (agent.enabled_toolsets or [])  # a hidden prompt keeps a tool that `all` or a bundle offers
-        or (getattr(agent, "skip_memory_prompt", False) and "memory" in agent.valid_tool_names)
-    )
+    named = "memory" in (agent.enabled_toolsets or [])
+    _memory_toolset_requested = "memory" not in (agent.disabled_toolsets or []) and (named or (
+        # A hidden prompt keeps a tool that `all` or a bundle offers, without the automatic memory reviews below.
+        getattr(agent, "skip_memory_prompt", False) and "memory" in _callable_tool_names(agent)))
     if not skip_memory or _memory_toolset_requested:
         # Memory is optional — don't break agent init
         with suppress(Exception):
@@ -1132,7 +1132,7 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             # requested memory toolset still gets the store, exactly as with the gate off.
             if getattr(agent, "memory_agent_context", None) == "subagent" and not _memory_toolset_requested:
                 agent._memory_enabled = agent._user_profile_enabled = False
-            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10))
+            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10)) if named or not skip_memory else 0
             if agent._memory_enabled or agent._user_profile_enabled:
                 agent._memory_store = MemoryStore(
                     memory_char_limit=mem_config.get("memory_char_limit", 2200),

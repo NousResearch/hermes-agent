@@ -4,6 +4,7 @@ Real agent initialization, memory handler and prompt cache boundary run offline;
 the model client is a stub (no inference).
 """
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,7 +14,7 @@ from tests.agent.test_skip_memory_store import _FakeOpenAI
 from tools.memory_tool import memory_tool
 
 
-def _prepare_prompt(agent, text):
+def _prepare_turn(agent, text):
     from agent import conversation_loop as loop
     from agent.turn_context import build_turn_context
     return build_turn_context(
@@ -24,7 +25,11 @@ def _prepare_prompt(agent, text):
         summarize_user_message_for_log=loop._summarize_user_message_for_log,
         set_session_context=loop.set_session_context,
         set_current_write_origin=loop.set_current_write_origin,
-    ).active_system_prompt
+    )
+
+
+def _prepare_prompt(agent, text):
+    return _prepare_turn(agent, text).active_system_prompt
 
 
 @pytest.mark.parametrize("isolated", [False, True])
@@ -80,7 +85,6 @@ def test_review_fork_preserves_memory_prompt_gate(isolated):
 
 @pytest.mark.parametrize("isolated", [False, True])
 def test_memory_prompt_gate_leaves_provider_tools_available(monkeypatch, tmp_path, isolated):
-    from types import SimpleNamespace
     from agent.memory_manager_tools import inject_memory_provider_tools
     from agent.system_prompt import _memory_parts
 
@@ -121,5 +125,53 @@ def test_hidden_prompt_keeps_the_store_of_an_offered_memory_tool(monkeypatch, tm
             assert json.loads(memory_tool(action="add", target="memory", content="saved-from-bundle",
                                           store=agent._memory_store))["success"] is True
             assert "saved-from-bundle" in (tmp_path / "memories" / "MEMORY.md").read_text(encoding="utf-8")
+    finally:
+        agent.close()
+
+
+def _bundle_agent(monkeypatch, home, config, **kwargs):
+    (home / "memories").mkdir()
+    (home / "memories" / "MEMORY.md").write_text("bundle-sentinel\n", encoding="utf-8")
+    (home / "config.yaml").write_text(config, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr("agent.process_bootstrap.OpenAI", _FakeOpenAI)
+    return AIAgent(api_key="test-key", base_url="http://test", provider="openrouter", api_mode="chat_completions",
+                   max_iterations=1, quiet_mode=True, skip_context_files=True, **kwargs)
+
+
+@pytest.mark.parametrize("enabled,disabled,saves", [
+    (["hermes-cli"], None, True),
+    (None, None, True),
+    (["hermes-cli"], ["memory"], False),
+])
+def test_hidden_prompt_keeps_the_store_of_a_deferred_memory_tool(monkeypatch, tmp_path, enabled, disabled, saves):
+    """A memory tool the model reaches through ``tool_call`` saves like one it is offered directly."""
+    agent = _bundle_agent(monkeypatch, tmp_path, "tools:\n  tool_search:\n    enabled: 'on'\n    defer: [memory, todo_list]\n",
+                          skip_memory=True, skip_memory_prompt=True, enabled_toolsets=enabled, disabled_toolsets=disabled)
+    try:
+        assert "memory" not in agent.valid_tool_names and "tool_call" in agent.valid_tool_names
+        assert (agent._memory_store is not None) is saves
+        assert "bundle-sentinel" not in _prepare_prompt(agent, "probe")
+        call = SimpleNamespace(id="call-1", type="function", function=SimpleNamespace(
+            name="tool_call", arguments=json.dumps({"name": "memory", "arguments": {
+                "target": "memory", "operations": [{"action": "add", "content": "saved-through-the-bridge"}]}})))
+        agent._execute_tool_calls(SimpleNamespace(content="", tool_calls=[call]), [], "task-1")
+        assert ("saved-through-the-bridge" in (tmp_path / "memories" / "MEMORY.md").read_text(encoding="utf-8")) is saves
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("hidden,enabled,due", [
+    (True, ["hermes-cli"], False),
+    (True, None, False),
+    (True, ["memory"], True),  # named by the user: reviewed before the prompt setting existed, and still is
+    (False, ["hermes-cli"], True),
+])
+def test_a_store_kept_for_an_offered_tool_starts_no_automatic_review(monkeypatch, tmp_path, hidden, enabled, due):
+    agent = _bundle_agent(monkeypatch, tmp_path, "memory:\n  nudge_interval: 1\n",
+                          skip_memory=hidden, skip_memory_prompt=hidden, enabled_toolsets=enabled)
+    try:
+        assert agent._memory_store is not None
+        assert _prepare_turn(agent, "probe").should_review_memory is due
     finally:
         agent.close()

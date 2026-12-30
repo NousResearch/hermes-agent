@@ -1,10 +1,12 @@
 import { macOptionComposedText } from '@hermes/shared'
 import type { Terminal } from '@xterm/xterm'
 
+import { translateNow } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
 import { keybindHandled, keybindHandledAction } from '@/lib/keybinds/handled-keys'
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { notify } from '@/store/notifications'
 
 import { terminalClipboardIntent } from './clipboard'
 import { isMacPlatform } from './selection'
@@ -63,6 +65,31 @@ function handledAsSwitch(event: KeyboardEvent): boolean {
   return actionId !== undefined && SWITCHING_ACTION.test(actionId)
 }
 
+// How long after the chord a browser's paste event may still arrive.
+const NATIVE_PASTE_WAIT_MS = 500
+
+// A browser that refuses the chord's paste sends no event at all, so its absence
+// is the only sign: say how to paste instead of doing nothing.
+function watchNativePaste(host: HTMLElement): { expect: () => void; stop: () => void } {
+  let timer = 0
+
+  const stop = () => {
+    window.clearTimeout(timer)
+    host.removeEventListener('paste', stop, true)
+  }
+
+  const expectPaste = () => {
+    stop()
+    host.addEventListener('paste', stop, true)
+    timer = window.setTimeout(() => {
+      stop()
+      notify({ id: 'terminal-paste-refused', kind: 'info', message: translateNow('rightSidebar.terminalPasteRefused') })
+    }, NATIVE_PASTE_WAIT_MS)
+  }
+
+  return { expect: expectPaste, stop }
+}
+
 // Right-click menu, the focus-routed Ctrl/Cmd+R, and copy/paste chords. Paste
 // and ^R count as session activity. Returns the context-menu registration teardown.
 export function bindTerminalClipboard(
@@ -104,6 +131,8 @@ export function bindTerminalClipboard(
     }
   })
 
+  const nativePaste = watchNativePaste(host)
+
   // Copy/paste chords. Returning false stops xterm from also sending the key
   // to the PTY; every path that doesn't copy or paste returns true, so plain
   // Ctrl+C with no selection still interrupts the running process.
@@ -143,6 +172,8 @@ export function bindTerminalClipboard(
     // brackets it. Returning false keeps the chord itself off the PTY; the
     // paste listener in bindTerminalActivity records the activity.
     if (intent === 'paste' && isBrowserHostedDesktop()) {
+      nativePaste.expect()
+
       return false
     }
 
@@ -172,5 +203,8 @@ export function bindTerminalClipboard(
     return false
   })
 
-  return unregisterContextMenu
+  return () => {
+    nativePaste.stop()
+    unregisterContextMenu()
+  }
 }

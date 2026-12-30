@@ -301,7 +301,24 @@ def test_revert_restores_both_ends_of_a_staged_rename_and_preserves_recreated_so
     assert (repo / "a.txt").read_text(encoding="utf-8") == "recreated\n"
     assert _staged_names(repo) == []
 
+    # Hardlink and symlink recreated sources pointing at the destination must also be preserved.
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    _git(repo, "mv", "a.txt", "moved.txt")
+    (repo / "moved.txt").write_text("hardlinked-edit\n", encoding="utf-8")
+    os.link(repo / "moved.txt", repo / "a.txt")
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "hardlinked-edit\n"
+
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    _git(repo, "mv", "a.txt", "moved.txt")
+    (repo / "a.txt").symlink_to("moved.txt")
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").is_symlink()
+
     # On a case-sensitive filesystem, recreating a case-differing source must also be preserved.
+    (repo / "a.txt").unlink()
     _git(repo, "checkout", "HEAD", "--", "a.txt")
     _git(repo, "mv", "a.txt", "A.txt")
     if not (repo / "a.txt").exists():

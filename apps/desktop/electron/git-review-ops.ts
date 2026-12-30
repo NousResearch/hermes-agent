@@ -664,13 +664,18 @@ async function resolveStagedRenamesForRevert(
     try {
       const srcStat = await fs.lstat(srcPath)
 
-      try {
-        const destStat = await fs.lstat(destPath)
-        const sameInode = srcStat.dev === destStat.dev && srcStat.ino === destStat.ino && srcStat.ino !== 0
-
-        recreateProtected = !sameInode
-      } catch {
+      if (src.toLowerCase() !== dest.toLowerCase() || srcStat.isSymbolicLink()) {
         recreateProtected = true
+      } else {
+        try {
+          const destStat = await fs.lstat(destPath)
+          const sameEntry =
+            !destStat.isSymbolicLink() && srcStat.dev === destStat.dev && srcStat.ino === destStat.ino && srcStat.ino !== 0
+
+          recreateProtected = !sameEntry
+        } catch {
+          recreateProtected = true
+        }
       }
     } catch {
       recreateProtected = false

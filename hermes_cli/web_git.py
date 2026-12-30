@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -450,13 +451,25 @@ def _resolve_staged_renames_for_revert(
     for dest, src in matched:
         src_path = top / src
         dest_path = top / dest
-        if not src_path.exists() and not src_path.is_symlink():
+        try:
+            src_st = os.lstat(src_path)
+        except OSError:
             recreate_protected = False
         else:
-            try:
-                recreate_protected = not os.path.samefile(src_path, dest_path)
-            except OSError:
+            if src.lower() != dest.lower() or stat.S_ISLNK(src_st.st_mode):
                 recreate_protected = True
+            else:
+                try:
+                    dest_st = os.lstat(dest_path)
+                    same_entry = (
+                        not stat.S_ISLNK(dest_st.st_mode)
+                        and src_st.st_dev == dest_st.st_dev
+                        and src_st.st_ino == dest_st.st_ino
+                        and src_st.st_ino != 0
+                    )
+                    recreate_protected = not same_entry
+                except OSError:
+                    recreate_protected = True
         out.append((src, recreate_protected))
     return out
 

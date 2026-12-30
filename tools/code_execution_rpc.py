@@ -23,7 +23,6 @@ from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from agent.tool_dispatch_helpers import classify_admission
-from agent.tool_executor import _MAX_TOOL_WORKERS
 from tools.builtin.files.tracking import programmatic_file_read
 from tools.context import CallIds, outside_script_stop, propagate_context_to_thread
 from tools.registry import tool_error
@@ -229,6 +228,9 @@ def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: lis
     (``stop_event`` set: timeout, interrupt), queued calls are refused instead of started, so
     a write behind a slow read never lands after the caller reported the cell over. Inspired by
     Perplexity Agent API Code Mode, where one program fans tool calls out with ``Promise.all``."""
+    # health: allow PLC0415 -- tool discovery imports this module; the tool executor loads with the first turn
+    from agent.tool_executor import _MAX_TOOL_WORKERS
+
     if not isinstance(calls, list) or not calls:
         return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
     requests = [c if isinstance(c, dict) else {} for c in calls]

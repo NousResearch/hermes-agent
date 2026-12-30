@@ -523,6 +523,100 @@ def test_a_file_someone_else_owns_is_written_where_the_folder_allows_it(tmp_path
         assert "chmod" not in result.error  # only the owner can do that
 
 
+def _link_patch(ops, middle="", old="old"):
+    return ops.patch_v4a("*** Begin Patch\n*** Update File: open.txt\n@@\n-old\n+new\n"
+                         f"{middle}*** Move File: a/link -> b/link\n*** Update File: b/link\n@@\n-{old}\n+new\n"
+                         "*** End Patch")
+
+
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """``a/link`` and, once moved, ``b/link`` each point to the ``target`` beside them."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1")
+    root = tmp_path / "root"
+    for name in ("a", "b"):
+        (root / name).mkdir(parents=True)
+        (root / name / "target").write_text("old\n", encoding="utf-8")
+    (root / "open.txt").write_text("old\n", encoding="utf-8")
+    (root / "a/link").symlink_to("target")
+    (tmp_path / "alias").symlink_to(root)  # the session may sit in a symlinked folder
+    cwd = str(tmp_path / "alias")
+    monkeypatch.chdir(cwd)
+    return root, ShellFileOperations(LocalEnvironment(cwd=cwd), cwd=cwd)
+
+
+def _texts(root):
+    return {name: (root / name).read_text(encoding="utf-8").strip()
+            for name in ("open.txt", "a/target", "b/target") if (root / name).exists()}
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("case", ["read-only", "other-text", "missing", "outside-root"])
+def test_a_patch_moving_a_relative_link_is_refused_whole(linked, monkeypatch, case):
+    """The check read the file the link reached before the move, so the edit failed with half the patch on disk."""
+    if case == "read-only" and os.geteuid() == 0:
+        pytest.skip("root may write any file")
+    root, ops = linked
+    target = root / "b/target"
+    if case == "read-only":
+        target.chmod(0o444)
+    elif case == "other-text":
+        target.write_text("something else\n", encoding="utf-8")
+    elif case == "missing":
+        target.unlink()
+    else:  # from b/ the link leaves the only folder the user lets the agent write
+        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(root))
+        outside = root.parent / "outside"
+        outside.mkdir()
+        (outside / "target").write_text("old\n", encoding="utf-8")
+        (root / "a/x").mkdir()
+        (root / "a/x/target").write_text("old\n", encoding="utf-8")
+        (root / "b/x").symlink_to(outside)
+        (root / "a/link").unlink()
+        (root / "a/link").symlink_to("x/target")
+    before = _texts(root)
+    result = _link_patch(ops)
+    assert "no files were modified" in (result.error or ""), result.error
+    assert _texts(root) == before and (root / "a/link").is_symlink()
+    if case == "read-only":
+        assert f"{target} is marked read-only" in result.error and "chmod u+w" in result.error
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("middle, old, expected", [
+    ("", "old", {"open.txt": "new", "a/target": "old", "b/target": "new"}),
+    ("*** Update File: b/target\n@@\n-old\n+mid\n", "mid", {"open.txt": "new", "a/target": "old", "b/target": "new"}),
+    ("*** Delete File: b/target\n*** Move File: a/target -> b/target\n", "old", {"open.txt": "new", "b/target": "new"}),
+    ("*** Update File: {alias}/b/target\n@@\n-old\n+mid\n", "mid",
+     {"open.txt": "new", "a/target": "old", "b/target": "new"}),
+], ids=["read-only-source", "target-edited-first", "target-moved-along", "target-named-through-a-linked-folder"])
+def test_a_patch_moving_a_relative_link_is_applied_whole(linked, middle, old, expected):
+    root, ops = linked
+    if not middle:
+        (root / "a/target").chmod(0o444)  # the file the link no longer reaches does not matter
+    result = _link_patch(ops, middle.replace("{alias}", str(root.parent / "alias")), old)
+    assert result.error is None and _texts(root) == expected
+    assert (root / "b/link").is_symlink() and not (root / "a/link").is_symlink()
+
+
+@pytest.mark.platforms("posix")
+def test_a_link_that_still_reaches_the_same_file_keeps_its_earlier_edit(linked):
+    root, ops = linked
+    result = ops.patch_v4a("*** Begin Patch\n*** Update File: a/link\n@@\n-old\n+mid\n"
+                           "*** Move File: a/link -> a/link2\n*** Update File: a/link2\n@@\n-mid\n+new\n*** End Patch")
+    assert result.error is None and _texts(root)["a/target"] == "new"
+
+
+@pytest.mark.platforms("posix")
+def test_a_new_file_at_a_moved_links_path_is_its_own_file(linked):
+    root, ops = linked
+    (root / "b/target").chmod(0o444)
+    result = ops.patch_v4a("*** Begin Patch\n*** Move File: a/link -> b/link\n*** Delete File: b/link\n"
+                           "*** Add File: b/link\n+old\n*** Update File: b/link\n@@\n-old\n+new\n*** End Patch")
+    assert result.error is None and (root / "b/link").read_text(encoding="utf-8").strip() == "new"
+    assert _texts(root)["b/target"] == "old"
+
+
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))

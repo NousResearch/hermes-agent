@@ -100,6 +100,16 @@ def write_refusal(path: str) -> Optional[str]:
     return None
 
 
+def moved_link_target(link: str, moved_to: str) -> Optional[str]:
+    """The file the symlink ``link`` reaches once it sits at ``moved_to``, or None when ``link`` is no symlink or
+    still reaches the same file. Relative link text is read from the folder that holds the link."""
+    if not os.path.islink(link):
+        return None
+    folder = os.path.realpath(os.path.dirname(moved_to))
+    target = os.path.realpath(os.path.join(folder, os.readlink(link)))
+    return None if target == os.path.realpath(link) else target
+
+
 def atomic_write(path: str, data: bytes) -> Optional[str]:
     """Replace ``path`` with ``data`` atomically; None on success, else an error message.
 
@@ -162,4 +172,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "probe", "read_capped", "sha256_of", "write_refusal"]
+__all__ = ["DIRECTORY_TARGET_ERROR", "READ_ONLY_TARGET_ERROR", "atomic_write", "moved_link_target", "probe", "read_capped", "sha256_of", "write_refusal"]

@@ -7,6 +7,7 @@ import contextlib
 import difflib
 import inspect
 import ntpath
+import os
 import posixpath
 import re
 from dataclasses import dataclass, field
@@ -259,7 +260,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
-    moved_from: dict = {}  # a moved file keeps its mode, so its writability is asked at the path it has on disk
+    moved_from: dict = {}  # new key -> the path on disk: a moved file keeps its mode, a moved link its text
 
     def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
         """(content, error, too_large): too_large means the file exists on disk but is past
@@ -292,11 +293,28 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             return "exists"
         return None if getattr(r, "not_found", False) else f"could not confirm the path is free — {r.error}"
 
+    def _edited_path(path: str) -> str:
+        """The path whose file an Update of ``path`` edits: a relative link this patch moved reaches another file
+        from its new folder. That file is named as the patch named it, if an earlier operation touched it."""
+        origin = moved_from.get(_overlay_key(path, file_ops))
+        link = _host_path(origin, file_ops) if origin else None
+        target = native.moved_link_target(link, _host_path(path, file_ops) or path) if link else None
+        if target is None:
+            return path
+        for key in (*pending_content, *removed_paths):
+            if os.path.join(os.path.realpath(os.path.dirname(key)), os.path.basename(key)) == target:
+                return key
+        return target
+
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
-        key = _overlay_key(op.file_path, file_ops)
-        on_disk = moved_from.get(key) or (None if key in pending_content else op.file_path)
-        simulated, read_err = _read(op.file_path)
+        path = _edited_path(op.file_path)
+        if path != op.file_path and (denied := file_ops.entry_write_denied(path, verb="Write")):
+            errors.append(denied)
+            return
+        key = _overlay_key(path, file_ops)
+        on_disk = moved_from.get(key) or (None if key in pending_content else path)
+        simulated, read_err = _read(path)
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
@@ -334,12 +352,13 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                     f"{op.file_path}: hunk {hunk_index} {label} not found"
                     + (f" — {match_error}" if match_error else "")
                     + _no_match_hint(match_error, search_pattern, simulated))
-        pending_content[_overlay_key(op.file_path, file_ops)] = simulated
+        pending_content[key] = simulated
 
     def _remove(path: str) -> None:
         key = _overlay_key(path, file_ops)
         removed_paths.add(key)
         pending_content.pop(key, None)
+        moved_from.pop(key, None)
 
     for op in operations:
         if op.operation == OperationType.UPDATE:

@@ -3,6 +3,8 @@ import type { NavigateFunction } from 'react-router'
 import { type ArtifactRecord, openArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { translateNow } from '@/i18n'
+import { resolveAgentHostPath } from '@/lib/agent-path'
+import { DesktopFileMissingError, type DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { type FileOrigin, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayFileWithFeedback, isArtifactFilePath } from '@/lib/media'
 import { $activeConnectionId } from '@/store/connections'
@@ -86,3 +88,22 @@ export const itemOrigin = (item: ArtifactRecord, chat: IndexedChat | undefined):
 /** Where this computer has the item's file when an agent on another machine made it here, else null. */
 export const filePathHere = async (path: string, origin: FileOrigin) =>
   origin.onUserDevice ? userDevicePath(path, origin) : null
+
+/** An agent in Docker names a path only its sandbox has; this computer reads it at its host path. */
+export async function readItemFile<T>(
+  path: string,
+  scope: DesktopFsSessionScope,
+  read: (path: string, scope: DesktopFsSessionScope) => Promise<T>
+): Promise<T> {
+  try {
+    return await read(path, scope)
+  } catch (error) {
+    const hostPath = error instanceof DesktopFileMissingError ? await resolveAgentHostPath(path, scope) : null
+
+    if (!hostPath) {
+      throw error
+    }
+
+    return read(hostPath, scope)
+  }
+}

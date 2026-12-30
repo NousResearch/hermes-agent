@@ -12,6 +12,8 @@ import { isTextFileItem, scanTextFiles, type TextScanProgress } from './library-
 interface TextScan extends TextScanProgress {
   owner: string
   phrase: string
+  /** The Library filters whose files this search read. */
+  scope: string
   status: 'done' | 'running' | 'stopped'
   /** Text files the Library listed when the search began. */
   total: number
@@ -30,31 +32,33 @@ export interface LibraryTextSearch {
 }
 
 /** Search inside the listed text files, only when `start` is called. Results live in memory and
- *  belong to the phrase and machine they were asked for: changing either stops and hides them. */
+ *  belong to the phrase, machine and filters they were asked for: changing any stops and hides them. */
 export function useLibraryTextSearch(
   items: readonly ArtifactRecord[],
   chats: Record<string, IndexedChat>,
-  phrase: string
+  phrase: string,
+  scope = ''
 ): LibraryTextSearch {
   const owner = ownerKeyOf(useStore($activeConnectionId))
   const [scan, setScan] = useState<null | TextScan>(null)
   const running = useRef<AbortController | null>(null)
   const files = useMemo(() => items.filter(isTextFileItem), [items])
 
-  // Leaving the phrase, the machine or the page ends the search for good: coming back offers a new one.
+  // Leaving the phrase, the machine, the filters or the page ends the search for good: coming back
+  // offers a new one over what the list holds now.
   useEffect(
     () => () => {
       running.current?.abort()
       setScan(null)
     },
-    [owner, phrase]
+    [owner, phrase, scope]
   )
 
   // A chat on this computer is read through the window's connection, so stop as that changes,
   // before the next render.
   useEffect(() => $activeConnectionId.listen(() => running.current?.abort()), [])
 
-  const current = scan && scan.owner === owner && scan.phrase === phrase ? scan : null
+  const current = scan && scan.owner === owner && scan.phrase === phrase && scan.scope === scope ? scan : null
 
   const visible = useMemo(() => {
     const listed = new Set(items.map(item => item.id))
@@ -66,7 +70,16 @@ export function useLibraryTextSearch(
     running.current?.abort()
     const controller = new AbortController()
     running.current = controller
-    const base: TextScan = { done: 0, hits: [], owner, phrase, problems: [], status: 'running', total: files.length }
+    const base: TextScan = {
+      done: 0,
+      hits: [],
+      owner,
+      phrase,
+      problems: [],
+      scope,
+      status: 'running',
+      total: files.length
+    }
     setScan(base)
     void scanTextFiles({
       chats,

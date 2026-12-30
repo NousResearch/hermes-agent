@@ -10,7 +10,7 @@ import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { chatOfItem, filePathHere, itemOrigin, itemOwner } from './library-actions'
+import { chatOfItem, filePathHere, itemOrigin, itemOwner, readItemFile } from './library-actions'
 
 /** One search reads at most this many files, newest first... */
 export const MAX_FILES = 200
@@ -89,25 +89,30 @@ export function findExcerpt(text: string, pattern: RegExp): null | TextExcerpt {
 
 type FileOutcome = { chars: number; excerpt?: TextExcerpt; reason?: TextProblemReason }
 
-/** The item's text, the way its preview reads it: from this computer when an agent on another
- *  machine made the file here, else through the machine and agent that own its chat. */
-async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
-  const path = filePathFromMediaPath(item.value)
-  const here = await filePathHere(path, itemOrigin(item, chat))
-
-  if (!here) {
-    const owner = itemOwner(chat) ?? { profile: chat?.profile ?? item.profile }
-
-    return readDesktopFileText(path, { owner, sessionId: item.sessionId }, { automatic: true })
-  }
-
-  const result = await window.hermesDesktop.readFileText(here, { automatic: true })
+/** This computer's answer to a read, with the absence its preview reader expects. */
+async function readHere(path: string) {
+  const result = await window.hermesDesktop.readFileText(path, { automatic: true })
 
   if (isReadFileErrorResult(result)) {
     throw new DesktopFileMissingError(result)
   }
 
   return result
+}
+
+/** The text of the file, read as its preview reads it: on this machine when the copy is here, else
+ * through the machine and chat it belongs to, and again at a sandbox file's own path on this disk. */
+async function readItemText(item: ArtifactRecord, chat: IndexedChat | undefined) {
+  const path = filePathFromMediaPath(item.value)
+  const here = await filePathHere(path, itemOrigin(item, chat))
+  const owner = itemOwner(chat) ?? { profile: chat?.profile ?? item.profile }
+  const scope = { owner, sessionId: item.sessionId }
+
+  return here
+    ? readItemFile(here, scope, readHere)
+    : readItemFile(path, scope, (readPath, readScope) =>
+        readDesktopFileText(readPath, readScope, { automatic: true })
+      )
 }
 
 async function searchFile(item: ArtifactRecord, chat: IndexedChat | undefined, pattern: RegExp): Promise<FileOutcome> {

@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { HermesReadFileErrorResult, HermesReadFileTextResult } from '@/global'
-import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
   DesktopFileMissingError,
   type DesktopFsSessionScope,
@@ -21,7 +20,7 @@ import { filePathFromMediaPath, mediaStreamUrl, resolveMediaPlaybackSrc } from '
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
-import { filePathHere, itemOrigin, itemOwner } from './library-actions'
+import { filePathHere, itemOrigin, itemOwner, readItemFile } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 import { parseDelimited } from './library-delimited'
 import type { FilePreviewKind } from './library-file-kind'
@@ -68,21 +67,6 @@ function useItemOrigin({ chat, item }: Pick<FileBodyProps, 'chat' | 'item'>): Fi
   const { connectionId, onUserDevice, sessionId } = itemOrigin(item, chat)
 
   return useMemo(() => ({ connectionId, onUserDevice, sessionId }), [connectionId, onUserDevice, sessionId])
-}
-
-/** An agent in Docker names a path only its sandbox has; this computer reads it at its host path. */
-async function readItemFile<T>(path: string, scope: DesktopFsSessionScope, read: FileReader<T>['owner']): Promise<T> {
-  try {
-    return await read(path, scope)
-  } catch (error) {
-    const hostPath = error instanceof DesktopFileMissingError ? await resolveAgentHostPath(path, scope) : null
-
-    if (!hostPath) {
-      throw error
-    }
-
-    return read(hostPath, scope)
-  }
 }
 
 /** One read of the item's file: from this computer when the chat's agent, on another machine, made it

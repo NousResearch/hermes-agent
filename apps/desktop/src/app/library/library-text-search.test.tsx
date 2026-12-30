@@ -229,6 +229,62 @@ it('searches a file an agent on another machine wrote here on this computer', as
   expect(progress.at(-1)?.hits[0]?.excerpt.match).toBe('Cobalt')
 })
 
+it('reads a container path again at the host path this computer has it under', async () => {
+  const host = '/Users/me/.hermes/sandboxes/box/workspace/notes.md'
+  const readFileText = vi.fn(async (path: string) =>
+    path === '/workspace/notes.md'
+      ? { error: 'missing', message: 'File read failed', ok: false }
+      : { path, text: 'Sailing notes' }
+  )
+  const api = vi.fn(async (request: { path: string }) => {
+    if (request.path.startsWith('/api/fs/stat')) {
+      return { mtimeMs: 1, path: host }
+    }
+
+    throw new Error(`unexpected ${request.path}`)
+  })
+
+  vi.stubGlobal('hermesDesktop', { api, getConnection: vi.fn(async () => ({ mode: 'local' })), readFileText })
+  $connection.set({ connectionId: 'local', mode: 'local' } as never)
+
+  const item: ArtifactRecord = {
+    href: '',
+    id: 'notes',
+    kind: 'file',
+    label: 'notes.md',
+    profile: 'design',
+    sessionId: 'art',
+    sessionTitle: 'Moodboard',
+    timestamp: 1,
+    value: '/workspace/notes.md'
+  }
+  const chat: IndexedChat = {
+    connectionId: 'local',
+    items: [],
+    key: 'local:design:art',
+    lastActive: 10,
+    marker: null,
+    profile: 'design',
+    sessionId: 'art',
+    title: 'Moodboard',
+    updatedAt: 0
+  }
+
+  const progress: TextScanProgress[] = []
+  await scanTextFiles({
+    chats: { [chat.key]: chat },
+    files: [item],
+    onProgress: next => progress.push(next),
+    phrase: 'sailing',
+    signal: new AbortController().signal
+  })
+
+  // The sandbox path is not on this disk; its file is, where the gateway maps it.
+  expect(readFileText).toHaveBeenNthCalledWith(1, '/workspace/notes.md', { automatic: true })
+  expect(readFileText).toHaveBeenNthCalledWith(2, host, { automatic: true })
+  expect(progress.at(-1)?.hits[0]?.excerpt.match).toBe('Sailing')
+})
+
 it('quotes the passage around a match without splitting an emoji', () => {
   const excerpt = findExcerpt(`${'🌲'.repeat(80)}x a.b ${'🌲'.repeat(80)}`, phrasePattern('A.B'))
 

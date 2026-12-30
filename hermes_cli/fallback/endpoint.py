@@ -8,11 +8,12 @@ from typing import Any
 
 from agent.auxiliary_client import (
     _EXPLICIT_PROVIDER_BRANCHES,
+    _LOCAL_SERVER_ALIASES,
     _normalize_aux_provider,
     _resolve_moa_aggregator,
 )
 from agent.model_metadata import _infer_provider_from_url
-from hermes_cli.auth import PROVIDER_REGISTRY
+from hermes_cli.auth import PROVIDER_REGISTRY, has_usable_secret
 from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
 from hermes_cli.models_catalog_static import provider_group_for_slug
 from hermes_cli.runtime_provider import _loopback_hostname
@@ -54,32 +55,63 @@ def _same_vendor(names: set[str], hosts: set[str], owners: set[str], host: str) 
                 or host.split(".")[-2:] in [own.split(".")[-2:] for own in hosts if own])
 
 
+def _has_credential(named: dict[str, Any]) -> bool:
+    """Whether the config gives this ``providers:`` entry a credential; the customary ``api_key: ollama`` is none."""
+    key = str(named.get("api_key") or "")
+    return bool(has_usable_secret(key) and key.lower() not in _LOCAL_SERVER_ALIASES
+                or any(named.get(k) for k in ("key_env", "key_cmd", "extra_headers")))
+
+
+def _named(name: str) -> dict[str, Any] | str | None:
+    """The ``providers:`` entry ``name`` selects. ``custom`` for a local server's name (``ollama``, ``vllm``, ...) whose
+    entry has no credential: with no key to protect, the name still only stands for the fallback entry's URL."""
+    named = _get_named_custom_provider(name, resolve_credentials=False)
+    return "custom" if named and _normalize_aux_provider(name) == "custom" and not _has_credential(named) else named
+
+
+def _client_pick(name: str, model: Any) -> dict[str, Any] | str:
+    """The ``providers:`` entry or built-in whose key ``resolve_provider_client`` uses for ``name``, by its own lookup
+    order: ``main`` is the active provider, a MoA preset its aggregator, and a built-in with a branch there is never
+    replaced by an entry, but a local server's name is."""
+    routed = _normalize_aux_provider(name)
+    if routed == "moa" and (aggregator := _resolve_moa_aggregator(model)[0]):
+        name = aggregator.strip().lower()
+        routed = _normalize_aux_provider(name)
+    if routed not in _EXPLICIT_PROVIDER_BRANCHES or name.removeprefix("custom:") in _LOCAL_SERVER_ALIASES:
+        return _named(name) or _named(routed) or routed
+    return routed
+
+
+def _session_start_pick(name: str, _model: Any) -> dict[str, Any] | str:
+    """The same for ``resolve_runtime_provider``; "" when it refuses the name, when the name only stands for the URL, and
+    for a MoA preset, which has no key of its own there. ``custom:<local server>`` does run on the entry of that name, but
+    the client pick already counts it. The exceptions are ``custom:local`` and ``custom:custom``: the client resolver never
+    finds their entry, and without the URL it would move a turn to whichever provider has a key, so the URL is kept."""
+    routed, by_entry = _normalize_aux_provider(name), name in ("main", "custom:main")
+    if name == "moa" or (routed == "custom" and not by_entry):
+        return ""
+    return _named(name) or ("" if by_entry or name.startswith("custom:") else routed)
+
+
 def _key_providers(entry: dict[str, Any], stock: set[tuple[str, str]]) -> list[tuple[set[str], set[str]]]:
     """``(registered names, hosts)`` of every provider whose stored key the entry can run on, none when its name only
-    stands for its URL. ``main`` is the active main provider and a MoA preset is its aggregator. A ``providers:`` entry
-    of the same name wins, but the client resolver passes it over for a MoA preset and for a built-in it has a branch
-    for, while session start still runs on it: then both count."""
-    found, name = [], entry.get("provider")
-    for _ in range(4):  # the longest chain: main, a preset, its aggregator main, the active provider
-        name = str(name or "").strip().lower()
-        routed, bare = _normalize_aux_provider(name), name.removeprefix("custom:")
-        if routed == "custom" and bare != "main":
-            break
-        named = _get_named_custom_provider(name, resolve_credentials=False)
-        if not named and name.startswith("custom:"):  # the client resolver's second lookup; session start has none
-            named = _get_named_custom_provider(routed, resolve_credentials=False)
-        if named:
-            found.append((_serving(named["base_url"], stock), {base_url_hostname(named["base_url"])}))
-            if routed != "moa" and routed not in _EXPLICIT_PROVIDER_BRANCHES:
-                break
-        if bare == "main":
-            name = routed
-        elif routed == "moa":
-            name = _resolve_moa_aggregator(entry.get("model"))[0]
+    stands for its URL. Session start and the client resolver can pick different providers for one name: both count."""
+    found, name = [], str(entry.get("provider") or "").strip().lower()
+    for pick in (_client_pick, _session_start_pick):
+        try:
+            provider = pick(name, entry.get("model"))
+        except Exception:  # health: allow BLE001 -- the resolver fails on this broken config too, so it sends no key
+            logger.debug("Could not resolve the %s fallback entry", name, exc_info=True)
+            continue
+        if isinstance(provider, str):
+            hosts = {stock_host for stock_name, stock_host in stock if stock_name == provider}
+            if hosts and provider != "custom":
+                found.append(({provider}, hosts))
         else:
-            if hosts := {stock_host for stock_name, stock_host in stock if stock_name == routed}:
-                found.append(({routed}, hosts))
-            break
+            try:
+                found.append((_serving(provider["base_url"], stock), {base_url_hostname(provider["base_url"])}))
+            except ValueError:  # the entry's URL would still be used with this provider's key: no host suits it
+                found.append((set(), set()))
     return found
 
 
@@ -95,10 +127,10 @@ def _judge(entry: dict[str, Any]) -> str:
 def _other_provider_host(entry: dict[str, Any]) -> str:
     """The host of ``entry``'s ``base_url`` when the entry has no key of its own and the host is a registered
     provider's of another vendor, else "". A proxy, relay or local server is never judged, nor is an entry whose
-    provider is only a name for its URL (``custom``, a local server, a bare ``openai``)."""
+    provider is only a name for its URL (``custom``, a bare ``openai``, a local server whose entry has no key)."""
     try:
         return _judge(entry)
-    except Exception:  # health: allow BLE001 -- broken config or an unreadable key_env fails this entry when it resolves, not the chain
+    except Exception:  # health: allow BLE001 -- a malformed URL or an unreadable key_env fails this entry when it resolves, not the chain
         logger.debug("Could not judge the base_url of the %s fallback entry", entry.get("provider"), exc_info=True)
         return ""
 

@@ -72,8 +72,7 @@ KEPT = [
     ("custom:vllm", OPENROUTER),
     ("custom:local", OPENROUTER),
     ("work-qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
-    ("glm", "https://open.bigmodel.cn/api/paas/v4"),  # an alias of a built-in that an entry replaces
-    ("ollama", "https://ollama.com/v1"),  # although the test config has an entry of that name
+    ("ollama", "https://ollama.com/v1"),  # the entry of that name in the test config has no key to send
 ]
 
 
@@ -179,6 +178,100 @@ def test_an_alias_is_followed_to_the_provider_the_client_resolver_ends_on(name, 
     url = "https://api.z.ai/api/paas/v4" if name == "custom:glm" else OPENROUTER
     key, bound = _mid_turn(_entry(name, url))
     assert bound != url and key == ("tok-TEST-zai-relay" if name == "custom:glm" else "tok-TEST-kimi")
+
+
+KEYED = {"base_url": RELAY, "api_key": "tok-TEST-named"}
+
+
+@pytest.mark.parametrize("prefix", ["", "custom:"])
+@pytest.mark.parametrize("name,entry_name", [
+    ("ollama", "ollama"), ("vllm", "vllm"), ("llamacpp", "llamacpp"), ("vllm", "custom"), ("glm", "zai")])
+def test_an_entry_reached_through_a_local_server_name_or_an_alias_keeps_its_key(prefix, name, entry_name, _home):
+    config = {"providers": {entry_name: KEYED}}
+    _home(**config)
+    entry = _entry(prefix + name, "https://api.z.ai/api/paas/v4" if name == "glm" else OPENROUTER)
+    assert _mid_turn(entry) == _agent_init(entry) == ("tok-TEST-named", RELAY)
+    assert _auxiliary(_home, entry, **config) == ("tok-TEST-named", RELAY)
+
+
+@pytest.mark.parametrize("credential", [{"key_env": "ENTRY_KEY"}, {"key_cmd": "printf tok"}, {"extra_headers": {"X-Key": "tok-TEST"}}])
+def test_every_kind_of_credential_of_a_named_entry_counts(credential, _home):
+    _home(providers={"ollama": {"base_url": RELAY, **credential}})
+    assert "explicit_base_url" not in fallback_entry_runtime_kwargs(_entry("ollama", OPENROUTER))
+
+
+@pytest.mark.parametrize("own", [RELAY, "http://127.0.0.1:4000/v1"])
+@pytest.mark.parametrize("display", ["box", "Ollama"])
+@pytest.mark.parametrize("name", ["box", "custom:box"])
+def test_an_entry_of_any_other_name_counts_without_a_credential_in_the_config(name, display, own, _home):
+    """Its key can be in the credential pool, and a keyless server is still where the entry says it runs."""
+    _home(providers={"box": {"base_url": own, "name": display}})
+    entry = _entry(name, OPENROUTER)
+    assert _session_start(entry) == _mid_turn(entry) == ("no-key-required", own)
+
+
+@pytest.mark.parametrize("name,providers", [
+    ("ollama", {"ollama": {"base_url": "http://127.0.0.1:11434/v1", "api_key": "ollama"}}),
+    ("ollama", {"ollama": {"base_url": RELAY}, "custom": KEYED}), ("custom", {"custom": KEYED}), ("vllm", {}), ("custom:ollama", {}),
+    ("custom:local", {"local": KEYED})])  # without the URL, a switch during a turn would not find that entry
+def test_a_name_that_only_stands_for_its_url_follows_it(name, providers, _home):
+    _home(providers=providers)
+    url = "https://ollama.com/v1"
+    assert fallback_entry_runtime_kwargs(_entry(name, url))["explicit_base_url"] == url
+
+
+EU = "https://eu.openrouter.ai/api/v1"
+
+
+@pytest.mark.parametrize("url,own", [(EU, EU), (DEEPSEEK, OPENROUTER)])
+def test_an_entry_no_resolver_picks_does_not_cost_main_or_moa_its_region(url, own, _home):
+    """``main`` and a MoA preset end on the built-in OpenRouter, whatever ``providers.openrouter`` or ``.moa`` is."""
+    model = {"provider": "openrouter", "default": "vendor/model-1"}
+    _home(providers={"openrouter": KEYED}, model=model)
+    assert _mid_turn(_entry("main", url)) == ("tok-TEST-openrouter", own)
+    preset = {"reference_models": [{"provider": "openrouter", "model": "m"}], "aggregator": {"provider": "openrouter", "model": "m"}}
+    config = {"providers": {"openrouter": KEYED, "moa": KEYED}, "model": model, "moa": {"presets": {"team": preset}}}
+    assert _auxiliary(_home, _entry("moa", url, model="team"), **config) == ("tok-TEST-openrouter", own)
+
+
+@pytest.mark.parametrize("url,own", [(EU, EU), ("https://api.z.ai/api/paas/v4", OPENROUTER)])
+def test_an_alias_only_the_client_resolver_takes_is_judged_as_the_entry_it_ends_on(url, own, _home):
+    preset = {"reference_models": [{"provider": "deepseek", "model": "m"}], "aggregator": {"provider": "glm", "model": "m"}}
+    config = {"providers": {"zai": {**KEYED, "base_url": OPENROUTER}}, "moa": {"presets": {"team": preset}}}
+    for entry in (_entry("moa", url, model="team"), _entry("custom:glm", url)):
+        assert _auxiliary(_home, entry, **config) == ("tok-TEST-named", own)
+
+
+@pytest.mark.parametrize("broken", [8080, "http://[::1:8080/v1"])
+@pytest.mark.parametrize("name", ["openrouter", "custom:openrouter", "main"])
+def test_a_broken_entry_named_like_a_built_in_does_not_turn_the_rule_off(name, broken, _home):
+    """The client resolver never reads it for a built-in with a branch of its own."""
+    from agent.auxiliary_client import resolve_provider_client
+    from hermes_cli.fallback import own_endpoint_entry
+    config = {"providers": {"openrouter": {**KEYED, "base_url": broken}}, "model": {"provider": "openrouter", "default": "m"}}
+    _home(**config)
+    client, _model = resolve_provider_client(name, model="m", explicit_base_url=own_endpoint_entry(_entry(name, DEEPSEEK)).get("base_url"))
+    assert (client.api_key, str(client.base_url).rstrip("/")) == ("tok-TEST-openrouter", OPENROUTER)
+    if name == "main":  # under the built-in's own name, a base_url that is a number fails the entry before its client is built
+        assert _auxiliary(_home, _entry(name, DEEPSEEK), **config) == ("tok-TEST-openrouter", OPENROUTER)
+
+
+@pytest.mark.parametrize("name", ["4090", "custom:4090"])
+def test_an_entry_whose_key_yaml_reads_as_a_number_is_judged(name, _home):
+    _home(providers={4090: KEYED})
+    entry = _entry(name, OPENROUTER)
+    assert _session_start(entry) == _mid_turn(entry) == ("tok-TEST-named", RELAY)
+
+
+def test_a_preset_that_does_not_resolve_is_judged_as_the_entry_called_moa(_home):
+    _home(providers={"moa": KEYED})
+    assert "explicit_base_url" not in fallback_entry_runtime_kwargs(_entry("moa", OPENROUTER, model="unknown"))
+
+
+def test_a_named_entry_with_an_unreadable_url_does_not_lend_its_key_to_another_host(_home):
+    _home(providers={"relay": {**KEYED, "base_url": "http://[::1:8080/v1"}})
+    assert "explicit_base_url" not in fallback_entry_runtime_kwargs(_entry("relay", OPENROUTER))
+    assert _mid_turn(_entry("relay", OPENROUTER), _entry("deepseek", DEEPSEEK)) == ("tok-TEST-deepseek", DEEPSEEK)
 
 
 def test_custom_main_with_a_space_does_not_find_the_entry_called_main(_home):

@@ -1897,7 +1897,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "response_transformed": bool(result.get("response_transformed")),
                     "agent_persisted": _agent_persisted_flag(result, agent),
                 }
-            return {"final_response": final_response, **common,
+            return {"final_response": final_response, **common, "runtime_reply": True,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
         media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}

@@ -72,7 +72,7 @@ def _public_runtime_copy(result: dict, text: str) -> bool:
     the model wrote before the cut-off, and its summary at the iteration limit, stay the reply."""
     from agent.turn_failure_copy import kept_answer_text
 
-    return (any(result.get(key) for key in ("failed", "interrupted", "compression_deferred", "proxy_error"))
+    return (any(result.get(key) for key in ("failed", "interrupted", "compression_deferred", "proxy_error", "runtime_reply"))
             or bool(result.get("partial")) and not kept_answer_text(result)
             or text == "(empty)" or is_exhausted_empty_terminal(result, text) or _is_missing_summary(text))
 

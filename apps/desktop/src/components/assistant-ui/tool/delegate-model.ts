@@ -157,8 +157,9 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
 
     const fromHandle = handled.get(index)
     const entry = finished[index] ?? fromHandle?.entry
-    // A refused task has no summary; its reason is the only thing to show.
-    const summary = entry ? field(entry, 'summary') || (fromHandle?.refused ? field(entry, 'error') : '') : ''
+    // A task with no summary (refused, failed, timed out) shows its error instead, before any missed-steer
+    // note — the completion notice's order, so the note never reads as the failure's reason.
+    const summary = entry ? field(entry, 'summary') || field(entry, 'error') : ''
     const missed = entry ? missedSteerNote(entry) : ''
 
     return {

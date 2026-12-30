@@ -1112,9 +1112,10 @@ def _compress_context_via_codex_app_server(
     from agent.compaction.ui.telemetry import _emit_bypassed_attempt_telemetry
     from agent.context_engine import ContextEngine  # the pre-package flat module defines it too
     from agent.compaction.conversation_compression import (
-        COMPACTION_STATUS, _CompressionActivityHeartbeat, _emit_compaction_done, _existing_system_prompt,
-        _reset_read_dedup_caches, _swallow,
+        COMPACTION_STATUS, _emit_compaction_done, _existing_system_prompt, _swallow,
     )
+    from agent.compaction.persistence.locks import _CompressionActivityHeartbeat
+    from agent.tool_guardrails import _reset_read_dedup_caches
     from agent.session_activity import compaction_persists_session_activity
 
     def _record(commit_status: str, failure_class: Optional[str], method: str = "none") -> None:

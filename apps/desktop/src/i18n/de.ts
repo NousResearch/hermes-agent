@@ -667,7 +667,8 @@ export const deOverrides = {
       profiles: 'Profile',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Ansicht'
+      view: 'Ansicht',
+      editor: 'Dateieditor (feste Tasten)'
     },
     actions: {
       'keybinds.openPanel': 'Tastaturkürzel öffnen',
@@ -777,7 +778,16 @@ export const deOverrides = {
       'composer.slash': 'Slash-Befehlspalette',
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
-      'composer.cancel': 'Popover schließen · Lauf abbrechen'
+      'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'editor.save': 'Datei speichern',
+      'editor.comment': 'Zeilen ein-/auskommentieren',
+      'editor.indent': 'Zeilen einrücken',
+      'editor.outdent': 'Zeilen ausrücken',
+      'editor.moveLine': 'Zeile nach oben / unten verschieben',
+      'editor.deleteLine': 'Zeile löschen',
+      'editor.undo': 'Rückgängig',
+      'editor.redo': 'Wiederholen',
+      'editor.cancel': 'Bearbeitung abbrechen'
     }
   },
   findInPage: {
@@ -5327,6 +5337,9 @@ export const deOverrides = {
     diskChangedTitle: 'Datei auf der Festplatte geändert',
     diskChangedBody:
       'Diese Datei wurde geändert, seit Sie sie geöffnet haben. Mit Ihrer Version überschreiben oder Ihre Änderungen verwerfen und neu laden?',
+    diskChangedKeepBoth:
+      'Hermes oder ein anderes Programm hat diese Datei geändert, während Sie sie bearbeitet haben. Die Änderungen liegen an verschiedenen Stellen, daher können beide behalten werden.',
+    keepBoth: 'Beide behalten',
     overwrite: 'Überschreiben',
     discardReload: 'Verwerfen & neu laden',
     console: {

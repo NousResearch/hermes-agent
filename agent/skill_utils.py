@@ -450,7 +450,11 @@ def get_external_skills_dirs() -> list[Path]:
     local_skills = get_skills_dir().resolve()
     result: list[Path] = []
     for entry in entries:
-        p = entry.resolve()
+        try:
+            p = entry.resolve()
+        except OSError:  # e.g. WinError 448: a link this process may not follow
+            logger.debug("Skipping unreadable external skills dir %s", entry, exc_info=True)
+            continue
         if p == local_skills or p in result:
             continue
         if p.is_dir():
@@ -1158,9 +1162,15 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 continue
             child = os.path.join(root, entry.name)
             if _is_redirect(entry):
-                if real_root is None:
-                    real_root = os.path.normcase(os.path.realpath(root))
-                real_child = os.path.normcase(os.path.realpath(child))
+                try:
+                    if real_root is None:
+                        real_root = os.path.normcase(os.path.realpath(root))
+                    real_child = os.path.normcase(os.path.realpath(child))
+                except OSError:
+                    # A link this process cannot traverse (e.g. WinError 448 untrusted
+                    # mount point) must skip just that subtree, never abort the walk.
+                    logger.debug("Skipping unreadable skill link %s", child, exc_info=True)
+                    continue
                 check = chain if real_root in chain else (*chain, real_root)
                 if any(_is_ancestor_or_same(real_child, anc) for anc in check):
                     continue

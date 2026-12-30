@@ -1,0 +1,72 @@
+"""The hardline floor covers every real raw-disk write, and nothing else: it cannot be approved.
+
+Commands here are only classified, never run.
+"""
+
+import pytest
+
+from approval.gate import detect_dangerous_command, detect_hardline_command
+
+
+@pytest.mark.parametrize("command", [
+    "wipefs -af /dev/sda",
+    "env -i wipefs --all /dev/nvme0n1",
+    "timeout 5 /usr/sbin/blkdiscard /dev/sda",
+    "sgdisk -og /dev/sda",
+    "nice -n 10 sgdisk --zap-all /dev/sda",
+    "shred -n 1 -z '/dev/sda'",
+    "mke2fs -t ext4 /dev/sda1",
+    "mkswap -L swap /dev/mapper/vg-swap",
+    "mke2fs /dev/ubuntu-vg/ubuntu-lv",
+    "dd if=/dev/zero of=/dev/vg0/root",
+    "wipefs --al /dev/sda",
+    "newfs_hfs /dev/disk2",
+    "diskutil quiet eraseDisk JHFS+ X disk0",
+    "dd if=x.iso of=/dev/rdisk4 bs=1m",
+    'dd if=x.iso of="/dev/sda"',
+    'cat x > "/dev/disk0"',
+    "cat x >| /tmp/../dev/dm-0",
+    "bash -c 'cat x > /dev/disk/by-id/ata-Samsung'",
+    "ls; if true; then wipefs -a /dev/sda; fi",
+])
+def test_raw_disk_writes_are_refused(command):
+    assert detect_hardline_command(command)[0] is True
+
+
+@pytest.mark.parametrize("command", [
+    "wipefs /dev/sda",
+    "wipefs -an /dev/sda",
+    "wipefs -a --no-a /dev/sda",
+    "shred --random-source /dev/sda notes.txt",
+    "shred -u /dev/shm/key",
+    "dd if=/dev/zero of=/dev/shm/x",
+    "sgdisk --pretend -Z /dev/sda",
+    "sgdisk -p /dev/nvme0n1",
+    "blkdiscard --help /dev/sda",
+    "shred -u ~/dev/sdk/token.json # not /dev/sda",
+    "mke2fs -n /dev/sda1",
+    "mke2fs -t ext4 disk.img",
+    "mkswap /dev/loop0",
+    "newfs_hfs -N /dev/disk2",
+    "diskutil info disk0",
+    "diskutil eraseVolume HFS+ RAMDisk $(hdiutil attach -nomount ram://4096)",
+    "dd if=/dev/disk0 of=backup.img",
+    "cp /dev/nvme0n1 backup.img",
+    "smartctl -a /dev/nvme0n1 | tee smart.txt",
+    "command -v wipefs -a /dev/sda",
+    'echo "wipefs -a /dev/sda; cat x > /dev/disk0"',
+    'echo hello \\> "/dev/disk0"',
+    "git commit -m 'refuse wipefs -a /dev/sda\nwipefs -a /dev/sda'",
+    "cat > docs/ssh/notes.md <<'EOF' # bash\nwipefs -a /dev/sda\ncat x > /dev/disk0\nEOF",
+    "git commit -F - <<'EOF' && ssh host deploy\nrefuse this:\nwipefs -a /dev/sda\nEOF",
+])
+def test_reads_rehearsals_images_and_text_still_run(command):
+    assert detect_hardline_command(command)[0] is False
+    if not command.startswith("dd "):  # `dd if=` prompts, as before
+        assert detect_dangerous_command(command)[0] is False
+
+
+def test_copying_onto_a_disk_asks_like_dev_sd():
+    for command in ("cp x.img /dev/nvme0n1", "tee /dev/disk4 < x.img"):
+        assert detect_hardline_command(command)[0] is False
+        assert detect_dangerous_command(command)[0] is True

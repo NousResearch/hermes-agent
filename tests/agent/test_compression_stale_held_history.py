@@ -292,7 +292,8 @@ def test_the_committed_history_is_taken_only_when_every_row_of_the_turn_is_in_it
         elif case == "another-writers-row":
             seed_messages(store, sid, {"role": "assistant", "content": "a mirrored delivery"})
         refused = StoreContention("busy") if case == "unreadable-store" else None
-        with patch.object(type(store.messages), "read_conversation", side_effect=refused) if refused else nullcontext():
+        with patch.object(type(store.messages), "read_conversation", side_effect=refused) if refused else nullcontext(), \
+                patch("agent.compaction.conversation_compression._reset_read_dedup_caches") as forget_reads:
             returned, _ = agent._compress_context(held, "sys", approx_tokens=80_000, trigger="post_tool")
         lock = store.coordination.get_compression_lock_holder(session_id=sid)
         [summary_uid] = [row["message_uid"] for row in transcript_rows(store, sid) if row.get("_compressed_summary")]
@@ -302,8 +303,10 @@ def test_the_committed_history_is_taken_only_when_every_row_of_the_turn_is_in_it
 
     assert lock is None and (summary_uid == held[20]["message_uid"]) is (case == "merged-summary")
     if case != "accounted-for":
-        assert returned is held
+        assert returned is held and not forget_reads.called
         return
+    # The reads the commit summarized away are gone from the history: a reread must return the content again.
+    assert forget_reads.call_count == 1 and forget_reads.call_args.kwargs["messages"] is returned
     assert len(returned) < len(held) and any("FIRST SUMMARY" in str(m["content"]) for m in returned)
     assert returned[-1]["content"] == held[-1]["content"]
     assert returned[-1]["_row_id"] == transcript_rows(store, sid)[-1]["id"]

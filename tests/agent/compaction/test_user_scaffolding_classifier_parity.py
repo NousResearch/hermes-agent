@@ -23,9 +23,11 @@ _RUNTIME_SEEDS = (
     turns._LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
     turns._LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX + "(write_file) was too large",
     _get_continuation_prompt(True, ["write_file"]),
-    # Older tail wordings: recognized while the bracket closes the whole text.
+    # Older tail wordings: recognized while the bracket closes the whole text, or is never closed.
     "[System: Your previous response was truncated. Please continue.]",
     "[System: The previous response was cut off by the provider. Resume the task.]",
+    "[System: Your previous response was truncated. Continue.",
+    "[System: The previous response was cut off",
     turns._CODEX_INCOMPLETE_NUDGE,
     turns._CODEX_ACK_CONTINUATION_NUDGE,
     turns._DEGENERATE_FINAL_NUDGE,
@@ -105,6 +107,8 @@ def test_a_merged_part_quoting_a_nudge_keeps_its_question() -> None:
     assert not any(_verdicts(row).values()), _verdicts(row)
 
 
-def test_an_unclosed_or_reopened_bracket_is_not_a_nudge() -> None:
-    for text in ("[System: The previous response was cut off, why [x]", "[System: Your previous response was truncated"):
+def test_text_after_the_closing_or_a_reopened_bracket_is_not_a_nudge() -> None:
+    for text in ("[System: The previous response was cut off, why [x]",
+                 "[System: Your previous response was truncated.] why?",
+                 "[System: Your previous response was truncated.]]"):
         assert not turns.is_runtime_user_text(text), text

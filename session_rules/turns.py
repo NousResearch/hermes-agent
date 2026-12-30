@@ -243,9 +243,10 @@ _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB = (
 # The dropped-tools variant interpolates tool names; matched by prefix.
 _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX = "[System: Your previous tool call "
 # A truncated/cut-off nudge in any tail wording (the three above and older ones): the whole text must be that
-# one bracketed block, so user words typed after a quoted nudge keep the row a person's turn.
+# one block — closed by its own ``]`` or, for a nudge persisted cut short, never closed — so user words typed
+# after a quoted nudge's ``]`` (or a reopened ``[``) keep the row a person's turn.
 LENGTH_CONTINUATION_NUDGE = re.compile(
-    r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]"
+    r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]?"
 )
 
 

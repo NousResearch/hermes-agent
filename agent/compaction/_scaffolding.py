@@ -42,7 +42,7 @@ try:
     from session_rules.turns import LENGTH_CONTINUATION_NUDGE
 except ImportError:  # a cached ``turns`` that matched only the current nudge wordings, exactly
     LENGTH_CONTINUATION_NUDGE = re.compile(
-        r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]"
+        r"\[System: (?:Your previous response was truncated|The previous response was cut off)[^\[\]]*\]?"
     )
 # Runtime openings a cached pre-provenance ``turns`` may not know; the current ``turns`` owns these markers.
 _PRE_PROVENANCE_RUNTIME_PREFIXES = (

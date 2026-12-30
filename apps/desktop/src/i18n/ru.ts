@@ -445,7 +445,17 @@ export const ruOverrides = {
   },
   findInPage: {
     next: 'Следующее вхождение',
-    previous: 'Предыдущее вхождение'
+    previous: 'Предыдущее вхождение',
+    find: 'Найти',
+    replaceWith: 'Заменить на',
+    replaceAll: 'Заменить все',
+    toggleReplace: 'Показать или скрыть замену',
+    matchCase: 'Учитывать регистр',
+    wholeWord: 'Слово целиком',
+    regularExpression: 'Регулярное выражение',
+    invalid: 'Ошибка',
+    goToLine: 'Перейти к строке (120 или 120:8)',
+    replacedMatches: 'Заменено вхождений: $'
   },
 
   language: {

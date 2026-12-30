@@ -760,7 +760,17 @@ export const en: Translations = {
 
   findInPage: {
     next: 'Next match',
-    previous: 'Previous match'
+    previous: 'Previous match',
+    find: 'Find',
+    replaceWith: 'Replace with',
+    replaceAll: 'Replace all',
+    toggleReplace: 'Show or hide replace',
+    matchCase: 'Match case',
+    wholeWord: 'Whole word',
+    regularExpression: 'Regular expression',
+    invalid: 'Invalid',
+    goToLine: 'Go to line (120 or 120:8)',
+    replacedMatches: 'Matches replaced: $'
   },
 
   language: {

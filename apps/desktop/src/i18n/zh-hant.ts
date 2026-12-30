@@ -63,6 +63,20 @@ export const zhHantOverrides = {
       'composer.dictate': '開始 / 停止語音聽寫'
     }
   },
+  findInPage: {
+    next: '下一個相符項目',
+    previous: '上一個相符項目',
+    find: '尋找',
+    replaceWith: '取代為',
+    replaceAll: '全部取代',
+    toggleReplace: '顯示或隱藏取代',
+    matchCase: '區分大小寫',
+    wholeWord: '全字拼寫須相符',
+    regularExpression: '正規表示式',
+    invalid: '無效',
+    goToLine: '前往行（120 或 120:8）',
+    replacedMatches: '已取代的相符項目：$'
+  },
   gatewayGroupOpen: {
     opening: '正在開啟群組聊天…',
     lookupFailed: "無法在閘道上查找此群組，請重試。",

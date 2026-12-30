@@ -796,7 +796,17 @@ export const esOverrides = {
   },
   findInPage: {
     next: 'Siguiente coincidencia',
-    previous: 'Coincidencia anterior'
+    previous: 'Coincidencia anterior',
+    find: 'Buscar',
+    replaceWith: 'Reemplazar por',
+    replaceAll: 'Reemplazar todo',
+    toggleReplace: 'Mostrar u ocultar reemplazo',
+    matchCase: 'Distinguir mayúsculas y minúsculas',
+    wholeWord: 'Palabra completa',
+    regularExpression: 'Expresión regular',
+    invalid: 'No válida',
+    goToLine: 'Ir a la línea (120 o 120:8)',
+    replacedMatches: 'Coincidencias reemplazadas: $'
   },
   language: {
     label: 'Idioma',

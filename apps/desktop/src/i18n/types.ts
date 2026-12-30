@@ -669,10 +669,21 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     actions: Record<string, string>
   }
 
-  // Find-in-page bar (⌘F). `close` reuses common.close.
+  // Find-in-page bar (⌘F) and the file editor's find panel. `close` and `replace` reuse common.*.
   findInPage: {
     next: string
     previous: string
+    find: string
+    replaceWith: string
+    replaceAll: string
+    toggleReplace: string
+    matchCase: string
+    wholeWord: string
+    regularExpression: string
+    invalid: string
+    goToLine: string
+    /** Spoken after a replace. CodeMirror fills `$` with the number. */
+    replacedMatches: string
   }
 
   language: {

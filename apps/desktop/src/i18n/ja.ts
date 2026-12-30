@@ -86,6 +86,20 @@ export const jaOverrides = {
       'composer.dictate': '音声入力を開始 / 停止'
     }
   },
+  findInPage: {
+    next: '次の一致',
+    previous: '前の一致',
+    find: '検索',
+    replaceWith: '置換後の文字列',
+    replaceAll: 'すべて置換',
+    toggleReplace: '置換の表示を切り替え',
+    matchCase: '大文字と小文字を区別',
+    wholeWord: '単語単位',
+    regularExpression: '正規表現',
+    invalid: '無効',
+    goToLine: '行へ移動（120 または 120:8）',
+    replacedMatches: '置換した一致: $'
+  },
   gatewayGroupOpen: {
     opening: 'グループチャットを開いています…',
     lookupFailed: "ゲートウェイでこのグループを検索できませんでした。もう一度お試しください。",

@@ -574,7 +574,17 @@ export const zhOverrides = {
 
   findInPage: {
     next: '下一个匹配',
-    previous: '上一个匹配'
+    previous: '上一个匹配',
+    find: '查找',
+    replaceWith: '替换为',
+    replaceAll: '全部替换',
+    toggleReplace: '显示或隐藏替换',
+    matchCase: '区分大小写',
+    wholeWord: '全字匹配',
+    regularExpression: '正则表达式',
+    invalid: '无效',
+    goToLine: '转到行（120 或 120:8）',
+    replacedMatches: '已替换的匹配项：$'
   },
 
   language: {

@@ -793,7 +793,17 @@ export const deOverrides = {
   },
   findInPage: {
     next: 'Nächster Treffer',
-    previous: 'Vorheriger Treffer'
+    previous: 'Vorheriger Treffer',
+    find: 'Suchen',
+    replaceWith: 'Ersetzen durch',
+    replaceAll: 'Alle ersetzen',
+    toggleReplace: 'Ersetzen ein- oder ausblenden',
+    matchCase: 'Groß-/Kleinschreibung beachten',
+    wholeWord: 'Ganzes Wort',
+    regularExpression: 'Regulärer Ausdruck',
+    invalid: 'Ungültig',
+    goToLine: 'Gehe zu Zeile (120 oder 120:8)',
+    replacedMatches: 'Ersetzte Treffer: $'
   },
   language: {
     label: 'Sprache',

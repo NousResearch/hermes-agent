@@ -703,8 +703,6 @@
   "externalOpenFailed.missing.title": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "externalOpenFailed.title": ["de","es","fr","ru"],
   "fileMenu.revealUnavailable": ["ar","ja","ru","zh","zh-hant"],
-  "findInPage.next": ["ar","ja","zh-hant"],
-  "findInPage.previous": ["ar","ja","zh-hant"],
   "freeTier.alreadySignedInBody": ["ar","ja","ru","zh-hant"],
   "freeTier.alreadySignedInHeading": ["ar","ja","ru","zh-hant"],
   "freeTier.begin": ["ar","ja","ru","zh-hant"],

@@ -793,7 +793,17 @@ export const frOverrides = {
   },
   findInPage: {
     next: 'Correspondance suivante',
-    previous: 'Correspondance précédente'
+    previous: 'Correspondance précédente',
+    find: 'Rechercher',
+    replaceWith: 'Remplacer par',
+    replaceAll: 'Tout remplacer',
+    toggleReplace: 'Afficher ou masquer le remplacement',
+    matchCase: 'Respecter la casse',
+    wholeWord: 'Mot entier',
+    regularExpression: 'Expression régulière',
+    invalid: 'Non valide',
+    goToLine: 'Aller à la ligne (120 ou 120:8)',
+    replacedMatches: 'Correspondances remplacées : $'
   },
   language: {
     label: 'Langue',

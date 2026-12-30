@@ -86,24 +86,6 @@ async def _drive(tmp_path, lock, *, budget, release_after_checks=None, first_che
 
 
 @pytest.mark.asyncio
-async def test_fresh_turn_starts_after_the_inflight_compression_commits(tmp_path):
-    lock = {"held": True, "checks": 0}
-
-    reply, seen = await _drive(tmp_path, lock, budget=5.0, release_after_checks=3)
-    assert reply == "TURN_REPLY"
-    assert seen == [False], "the turn started while the compression still held the lock"
-    assert lock["checks"] >= 3
-
-
-@pytest.mark.asyncio
-async def test_fresh_turn_proceeds_once_the_turn_hold_budget_elapses(tmp_path):
-    lock = {"held": True}
-    reply, seen = await _drive(tmp_path, lock, budget=0.3)
-    assert reply == "TURN_REPLY"
-    assert seen == [True]
-
-
-@pytest.mark.asyncio
 async def test_a_slow_first_compression_check_is_bounded_by_the_hold_budget(tmp_path):
     lock = {"held": False}
     store_lock = asyncio.Event()

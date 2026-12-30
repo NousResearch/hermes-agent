@@ -394,37 +394,30 @@ Hermes supports Matrix end-to-end encryption, so you can chat with your bot in e
 
 ### Requirements
 
-E2EE requires the `mautrix` library with encryption extras (the `[matrix-e2ee]` extra) and the `libolm` C library:
+E2EE runs on [vodozemac](https://github.com/matrix-org/vodozemac), the Matrix.org Foundation's audited Rust implementation of Olm/Megolm, through its pre-built Python wheels. No C compiler, CMake or system `libolm` is needed:
 
 ```bash
-# Request the E2EE closure (mautrix[encryption] → python-olm; Linux only)
+# Install the E2EE dependencies
 hermes pm install --extra matrix-e2ee
 ```
 
-With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
+With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client and installs no crypto dependency.
 
-`python-olm` has no wheel for the Python Hermes runs on, so it builds from source, compiling the copy of `libolm` it bundles (a system `libolm` is not used). The build needs GCC and CMake (or GNU make), and it only succeeds on **Linux**: on Windows and macOS the bundled `libolm` does not compile, so `[matrix-e2ee]` is gated to Linux. Encrypted rooms on macOS or Windows need Proxy Mode (see below).
+`MATRIX_E2EE_BACKEND` selects the Olm/Megolm implementation:
 
-The build prerequisites are:
+| Value | Behaviour |
+|-------|-----------|
+| `auto` (default) | vodozemac. Falls back to the legacy python-olm/libolm package only when vodozemac is missing (an environment not re-synced since this change), with a deprecation warning. |
+| `vodozemac` | vodozemac only; never falls back to libolm. |
+| `libolm` | The deprecated python-olm/libolm backend, as a temporary fallback for a vodozemac regression. Linux only: install it with `hermes pm install --extra matrix-libolm`. libolm is unmaintained and has unfixed advisories (CVE-2024-45191, CVE-2024-45192, CVE-2024-45193). |
 
-```bash
-# Debian/Ubuntu
-sudo apt install build-essential cmake
+Any other value selects no backend, so `MATRIX_E2EE_MODE=required` refuses to connect.
 
-# Fedora
-sudo dnf install gcc gcc-c++ make cmake
-```
+:::info[Upgrading an existing E2EE bot from libolm]
+The first start on vodozemac migrates `crypto.db` in place: the Olm account (same identity keys and device), Olm sessions and every inbound Megolm session are kept, so existing rooms keep decrypting. Outbound Megolm sessions written by libolm cannot be imported and are rotated: the bot simply shares a fresh room key on its next encrypted message. Before migrating, Hermes copies the store to `crypto.db.libolm-backup-<timestamp>` (mode `0600`; it holds the bot's private keys). If that copy cannot be written, E2EE setup stops and the store is left untouched.
 
-Hermes' Python records Clang as its compiler. Hermes builds with GCC instead when
-Clang isn't installed, but keeps Clang when it is, and current Clang cannot compile
-`libolm`, so point the build at GCC. With CMake 4 or newer, also accept the bundled
-project's old CMake minimum:
-
-```bash
-export CC=gcc CXX=g++
-export CMAKE_POLICY_VERSION_MINIMUM=3.5   # CMake 4 or newer only
-hermes pm install --extra matrix-e2ee
-```
+The migration is one-way. To go back to libolm on Linux, stop the gateway, install `matrix-libolm`, set `MATRIX_E2EE_BACKEND=libolm`, and [generate a new access token](#upgrading-from-a-previous-version-with-e2ee). The new token gives the bot a new device, so contacts can reach it again; it cannot read messages from before the switch. Do not just restore the backup under the old token: the homeserver still hands out one-time keys the bot created after the backup, and messages from contacts who get one are lost. Keep the backup only as a last resort, and delete it once the bot works.
+:::
 
 ### Enable E2EE
 
@@ -451,6 +444,7 @@ When E2EE is enabled, Hermes:
 - Stores encryption keys in `~/.hermes/platforms/matrix/store/` (legacy installs: `~/.hermes/matrix/store/`)
 - Uploads device keys on first connection
 - Decrypts incoming messages and encrypts outgoing messages automatically
+- Logs a warning naming any device a room key could not reach (a client whose one-time keys are used up), and sends it the key after a later message once that client has been online again
 - Auto-joins encrypted rooms when invited
 
 ### Matrix Tools and Controls
@@ -528,7 +522,7 @@ Hermes detects this condition on startup and refuses to enable E2EE, logging: `d
 
 2. Delete the local crypto store and restart Hermes:
    ```bash
-   rm -f ~/.hermes/platforms/matrix/store/crypto.db*
+   rm -f ~/.hermes/platforms/matrix/store/crypto.db{,-shm,-wal}
    # restart hermes
    ```
 
@@ -536,7 +530,7 @@ Other Matrix clients (Element, matrix-commander) may cache the old device keys. 
 :::
 
 :::info
-If the E2EE dependencies are missing (always the case on macOS and Windows), `MATRIX_E2EE_MODE=optional` falls back to a plain (unencrypted) client and logs a warning. `required` mode, which `MATRIX_ENCRYPTION=true` also selects, refuses to connect instead; set `MATRIX_E2EE_MODE=off` or `optional` to run Matrix unencrypted.
+If the E2EE dependencies are missing, `MATRIX_E2EE_MODE=optional` falls back to a plain (unencrypted) client and logs a warning. `required` mode, which `MATRIX_ENCRYPTION=true` also selects, refuses to connect instead; set `MATRIX_E2EE_MODE=off` or `optional` to run Matrix unencrypted.
 :::
 
 ## Home Room
@@ -669,10 +663,10 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ### Encryption errors / "could not decrypt event"
 
-**Cause**: Missing encryption keys, `python-olm` not installed, or the bot's device isn't trusted.
+**Cause**: Missing encryption keys, the E2EE dependencies are not installed, or the bot's device isn't trusted.
 
 **Fix**:
-1. Verify the E2EE dependencies are installed (Linux only; see [Requirements](#requirements)).
+1. Verify the E2EE dependencies are installed (see [Requirements](#requirements)); the gateway log names the active backend.
 2. Make sure `MATRIX_ENCRYPTION=true` is set in your `.env`.
 3. In your Matrix client (Element), go to the bot's profile -> Sessions -> verify/trust the bot's device.
 4. If the bot just joined an encrypted room, it can only decrypt messages sent *after* it joined. Older messages are inaccessible.
@@ -761,16 +755,13 @@ security breach). A new access token gets a new device ID with no stale key
 history, so other clients trust it immediately.
 :::
 
-## Proxy Mode (E2EE on macOS)
+## Proxy Mode (Matrix adapter in a separate environment)
 
-For unencrypted rooms on macOS or Windows, run `hermes pm install --extra matrix`
-and restart the gateway. The base extra works natively with `MATRIX_E2EE_MODE=off`.
-
-Matrix E2EE needs `python-olm`, which only installs on Linux (the `matrix-e2ee`
-extra). For encrypted rooms on macOS or Windows, run the Matrix adapter and its
-encryption dependencies in a Linux container and forward requests to the native
-agent. The example below uses a macOS host; the same separation applies to Windows
-with the corresponding host address and authentication.
+E2EE works natively on Linux, macOS and Windows (vodozemac wheels), so proxy
+mode is no longer required for encryption. It remains useful when the Matrix
+adapter must run somewhere else than the agent (network isolation, a hardened
+container). The example below uses a macOS host; the same separation applies
+to Windows with the corresponding host address and authentication.
 
 ### How It Works
 

@@ -37,7 +37,12 @@ def _wire(provider, base_url, model="m", rejected=()):
 
 @pytest.mark.parametrize("provider,base_url,model,expected", [
     # strict schemas: nothing, not even the must-echo pad (#45655, #70233)
+    # (native Mistral reads the reasoning as a ThinkChunk in content, not as a key)
     ("mistral", "https://api.mistral.ai/v1", "deepseek-r1", set()),
+    ("custom", "https://api.mistral.ai/openai/v1", "mistral-large-4", {"reasoning_content"}),
+    ("mistral", "https://llm-proxy.example.com/v1", "mistral-large-4", set()),
+    ("mistral", "http://localhost:4000/openai/v1", "mistral-large-4", {"reasoning_content"}),
+    ("custom", "api.mistral.ai/openai/v1", "mistral-large-4", {"reasoning_content"}),
     ("custom", "https://api.groq.com/openai/v1", "m", set()),
     ("custom", "https://api.cerebras.ai/v1", "m", set()),
     ("fireworks", "https://api.fireworks.ai/inference/v1", "m", {"reasoning_content"}),
@@ -66,9 +71,29 @@ def test_each_route_gets_exactly_the_carriers_it_reads(provider, base_url, model
     assert _TURN["reasoning_details"] is _DETAILS and "reasoning" in _TURN  # history untouched
 
 
+_THINK_CHUNK = {"type": "thinking", "thinking": [{"type": "text", "text": "thought"}]}
+
+
+def test_native_mistral_replays_reasoning_as_a_leading_think_chunk():
+    turn, bare = _wire("custom", "https://api.mistral.ai/v1", "mistral-large-4")
+    assert turn["content"] == [_THINK_CHUNK]
+    assert turn["tool_calls"][0]["function"]["name"] == "t"
+    assert bare["content"] == ""  # no reasoning, no chunk
+    answer = {"role": "assistant", "content": "ORBIT-8237", "reasoning_content": "thought"}
+    [wired] = ChatCompletionsTransport().convert_messages([answer], model="m", base_url="https://api.mistral.ai/v1")
+    assert wired == {"role": "assistant", "content": [_THINK_CHUNK, {"type": "text", "text": "ORBIT-8237"}]}
+    assert answer["reasoning_content"] == "thought"  # history untouched
+    proxied, _ = _wire("mistral", "https://llm-proxy.example.com/v1", "mistral-large-4")
+    assert proxied["content"] == [_THINK_CHUNK]  # the mistral provider row, whatever the host
+
+
 def test_must_echo_pads_and_aliased_gemini_keeps_its_signature():
     _, bare = _wire("deepseek", "https://api.deepseek.com/v1", "deepseek-v4-flash")
     assert bare["reasoning_content"] == " "  # DeepSeek 400s without it; "" is rejected too
+    # Reflection Beam 400s on a reasoning-less turn on every host (OpenRouter probe: missing/"" 400, " " 200).
+    for provider, base_url, model in (("openrouter", "https://openrouter.ai/api/v1", "reflection/beam-1.0-501b-a23b"),
+                                      ("custom", "https://api.reflection.ai/openai/v1", "Beam-1.0-501B-A23B")):
+        assert _wire(provider, base_url, model)[1]["reasoning_content"] == " "
     gemini_alias, _ = _wire("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "my-alias")
     assert gemini_alias["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": "sig"}}
 

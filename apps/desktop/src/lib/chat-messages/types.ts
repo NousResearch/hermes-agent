@@ -289,6 +289,9 @@ export type GatewayEventPayload = {
   count?: number
   // status.update (kind=process → background process completion/watch-match)
   kind?: string
+  /** status.update closing a compaction (`kind: 'compacted'`): what the attempt left behind. Absent from an
+   *  older backend, which then reads as a success. */
+  outcome?: 'compacted' | 'deferred' | 'failed' | 'skipped'
   // pane.reveal (agent focusing a desktop pane via the focus_pane tool)
   pane?: string
   // tour.request (tour tool — agent-guided driver.js walkthrough). `action`

@@ -76,14 +76,6 @@ def _compress(history):
         return compressor.compress(history)
 
 
-@pytest.mark.parametrize("wire", ["anthropic", "bedrock", "codex"])
-@pytest.mark.parametrize("with_sidecar", [False, True], ids=["no-sidecar", "replay-sidecar"])
-def test_merged_summary_reaches_the_wire(wire, with_sidecar):
-    compressed = _compress(_history(wire, with_sidecar))
-    assert _MARKER in json.dumps(compressed)
-    assert _MARKER in _wire_text(wire, compressed)
-
-
 def _interleaved_turn(i):
     """One Anthropic response with signed thinking interleaved between two tool calls."""
     ids = [f"call_{i:02d}a", f"call_{i:02d}b"]

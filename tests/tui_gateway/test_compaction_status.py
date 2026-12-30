@@ -5,6 +5,8 @@ status callback re-tags the lines their producer marked as compaction progress a
 ``kind="compacting"`` so drivers show a summarizing indicator instead of the turn
 looking hung (#97239). Warnings that only mention compression keep the kind they
 were sent with: a client shown one as ``compacting`` draws a compaction that never ran.
+The engine's own ``compacted`` edge passing through unchanged outside a manual run is pinned, zero-mock, by
+``test_manual_compress_edge_ownership.py``.
 """
 
 from __future__ import annotations
@@ -109,16 +111,11 @@ def test_warnings_that_mention_compression_are_not_compaction(server, monkeypatc
     assert [e["kind"] for e in events] == ["lifecycle"] * len(lines)
 
 
-def test_compaction_done_edge_keeps_its_kind(server, monkeypatch):
-    from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS
+def test_manual_compacting_kind_is_preserved(server, monkeypatch):
+    from agent.compaction.ui.display import manual_compacting_status
 
     events = _capture(server, monkeypatch)
-    server._agent_status_update("sid", "compacted", COMPACTION_DONE_STATUS)
-    assert events == [{"kind": "compacted", "text": COMPACTION_DONE_STATUS}]
+    status = manual_compacting_status(40, timestamp=0.0)
+    server._status_update("sid", status["kind"], status["text"])
 
-
-def test_manual_compressing_kind_is_preserved(server, monkeypatch):
-    events = _capture(server, monkeypatch)
-    server._status_update("sid", "compressing", "⠋ compressing 40 messages…")
-
-    assert events[0]["kind"] == "compressing"
+    assert events[0] == {"kind": "compacting", "text": "⠋ compressing 40 messages…"}

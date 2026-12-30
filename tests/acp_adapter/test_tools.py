@@ -1,8 +1,11 @@
 """Tests for acp_adapter.tools — tool kind mapping and ACP content building."""
 
+import json
+
 
 import pytest
 
+from agent.subagents.steer_notice import missed_steer_note
 from acp_adapter.tools import (
     build_tool_complete,
     build_tool_start,
@@ -144,6 +147,23 @@ class TestBuildToolComplete:
         assert result.raw_output is None
 
 
+    def test_delegate_result_renders_each_typed_missed_steer_once_beside_summary_and_error(self):
+        """A steer accepted after a child's last delivery boundary rides only as the typed ``missed_steer``
+        field; the ACP delegation result names it with the single owner's wording, after the exact summary."""
+        summary = '{"city": "Berlin"}'
+        result = build_tool_complete("tc-deleg", "delegate_task", json.dumps({"results": [
+            {"task_index": 0, "status": "completed", "summary": summary, "missed_steer": "use metric units"},
+            {"task_index": 1, "status": "failed", "summary": "", "error": "boom", "missed_steer": "check auth"},
+            {"task_index": 2, "status": "completed", "summary": "plain"},
+        ]}))
+        text = result.content[0].content.text
+        first, second, third = text.split("\n\n")[1:]
+        assert first.splitlines()[1:] == [summary, missed_steer_note("use metric units")]
+        assert second.splitlines()[1:] == ["Error: boom", missed_steer_note("check auth")]
+        assert "steer did not land" not in third
+        assert text.count("steer did not land") == 2
+
+
     def test_build_tool_complete_generically_formats_unknown_json_dict_without_raw_output(self):
         result = build_tool_complete(
             "tc-recall-search",
@@ -175,3 +195,33 @@ class TestExtractLocations:
         args = {"command": "echo hi"}
         locs = extract_locations(args)
         assert locs == []
+
+    def test_search_files_pagination_offset_is_not_a_line(self):
+        locs = extract_locations({"path": "src", "pattern": "x", "offset": 50}, "search_files")
+        assert [(loc.path, loc.line) for loc in locs] == [("src", None)]
+
+    def test_completed_patch_points_at_first_changed_line(self):
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -2,5 +2,5 @@\n b\n c\n d\n-e\n+E\n f\n"
+        ok = json.dumps({"success": True, "diff": diff, "resolved_path": "/repo/f.txt"})
+        done = build_tool_complete("tc-p", "patch", ok, function_args={"path": "f.txt"})
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 5)]
+        failed = build_tool_complete("tc-p2", "patch", json.dumps({"error": "old_string not found"}))
+        assert failed.locations is None
+
+    def test_added_text_that_looks_like_a_diff_header_is_not_a_file(self):
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -1,3 +1,4 @@\n a\n-old\n+++ marker\n+next\n b\n"
+        ok = json.dumps({"success": True, "diff": diff, "resolved_path": "/repo/f.txt"})
+        done = build_tool_complete("tc-h", "patch", ok)
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 2)]
+
+    def test_a_file_added_after_an_update_starts_at_line_one(self):
+        """``_apply_add`` writes no ``@@`` row, so the new file must not keep the updated file's line."""
+        diff = "--- a//repo/f.txt\n+++ b//repo/f.txt\n@@ -80,2 +80,2 @@\n-e\n+E\n f\n--- /dev/null\n+++ b//repo/new.txt\n+one\n+two"
+        done = build_tool_complete("tc-m", "patch", json.dumps({"success": True, "diff": diff}))
+        assert [(loc.path, loc.line) for loc in done.locations] == [("/repo/f.txt", 80), ("/repo/new.txt", 1)]
+
+    def test_a_deleted_file_is_not_a_place_to_open(self):
+        diff = "--- a//repo/gone.txt\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-old\n"
+        done = build_tool_complete("tc-d", "patch", json.dumps(
+            {"success": True, "diff": diff, "resolved_path": "/repo/gone.txt"}))
+        assert not done.locations

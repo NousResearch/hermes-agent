@@ -90,7 +90,7 @@ function originalRows(args: unknown, result: unknown, toolCallId = ''): Delegate
 
     const fromHandle = handled.get(index)
     const entry = finished[index] ?? fromHandle?.entry
-    const summary = entry ? field(entry, 'summary') || (fromHandle?.refused ? field(entry, 'error') : '') : ''
+    const summary = entry ? field(entry, 'summary') || field(entry, 'error') : ''
 
     return {
       activity: summary ? [summary] : [],

@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, Callable, Optional
 
 import hermes_cli.auth as auth_mod
+from hermes_cli.auth_zai_kimi import cached_zai_base_url
 from agent.credential_persistence import (
     fingerprint_secret_value,
     is_borrowed_credential_source,
@@ -505,7 +506,7 @@ def _env_key_var_candidates(env_vars: list[str], entries: list[PooledCredential]
     return names
 
 
-def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool, set[str]]:
+def _seed_from_env(provider: str, entries: list[PooledCredential], *, offline: bool = False) -> tuple[bool, set[str]]:
     seed = _Seeder(provider, entries)
     # A profile that seeds its own rows may exchange the raw env token for a runtime one; the
     # generic loop would re-read the same env var and overwrite it with the RAW token.
@@ -540,7 +541,9 @@ def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool
         if not token:
             continue
         base_url = env_url or pconfig.inference_base_url
-        if provider in _ENV_SEED_PROFILE_BASE_URL:
+        if offline and provider == "zai" and not env_url:  # its derivation probes the network
+            base_url = cached_zai_base_url(token, pconfig.inference_base_url)
+        elif provider in _ENV_SEED_PROFILE_BASE_URL:
             base_url = resolve_provider_base_url(provider, token, pconfig.inference_base_url, env_url, bundled_only=True)
         seed.upsert(f"env:{env_var}", _env_payload(env_var=env_var, token=token, base_url=base_url))
     return seed.result
@@ -625,14 +628,17 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
     return seed.result
 
 
-def hydrate_pool_rows(provider: str, entries: list[PooledCredential], disk_ids: set[str]) -> tuple[bool, Optional[bool]]:
-    """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes."""
+def hydrate_pool_rows(
+    provider: str, entries: list[PooledCredential], disk_ids: set[str], *, offline: bool = False,
+) -> tuple[bool, Optional[bool]]:
+    """Prepare runtime rows in memory. Only load_pool heals grants or persists the changes. *offline* answers Z.AI's
+    endpoint from its cache instead of probing; a profile that seeds its own rows must be left out by the caller."""
     if provider.startswith(CUSTOM_POOL_PREFIX):
         changed, sources = _seed_custom_pool(provider, entries)
         return changed | _prune_stale_seeded_entries(entries, sources), None
 
     changed, sources = _seed_from_singletons(provider, entries)
-    env_changed, env_sources = _seed_from_env(provider, entries)
+    env_changed, env_sources = _seed_from_env(provider, entries, offline=offline)
     changed |= env_changed
     owns_provider = _profile_owns_pool_provider(provider) if uses_single_use_refresh_grants(provider) and disk_ids else None
     # Root rows belong to the root's singleton files, invisible here. Only the

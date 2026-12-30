@@ -18,9 +18,10 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
-from agent.provider_error_resets import body_reset
+from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope, unwrap_error_list,
+    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
+    reset_envelope, unwrap_error_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,8 @@ _BILLING_ERROR_CODES = frozenset({
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
     "insufficient_credits_for_paid_model",
 })
+# Anthropic ``error.details.error_code`` → our code: its monthly cap, and one model that needs paid credits.
+_DETAIL_WALL_CODES = {"enforced_spend_limit_reached": "monthly_cap", "credits_required": "model_credits"}
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
 # contains an overflow phrase; rate limit is matched first so throttle wins.
@@ -287,14 +290,11 @@ _MULTIMODAL_TOOL_CONTENT_PATTERNS = (
 )
 
 # Local-inference memory/resource-ceiling rejections (oMLX/MLX memory guard, llama.cpp/vLLM OOM, Metal/CUDA
-# allocation ceilings). The server aborts on a prefill memory PEAK, not a window limit, yet its remediation
-# tail says "reduce context length" — so without this list the request routes into compression, which cannot
-# lower a prefill peak: it burns the compression budget, re-hits the wedged server each attempt and ends in a
-# session reset. Every token names memory/allocation in BYTES, never a token count, so the list is disjoint
-# from _CONTEXT_OVERFLOW_PATTERNS. Must be checked BEFORE both overflow AND the usage-limit disambiguation
-# ("memory limit exceeded" contains "limit exceeded", which would otherwise read as billing). oMLX reworded
-# the accounting sentence in 0.5.7 ("predicted peak would require / exceed"); the 0.5.6 wording is still in
-# the field, so both stay. (#52261)
+# allocation ceilings). The server aborts on a prefill memory PEAK, not a window limit, yet its tail says "reduce
+# context length": compression cannot lower a prefill peak, so it would burn its budget re-hitting the wedged
+# server and end in a session reset. Every token names memory in BYTES, never tokens (disjoint from
+# _CONTEXT_OVERFLOW_PATTERNS). Checked BEFORE overflow AND usage limits ("memory limit exceeded" contains "limit
+# exceeded"). oMLX 0.5.7 reworded "predicted peak would require / exceed"; 0.5.6 wording persists: both stay (#52261)
 _MEMORY_CEILING_PATTERNS = (
     "memory guard", "memory limit exceeded", "memory_guard_tier", "dynamic ceiling",
     "memory ceiling", "available memory", "out of memory", "insufficient memory",
@@ -524,7 +524,7 @@ _CONNECTION_MESSAGE_PATTERNS = (
 _TRANSPORT_ERROR_TYPES = frozenset({
     "ReadTimeout", "ConnectTimeout", "PoolTimeout", "ConnectError", "RemoteProtocolError",
     "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
-    "TimeoutError", "ReadError", "ServerDisconnectedError",
+    "TimeoutError", "ReadError", "ServerDisconnectedError", "ProtocolError",  # urllib3: connection cut mid-body
     "SSLError", "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLEOFError", "SSLSyscallError",
     "APIConnectionError", "APITimeoutError",
 })
@@ -819,16 +819,20 @@ _MESSAGE_TAIL_RULES = (
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 
-# Structured error code → verdict. The error-code rate_limit verdict rotates
-# but does not set should_fallback (unlike the message/status paths).
+# Structured error code → verdict; the code rate_limit verdict rotates but sets no should_fallback (unlike the
+# message/status paths). A botocore ``EventStreamError`` (ConverseStream fault frame) has no HTTP status: only its
+# ``…exception`` code tells a blip (``throttlingException`` already reads as a rate limit by its text).
 _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys(("resource_exhausted", "throttled", "rate_limit_exceeded"),
                     _v(_R.rate_limit, should_rotate_credential=True)),
+    "serviceunavailableexception": _V_OVERLOADED,
+    **dict.fromkeys(("internalserverexception", "modelstreamerrorexception"), _V_SERVER_ERROR),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
     **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED, "provider_policy_may_restrict": _V_POLICY_BLOCKED,
+    "monthly_cap": _V_BILLING, "model_credits": {**_V_MODEL_ENTITLEMENT, "error_context": {"model_credits": True}},
 }
 
 # Provider-native status codes that arrive as a bare ``{"error": {"code": …}}`` body
@@ -874,6 +878,7 @@ class _Ctx:
         self.error_type = type(self.error).__name__
         self.error_code = _extract_error_code(self.body)
         self.code = self.error_code.lower()
+        self.bare_type = "" if "error" in self.body else str(self.body.get("type") or "").strip().lower()
         if self.rate_limit_error is not None:
             self.headers = _headers_of(self.rate_limit_error) or {}
         else:
@@ -1126,17 +1131,16 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)
 
 
-def _by_error_code(c: _Ctx) -> Optional[Verdict]:
-    """Structured error codes from the response body."""
+def _by_error_code(c: _Ctx, last_resort: bool = False) -> Optional[Verdict]:
+    """Structured error codes from the response body. An unwrapped stream error's bare type counts here only when it
+    names billing: any other is generic, so the message is read first and the type only as the ``last_resort``."""
     # Request-validation failure as plain-text ``event: error`` SSE data behind
     # HTTP 200: retrying cannot succeed, a configured fallback still may.
     if c.code == PROVIDER_STREAM_NON_JSON_ERROR_CODE and "request validation failed:" in c.msg:
         return _V_FORMAT_ERROR
-    verdict = _ERROR_CODE_VERDICTS.get(c.code)
-    if verdict is None:
-        family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
-        verdict = _PROVIDER_CODE_VERDICTS.get(family, {}).get(c.code)
-    return verdict
+    code = c.code or (c.bare_type if last_resort or c.bare_type in _BILLING_ERROR_CODES else "")
+    family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
+    return _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code)
 
 
 def _by_message(c: _Ctx) -> Optional[Verdict]:
@@ -1204,10 +1208,10 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
 
 # Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
 # HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
-# large session → transport types → unknown (retryable with backoff).
+# large session → transport types → bare stream error type → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
     _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
-    _by_error_code, _by_message, _by_transport,
+    _by_error_code, _by_message, _by_transport, lambda c: _by_error_code(c, last_resort=True),
 )
 
 
@@ -1283,7 +1287,8 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     # policy refusal, benches nothing.
     if (c.status_code in (None, 402, 403, 404, 429)
             and reason is not _R.upstream_rate_limit and reason not in POLICY_REFUSAL_REASONS
-            and any(p in c.msg for p in _QUOTA_WINDOW_PATTERNS)):
+            and any(p in c.msg for p in _QUOTA_WINDOW_PATTERNS)
+            and not (reason is _R.rate_limit and names_spent_minute_window(c.msg))):
         extra["quota_exhausted"] = True
     if (c.status_code in (None, 400) and reason in (_R.format_error, _R.unknown)
             and any(p in c.msg for p in _ROUTE_MODEL_REJECTION_PATTERNS)
@@ -1429,10 +1434,9 @@ def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
 
 
 def _status_429(c: _Ctx) -> Verdict:
-    # A structured billing code is decisive (LiteLLM stamps ``terminal_quota_exhausted``, a hard cap, on
-    # 429s), and this handler always returns, so _by_error_code never sees the code.
-    if c.code in _BILLING_ERROR_CODES:
-        return _V_BILLING
+    # A structured wall code is decisive (LiteLLM's ``terminal_quota_exhausted``); _by_error_code never sees a 429's.
+    if c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values():
+        return _ERROR_CODE_VERDICTS[c.code]
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same key (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
         return _V_OVERLOADED
@@ -1480,7 +1484,8 @@ def _is_nous_route(c: _Ctx) -> bool:
 def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None) -> Any:
     """Disambiguate 402: "usage limit, try again in 5 minutes" is a periodic quota, not billing.
     The Nous usage-window code is decisive (its prose names the reset time, which must not
-    demote it to a transient rate limit); every other 402 keeps the text rules. A usage-window 402's
+    demote it to a transient rate limit), and so is OpenRouter's in-flight credit hold, the one 402 that a wait
+    clears; every other 402 keeps the text rules. A usage-window 402's
     optional ``display_message`` (server-set wording) rides in ``error_context`` for the refusal line."""
     if code == _NOUS_USAGE_WINDOW_402_CODE:
         # Tagged so recovery skips the paid-entitlement refresh (none restores included usage before the reset).
@@ -1490,10 +1495,8 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
         # No fallback: another model is the user's call (the limit card offers it), never automatic unless
         # they opted in with ``fallback.on_usage_window`` (read where the fallback walk starts).
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
-    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
-        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS
-    )
-    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING))
+    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)
+    return result_fn(**(_V_RATE_LIMIT if transient or in_flight_credit_hold(body) else _V_BILLING))
 
 
 def _usage_window_display_message(body: Any) -> str:
@@ -1726,7 +1729,7 @@ def names_quota_exhaustion(text: str) -> bool:
     (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
     explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
     msg = (text or "").lower()
-    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+    if not msg or names_spent_minute_window(msg) or any(p in msg for p in _OVERLOADED_PATTERNS):
         return False
     if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
         return True
@@ -1735,7 +1738,7 @@ def names_quota_exhaustion(text: str) -> bool:
 
 def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_headers) -> bool:
     """Whether a usage-limit response identifies a reset window (message, body fields, or headers)."""
-    if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):
+    if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS) or names_spent_minute_window(error_msg):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
     if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):
@@ -1883,9 +1886,9 @@ def _body_of(exc: Any) -> Optional[dict]:
     if isinstance(body, dict):
         return body
     response = getattr(exc, "response", None)
-    if isinstance(response, dict):  # botocore ClientError
+    if isinstance(response, dict):  # botocore ClientError (and its EventStreamError): keep the code
         err = response.get("Error")
-        return {"error": {"message": err.get("Message")}} if isinstance(err, dict) else None
+        return {"error": {"message": err.get("Message"), "code": err.get("Code")}} if isinstance(err, dict) else None
     try:
         json_body = unwrap_error_list(response.json()) if response is not None else None
     except Exception:
@@ -1922,10 +1925,7 @@ def _status_code_from_body(body: Any) -> Optional[int]:
         return None
     error_obj = _error_obj(body)
     candidates = [error_obj.get(k) for k in ("status_code", "status", "http_status", "code")] + [body.get("code")]
-    return next(
-        (c for c in candidates if isinstance(c, int) and not isinstance(c, bool) and 400 <= c < 600),
-        None,
-    )
+    return next((c for c in candidates if isinstance(c, int) and not isinstance(c, bool) and 400 <= c < 600), None)
 
 
 def _extract_status_code(error: Exception) -> Optional[int]:
@@ -1968,8 +1968,10 @@ def _code_from_payload(payload: Any, top_keys: Sequence[str], peek_message: bool
 
 
 def _extract_error_code(body: dict) -> str:
-    """Extract an error code string from the response body."""
-    return _code_from_payload(body, ("code", "error_code", "errorCode"), True) if body else ""
+    """The body's error code; Anthropic's walls carry ``type: rate_limit_error`` like a throttle, so ``details`` wins."""
+    details = _error_payload(body).get("details")
+    wall = _DETAIL_WALL_CODES.get(str(details.get("error_code"))) if isinstance(details, dict) else None
+    return wall or (_code_from_payload(body, ("code", "error_code", "errorCode"), True) if body else "")
 
 
 def _extract_message(error: Exception, body: dict) -> str:

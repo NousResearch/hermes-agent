@@ -19,7 +19,7 @@ router = APIRouter()
 @router.put("/config")
 async def config(request: Request):
     late("_require_token")(request)
-    return {"pid": os.getpid(), "saved": True,
+    return {"pid": os.getpid(), "saved": True, "query": sorted(request.query_params),
             "credentials": [k for k in request.headers if k in
                 {"authorization", "cookie", "x-hermes-session-token", "x-hermes-gateway-ticket"}]}
 '''
@@ -74,6 +74,27 @@ def test_launch_host_preserves_native_admission(daemon, monkeypatch):
         response = daemon.client.put("/api/plugins/launch-guard/config", headers=daemon.owner)
         assert response.status_code == 200, response.text
         assert response.json()["pid"] != os.getpid()
+    finally:
+        secondary._shutdown_hosts()
+
+
+@pytest.mark.platforms("any")
+def test_launch_host_receives_no_gateway_credential(daemon, monkeypatch):
+    """The launch profile's hosted plugin is third-party code in another process, like a secondary
+    profile's: the gateway's own credentials stay here, the plugin's own inputs go through."""
+    monkeypatch.setattr(PluginHost, "asgi_request", secondary._REAL_ASGI_REQUEST)
+    secondary._install(daemon.launch, "launch-guard")
+    secondary._plugins(daemon.launch, enabled=["launch-guard"], isolation="host")
+    api = daemon.launch / "plugins" / "launch-guard" / "dashboard" / "plugin_api.py"
+    api.write_text(_API, encoding="utf-8")
+    headers = {**daemon.owner, "Authorization": "Bearer gateway", "Cookie": "session=gateway"}
+    try:
+        response = daemon.client.put("/api/plugins/launch-guard/config", headers=headers,
+                                     params={"token": "gateway", "keep": "1"})
+        assert response.status_code == 200, response.text
+        assert response.json()["pid"] != os.getpid()
+        assert response.json()["credentials"] == []
+        assert response.json()["query"] == ["keep"]
     finally:
         secondary._shutdown_hosts()
 

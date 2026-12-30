@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.turn_context import TurnContext
+from agent.subagents.steer_notice import missed_steer_note, with_missed_steer_note
 from agent.subagents.spawn import (
     SUBAGENT_FAILURE_STATUSES,
     _clean_error_text,
@@ -131,6 +132,17 @@ class TestGatewayFailureNotice:
             "subagent.complete", preview="boom", status="failed", goal="g"
         )
         assert captured == []
+
+    def test_typed_missed_steer_follows_the_real_error_once(self, monkeypatch):
+        """``finish_failed`` relays the note appended to its text and the steer typed beside it."""
+        runner, captured = _make_runner_and_captured(monkeypatch)
+        note = missed_steer_note("check auth")
+        runner.progress_callback(
+            "subagent.complete", preview=with_missed_steer_note("Error code: 404 - model not found", "check auth"),
+            summary=note, status="failed", goal="g", missed_steer="check auth",
+        )
+        (line,) = captured
+        assert "404" in line and line.count(note) == 1 and line.endswith(note)
 
     def test_summary_preferred_over_preview(self, monkeypatch):
         runner, captured = _make_runner_and_captured(monkeypatch)

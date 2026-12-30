@@ -75,6 +75,10 @@ export interface PortalCreateProjectRequest {
   /** Opened from a session menu without an owner route (chat header, tabs): `owner` names no
    *  connection, so the chat's row is looked up by id alone. */
   unrouted?: boolean
+  /** Prefills the name field. */
+  name?: string
+  /** Runs once the project exists (the composer files its unsent chat in it). */
+  onCreated?: (project: PortalProject) => void
 }
 
 const EMPTY_AGENT_PROJECTS: AgentPortalProjects = {
@@ -190,6 +194,8 @@ export interface PendingPortalProjectNewChat {
   leftArmedSession: boolean
   /** True when the target project is backed by `projects.db` (sends `project_id` on `session.create`). */
   backend?: boolean
+  /** Chosen on the unsent chat's own composer: it lasts as long as that draft's folder does. */
+  fromComposer?: boolean
 }
 
 /** Armed when the user starts a new chat from inside a project; files the first newly created
@@ -203,12 +209,13 @@ export function armPortalProjectNewChat(
   projectId: string,
   existingSessionIds: Iterable<string>,
   armedAtSessionId: string | null = null,
-  options?: { backend?: boolean }
+  options?: { backend?: boolean; fromComposer?: boolean }
 ): void {
   setPortalProjectExpanded(projectId, true)
   $pendingPortalProjectForNewChat.set({
     armedAtSessionId,
     ...(options?.backend !== undefined ? { backend: options.backend } : {}),
+    ...(options?.fromComposer ? { fromComposer: true } : {}),
     baselineIds: new Set(existingSessionIds),
     id: ++lastPendingPortalProjectNewChatId,
     leftArmedSession: armedAtSessionId === null,
@@ -1755,6 +1762,13 @@ export function deletePortalProject(
 ): void {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const projects = entry.projects.filter(project => project.id !== projectId)
+  const pending = $pendingPortalProjectForNewChat.get()
+
+  // An unsent chat must not be sent into the project that is going away.
+  if (pending?.projectId === projectId && agentSidebarKey(pending.owner) === agentSidebarKey(owner)) {
+    clearPendingPortalProjectNewChat(pending.id)
+  }
+
   const sessionProject: Record<string, string> = {}
 
   for (const [sessionId, assignedId] of Object.entries(entry.sessionProject)) {

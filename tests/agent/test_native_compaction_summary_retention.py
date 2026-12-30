@@ -124,10 +124,12 @@ class TestPrunePreCheckpointItemsRetainsSummaries:
         ]
 
     def test_role_agnostic_retention_does_not_touch_user_budget(self):
+        """Retention walks newest-first, so the summary sits AFTER the ask: it is retained first, and
+        a summary that drew on the user budget (~500 tokens against 10) would drop the older ask."""
         summary_content = _standalone_summary_content("x" * 2000)
         items = [
-            {"role": "assistant", "content": summary_content, COMPRESSED_SUMMARY_METADATA_KEY: True},
             {"role": "user", "content": "short ask"},
+            {"role": "assistant", "content": summary_content, COMPRESSED_SUMMARY_METADATA_KEY: True},
             {"type": "compaction", "encrypted_content": "blob_cp"},
         ]
 
@@ -135,9 +137,8 @@ class TestPrunePreCheckpointItemsRetainsSummaries:
             items, retained_user_token_budget=10, retained_summary_token_budget=10_000
         )
 
-        contents = [m.get("content") for m in pruned]
-        assert summary_content in contents
-        assert "short ask" in contents
+        assert pruned[0]["type"] == "compaction"
+        assert [m.get("content") for m in pruned[1:]] == ["short ask", summary_content]
 
 
 class TestPrunePreCheckpointItemsSummaryBudget:

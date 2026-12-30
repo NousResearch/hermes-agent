@@ -24,6 +24,7 @@ from hermes_cli.stale_modules import drop_stale_root_modules
 drop_stale_root_modules()
 
 from utils import fast_safe_load, file_cache_version, file_signature  # file_signature: bound for the bridge above
+from hermes_cli.config_read_errors import _yaml_error_location
 from hermes_cli.profile_env import load_env_file
 from hermes_platform.host.facts import os_family
 
@@ -99,8 +100,9 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
 
     ``None`` when the file is absent or fails to parse (fail-open). A parse failure is logged
     LOUDLY — the admin needs to know their policy isn't applied — but never raises, so a malformed
-    managed file can't brick startup. *strict* re-raises read/parse failures (only a missing file is
-    absent) for a security gate that must fail closed instead.
+    managed file can't brick startup. *strict* raises on read/parse failures (only a missing file is
+    absent) for a security gate that must fail closed instead: an ``OSError`` as is, anything else as
+    a ``ValueError`` without the file's text, because callers log it with its traceback.
     """
     try:
         st = path.stat()
@@ -122,15 +124,27 @@ def _cached_read(path: Path, cache: dict[str, tuple], parse, *, strict: bool = F
         parsed = parse(path)
     except Exception as exc:
         if strict:
-            raise
+            if isinstance(exc, OSError):
+                raise
+            raise ValueError(f"managed {path.name}: {_describe_parse_error(exc)}") from None
         logger.warning(
             "managed scope: failed to parse %s: %s — IGNORING this managed file. "
             "Admin policy from this file is NOT being applied. Fix and restart.",
-            path, exc)
+            path, _describe_parse_error(exc))
         return None
     with _CACHE_LOCK:
         cache[path_key] = (*key, copy.deepcopy(parsed))
     return parsed
+
+
+def _describe_parse_error(exc: Exception) -> str:
+    """Error class and line, never the text: YAML errors quote the offending source line and
+    values (duplicate keys, ``!!int``/``!!timestamp`` scalars), and managed files hold org secrets.
+    ``OSError`` messages are kept as is: they name the path and errno, not file contents."""
+    if isinstance(exc, OSError):
+        return str(exc)
+    where = _yaml_error_location(exc)
+    return f"{type(exc).__name__} at {where}" if where else type(exc).__name__
 
 
 def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: bool = False) -> dict:
@@ -216,8 +230,8 @@ def apply_managed_overlay(config: dict, *, strict: bool = False, expand: bool = 
         if not managed:
             return config
         # Imported lazily to avoid an import cycle (config imports managed_scope).
-        from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
-        normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
+        from hermes_cli.config import _deep_merge, _normalize_root_model_keys, expand_config_refs
+        normalized = _normalize_root_model_keys(expand_config_refs(managed) if expand else managed)
         return _deep_merge(*promote_bare_models(config, normalized))
     except Exception:
         if strict:

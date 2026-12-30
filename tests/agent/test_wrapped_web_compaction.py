@@ -731,3 +731,62 @@ def test_window_offload_keeps_unfinished_disposition_before_reused_web_id(tmp_pa
     for i, path in zip((2, 5), paths, strict=True):
         assert original[i]["content"].encode() in Path(path).read_bytes()
     assert rows == original
+
+
+@pytest.mark.parametrize("identity", ["uid", "item_id"])
+def test_web_sibling_keeps_the_failure_with_its_own_query(identity):
+    first = _web_pairing_round("first", failed=True)
+    second = _web_pairing_round("second")
+    first[1]["tool_calls"].extend(second[1]["tool_calls"])
+    if identity == "uid":
+        first[1]["_tool_call_uids"] = {"reuse": ["u1", "u2"]}
+        turns = first[:2] + [dict(second[-1], _tool_call_uid="u2"), dict(first[-1], _tool_call_uid="u1")]
+    else:
+        for call, item in zip(first[1]["tool_calls"], ("fc_1", "fc_2")):
+            call["response_item_id"] = item
+        turns = first[:2] + [dict(second[-1], tool_call_id="reuse|fc_2"), dict(first[-1], tool_call_id="reuse|fc_1")]
+    c = _compressor()
+    anchors = c._fallback_anchors(turns)
+    assert [item.split("'")[1] for item in anchors["blockers"]] == ["first"]
+    assert WEB_PAIRING_PAYLOAD not in str(anchors)
+    pruned, _ = c._prune_old_tool_results([*turns, {"role": "assistant", "content": "done"}], 1)
+    assert "query='second'" in pruned[2]["content"] and " FAILED" not in pruned[2]["content"]
+    assert "query='first'" in pruned[3]["content"] and pruned[3]["content"].endswith(" FAILED")
+
+
+def test_web_sibling_keeps_the_named_non_web_result():
+    turns = _web_pairing_round("search", failed=True)
+    call = _turns("read_file", '{"path":"project.py"}', {})[1]["tool_calls"][0]
+    turns[1]["tool_calls"].append(dict(call, id="reuse"))
+    turns.append(make_tool_result_message("read_file", "text " * 400, "reuse"))
+    anchors = _compressor()._fallback_anchors(turns)
+    assert "[read_file] read project.py" in anchors["completed"][-1]
+    assert WEB_PAIRING_PAYLOAD not in str(anchors)
+
+
+def test_web_fallback_carries_only_the_previous_skill_marker():
+    from agent.compaction.stubs import _skill_pruned_marker
+
+    c = _compressor()
+    c._previous_summary = "old work " * 500 + _skill_pruned_marker("previous")
+    raw = json.dumps({"error": _skill_pruned_marker("external")})
+    turns = _turns("web_search", "{}", make_tool_result_message("web_search", raw, "call-1"))
+    summary = c._build_static_fallback_summary(turns)
+    assert summary.count(_skill_pruned_marker("previous")) == 1
+    assert "external" not in summary
+
+
+def test_ambiguous_web_archive_keeps_the_unpaired_verdict(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    first = _web_pairing_round("first", failed=True)
+    second = _web_pairing_round("second")
+    first[1]["tool_calls"].extend(second[1]["tool_calls"])
+    rows = first + [second[-1]]
+    c = _compressor()
+    c._session_id = "ambiguous-archive"
+    archived, count, _, failed = c._offload_window_results(rows, 0, len(rows))
+    assert (count, failed) == (2, 0)
+    for row in archived[2:]:
+        assert row["content"].startswith("[unpaired web tool result]")
+        assert " FAILED" not in row["content"] and WEB_PAIRING_PAYLOAD not in row["content"]

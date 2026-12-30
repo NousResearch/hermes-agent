@@ -121,6 +121,7 @@ Task store, turn tracker, and rate limiter are **adapter-instance** objects
 (classes in `protocol.py`). The metrics counter bag stays a module singleton
 because it is intentionally shared between the inbound adapter and the
 outbound client tools (`/metrics` and `a2a_list` report both directions).
+With a token configured, `/metrics` answers 401 without a valid one.
 
 ## Persistence (survives compaction)
 A2A conversations are written to `~/.hermes/a2a_conversations/<context>.jsonl`,

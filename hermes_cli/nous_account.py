@@ -13,6 +13,7 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Literal, Optional
 
 from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
+from hermes_cli.nous_portal_reads import READS, PortalRead
 from hermes_cli.urllib_security import open_credentialed_url
 
 
@@ -144,10 +145,9 @@ class NousPortalAccountInfo:
     # Portal ``managed_tools`` (JWT claim and account API): the portal has enabled connectors for
     # this account. ``None`` = the portal did not say (a token minted before the claim shipped).
     managed_tools: Optional[bool] = None
-    # Whose account a portal read returned: ``_account_identity`` of the token and portal the request was
-    # sent with (never the token itself). The stored login can already name another account by then. None
-    # when no request was answered. For a cache that shares the read, not for display.
-    read_identity: Optional[str] = field(default=None, repr=False, compare=False)
+    # The portal request behind this snapshot; None when none was answered. Its identity is that of the token
+    # and portal the request was sent with: the stored login can already name another account by then.
+    portal_read: Optional[PortalRead] = field(default=None, repr=False, compare=False)
 
     @property
     def is_paid(self) -> bool:
@@ -355,8 +355,9 @@ def _no_paid_access_message(
 
 
 def reset_nous_portal_account_info_cache() -> None:
-    """Clear the short-lived account-info cache used by tests."""
+    """Forget every account read: the short-lived account-info cache and the reads ``session.usage`` shares."""
     global _account_info_cache, _account_info_identity
+    READS.invalidate()
     _account_info_cache = None
     _account_info_identity = None
 
@@ -568,7 +569,7 @@ def stored_token_account_info() -> Optional[NousPortalAccountInfo]:
     state = get_provider_auth_state("nous") or {}
     if guest_without_free_tier(state) or not (token := held_connectors_token(state, skew_seconds=60)):
         return None
-    return _info_from_fetched_account(token, state, _portal_base_url(state))
+    return _info_from_fetched_account(token, state, _portal_base_url(state), stored_token_only=True)
 
 
 def _info_from_inference_key_pool(portal_base_url: Optional[str]) -> Optional[NousPortalAccountInfo]:
@@ -621,9 +622,11 @@ def _info_from_oauth_pool(
 
 
 def _info_from_fetched_account(
-    access_token: str, state: dict[str, Any], portal_base_url: Optional[str]
+    access_token: str, state: dict[str, Any], portal_base_url: Optional[str], *, stored_token_only: bool = False
 ) -> NousPortalAccountInfo:
-    """Call ``/api/oauth/account`` and normalize; empty or ``error`` payloads become error infos."""
+    """Call ``/api/oauth/account`` and normalize; empty or ``error`` payloads become error infos. An answer is
+    published to ``READS``, so a direct read also decides what ``session.usage`` may still serve."""
+    generation = READS.begin()
     payload = _fetch_nous_account_info(access_token, portal_base_url)
     tier = _coerce_str(state.get("account_tier"))
     if not payload:
@@ -635,7 +638,20 @@ def _info_from_fetched_account(
             portal_base_url=portal_base_url, raw_account=payload, account_tier=tier,
         )
     info = _info_from_account_payload(payload, state=state, portal_base_url=portal_base_url)
-    return replace(info, read_identity=_account_identity(access_token, portal_base_url))
+    read = PortalRead(_account_identity(access_token, portal_base_url), stored_token_only, generation, _portal_content(info))
+    info = replace(info, portal_read=read)
+    READS.publish(read, info)
+    return info
+
+
+def _portal_content(info: NousPortalAccountInfo) -> NousPortalAccountInfo:
+    """*info* reduced to what the portal says about the account, to tell whether two reads agree: without the
+    local login's fields, the raw payload and the access decision's own timestamp."""
+    access = info.paid_service_access_info
+    return replace(
+        info, raw_account=None, client_id=None, inference_base_url=None, credential_source=None,
+        inference_credential_present=False,
+        paid_service_access_info=replace(access, effective_at_ms=None) if access is not None else None)
 
 
 def _pool_entry_inference_url(entry: Any) -> Optional[str]:

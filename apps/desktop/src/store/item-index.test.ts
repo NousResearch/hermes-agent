@@ -2,7 +2,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ARTIFACT_MESSAGE_PAGE_SIZE } from '@/app/artifacts/artifact-utils'
-import { chatKey, decodeSnapshot, encodeSnapshot, ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
+import {
+  chatKey,
+  decodeSnapshot,
+  encodeSnapshot,
+  ITEM_INDEX_VERSION,
+  MAX_ITEMS_PER_CHAT
+} from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -639,17 +645,26 @@ describe('item index', () => {
     expect(values()).toEqual(['/work/committed.md', '/work/history.md'])
   })
 
-  it('stays incremental past 400 indexed items instead of rescanning from offset 0 on every turn', async () => {
+  it('reads appends incrementally under the item cap and matches a full read once a chat is at it', async () => {
     const page = ARTIFACT_MESSAGE_PAGE_SIZE
     const total = page + 10
-    const transcript = Array.from({ length: total }, (_, idx) => ({
-      id: idx + 1,
-      role: 'assistant',
-      timestamp: 100 + idx,
-      content: idx < 410 ? `MEDIA:/work/file-${idx}.md` : `msg-${idx}`
-    }))
+    const transcripts: Record<string, Array<{ content: string; id: number; role: string; timestamp: number }>> = {
+      'under-cap': Array.from({ length: total }, (_, idx) => ({
+        id: idx + 1,
+        role: 'assistant',
+        timestamp: 100 + idx,
+        content: idx < 390 ? `MEDIA:/work/small-${idx}.md` : 'ok'
+      })),
+      'at-cap': Array.from({ length: total }, (_, idx) => ({
+        id: idx + 1,
+        role: 'assistant',
+        timestamp: 100 + idx,
+        content: idx < 410 ? `MEDIA:/work/file-${idx}.md` : 'ok'
+      }))
+    }
     getSessionMessages.mockImplementation(
       async (id: string, _scope: unknown, opts?: { limit?: number; offset?: number }) => {
+        const transcript = transcripts[id]!
         const offset = opts?.offset ?? 0
         const limit = opts?.limit ?? page
         const slice = transcript.slice(offset, offset + limit)
@@ -660,16 +675,27 @@ describe('item index', () => {
         }
       }
     )
-
-    await ensureChatIndexed(row('many-items', 100, { message_count: total }), 'local')
-    expect(values().length).toBe(400)
-
-    transcript.push({ id: total + 1, role: 'assistant', timestamp: 900, content: 'MEDIA:/work/newest.md' })
+    // Under the cap an appended artifact is picked up from one overlapping tail page.
+    await ensureChatIndexed(row('under-cap', 100, { message_count: total }), 'local')
+    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items).toHaveLength(390)
+    transcripts['under-cap']!.push({ content: 'MEDIA:/work/small-new.md', id: total + 1, role: 'assistant', timestamp: 900 })
     getSessionMessages.mockClear()
-    await ensureChatIndexed(row('many-items', 900, { message_count: total + 1 }), 'local')
+    await ensureChatIndexed(row('under-cap', 200, { message_count: total + 1 }), 'local')
     expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([total - 1])
-    expect(values()[0]).toBe('/work/newest.md')
-    expect(values().length).toBe(400)
+    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'under-cap')!.items.map(item => item.value)).toContain('/work/small-new.md')
+
+    // At the cap a tail merge would take a repeated, already discarded path as new and evict one
+    // the full scan keeps, so the chat is read from offset 0 and matches the full scan exactly.
+    await ensureChatIndexed(row('at-cap', 100, { message_count: total }), 'local')
+    const capped = Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'at-cap')!
+    expect(capped.items).toHaveLength(MAX_ITEMS_PER_CHAT)
+    const before = capped.items.map(item => item.value).sort()
+
+    transcripts['at-cap']!.push({ content: 'MEDIA:/work/file-0.md', id: total + 1, role: 'assistant', timestamp: 900 })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('at-cap', 200, { message_count: total + 1 }), 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, page])
+    expect(Object.values(ownerIndex('local').snapshot.chats).find(chat => chat.sessionId === 'at-cap')!.items.map(item => item.value).sort()).toEqual(before)
   })
 
   it('reconciles a quiet long chat from offset 0 on Library refresh after an earlier edit and single append across reopen (#173596)', async () => {
@@ -790,6 +816,136 @@ describe('item index', () => {
     getSessionMessages.mockClear()
     await refreshItemIndex()
     expect(getSessionMessages).not.toHaveBeenCalled()
+  })
+
+  it('counts tail reads interrupted by live items toward periodic reconciliation', async () => {
+    const page = ARTIFACT_MESSAGE_PAGE_SIZE
+    const transcript = Array.from({ length: page + 1 }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx ? 'ok' : 'MEDIA:/work/old.md'
+    }))
+    let streaming = false
+    getSessionMessages.mockImplementation(async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+      const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
+      if (streaming && opts.offset > 0) {
+        recordChatMessages(
+          { connectionId: 'local', profile: 'default', sessionId: id },
+          [{ role: 'assistant', timestamp: 900, content: 'MEDIA:/work/live.md' }]
+        )
+      }
+      return { messages, pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset }, session_id: id }
+    })
+    const refresh = async () => {
+      serveList([row('busy', transcript.length, { message_count: transcript.length })])
+      await refreshItemIndex()
+    }
+
+    await refresh()
+    expect(values()).toEqual(['/work/old.md'])
+
+    // Row 0 is edited out; five tail reads are interrupted by a live item, so the sixth refresh must
+    // still owe (and pay for) a full read that drops old.md.
+    transcript[0]!.content = 'edited out'
+    for (let i = 1; i <= 6; i += 1) {
+      transcript.push({ id: transcript.length + 1, role: 'assistant', timestamp: 800 + i, content: 'ok' })
+      streaming = i <= 5
+      await refresh()
+      if (i === 1) {
+        expect(values()).toContain('/work/live.md')
+      }
+    }
+
+    expect(values()).not.toContain('/work/old.md')
+  })
+
+  it('drops a saved live baseline when another window replaces the chat with a newer full read', async () => {
+    const page = ARTIFACT_MESSAGE_PAGE_SIZE
+    const total = page + 20
+    const transcript = Array.from({ length: total }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 0 ? 'MEDIA:/work/old.md' : 'ok'
+    }))
+    getSessionMessages.mockImplementation(async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+      const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
+      return { messages, pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset }, session_id: id }
+    })
+    const live = { connectionId: 'local', profile: 'default', sessionId: 'shared' }
+
+    await ensureChatIndexed(row('shared', 100, { message_count: total }), 'local')
+    expect(values()).toEqual(['/work/old.md'])
+
+    recordChatMessages(live, [{ role: 'assistant', timestamp: 900, content: 'MEDIA:/work/ours.md' }])
+    expect(values()).toContain('/work/ours.md')
+
+    // Another window finished a newer full read after row 0 was edited to drop old.md.
+    const storageKeyName = 'hermes:item-index:v1:local'
+    const key = chatKey('local', 'default', 'shared')
+    const snapshot = ownerIndex('local').snapshot
+    const replaced = {
+      ...snapshot,
+      chats: {
+        ...snapshot.chats,
+        [key]: {
+          ...snapshot.chats[key]!,
+          indexedCount: total,
+          items: [],
+          lastRowId: total,
+          marker: `100:${total}`,
+          needsFullRead: undefined,
+          updatedAt: Date.now() + 10_000
+        }
+      }
+    }
+    const encoded = encodeSnapshot(replaced)
+
+    window.localStorage.setItem(storageKeyName, encoded)
+    window.dispatchEvent(new StorageEvent('storage', { key: storageKeyName, newValue: encoded }))
+    expect(values()).toEqual([])
+
+    // The next live turn must reconcile from the adopted read, not the replaced baseline.
+    recordChatMessages(live, [{ role: 'assistant', timestamp: 901, content: 'MEDIA:/work/next.md' }])
+    expect(values()).toEqual(['/work/next.md'])
+    transcript.push({ id: total + 1, role: 'assistant', timestamp: 902, content: 'ok' })
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(row('shared', 200, { message_count: total + 1 }), 'local')
+
+    expect(values()).toEqual([])
+  })
+
+  it('applies the renamed chat title to items merged from a saved live baseline', async () => {
+    const page = ARTIFACT_MESSAGE_PAGE_SIZE
+    const total = page + 10
+    const transcript = Array.from({ length: total }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 0 ? 'MEDIA:/work/history.md' : 'ok'
+    }))
+    getSessionMessages.mockImplementation(async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+      const messages = transcript.slice(opts.offset, opts.offset + opts.limit)
+      return { messages, pagination: { total: transcript.length, limit: opts.limit, offset: opts.offset }, session_id: id }
+    })
+
+    serveList([row('renamed', 100, { message_count: total })])
+    await refreshItemIndex()
+    expect(values()).toEqual(['/work/history.md'])
+
+    recordChatMessages({ connectionId: 'local', profile: 'default', sessionId: 'renamed' }, [
+      { role: 'assistant', timestamp: 900, content: 'MEDIA:/work/live.md' }
+    ])
+    transcript.push({ id: total + 1, role: 'assistant', timestamp: 901, content: 'ok' })
+    serveList([row('renamed', 200, { message_count: total + 1, title: 'Renamed' })])
+    getSessionMessages.mockClear()
+    await refreshItemIndex()
+
+    const chat = Object.values(ownerIndex('local').snapshot.chats).find(entry => entry.sessionId === 'renamed')!
+    expect(chat.title).toBe('Renamed')
+    expect(chat.items.map(item => item.value)).toEqual(['/work/history.md'])
+    expect(chat.items.every(item => item.sessionTitle === 'Renamed')).toBe(true)
   })
 
   it('reads stale chats with bounded concurrency using 500-message pages', async () => {

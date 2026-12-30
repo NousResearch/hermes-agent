@@ -40,6 +40,7 @@ import {
   type IndexedChat,
   type ItemIndexSnapshot,
   MAX_CONSECUTIVE_INCREMENTAL_READS,
+  MAX_ITEMS_PER_CHAT,
   mergeChatItems,
   mergeSnapshots,
   sessionMarker
@@ -215,6 +216,7 @@ export function persistOwner(owner: string): void {
 
   lastStored.set(owner, encoded)
   setOwner(owner, { snapshot: merged })
+  prunePreLiveBaselines(owner)
   touchOwner(owner)
 }
 
@@ -324,6 +326,7 @@ function installListeners(): void {
 
     if (owner && held) {
       setOwner(owner, { snapshot: mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()) })
+      prunePreLiveBaselines(owner)
     }
   })
 
@@ -353,6 +356,9 @@ interface ConfirmedChatBase {
   indexedCount: number
   items: ArtifactRecord[]
   lastRowId: number
+  /** The owning chat entry's `updatedAt` when this baseline was captured: another window's write
+   *  replaces the entry (with its own `updatedAt`), so the saved items no longer describe it. */
+  version: number
 }
 
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
@@ -363,6 +369,24 @@ const liveWriteEpochs = new Map<string, number>()
 // any unconfirmed live items; cleared on cold reopen so persisted `needsFullRead`
 // still reconciles from offset 0 across restarts (#173596).
 const preLiveConfirmed = new Map<string, ConfirmedChatBase>()
+/** Drop saved baselines for chats another write replaced or dropped, so a stale one can never
+ *  resurrect items a newer full read removed. */
+function prunePreLiveBaselines(owner: string): void {
+  const chats = $itemIndex.get()[owner]?.snapshot.chats
+
+  if (!chats) {
+    return
+  }
+
+  const prefix = `${owner}\u0000`
+
+  for (const [key, base] of preLiveConfirmed) {
+    if (key.startsWith(prefix) && chats[key]?.updatedAt !== base.version) {
+      preLiveConfirmed.delete(key)
+    }
+  }
+}
+
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
   const profile = row.profile || 'default'
@@ -531,13 +555,15 @@ function preLiveBaseFor(
   heldBefore: IndexedChat | undefined,
   reconcileFull: boolean
 ): ConfirmedChatBase | undefined {
-  if (reconcileFull || !heldBefore?.needsFullRead) {
+  if (reconcileFull || !heldBefore?.needsFullRead || heldBefore.items.length >= MAX_ITEMS_PER_CHAT) {
     return undefined
   }
 
   const base = preLiveConfirmed.get(key)
 
-  return base && base.incrementalReads < MAX_CONSECUTIVE_INCREMENTAL_READS ? base : undefined
+  return base && base.version === heldBefore.updatedAt && base.incrementalReads < MAX_CONSECUTIVE_INCREMENTAL_READS
+    ? base
+    : undefined
 }
 
 function incrementalCursorFor(
@@ -548,6 +574,9 @@ function incrementalCursorFor(
     reconcileFull ||
     !heldBefore ||
     heldBefore.marker === null ||
+    // At the cap a tail merge and a full read disagree: a new row repeating an older path the cap
+    // already discarded looks new to `mergeChatItems`, displacing a file the full scan still keeps.
+    heldBefore.items.length >= MAX_ITEMS_PER_CHAT ||
     heldBefore.indexedCount === undefined ||
     heldBefore.lastRowId === undefined ||
     (heldBefore.incrementalReads ?? 0) >= MAX_CONSECUTIVE_INCREMENTAL_READS ||
@@ -586,9 +615,12 @@ function resolveCommittedItems(
     return result.artifacts
   }
 
-  const baseItems = held.title !== title ? sourceItems.map(item => ({ ...item, sessionTitle: title })) : sourceItems
+  // Items merged from a saved baseline can carry the chat's previous title; restore the current one.
+  const retitled = sourceItems.some(item => item.sessionTitle !== title)
+    ? sourceItems.map(item => ({ ...item, sessionTitle: title }))
+    : sourceItems
 
-  return mergeChatItems(baseItems, result.artifacts)
+  return mergeChatItems(retitled, result.artifacts)
 }
 
 function buildCommittedChat(args: {
@@ -603,21 +635,24 @@ function buildCommittedChat(args: {
 }): IndexedChat {
   const { held, key, marker, owner, preLiveBase, readLiveEpoch, result, row } = args
   const liveLandedDuringRead = (liveWriteEpochs.get(key) ?? 0) !== readLiveEpoch
-  const usePreLive = Boolean(preLiveBase && result.incremental && !liveLandedDuringRead)
+  // Another window can replace the chat while this read is in flight: the baseline then belongs to
+  // the entry it was captured against, not the one now held.
+  const baseApplies = Boolean(preLiveBase && preLiveBase.version === held?.updatedAt)
+  const usePreLive = Boolean(baseApplies && result.incremental && !liveLandedDuringRead)
   const items = resolveCommittedItems(
     held,
     usePreLive ? preLiveBase?.items : held?.items,
     artifactSessionTitle(row),
     result
   )
-  const missingHeldCursor = !preLiveBase && (held?.indexedCount === undefined || held?.lastRowId === undefined)
+  const missingHeldCursor = !baseApplies && (held?.indexedCount === undefined || held?.lastRowId === undefined)
   const baseCursorInvalidated = result.incremental && Boolean(held) && (liveLandedDuringRead || missingHeldCursor)
 
   if (!baseCursorInvalidated) {
     preLiveConfirmed.delete(key)
   }
 
-  const prevIncrementalReads = preLiveBase?.incrementalReads ?? held?.incrementalReads ?? 0
+  const prevIncrementalReads = (baseApplies ? preLiveBase?.incrementalReads : held?.incrementalReads) ?? 0
   const cursor = baseCursorInvalidated
     ? { needsFullRead: true }
     : {
@@ -625,8 +660,20 @@ function buildCommittedChat(args: {
         indexedCount: result.indexedCount,
         lastRowId: result.lastRowId
       }
+  const chat = indexedFromRow(owner, row, items, marker, cursor)
 
-  return indexedFromRow(owner, row, items, marker, cursor)
+  if (baseCursorInvalidated) {
+    const saved = preLiveConfirmed.get(key)
+
+    // A live write keeps the saved anchor, but the tail read that landed still counts toward the
+    // periodic full reconciliation so repeated interruptions cannot postpone it indefinitely.
+    if (saved) {
+      saved.incrementalReads += 1
+      saved.version = chat.updatedAt
+    }
+  }
+
+  return chat
 }
 
 function commitSingleFlightResult(args: {
@@ -715,18 +762,28 @@ async function runRefresh(owner: string): Promise<void> {
         const title = artifactSessionTitle(row)
 
         if (held && (held.title !== title || held.lastActive !== lastActiveMs(row))) {
-          chats[key] = {
+          const carried: IndexedChat = {
             ...held,
             title,
             lastActive: lastActiveMs(row),
             items: held.items.map(item => ({ ...item, sessionTitle: title })),
             updatedAt: Date.now()
           }
+
+          chats[key] = carried
+
+          // Carrying this window's own row title/activity is not another window's replacement.
+          const savedBase = preLiveConfirmed.get(key)
+
+          if (savedBase) {
+            savedBase.version = carried.updatedAt
+          }
         }
       }
 
       return { ...current, chats, removed, checkedAt: now }
     })
+    prunePreLiveBaselines(owner)
 
     const stale = rows.filter(row => {
       const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
@@ -850,21 +907,6 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
   setSnapshot(owner, current => {
     const key = liveKey
     const base = current.chats[key]
-    if (
-      base &&
-      base.marker !== null &&
-      base.indexedCount !== undefined &&
-      base.lastRowId !== undefined &&
-      !base.needsFullRead &&
-      !preLiveConfirmed.has(key)
-    ) {
-      preLiveConfirmed.set(key, {
-        incrementalReads: base.incrementalReads ?? 0,
-        indexedCount: base.indexedCount,
-        items: base.items,
-        lastRowId: base.lastRowId
-      })
-    }
     // Invalidate any persisted row position so a cold reopen still reconciles from offset 0 (#173596),
     // while `preLiveConfirmed` lets an in-session post-turn read reconcile incrementally from `lastRowId`
     // and drop any unconfirmed live items without rescanning from row 0.
@@ -890,6 +932,27 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
           updatedAt: Date.now(),
           items: capChatItems(items)
         }
+
+    const saved = preLiveConfirmed.get(key)
+
+    if (saved) {
+      // This window's own live writes only move the entry version; the saved anchor stays put.
+      saved.version = next.updatedAt
+    } else if (
+      base &&
+      base.marker !== null &&
+      base.indexedCount !== undefined &&
+      base.lastRowId !== undefined &&
+      !base.needsFullRead
+    ) {
+      preLiveConfirmed.set(key, {
+        incrementalReads: base.incrementalReads ?? 0,
+        indexedCount: base.indexedCount,
+        items: base.items,
+        lastRowId: base.lastRowId,
+        version: next.updatedAt
+      })
+    }
 
     return { ...current, chats: { ...current.chats, [key]: next } }
   })

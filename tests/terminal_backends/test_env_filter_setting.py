@@ -90,7 +90,7 @@ def test_env_filter(home, surface, setting, expected):
     assert dict(os.environ) == before
 
 
-@pytest.mark.parametrize("value, strict", [("' Strict '", True), ("stirct", True), ("true", True), ("false", False),
+@pytest.mark.parametrize("value, strict", [("' Strict '", True), ("stirct", True), ("true", True), ("0", True), ("false", False),
                                            ("''", False), ("'  '", False), ("null", False)])
 def test_a_misspelt_value_is_strict_and_an_empty_one_is_not(home, value, strict):
     _config(home, f"env_filter: {value}")

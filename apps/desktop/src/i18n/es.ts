@@ -4583,6 +4583,8 @@ export const esOverrides = {
       continuationBusy:
         'Objetivo reanudado: la sesión está ocupada; detén primero la respuesta actual (botón Stop o Esc) para continuar',
       controlUnavailable: (msg: string) => `Controles de sesión no disponibles: ${msg}`,
+      mustUsePlatform: (platform: string) => `Este es un chat de ${platform}. Hazlo en ${platform}.`,
+      cannotControl: 'Este chat no se puede controlar desde aquí.',
       dismissError: 'Descartar error',
       add: 'Añadir'
     },

@@ -4600,6 +4600,8 @@ export const frOverrides = {
       continuationBusy:
         "Objectif repris — session occupée, arrêtez d'abord la réponse en cours (bouton Stop ou Échap) pour poursuivre",
       controlUnavailable: msg => `Commandes de session indisponibles : ${msg}`,
+      mustUsePlatform: platform => `C'est une discussion ${platform}. Faites-le dans ${platform}.`,
+      cannotControl: 'Cette discussion ne peut pas être contrôlée depuis ici.',
       dismissError: "Masquer l'erreur",
       add: 'Ajouter'
     },

@@ -29,7 +29,10 @@ function estimateChunkPx(chunk: TextLineChunk): number {
 /** Tokens name their CSS properties the CSS way (`font-style`). */
 function tokenStyle({ htmlStyle }: ThemedToken): CSSProperties {
   return Object.fromEntries(
-    Object.entries(htmlStyle ?? {}).map(([name, value]) => [name.replace(/-(.)/g, (_, c: string) => c.toUpperCase()), value])
+    Object.entries(htmlStyle ?? {}).map(([name, value]) => [
+      name.replace(/-(.)/g, (_, c: string) => c.toUpperCase()),
+      value
+    ])
   )
 }
 

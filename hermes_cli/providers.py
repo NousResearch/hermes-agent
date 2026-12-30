@@ -368,7 +368,11 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
 
 
 def get_label(provider_id: str) -> str:
-    """Human-readable display name: label override, else models.dev name, else the id."""
+    """Human-readable display name: a configured endpoint's own ``name:``, label override, else models.dev
+    name, else the id."""
+    from hermes_cli.runtime_provider_custom import configured_provider_name
+    if named := configured_provider_name(provider_id):
+        return named
     canonical = normalize_provider(provider_id)
     if canonical in _LABEL_OVERRIDES:
         return _LABEL_OVERRIDES[canonical]

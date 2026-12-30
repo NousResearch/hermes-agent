@@ -949,6 +949,7 @@ export interface ModelOptionProvider {
   key_env?: string | null
   warning?: string | null
   featured_models?: string[] | null
+  model_names?: Record<string, string> | null
   capabilities?: Record<string, ModelCapabilities> | null
   pricing?: Record<string, ModelPricing> | null
   pricing_pending?: boolean | null

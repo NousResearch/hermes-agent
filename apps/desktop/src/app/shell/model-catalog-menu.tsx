@@ -53,11 +53,12 @@ import {
   catalogProviderMatches,
   compareCatalogProviders,
   modelOptionsQueryKey,
+  modelRowLabel,
+  modelRowSearchText,
   modelSetupOwner,
   persistentReasoningOffered,
   requestModelOptions
 } from '@/lib/model-options'
-import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
 import { foldIncludes, normalize } from '@/lib/text'
@@ -1089,7 +1090,7 @@ function ModelFamilyRow({
       : null
 
   const isCurrent = activeId !== null
-  const { name, tag } = modelDisplayParts(family.id)
+  const { name, tag } = modelRowLabel(provider, family.id)
   const decoration = useModelMenuRowDecoration({ label: name, model: family.id, provider: provider.slug })
   const caps = provider.capabilities?.[family.id]
   const limit = familyLimit(provider, family, isCurrent)
@@ -1469,7 +1470,7 @@ function groupModels(
 
     const matches = (family: ModelFamily) =>
       foldIncludes(
-        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
+        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${modelRowSearchText(provider, family.id)}`,
         q
       )
 

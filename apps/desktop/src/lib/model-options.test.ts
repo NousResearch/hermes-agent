@@ -9,6 +9,8 @@ import {
   customDefaultSupersedesPick,
   moaPickRemoved,
   modelOptionsQueryKey,
+  modelRowLabel,
+  modelRowSearchText,
   persistentReasoningOffered,
   requestModelOptions
 } from './model-options'
@@ -325,6 +327,25 @@ describe('customDefaultSupersedesPick', () => {
     expect(customDefaultSupersedesPick('nvidia', 'openai-codex')).toBe(false)
     expect(customDefaultSupersedesPick('', 'custom:nvidia')).toBe(false)
     expect(customDefaultSupersedesPick('nvidia', 'custom:')).toBe(false)
+  })
+})
+
+describe('modelRowLabel', () => {
+  const provider = { model_names: { 'deepseek-v4.1-flash': 'DeepSeek V4.1 Flash 1214' } }
+
+  it('uses the server-published display name instead of splitting the id', () => {
+    expect(modelRowLabel(provider, 'deepseek-v4.1-flash')).toEqual({ name: 'DeepSeek V4.1 Flash 1214', tag: '' })
+    expect(modelRowLabel(provider, 'deepseek-v4.1-flash-fast')).toEqual({ name: 'DeepSeek V4.1 Flash', tag: 'Fast' })
+  })
+
+  it('falls back to the id-derived label without a published name', () => {
+    expect(modelRowLabel(undefined, 'deepseek-v4.1-flash')).toEqual({ name: 'DeepSeek V4.1', tag: 'Flash' })
+    expect(modelRowLabel({}, 'deepseek-v4.1-flash')).toEqual({ name: 'DeepSeek V4.1', tag: 'Flash' })
+  })
+
+  it('keeps both the id and the published name searchable', () => {
+    expect(modelRowSearchText(provider, 'deepseek-v4.1-flash')).toContain('DeepSeek V4.1 Flash 1214')
+    expect(modelRowSearchText(provider, 'deepseek-v4.1-flash')).toContain('deepseek-v4.1-flash')
   })
 })
 

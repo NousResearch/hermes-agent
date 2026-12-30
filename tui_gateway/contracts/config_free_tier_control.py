@@ -717,6 +717,9 @@ class ModelOptionProvider(OpenModel):
     key_env: str | None = None
     warning: str | None = None
     featured_models: list[str] | None = None
+    # Published per-model display labels ({id: label}) where the metadata catalog names the model
+    # differently from its id (e.g. OpenCode's "DeepSeek V4.1 Flash 1214"); pickers prefer these.
+    model_names: dict[str, str] | None = None
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None

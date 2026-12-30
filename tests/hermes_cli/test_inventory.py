@@ -816,3 +816,42 @@ def test_apply_limits_skips_window_plan_rows():
         inventory._apply_limits(rows)
     assert "limit" not in rows[0]
     assert rows[1]["limit"]["scope"] == "account"
+
+
+def test_apply_model_names_uses_published_catalog_names_only_when_they_differ():
+    """A picker row carries ``model_names`` for models whose catalog name differs from the id
+    (OpenCode's "DeepSeek V4.1 Flash 1214"); identical/missing names and nameless rows stay bare."""
+    from types import SimpleNamespace
+
+    from hermes_cli import inventory
+
+    published = {
+        ("opencode-go", "deepseek-v4.1-flash"): "DeepSeek V4.1 Flash 1214",
+        ("opencode-go", "plain-id"): "plain-id",
+    }
+
+    def fake_info(provider, model, *, config=None):
+        return SimpleNamespace(name=published.get((provider, model), ""))
+
+    rows = [
+        {"slug": "opencode-go", "models": ["deepseek-v4.1-flash", "plain-id", "unknown"]},
+        {"slug": "", "models": ["deepseek-v4.1-flash"]},
+        {"slug": "openrouter", "models": []},
+    ]
+    with patch("agent.models_dev.get_model_info", side_effect=fake_info):
+        inventory._apply_model_names(rows, metadata_config={})
+
+    assert rows[0]["model_names"] == {"deepseek-v4.1-flash": "DeepSeek V4.1 Flash 1214"}
+    assert "model_names" not in rows[1]
+    assert "model_names" not in rows[2]
+
+
+def test_apply_model_names_fails_open_on_a_catalog_read_error():
+    from hermes_cli import inventory
+
+    rows = [{"slug": "opencode-go", "models": ["deepseek-v4.1-flash"]}]
+    with patch("agent.models_dev.get_model_info", side_effect=RuntimeError("boom")):
+        inventory._apply_model_names(rows)
+
+    assert "model_names" not in rows[0]
+    assert rows[0]["models"] == ["deepseek-v4.1-flash"]

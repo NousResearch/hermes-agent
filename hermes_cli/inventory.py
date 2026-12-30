@@ -203,6 +203,7 @@ def build_models_payload(
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
     _apply_row_aliases(rows)
+    _apply_model_names(rows, metadata_config=metadata_config)
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
@@ -915,6 +916,37 @@ def _apply_row_aliases(rows: list[dict]) -> None:
             owned = sorted(a for a in profile.aliases if getattr(get_provider_profile(a), "name", "") == slug)
             if owned:
                 row["aliases"] = owned
+
+
+def _apply_model_names(rows: list[dict], *, metadata_config: dict | None = None) -> None:
+    """Attach ``model_names`` ``{id: published label}`` to rows whose models the catalog names.
+
+    ``models.dev`` carries the vendor's own display label (e.g. OpenCode's
+    ``deepseek-v4.1-flash`` → "DeepSeek V4.1 Flash 1214"); without it a picker can only split
+    the id and loses whatever the id does not spell out. Only models with a name that differs
+    from the id are listed — everything else keeps its client-side id-derived label.
+    """
+    from agent.models_dev import get_model_info
+
+    for row in rows:
+        slug = str(row.get("slug") or "")
+        models = row.get("models") or []
+        if not slug or not models:
+            continue
+        names: dict[str, str] = {}
+        for model in models:
+            try:
+                info = get_model_info(slug, model, config=metadata_config)
+            except Exception:  # the picker must never break on a catalog read
+                logging.getLogger(__name__).debug(
+                    "model name lookup failed for %s/%s", slug, model, exc_info=True
+                )
+                info = None
+            name = str(getattr(info, "name", "") or "").strip() if info is not None else ""
+            if name and name != model:
+                names[model] = name
+        if names:
+            row["model_names"] = names
 
 
 # ─── Internal: row post-processing ──────────────────────────────────────

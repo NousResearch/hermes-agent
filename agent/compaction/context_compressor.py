@@ -571,12 +571,12 @@ class ContextCompressor(
             session_db, persistence = kwargs["session_db"], kwargs.get("persistence")
         else:
             session_db, persistence = self._session_db, self._persistence
-        previous_fallback_streak = self._fallback_compression_streak
-        previous_ineffective_count = self._ineffective_compression_count
+        previous_fallback_streak, previous_ineffective_count = self._fallback_compression_streak, self._ineffective_compression_count
         previous_overload_aborts = self._consecutive_overload_aborts
-        previous_probe_at = self._fallback_probe_at
-        previous_compression_count = self.compression_count
+        previous_probe_at, previous_compression_count = self._fallback_probe_at, self.compression_count
         if boundary_reason == "compression" and old_session_id:
+            if self.prepared_compaction is not None:
+                self.prepared_compaction.consumed()
             # Parent row carries the streak/strike state across the rotation.
             def _parent(method: str, label: str, current: int) -> int:
                 found, value = self._durable_read(method, label, int, 0, session_db=session_db, session_id=old_session_id,
@@ -1889,7 +1889,7 @@ class ContextCompressor(
             return canonical_messages
         prepared = self._take_prepared_summary(
             messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
-            provider_context=bool(memory_context.strip()),
+            provider_context=bool(memory_context.strip()), tokens=display_tokens,
         )
         compress_end = prepared.compress_end if prepared is not None else compress_end
         # Summarize first, archive after: the summarizer reads the ORIGINAL rows; _commit_window writes later.

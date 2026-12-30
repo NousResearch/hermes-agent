@@ -51,7 +51,7 @@ from agent.compaction.attempt import (
     DurableStateMixin, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt, _mark_compressor_working_attempt, _raise_if_stale_attempt,
     _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner,
-    _restore_compressor_attempt_state,
+    _restore_compressor_attempt_state, _compressor_attempt_is_current, _compressor_attempt_serial_lock,
 )
 from agent.compaction._feasibility import (
     _direct_messages_for_pre_compress_memory, check_compression_model_feasibility, lazy_compression_feasibility_check,
@@ -955,6 +955,7 @@ def _salvage_or_refuse_grown_transcript(
             agent.context_compressor._last_compress_refused_would_grow = True
         with contextlib.suppress(Exception):
             agent._emit_warning(COMPRESSION_REFUSED_WOULD_GROW_WARNING)
+        attempt.restore_prepared_head(agent.context_compressor, would_grow=True)
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "would_grow", attempt.seed)
         # Count the refusal as an ineffective-compaction strike so the anti-thrash
         # breaker latches; otherwise auto-compress retries the same summary every turn.
@@ -1415,6 +1416,27 @@ class _Attempt:
     durable_cooldown_state: Optional[dict[str, Any]] = None
     selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
 
+    def settle_prepared(self, compressor: Any, commit: _CommitOutcome, deferred: bool) -> None:
+        if commit.rolled_back:
+            self.restore_prepared_head(compressor)
+        elif commit.split_status == "not_applicable" and not deferred:
+            builtin = _builtin_compressor(compressor)
+            if builtin is not None and builtin.prepared_compaction is not None:
+                builtin.prepared_compaction.consumed()  # in-memory only, no durable boundary notification
+
+    def restore_prepared_head(self, compressor: Any, *, would_grow: bool = False) -> None:
+        # A refused splice must not decay protect_first_n on retry. Keep the refusal's telemetry and backoff.
+        builtin = _builtin_compressor(compressor)
+        state = builtin.prepared_compaction if builtin is not None else None
+        if state is not None and state.spliced_attempt_id == self.seed["attempt_id"]:
+            with _compressor_attempt_serial_lock(compressor):
+                if _compressor_attempt_is_current(compressor, self.generation):
+                    _restore_compression_count(compressor, self.snapshot)
+                    builtin._previous_summary = self.snapshot.get("_previous_summary")
+                    builtin._summary_has_user_turn = self.snapshot.get("_summary_has_user_turn")
+                    if would_grow:
+                        state.discard("splice grew transcript", "would_grow")
+
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
         _restore_compressor_attempt_state(
@@ -1682,6 +1704,7 @@ def compress_context(
         if _candidate_rejected(
             agent, compressed, messages, messages_before_compression, attempt=attempt,
         ):
+            attempt.restore_prepared_head(agent.context_compressor)
             # Engines may mutate their input in place; a refused candidate must not leak that mutation.
             _restore_messages_snapshot(messages, messages_before_compression)
             return messages, _existing_system_prompt(agent, system_message)
@@ -1747,6 +1770,7 @@ def compress_context(
         new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
         compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
+        attempt.settle_prepared(agent.context_compressor, commit, defer_context_engine_notification)
         _compressed_est = _finish_compaction_boundary(
             agent, compressed, new_system_prompt=new_system_prompt, compacted_in_place=commit.compacted_in_place,
             session_commit_succeeded=commit.session_commit_succeeded,

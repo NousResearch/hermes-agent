@@ -41,16 +41,14 @@ every later row stay verbatim. State, matching, waiting, cancelling and saving a
 ``route`` (model, instructions and tools it was asked with) must match too, and tells the two kinds apart. One
 such pass runs per approach to the trigger, whatever became of it, and the user's Stop cancels it.
 
-State is per compressor. A completed summary outlives its agent: when the chat
-closes (the agent is released or evicted, the session ends, the user switches
-to another chat, or the compressor is rebound to another id) it is saved on the session row (``SAVED_SUMMARY_KEY`` in its
-``model_config``), and the next agent of that session loads it once, deleting the
-row, as a ready candidate under the same splice rules (fit checks run against
-the transcript it is restored into). A rewind that keeps the agent (the CLI's /undo, /retry and /rewind)
+The pass writes its result on the session row before waking waiters, so a crash loses only unfinished work.
+Eviction leaves a running pass for the next agent to join, while closing the chat cancels it. Both leave
+finished work for a retry until the transcript commits or /new or /reset deletes it. A chat that never
+returns costs one saved result and its message fingerprints, with no agent kept alive.
+A rewind that keeps the agent (the CLI's /undo, /retry and /rewind)
 has the held summary or running pass checked the same way at the next pass hook: one that covers cut
 messages is dropped there, so a fresh pass can be prepared instead of the next compaction refusing the
-stale one and summarising inline. A running pass is cancelled at close. /new
-and /reset discard it and delete any saved copy. Manual, focus,
+stale one and summarising inline. Focused manual,
 overflow-recovery and memory-provider-context compactions always summarise
 fresh; the first compaction that needs provider context stops further passes
 for the agent, since every later one would need it too. A failed pass backs off
@@ -60,7 +58,7 @@ compressor on a splice, as an inline summary would.
 
 Only the standard library is imported at module level: every first-party dependency is imported inside the
 function that uses it, so a process that outlived ``hermes update`` can load this module through an old path's
-shim beside older cached copies of those owners. Process-wide state (the pass slots and the classes
+shim beside older cached copies of those owners. Process-wide state (the handoffs, pass slots and the classes
 ``isinstance`` checks name) is taken over from a pre-update copy of this module when one is loaded.
 """
 from __future__ import annotations
@@ -72,6 +70,7 @@ import sqlite3
 import sys
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
@@ -115,14 +114,15 @@ _SUMMARY_CALL_TELEMETRY = (
     "summary_input_sampled_record_count", "summary_input_elided_record_count", "fallback_used", "failure_class",
 )
 
-# The session row's ``model_config`` key a closed chat's completed summary is saved under
+# The session row's ``model_config`` key a completed summary is saved under
 # (``persistence.workers.vocabulary.PREPARED_SUMMARY_MODEL_CONFIG_KEY``, which releases before v1.0 lack; a test
 # pins the two equal).
 SAVED_SUMMARY_KEY = "_prepared_compaction_summary"
 _SAVED_VERSION = 1
 
-# Per message: (structure, durable uid or None, text digest).
+# Per message: (structure, durable uid or None, live text digest[, clean text digest]).
 _Identity = tuple[str, Optional[str], str]
+_PlannedIdentity = _Identity | tuple[str, Optional[str], str, str]
 # Why a compaction stopped waiting on a running pass; the pass then records it as its cancel reason.
 _WAIT_CANCEL_REASONS = frozenset({"wait_timeout", "host_cancelled"})
 
@@ -153,9 +153,11 @@ class _Window:
     session_id: str
     compress_start: int
     compress_end: int
-    identities: tuple[_Identity, ...]  # one per message of ``messages[:compress_end]``
+    identities: tuple[_PlannedIdentity, ...]  # one per message of ``messages[:compress_end]``
     # Digest of the model, instructions and tools a server checkpoint was asked with; None for a text summary.
     route: Optional[str] = field(default=None, kw_only=True)
+    # Only a running auto-routed text pass depends on the main model. Finished text travels freely.
+    follows: Optional[tuple[str, str]] = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -165,7 +167,7 @@ class PreparedSummary(_Window):
     call_state: Any = field(default=None, compare=False)  # the pass's SummaryCallState (modes.summary_call_state)
     telemetry: dict[str, Any] = field(default_factory=dict, compare=False)  # _SUMMARY_CALL_TELEMETRY of the pass
     waited: Optional[float] = field(default=None, compare=False)  # seconds the taking compaction waited on the pass
-    restored: bool = field(default=False, compare=False)  # loaded from the session row a closed agent saved it on
+    restored: bool = field(default=False, compare=False)  # loaded from the session row
 
 
 @dataclass(frozen=True)
@@ -195,6 +197,9 @@ class _PendingPass:
     def __init__(self, window: _Window) -> None:
         from agent.compaction.persistence.locks import CompressionClock
 
+        self.owner: PreparedCompaction
+        self.row: Any = None
+        self.writing = False
         self.window = window
         self.clock = CompressionClock(time.monotonic)
         self.done = threading.Event()
@@ -203,6 +208,11 @@ class _PendingPass:
         self.cancel_reason = "superseded"  # set by whoever cancels first; the pass records it
         self.on_progress: Optional[Callable[[], None]] = None
         self.on_reading: Optional[Callable[[float], None]] = None
+
+    def unregister(self) -> None:
+        key = _key(self.row._persistence, self.window.session_id)
+        if _sessions.get(key) is self:
+            del _sessions[key]
 
     def cancel(self, reason: str) -> None:
         if not self.cancelled.is_set():
@@ -245,9 +255,22 @@ def _message_identity(msg: Any) -> _Identity:
     return "\x1f".join(parts), uid, digest
 
 
-def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identity, ...]:
-    """Identity of each message in ``messages[:end]``."""
-    return tuple(_message_identity(msg) for msg in messages[:end])
+def prefix_identities(messages: list[dict[str, Any]], end: int, agent: Any = None) -> tuple[_PlannedIdentity, ...]:
+    """Only this turn's user row can have a second, clean spelling. Freeze both before the pass starts:
+    a replay's api_content can still describe the old words after an edit."""
+    identities: list[_PlannedIdentity] = [_message_identity(msg) for msg in messages[:end]]
+    idx = getattr(agent, "_persist_user_message_idx", None)  # an agent built without ``__init__`` has none
+    if isinstance(idx, int) and 0 <= idx < len(identities) and messages[idx].get("role") == "user":
+        from agent.session_persistence import durable_user_row_content
+
+        msg = messages[idx]
+        clean, _ = durable_user_row_content(agent, msg, msg.get("content"), msg.get("api_content"))
+        if clean != msg.get("content"):
+            digest = _message_identity({**msg, "content": clean})[2]
+            structure, uid, live = identities[idx][:3]
+            if digest != live:
+                identities[idx] = structure, uid, live, digest
+    return tuple(identities)
 
 
 def _preparing_engine(compressor: Any) -> Any:
@@ -311,7 +334,10 @@ def defer_for_running_prepared(
         return False
     compressor = agent.context_compressor
     prepared = _prepared_state(compressor)
-    if not isinstance(prepared, PreparedCompaction) or not prepared.has_running_pass():
+    if not isinstance(prepared, PreparedCompaction) or _for_a_fork(prepared):
+        return False
+    prepared.acquire_left(compressor)
+    if not prepared.has_running_pass():
         return False
     # Only the built-in compressor holds a PreparedCompaction, and it always binds ``_session_id``.
     session_id = compressor._session_id or agent.session_id
@@ -427,7 +453,8 @@ def _mismatch(
         return _Miss("transcript_shorter", "transcript shorter than the prepared window")
     if len(window.identities) != window.compress_end:
         return _Miss("shape_changed", "prepared window does not identify every message it covers")
-    for idx, ((structure, uid, digest), msg) in enumerate(zip(window.identities, messages)):
+    for idx, (identity, msg) in enumerate(zip(window.identities, messages)):
+        structure, uid = identity[:2]
         now_structure, now_uid, now_digest = _message_identity(msg)
         if now_structure != structure:
             return _Miss("shape_changed", f"message {idx} changed shape")
@@ -435,19 +462,37 @@ def _mismatch(
             return _Miss("rewound", f"message {idx} is a different message (rewound or branched)")
         # A uid names the row, not its text: an edit under the same uid leaves the summary describing old
         # text. Tool results carry no digest, so stubbing or pruning a result body stays a match.
-        if digest != now_digest:
+        if now_digest not in identity[2:] and not _matches_stamped_replay(msg, identity):
             return _Miss("text_changed", f"message {idx} text changed since the summary was written")
     return None
 
 
+def _matches_stamped_replay(msg: dict[str, Any], identity: _PlannedIdentity) -> bool:
+    """Gateway replay can render the row's timestamp in front of the clean text. Remove only that exact stamp."""
+    content = msg.get("content")
+    if len(identity) != 4 or not isinstance(content, str) or not msg.get("timestamp"):
+        return False
+    from gateway.message_timestamps import format_message_timestamp
+    from hermes_time import get_timezone
+
+    stamp = format_message_timestamp(msg["timestamp"], tz=get_timezone())
+    clean = content.removeprefix(f"{stamp} ") if stamp else content
+    return clean != content and _message_identity({**msg, "content": clean})[2] == identity[3]
+
+
 def _origin(entry: Optional[_Prepared]) -> Optional[str]:
-    """The ``origin`` a compaction-side event of *entry* records: ``restored`` for a summary a closed chat saved."""
+    """The ``origin`` a compaction-side event of *entry* records: ``restored`` for a summary read from the row."""
     return "restored" if entry is not None and entry.restored else None
+
+
+def _record_used(taken: _Prepared) -> None:
+    fallback = isinstance(taken, PreparedSummary) and taken.telemetry.get("fallback_used")
+    _record("used", reason="aux_fallback_main" if fallback else None, wait_seconds=taken.waited, origin=_origin(taken))
 
 
 def _saved_row(entry: _Prepared) -> dict[str, Any]:
     """*entry* as the JSON object saved on the session row. The pass's per-call summary state (the summary model it
-    fell back to, its aux failure) is the closed agent's and is not saved: the next agent resolves its own."""
+    fell back to, its aux failure) belongs to the preparing agent and is not saved: the next agent resolves its own."""
     row = {
         "version": _SAVED_VERSION, "session_id": entry.session_id, "compress_start": entry.compress_start,
         "compress_end": entry.compress_end, "identities": [list(identity) for identity in entry.identities],
@@ -457,12 +502,21 @@ def _saved_row(entry: _Prepared) -> dict[str, Any]:
     return {**row, "summary": entry.summary, "body": entry.body, "telemetry": entry.telemetry}
 
 
+def _read_identity(item: Any) -> _PlannedIdentity:
+    structure, uid, digest, *extra = item
+    live = str(structure), None if uid is None else str(uid), str(digest)
+    if not extra:
+        return live
+    clean, = extra  # unknown shapes invalidate the whole window, as on older readers
+    return (*live, str(clean))
+
+
 def _from_saved_row(row: Any) -> Optional[_Prepared]:
     """The summary a saved row holds, or None for a row this version cannot read."""
     try:
         if row.get("version") != _SAVED_VERSION:
             return None
-        identities = tuple((str(s), None if u is None else str(u), str(d)) for s, u, d in row["identities"])
+        identities = tuple(_read_identity(item) for item in row["identities"])
         start, end = int(row["compress_start"]), int(row["compress_end"])
         # Every message of the window needs its identity: _mismatch zips identities against the live
         # transcript, so a short list would vouch only for the messages it covers.
@@ -498,7 +552,7 @@ def _worker_copy(compressor: Any) -> Any:
     telemetry, no host cancel consult (those belong to a foreground attempt), and the per-call
     fallback fields cleared as a compaction attempt clears them."""
     worker = copy.copy(compressor)
-    worker._session_db = None
+    worker._session_db = worker._persistence = None
     worker._compression_cancelled_check = None
     worker._last_aux_model_failure_error = worker._last_aux_model_failure_model = None
     worker._begin_compression_telemetry(current_tokens=None)
@@ -517,24 +571,68 @@ def _blocked_for_platform(agent: Any, origin: str) -> bool:
     return agent_is_oneshot(agent)  # ``chat -q``: the agent is released right after the reply
 
 
+# Protect only in-memory transitions. A pass stays discoverable throughout its store write.
+_handoffs: threading.Condition = _prior_owned("_handoffs", threading.Condition) or threading.Condition()
+_sessions = _prior_owned("_sessions", dict)
+if _sessions is None:
+    _sessions = {}
+
+
+def _survives_replacement(state: Any) -> bool:
+    """False for the state of an agent built before ``hermes update`` brought the session registry."""
+    return hasattr(state, "acquire_left")
+
+
+def _for_a_fork(state: Any) -> bool:
+    """A background review shares the chat's session id, but what it prepares is not the chat's."""
+    agent = state._host() if _survives_replacement(state) and state._host else None
+    return agent is not None and agent._persist_disabled
+
+
+def _key(store: Any, sid: str):
+    return (store.scope.hermes_home_key, sid) if sid and store is not None else None
+
+
+def _write(row: Any, value: Optional[_Prepared]) -> bool:
+    return row is not None and row._durable_write("patch_session_model_config", "prepared summary",
+                              {SAVED_SUMMARY_KEY: _saved_row(value) if value else None})
+
+
+def cancel_running(home: str, sid: Optional[str] = None) -> None:
+    """A deleted session or removed profile: cancel even after cache eviction, without writing."""
+    with _handoffs:
+        for (profile, session), token in _sessions.items():
+            if profile == home and (sid is None or session == sid):
+                token.cancel("user_reset")
+
+
+def shutdown_handoffs() -> int:
+    with _handoffs:
+        for token in _sessions.values():
+            token.cancel("chat_closed")
+        return sum(token.writing for token in _sessions.values())
+
+
 class PreparedCompaction:
     """Prepared-summary state owned by one ``ContextCompressor``."""
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
+    def __init__(self, agent: Any = None) -> None:
+        self._host = weakref.ref(agent) if agent is not None else None
+        self._row: Any = None
+        self._ended = False
+        self._lock = _handoffs
         self._entry: Optional[_Prepared] = None
+        self._saved = False
         self._pending: Optional[_PendingPass] = None  # the one pass allowed to publish
         self._retry_after = 0.0  # monotonic; set by a failed pass
         # Set by the first compaction that needed memory-provider context; such compactions summarise fresh.
         self._needs_provider_context = False
+        self._band_tokens = 0
         self._busy_window: Optional[tuple[str, int, int]] = None  # last window the slot cap refused (counted once)
-        self._taken: Optional[_Prepared] = None  # handed to compress(), not yet spliced by adopt()
-        # The attempt that spliced the last summary. Lives here, not on the compressor, because a pre-commit
-        # cancel restores the compressor's attempt telemetry (and its prepared_summary flag) before the
-        # attempt record is emitted.
+        self._taken: Optional[_Prepared] = None  # retained through retries until commit
+        # A pre-commit cancel restores compressor telemetry before the attempt record is emitted.
         self.spliced_attempt_id: Optional[str] = None
         self._boundaries = 0  # discard() calls that dropped something; a wait that spans one was discarded
-        self._restored_for: Optional[str] = None  # the session whose saved summary was looked up
         # The held candidate is not yet checked against the live transcript: it was restored from the
         # session row, or held across a rewind on this agent (revalidate()).
         self._unchecked = False
@@ -543,26 +641,26 @@ class PreparedCompaction:
         # A checkpoint pass was started since the prompt last read below the band: no other one is paid for.
         self._checkpoint_spent = False
 
-    def _count_unspliced(self) -> None:
-        """A summary take() handed out that adopt() never spliced (the compaction aborted or no-opped after
-        taking it) is counted once, at the next touch, so every summary ends as used or discarded."""
-        with self._lock:
-            taken, self._taken = self._taken, None
-        if taken is not None:
-            _record("discarded", reason="compaction_aborted", wait_seconds=taken.waited, origin=_origin(taken))
-
     def discard(self, reason: str, code: str = "session_boundary") -> None:
         """Drop the candidate and cancel a running pass (it can no longer publish); ``code`` is the closed
         reason opt-in shared metrics count."""
-        self._count_unspliced()
         self._sent = None
         with self._lock:
             entry, pending, self._entry, self._pending = self._entry, self._pending, None, None
+            taken, self._taken = self._taken, None
             if pending is not None:
                 pending.cancel(code)  # under the lock: the pass reads its cancel reason after it
             if entry is not None or pending is not None:
                 self._boundaries += 1
-        if entry is not None or pending is not None:
+        if entry is not None and code not in {"agent_released", "chat_closed", "user_reset"}:
+            _write(self._row, None)
+        if taken and not self._saved and code in {"agent_released", "chat_closed"}:
+            # A detached compressor without a store has no later commit callback or retry.
+            if self.spliced_attempt_id is not None:
+                _record_used(taken)
+            else:
+                _record("discarded", reason="compaction_aborted", wait_seconds=taken.waited, origin=_origin(taken))
+        elif pending is not None or (entry is not None and code not in {"agent_released", "chat_closed"}):
             _record("discarded", reason=code, origin=_origin(entry))
         dropped = entry or (pending.window if pending is not None else None)
         if dropped is not None:
@@ -571,51 +669,80 @@ class PreparedCompaction:
                 dropped.compress_start, dropped.compress_end, reason, "" if entry is not None else " (pass running)",
             )
 
-    def save(self, compressor: Any, reason: str, code: str) -> None:
-        """The chat closes (``code`` ``agent_released`` or ``chat_closed``): save a completed summary of this
-        session on its row for the next agent of the session, and cancel a running pass as ``discard`` does.
-        A summary that cannot be saved (no store, a failed write, another session's) is discarded."""
-        self._count_unspliced()
-        session_id = compressor._session_id
-        with self._lock:
-            entry = self._entry if self._entry is not None and self._entry.session_id == session_id else None
-            if entry is not None:
-                self._entry = None
-        if entry is not None and compressor._durable_write(
-            "patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: _saved_row(entry)},
-        ):
-            self._restored_for = None  # should this state serve the session again, it reloads the row
-            _record("saved", reason=code, origin=_origin(entry))
-            logger.info(
-                "prepared compaction: saved session=%s window=%d-%d reason=%s", session_id, entry.compress_start,
-                entry.compress_end, reason,
-            )
-        elif entry is not None:
-            with self._lock:
-                self._entry = entry  # discard() below counts it
+    def reset(self, compressor: Any) -> None:
+        self._band_tokens = 0
+        self.discard("user reset", "user_reset")
+        # CLI /resume and /branch point the agent at the destination before resetting the old engine.
+        agent = self._host() if self._host else None
+        if self._host and (agent is None or agent.session_id != compressor._session_id):
+            return
+        if compressor._persistence is not None:
+            forget_saved(compressor._persistence, compressor._session_id)
+        else:
+            _write(compressor, None)
+
+    # What a compressor loaded before an update still calls: at the end of its chat, and on its reset.
+    def save(self, _compressor: Any, reason: str, code: str) -> None:
         self.discard(reason, code)
 
     def forget(self, compressor: Any) -> None:
-        """/new or /reset: the user ended the chat, so its summary is dropped and its saved copy deleted."""
-        self.discard("user reset", "user_reset")
-        session_id = compressor._session_id
-        if session_id:
-            self._restored_for = session_id
-            compressor._durable_write("patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: None})
+        self.reset(compressor)
 
-    def restore(self, compressor: Any) -> None:
-        """Load the summary a closed chat saved for the bound session (once per session) as the candidate, and
-        delete the row: the summary is used or discarded once, by this state. A summary held in memory wins."""
-        session_id = compressor._session_id
-        if not session_id or self._restored_for == session_id:
+    def consumed(self) -> None:
+        """Only the committed boundary consumes a splice. A failed attempt can take it again."""
+        with self._lock:
+            self._band_tokens = 0
+            entry, self._entry = self._entry, None
+            taken, self._taken = self._taken, None
+        if taken is not None:
+            _record_used(taken)
+        if entry is not None and self._row is not None:
+            _write(self._row, None)
+
+    def acquire_left(self, compressor: Any) -> None:
+        """Transfer a running pass, including the thread's publication destination."""
+        if _for_a_fork(self):
             return
-        self._restored_for = session_id
-        _found, row = compressor._durable_read(
+        sid = compressor._session_id
+        with self._lock:
+            token = self._pending or _sessions.get(_key(compressor._persistence, sid))
+            if token is None or token.cancelled.is_set() or self._entry is not None:
+                return
+            held = token is self._pending
+            # Detached /compress can spell the resident's model differently. Trust its direct handover.
+            follows = None if held and self._host is None else token.window.follows
+            if not token.writing and follows and follows != (compressor.provider, compressor.model):
+                token.cancel("superseded")
+                token.owner._pending = None
+                return
+            if held:
+                return
+            old = token.owner
+            old._pending, self._pending, token.owner = None, token, self
+            self._checkpoint_spent, self._unchecked = old._checkpoint_spent, True
+        logger.info("prepared compaction: taken over session=%s", sid)
+        _record("taken_over")
+
+    def restore(self, compressor: Any, *, store: Any = None) -> None:
+        """Read without consuming. Never cache an empty lookup across a publication."""
+        if _for_a_fork(self):
+            return
+        if store is not None:  # detached /compress must not bind its summariser to the store
+            self._row = copy.copy(compressor)
+            self._row._session_db = self._row._persistence = store
+        elif compressor._session_db is not None or self._row is None:
+            self._row = compressor
+        session_id = compressor._session_id
+        self.acquire_left(self._row)
+        with self._lock:
+            if (not session_id or self._entry is not None or self._pending is not None
+                    or _key(self._row._persistence, session_id) in _sessions):
+                return
+        _, row = self._row._durable_read(
             "get_session_model_config_value", "prepared summary", None, None, SAVED_SUMMARY_KEY,
         )
         if row is None:
             return
-        compressor._durable_write("patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: None})
         entry = _from_saved_row(row)
         if entry is None:
             miss: Optional[_Miss] = _Miss("shape_changed", "saved summary unreadable")
@@ -627,8 +754,9 @@ class PreparedCompaction:
             if miss is None and (self._entry is not None or self._pending is not None):
                 miss = _Miss("superseded", "a newer summary is held")
             if miss is None:
-                self._entry, self._unchecked = entry, True
+                self._entry, self._unchecked, self._saved = entry, True, True
         if miss is not None or entry is None:
+            _write(self._row, None)
             _record("discarded", reason=miss.code if miss is not None else "none", origin="restored")
             logger.info("prepared compaction: saved summary dropped session=%s reason=%s", session_id, miss)
             return
@@ -647,13 +775,13 @@ class PreparedCompaction:
         matches the window it covers (rewound, branched, edited), so a new pass can be prepared instead of
         waiting for a compaction to refuse it and summarise inline. A running pass is cancelled."""
         self._unchecked = False
-        with self._lock:
-            entry, pending = self._entry, self._pending
-        window = entry if entry is not None else (pending.window if pending is not None else None)
+        window = self._held()
         if window is None:
             return
-        working = messages if window.route is not None else compressor._plan_compaction_window(messages)[0]
-        miss = _mismatch(window, working, compressor._session_id, window.compress_start, window.route)
+        working, start = messages, 0
+        if window.route is None:
+            working, _, start, _ = compressor._plan_compaction_window(messages)
+        miss = _mismatch(window, working, compressor._session_id, start, window.route)
         if miss is not None:
             # Only this thread starts passes, so what is held now is this window (a pass may have published it).
             self.discard(f"splice miss ({miss})", miss.code)
@@ -682,9 +810,7 @@ class PreparedCompaction:
     def matching_running_pass(
         self, messages: list[dict[str, Any]], session_id: str, start: int, route: Optional[str] = None,
     ) -> Optional[_PendingPass]:
-        """Read-only peek: return the actively running pass when it matches *messages* at
-        planned *start* and no completed summary is ready to splice yet. Never clears
-        ``_entry`` or cancels ``_pending``."""
+        """Peek at the session's running pass without consuming it."""
         if self._needs_provider_context or not session_id:
             return None
         with self._lock:
@@ -693,9 +819,7 @@ class PreparedCompaction:
             return None
         if pending.done.is_set() or pending.cancelled.is_set():
             return None
-        if _mismatch(pending.window, messages, session_id, start, route) is not None:
-            return None
-        return pending
+        return None if _mismatch(pending.window, messages, session_id, start, route) else pending
 
     def is_pass_running(self, pending: _PendingPass) -> bool:
         """True only while *pending* is still the active, uncompleted, uncancelled pass."""
@@ -706,25 +830,37 @@ class PreparedCompaction:
                 and not pending.cancelled.is_set()
             )
 
+    def _held(self) -> Optional[_Window]:
+        with self._lock:
+            return self._entry or (self._pending.window if self._pending is not None else None)
+
+    def has_saved_result(self) -> bool:
+        with self._lock:
+            return self._entry is not None and self._saved
+
+    def compaction_window(self, session_id: str, tokens: int) -> Optional[_Window]:
+        held = self._held()
+        if held is None and self._band_tokens and tokens:
+            logger.info("prepared compaction: nothing prepared session=%s prompt=%d->%d jump=%d",
+                        session_id, self._band_tokens, tokens, tokens - self._band_tokens)
+            self._band_tokens = 0
+        return held
+
     def take_checkpoint(
-        self, messages: list[dict[str, Any]], session_id: str, route: str,
+        self, messages: list[dict[str, Any]], session_id: str, route: str, tokens: int = 0,
     ) -> Optional[PreparedCheckpoint]:
         """``take`` for a compaction by server checkpoint. A held text summary (the chat ran on another model)
         is left alone, as the inline checkpoint request leaves it."""
-        with self._lock:
-            held = self._entry or (self._pending.window if self._pending is not None else None)
+        held = self.compaction_window(session_id, tokens)
         if held is None or held.route is None:
             return None
         taken = self._take(messages, session_id, 0, eligible=True, route=route)
         return taken if isinstance(taken, PreparedCheckpoint) else None
 
     def checkpoint_attached(self, taken: PreparedCheckpoint, attempt_id: Optional[str]) -> None:
-        """The compaction *attempt_id* attached *taken*: it is counted as used."""
         with self._lock:
             if self._taken is taken:
-                self._taken = None
-            self.spliced_attempt_id = attempt_id
-        _record("used", wait_seconds=taken.waited, origin=_origin(taken))
+                self.spliced_attempt_id = attempt_id
 
     def stop_checkpoint_pass(self) -> None:
         """The user pressed Stop: close a running checkpoint request (its thread then clears it)."""
@@ -744,12 +880,9 @@ class PreparedCompaction:
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool, route: Optional[str],
     ) -> Optional[_Prepared]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
-        what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
-        cleared and a running pass is cancelled: this compaction consumes or supersedes it."""
-        self._count_unspliced()
+        what a running pass whose window does publishes while this compaction waits for it, else None. A hit stays available until commit."""
         with self._lock:
             entry, pending = self._entry, self._pending
-            self._entry = None
             boundaries = self._boundaries
         reason = None if eligible else _Miss(
             "provider_context" if self._needs_provider_context else "fresh_required", "fresh summary required",
@@ -759,7 +892,8 @@ class PreparedCompaction:
         waited = None
         try:
             if eligible and (entry is None or reason is not None):
-                if pending is not None and _mismatch(pending.window, messages, session_id, start, route) is None:
+                mismatch = _mismatch(pending.window, messages, session_id, start, route) if pending else None
+                if pending is not None and mismatch is None:
                     wait_started = time.monotonic()
                     with pending.clock.share_with_waiter():
                         entry, reason = self._await(pending)
@@ -770,33 +904,35 @@ class PreparedCompaction:
                         reason = _Miss("discarded_while_waiting", "running pass discarded")
                 elif entry is None:
                     reason = _Miss(
-                        "running_not_fit", "running pass does not fit",
+                        "running_not_fit", f"running pass does not fit ({mismatch})",
                     ) if pending is not None else _Miss("none", "no candidate")
             if reason is None and isinstance(entry, PreparedSummary):
                 reason = _no_shrink(entry, messages, start)
         finally:
             with self._lock:
-                if self._pending is pending:
+                code = reason.code if reason is not None else None
+                if pending is not None and self._pending is pending:
                     self._pending = None
-                # A pass that published after the snapshot above planned on the pre-compaction transcript.
-                self._entry = None
-                if pending is not None:
-                    # Done already, or superseded: stop paying for it.
-                    code = reason.code if reason is not None else None
                     pending.cancel(code if code in _WAIT_CANCEL_REASONS else "superseded")
+                drop = reason is not None and code not in _WAIT_CANCEL_REASONS and self._entry is not None
+                if drop:
+                    self._entry = self._taken = None
+                retained = self._entry is not None
+            if drop:
+                _write(self._row, None)
         if reason is not None or entry is None:
             if entry is not None or pending is not None:
                 logger.info("prepared compaction: splice miss session=%s reason=%s", session_id, reason)
-                if reason.code != "discarded_while_waiting":  # the discard() that woke the wait counted it
+                if not retained and reason.code != "discarded_while_waiting":
                     _record("discarded", reason=reason.code, wait_seconds=waited, origin=_origin(entry))
             return None
         logger.info(
             "prepared compaction: splice hit session=%s window=%d-%d", session_id, entry.compress_start,
             entry.compress_end,
         )
-        taken = replace(entry, waited=waited)  # counted as used once adopt() splices it
+        taken = replace(entry, waited=waited)
         with self._lock:
-            self._taken = taken
+            self._taken, self.spliced_attempt_id = taken, None
         return taken
 
     def _await(self, pending: _PendingPass) -> tuple[Optional[_Prepared], Optional[_Miss]]:
@@ -833,7 +969,7 @@ class PreparedCompaction:
         finally:
             pending.on_progress = pending.on_reading = None
         with self._lock:  # a discard() between the pass publishing and this wake took the entry and cancelled
-            entry, self._entry = self._entry, None
+            entry = self._entry
             discarded = pending.cancelled.is_set()
         if discarded:
             return None, _Miss("discarded_while_waiting", "running pass discarded")
@@ -861,13 +997,16 @@ class PreparedCompaction:
         threshold = plan.threshold_tokens
         band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
         if tokens <= 0 or threshold <= 0 or tokens < band_floor:
+            self._band_tokens = 0
             self._checkpoint_spent = False  # the next time the prompt gets here is another approach
             return True
+        if tokens < threshold:
+            self._band_tokens = tokens
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after
 
     def _plan_summary(
-        self, compressor: Any, messages: list[dict[str, Any]],
+        self, agent: Any, compressor: Any, messages: list[dict[str, Any]],
     ) -> Optional[tuple[_Window, list[dict[str, Any]], Optional[str]]]:
         """``(window, pruned rows, focus)`` of the next text summary, or None when there is nothing to prepare."""
         working, _pruned, start, end = compressor._plan_compaction_window(messages)
@@ -880,7 +1019,15 @@ class PreparedCompaction:
         if scan.tail_start != end or not scan.turns_to_summarize:
             return None
         focus = worker._derive_auto_focus_topic(working)
-        return _Window(compressor._session_id, start, end, prefix_identities(working, end)), working, focus
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+        config = _get_auxiliary_task_config("compression")
+        model = compressor.summary_model or config.get("model")
+        pinned = any(str(v or "").strip().lower() not in ("", "auto") for v in (config.get("provider"), model))
+        pinned = pinned or bool(str(config.get("base_url") or "").strip())
+        follows = None if pinned and not compressor._summary_model_fallen_back else (compressor.provider, compressor.model)
+        return _Window(compressor._session_id, start, end, prefix_identities(working, end, agent),
+                       follows=follows), working, focus
 
     def _claim(self, window: _Window, origin: str) -> Optional[_PendingPass]:
         """Take a slot and publish the pass for *window*, or None. Never queue threads that retain transcripts
@@ -889,13 +1036,18 @@ class PreparedCompaction:
         if not _slots.acquire(blocking=False):
             if self._busy_window != key:  # count refused passes, not tool batches
                 self._busy_window = key
+                logger.info("prepared compaction: no slot free session=%s window=%d-%d", *key)
                 _record("skipped_busy", origin=origin)
             return None
         with self._lock:
-            if self._pending is not None or self._entry is not None:
+            session_key = _key(self._row._persistence, window.session_id)
+            if self._ended or self._pending is not None or self._entry is not None or session_key in _sessions:
                 _slots.release()
                 return None
             token = self._pending = _PendingPass(window)
+            token.owner, token.row = self, copy.copy(self._row)  # pin the starting handle and session across rebind
+            if session_key is not None:
+                _sessions[session_key] = token
         return token
 
     def maybe_prepare(
@@ -906,15 +1058,13 @@ class PreparedCompaction:
         token: Optional[_PendingPass] = None
         sent, self._sent = self._sent, None
         try:
-            self._count_unspliced()
             if self._blocked(agent, compressor, origin):
                 return None
             self.restore(compressor)
             if self._unchecked:
                 self._check_held(compressor, messages)
             route = _checkpoint_route(agent)
-            with self._lock:
-                held = self._entry or (self._pending.window if self._pending is not None else None)
+            held = self._held()
             if held is not None:
                 if held.route == route:
                     return None  # one summary per compaction: later messages join the tail at the splice
@@ -929,7 +1079,7 @@ class PreparedCompaction:
                 if request is None:
                     return None
                 end = request.covered + 1  # with the assistant row the checkpoint goes on
-                window = _Window(compressor._session_id, 0, end, prefix_identities(messages, end), route=route)
+                window = _Window(compressor._session_id, 0, end, prefix_identities(messages, end, agent), route=route)
                 token = self._claim(window, origin)
                 if token is None:
                     return None
@@ -937,12 +1087,12 @@ class PreparedCompaction:
                 thread = spawn_context_thread(
                     self._run_checkpoint_pass, name="compaction-prepare", args=(request, token, origin))
             else:
-                plan = self._plan_summary(compressor, messages)
+                plan = self._plan_summary(agent, compressor, messages)
                 token = self._claim(plan[0], origin) if plan is not None else None
                 if plan is None or token is None:
                     return None
                 (window, working, focus), start = plan, token.window.compress_start
-                # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
+                # The summariser sees ORIGINAL rows and writes nothing: the splicing compaction
                 # archives what it replaces once its summary is adopted (summarize first, archive after).
                 from agent.compaction.attempt import summary_view
 
@@ -960,8 +1110,8 @@ class PreparedCompaction:
         except Exception:
             if token is not None:
                 with self._lock:
-                    if self._pending is token:
-                        self._pending = None
+                    token.owner._pending = None
+                    token.unregister()
                 token.done.set()
                 _slots.release()
             logger.debug("prepared compaction: maybe_prepare failed", exc_info=True)
@@ -998,7 +1148,7 @@ class PreparedCompaction:
         def ask() -> _Prepared:
             window = token.window
             try:
-                items = request.send()
+                items = request.send_background()
             except Exception as exc:  # health: allow BLE001 -- whatever refused it, compaction asks again inline
                 raise _PassFailed(f"{type(exc).__name__}: {exc}", "exception") from exc
             if not items:
@@ -1019,6 +1169,7 @@ class PreparedCompaction:
 
         window = token.window
         entry: Optional[_Prepared] = None
+        saved = False
         event, failure_class = "pass_cancelled", None  # a published summary records pass_completed instead
         started, retry_after = time.monotonic(), 0.0
         try:
@@ -1032,14 +1183,18 @@ class PreparedCompaction:
                 token.clock.bind(), aux_progress_hook(token.touch), prompt_reading_hook(token.read),
             ):
                 try:
-                    entry = produce()
+                    if not token.cancelled.is_set():
+                        entry = produce()
                 except _PassFailed as exc:
                     failed, retry_after = exc, exc.retry_after
+            with _handoffs:
+                token.writing = entry is not None and not token.cancelled.is_set()
             if token.cancelled.is_set():
                 entry = None
                 logger.info("prepared compaction: pass cancelled session=%s after %.1fs (%s)", window.session_id,
                             time.monotonic() - started, token.cancel_reason)
             elif failed is None:
+                saved = _write(token.row, entry)
                 logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
                             window.session_id, window.compress_start, window.compress_end, time.monotonic() - started)
             else:
@@ -1054,15 +1209,27 @@ class PreparedCompaction:
             logger.warning("prepared compaction: pass crashed session=%s", window.session_id, exc_info=True)
             event, failure_class = "internal_error", "exception"
         finally:
-            with self._lock:
-                if entry is not None and self._pending is token:
-                    event = "pass_completed"
-                if self._pending is token:
-                    self._pending = None
-                    if entry is not None:
-                        self._entry = entry
+            with _handoffs:
+                owner = token.owner
+                if owner._pending is token:
+                    owner._pending = None
+                    if entry is not None and not token.cancelled.is_set():
+                        if owner is not self and isinstance(entry, PreparedSummary) and entry.call_state:
+                            # Taken over: the new agent keeps its own summary model, but still says that one failed.
+                            state = {name: value for name, value in entry.call_state.items() if name != "summary_model"}
+                            entry = replace(entry, call_state=state)
+                        event, owner._entry, owner._saved = "pass_completed", entry, saved
                     else:
-                        self._retry_after = max(retry_after, time.monotonic() + _FAILED_PASS_BACKOFF_SECONDS)
+                        owner._retry_after = max(retry_after, time.monotonic() + _FAILED_PASS_BACKOFF_SECONDS)
+                undo = saved and token.cancelled.is_set()
+                if not undo:
+                    token.unregister()
+            if undo:
+                _write(token.row, None)  # cancellation raced the write
+                with _handoffs:
+                    token.unregister()
+            elif saved:
+                _record("saved", origin=origin)
             token.done.set()
             _slots.release()
             _record(
@@ -1081,17 +1248,34 @@ def note_main_request(agent: Any, api_kwargs: dict[str, Any], rows: int) -> None
 
 def stop_checkpoint_for_agent(agent: Any) -> None:
     """The user pressed Stop on *agent*'s turn."""
-    _, state = _agent_prepared(agent)
+    compressor, state = _agent_prepared(agent)
     if state is not None:
+        state.acquire_left(compressor)
         state.stop_checkpoint_pass()
 
 
-def release_for_agent(agent: Any) -> None:
-    """The agent is being released (cache eviction, rewind, close): no compaction of it can splice the summary,
-    so a completed one is saved for the session's next agent and a running pass is cancelled."""
-    compressor, prepared = _agent_prepared(agent)
+def release_clients_for_agent(agent: Any) -> None:
+    """Soft release: the registry already owns the pass, even if eviction preceded its start."""
+    compressor, state = _agent_prepared(agent)
+    if state is None:
+        return
+    with _handoffs:
+        if state._pending is not None and _key(compressor._persistence, compressor._session_id) is not None:
+            compressor.prepared_compaction = PreparedCompaction()
+        else:
+            state.discard("agent released", "agent_released")
+            return
+    logger.info("prepared compaction: left session=%s", compressor._session_id)
+    _record("left")
+
+
+def release_for_agent(agent: Any, *, end_session: bool = False) -> None:
+    """Close the stream and release the in-memory copy. Finished work is already durable."""
+    _, prepared = _agent_prepared(agent)
     if prepared is not None:
-        prepared.save(compressor, "agent released", "agent_released")
+        with _handoffs:
+            prepared._ended |= end_session  # a mid-turn eviction can precede the turn-end pass
+            prepared.discard("agent released", "agent_released")
 
 
 def revalidate_for_agent(agent: Any) -> None:
@@ -1103,11 +1287,8 @@ def revalidate_for_agent(agent: Any) -> None:
 
 
 def save_for_agent(agent: Any) -> None:
-    """A chat switch (/resume, /branch) on *agent*, before it rebinds: save the completed summary of the chat it
-    leaves on that session's row, for when the user comes back."""
-    compressor, prepared = _agent_prepared(agent)
-    if prepared is not None:
-        prepared.save(compressor, "chat switched", "chat_closed")
+    """A chat switch leaves the completed row for a later /resume."""
+    release_for_agent(agent)
 
 
 def forget_saved(store: Any, session_id: Optional[str]) -> None:
@@ -1118,8 +1299,9 @@ def forget_saved(store: Any, session_id: Optional[str]) -> None:
     from persistence.core.errors import PersistenceError
 
     try:
+        cancel_running(store.scope.hermes_home_key, session_id)
         store.sessions.patch_model_config(session_id, {SAVED_SUMMARY_KEY: None})
-    except (sqlite3.Error, PersistenceError) as exc:
+    except (sqlite3.Error, PersistenceError, RuntimeError) as exc:
         logger.info("prepared summary delete failed for %s: %s", session_id, exc)
 
 
@@ -1127,18 +1309,25 @@ def forget_for_agent(agent: Any) -> None:
     """/new or /reset on *agent*'s chat: drop its summary and delete the one saved for the session it leaves."""
     compressor, prepared = _agent_prepared(agent)
     if prepared is not None:
-        prepared.forget(compressor)
+        (prepared.reset if _survives_replacement(prepared) else prepared.forget)(compressor)
 
 
 def hand_over(source: Any, target: Any) -> None:
     """A detached compaction of the same session (gateway hygiene) takes over what the live agent *source*
     prepared: *target*'s compressor gets the state, a running pass included, so its compaction splices or
     waits for it under the rules of ``take``, and *target*'s release (not *source*'s eviction) discards
-    what is left. *source* keeps empty state. A no-op unless both compressors have prepared state."""
+    what is left. If eviction won the race, take from the session instead."""
     (live, state), (detached, target_state) = _agent_prepared(source), _agent_prepared(target)
-    if state is None or target_state is None:
+    if target_state is None or _for_a_fork(target_state):
         return
-    detached.prepared_compaction, live.prepared_compaction = state, PreparedCompaction()
+    with _handoffs:
+        if state is not None and live.prepared_compaction is state and not _for_a_fork(state):
+            detached.prepared_compaction, live.prepared_compaction = state, PreparedCompaction()
+            if _survives_replacement(state):
+                live.prepared_compaction._host, state._host = state._host, target_state._host
+            return
+    if _survives_replacement(target_state):
+        target_state.acquire_left(detached)
 
 
 def adopt(compressor: Any, prepared: PreparedSummary) -> None:
@@ -1150,8 +1339,6 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
     telemetry = compressor._active_compression_telemetry
     if state is not None:
         with state._lock:
-            if state._taken is prepared:
-                state._taken = None
             state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
     compressor._record_summary_success(prepared.body)
     if not prepared.restored:  # a pre-update pass recorded a dict: apply_call_state reads both
@@ -1160,8 +1347,6 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
     if isinstance(telemetry, dict):
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})
         telemetry["prepared_summary"] = True
-    _record("used", reason="aux_fallback_main" if prepared.telemetry.get("fallback_used") else None,
-            wait_seconds=prepared.waited, origin=_origin(prepared))
 
 
 def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) -> Optional[threading.Thread]:

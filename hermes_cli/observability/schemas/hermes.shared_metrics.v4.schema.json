@@ -6557,12 +6557,14 @@
                 "compaction_failed",
                 "discarded",
                 "internal_error",
+                "left",
                 "pass_cancelled",
                 "pass_completed",
                 "pass_failed",
                 "pass_started",
                 "saved",
                 "skipped_busy",
+                "taken_over",
                 "used"
               ]
             },

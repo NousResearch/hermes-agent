@@ -1632,6 +1632,9 @@ class SessionStore(
         try:
             self._persist_routing_data(*save)
             if persistence and old_entry.session_id:
+                from agent.compaction.modes import prepared
+                if expected_session_id is None and hasattr(prepared, "cancel_running"):  # explicit switch, not a binding heal
+                    prepared.cancel_running(persistence.scope.hermes_home_key, old_entry.session_id)
                 self._promote_session_reset(
                     session_key, old_entry.session_id, "session_switch",
                     log=lambda e: logger.debug("Session DB end_session failed: %s", e),

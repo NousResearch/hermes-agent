@@ -117,7 +117,9 @@ async def prepare_compress(authority, live, payload, prepared):
                     pass
                 else:
                     compressor.bind_tool_names(callable_tool_names_reader(resident))
-            _adopt_resident_prepared_summary(resident, compressor, snapshot['target'])
+            from utils import is_truthy_value
+            if is_truthy_value(options.get('prepare_ahead'), default=True):
+                _adopt_resident_prepared_summary(resident, compressor, snapshot['target'], store)
             # ``here N`` (a kept tail) asks for its own summary; a plain /compress splices the prepared one.
             compressed = compressor.compress(json.loads(json.dumps(head)), force=True, fresh_summary=bool(tail),
                                                focus_topic=request.focus_topic, memory_context=memory_context)
@@ -155,15 +157,16 @@ async def prepare_compress(authority, live, payload, prepared):
                 retired_thinking=sorted(retired))
 
 
-def _adopt_resident_prepared_summary(resident, compressor, session_id):
+def _adopt_resident_prepared_summary(resident, compressor, session_id, store):
     """Give the one-off *compressor* what the session's resident agent prepared ahead
     (``compression.prepare_ahead``): the resident is evicted once this compaction publishes, so its
     summary feeds this compaction under the usual splice rules instead of being written a second time."""
-    live = getattr(resident, 'context_compressor', None)
-    if getattr(resident, 'session_id', None) != session_id or getattr(live, 'prepared_compaction', None) is None:
-        return
+    if not hasattr(PreparedCompaction, 'acquire_left'):
+        return  # pre-update state lacks both detached restore and commit notification; compress inline
     compressor._session_id, compressor.prepared_compaction = session_id, PreparedCompaction()
-    hand_over(resident, SimpleNamespace(context_compressor=compressor))
+    if getattr(resident, 'session_id', None) == session_id:
+        hand_over(resident, SimpleNamespace(context_compressor=compressor))
+    compressor.prepared_compaction.restore(compressor, store=store)
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):

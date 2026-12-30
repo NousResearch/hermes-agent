@@ -25,7 +25,7 @@ def _run_hygiene(live, hygiene_cc, msgs) -> list:
     hygiene_agent = SimpleNamespace(context_compressor=hygiene_cc, _compress_context=_compress)
 
     async def _build_agent(*_args):
-        return hygiene_agent, None
+        return hygiene_agent, hygiene_cc._persistence
 
     async def _wait_for_summary(attempt, *_args):
         return (await attempt.future)[0]
@@ -46,7 +46,7 @@ def _run_hygiene(live, hygiene_cc, msgs) -> list:
     attempt = GatewayRunner._HygieneAttempt(agent=None, meta=None)
     asyncio.run(GatewayRunner._hmwa_hygiene_detached_attempt(
         gateway, attempt, SimpleNamespace(total_ceiling_seconds=60.0), SimpleNamespace(approx_tokens=19500),
-        msgs, msgs, "m", {}, None, SimpleNamespace(session_id="S1"), "tg:1", "qk", 0,
+        msgs, msgs, "m", {}, None, SimpleNamespace(session_id=hygiene_cc._session_id), "tg:1", "qk", 0,
     ))
     return attempt.history
 

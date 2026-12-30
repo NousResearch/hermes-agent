@@ -1770,7 +1770,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
         from agent.compaction.modes.prepared import PreparedCompaction
-        _cc.prepared_compaction = PreparedCompaction()
+        _cc.prepared_compaction = PreparedCompaction(agent)
     agent.compression_checkpoint_required = cs.checkpoint_required
     from agent.compaction.persistence.store import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)

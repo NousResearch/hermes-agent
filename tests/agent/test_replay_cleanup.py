@@ -674,7 +674,7 @@ async def test_gateway_branch_never_persists_projected_orphan(tmp_path, monkeypa
             def _clear_session_boundary_security_state(self, _key):
                 pass
 
-            def _evict_cached_agent(self, _key):
+            def _evict_cached_agent(self, _key, **_kwargs):
                 pass
 
             async def _rename_telegram_topic_after_switch(self, *args, **kwargs):

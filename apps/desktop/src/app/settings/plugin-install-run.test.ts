@@ -136,4 +136,38 @@ describe('a notice for a plugin that still needs a key', () => {
     await Promise.resolve()
     expect(navigate).not.toHaveBeenCalled()
   })
+
+  it('ignores a late catalog reply after a route change on the same machine', async () => {
+    const deferred = Promise.withResolvers<ReturnType<typeof catalog>>()
+    const originalHash = window.location.hash
+    getMessagingPlatforms.mockReturnValue(deferred.promise)
+    requestGateway.mockImplementation(async (_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'install'
+        ? { missing_env: ['HASS_TOKEN'], ok: true, plugin_name: 'homeassistant' }
+        : { plugins: [] }
+    )
+
+    try {
+      expect(
+        await runPluginInstall(plan('https://github.com/x/example'), {
+          copy: en.settings.plugins.installModal,
+          navigate,
+          onMachine: () => true,
+          requestGateway: requestGateway as unknown as GatewayRequest
+        })
+      ).toEqual({ status: 'done' })
+
+      const notice = $notifications.get().find(note => note.action?.label === 'Set it up')
+      const click = notice!.action!.onClick()
+      await vi.waitFor(() => expect(getMessagingPlatforms).toHaveBeenCalledTimes(1))
+
+      window.location.hash = '#/settings?tab=about'
+      deferred.resolve(catalog(['homeassistant', 'HASS_TOKEN']))
+      await click
+
+      expect(navigate).not.toHaveBeenCalled()
+    } finally {
+      window.location.hash = originalHash
+    }
+  })
 })

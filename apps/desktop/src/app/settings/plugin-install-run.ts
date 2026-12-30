@@ -205,9 +205,10 @@ function notifyAgentFollowUps(
             return
           }
 
+          const route = window.location.hash
           const destination = await missingKeyPage(firstVar, profile)
 
-          if (!deps.onMachine()) {
+          if (!deps.onMachine() || window.location.hash !== route) {
             return
           }
 

@@ -50,8 +50,11 @@ def parse_until_iso(text: str) -> Optional[int]:
         return None
 
 
-def _stamp_has_time(stamp: datetime.datetime) -> bool:
-    return (stamp.hour, stamp.minute, stamp.second, stamp.microsecond) != (0, 0, 0, 0)
+def _stamp_has_time(stamp_text: str) -> bool:
+    # Textual, not value-based: a written T00:00:00 is a time-of-day exactly
+    # like 02:06 — midnight is the one value a UTC wall-clock most plausibly
+    # carries when the offset is dropped.
+    return bool(re.search(r"[T ]\d{2}:\d{2}", stamp_text))
 
 
 def _require_offset_error(raw: str, what: str) -> ValueError:
@@ -74,7 +77,7 @@ def _check_offset(stamp_text: str, what: str, *, require_offset: bool) -> None:
         parsed = datetime.datetime.fromisoformat(stamp_text)
     except ValueError:
         return  # parse errors are reported by the caller
-    if parsed.tzinfo is None and _stamp_has_time(parsed):
+    if parsed.tzinfo is None and _stamp_has_time(stamp_text):
         raise _require_offset_error(stamp_text, what)
 
 
@@ -82,9 +85,16 @@ def format_deadline(epoch: int) -> str:
     """Epoch -> ISO8601 in the configured Hermes timezone (server-local when
     unset), so a worker/operator sees the deadline in the zone they reasoned
     in — not a bare epoch that hides an 8h misread."""
-    zone = get_timezone() or datetime.datetime.now().astimezone().tzinfo
+    zone = get_timezone()
+    if zone is not None:
+        try:
+            return datetime.datetime.fromtimestamp(epoch, tz=zone).isoformat()
+        except (ValueError, OSError, OverflowError):
+            pass
+    # Native local conversion handles DST; a fixed-offset tzinfo captured
+    # from "now" would misstate deadlines across a transition.
     try:
-        return datetime.datetime.fromtimestamp(epoch, tz=zone).isoformat()
+        return datetime.datetime.fromtimestamp(epoch).astimezone().isoformat()
     except (ValueError, OSError, OverflowError):
         return datetime.datetime.fromtimestamp(epoch, tz=datetime.UTC).isoformat()
 
@@ -102,7 +112,7 @@ _ZONE_ALIASES = {
 # deliberately not matched: without a stated zone there is nothing to drift from.
 _REASON_TIME_RE = re.compile(
     r"(?P<hh>\d{1,2}):(?P<mm>\d{2})(?::(?P<ss>\d{2}))?"
-    r"\s*(?P<off>[+-]\d{2}:?\d{2})?\s*(?:(?P<zone>PT|PST|PDT|ET|EST|EDT|UTC|GMT|LA|NYC)\b)?",
+    r"\s*(?P<off>[+-]\d{2}:?\d{2})?\s*(?:(?P<zone>PT|PST|PDT|ET|EST|EDT|UTC|GMT|LA|NYC|Z)\b)?",
     re.IGNORECASE)
 _SCHEDULE_DRIFT_TOLERANCE_SECONDS = 30 * 60
 

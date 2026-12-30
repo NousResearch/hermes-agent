@@ -301,6 +301,14 @@ def test_require_offset_accepts_offset_and_zulu(kanban_home):
         int(datetime.datetime(2026, 12, 30, 2, 6, tzinfo=datetime.UTC).timestamp())
 
 
+def test_require_offset_rejects_naive_midnight(kanban_home):
+    # Codex round 1: T00:00:00 is a written time-of-day, not a date — the
+    # old value-based check let a dropped-Z UTC midnight land 8h late.
+    with pytest.raises(ValueError, match="naive.*offset"):
+        kbs.resolve_deadline(None, "2026-12-30T00:00:00", require_offset=True)
+    assert kbs.resolve_deadline(None, "2026-12-30", require_offset=True) is not None
+
+
 def test_require_offset_rejects_naive_reason_marker(kanban_home):
     with pytest.raises(ValueError, match="naive.*offset"):
         kbs.resolve_deadline("SCHEDULED_UNTIL=2026-12-30T02:06:00 retry", None,
@@ -349,6 +357,9 @@ def test_reason_time_drift_offset_and_utc_forms():
     assert kbs.check_reason_time_drift("Retry at 18:06-08:00", stored) == []
     assert kbs.check_reason_time_drift("Retry at 02:06 UTC", stored) == []
     assert len(kbs.check_reason_time_drift("Retry at 02:06 UTC", stored + 3600)) == 1
+    # Zulu suffix form (Codex round 1: regex omitted Z despite _ZONE_ALIASES).
+    assert kbs.check_reason_time_drift("Retry at 02:06 Z", stored) == []
+    assert len(kbs.check_reason_time_drift("Retry at 02:06 Z", stored + 3600)) == 1
 
 
 def test_reason_time_drift_same_time_two_zones_both_checked():

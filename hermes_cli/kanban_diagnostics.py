@@ -220,11 +220,13 @@ def _rule_scheduled_reason_drift(task, events, runs, now, cfg) -> list[Diagnosti
         detail=f"This park wakes at {format_deadline(int(deadline))} but its reason "
                f"states {hit['stated']} — likely a naive stamp (UTC wall-clock, no "
                f"offset) read in the Hermes timezone. Re-park with an offset-bearing "
-               f"stamp, e.g. `hermes kanban schedule {task_id} --until "
-               f"{format_deadline(hit['stated_epoch'])}`.",
+               f"stamp, e.g. `hermes kanban unblock {task_id} && hermes kanban "
+               f"schedule {task_id} --until {format_deadline(hit['stated_epoch'])}` "
+               f"(schedule_task refuses an already-scheduled card, so unblock first).",
         actions=[_cli_hint(f"Re-park {task_id} with an offset",
-                           f"hermes kanban schedule {task_id} --until "
-                           f"{format_deadline(hit['stated_epoch'])}", suggested=True)],
+                           f"hermes kanban unblock {task_id} && hermes kanban schedule "
+                           f"{task_id} --until {format_deadline(hit['stated_epoch'])}",
+                           suggested=True)],
         first_seen_at=_event_ts(latest) or now, last_seen_at=now, count=len(hits),
         data={"stated": hit["stated"], "stated_epoch": hit["stated_epoch"],
               "scheduled_until": hit["scheduled_until"],

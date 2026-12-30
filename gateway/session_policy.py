@@ -33,6 +33,10 @@ FOLLOW_ADOPTED = 'follow_adopted'
 # an exact create retry from a socket whose declaration has not landed carries the same creation request,
 # and ``launch_request`` never echoes it.
 LOCAL_DESKTOP_CHAT = 'desktop_local'
+# The launch named an endpoint without a provider, and it is not the profile's own (``typed_url_route``): ``KEYLESS``
+# when no saved key belongs there, else ``True``. Owner-set like the marks above.
+TYPED_ENDPOINT = 'typed_endpoint'
+KEYLESS = 'keyless'
 # A launch field's state as a committed session edit left it, in the policy's own config: ``True`` the
 # session chose it (``/reasoning <level>``, a model pick carrying one), ``False`` a reset gave it back to
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
@@ -108,6 +112,7 @@ SELECTION_KEYS = ('default', 'provider', 'base_url', 'api_mode', 'selection_prof
                   'api_key_env')
 BYPASS_FIELDS = ('safe_mode', 'ignore_user_config')
 _ACTIVE_POLICY: ContextVar = ContextVar('local_session_policy', default=None)
+_ROUTE_POLICY: ContextVar = ContextVar('local_session_route_policy', default=None)
 _TURN_PROFILE: ContextVar = ContextVar('follow_profile_read', default=None)  # (policy, live) for a turn
 # Creation label -> agent surface. ``tool`` (third-party integrations, ``hermes chat --source tool``) and
 # ``oneshot`` (finite ``chat -q`` / ``-z`` runs) run as the CLI but keep their own stored label, so human
@@ -713,7 +718,10 @@ def _apply_launch_overrides(params, config):
             if not isinstance(value, str) or not value.strip():
                 _refuse(key, 'must be a non-empty string')
             if key == 'base_url':
-                url = urlsplit(value)
+                try:
+                    url = urlsplit(value)
+                except ValueError:  # an unclosed ``[``
+                    url = urlsplit('')
                 if (url.scheme not in {'http', 'https'} or not url.hostname
                         or url.username or url.password or url.query or url.fragment):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
@@ -1381,7 +1389,7 @@ def _serving_local_desktop_within(scope):
 def policy_for_source(runner, source):
     from gateway.session_local import LocalSessionAdapter
     from gateway.config import Platform
-    if source is None or source.platform != Platform.LOCAL:  # None: a history mount, which runs nothing
+    if getattr(source, 'platform', None) != Platform.LOCAL:  # None: a history mount, which runs nothing
         return None
     adapter = runner._adapter_for_source(source)
     if isinstance(adapter, LocalSessionAdapter) and adapter.authorize_source(source):
@@ -1616,17 +1624,40 @@ def active_policy():
     return _ACTIVE_POLICY.get()
 
 
-def typed_with_provider(request: dict) -> bool:
-    """Whether the client of a creation *request* typed ``--base-url`` together with ``--provider`` (an endpoint a
-    model alias filled in is not typed)."""
-    return bool({'provider', 'base_url'} <= set(_without_auto_pick(request))
-                and 'base_url' not in request.get('route_derived', ()))
+def typed_base_url(request: dict) -> str:
+    """The ``base_url`` the client of a creation *request* typed; ``''`` for none or one an alias filled in."""
+    return '' if 'base_url' in request.get('route_derived', ()) else request.get('base_url') or ''
 
 
 def pinned_by_launch(base_url) -> bool:
-    """Whether this turn's session was launched with ``--provider`` on exactly *base_url*: an address in ``.env``
-    never replaces it."""
+    """Whether this turn's session was launched on exactly *base_url*: a ``.env`` address never replaces it."""
     from hermes_cli.route_identity import normalize_route_base_url
     policy = active_policy()
-    request = json.loads(policy.request_json) if policy is not None else {}
-    return typed_with_provider(request) and normalize_route_base_url(request['base_url']) == normalize_route_base_url(base_url)
+    typed = typed_base_url(json.loads(policy.request_json)) if policy is not None else ''
+    return bool(typed) and normalize_route_base_url(typed) == normalize_route_base_url(base_url)
+
+
+@contextmanager
+def route_scope(policy):
+    """Bind the session whose route is used outside its turn (a one-shot, the goal judge, a slash command), so what
+    its launch decided about the typed endpoint holds there too."""
+    token = _ROUTE_POLICY.set(policy)
+    try:
+        yield
+    finally:
+        _ROUTE_POLICY.reset(token)
+
+
+def typed_launch_url() -> str:
+    """The endpoint the session running here was launched on without naming a provider, else ``''``."""
+    policy = active_policy() or _ROUTE_POLICY.get()
+    if policy is None or not json.loads(policy.config_json).get(TYPED_ENDPOINT):
+        return ''
+    return json.loads(policy.request_json).get('base_url') or ''
+
+
+def on_typed_endpoint(base_url) -> bool:
+    """Whether *base_url* is on that endpoint's host: the headers saved in the profile's ``model:`` block, like
+    its key, are not for it."""
+    from utils import same_base_url_origin
+    return same_base_url_origin(typed_launch_url(), str(base_url or ''))

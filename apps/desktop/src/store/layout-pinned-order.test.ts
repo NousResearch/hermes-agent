@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { adoptPinnedSession, dropPinnedSession, pinSession, setPinnedSessionOrder, unpinSession } from './layout'
-import { $pinnedOrder, inPinnedOrder, inPinnedOrderIds, placePinnedChat, rememberPinnedOrder } from './pinned-order'
+import { $pinnedOrder, inPinnedOrder, inPinnedOrderIds, placePinnedChat, rememberPinnedOrder, rememberPinnedRows } from './pinned-order'
 import { $pinnedSessionIds } from './pinned-sessions'
 
 const KEY = 'hermes.desktop.pinnedOrder.v1'
@@ -66,6 +66,18 @@ describe('the order of pinned chats', () => {
     const chat = { _lineage_ids: ['older-id', 'tip'], _lineage_root_id: 'root', id: 'tip' }
 
     expect(inPinnedOrder([chat, { id: 'b' }], $pinnedOrder.get()).map(row => row.id)).toEqual(['b', 'tip'])
+  })
+
+  it('moves a compressed chat that was saved under an older id', () => {
+    const chat = { _lineage_ids: ['older-id', 'tip'], _lineage_root_id: 'root', id: 'tip' }
+    $pinnedSessionIds.set(['older-id', 'b', 'unloaded'])
+    rememberPinnedRows($pinnedSessionIds.get(), [chat, { id: 'b' }])
+    expect($pinnedOrder.get()).toEqual(['root', 'b', 'unloaded'])
+
+    setPinnedSessionOrder(['b', 'root'])
+    rememberPinnedRows($pinnedSessionIds.get(), [{ id: 'b' }, chat])
+
+    expect($pinnedOrder.get()).toEqual(['b', 'root', 'unloaded'])
   })
 
   it('adds to the order another window saved instead of writing its own older copy back', () => {

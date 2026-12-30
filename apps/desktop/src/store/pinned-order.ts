@@ -56,6 +56,30 @@ export function rememberPinnedOrder(ids: readonly string[]): void {
   update(order => withUnplaced(order, ids))
 }
 
+/** Slots for the pins on screen. A compressed chat can still be saved under an id from before the compression:
+ *  its slots become one, the earliest, under the id every drag and pin uses. */
+export function rememberPinnedRows(ids: readonly string[], rows: readonly PinnedRow[]): void {
+  const pinIds = rows.map(row => row._lineage_root_id ?? row.id)
+  const own = new Set(pinIds)
+  const current = new Map<string, string>()
+
+  rows.forEach((row, index) => {
+    for (const id of [row.id, ...(row._lineage_ids ?? [])]) {
+      if (!own.has(id)) {
+        current.set(id, pinIds[index])
+      }
+    }
+  })
+
+  const rename = (id: string) => current.get(id) ?? id
+
+  update(order => {
+    const renamed = order.some(id => current.has(id)) ? [...new Set(order.map(rename))] : order
+
+    return withUnplaced(renamed, [...ids.map(rename), ...pinIds])
+  })
+}
+
 /** The user pinned this chat now: it goes last, or right before `beforeId`. `olderIds` are ids the chat had
  *  before a compression; a slot left under one would pull it back to its old place. */
 export function placePinnedChat(id: string, beforeId?: string, olderIds: readonly string[] = []): void {

@@ -137,8 +137,9 @@ it('skips a default move onto a chord the user gave another action', async () =>
   setBinding('session.focusSearch', ['alt+n'])
   moveTo('browser')
 
-  // agents.new layers over it (a passthrough that answers only on the Agents page); new chat moves off.
-  expect($comboIndex.get().get('alt+n')).toEqual(['agents.new', 'session.focusSearch'])
+  // New agent and new chat share a chord, and both stay where they are.
+  expect($comboIndex.get().get('alt+n')).toEqual(['session.focusSearch'])
+  expect($comboIndex.get().get('mod+n')).toEqual(['agents.new', 'session.new'])
   expect(bindingsFor('session.new')).toEqual(['mod+n'])
   expect(conflictsFor('session.focusSearch', 'alt+n')).toEqual([])
   expect(bindingsFor('session.next')).toEqual(['alt+]'])
@@ -146,7 +147,7 @@ it('skips a default move onto a chord the user gave another action', async () =>
   vi.resetModules()
   const reloaded = await import('@/store/keybinds')
 
-  expect(reloaded.$comboIndex.get().get('alt+n')).toEqual(['agents.new', 'session.focusSearch'])
+  expect(reloaded.$comboIndex.get().get('alt+n')).toEqual(['session.focusSearch'])
 })
 
 it('a non-Chromium web-app window keeps the browser-tab defaults', async () => {

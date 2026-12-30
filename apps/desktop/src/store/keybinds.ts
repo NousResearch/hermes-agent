@@ -5,6 +5,7 @@ import {
   declareKeybindAvailability,
   defaultBindings,
   keybindAction,
+  keybindActionAvailable,
   keybindActionCatalog,
   type KeybindBindings
 } from '@/lib/keybinds/actions'
@@ -142,15 +143,25 @@ export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.ge
   return bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
 }
 
-// Reverse lookup combo → action ids for dispatch, in KEYBIND_ACTIONS order.
-// The first action runs; a `passthrough` action that declines hands the chord
+// Actions in the order they get a chord: one the user set runs before any
+// shipped default, or a default added in a later release would take a key the
+// user already gave away. Each half keeps KEYBIND_ACTIONS order (the sort is
+// stable). `explicitIds` is no store, but it only changes with `$bindings`.
+function actionsByPrecedence(): ReturnType<typeof keybindActionCatalog> {
+  const userSet = (id: string) => Number(explicitIds.has(id))
+
+  return keybindActionCatalog().sort((a, b) => userSet(b.id) - userSet(a.id))
+}
+
+// Reverse lookup combo → action ids for dispatch, in `actionsByPrecedence`
+// order. The first action runs; a `passthrough` action that declines hands the chord
 // to the next one. Keys go through `canonicalizeCombo` so a `ctrl+…` binding
 // resolves everywhere. Recomputes on registry mutations so contributed
 // actions dispatch live.
 export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
   const index = new Map<string, string[]>()
 
-  for (const action of keybindActionCatalog()) {
+  for (const action of actionsByPrecedence()) {
     for (const combo of bindingsFor(action.id, bindings)) {
       const key = canonicalizeCombo(combo)
       const ids = index.get(key)
@@ -165,6 +176,18 @@ export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
 
   return index
 })
+
+/** The first combo that still reaches `actionId`, for a hint beside its button. A combo the user gave
+ *  another action goes to that one, unless it is layered (`passthrough`). */
+export function reachableCombo(actionId: string): string | undefined {
+  return bindingsFor(actionId).find(combo => {
+    const ids = $comboIndex.get().get(canonicalizeCombo(combo)) ?? []
+
+    return !ids
+      .slice(0, Math.max(0, ids.indexOf(actionId)))
+      .some(id => explicitIds.has(id) && keybindActionAvailable(id) && !keybindAction(id)?.passthrough)
+  })
+}
 
 export function setBinding(actionId: string, combos: string[]): void {
   const action = keybindAction(actionId)
@@ -209,7 +232,7 @@ export function resetAllBindings(): void {
 // so that pair is not reported from either side. Combos compare the way
 // dispatch keys them, so `mod+tab` meets an app window's `ctrl+tab`.
 export function conflictsFor(actionId: string, combo: string, bindings = $bindings.get()): string[] {
-  const actions = keybindActionCatalog()
+  const actions = actionsByPrecedence()
   const self = actions.findIndex(action => action.id === actionId)
   const key = canonicalizeCombo(combo)
   // Two shipped defaults spelled differently (`ctrl+1` vs `mod+1`) overlap by

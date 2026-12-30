@@ -140,13 +140,14 @@ _GUARDS = {
 # Guards that judge a diff, not a tree: they get the same base/head as the ratchet
 # (the blob-size step of repo-guards.yml and the blocking ty new-error gate of lint.yml).
 _DIFF_GUARDS = {
+    "warning-notices": ["scripts/check_warning_notices.py"],
     "blob-size": ["scripts/ci/check_blob_size.py"],
     "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
 }
 _CHECKS = (*_GUARDS, *_DIFF_GUARDS, "ruff", "health")
 # Run whole even in the changed scope: they judge a diff themselves (ty narrows its own head scan
 # with --changed), or reading the whole tree costs less than deciding what to skip.
-_WHOLE_IN_CHANGED_SCOPE = frozenset({"blob-size", "ty", "health", "case-collisions", "profile-archives"})
+_WHOLE_IN_CHANGED_SCOPE = frozenset({*_DIFF_GUARDS, "health", "case-collisions", "profile-archives"})
 
 
 @dataclass

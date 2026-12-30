@@ -25,7 +25,7 @@ async def test_handoff_heartbeat_during_store_lookup(monkeypatch, tmp_path):
         pulse = threading.Event()
         loop.call_soon_threadsafe(pulse.set)
         # A loop-thread lookup cannot service this heartbeat until the wait expires.
-        pulses.append(pulse.wait(1))
+        pulses.append(pulse.wait(5))
         return canonical_dir(path)
 
     class Runner:

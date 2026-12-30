@@ -629,6 +629,17 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:zoom:changed', listener)
     }
   },
+  // Zoom of one Browser page, separate from the window zoom above.
+  pageZoom: {
+    get: webContentsId => ipcRenderer.invoke('hermes:page-zoom:get', webContentsId),
+    change: (webContentsId, action) => ipcRenderer.send('hermes:page-zoom:change', webContentsId, action),
+    onChanged: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('hermes:page-zoom:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:page-zoom:changed', listener)
+    }
+  },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
   takeCrashRecoveryNotices: () => ipcRenderer.invoke('hermes:crash-notice:take'),
   getRecentLogs: () => ipcRenderer.invoke('hermes:logs:recent'),
@@ -737,6 +748,19 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     ipcRenderer.on('hermes:close-preview-requested', listener)
 
     return () => ipcRenderer.removeListener('hermes:close-preview-requested', listener)
+  },
+  onPreviewGuestOpenTab: callback => {
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on('hermes:preview-guest-open-tab', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-open-tab', listener)
+  },
+  // `inFront` says whether the page behind the popup is; only then may it take the focus.
+  onPreviewGuestPopup: inFront => {
+    const listener = (_event, guestId) => inFront(guestId) && ipcRenderer.send('hermes:preview-guest-popup', guestId)
+    ipcRenderer.on('hermes:preview-guest-popup', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-guest-popup', listener)
   },
   onPreviewNav: callback => {
     const listener = (_event, command, requestId?: unknown) => {

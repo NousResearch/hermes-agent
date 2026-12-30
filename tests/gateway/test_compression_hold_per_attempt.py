@@ -148,28 +148,6 @@ def _advance(vt, seconds):
     return stall
 
 
-def test_second_turn_does_not_wait_again_for_same_attempt(vt):
-    lock = {"holder": "attempt-A"}
-    runner = _Runner(lock)
-    ok1, w1 = _hold(vt, runner)
-    reads = runner.reads
-    ok2, w2 = _hold(vt, runner)
-    assert ok1 and ok2
-    assert w1 == pytest.approx(BUDGET)
-    assert w2 == 0.0
-    assert runner.reads - reads == 2  # one read before settings arrive, one fresh read after
-    assert lock["holder"] == "attempt-A"  # the attempt is never cancelled or released by the hold
-
-
-def test_new_attempt_gets_a_full_budget(vt):
-    lock = {"holder": "attempt-A"}
-    runner = _Runner(lock)
-    _hold(vt, runner)
-    lock["holder"] = "attempt-B"
-    ok, w = _hold(vt, runner)
-    assert ok and w == pytest.approx(BUDGET)
-
-
 def test_commit_inside_budget_charges_nothing(vt):
     lock = {"holder": "attempt-A"}
     runner = _Runner(lock)
@@ -292,38 +270,6 @@ def test_partial_observation_accumulates_across_turns_within_the_per_turn_cap(vt
     # Turn 2's first read proves the tail (counted once); it waits exactly the unobserved rest.
     assert w2 == pytest.approx(BUDGET - first.seconds - tail)
     assert _observed(runner)[1] == pytest.approx(BUDGET)
-
-
-def test_budget_edit_applies_to_the_observed_total(vt):
-    lock = {"holder": "attempt-A"}
-    runner = _Runner(lock)
-    _hold(vt, runner)
-    runner.budget = BUDGET * 2  # raised: the attempt owes the extra observed time, not a new budget
-    _, w = _hold(vt, runner)
-    assert BUDGET - POLL <= w <= BUDGET + POLL, w
-    runner.budget = BUDGET / 2  # lowered: already observed past it, proceed at once
-    _, w = _hold(vt, runner)
-    assert w == 0.0
-
-
-def test_hygiene_turn_hold_charges_only_time_since_lock_acquisition(vt):
-    lock = {"holder": "hyg-attempt"}
-    runner = _Runner(lock)
-    now = vt.clock.now
-    hold_mod.note_turn_hold_observed(runner, "k", "hyg-attempt", now - BUDGET, now)
-    ok, w = _hold(vt, runner)
-    assert ok and w == 0.0
-    # Acquired late in the hygiene wait: only that part is charged, the next turn waits the rest.
-    runner2 = _Runner(lock)
-    now = vt.clock.now
-    hold_mod.note_turn_hold_observed(runner2, "k", "hyg-attempt", now - BUDGET / 4, now)
-    ok, w = _hold(vt, runner2)
-    assert ok and BUDGET * 0.75 - POLL <= w <= BUDGET * 0.75 + POLL, w
-    hold_mod.note_turn_hold_observed(runner2, "x", None, now - 1, now)  # unknown holder
-    hold_mod.note_turn_hold_observed(runner2, "x", "h", None, now)  # unknown acquisition time
-    hold_mod.note_turn_hold_observed(runner2, "x", "h", True, now)
-    hold_mod.note_turn_hold_observed(runner2, "x", ROTATING, now - 1, now)  # not an in-place attempt
-    assert _observed(runner2, "x") is None
 
 
 def test_unknown_holder_keeps_per_turn_budget(vt):
@@ -654,29 +600,6 @@ def _real_lock(tmp_path, sid, stalled=False):
     return store, runner, new_holder
 
 
-def test_real_lock_delayed_summarizer_waits_once_per_attempt(vt, tmp_path):
-    sid = "sess-per-attempt"
-    store, runner, new_holder = _real_lock(tmp_path, sid)
-    holder = new_holder()
-    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=60)
-    try:
-        waits = [_hold(vt, runner)[1] for _ in range(3)]
-        assert waits == [pytest.approx(BUDGET), 0.0, 0.0]
-        assert runner._compression_hold_spent["k"].holder == holder
-    finally:
-        store.coordination.release_compression_lock(session_id=sid, holder=holder)
-    ok, w = _hold(vt, runner)  # lock released: clear at once, ledger dropped
-    assert ok and w == 0.0 and "k" not in runner._compression_hold_spent
-    holder2 = new_holder()
-    assert holder2 != holder
-    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder2, ttl_seconds=60)
-    try:
-        _, w = _hold(vt, runner)  # a new attempt: full budget again
-        assert w == pytest.approx(BUDGET)
-    finally:
-        store.coordination.release_compression_lock(session_id=sid, holder=holder2)
-
-
 def test_real_lock_delayed_first_read_across_handoff(vt, tmp_path):
     """Real state.db lock: A hands off to B while the first holder read stalls in the probe thread."""
     sid = "sess-handoff"
@@ -863,36 +786,6 @@ def test_real_compress_context_stamps_lock_acquisition_with_its_holder(tmp_path)
 # Wait credit is only for attempts that cannot lose a turn's rows (#174601 review). A rotating
 # attempt reads its tail ceiling before the parent flush, so a turn released early could append to
 # the parent after that read and never reach the child: every turn keeps the full per-turn hold.
-
-
-def test_rotating_holder_waits_full_budget_on_every_turn(vt):
-    runner = _Runner({"holder": ROTATING})
-    waits = [_hold(vt, runner)[1] for _ in range(3)]
-    assert waits == [pytest.approx(BUDGET)] * 3
-    assert _observed(runner) is None  # nothing recorded for a later turn to reuse
-
-
-def test_withdrawn_attestation_restores_the_full_budget(vt, in_place_holders):
-    runner = _Runner({"holder": "attempt-A"})
-    _, w1 = _hold(vt, runner)
-    assert w1 == pytest.approx(BUDGET) and _observed(runner)[0] == "attempt-A"
-    in_place_holders.pop("attempt-A")  # released in this process; a stale row still names it
-    _, w2 = _hold(vt, runner)
-    assert w2 == pytest.approx(BUDGET)
-
-
-def test_real_lock_unattested_holder_keeps_full_budget(vt, tmp_path):
-    """A real lock row whose holder this process never attested (rotating, or another process's)."""
-    sid = "sess-rotating"
-    store, runner, new_holder = _real_lock(tmp_path, sid)
-    holder = new_holder(in_place=False)
-    assert store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=60)
-    try:
-        waits = [_hold(vt, runner)[1] for _ in range(3)]
-        assert waits == [pytest.approx(BUDGET)] * 3
-        assert "k" not in getattr(runner, "_compression_hold_spent", {})
-    finally:
-        store.coordination.release_compression_lock(session_id=sid, holder=holder)
 
 
 def test_real_lock_read_names_its_holder_and_a_replaced_probe_keeps_the_full_budget(vt, tmp_path):

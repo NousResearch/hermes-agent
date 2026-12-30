@@ -18,7 +18,7 @@ describe('applyPreviewWorkerUserAgent', () => {
       webRequest: { onBeforeSendHeaders: (_filter: unknown, added: typeof listener) => (listener = added) }
     }
 
-    applyPreviewWorkerUserAgent(session as never, ELECTRON, '/preload.js')
+    applyPreviewWorkerUserAgent(session as never, ELECTRON, '/guest-preload.js')
 
     const answer = (userAgent: string) => {
       const callback = vi.fn()
@@ -29,16 +29,17 @@ describe('applyPreviewWorkerUserAgent', () => {
 
     expect(answer(ELECTRON)).toEqual({ requestHeaders: { Accept: '*/*', 'User-Agent': CHROMIUM } })
     expect(answer('my-own-client/1')).toEqual({})
-    expect(session.registerPreloadScript).toHaveBeenCalledWith({ filePath: '/preload.js', type: 'service-worker' })
+    expect(session.registerPreloadScript).toHaveBeenCalledWith({ filePath: '/guest-preload.js', type: 'service-worker' })
+    expect(session.registerPreloadScript).toHaveBeenCalledWith({ filePath: '/popup-preload.js', type: 'frame' })
   })
 })
 
-describe('the guest preload in a service worker', () => {
-  it('makes the worker read the same user agent its requests carry', async () => {
+describe.each(['guest', 'popup'])('the %s preload', name => {
+  it('makes a service worker or a first page read the user agent its requests carry', async () => {
     // Bundled as shipped: the code crosses into the worker as source text, so what the bundler adds counts.
     const { outputFiles } = await build({
       bundle: true,
-      entryPoints: [fileURLToPath(new URL('./preview-guest-preload-entry.ts', import.meta.url))],
+      entryPoints: [fileURLToPath(new URL(`./preview-${name}-preload-entry.ts`, import.meta.url))],
       external: ['electron'],
       format: 'cjs',
       keepNames: true,
@@ -59,7 +60,7 @@ describe('the guest preload in a service worker', () => {
         runInContext(`(${func.toString()})`, worker)(...args)
     }
 
-    runInNewContext(outputFiles[0]!.text, { require: () => ({ contextBridge }) })
+    runInNewContext(outputFiles[0]!.text, { navigator: { userAgent: ELECTRON }, require: () => ({ contextBridge }) })
 
     expect(runInContext('navigator.userAgent', worker)).toBe(CHROMIUM)
     expect(runInContext('navigator.appVersion', worker)).toBe(CHROMIUM.replace('Mozilla/', ''))

@@ -30,6 +30,9 @@ export type PreviewWorkerSession = Partial<Pick<Session, 'registerPreloadScript'
  * change that one, for the workers of every other session too, so correct this
  * session's workers instead: the header as a request leaves, and what a service
  * worker reads through a preload. Electron has no preload for shared workers.
+ *
+ * The first page of a popup starts that way too. A preload set on its window does
+ * not run there; one registered on the session does, before the page's scripts.
  */
 export function applyPreviewWorkerUserAgent(
   session: PreviewWorkerSession,
@@ -48,17 +51,18 @@ export function applyPreviewWorkerUserAgent(
     callback({ requestHeaders: { ...details.requestHeaders, [name]: chromiumUserAgent(electronUserAgent) } })
   })
   session.registerPreloadScript?.({ filePath: preloadPath, type: 'service-worker' })
+  session.registerPreloadScript?.({ filePath: preloadPath.replace('guest-preload', 'popup-preload'), type: 'frame' })
 }
 
 interface WorkerBridge {
   executeInMainWorld(script: { args?: unknown[]; func: (...args: never[]) => unknown }): unknown
 }
 
-/** Runs in a service worker's preload, before the worker's own script. */
-export function correctServiceWorkerUserAgent(bridge: WorkerBridge): void {
+/** Runs in a preload, before the first script of a service worker or of a popup's first page. */
+export function correctUserAgent(bridge: WorkerBridge): void {
   const current = bridge.executeInMainWorld({ func: () => navigator.userAgent }) as string
 
-  // Serialized into the worker, so it may use only its arguments. A nested function must be a
+  // Serialized into that world, so it may use only its arguments. A nested function must be a
   // method: the bundler wraps any other kind in a helper that does not exist there.
   bridge.executeInMainWorld({
     args: [chromiumUserAgent(current)],

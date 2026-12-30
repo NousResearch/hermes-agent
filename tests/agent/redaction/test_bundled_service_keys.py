@@ -19,6 +19,9 @@ KEYS = {
     "aws-sts-key-id": "ASIA" + "T3STFAKE0KEY1D2X",
     "supabase-management": "sbp_" + "0a1b2c3d4e" * 4,
     "supabase-management-oauth": "sbp_" + "oauth_" + "0a1b2c3d4e" * 4,
+    "webhook-signing-stripe": "whsec_" + _BODY,
+    "webhook-signing-stripe-cli": "whsec_" + "0a1b2c3d" * 8,
+    "webhook-signing-standard": "whsec_" + "aB3+dE/fG7hI" * 3 + "aB3+dE/=",
 }
 SURROUNDINGS = ["{}", "the key is {} in prose", "| key | {} |", '"{}"', "`{}`", "Authorization failed for {}."]
 
@@ -49,6 +52,12 @@ def test_bare_key_is_masked_on_every_surface(key, surrounding):
     "sbp_" + "0a1b2c3d4e" * 3 + " is ten characters short",
     "sbp_user_authenticationprovider",
     "sbp_internationalization_settings",
+    "STRIPE_ENDPOINT = whsec_your_signing_secret_goes_here",
+    "whsec_...",
+    "whsec_yourwebhooksigningsecret_goes_here",
+    "whsec_YourWebhookSigningSecret_goes_here",
+    "whsec_YOURWEBHOOKSIGNINGSECRET_GOES_HERE",
+    "whsec_yourwebhooksigningsecretgoeshere",
 ])
 def test_names_and_placeholders_stay_whole(text):
     assert redact_sensitive_text(text, force=True, code_file=True) == text

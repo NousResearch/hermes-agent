@@ -17,6 +17,9 @@ SERVICE_KEY_PATTERNS = (
     # Supabase management token: ``sbp_`` + 40 hex, optionally with a short kind segment (``sbp_oauth_…``). Hex
     # only: a looser body also takes names such as ``sbp_internationalization_settings``.
     r"sbp_(?:[a-z0-9]{1,8}_)?[A-Fa-f0-9]{40,}",
+    # Webhook signing secret (Stripe, Svix and other Standard Webhooks senders): random base64, which has a digit.
+    # Placeholders (``whsec_YourWebhookSigningSecret_goes_here``) are words and ``_`` only.
+    r"whsec_(?=[A-Za-z+/]*[0-9])[A-Za-z0-9+/]{24,}={0,2}",
     # Browser Use, Vercel AI Gateway, Vercel access token, Daytona.
     *(prefix + _OPAQUE_BODY for prefix in ("bu_", "vck_", "vcp_", "dtn_")),
 )

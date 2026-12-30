@@ -303,10 +303,9 @@ from gateway.config import Platform, PlatformConfig, discord_channel_id_from_lin
 from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_refusal
 
 from gateway.platforms.helpers import (
-    MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
-    numbered_clarify_choices, tag_safe_display_name,
-)
-from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
+    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_bullets, inline_document_text,
+    is_discord_channel_obfuscated, numbered_clarify_choices, skipped_attachment_notice, tag_safe_display_name)
+from gateway.session import neutralize_untrusted_inline_text
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     build_auto_tts_output_path,
@@ -671,7 +670,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn, snapshot_text
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
@@ -4573,7 +4572,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
-                return f"{trust_tag}[{name}] {content}"
+                # One line per message, uncut: a line break in it could otherwise pose as another author or a heading.
+                return f"{trust_tag}[{name}] {neutralize_untrusted_inline_text(content, max_chars=0)}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
             seen_ids: set = set()
@@ -5454,7 +5454,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     snapshot_text_parts.append(snap.content.strip())
                 snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
             if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
+                raw_content = snapshot_text(snapshot_text_parts)
                 normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True

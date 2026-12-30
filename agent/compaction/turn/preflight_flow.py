@@ -1335,7 +1335,7 @@ def compress_after_tool_results(
     active_system_prompt: Any, conversation_history: Any, compression_attempts: int,
     max_compression_attempts: int, effective_task_id: Any, final_response: Any,
     turn_exit_reason: Any, current_turn_user_idx: int, turn_compaction_guard: TurnCompactionGuard,
-    plugin_user_context: Any = "", ext_prefetch_cache: Any = "",
+    plugin_user_context: Any = "", ext_prefetch_cache: Any = "", recall_state: Any = None,
 ) -> PostToolCompressionVerdict:
     """Post-tool-call compression decision. Pressure comes from API-reported
     ``prompt_tokens`` (a tight lower bound; thinking models inflate completion tokens),
@@ -1411,6 +1411,7 @@ def compress_after_tool_results(
             current_pressure_tokens=_real_tokens,
             request_context=_unstamped_request_context(
                 messages, current_turn_user_idx, ext_prefetch_cache or "", plugin_user_context or "",
+                agent=agent, recall_state=recall_state,
             ))
         if _projected is not messages:
             messages = _projected
@@ -1598,10 +1599,14 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
 
 def _unstamped_request_context(
     messages: list[dict[str, Any]], current_turn_user_idx: int,
-    ext_prefetch_cache: str, plugin_user_context: str,
+    ext_prefetch_cache: str, plugin_user_context: str, *, agent: Any = None, recall_state: Any = None,
 ) -> str:
-    """Return turn-injected context only when not already stamped onto the measured user row."""
-    from agent.turn_context import compose_multimodal_context_part
+    """Return turn-injected context only when not already stamped onto the measured user row. A stamp that is not the full
+    composition (recall the model can already see left out of it) is still what the next request sends: with the turn's
+    ``recall_state`` the measured row adds exactly ``request_context_increment`` (the recall a stamped string row still lacks,
+    else nothing); when that is undecidable (an unstamped row that composes live) or without the state, the whole composition
+    is counted as before."""
+    from agent.memory_context import compose_multimodal_context_part, request_context_increment
     ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context) or ""
     if not ctx or not (0 <= current_turn_user_idx < len(messages)):
         return ctx
@@ -1617,6 +1622,11 @@ def _unstamped_request_context(
         for part in content
     ):
         return ""
+    if agent is not None and recall_state is not None:
+        increment = request_context_increment(agent, recall_state, messages, current_turn_user_idx, ext_prefetch_cache,
+                                              plugin_user_context)
+        if increment is not None:
+            return increment
     return ctx
 
 
@@ -1693,7 +1703,6 @@ def _proactive_tool_result_prune(
     tool iteration); the material stays in context for the checkpointed threshold compaction.
     """
     from agent.compaction.summary import accepts_keyword_argument
-    from agent.compaction.conversation_compression import _reset_read_dedup_caches
     from agent.compaction.turn.admission import compaction_config
 
     if compaction_config(agent).compression_checkpoint_required:
@@ -1733,9 +1742,22 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
+    return publish_committed_prune(agent, messages, pruned_msgs, pruned_n, effective_task_id)
+
+
+def publish_committed_prune(
+    agent: Any, messages: list, pruned_msgs: list, pruned_n: int, effective_task_id: Any, *,
+    overflow_reason: str | None = None,
+) -> list:
+    """After a tool-result prune committed (proactive, or provider-overflow recovery with ``overflow_reason``):
+    publish it and reset the repeat-read dedup. Returns ``pruned_msgs``."""
+    from agent.compaction.conversation_compression import _reset_read_dedup_caches
     from agent.compaction.ui.display import publish_prune
 
-    publish_prune(agent, messages, pruned_msgs, pruned_n)
+    # The proactive prune keeps the four-argument call: ``ui.display`` loads with the agent, so a process that
+    # outlived ``hermes update`` may hold a copy without ``overflow_reason`` while this module loads fresh.
+    reason = {} if overflow_reason is None else {"overflow_reason": overflow_reason}
+    publish_prune(agent, messages, pruned_msgs, pruned_n, **reason)
     if effective_task_id is not None:
         # A committed prune is a content-loss boundary like compaction: demoted skill_view / read_file
         # bodies survive only as one-line markers, so the repeat-read dedup must stop answering

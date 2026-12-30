@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
+import { composerSpeed } from '@/store/composer-speed'
 import { $customModels } from '@/store/custom-models'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
 import { $activeSessionId, $currentModel, $currentProvider, setCurrentModelSource } from '@/store/session'
@@ -590,6 +591,13 @@ describe('ModelMenuPanel pinned draft', () => {
     const unpinned = renderPanel(vi.fn(), vi.fn())
     await unpinned.content.findByText('Refresh models')
     expect(unpinned.content.queryByText('Use Settings default')).toBeNull()
+    cleanup()
+
+    // A new main model in Settings unpins the model, not a picked speed: it still overrides Settings.
+    composerSpeed.set('priority')
+    const speedOnly = renderPanel(vi.fn(), vi.fn())
+    expect(await speedOnly.content.findByText('Use Settings default')).not.toBeNull()
+    composerSpeed.set('')
     cleanup()
 
     // A live session runs its own model; the pin only decides the NEXT new chat.

@@ -416,7 +416,7 @@ def settle_unrecovered_error(
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                _arm_fallback_restart(agent, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
         # Terminal from here: collapse the continuation trail once, before the persist.
@@ -450,7 +450,7 @@ def settle_unrecovered_error(
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                _arm_fallback_restart(agent, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
         if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):

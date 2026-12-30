@@ -22,6 +22,7 @@ from persistence.sqlite.conversation._store.sql_common import (
 )
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 
 logger = logging.getLogger("hermes_state")
@@ -94,6 +95,22 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
                                    "_worktrees")
+
+# What a branch (``_branched_from``) starts with from its parent: the parent's retired and rejected signed-thinking
+# fingerprints (agent/anthropic_thinking_replay.py). The branch copies the parent's transcript, so the blocks a
+# committed compaction or a signature 400 retired would otherwise go out again on its first request and draw the
+# same 400 (#139791). A copy: what the branch learns later never reaches the parent. Reset and delegate children copy
+# no transcript and start with none.
+_BRANCH_MODEL_CONFIG_KEYS = (ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY,)
+
+
+def branch_model_config(parent_model_config: Any, model_config: dict[str, Any]) -> dict[str, Any]:
+    """*model_config* for a branch child of a parent whose stored ``model_config`` is *parent_model_config*: the
+    parent's ``_BRANCH_MODEL_CONFIG_KEYS`` under the child's own keys. Every branch writer inserts through here, in
+    the transaction that creates the child row."""
+    from persistence.sqlite.conversation._store.sessions import _parse_model_config
+    parent = _parse_model_config(parent_model_config)
+    return {**{key: parent[key] for key in _BRANCH_MODEL_CONFIG_KEYS if key in parent}, **model_config}
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:
@@ -325,6 +342,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     carried = {key: value for key, value in _parse_model_config(parent["model_config"]).items()
                if continuation and key in _CONVERSATION_MODEL_CONFIG_KEYS}
     model_config = {**carried, **(model_config or {})}
+    if "_branched_from" in model_config:
+        model_config = branch_model_config(parent["model_config"], model_config)
     system_prompt_hash = holder._store_system_prompt(conn, system_prompt)
     # Copy a real creating surface. Automatic compression passes the parent's live
     # label (``local`` after the peer refresh); reset, branch and the compress

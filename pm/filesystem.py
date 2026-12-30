@@ -247,6 +247,41 @@ def durable_write_bytes(path: Path, data: bytes) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+def keep_side_copy(path: Path, opened: os.stat_result, text: str, *, suffix: str) -> None:
+    """Keep *text*, read from *path* when its file was *opened*, beside it under *suffix*.
+
+    The copy belongs in the caller's own store, so a directory of another account, or a *path*
+    that is another account's link, gets none. Every step is relative to one directory descriptor:
+    the directory whose owner was checked is the one written to, and *path* must still be the
+    opened file there. The copy is a new file with at most the original's permissions, renamed
+    into place, so a link at its name is replaced and the link's target stays as it was.
+    """
+    target = path.with_suffix(suffix)
+    if not hasattr(os, "geteuid"):  # Windows: no numeric owners or directory descriptors
+        target.write_text(text, encoding="utf-8")
+        return
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        caller = os.geteuid()
+        entry = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        if (os.fstat(directory).st_uid != caller
+                or (stat.S_ISLNK(entry.st_mode) and entry.st_uid != caller)
+                or not os.path.samestat(opened, os.stat(path.name, dir_fd=directory))):
+            return
+        temporary = f".publish-{os.urandom(4).hex()}"  # the scratch name pm/uninstall.py recognizes
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     opened.st_mode & 0o666, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(text)
+            os.replace(temporary, target.name, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
 def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     """Windows: give a tree just moved into place the access rules of its new parent.
 

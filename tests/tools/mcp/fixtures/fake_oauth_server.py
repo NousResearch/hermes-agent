@@ -15,6 +15,7 @@ class OAuthServerConfig:
     access_token: str = "tok-initial-1"
     refreshed_token: str = "tok-refreshed-2"
     refresh_token: str = "rt-initial-1"
+    granted_scope: str | None = None  # the scope an approval grants; None: not stated, so all that was requested
     expires_in: int = 3600
     dcr_status: int = 201
     dcr_error_page: str = ""
@@ -27,6 +28,7 @@ class OAuthServerConfig:
     override_redirect_iss: str | None = None
     advertise_device_endpoint: bool = True
     form_encoded_by_default: bool = False  # as GitHub: JSON only for a request that accepts application/json
+    serve_metadata: bool = True  # answer the authorization-server metadata URLs, else 404
     requests: list[dict[str, Any]] = field(default_factory=list)
     _device_poll_count: int = 0
     _refresh_count: int = 0
@@ -86,7 +88,8 @@ class RunningFakeOAuthServer:
                     })
                     return
 
-                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                if parent.config.serve_metadata and path in (
+                        "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
                     doc: dict[str, Any] = {
                         "issuer": parent.issuer,
                         "authorization_endpoint": f"{parent.issuer}/authorize",
@@ -171,7 +174,9 @@ class RunningFakeOAuthServer:
                 if path == "/token":
                     grant = parsed.get("grant_type", "")
                     if grant == "authorization_code":
+                        granted = parent.config.granted_scope
                         self._send(200, {
+                            **({} if granted is None else {"scope": granted}),
                             "access_token": parent.config.access_token,
                             "token_type": "Bearer",
                             "expires_in": parent.config.expires_in,

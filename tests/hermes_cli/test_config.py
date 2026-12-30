@@ -82,6 +82,35 @@ class TestEnsureHermesHome:
             ensure_hermes_home()
             assert soul_path.read_text(encoding="utf-8") == DEFAULT_SOUL_MD
 
+    # The default before it said how to report, hardcoded for the same reason as above.
+    _PRE_REPORTING_DEFAULT_SOUL = (
+        'You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the '
+        'weight of the ask — a one-line question gets a one-line answer, and finished work gets a short '
+        "report of what changed, what's verified, and what's left, never a replay of the process. No filler "
+        '("Great question," "I\'d be happy to"), no restating the request back, no re-summarizing what you '
+        'already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, '
+        "say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it "
+        'when the user asks for detail, teaches, or the stakes demand it, not by default.'
+    )
+
+    def test_an_unedited_default_gains_the_reporting_rules_once(self, tmp_path):
+        """Deleting the rules afterwards leaves exactly the previous default: it must not come back."""
+        from hermes_cli.default_soul import DEFAULT_SOUL_MD
+
+        assert (Path(__file__).parents[2] / "docker/SOUL.md").read_text(encoding="utf-8").strip() == DEFAULT_SOUL_MD
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            soul_path = tmp_path / "SOUL.md"
+            soul_path.write_text(self._PRE_REPORTING_DEFAULT_SOUL, encoding="utf-8")
+            (tmp_path / "config.yaml").write_text("_config_version: 64\n", encoding="utf-8")
+            ensure_hermes_home()
+            migrate_config(interactive=False, quiet=True)
+            assert soul_path.read_text(encoding="utf-8") == DEFAULT_SOUL_MD
+
+            soul_path.write_text(self._PRE_REPORTING_DEFAULT_SOUL, encoding="utf-8")
+            ensure_hermes_home()
+            migrate_config(interactive=False, quiet=True)
+            assert soul_path.read_text(encoding="utf-8") == self._PRE_REPORTING_DEFAULT_SOUL
+
     def test_does_not_upgrade_user_customized_soul_md(self, tmp_path):
         # A SOUL.md that merely starts with the old default but was edited by
         # the user carries real intent and must never be silently overwritten.

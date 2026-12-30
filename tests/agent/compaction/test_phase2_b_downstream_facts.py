@@ -147,7 +147,7 @@ def test_the_switch_preview_quotes_the_trigger_the_compressor_installs(window: i
     from hermes_cli.context_switch_guard import _threshold_tokens
 
     compressor = _compressor(window, threshold_percent=pct, cap=cap)
-    quoted = _threshold_tokens(compressor, "gpt-4o", window, "openai")
+    quoted = _threshold_tokens(compressor, "gpt-4o", window, "openai", incoming_reservation=lambda: compressor.max_tokens)
     assert quoted == route_plan_for_agent(_agent(compressor)).threshold_tokens
     assert quoted <= window
 

@@ -111,6 +111,11 @@ OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES
 # reliable delimiters left. `-w F` is an option in the text sed edits (`docker run -w F`). The bounds keep a long run
 # of `w` linear.
 _SED_WRITE_RE = re.compile(r"(?:(?<![A-Za-z_-])|(?<=[^\w\s-])[gpiImMe\d]{1,8})[wW](?=\s{0,8}(\S{1,512}))")
+# `s` with a letter, digit, blank, `_` or `-` as its delimiter (`s_x_y_w F`), where the `w` above looks like the end of a
+# word. An address flag may stand before the `s`; the lookahead keeps a later `s` inside a match readable.
+_SED_WORD_DELIMITER_WRITE_RE = re.compile(
+    r"(?<![A-Za-z])[IM]{0,2}s(?=([\w\s-])(?:(?:(?!\1).){0,512}+\1){2}[gpiImMe\d]{0,8}[wW]\s{0,8}(\S{1,512}))", re.DOTALL)
+_SED_SUBSTITUTE_RE = re.compile(r"\s*(?:[\d$][\d,$~+ ]*+!?\s*)?s([^\w\s-])")
 # One cluster of short options, up to the first that takes a value: `-l` takes one in GNU sed, not in BSD's.
 _SED_SHORT_OPTIONS_RES = (re.compile(r"-[^efiIl]*([efiIl]?)(.*)", re.DOTALL), re.compile(r"-[^efiI]*([efiI]?)(.*)", re.DOTALL))
 _SED_NOT_A_SCRIPT_RE = re.compile(r"[+-]?(?:0[xX][\da-fA-F]+|\d+)|\..*", re.DOTALL)
@@ -193,11 +198,25 @@ def _sed_scripts(args: list[str], short_options_re: re.Pattern[str]) -> list[str
     return operands[:1] + [word for word in operands[1:2] if separate_suffix and re.search(r"\s", word)]
 
 
+def _sed_write_targets(script: str) -> list[str]:
+    """The files *script* writes with `w`. In a script that is one `s` command with clear delimiters, a `w` in the
+    pattern or the replacement is text. Every `w` counts where that is unclear: with more delimiters than three (an
+    escaped one lost its backslash), behind a regex address, in braces, and in the text of `a`, `i` or `c`, whose end
+    depends on a newline that arrives here as a blank."""
+    start = 0
+    if command := _SED_SUBSTITUTE_RE.match(script):
+        parts = script[command.end():].split(command[1])
+        if len(parts) == 3:
+            start = len(script) - len(parts[2])
+    return [match[1] for match in _SED_WRITE_RE.finditer(script, start)] + [
+        match[2] for match in _SED_WORD_DELIMITER_WRITE_RE.finditer(script, start)]
+
+
 def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     """Return ``(path, is_directory)`` for every path *tool* would write, given its argv after the name."""
     if tool in _SED_NAMES:
         scripts = dict.fromkeys(script for reading in _SED_SHORT_OPTIONS_RES for script in _sed_scripts(args, reading))
-        return [(match[1], False) for script in scripts for match in _SED_WRITE_RE.finditer(script)]
+        return [(path, False) for script in scripts for path in _sed_write_targets(script)]
     grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:
         return []

@@ -62,6 +62,20 @@ from approval.gate import check_all_command_guards
     "gsed -i .bak 'w /etc/hosts' input",
     "sed -n -i bak 'w /etc/hosts' input",
     "sed -n -i '' 'w /etc/hosts' input",
+    # `s` with a delimiter that can be part of a word.
+    "sed -n 's_x_y_w /etc/hosts' input",
+    "sed 's-x-y-gw /etc/hosts' input",
+    "sed -n 'sXxXyXw /etc/hosts' input",
+    "sed 's1x1y1gw /etc/hosts' input",
+    "sed 's x y gw /etc/hosts' input",
+    "sed -n '/x/Is_x_y_w /etc/hosts' input",
+    "sed -n 'p; s_x_y_w /etc/hosts' input",
+    "sed -n 's|a|b|;s_x_y_w /etc/hosts' input",
+    # Not clearly the text of one `s` command.
+    "sed 's|a|b|\nw /etc/hosts' input",
+    "sed 's|a|b|;w /etc/hosts' input",
+    "sed -n 'p\ns_x_y_w /etc/hosts' input",
+    "sed 'a t \\\\\nw /etc/hosts' input",
 ])
 def test_sed_write_to_a_sensitive_file_is_flagged(command):
     assert detect_dangerous_command(command)[1] == _OUTPUT_OPTION_WRITE_DESCRIPTION
@@ -86,6 +100,11 @@ def test_sed_write_to_a_sensitive_file_is_flagged(command):
     "sed 's|tool -pw /etc/app|tool|' README.md",
     "sed 's|old|new /etc/hosts|' input",
     "sed -n '/show /p' /etc/hosts",
+    "sed 's|/mnt/\\w/etc/|/etc/|g' file",
+    "sed 's|/srv/w/etc/app|/srv/app|' file",
+    "sed '1,5s#foo#w /etc/hosts#' input",
+    "sed 's|foo|w /etc/hosts|w /tmp/out' input",
+    "sed 's_docker run -w /etc/app_docker run_' README.md",
     "sed --fil=prog.sed /srv/w/etc/hosts",
     "sed -i p /srv/w/etc/hosts",
     "sed -i.bak p /srv/w/etc/hosts",
@@ -105,4 +124,6 @@ def test_cron_refuses_the_sed_write_like_the_redirect(monkeypatch):
     monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: "deny")
     for command in ("cat payload > ~/.ssh/config", 'sed -n "w $HOME/.ssh/config" payload'):
         assert not check_all_command_guards(command, "local")["approved"], command
+    for command in ("sed 's|/mnt/\\w/etc/|/etc/|g' file", "sed 's|foo|w /etc/hosts|' input"):
+        assert check_all_command_guards(command, "local")["approved"], command
     assert check_all_command_guards('sed -n "w /tmp/out" payload', "local")["approved"]

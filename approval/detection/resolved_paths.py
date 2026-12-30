@@ -22,15 +22,16 @@ _PROTECTED_RE = re.compile(
     rf"|~/\.hermes/profiles/[^/]+$|{_HERMES_STORE_PATH}", re.IGNORECASE)
 # A word with a `.` or `..` in it, also glued to its option letter (`-C/root/../etc`).
 _DOTTED_PATH_RE = re.compile(r"""(?<![^\s"'`;|&<>()=])(-\w)?([~/$][^\s"'`;|&<>()=]*?/\.\.?(?![^\s"'`;|&<>()=/~])[^\s"'`;|&<>()=]*)""")
-_CD_RE = re.compile(r"\b(?:cd|pushd)\b")
 # Words that leave the next one in command position.
 _PREFIXES = frozenset(("if then elif else do while until ! { time sudo doas env exec nohup setsid command builtin nice timeout "
                        "stdbuf busybox toybox xargs").split())
 # Commands whose plain operands the path rules read. `echo done` after a `cp` is not a file to them.
 _WRITERS = frozenset("touch mkdir ln cp mv install rsync rm unlink shred truncate tee dd sqlite3 sed perl ruby".split())
-_ARITHMETIC = r"\$?\(\s*\((?:(?!\bcd\b)[\s\S]){0,200}?\)\)|"  # `((n > 5))` compares; a variant breaks the line in it
+# `((n > 5))` compares and runs no `cd`. A variant breaks the line in it.
+_ARITHMETIC = r"\$?\(\s*\((?:(?!\bcd\b)[^()]){0,200}\)\)|"
+_SCRIPT_OPTION = r"-\w*[ef]|--expression|--file"  # of sed, perl and ruby
 _PIECE_RE = re.compile(
-    _ARITHMETIC + r"(?P<open>[$<>]?\()|(?P<redirect>\d*(?:<<<|<<-?|[<>]&\s*(?:\d+|-)?|>>|>\||<>|[<>])|&>>?)|(?P<end>&&|\|\|?|[;&\n)])"
+    _ARITHMETIC + r"(?P<open>[$<>]?\()|(?P<redirect>\d*(?:<<<|<<-?|[<>]&|>>|>\||<>|[<>])|&>>?)|(?P<end>&&|\|\|?|[;&\n)])"
     r"""|(?P<skip>[^\S\n]+|(?<![^\s;&|()`])\#[^\n]*)|'[^']*'|[^\s'"`$()<>|;&]++|.""")
 _QUOTED_PIECE_RE = re.compile(_ARITHMETIC + r'(?P<open>\$\()|[^"`$]++|.', re.DOTALL)
 
@@ -78,10 +79,12 @@ class _Shell:
         name = posixpath.basename(args[0][2]).lower() if args else ""
         targets = [(a, b, "", value) for a, b, value, redirect in words if ">" in redirect and name not in ("[", "[[")]
         if name in _WRITERS:
-            operands = [word for word in args[1:] if word[2][:1] != "-"]
+            scripted = name in ("sed", "perl", "ruby")  # the script is no file: after its option, or else the first operand
+            operands = [word for i, word in enumerate(args[1:])
+                        if word[2][:1] != "-" and not (scripted and re.fullmatch(_SCRIPT_OPTION, args[i][2]))]
             if name in ("cp", "install", "rsync"):  # copying out is no write; a variant breaks the line after a `{`
                 operands = [word for word in operands[-1:] if word[2] != "{"]
-            operands = operands[name in ("sed", "perl", "ruby"):]  # without the script
+            operands = operands[scripted and not any(re.match(_SCRIPT_OPTION, word[2]) for word in args):]
             targets += [(a, b, "of=" * value.startswith("of="), value.removeprefix("of=")) for a, b, value, _ in operands]
         elif name in OUTPUT_OPTION_TOOLS:
             paths = [path for path, _ in output_operands(name, [word[2] for word in args[1:]])][:100]
@@ -125,8 +128,7 @@ def _follow_cd(text: str) -> list:
                 heredocs = []
         elif kind:  # a blank, a comment or a redirection
             shell.end_word(text, begin)
-            if kind == "redirect" and not re.search(r"&\s*[-\d]", piece):
-                shell.redirect = piece
+            shell.redirect = piece if kind == "redirect" else shell.redirect
         else:
             shell.start = begin if shell.start is None else shell.start
             shell.quoted ^= piece == '"'
@@ -137,8 +139,7 @@ def _follow_cd(text: str) -> list:
 
 def _replace(text: str, edits: list) -> str:
     """*text* with the *edits* that name a protected path. The homes are folded in all of them at once."""
-    paths = "\n".join(path for *_, path in edits)
-    paths = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(paths)).split("\n")
+    paths = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home("\n".join(path for *_, path in edits))).split("\n")
     parts, done = [], 0
     for (start, end, before, _), path in sorted(zip(edits, paths)):
         if _PROTECTED_RE.match(path):
@@ -153,5 +154,5 @@ def resolved_paths(command: str) -> str | None:
     text = unquoted_home_variables(command) or command
     dotted = [(*match.span(), match[1] or "", _resolve(match[2], None) or "") for match in _DOTTED_PATH_RE.finditer(text)]
     text = _replace(text, dotted) if dotted else text
-    text = _replace(text, _follow_cd(text)) if _CD_RE.search(text) else text
+    text = _replace(text, _follow_cd(text)) if re.search(r"\b(?:cd|pushd)\b", text) else text
     return None if text == command else text

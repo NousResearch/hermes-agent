@@ -126,6 +126,24 @@ def called(monkeypatch):
     return call, ran
 
 
+def test_a_tab_switch_is_not_refused_for_an_earlier_request_without_tools(switched, monkeypatch):
+    from agent.tool_guardrails import ToolCallGuardrailController
+
+    class Switch:
+        def __init__(self, *_a, call, **_k):
+            self.call = call
+
+        def run(self):
+            return self.call({'action': 'click'}, lambda args: 'clicked')
+    monkeypatch.setattr('tools.computer_use.tab_switch.TabSwitch', Switch)
+    monkeypatch.setattr('approval.context._get_approval_config', dict)
+    with surface_turn_scope(admit_surface(HUD)['surface_v1']):
+        agent = _agent(_tool_guardrails=ToolCallGuardrailController(), _current_tool=None, tool_progress_callback=None,
+                       _session_db=None, clarify_callback=None)
+    agent._turn_tools_disabled = True  # the reused agent's last turn was an API request with tool_choice: none
+    assert _turn(HUD, agent=agent)['final_response'] == 'clicked'
+
+
 def test_an_observer_plugin_does_not_stop_the_call_and_hears_it_once(called):
     call, ran = called
     heard = []

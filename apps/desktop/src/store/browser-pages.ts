@@ -31,3 +31,8 @@ export function forgetBrowserPage(tabId: string) {
     $browserPages.set(rest)
   }
 }
+
+/** The address to save for a Browser tab: the page it is showing, else the one it was opened with. */
+export function shownPageUrl(tab: { id: string; target: { url: string } }): string {
+  return $browserPages.get()[tab.id]?.url || tab.target.url
+}

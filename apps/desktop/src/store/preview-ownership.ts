@@ -31,6 +31,15 @@ export const $pendingRuntimeByTab = atom<ReadonlyMap<string, string>>(new Map())
 // a hidden Browser's pane leaves the tree and would lose its page.
 export const $rotatedSessionIds = atom<ReadonlyMap<string, string>>(new Map())
 
+/** The stored id the draft on screen is taking. Its tabs are handed over before
+ *  the selection names it, and that beat must not drop them out of the drawer:
+ *  the pane would leave the layout and come back somewhere else. */
+export const $adoptingDraftId = atom<null | string>(null)
+
+/** The draft on screen (null) is, for that beat, also the chat it is becoming. */
+const withAdopting = (ids: ReadonlyArray<null | string>, adoptingId: null | string) =>
+  adoptingId && ids.includes(null) ? [...ids, adoptingId] : ids
+
 export function latestSessionId(
   sessionId: null | string | undefined,
   rotated: ReadonlyMap<string, string>
@@ -182,6 +191,7 @@ export const $primarySelectionIsListed = computed([$selectedStoredSessionId, $se
 /** What the FOCUSED session's drawer is showing for (see `$visiblePreviewTabs`). */
 export interface DrawerView {
   activeRuntime: null | string
+  adoptingId: null | string
   focusedIsTile: boolean
   pending: ReadonlyMap<string, string>
   rotated: ReadonlyMap<string, string>
@@ -233,7 +243,7 @@ export function drawerShowsTab(tab: PreviewTab, view: DrawerView): boolean {
     primary: !view.focusedIsTile,
     primarySelectionIsListed: view.selectionIsListed,
     rotated: view.rotated,
-    visibleSessionIds: [view.sessionId]
+    visibleSessionIds: withAdopting([view.sessionId], view.adoptingId)
   })
 }
 
@@ -270,9 +280,10 @@ export function createMountedPreviewTabs(
       $rotatedSessionIds,
       $pendingRuntimeByTab,
       $activeSessionId,
-      $primarySelectionIsListed
+      $primarySelectionIsListed,
+      $adoptingDraftId
     ],
-    (tabs, focusedTabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed) => {
+    (tabs, focusedTabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed, adoptingId) => {
       const focusedIds = new Set(focusedTabs.map(tab => tab.id))
 
       for (const id of focusedIds) {
@@ -289,7 +300,7 @@ export function createMountedPreviewTabs(
               primarySelectionIsListed,
               primaryVisible: visibleChats.primaryVisible,
               rotated,
-              visibleSessionIds: visibleChats.sessionIds
+              visibleSessionIds: withAdopting(visibleChats.sessionIds, adoptingId)
             }))
       )
 

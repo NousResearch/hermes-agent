@@ -52,6 +52,33 @@ CREDENTIAL_STORE_DIRS = (
     "whatsapp/session", "platforms/whatsapp/session", "matrix/store", "platforms/matrix/store",
     "backend_migration",  # a backend migration's backups: the copy of .env, a hand-started backend's environment
 )
+# Sign-ins, tokens and API keys under a home, as POSIX paths relative to it: a profile export leaves them out and
+# sending one away asks first. Add a store here when a writer or loader starts using one.
+SIGN_IN_STORES = (
+    "auth.json", "auth/google_oauth.json",
+    *HOME_ENV_FILES,                # .env + the 1Password service-account token (env_loader)
+    "npmrc",                        # npm registry auth (source_build)
+    ".anthropic_oauth.json",        # Anthropic OAuth tokens (credential_sources)
+    "google_token.json", "google_oauth_pending.json", "google_client_secret.json",
+    "google_chat_user_tokens", "google_chat_user_client_secret.json", "google_chat_user_oauth_pending.json",
+    "google_chat_user_token.json", "google_chat_user_oauth_pending",  # legacy single-user layouts
+    "slack_tokens.json",
+    "honcho.json",                  # Honcho apiKey + OAuth grant (oauth.refreshToken)
+    "mem0.json",                    # Mem0 api_key (self-hosted server key) next to its settings
+    "webhook_subscriptions.json",   # per-route HMAC secrets
+    "teams_pipeline_store.json",    # teams-pipeline catalog plugin: Graph subscription client_state (webhook shared secret)
+    *CREDENTIAL_STORE_DIRS,         # MCP OAuth tokens, vault, pairing, messaging sessions (both layouts)
+    "browser-profile", "browser_auth", "bot-desktop", "webapp",  # browser cookies / logins, Webapp sign-in
+    "browser-profiles", "browser_profiles",  # live CDP profiles, Browser Use CLI dir (Cookies, Login Data)
+    "feishu_comment_pairing.json",
+    *SECRET_CACHE_STORES,           # Bitwarden / 1Password value caches, Photon sidecar token
+    "workspace/meetings/node_token.json",  # google-meet catalog plugin: node RPC secret
+    "weixin/accounts",              # WeChat bot tokens + per-peer context tokens
+    ".copilot_jwt.json",            # exchanged Copilot API token
+    "proxy", PROXY_TOKEN_FILE,      # iron-proxy CA key + proxy tokens; `hermes proxy` caller token
+    "chrome-debug",                 # /browser connect Chrome profile (cookies, logins)
+    "backend_migration.json",       # names backend_migration/'s copies
+)
 # Home subpaths the agent must not rewrite with generic file tools or destroy from the shell without a
 # prompt. Session transcripts (state.db, sessions/) are application-owned state whose rewrite can
 # falsify history and break resume/compression; CREDENTIAL_STORE_DIRS (vault/ holds key + ciphertext

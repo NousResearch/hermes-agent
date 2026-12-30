@@ -9,53 +9,35 @@ import { isEditableTarget } from '@/lib/keybinds/combo'
  *  which the stores that front a pane must not import. */
 export const $frontedChat = atom<{ target: string } | null>(null)
 
-/** Call `onMove` once, at the user's next press, key or text field. */
-export function onNextMove(onMove: () => void): () => void {
-  if (typeof window === 'undefined') {
-    return () => {}
-  }
-
-  const watch = new AbortController()
-
-  const move = (event: Event) => {
-    if (event.type !== 'focusin' || isEditableTarget(event.target)) {
-      watch.abort()
-      onMove()
-    }
-  }
-
-  for (const type of ['pointerdown', 'keydown', 'focusin']) {
-    window.addEventListener(type, move, { capture: true, signal: watch.signal })
-  }
-
-  return () => watch.abort()
-}
-
-/** An open that may finish long after its click. Once the user has moved on, its chat still comes to
- *  the front but leaves the keyboard alone. */
-interface OpenWatch {
+/** An open that may finish long after its click. Once the user has moved on (a press, a key, a text
+ *  field), its chat still comes to the front but leaves the keyboard alone. */
+export interface OpenWatch {
   movedOn: boolean
 }
 
-let clicked: OpenWatch | null = null
-let movedOn = false
-
-/** Start watching at the click. */
+/** Start watching at the click. Whoever finishes the open passes this same watch to {@link frontFor}. */
 export function watchOpen(): OpenWatch {
   const watch = { movedOn: false }
-  onNextMove(() => (watch.movedOn = true))
-  clicked = watch
+
+  if (typeof window !== 'undefined') {
+    const listening = new AbortController()
+
+    const move = (event: Event) => {
+      if (event.type !== 'focusin' || isEditableTarget(event.target)) {
+        listening.abort()
+        watch.movedOn = true
+      }
+    }
+
+    for (const type of ['pointerdown', 'keydown', 'focusin']) {
+      window.addEventListener(type, move, { capture: true, signal: listening.signal })
+    }
+  }
 
   return watch
 }
 
-/** The watch the click started, for the later half of an open that crosses the plugin host. */
-export function takeOpenWatch(): OpenWatch {
-  const watch = clicked ?? watchOpen()
-  clicked = null
-
-  return watch
-}
+let movedOn = false
 
 export function frontFor<T>(watch: OpenWatch | null, front: () => T): T {
   movedOn = Boolean(watch?.movedOn)

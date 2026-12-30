@@ -121,6 +121,13 @@ describe('Portal sidebar session targeting', () => {
     openProvisionalChat('middle')
     type('tile:middle')
 
+    // From the terminal the pane changes and the caret stays.
+    const terminal = document.body.appendChild(document.createElement('textarea'))
+    terminal.focus()
+    openSession('primary', navigate, 'sidebar')
+    expect(getActiveComposer('focus')).toBe('main')
+    expect(document.activeElement).toBe(terminal)
+
     // Late again, but by now the user is in a Settings field, then in the terminal.
     for (const field of [document.createElement('input'), document.createElement('textarea')]) {
       document.body.append(field)

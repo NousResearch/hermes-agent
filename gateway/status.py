@@ -29,6 +29,7 @@ from hermes_constants import _get_platform_default_hermes_home, get_hermes_home,
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 from gateway.status_lock_dir import unusable_lock_dir, unusable_lock_dir_recovered
 from gateway.status_pid_records import own_start_time
+from gateway.status_served import without_previous_roster
 from gateway.status_taskkill import taskkill_tree
 from utils import atomic_json_write
 
@@ -162,10 +163,9 @@ _runtime_status_state: Optional[dict[str, Any]] = None
 
 def _merge_over_on_disk(path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     """Lay the snapshot over the file; a readable file's ``desired_state`` (operator intent, set out of process) wins."""
-    existing = _read_json_file(path)
-    if not isinstance(existing, dict):
-        return payload
-    return {**existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
+    existing = without_previous_roster(_read_json_file(path), payload.get("pid"), payload.get("start_time"))
+    return payload if existing is None else {
+        **existing, **{key: value for key, value in payload.items() if key != "desired_state"}}
 
 
 _runtime_status_writer: Optional[_RuntimeStatusWriter] = None
@@ -1087,8 +1087,8 @@ def _prepare_runtime_status_update(
         # The module snapshot is only ever reassigned (never mutated in place) and
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
-        payload = copy.deepcopy(previous_payload)
         pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
+        payload = without_previous_roster(copy.deepcopy(previous_payload), pid, start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}

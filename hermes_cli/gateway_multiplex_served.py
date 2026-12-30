@@ -36,10 +36,13 @@ def recorded_served_profiles(default_root: Optional[Path] = None) -> Optional[li
     derivation only on None: an empty list is an authoritative "serves nobody else"."""
     from hermes_constants import get_default_hermes_root
     from gateway.status import read_runtime_status
-    if live_default_gateway_pid() is None:
+    pid = live_default_gateway_pid()
+    if pid is None:
         return None
-    runtime = read_runtime_status((default_root or get_default_hermes_root()) / "gateway_state.json")
-    served = (runtime or {}).get("served_profiles")
+    runtime = read_runtime_status((default_root or get_default_hermes_root()) / "gateway_state.json") or {}
+    if runtime.get("pid", pid) != pid:  # a previous gateway's record: the live one has not written yet
+        return None
+    served = runtime.get("served_profiles")
     return [str(p) for p in served] if isinstance(served, list) else None
 
 

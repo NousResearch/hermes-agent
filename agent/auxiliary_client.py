@@ -38,7 +38,7 @@ from agent.error_classifier import (
 from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
-from agent.errors import InvalidProviderResponseError
+from agent.errors import InvalidProviderResponseError, unconfirmed_provider_response_error
 from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
@@ -6455,16 +6455,11 @@ def _build_call_kwargs(
 def _validate_llm_response(
     response: Any, task: Optional[str] = None, provider: Optional[str] = None, base_url: Optional[str] = None, client: Any = None,
 ) -> Any:
-    """Validate the .choices[0].message shape (fail fast, not a downstream AttributeError).
+    """Validate the .choices[0].message shape and account every non-streaming response once.
 
-    Also the single aux-usage accounting chokepoint: every successful non-streaming response
-    passes here exactly once; *provider*/*base_url* are optional hints. Async callers
-    await this off-loop because accounting may commit through synchronous worker RPC.
-
-    See #7264.
-    Recording is best-effort and never affects validation. *provider*/*base_url* are optional accounting
-    hints — fallback-path calls omit them and the row keeps the model (read from the response itself) with
-    an empty route. See #23270. *client* produced *response*; only its credential's cost lookup reads it.
+    Async callers await this off-loop for synchronous worker RPC. Accounting is best-effort;
+    fallback paths may omit provider/base_url; the serving client supplies its own credential.
+    See #7264 and #23270.
     """
     if response is None:
         raise RuntimeError(
@@ -6473,6 +6468,9 @@ def _validate_llm_response(
     response = _unwrap_data_envelope(response, task)
     from agent.aux_accounting import ServingCredential, record_aux_usage
     record_aux_usage(response, task, provider=provider, base_url=base_url, serving=ServingCredential.of(client))
+    if unconfirmed := unconfirmed_provider_response_error(response):
+        _note_relay_auxiliary_error(unconfirmed)
+        raise unconfirmed
     # Adapter SimpleNamespace responses are fine — they have .choices[0].message.
     try:
         choices = response.choices
@@ -6580,6 +6578,8 @@ def _unwrap_data_envelope(response: Any, task: str | None = None) -> Any:
     if not isinstance(data, dict):
         return response
     if _field(response, "success") is False:
+        if unconfirmed := unconfirmed_provider_response_error(response):
+            raise unconfirmed
         err = data.get("error") or data
         msg = err.get("message") if isinstance(err, dict) else None
         raise RuntimeError(

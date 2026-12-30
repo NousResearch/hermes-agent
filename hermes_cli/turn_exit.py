@@ -39,7 +39,9 @@ def turn_exit_code(
         if reason in transient_reasons:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             return KANBAN_RATE_LIMIT_EXIT_CODE
-        if reason in terminal_reasons:
+        if reason in terminal_reasons or (
+            reason == "provider_outcome_unknown" and result.get("failure_retryable") is False
+        ):
             from hermes_cli.kanban_db import KANBAN_TERMINAL_PROVIDER_EXIT_CODE
             return KANBAN_TERMINAL_PROVIDER_EXIT_CODE
     return 1

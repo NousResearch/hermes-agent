@@ -315,6 +315,11 @@ _EXHAUSTED_FIRST_ATTEMPT_LEADS: dict[str, str] = {
 
 # Terminal copy for a non-retryable provider rejection, keyed by classifier reason.
 _NONRETRYABLE_COPY: dict[str, str] = {
+    FailoverReason.provider_outcome_unknown.value: (
+        "{label} did not confirm the turn outcome or teardown. "
+        "Reconcile the original request before sending again. Hermes stopped retrying once the "
+        "provider reported the outcome as unconfirmed."
+    ),
     FailoverReason.reasoning_configuration.value: (
         "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort "
         "in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
@@ -794,6 +799,7 @@ class _Defaults(dict):
 
 # Terminal status label per non-retryable reason (default names the HTTP status).
 _NONRETRYABLE_LABELS = {
+    FailoverReason.provider_outcome_unknown: "Provider turn outcome unconfirmed; reconcile before replay",
     FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",

@@ -21,7 +21,8 @@ from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
+    _body_of, _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds,
+    provider_error_source, provider_outcome_unconfirmed, reset_delay_from_message,
     reset_envelope, unwrap_error_list, zero_model_allowance,
 )
 
@@ -62,6 +63,7 @@ class FailoverReason(enum.Enum):
     provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
     content_policy_blocked = "content_policy_blocked"  # Provider safety filter rejected this prompt — deterministic per-request, don't retry unchanged
+    provider_outcome_unknown = "provider_outcome_unknown"  # Reconcile an accepted but unconfirmed request; do not resend
     guardrail_blocked = "guardrail_blocked"  # Provider-side prompt-injection guardrail (OpenRouter Guardrails) rejected the request payload — account setting, not the key
     model_entitlement = "model_entitlement"  # This account cannot use the requested model — rotate credential (model-scoped), else fall back
     incomplete_response = "incomplete_response"  # Codex/Responses turn stuck emitting reasoning only (no answer, no tool call) after replay + nudge — hand to a different provider
@@ -1204,10 +1206,11 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
     return _STATUS_HANDLERS[status](c) if status in _STATUS_HANDLERS else default
 
 
-# Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
+# Stage order: positive unsettled outcome → plugin hooks → provider profile hook → special cases →
 # HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
 # large session → transport types → bare stream error type → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
+    lambda c: _v(_R.provider_outcome_unknown, retryable=False) if provider_outcome_unconfirmed(c.error) else None,
     _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
     _by_error_code, _by_message, _by_transport, lambda c: _by_error_code(c, last_resort=True),
 )
@@ -1244,7 +1247,7 @@ def classify_api_error(
     if verdict["reason"] in _REPLAY_ONLY_REASONS and _header_forbids_retry(c.headers):
         # The header forbids replay, but a provider's hook still owns fallback and context.
         verdict = {**verdict, "reason": _R.server_error, "retryable": False} if hooked else _V_SERVER_REFUSED_RETRY
-    extra = _shape_context(c, verdict, hooked=hooked)
+    extra = {} if verdict["reason"] is _R.provider_outcome_unknown else _shape_context(c, verdict, hooked=hooked)
     if extra:
         verdict = {**verdict, "error_context": {**(verdict.get("error_context") or {}), **extra}}
     message = _extract_message(error, body)
@@ -1880,21 +1883,6 @@ def is_cert_verify_failure(error: Exception) -> bool:
     """True when ``error`` or its cause chain is a failed TLS certificate check."""
     return _from_cause_chain(
         error, lambda exc: any(p in str(exc).lower() for p in _SSL_CERT_VERIFY_PATTERNS) or None, False)
-
-
-def _body_of(exc: Any) -> Optional[dict]:
-    body = unwrap_error_list(getattr(exc, "body", None))
-    if isinstance(body, dict):
-        return body
-    response = getattr(exc, "response", None)
-    if isinstance(response, dict):  # botocore ClientError (and its EventStreamError): keep the code
-        err = response.get("Error")
-        return {"error": {"message": err.get("Message"), "code": err.get("Code")}} if isinstance(err, dict) else None
-    try:
-        json_body = unwrap_error_list(response.json()) if response is not None else None
-    except Exception:
-        return None
-    return json_body if isinstance(json_body, dict) else None
 
 
 def _headers_of(exc: Any) -> Any:

@@ -77,7 +77,7 @@ def same_key_retry(verdict: ClassifiedError) -> bool:
 
 def resend_cannot_help(verdict: ClassifiedError) -> bool:
     """A policy/configuration refusal or cancellation that stripped fields and stream flags cannot repair."""
-    return (verdict.reason in POLICY_REFUSAL_REASONS or verdict.reason is _R.reasoning_configuration
+    return (verdict.reason in POLICY_REFUSAL_REASONS or verdict.reason in {_R.reasoning_configuration, _R.provider_outcome_unknown}
             or bool(verdict.error_context.get("interrupted")))
 
 

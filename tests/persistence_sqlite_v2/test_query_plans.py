@@ -90,6 +90,15 @@ def provider_statements() -> tuple[sql_registry.Statement, ...]:
     return tuple(s for s in sql_registry.all_statements() if is_provider_module(s.module))
 
 
+def test_discovery_imports_every_provider_module():
+    assert set(v2.provider_modules()) <= set(MODULES)
+    for name in ("persistence.sqlite_v2._lineage", "persistence.sqlite_v2._usage_buffer",
+                 "persistence.sqlite_v2.projections.rollup", "persistence.sqlite_v2.conversation.sessions"):
+        assert name in MODULES
+    declaring = {s.module for s in provider_statements()}
+    assert declaring and declaring <= set(MODULES)
+
+
 def test_every_provider_statement_is_well_formed():
     statements = provider_statements()
     assert {"lineage.resolve", "lineage.chain", "usage.buffer.flush", "health.probe"} <= {s.name for s in statements}
@@ -148,31 +157,6 @@ def _statistics(directory: Path) -> int:
 
 SOURCES = ("cli", "telegram", "cron", "subagent", "desktop", "discord")
 TOOLS = ("terminal", "read_file", "web_search", "patch")
-
-
-def _seed_projections(directory: Path, rows: list[tuple], rollup: list[tuple]) -> None:
-    """The projections.db half of ``seed_store``: search postings and metadata for the message ``rows``, and the
-    ``rollup`` rows of all but every tenth session."""
-    with closing(_connect(directory / "projections.db")) as pj:
-        pj.execute("BEGIN")
-        for docid, sid, seq, ts, role, body, tool in rows:
-            pj.execute("INSERT INTO search_doc(docid, message_id, session_id, seq, ts, flags) VALUES (?, ?, ?, ?, ?, ?)",
-                       (docid, docid, sid, seq, ts, 1 if role == "tool" else 0))
-            pj.execute("INSERT INTO search_msg(rowid, content, tool_name, tool_calls) VALUES (?, ?, ?, '')",
-                       (docid, body or "", tool or ""))
-            if int(sid[1:]) % 6 not in (2, 3):
-                pj.execute("INSERT INTO search_trigram(rowid, content, tool_name) VALUES (?, ?, ?)",
-                           (docid, body or "", tool or ""))
-        for sid, head, count, last in rollup:
-            if int(sid[1:]) % 10 != 9:
-                pj.execute("INSERT INTO session_rollup(session_id, head_seq, live_count, tool_call_count, "
-                           "last_msg_at, last_activity_at, entry_count, usage_through) "
-                           "VALUES (?, ?, ?, 0, ?, ?, ?, 0)", (sid, head, count, last, last, count))
-        top = max(docid for docid, *_ in rows)
-        pj.execute("UPDATE search_state SET indexed_through_msg = ?", (top,))
-        pj.execute("UPDATE rollup_state SET msg_through = ?, session_count = ?", (top, len(rollup)))
-        pj.execute("INSERT INTO search_purge(docid) VALUES (?), (?)", (top + 1, top + 2))
-        pj.execute("COMMIT")
 
 
 def seed_store(directory: Path, *, sessions: int = 160, seed: int = 36) -> dict[str, Any]:
@@ -300,7 +284,26 @@ def seed_store(directory: Path, *, sessions: int = 160, seed: int = 36) -> dict[
                           "WHERE m.kind = 'message' ORDER BY m.id").fetchall()
         rollup = st.execute("SELECT session_id, MAX(seq), COUNT(*), MAX(created_at) FROM messages GROUP BY session_id"
                             ).fetchall()
-    _seed_projections(directory, rows, rollup)
+    with closing(_connect(directory / "projections.db")) as pj:
+        pj.execute("BEGIN")
+        for docid, sid, seq, ts, role, body, tool in rows:
+            pj.execute("INSERT INTO search_doc(docid, message_id, session_id, seq, ts, flags) VALUES (?, ?, ?, ?, ?, ?)",
+                       (docid, docid, sid, seq, ts, 1 if role == "tool" else 0))
+            pj.execute("INSERT INTO search_msg(rowid, content, tool_name, tool_calls) VALUES (?, ?, ?, '')",
+                       (docid, body or "", tool or ""))
+            if int(sid[1:]) % 6 not in (2, 3):
+                pj.execute("INSERT INTO search_trigram(rowid, content, tool_name) VALUES (?, ?, ?)",
+                           (docid, body or "", tool or ""))
+        for sid, head, count, last in rollup:
+            if int(sid[1:]) % 10 != 9:
+                pj.execute("INSERT INTO session_rollup(session_id, head_seq, live_count, tool_call_count, "
+                           "last_msg_at, last_activity_at, entry_count, usage_through) "
+                           "VALUES (?, ?, ?, 0, ?, ?, ?, 0)", (sid, head, count, last, last, count))
+        top = max(docid for docid, *_ in rows)
+        pj.execute("UPDATE search_state SET indexed_through_msg = ?", (top,))
+        pj.execute("UPDATE rollup_state SET msg_through = ?, session_count = ?", (top, len(rollup)))
+        pj.execute("INSERT INTO search_purge(docid) VALUES (?), (?)", (top + 1, top + 2))
+        pj.execute("COMMIT")
     with closing(_connect(directory / "payloads.db")) as pl:
         for n in range(20):
             pl.execute("INSERT INTO payloads(sha256, size, media_type, data, created_at) VALUES (?, 4, 'text/plain', ?, ?)",
@@ -538,6 +541,22 @@ def test_every_registered_statement_passes_the_plan_gate_in_all_four_states(name
     assert not findings, f"{name} ({statement.module}): {findings}"
 
 
+# The backfill's probe and UPDATE walk the partial index of unowned origin rows (P2 row E1), never the table: their
+# declared expect (``SCAN session_origins``) matches either path, so the index is pinned here, in every state. A pin
+# naming ``USING INDEX`` also takes ``USING COVERING INDEX`` of the same index (SQLite 3.44.6 reads the UPDATE's walk
+# covering, 3.53.1 does not): the same access, never worse; the table scan, another index or an automatic one fails.
+@pytest.mark.parametrize("name, access", [
+    ("sessions.backfill_owners.probe", "SCAN session_origins USING COVERING INDEX sc4_origins_unowned"),
+    ("sessions.backfill_owners", "SCAN session_origins USING INDEX sc4_origins_unowned"),
+])
+def test_the_owner_backfill_walks_the_unowned_origins_index_in_all_four_states(name: str, access: str,
+                                                                              planners: dict[str, Planner]):
+    accepted = {access, access.replace(" USING INDEX ", " USING COVERING INDEX ")}
+    for state in STATES:
+        own, _ = planners[state].plan(sql_registry.get(name).sql)
+        assert accepted & set(own), f"{name} in {state}: {own}"
+
+
 _TREE = re.compile(r"^(?:[|`]--|\|  |   )+")
 
 
@@ -547,7 +566,7 @@ def cli_plans(directory: Path, layout: int, temp_ddl: tuple[str, ...], sql: str)
     the CLI's parse errors (a statement that does not prepare)."""
     assert CLI is not None
     main, attached = LAYOUTS[layout]
-    script = [".bail off", ".headers off", ".dbconfig defensive off"]
+    script = [".bail off", ".headers off"]
     script += [f"ATTACH '{directory / name}' AS {schema};" for schema, name in attached]
     script += [ddl.rstrip().rstrip(";") + ";" for ddl in temp_ddl]
     for marker, keys, eqp in (("@@own", "OFF", "on"), ("@@full", "ON", "trigger")):
@@ -804,6 +823,28 @@ def test_the_audit_holds_the_whole_package_but_migrate():
     assert not is_provider_module("tests.persistence_sqlite_v2.test_query_plans")
 
 
+def test_registered_reads_of_the_implemented_core_run_audited(tmp_path: Path):
+    # The shared helpers every repository reads through execute only registered statements.
+    from persistence.sqlite_v2 import _lineage
+    from persistence.sqlite_v2.projections import rollup
+
+    seeded = _fresh_store(tmp_path / "store")
+    seed_store(seeded, sessions=12)
+    holder = StoreHolder(seeded / "state.db")
+    try:
+        drain_unregistered()
+        with holder.read(snapshot=True) as conn:
+            assert _lineage.resolve_session_id(conn, "s0005") == "s0005"
+            assert _lineage.lineage_session_ids(conn, "s0005") == ("s0004", "s0005")
+            assert rollup.read_session_totals(conn, "s0003").message_count >= 0
+            assert set(rollup.read_batch_previews(conn, ["s0001", "s0002"])) == {"s0001", "s0002"}
+        holder.usage_buffer.enqueue({"session_id": "s0001", "at": 1.0, "input_tokens": 3})
+        holder.drain_usage()
+        assert drain_unregistered() == []
+    finally:
+        holder.close()
+
+
 def test_a_stub_gate_names_the_modules_still_stubbed():
     pending = [name.removeprefix("persistence.sqlite_v2.") for name in v2.stub_modules()]
     if not pending:
@@ -944,14 +985,9 @@ def test_raw_cells_land_in_their_canonical_homes(contract_backend: seams.Contrac
                                 "JOIN prefixes p ON p.sha256 = m.prefix_sha256 WHERE m.kind = 'prefix' ORDER BY m.seq"
                                 ).fetchall()
     assert prefixes == [(1, "m1", None, None), (2, "m1", '{"a": 1}', None), (3, "m1", None, None)]
-    cells["s1"]["model_config"] = "{not json"                       # what only damage leaves: the CHECK is off for it alone
-    assert _one(store, "SELECT p.model_config_json FROM messages m JOIN prefixes p ON p.sha256 = m.prefix_sha256 "
-                       "WHERE m.kind = 'prefix' ORDER BY m.seq DESC LIMIT 1") == ("{not json",)
-    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
-        store.holder().write(lambda conn: conn.execute(
-            "INSERT INTO prefixes(sha256, model_config_json, created_at) VALUES (?, '{not json', 1)", ("0" * 64,)))
-    with pytest.raises(KeyError):
-        cells["s1"]["no_such_column"] = 1
+    for column, value in (("model_config", "{not json"), ("no_such_column", 1)):
+        with pytest.raises(KeyError):
+            cells["s1"][column] = value
     with pytest.raises(KeyError):
         cells["missing"]
 

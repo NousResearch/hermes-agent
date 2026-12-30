@@ -51,6 +51,14 @@ def _termux_example_image_path(filename: str = "cat.png") -> str:
     return f"~/storage/shared/Pictures/{filename}"
 
 
+def _unescape_dropped_path(token: str) -> str:
+    r"""Undo the backslash a terminal puts before a shell-special character of a dragged path (``shot\ \(1\).png``).
+
+    On a Windows path the backslash is the separator, so only an escaped space is undone there."""
+    windows_path = os.name == "nt" or token.startswith("\\\\") or token[1:2] == ":"
+    return token.replace("\\ ", " ") if windows_path else re.sub(r"\\([^\w/])", r"\1", token)
+
+
 def _split_path_input(raw: str) -> tuple[str, str]:
     r"""Split a leading path token (quoted or with ``\ `` escapes) from trailing free-form text."""
     raw = str(raw or "").strip()
@@ -80,7 +88,7 @@ def _split_path_input(raw: str) -> tuple[str, str]:
         else:
             pos += 1
 
-    return raw[:pos].replace('\\ ', ' '), raw[pos:].strip()
+    return _unescape_dropped_path(raw[:pos]), raw[pos:].strip()
 
 
 def _resolve_attachment_path(raw_path: str) -> Path | None:
@@ -94,7 +102,7 @@ def _resolve_attachment_path(raw_path: str) -> Path | None:
 
     if token[0] == token[-1] and token[0] in {'"', "'"}:
         token = token[1:-1].strip()
-    token = token.replace('\\ ', ' ')
+    token = _unescape_dropped_path(token)
     if not token:
         return None
 

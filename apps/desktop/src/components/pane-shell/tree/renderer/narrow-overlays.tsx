@@ -30,6 +30,7 @@ import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { $narrowOverlayPaneIds } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
+import { $expandedPane } from '../expanded-pane'
 import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
@@ -143,6 +144,7 @@ export function NarrowOverlays() {
   const stableHosts = useStablePaneHosts()
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
+  const expandedPane = useStore($expandedPane)
   const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
 
   // A chat opened from this drawer is an explicit open intent: dismiss the
@@ -405,14 +407,17 @@ export function NarrowOverlays() {
           data-narrow-overlay-side={sideOf(revealed)}
           onMouseLeave={onMouseLeave}
           ref={overlayRef}
-          style={overlayStyle({
-            chatSidebar: zonePanes.some(pane => pane.id === 'sessions'),
-            overlayWidth,
-            portal,
-            side: sideOf(revealed),
-            titlebarHeight,
-            wcOverlap
-          })}
+          style={{
+            ...overlayStyle({
+              chatSidebar: zonePanes.some(pane => pane.id === 'sessions'),
+              overlayWidth,
+              portal,
+              side: sideOf(revealed),
+              titlebarHeight,
+              wcOverlap
+            }),
+            ...(expandedPane === revealed.id && { maxWidth: '100%', width: '100%' })
+          }}
         >
           {wcDragOverlap && (
             <div

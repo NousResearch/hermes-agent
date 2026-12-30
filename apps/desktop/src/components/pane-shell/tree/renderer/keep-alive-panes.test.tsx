@@ -8,6 +8,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
+import { toggleExpandedPane } from '../expanded-pane'
 import { group, type LayoutNode, split } from '../model'
 import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '../parked-panes'
 import {
@@ -489,4 +490,42 @@ it('uses the same live guest when a collapsible pane moves into the narrow overl
   expect(guest()).toBe(page)
   expect(page.dataset.visible).toBe('true')
   expect(disconnected).not.toContain(page)
+})
+
+it('grows a zone over the layout without moving its body, and Escape restores it', () => {
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(split('row', [group(['plain'], { id: 'chat' }), group(['live'], { id: 'side' })]))
+  render(<LayoutTreeRoot />)
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  const chat = document.querySelector('[data-tree-group="chat"]')!
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(document.querySelector('[data-pane-expanded]')?.getAttribute('data-tree-group')).toBe('side')
+  expect(host.classList.contains('fixed')).toBe(true)
+  expect(chat.hasAttribute('inert')).toBe(true)
+
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(document.querySelector('[data-pane-expanded]')).toBeNull()
+  expect(host.classList.contains('fixed')).toBe(false)
+  expect(chat.hasAttribute('inert')).toBe(false)
+  expect(guest()).toBe(page)
+  expect(disconnected).not.toContain(page)
+})
+
+// Chromium keeps a removed <webview> as its focused page, and the next one then never gets the focus.
+it('gives up focus before a closed body leaves the document', () => {
+  const dispose = registerPane('live')
+  setTree(group(['live'], { id: 'side' }))
+  render(<LayoutTreeRoot />)
+  const input = guest()!.querySelector('input')!
+  const left: boolean[] = []
+  input.focus()
+  input.addEventListener('blur', () => left.push(input.isConnected))
+
+  act(() => dispose())
+
+  expect(guest()).toBeNull()
+  expect(left).toEqual([true])
 })

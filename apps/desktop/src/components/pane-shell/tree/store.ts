@@ -21,6 +21,7 @@ import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
+import { settlePaneChange } from './dock-weights'
 import {
   allPaneIds,
   anchorsFirst,
@@ -63,7 +64,6 @@ import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/s
 import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
-import { followTabOpeners } from './tab-opener'
 
 export { $panesWithCloser, registerPaneCloser, registerPaneIntent, registerPaneOpener }
 export { $narrowViewport, isNarrowViewport, narrowViewportFor } from './store-narrow-viewport'
@@ -1470,7 +1470,7 @@ export function hydrateContributedPanes(): void {
 
 function commit(next: LayoutNode | null) {
   if (next) {
-    next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
+    next = settlePaneChange($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener, and a dock's row to its weights
     $layoutTree.set(next)
     persist(next)
   }

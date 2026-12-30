@@ -3,7 +3,6 @@ import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
-  $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
   dismissTreePane,
@@ -31,7 +30,7 @@ import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, no
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
-import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
+import { $previewOpening, clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX, previewPaneAway } from './preview-explicit'
 import {
   $adoptingDraftId,
   $draftMachine,
@@ -570,9 +569,7 @@ $rightRailActiveTabId.listen(tabId => {
 
 /** What the focused drawer fronts; a tab `reveal()` cannot show is skipped. */
 export function preferredVisibleTabId(): RightRailTabId | null {
-  const frontable = $visiblePreviewTabs.get().filter(
-    tab => !$poppedBrowserTabIds.get().has(tab.id) && !$hiddenTreePanes.get().has(`${PREVIEW_TILE_PREFIX}:${tab.id}`)
-  )
+  const frontable = $visiblePreviewTabs.get().filter(tab => !$poppedBrowserTabIds.get().has(tab.id) && !previewPaneAway(tab.id))
   const active = $rightRailActiveTabId.get()
 
   if (active && frontable.some(tab => tab.id === active)) {
@@ -1500,13 +1497,12 @@ export function openPreview(
   // side panel: restore that column BEFORE the mirror docks the new pane, so
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
-  if (
-    !offscreen &&
-    (tab.pinned || owner === focusedOwner) &&
-    $portalShell.get() &&
-    !$narrowViewport.get()
-  ) {
-    setTreeSideCollapsed(fileBrowserSide(), false)
+  if (!offscreen && (tab.pinned || owner === focusedOwner)) {
+    $previewOpening.set({ browser: target.kind === 'url', tabId: id })
+
+    if ($portalShell.get() && !$narrowViewport.get()) {
+      setTreeSideCollapsed(fileBrowserSide(), false)
+    }
   }
 
   // One open for opener tracking: the tab write re-shows the rail's current
@@ -1600,6 +1596,7 @@ export function newBrowserTab() {
   const connectionId = chatMachine(sessionId) || $connection.get()?.connectionId?.trim()
 
   recordFeatureUse('browser_pane')
+  $previewOpening.set({ browser: true, tabId: id })
   $previewTabs.set([
     ...$previewTabs.get(),
     { ...(connectionId ? { connectionId } : {}), id, pinned: false, sessionId, target: blankPage() }

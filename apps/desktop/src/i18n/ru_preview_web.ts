@@ -41,6 +41,8 @@ export const ruPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Сбросить масштаб (${percent}%)`,
   goBack: 'Назад',
   goForward: 'Вперёд',
+  expand: 'На всю рабочую область',
+  restoreSize: 'Вернуть размер',
   reload: 'Перезагрузить страницу',
   address: 'Адрес',
   addressPlaceholder: 'Введите запрос или адрес',

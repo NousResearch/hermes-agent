@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
@@ -384,5 +385,24 @@ describe('page zoom', () => {
 
     view.rerender(<PreviewBrowserBar {...baseProps} />)
     expect(screen.queryByRole('menuitem', { name: 'Zoom in' })).toBeNull()
+  })
+})
+
+describe('browser bar expand control', () => {
+  it('fills the workspace and restores from one button, and is not in the classic bar or on a file', () => {
+    $shellChoice.set(true)
+    const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+
+    fireEvent.click(rendered.getByRole('button', { name: 'Fill the workspace' }))
+    expect($expandedPane.get()).toBe('preview-tile:url:browser-1')
+    fireEvent.click(rendered.getByRole('button', { name: 'Restore size' }))
+    expect($expandedPane.get()).toBeNull()
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} tabId="file:/work/a.html" />)
+    expect(rendered.queryByRole('button', { name: 'Fill the workspace' })).toBeNull()
+
+    $shellChoice.set(false)
+    rendered.rerender(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+    expect(rendered.queryByRole('button', { name: 'Fill the workspace' })).toBeNull()
   })
 })

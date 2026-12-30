@@ -357,14 +357,16 @@ def _build_desktop_product(project_root: Path, env: dict, publish_stage) -> None
         # the in-flight build it queues behind produces the same fresh tree
         # this update needs.
         from hermes_cli.desktop_build_lock import DesktopBuildLock
+        from hermes_cli.desktop_parked_update import settle_parked_update
 
         build_lock = DesktopBuildLock(project_root)
         build_lock.acquire(wait=True)
         try:
-            build_prepared_desktop(
-                desktop_dir, source_mode=False,
-                pnpm=shutil.which("pnpm", path=env["PATH"]), env=env, icons=project_root,
-            )
+            if not settle_parked_update(desktop_dir, env):
+                build_prepared_desktop(
+                    desktop_dir, source_mode=False,
+                    pnpm=shutil.which("pnpm", path=env["PATH"]), env=env, icons=project_root,
+                )
         finally:
             build_lock.release()
     # A current release/ can still sit beside a stale installed copy (an earlier

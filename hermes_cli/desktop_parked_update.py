@@ -1,0 +1,194 @@
+"""A rebuilt Desktop app that waits for the running one to quit.
+
+``hermes update`` from a terminal, cron or the gateway rebuilds the packaged Desktop while it may be
+open from ``apps/desktop/release``. Swapping that tree means stopping the app or crashing it, so the
+verified pack is parked beside it and installed by the usual swap once nothing runs from
+``release/``: by a detached waiter, the next ``hermes desktop`` or the next update. Windows never
+gets here: its exe lock makes the build stop the app before packing.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+# A ``.staging-*`` name: git and the build receipts already ignore it, and the next real build sweeps it.
+_PARKED = ".staging-parked"
+_READY = "ready"  # written last: a pack without it is a leftover, never installed
+_POLL_S = 2.0
+_RETRY = 75
+_MODULE = "hermes_cli.desktop_parked_update"  # not __name__: the waiter runs as __main__
+
+
+def parked_dir(desktop_dir: Path) -> Path:
+    return desktop_dir / _PARKED
+
+
+def is_parked(desktop_dir: Path) -> bool:
+    return (parked_dir(desktop_dir) / _READY).is_file()
+
+
+def _discard(desktop_dir: Path) -> None:
+    (parked_dir(desktop_dir) / _READY).unlink(missing_ok=True)
+    shutil.rmtree(parked_dir(desktop_dir), ignore_errors=True)
+
+
+def _running(desktop_dir: Path) -> list[int]:
+    from hermes_cli.main_desktop import _desktop_processes_from_build
+
+    return [proc.pid for proc in _desktop_processes_from_build(desktop_dir)]
+
+
+def park_while_desktop_runs(desktop_dir: Path, staging_dir: Path) -> bool:
+    """Park the verified ``staging_dir`` when a Desktop runs from ``release/``; False = swap it now."""
+    if sys.platform == "win32" or not _running(desktop_dir):
+        return False
+    _discard(desktop_dir)
+    os.rename(staging_dir, parked_dir(desktop_dir))
+    (parked_dir(desktop_dir) / _READY).touch()
+    _wait_for_quit(desktop_dir)
+    return True
+
+
+def _wait_for_quit(desktop_dir: Path) -> None:
+    from hermes_cli._launchers import runtime_command
+    from hermes_cli._subprocess_compat import popen_detached
+
+    argv, env = _outside_our_service(
+        runtime_command(desktop_dir.parents[1], ["--wait", str(desktop_dir)], module=_MODULE))
+    print("  ✓ Hermes Desktop is open, so it was left running. The new version installs when you quit it.")
+    try:
+        # detached-spawn: ok — it outlives the update that built the app; one per checkout (file lock)
+        popen_detached(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, close_fds=True)
+    except OSError as exc:
+        print(f"  ⚠ Could not wait for that in the background ({exc}); `hermes desktop` installs it instead.")
+
+
+def _outside_our_service(argv: list[str]) -> tuple[list[str], Optional[dict]]:
+    """An update sent from chat runs inside the gateway's systemd service and then restarts it, which
+    ends everything in that service: give the waiter a scope of its own where systemd can make one."""
+    if not sys.platform.startswith("linux"):
+        return argv, None
+    from gateway.systemd_scope import (
+        _build_systemd_scope_argv, _systemd_run_user_scope_available, systemd_user_bus_env)
+
+    if not _systemd_run_user_scope_available():
+        return argv, None
+    return (_build_systemd_scope_argv(argv, f"{os.getpid()}-{int(time.time())}", prefix="hermes-desktop-install",
+                                      memory_max=False), systemd_user_bus_env())
+
+
+def _parked_is_current(desktop_dir: Path, update_env: Optional[dict] = None) -> bool:
+    """The checkout still holds the sources the parked pack was built from. An update (``update_env``)
+    also asks, as for an installed app, whether a build at HEAD would bake another install stamp."""
+    from hermes_cli.desktop_build_reuse import _stamp_drift
+    from hermes_cli.main_desktop import _desktop_packaged_executable_in
+    from hermes_cli.source_build import source_product_current
+
+    exe = _desktop_packaged_executable_in(parked_dir(desktop_dir)) if is_parked(desktop_dir) else None
+    if exe is None:
+        return False
+    resources = exe.parent.parent / "Resources" if sys.platform == "darwin" else exe.parent / "resources"
+    root = desktop_dir.parents[1]
+    return source_product_current(root, "desktop", resources / "app.asar.unpacked" / "dist") and (
+        update_env is None or _stamp_drift(root, resources / "install-stamp.json", update_env) == [])
+
+
+def settle_parked_update(desktop_dir: Path, update_env: Optional[dict] = None) -> bool:
+    """True when a parked pack makes a build unnecessary: installed now, or kept while the Desktop
+    still runs. The caller holds the desktop build lock."""
+    if not _parked_is_current(desktop_dir, update_env):
+        return False
+    if _running(desktop_dir):
+        _wait_for_quit(desktop_dir)
+        return True
+    return _install(desktop_dir) is not None
+
+
+def _install(desktop_dir: Path) -> Optional[Path]:
+    from hermes_cli.main_desktop import _refresh_installed_desktop_apps, _swap_staged_desktop_app
+
+    exe = _swap_staged_desktop_app(desktop_dir, parked_dir(desktop_dir))
+    if exe is not None:
+        print("  ✓ Installed the Hermes Desktop update that was waiting for the app to quit")
+        _refresh_installed_desktop_apps(desktop_dir)
+    return exe
+
+
+def acquire_build_lock(lock, desktop_dir: Path, wait_s: float = 30) -> bool:
+    """``lock.acquire()`` for a launch, riding out the few seconds a waiter needs to install."""
+    deadline = time.monotonic() + (wait_s if is_parked(desktop_dir) else 0)
+    while not lock.acquire():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+    return True
+
+
+def install_before_launch(desktop_dir: Path, *, builds_nothing: bool) -> None:
+    """For a launch that skips the build (the Linux menu entry): install a waiting pack if it can be
+    done now. Never blocks the launch."""
+    from hermes_cli.desktop_build_lock import DesktopBuildLock
+
+    lock = DesktopBuildLock(desktop_dir.parents[1])
+    try:
+        if builds_nothing and is_parked(desktop_dir) and acquire_build_lock(lock, desktop_dir, wait_s=5):
+            settle_parked_update(desktop_dir)
+    except OSError as exc:
+        print(f"  ⚠ Could not install the waiting Hermes Desktop update ({exc}); opening the current app.")
+    finally:
+        lock.release()
+
+
+def _install_after_quit(desktop_dir: Path) -> int:
+    from hermes_cli.desktop_build_lock import DesktopBuildLock
+
+    lock = DesktopBuildLock(desktop_dir.parents[1])
+    if not lock.acquire():
+        return _RETRY
+    try:
+        if not _parked_is_current(desktop_dir):
+            return 1  # other sources now, or no answer: the next launch or update decides or rebuilds
+        if _running(desktop_dir):
+            return _RETRY  # reopened meanwhile
+        _install(desktop_dir)
+        return 0
+    finally:
+        lock.release()
+
+
+def _wait(desktop_dir: Path) -> None:
+    from gateway.status import _try_acquire_file_lock
+    from hermes_cli._launchers import runtime_command
+    from hermes_cli.desktop_build_lock import DesktopBuildLock
+    from hermes_cli.update_lock import update_in_progress
+
+    root = desktop_dir.parents[1]
+    slot = DesktopBuildLock(root).path.with_suffix(".waiter")
+    slot.parent.mkdir(parents=True, exist_ok=True)
+    with slot.open("a+", encoding="utf-8") as handle:
+        if not _try_acquire_file_lock(handle):
+            return
+        while is_parked(desktop_dir):
+            # An update that is running settles the parked pack itself; taking its lock would fail it.
+            if not _running(desktop_dir) and not update_in_progress(root):
+                # A new process: this one may be days old, with the checkout updated under it.
+                done = subprocess.run(runtime_command(root, ["--install", str(desktop_dir)], module=_MODULE),
+                                      stdin=subprocess.DEVNULL, check=False, timeout=900)
+                if done.returncode not in (0, _RETRY):
+                    return
+            time.sleep(_POLL_S)
+
+
+if __name__ == "__main__":
+    action, target = sys.argv[1], Path(sys.argv[2])
+    if action == "--wait":
+        _wait(target)
+    else:
+        sys.exit(_install_after_quit(target))

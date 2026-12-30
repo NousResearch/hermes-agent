@@ -519,10 +519,37 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     point passes ``also_posix=True``. Never raises; returns the PIDs asked to stop."""
     if sys.platform != "win32" and not also_posix:
         return []
+    victims = _desktop_processes_from_build(desktop_dir)
+    stopped: list[int] = []
+    for proc in victims:
+        try:
+            proc.terminate()
+            stopped.append(int(proc.pid))
+        except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
+            continue
+    if stopped:
+        # Wait for the handles (and thus the file locks) to actually release.
+        with contextlib.suppress(Exception):
+            import psutil
+            _, alive = psutil.wait_procs(victims, timeout=5)
+            killed = []
+            for proc in alive:
+                try:
+                    proc.kill()
+                    killed.append(proc)
+                except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
+                    continue
+            if killed:
+                psutil.wait_procs(killed, timeout=5)
+    return stopped
+
+
+def _desktop_processes_from_build(desktop_dir: Path) -> list:
+    """Processes running from this build's ``release`` tree, without the Desktop driving us. Never raises."""
     try:
         import psutil
         release_dir = (desktop_dir / "release").resolve()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         return []
     if not release_dir.is_dir():
         return []
@@ -549,7 +576,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     spared: set[int] = set()
     try:
         ancestors = list(psutil.Process(me).parents())
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         ancestors = []
     for parent in ancestors:
         spared.add(parent.pid)
@@ -562,7 +589,7 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
     victims = []
     try:
         proc_iter = psutil.process_iter(["pid", "exe"])
-    except Exception:
+    except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
         return []
     for proc in proc_iter:
         try:
@@ -572,32 +599,11 @@ def _stop_desktop_processes_locking_build(desktop_dir: Path, *, also_posix: bool
             if not exe or pid is None or pid == me or pid in spared:
                 continue
             exe_path = Path(exe).resolve()
-        except Exception:
+        except Exception:  # health: allow BLE001 -- moved unchanged: this scan never fails an update
             continue
         if release_dir in exe_path.parents:
             victims.append(proc)
-
-    stopped: list[int] = []
-    for proc in victims:
-        try:
-            proc.terminate()
-            stopped.append(int(proc.pid))
-        except Exception:
-            continue
-    if stopped:
-        # Wait for the handles (and thus the file locks) to actually release.
-        with contextlib.suppress(Exception):
-            _, alive = psutil.wait_procs(victims, timeout=5)
-            killed = []
-            for proc in alive:
-                try:
-                    proc.kill()
-                    killed.append(proc)
-                except Exception:
-                    continue
-            if killed:
-                psutil.wait_procs(killed, timeout=5)
-    return stopped
+    return victims
 
 
 def _desktop_macos_bundle_id(bundle: Path) -> Optional[str]:
@@ -1409,8 +1415,9 @@ def _register_linux_desktop_entry(defer: bool = False):
 def _promote_staged_desktop_app(
     desktop_dir: Path, staging_dir: Path, *,
     integrity_check: Optional[Callable[[Path], Optional[str]]] = None,
-) -> Path:
-    """Sign and verify before swapping; the default integrity check is Windows PE validation."""
+) -> Optional[Path]:
+    """Sign and verify before swapping; the default integrity check is Windows PE validation.
+    None: a running Desktop was left alone and the pack waits for it to quit."""
     staged_executable = _desktop_packaged_executable_in(staging_dir)
     # Locally-built apps are ad-hoc signed; make them relaunchable after an
     # in-place self-update. Signs the STAGED bundle so the live app is never
@@ -1441,6 +1448,9 @@ def _promote_staged_desktop_app(
             print(f"✗ The built {staged_executable.name} failed its integrity check: {error}\n"
                   f"    at: {staged_executable}")
         raise RuntimeError(f"Desktop build produced no launchable app. {_PREVIOUS_APP_KEPT}")
+    from hermes_cli.desktop_parked_update import park_while_desktop_runs
+    if park_while_desktop_runs(desktop_dir, staging_dir):
+        return None
     held_by: list = []
     packaged_executable = _swap_staged_desktop_app(desktop_dir, staging_dir, held_by=held_by)
     if packaged_executable is None and held_by:
@@ -1741,20 +1751,19 @@ def cmd_gui(args: argparse.Namespace):
     if bundled:
         _launch_bundled_desktop(args, env, config_electron_flags)
 
-    packaged_executable = _desktop_packaged_executable(desktop_dir)
-
     # The mutable preflight (freshness check → pnpm install → pack) mutates
     # checkout-scoped node_modules and apps/desktop/release. Serialize it
     # across processes so a manual `hermes desktop` racing `hermes update`'s
     # rebuild cannot corrupt either (#93940). The lock lives outside the
     # checkout, keyed by the resolved checkout path.
     from hermes_cli.desktop_build_lock import DesktopBuildLock
+    from hermes_cli.desktop_parked_update import acquire_build_lock, install_before_launch, settle_parked_update
 
     build_lock: DesktopBuildLock | None = None
     if not bundled and not skip_build:
         build_lock = DesktopBuildLock(PROJECT_ROOT)
         try:
-            acquired = build_lock.acquire()
+            acquired = acquire_build_lock(build_lock, desktop_dir)
         except OSError as exc:
             print(f"✗ Could not create the desktop build lock: {exc}")
             print("  Refusing to run pnpm without serialization; check the checkout permissions and retry.")
@@ -1764,9 +1773,12 @@ def cmd_gui(args: argparse.Namespace):
             print("  Wait for it to finish, then retry.")
             sys.exit(2)
 
+    install_before_launch(desktop_dir, builds_nothing=skip_build and not source_mode)
     needs_build = not skip_build and (
-        force_build or _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
+        force_build or not (not source_mode and settle_parked_update(desktop_dir))
+        and _desktop_build_needed(desktop_dir, PROJECT_ROOT, source_mode=source_mode)
     )
+    packaged_executable = _desktop_packaged_executable(desktop_dir)  # after a parked update was installed
     pnpm = None
     try:
         if needs_build:
@@ -1782,7 +1794,7 @@ def cmd_gui(args: argparse.Namespace):
                                         explicit=force_build or getattr(args, "build_only", False), reinstall=force_build)
             built = build_prepared_desktop(desktop_dir, source_mode=source_mode, pnpm=pnpm, env=build_env)
             if not source_mode:
-                # None only when the build was skipped under its own Desktop: reopen the app it kept.
+                # None: a running Desktop kept its app (skipped or parked build): open that one.
                 packaged_executable = built or packaged_executable
         else:
             build_label = "source build" if source_mode else "packaged app"

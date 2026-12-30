@@ -118,12 +118,14 @@ import {
 } from '../routes'
 import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
+import { settingsEntryRoute } from '../settings/last-page'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { AfterOpeningFrame } from './after-opening-frame'
 import { useAgentSettingsItems } from './agent-settings-items'
+import { useWithAskHermes } from './ask-hermes'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
@@ -173,6 +175,8 @@ interface PaletteItem {
   detail?: string
   /** `state` when the row will change what `detail` says (a toggle's on/off). */
   detailVariant?: keyof typeof HUD_NOTE_VARIANT
+  /** Listed, but not to be marked or chosen yet. */
+  disabled?: boolean
   icon: IconComponent
   id: string
   /** Keep the palette open after running (live-preview pickers like theme/mode). */
@@ -459,6 +463,7 @@ const PaletteRow = memo(function PaletteRow({
   return (
     <CommandItem
       className={cn(HUD_ITEM, HUD_TEXT)}
+      disabled={item.disabled}
       keywords={item.keywords}
       onMouseDown={onSelectMods}
       onSelect={() => onSelectItem(item)}
@@ -1011,7 +1016,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             icon: Settings,
             id: 'nav-settings',
             label: cc.nav.settings.title,
-            run: go(SETTINGS_ROUTE)
+            run: () => navigateToWorkspacePage(navigate, settingsEntryRoute())
           },
           ...(portal
             ? [
@@ -1689,8 +1694,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   )
 
   const activePage = page ? subPages[page] : null
-  const unrankedGroups = activePage ? activePage.groups : groups
-  const visibleGroups = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
+  const matches = useMemo(() => rankGroups(activePage?.groups ?? groups, search), [activePage, groups, search])
+  const visibleGroups: PaletteGroup[] = useWithAskHermes(matches, search, page)
 
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
   // or hover) from the cmdk store. Resolve it back to its PaletteItem so

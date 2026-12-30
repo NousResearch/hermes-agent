@@ -172,6 +172,8 @@ def start_background_mcp_discovery(*, logger, thread_name: str) -> None:
 
 def _spawn_discovery(home_key: str, discover: Callable[[], None], context: Context, name: str) -> threading.Thread:
     """Run *discover* in *home_key*'s slot. The caller holds ``_mcp_discovery_lock``."""
+    from tools.context import set_interrupt
+
     def _run() -> None:
         try:
             discover()
@@ -180,6 +182,8 @@ def _spawn_discovery(home_key: str, discover: Callable[[], None], context: Conte
                 if _mcp_discovery_thread.get(home_key) is thread:  # a stopped one may have a successor
                     del _mcp_discovery_thread[home_key]
                     _boot_discoveries.pop(home_key, None)
+            # The interrupt is keyed by thread ident, which the next thread started can reuse.
+            set_interrupt(False)
 
     thread = threading.Thread(target=context.run, args=(_run,), name=name, daemon=True)  # health: allow HX012 -- runs in *context*
     _mcp_discovery_started.add(home_key)
@@ -402,10 +406,11 @@ def interrupt_boot_mcp_discovery() -> None:
             boot.interrupted = True
         running = [_mcp_discovery_thread.get(key) for key in _boot_discoveries]
         _boot_discoveries.clear()
-    for thread in running:
-        if thread is not None:
-            _stopped_discoveries.add(thread)
-            set_interrupt(True, thread.ident)
+        # Under the lock a discovery needs to leave its slot: none can exit before its interrupt is set.
+        for thread in running:
+            if thread is not None:
+                _stopped_discoveries.add(thread)
+                set_interrupt(True, thread.ident)
 
 
 def wait_for_boot_mcp_discovery(on_status: Callable[[str], None], stopped: Callable[[], bool] = lambda: False) -> bool:

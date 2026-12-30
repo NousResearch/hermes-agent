@@ -183,8 +183,8 @@ class TestMissedSteerRetention:
             entry = result["results"][0]
 
         assert entry["missed_steer"] == "focus on pricing instead"
-        assert "steer did not land" in entry["summary"]
-        assert "focus on pricing instead" in entry["summary"]
+        # The typed field is the one record of the steer: the child's own text stays exact.
+        assert entry["summary"] == "done"
         # The race must not corrupt the outcome of the work itself.
         assert entry["status"] == "completed"
 

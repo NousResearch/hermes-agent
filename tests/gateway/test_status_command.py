@@ -19,6 +19,7 @@ from gateway.session import (
     build_session_key,
 )
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
+from terminal_backends.process_registry import ProcessSession, process_registry
 from tests.fixtures.storage_seed import seed_session
 
 
@@ -151,10 +152,7 @@ async def test_status_command_includes_live_agent_model_and_context():
     running_agent = SimpleNamespace(
         model="openai/gpt-test",
         provider="openai",
-        context_compressor=SimpleNamespace(
-            last_prompt_tokens=12_345,
-            context_length=100_000,
-        ),
+        context_compressor=_engine(12_345, 100_000),
         interrupt=MagicMock(),
     )
     runner._running_agents[build_session_key(_make_source())] = running_agent
@@ -433,18 +431,10 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     runner._session_state(session_key).turn.started_ts = time.time() - 8
     runner._background_tasks = set()
 
-    class _FakeRegistry:
-        def list_sessions(self):
-            return [
-                {
-                    "session_id": "proc-1",
-                    "status": "running",
-                    "uptime_seconds": 17,
-                    "command": "sleep 30",
-                }
-            ]
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
+    process = ProcessSession(id="proc-1", command="sleep 30", session_key=session_key, started_at=time.time() - 17)
+    monkeypatch.setattr(process_registry, "_running", {"proc-1": process})
+    monkeypatch.setattr(process_registry, "_refresh_detached_session", lambda session: session)
+    monkeypatch.setattr(process_registry, "_reconcile_local_exit", lambda session: None)
 
     result = await runner._handle_message(_make_event("/agents"))
 
@@ -663,18 +653,23 @@ async def test_context_command_keeps_configured_window_without_resident_agent():
     assert context_lookup.call_args.kwargs["config_context_length"] == 262_144
 
 
+def _engine(prompt_tokens: int, window: int, *, compressions: int = 0, savings: float = 0.0):
+    """A real built-in engine with one provider reading: what /status, /usage and /context read through
+    the typed ``ContextSnapshot``."""
+    from agent.compaction.context_compressor import ContextCompressor
+    engine = ContextCompressor(model="openai/gpt-test", config_context_length=window, quiet_mode=True)
+    engine.update_from_response({"prompt_tokens": prompt_tokens, "completion_tokens": 0})
+    engine.compression_count = compressions
+    if savings:
+        engine._last_compression_savings_pct = savings
+    return engine
+
+
 def _stub_agent(**overrides) -> SimpleNamespace:
     """Build a stub agent with the attributes _handle_context_command reads."""
     props = dict(
         model="openai/gpt-test",
-        context_compressor=SimpleNamespace(
-            last_prompt_tokens=47_231,
-            context_length=200_000,
-            threshold_tokens=100_000,
-            threshold_percent=0.5,
-            compression_count=2,
-            _last_compression_savings_pct=63.0,
-        ),
+        context_compressor=_engine(47_231, 200_000, compressions=2, savings=63.0),
         session_api_calls=47,
         session_input_tokens=410_000,
         session_output_tokens=38_000,
@@ -722,10 +717,10 @@ async def test_context_all_appends_expanded_listings():
     }
     from unittest.mock import patch as _patch
     with _patch(
-        "agent.compaction.context_breakdown.compute_session_context_breakdown",
+        "agent.compaction.ui.display.compute_session_context_breakdown",
         return_value=fake_payload,
     ), _patch(
-        "agent.compaction.context_breakdown.compute_context_details",
+        "agent.compaction.ui.display.compute_context_details",
         return_value=fake_details,
     ):
         result = await runner._handle_context_command(_make_event("/context all"))
@@ -736,3 +731,65 @@ async def test_context_all_appends_expanded_listings():
     assert "hermes-agent" in result
     # Expanded view drops the hint
     assert "Use /context all" not in result
+
+
+def _context_entry(session_id: str, *, stored_prompt_tokens: int = 0) -> SessionEntry:
+    entry = SessionEntry(session_key=build_session_key(_make_source()), session_id=session_id,
+                         created_at=datetime.now(), updated_at=datetime.now(), platform=Platform.TELEGRAM,
+                         chat_type="dm")
+    entry.last_prompt_tokens = stored_prompt_tokens
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_context_full_view_reads_every_compaction_figure_off_the_snapshot():
+    """The full view's trigger, its percent, the headroom to it, the count and the last savings are the
+    engine's ``ContextSnapshot`` (the route plan the runtime compacts by), not raw ledger fields."""
+    from agent.compaction.ui.display import context_snapshot
+    runner = _make_runner(_context_entry("sess-snap"))
+    agent = _stub_agent()
+    snapshot = context_snapshot(agent)
+    assert snapshot is not None and snapshot.threshold_tokens > snapshot.used_tokens == 47_231
+    with patch.object(type(runner), "_resident_agent_for", lambda self, key: agent, create=True), \
+            patch.object(type(runner), "_context_breakdown_block", lambda self, *a: [], create=True):
+        result = await runner._handle_context_command(_make_event("/context"))
+
+    assert f"In use: 47,231 / 200,000 ({snapshot.percent}%)" in result
+    assert (f"Auto-compresses at: {snapshot.threshold_tokens:,} ({snapshot.threshold_percent * 100:.0f}%) "
+            f"— {snapshot.headroom_tokens:,} to go") in result
+    assert "Compressions this session: 2" in result
+    assert "Last compression freed: 63% of context" in result
+
+
+@pytest.mark.asyncio
+async def test_surfaces_show_no_pre_compaction_figure_while_awaiting_the_first_reading():
+    """Right after a compaction the engine's last reading priced the old prompt, and so did the figure the
+    SessionStore kept. /status, /usage and /context must not show either as the current occupancy."""
+    from gateway.slash_commands_status import _usage_agent_stats_lines
+    stale = 181_234
+    agent = _stub_agent(provider="openai", interrupt=MagicMock(), get_rate_limit_state=lambda: None)
+    agent.context_compressor.update_from_response({"prompt_tokens": stale, "completion_tokens": 0})
+    agent.context_compressor.awaiting_real_usage_after_compression = True  # what a committed compaction leaves
+    runner = _make_runner(_context_entry("sess-await", stored_prompt_tokens=stale))
+    runner._running_agents[build_session_key(_make_source())] = agent
+
+    status = await runner._handle_message(_make_event("/status"))
+    usage = "\n".join(_usage_agent_stats_lines(agent, include_rate_limits=False))
+    with patch.object(type(runner), "_resident_agent_for", lambda self, key: agent, create=True), \
+            patch.object(type(runner), "_context_breakdown_block", lambda self, *a: [], create=True):
+        context = await runner._handle_context_command(_make_event("/context"))
+
+    for text in (status, usage, context):
+        assert f"{stale:,}" not in text
+    assert "**Context:** 0 / 200,000 (0%)" in status
+    assert "Context:" not in usage and "Compressions: 2" in usage
+    assert "In use:" not in context
+    # The live agent's details survive the compaction; only the gauge and the trigger headroom wait.
+    assert "Compressions this session: 2" in context and "200,000" in context
+    assert "Auto-compresses at" not in context and "Estimated context" not in context
+
+    # The first real reading after the compaction is shown again everywhere.
+    agent.context_compressor.update_from_response({"prompt_tokens": 61_000, "completion_tokens": 0})
+    status = await runner._handle_message(_make_event("/status"))
+    assert "**Context:** 61,000 / 200,000 (30%)" in status
+    assert any("61,000 / 200,000 (30%)" in line for line in _usage_agent_stats_lines(agent, include_rate_limits=False))

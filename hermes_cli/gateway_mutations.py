@@ -4,6 +4,14 @@ import uuid
 from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT, GatewayClientError
 
 
+# The owner's definitive answers to a ``session.mutate``: it committed nothing and never will for
+# this tuple, so the retained identity is dropped and the surface shows the refusal as the answer.
+DEFINITIVE_REFUSALS = frozenset({'invalid_params', 'revision_conflict', 'stale_generation', 'session_busy',
+                                 'unknown_execution', 'permission_denied', 'model_resolution_failed',
+                                 'provider_reauth_required', 'nothing_to_compress', 'unsupported_compress_options',
+                                 'compression_failed'})
+
+
 class PreparedMutations:
     def __init__(self, timeouts=None):
         """``timeouts``: operation -> answer budget (seconds) where this surface's default is too short."""
@@ -45,10 +53,7 @@ class PreparedMutations:
             except GatewayClientError as exc:
                 # A disconnect is not a definitive authority refusal. Preserve
                 # the tuple; never refresh its preconditions behind the user.
-                if str(exc) in {'invalid_params', 'revision_conflict', 'stale_generation',
-                                'session_busy', 'unknown_execution', 'permission_denied',
-                                'model_resolution_failed', 'provider_reauth_required', 'nothing_to_compress',
-                                'unsupported_compress_options', 'compression_failed'}:
+                if str(exc) in DEFINITIVE_REFUSALS:
                     self.pending.pop(key)
                 raise
             refusal = entry['result']
@@ -109,7 +114,7 @@ def compress_payload(arg):
     flag and ``here [N]`` a boundary instead of becoming a focus topic; ``--aggressive`` has no
     canonical implementation and is refused before anything reaches the authority.
     """
-    from agent.compaction.conversation_compression_manual import AGGRESSIVE_UNSUPPORTED, parse_compress_args
+    from agent.compaction.modes.manual import AGGRESSIVE_UNSUPPORTED, parse_compress_args
     request = parse_compress_args(arg)
     if request.aggressive:
         raise GatewayClientError(AGGRESSIVE_UNSUPPORTED)

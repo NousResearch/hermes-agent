@@ -235,3 +235,51 @@ def test_format_footer_served_model_is_opt_in_and_skips_same_model():
     assert format_runtime_footer(
         model="gpt-5.4", context_tokens=0, context_length=None, cwd="/x",
         served_model=None, fields=["served_model"]) == ""
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_a_local_reply_shows_the_footer_its_stored_row_keeps(tmp_path, monkeypatch, streamed):
+    """Desktop redraws a chat from its stored rows: the live footer is the one the reply's row holds,
+    whether or not the reply streamed, and it never becomes part of the stored text."""
+    import asyncio
+    import json
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionSource, SessionStore
+    from gateway.session_results import execution_result
+    from gateway.session_settlement_recovery import completion_payload
+    from persistence_assembly import close_stores_under
+    from tests.fixtures.storage_read import transcript_rows
+
+    source = SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        sid = store.get_or_create_session(source).session_id
+        store.append_to_transcript(sid, {"role": "user", "content": "q"})
+        store.append_to_transcript(sid, {"role": "assistant", "content": "answer"})
+        db = store._persistence_for_session_id(sid)
+        row_id = transcript_rows(db, sid)[-1]["id"]
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+        monkeypatch.setattr(runner, "_hmwa_runtime_footer_line", lambda *_a: "m · 5%", raising=False)
+        result = {"final_response": "answer", "completed": True, "already_sent": streamed,
+                  "persisted_turn": {"final_assistant_row_id": row_id}}
+        captured = {"result": {**result, "local_viewer": True}}
+        token = execution_result.set(captured)
+        try:
+            _line, reply = await runner._hmwa_footered_reply(result, source, sid, "answer", 1.0, False)
+        finally:
+            execution_result.reset(token)
+        row = transcript_rows(db, sid)[-1]
+        close_stores_under(db.scope.profile_dir)
+        return row, completion_payload({"admission_id": "a", "request_id": "r"}, {"outcome": "completed"},
+                                       None if streamed else str(reply), captured)
+
+    row, complete = asyncio.run(check())
+    metadata = row["display_metadata"]
+    metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+    assert row["content"] == "answer" and metadata["runtime_footer"] == "m · 5%"
+    assert complete["runtime_footer"] == "m · 5%"
+    assert complete["text"] == "answer\n\nm · 5%"  # an app that predates the field reads it here

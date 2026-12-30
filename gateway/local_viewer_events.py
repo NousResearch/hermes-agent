@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
 _TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
+               "reasoning_started_callback", "turn_finishing_callback",
                "tool_result_metadata_callback",
                *local_desktop_ui.CALLBACK_ATTRS)
 # Private key in ``wire``'s return value: the desktop window bridge registration ``restore`` releases.
@@ -44,6 +45,9 @@ def wire(turn, agent) -> dict:
     agent._print_fn = print_fn
     # Kawaii spinner text ("" clears it) and hearts; neither changes what the provider is sent.
     agent.thinking_callback = lambda text: publish("thinking.delta", {"text": str(text or "")})
+    # Carries no reasoning text, so it is sent whatever the reasoning display.
+    agent.reasoning_started_callback = lambda: publish("reasoning.started", {})
+    agent.turn_finishing_callback = lambda: publish("turn.finishing", {})
     agent.reaction_callback = lambda kind: publish("reaction", {"kind": str(kind or "")})
     agent.tool_result_metadata_callback = lambda call_id, name, args, result: stored_result_metadata(
         turn, call_id, name, args, result)

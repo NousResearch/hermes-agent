@@ -19,12 +19,11 @@ hermes config set cron.output_retention 100
 | 设置 | 默认值 | 用途 |
 |---|---|---|
 | `agent.build_wait_timeout` | `600` | 提交请求后等待智能体启动（包括工具发现）的秒数。 |
-| `agent.empty_response_guard.enabled` | `true` | 若空回复的迹象表明重试无益，限制重复计费的尝试。 |
-| `agent.empty_response_guard.cost_threshold_usd` | `0.25` | 单次空回复的预计输入费用达到此美元数时，重试次数从三次降为一次。价格未知时不触发。 |
+| `agent.empty_response_guard.enabled` | `true` | 若空回复的迹象表明重试无益，限制重复计费的尝试；请求达到 50,000 个输入 token 时，重试次数从三次降为一次。 |
 | `agent.environment_hint` | `""` | 向模型说明特殊的本地工具链。`HERMES_ENVIRONMENT_HINT` 优先。不要填写凭据。 |
 | `agent.environment_probe` | `true` | 检查本地 Python 工具链，必要时在提示词中说明问题。 |
 | `agent.gateway_startup_restore_drain_timeout` | `30` | 启动时等待恢复任务再接收新消息的秒数。0 表示一直等待。 |
-| `agent.gateway_startup_warmup_timeout` | `20` | 启动时为预热预留的秒数。0 表示跳过预热。 |
+| `agent.gateway_startup_warmup_timeout` | `20` | 启动期间发送的消息等待预热的最长时间（秒）。客户端可在预热结束前连接。设为零则跳过预热。 |
 | `agent.gateway_timeout_warning` | `900` | 空闲达到此秒数时提醒一次，不中断任务。0 关闭提醒。 |
 | `agent.intent_ack_continuation` | `"auto"` | 模型只承诺执行但没有调用工具时提醒它继续。`auto` 按接口模式决定。 |
 | `agent.parallel_tool_call_guidance` | `true` | 在提示词中说明如何合并独立工具调用，不改变并行执行权限。 |

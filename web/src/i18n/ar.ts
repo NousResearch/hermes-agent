@@ -193,7 +193,6 @@ export const ar = defineLocale({
 
   models: {
     modelsUsed: "النماذج المستخدمة",
-    estimatedCost: "التكلفة التقريبية",
     tokens: "رموز",
     sessions: "جلسات",
     avgPerSession: "متوسط/جلسة",

@@ -154,6 +154,43 @@ describe('previewGuestInputAction', () => {
     expect(previewGuestInputAction({ key: 'Escape', type: 'keyUp' }, true, NOT_MAC)).toBeNull()
     expect(previewGuestInputAction({ isAutoRepeat: true, key: 'Escape', type: 'keyDown' }, true, NOT_MAC)).toBeNull()
   })
+
+  // Plain F11 is the Windows/Linux fullscreen convention; a guest that holds
+  // the screen must still be able to hand it back to the host window.
+  it('toggles fullscreen on plain F11 off macOS', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBe('toggle-fullscreen')
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, true, NOT_MAC)).toBe('toggle-fullscreen')
+  })
+
+  it('swallows an auto-repeating F11 and leaves its release alone', () => {
+    expect(previewGuestInputAction({ isAutoRepeat: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBe('swallow')
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyUp' }, false, NOT_MAC)).toBeNull()
+  })
+
+  it('leaves modified F11 and every F11 on macOS for the page', () => {
+    expect(previewGuestInputAction({ control: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ alt: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ shift: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ meta: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC)).toBeNull()
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, MAC)).toBeNull()
+  })
+
+  // The host renderer can own F11 too (a saved keybind, keybind recording, or
+  // the focused integrated terminal). The guest holds focus, so the keydown
+  // must be forwarded to that owner; its auto-repeats are swallowed so a held
+  // key cannot run the action twice — but a fullscreen window still exits on
+  // plain F11, because the escape hatch outranks every binding.
+  it('forwards a host-claimed F11 to the owner and swallows its repeats', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBe('forward-f11')
+    expect(previewGuestInputAction({ isAutoRepeat: true, key: 'F11', type: 'keyDown' }, false, NOT_MAC, 0, true)).toBe(
+      'swallow'
+    )
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyUp' }, false, NOT_MAC, 0, true)).toBeNull()
+  })
+
+  it('keeps plain F11 as the fullscreen exit while the window is fullscreen', () => {
+    expect(previewGuestInputAction({ key: 'F11', type: 'keyDown' }, true, NOT_MAC, 0, true)).toBe('toggle-fullscreen')
+  })
 })
 
 describe('hasClosePreviewFlag', () => {

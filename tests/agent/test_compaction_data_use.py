@@ -1,6 +1,6 @@
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.message_metadata import data_use_requirement, stamp_data_use
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import Text

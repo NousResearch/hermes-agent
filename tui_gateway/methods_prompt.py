@@ -703,6 +703,32 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, 
     return error
 
 
+def _run_submit_turn_thread(rid, sid, session, *args) -> None:
+    """prompt.submit's turn thread. Stop never frees a held claim, so a thread that dies before a turn worker
+    took its claim over (``_run_thread`` is still this thread) releases it here instead of wedging ``running``."""
+    claim = session.get("_turn_claim")
+    try:
+        _run_after_agent_ready(rid, sid, session, *args)
+    except BaseException:
+        if session.get("_run_thread") is threading.current_thread():  # ty: ignore[unresolved-reference]  # server globals
+            _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+        raise
+
+
+def _start_submit_turn_thread(session, run_thread) -> None:
+    """Publish and start prompt.submit's turn thread. The handle lets session.interrupt tell a live turn from a
+    stuck ``running`` flag; a thread that never starts releases its submit's claim here (no one else will)."""
+    claim, previous_thread = session.get("_turn_claim"), session.get("_run_thread")
+    session["_run_thread"] = run_thread
+    try:
+        run_thread.start()
+    except BaseException:
+        if session.get("_run_thread") is run_thread:
+            session["_run_thread"] = previous_thread
+        _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+        raise
+
+
 def _run_after_agent_ready(
     rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author=None,
     hosted_images=None,
@@ -737,6 +763,7 @@ def _run_after_agent_ready(
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
         image_paths=hosted_images, terminal_callback=hosted_terminal_callback, turn_author=turn_author,
+        user_prompt=True,
         goal_reply=None if display_kind or turn_author or hosted_terminal_callback else text)
 
 
@@ -846,7 +873,8 @@ def _lock_in_submit_turn(
             if err is not None:
                 return err, {}
         session["running"] = True
-        session.pop("_notif_turn_claim", None)  # a stale dispatcher claim never releases this turn
+        # This turn's claim: the user's Stop cancels it.
+        session["_turn_claim"] = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
         session["_turn_cancel_requested"] = False
         session["last_active"] = time.time()
         if hosted_task is not None:
@@ -1034,13 +1062,11 @@ def _(rid, params: dict) -> dict:
     if not _restart_completed_failed_agent_build(sid, session, session.get("agent_ready")):
         _start_agent_build(sid, session)
     run_thread = threading.Thread(
-        target=lambda: _run_after_agent_ready(
+        target=lambda: _run_submit_turn_thread(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
             hosted_images),
         daemon=True, name=f"prompt-submit-{sid}")
-    # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
-    session["_run_thread"] = run_thread
-    run_thread.start()
+    _start_submit_turn_thread(session, run_thread)
     return _ok(rid, {"status": "streaming", **survivor_fields})
 
 

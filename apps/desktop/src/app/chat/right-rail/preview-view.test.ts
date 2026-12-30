@@ -25,6 +25,8 @@ function layOut(html: string) {
 /** Run the way the guest runs it, with nothing in scope but the page. */
 const look = () => new Function('return ' + previewViewScript())() as PreviewView
 
+const place = (text: string) => placeView(text, 0, text.length, look())
+
 describe('what the user is looking at', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -38,7 +40,7 @@ describe('what the user is looking at', () => {
     )
 
     const text = 'MENU\n\nGone Twice\n\nTwice\n\nshown  here\n\nBelow Twice'
-    const placed = placeView(text, look())
+    const placed = place(text)
 
     expect(placed.visible_text).toBe('Twice\n\nshown  here')
     expect(text.slice(placed.visible_start, placed.visible_end)).toBe(placed.visible_text)
@@ -48,7 +50,7 @@ describe('what the user is looking at', () => {
     const lines = Array.from({ length: 300 }, (_, n) => `row${n}.`)
     layOut(`<pre data-y="-2000">${lines.join('\n')}</pre>`)
 
-    const placed = placeView(lines.join('\n'), look())
+    const placed = place(lines.join('\n'))
 
     expect(placed.visible_text?.startsWith('row100.')).toBe(true)
     expect(placed.visible_text?.endsWith(`row${100 + Math.ceil(window.innerHeight / LINE) - 1}.`)).toBe(true)
@@ -57,36 +59,54 @@ describe('what the user is looking at', () => {
   it('leaves the text out when the whole page shows, and says nothing about text it cannot find', () => {
     layOut('<p data-y="0">Short page</p>')
 
-    expect(placeView('Short page', look())).toEqual({ visible_end: 10, visible_start: 0 })
-    expect(placeView('Something else', look())).toEqual({})
+    expect(place('Short page')).toEqual({ visible_end: 10, visible_start: 0 })
+    expect(place('Something else')).toEqual({})
   })
 
-  it('passes on a selection, but never one in a protected field or the label that repeats it', () => {
+  it('passes on selected page text, but not the same letters from a place the page text leaves out', () => {
     layOut(
-      '<p id="p">plain words</p><input id="note" value="free note"><input id="key" name="api_key" value="sk-made-up">' +
-        '<label id="echo" for="pw">hunter2-made-up</label><input id="pw" type="password" value="hunter2-made-up">'
+      '<p id="p">Amber is a colour</p><p>Do not share this with anyone.</p><p>Your code: <b id="code" data-secret><i id="half">Amber</i><i>Sample342</i></b></p>' +
+        '<p id="last">and it expires</p><input id="note" value="Amber">'
     )
 
-    const select = (id: string) => {
+    // As a page read answers once the protected element is left out.
+    const text = 'Amber is a colour\n\nDo not share this with anyone.\n\nYour code:\n\nand it expires'
+
+    const select = (from: string, to = from) => {
       const range = document.createRange()
-      range.selectNodeContents(document.getElementById(id)!)
+      range.setStart(document.getElementById(from)!, 0)
+      range.setEndAfter(document.getElementById(to)!.lastChild!)
       getSelection()!.removeAllRanges()
       getSelection()!.addRange(range)
 
-      return look().selected
+      return place(text).selected_text
     }
 
-    const inField = (id: string) => {
-      const field = document.getElementById(id) as HTMLInputElement
-      field.focus()
-      field.setSelectionRange(0, 4)
+    expect(select('p')).toBe('Amber is a colour')
+    expect(['code', 'half'].map(id => select(id))).toEqual([undefined, undefined])
+    expect(select('last')).toBe('and it expires')
+    expect(select('p', 'last')).toBeUndefined()
 
-      return look().selected
-    }
+    getSelection()!.removeAllRanges()
+    const field = document.getElementById('note') as HTMLInputElement
+    field.focus()
+    field.select()
 
-    expect(select('p')).toBe('plain words')
-    expect(select('echo')).toBe('')
-    expect(inField('note')).toBe('free')
-    expect(inField('key')).toBe('')
+    expect(place(text).selected_text).toBeUndefined()
+  })
+
+  it('still places the visible part when the page text leaves some of it out', () => {
+    layOut('<p data-y="0">First line</p><p data-y="40" data-secret>s3cret</p><p data-y="80">Last line</p>')
+
+    expect(place('First line\n\nLast line\n\nmore').visible_text).toBe('First line\n\nLast line')
+  })
+
+  it('gives offsets only for what lies outside the returned text', () => {
+    layOut('<p data-y="-900">Far above</p><p data-y="0" id="here">Shown and selected</p>')
+    getSelection()!.selectAllChildren(document.getElementById('here')!)
+    const text = 'Far above\n\nShown and selected'
+
+    expect(placeView(text, 0, 9, look())).toEqual({ visible_end: 29, visible_start: 11 })
+    expect(placeView(text, 9, 29, look()).selected_text).toBe('Shown and selected')
   })
 })

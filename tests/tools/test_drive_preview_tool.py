@@ -131,3 +131,20 @@ def test_every_schema_argument_reaches_the_app():
     INLINE_TOOL_EXECUTORS["drive_preview"](agent, args, InlineToolContext(effective_task_id="t", tool_call_id="c"))
 
     assert seen == args
+
+
+def test_errors_name_the_tool_that_opens_a_page():
+    from gateway import local_desktop_ui
+    from tools.annotate_preview_tool import annotate_preview_tool
+    from tools.read_preview_tool import read_preview_tool
+    from tui_gateway import server
+
+    def silent(*_args, **_kwargs):
+        return ""
+
+    for error in (
+        ap.drive_preview_tool(action="elements", callback=silent), annotate_preview_tool(action="clear", callback=silent),
+        read_preview_tool(callback=silent), server._PREVIEW_ACTION_BRIDGE_UNAVAILABLE,
+        local_desktop_ui._PREVIEW_ACTION_BRIDGE_UNAVAILABLE,
+    ):
+        assert "desktop_preview" in error and "open_preview" not in error

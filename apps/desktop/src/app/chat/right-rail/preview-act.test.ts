@@ -811,6 +811,31 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(result.note).toContain('navigated to https://example.com/item')
   })
 
+  it('lists the page in full when it opened during the first look at it', async () => {
+    const elements = [{ label: 'Save', ref: 'btn-save', role: 'button' }]
+    const tabId = openBrowserTab()
+    let looks = 0
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        // The page runs the first look once it is there, after the app stopped
+        // listening for it, so every later one is a delta unless asked in full.
+        if (looks++ === 0) {
+          invalidatePreviewScriptRunner(tabId, 'https://example.com/slow')
+          markPreviewDocumentReady(tabId)
+
+          return new Promise(() => {})
+        }
+
+        const answer = /full"?: true/.test(code) ? { elements } : { delta: { same: 1 } }
+
+        return JSON.stringify({ ...answer, success: true, url: 'https://example.com/slow' })
+      })
+    )
+
+    expect(await actOnActivePreview({ kind: 'elements' })).toMatchObject({ elements, success: true })
+  })
+
   it('takes a click that started a download for a click on a page that stayed', async () => {
     const tabId = openBrowserTab()
     const guest = new EventTarget()

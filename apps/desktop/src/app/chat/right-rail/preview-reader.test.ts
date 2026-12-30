@@ -87,17 +87,27 @@ describe('readActivePreview (read_preview tool)', () => {
     })
   })
 
-  it('says what the user has on screen on the first read of a page, not on every further one', async () => {
+  it('never tells more about the screen or the selection than the text it returns', async () => {
     openPreview(urlTarget('https://example.com'))
     register($rightRailActiveTabId.get()!, async () => ({
       text: 'one two three',
       title: 't',
       url: '',
-      view: { before: 3, selected: 'wo', shown: 'two' }
+      view: {
+        selected: { after: 'three', before: 'one', text: 'two' },
+        shown: { before: 3, pieces: ['two'], size: 3 }
+      }
     }))
 
-    expect(await readActivePreview()).toMatchObject({ selected_text: 'wo', visible_end: 7, visible_start: 4 })
-    expect(await readActivePreview({ start: 4 })).not.toHaveProperty('visible_start')
+    const inside = { selected_text: 'two', visible_end: 7, visible_start: 4, visible_text: 'two' }
+
+    expect(await readActivePreview()).toMatchObject(inside)
+    expect(await readActivePreview({ start: 3 })).toMatchObject(inside)
+
+    const before = await readActivePreview({ count: 3 })
+
+    expect(before).toMatchObject({ text: 'one', visible_end: 7, visible_start: 4 })
+    expect(JSON.stringify(before)).not.toContain('two')
   })
 
   it('caps a single read at PREVIEW_READ_MAX_CHARS even when asked for more', async () => {

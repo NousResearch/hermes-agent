@@ -1,29 +1,27 @@
 /**
  * PREVIEW VIEW — which part of a page the user is looking at, for the page read.
  *
- * A script in the guest answers with the longest stretch of text on screen and
- * with what the user selected. `placeView` then finds that
- * stretch in the page text the reader already has, so what is reported is a
- * range of that text and never a second copy with rules of its own: whatever
- * the page text leaves out is left out here too.
+ * Scripts in the guest say what is on screen and what is selected. That is only
+ * ever a search term: `placeView` looks it up in the page text the same read
+ * returns and answers with a slice of that text. So nothing can be told here
+ * that the read does not tell already, and what may be told is decided in one
+ * place, by whoever makes the page text.
  *
- * A stretch, not "first to last text on screen": a sticky header sits at the
- * start of the page and stays on screen, and would stretch the range over
- * everything scrolled past.
+ * On screen is one stretch, not "first to last text on screen": a sticky header
+ * sits at the start of the page and stays on screen, and would stretch the range
+ * over everything scrolled past.
  */
-
-import { secretKit, type SecretKit } from '@/lib/preview-secret'
 
 import { type PreviewDriveGuest, runPreviewGuestScript, withPreviewDeadline } from './preview-drive-channels'
 
 /** What the guest answers. */
 export interface PreviewView {
-  /** Characters of page text before `shown`, spaces not counted. */
-  before: number
-  /** What the user selected, unless it holds something protected. */
-  selected?: string
-  /** The text on screen, as the page's own text nodes hold it. */
-  shown: string
+  /** The selected page text and a little of what is around it. The same few
+   *  letters can stand elsewhere on the page; their surroundings do not. */
+  selected: null | { after: string; before: string; text: string }
+  /** The text on screen, one piece per text node, and how many characters of
+   *  the page come before it, spaces not counted. */
+  shown: { before: number; pieces: string[]; size: number }
 }
 
 export interface PlacedView {
@@ -31,7 +29,7 @@ export interface PlacedView {
   /** 0-indexed offsets into the page text, as `start` and `end` are. */
   visible_end?: number
   visible_start?: number
-  /** The text in that range, when it is short and not the whole page. */
+  /** The text in that range, when it is short and inside what was returned. */
   visible_text?: string
 }
 
@@ -39,74 +37,68 @@ export interface PlacedView {
  *  where to read without paying for the text twice. */
 const VISIBLE_TEXT_MAX = 2_000
 
-/** Cut between words, so a value that is masked further on is never cut in two. */
-const clip = (text: string) =>
-  text.length > VISIBLE_TEXT_MAX ? text.slice(0, VISIBLE_TEXT_MAX).replace(/\S*$/, '') + '…' : text
-
 /** How much of each end of the stretch is compared to find it in the text. */
-const ANCHOR = 300
+const ANCHOR = 200
 
 // Both functions below are self-contained: stringified into the guest page, one
 // by one, so neither may name anything outside itself.
 
-/** What the user has selected, or '' when it holds anything protected. */
-export function selectedInPage(doc: Document, secrets: SecretKit): string {
-  const win = doc.defaultView
-  const field = doc.activeElement as HTMLInputElement | null
+/** The selected page text. What is selected inside a form field is not text of
+ *  the page: it is in no text node that is laid out. */
+export function selectedInPage(doc: Document): PreviewView['selected'] {
+  const context = 20
+  const maxNodes = 30_000
+  const selection = doc.defaultView ? doc.defaultView.getSelection() : null
 
-  // A field's selection is not the document's, but Chromium answers the
-  // document's with it, so the field is asked first and has the last word.
-  if (field && (field.tagName === 'INPUT' || field.tagName === 'TEXTAREA')) {
-    const from = field.selectionStart
-    const to = field.selectionEnd
-
-    if (typeof from === 'number' && typeof to === 'number' && to > from) {
-      return secrets.isSecretControl(field) ? '' : field.value.slice(from, to)
-    }
-  }
-
-  const selection = win ? win.getSelection() : null
-
-  if (!selection || selection.isCollapsed || !selection.rangeCount) {
-    return ''
+  if (!doc.body || !selection || !selection.rangeCount || selection.isCollapsed) {
+    return null
   }
 
   const range = selection.getRangeAt(0)
-  const shared = range.commonAncestorContainer
-  const around = shared.nodeType === 1 ? (shared as Element) : shared.parentElement
-  const text = selection.toString()
+  const probe = doc.createRange()
+  const walker = doc.createTreeWalker(doc.body, 4)
+  const found = { after: '', before: '', text: '' }
 
-  if (!around) {
-    return ''
+  const laidOut = (node: Node): boolean => {
+    probe.selectNodeContents(node)
+    const box = probe.getBoundingClientRect()
+
+    return box.width > 0 || box.height > 0
   }
 
-  // An element the page fills with what a password field holds.
-  const held = secrets.ties(doc)(around, true)
-  const said = text.trim().toLowerCase()
+  for (
+    let n = 0, node = walker.nextNode();
+    node && n < maxNodes && found.after.length < context;
+    n++, node = walker.nextNode()
+  ) {
+    const text = node.nodeValue || ''
 
-  if (secrets.repeats(held, text, true) || held.some(value => value.indexOf(said) !== -1)) {
-    return ''
-  }
-
-  for (let up: Element | null = around; up; up = up.parentElement) {
-    if (secrets.isSecretControl(up)) {
-      return ''
+    if (!text.trim() || !laidOut(node)) {
+      continue
     }
+
+    const inside = range.intersectsNode(node)
+    const past = !inside && range.comparePoint(node, 0) > 0
+    const from = node === range.startContainer ? range.startOffset : inside ? 0 : past ? 0 : text.length
+    const to = node === range.endContainer ? range.endOffset : inside ? text.length : from
+
+    found.before = (found.before + text.slice(0, from).replace(/\s+/g, '')).slice(-context)
+    found.text += text.slice(from, to)
+    found.after += text.slice(to).replace(/\s+/g, '')
   }
 
-  // The text of a selection never includes what an input in it holds.
-  const marked = Array.from(around.querySelectorAll('textarea, [data-secret], [autocomplete]:not(input):not(select)'))
+  found.after = found.after.slice(0, context)
 
-  return marked.some(node => range.intersectsNode(node) && secrets.isSecretControl(node)) ? '' : text
+  return found.text.trim() ? found : null
 }
 
 /** The longest stretch of text on screen, and how far into the page it is. */
-export function shownInPage(doc: Document): Omit<PreviewView, 'selected'> {
+export function shownInPage(doc: Document): PreviewView['shown'] {
   const maxNodes = 30_000
   const win = doc.defaultView
 
   if (!doc.body || !win || !win.innerHeight || !win.innerWidth) {
-    return { before: 0, shown: '' }
+    return { before: 0, pieces: [], size: 0 }
   }
 
   interface Box {
@@ -188,7 +180,7 @@ export function shownInPage(doc: Document): Omit<PreviewView, 'selected'> {
   const bare = (text: string) => text.replace(/\s+/g, '').length
   const walker = doc.createTreeWalker(doc.body, 4)
   let passed = 0
-  let run = { before: 0, shown: '' }
+  let run: PreviewView['shown'] = { before: 0, pieces: [], size: 0 }
   let best = run
 
   /** The characters of `node` on screen, as offsets; null when there are none. */
@@ -220,13 +212,14 @@ export function shownInPage(doc: Document): Omit<PreviewView, 'selected'> {
 
   const add = (text: string, part: { from: number; to: number }) => {
     // Cut at the top: whatever ran before it is off screen.
-    if (part.from > 0 || !run.shown) {
-      run = { before: passed + bare(text.slice(0, part.from)), shown: '' }
+    if (part.from > 0 || !run.size) {
+      run = { before: passed + bare(text.slice(0, part.from)), pieces: [], size: 0 }
     }
 
-    run.shown += text.slice(part.from, part.to) + ' '
+    run.pieces.push(text.slice(part.from, part.to))
+    run.size += part.to - part.from
 
-    if (run.shown.length > best.shown.length) {
+    if (run.size > best.size) {
       best = run
     }
   }
@@ -254,7 +247,7 @@ export function shownInPage(doc: Document): Omit<PreviewView, 'selected'> {
     }
 
     if (!part || part.to < text.length) {
-      run = { before: 0, shown: '' }
+      run = { before: 0, pieces: [], size: 0 }
     }
 
     passed += bare(text)
@@ -265,9 +258,10 @@ export function shownInPage(doc: Document): Omit<PreviewView, 'selected'> {
 
 /** The expression a guest page answers with a `PreviewView`. */
 export const previewViewScript = () => `(function () {
-  var view = (${shownInPage.toString()})(document);
-  view.selected = (${selectedInPage.toString()})(document, (${secretKit.toString()})());
-  return view;
+  return {
+    selected: (${selectedInPage.toString()})(document),
+    shown: (${shownInPage.toString()})(document)
+  };
 })()`
 
 /** Ask a guest page. A page that cannot answer costs the read these fields and
@@ -303,6 +297,8 @@ function squeeze(text: string): { at: number[]; text: string } {
   return { at, text: out }
 }
 
+type Squeezed = ReturnType<typeof squeeze>
+
 /** The occurrence of `needle` closest to `near`; -1 when there is none. */
 function closest(text: string, needle: string, near: number): number {
   const after = text.indexOf(needle, near)
@@ -311,31 +307,101 @@ function closest(text: string, needle: string, near: number): number {
   return before < 0 || (after >= 0 && after - near <= near - before) ? after : before
 }
 
-/** The guest's answer as fields of a page read, in terms of `text`. */
-export function placeView(text: string, view: null | PreviewView | undefined): PlacedView {
-  const placed: PlacedView = view?.selected?.trim() ? { selected_text: clip(view.selected.trim()) } : {}
-  const shown = squeeze(view?.shown ?? '').text
+/** Where the text on screen is in the page text. A piece the page text leaves
+ *  out is skipped at either end, and does not hide the pieces next to it. */
+function rangeOf(page: Squeezed, { before, pieces }: PreviewView['shown']): null | { from: number; to: number } {
+  const said = pieces.map(piece => squeeze(piece).text).filter(Boolean)
+  const shown = said.join('')
 
-  if (!view || !shown) {
+  let skipped = 0
+  let head = -1
+
+  for (const piece of said) {
+    const near = before + skipped
+
+    head = closest(page.text, shown.slice(skipped, skipped + ANCHOR), near)
+    head = head < 0 ? closest(page.text, piece, near) : head
+
+    if (head >= 0) {
+      break
+    }
+
+    skipped += piece.length
+  }
+
+  let end = shown.length
+
+  for (const piece of head < 0 ? [] : said.reverse()) {
+    const near = head + end - skipped
+
+    for (const anchor of [shown.slice(Math.max(skipped, end - ANCHOR), end), piece]) {
+      const last = closest(page.text, anchor, near - anchor.length)
+
+      if (last >= head) {
+        return { from: page.at[head], to: page.at[last + anchor.length - 1] + 1 }
+      }
+    }
+
+    end -= piece.length
+  }
+
+  return null
+}
+
+/** Where the selection is in the page text, from `start` on. What stands before
+ *  or after it has to be there too: next to something the page text leaves out,
+ *  only one of the two can be. */
+function selectionIn(page: Squeezed, start: number, selected: NonNullable<PreviewView['selected']>) {
+  const [before, text, after] = [selected.before, selected.text, selected.after].map(part => squeeze(part).text)
+  const first = Math.max(
+    0,
+    page.at.findIndex(at => at >= start)
+  )
+  const led = page.text.indexOf(before + text, Math.max(0, first - before.length))
+  let at = -1
+
+  if (before ? led >= 0 : page.text.startsWith(text)) {
+    at = before ? led + before.length : 0
+  } else if (after) {
+    at = page.text.indexOf(text + after, first)
+  } else if (page.text.endsWith(text)) {
+    at = page.text.length - text.length
+  }
+
+  return at < 0 || !text ? null : { from: page.at[at], to: page.at[at + text.length - 1] + 1 }
+}
+
+/** The guest's answer as fields of a read that returned `start` to `end` of the
+ *  page `text`. Both texts here are slices of what was returned. */
+export function placeView(text: string, start: number, end: number, view?: null | PreviewView): PlacedView {
+  const placed: PlacedView = {}
+
+  if (!view) {
     return placed
   }
 
   const page = squeeze(text)
-  const head = closest(page.text, shown.slice(0, ANCHOR), view.before)
-  const tail = shown.slice(-ANCHOR)
-  const last = closest(page.text, tail, head + shown.length - tail.length)
+  const visible = rangeOf(page, view.shown)
 
-  if (head < 0 || last < 0 || last + tail.length <= head) {
-    return placed
+  if (visible) {
+    const { from, to } = visible
+    const returned = from >= start && to <= end
+
+    placed.visible_start = from
+    placed.visible_end = to
+
+    if (returned && to - from <= VISIBLE_TEXT_MAX && to - from < text.slice(start, end).trim().length) {
+      placed.visible_text = text.slice(from, to)
+    }
   }
 
-  const from = page.at[head]
-  const to = page.at[last + tail.length - 1] + 1
+  const selected = view.selected && selectionIn(page, start, view.selected)
 
-  return {
-    ...placed,
-    visible_end: to,
-    visible_start: from,
-    ...(to - from <= VISIBLE_TEXT_MAX && to - from < text.trim().length ? { visible_text: text.slice(from, to) } : {})
+  if (selected && selected.from >= start && selected.to <= end) {
+    const slice = text.slice(selected.from, selected.to)
+
+    placed.selected_text = slice.length > VISIBLE_TEXT_MAX ? slice.slice(0, VISIBLE_TEXT_MAX) + '…' : slice
   }
+
+  return placed
 }

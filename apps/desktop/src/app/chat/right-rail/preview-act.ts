@@ -322,7 +322,7 @@ const ANNOTATION_SCRIPTS = new Map<string, (action: PreviewActAction) => string>
 ])
 
 /** Mark the hit, let the page react, and hand back a fresh inventory. */
-function buildFinishScript(settleMs: number): string {
+function buildFinishScript(settleMs: number, full = false): string {
   return `(function () {
 ${preamble()}
   watch('strike');
@@ -330,7 +330,7 @@ ${preamble()}
     // A rescan that throws must still answer — an unresolved promise here costs
     // the whole bridge deadline.
     try {
-      var out = act({ kind: 'elements' });
+      var out = act({ kind: 'elements', full: ${full} });
       watch('sweep');
       // Navigation replaces the armed witness; a missed click leaves it present but null.
       out.navigated = !Object.prototype.hasOwnProperty.call(w, '__hermesHit');
@@ -592,7 +592,9 @@ async function readBack(
     if (documentNow()?.generation === at) {
       const left = new AbortController()
       const watch = setInterval(() => documentNow()?.generation !== at && left.abort(), DOCUMENT_POLL_MS)
-      const trip = await runJson(run, moved ? buildFinishScript(0) : code, left.signal)
+      // In full: the page may have run `code` already with nobody left to hear
+      // it, and would answer a repeat with what changed since then.
+      const trip = await runJson(run, moved ? buildFinishScript(0, true) : code, left.signal)
       clearInterval(watch)
 
       if (documentNow()?.generation === at) {

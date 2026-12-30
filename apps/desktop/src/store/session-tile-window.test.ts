@@ -4,6 +4,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HermesConnection } from '@/global'
 import type { ProfileInfo } from '@/types/hermes'
 
+// One test's old copy of the app must not answer another's tab changes.
+vi.hoisted(() => vi.stubGlobal('BroadcastChannel', undefined))
+
 const getSession = vi.fn()
 
 vi.mock('@/hermes', async importOriginal => ({

@@ -75,3 +75,8 @@ export function readWindowJson<T>(key: string): null | T {
 export function writeWindowJson(key: string, value: unknown): void {
   writeWindowKey(key, value === null ? null : JSON.stringify(value))
 }
+
+/** A save another window asked for: that window already changed what the next launch opens with. */
+export function writeOwnWindowJson(key: string, value: unknown): void {
+  keepOwnCopy(key, value === null ? null : JSON.stringify(value))
+}

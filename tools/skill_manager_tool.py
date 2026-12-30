@@ -808,10 +808,17 @@ def _unapprovable(op: dict[str, Any]) -> Optional[str]:
             err = err or _validate_category(op.get("category")) or _description_budget_error(content)
         return err
     if action == "delete":
-        same = str(op.get("absorbed_into") or "").strip() == name
+        absorbed_into = op.get("absorbed_into") or ""
+        if not isinstance(absorbed_into, str):
+            return "absorbed_into must be a string."
+        same = absorbed_into.strip() == name
         return f"absorbed_into='{name}' cannot equal the skill being deleted." if same else None
     if path and (err := _validate_file_path(path, writing=action != "remove_file")):
         return err
+    if "\0" in path:
+        return "file_path must not contain a null character."
+    if action == "patch" and not op["old_string"].strip():
+        return "old_string is only whitespace. Provide the exact existing text to replace."
     if action == "patch" and op["old_string"] == op["new_string"]:
         return "old_string and new_string are identical, so the patch would change nothing."
     return _validate_content_size(op["file_content"], label=path) if action == "write_file" else None

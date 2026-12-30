@@ -12,6 +12,7 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import Future
 from datetime import UTC
 from typing import Any, Optional, Tuple
 
@@ -56,10 +57,9 @@ DEFAULT_REGION = "global"
 _CLOUD_PLATFORM_SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 
 _creds_cache: dict = {}
-# One lock per credential source, so a slow exchange for one profile never holds up another's.
-_mint_locks: dict[str, threading.Lock] = {}
-# Credential source -> (cache key, a new object per exchange): tells a caller that waited an exchange ended meanwhile.
-_last_mint: dict[str, tuple[tuple[Any, ...], object]] = {}
+# Cache key -> the exchange now running for it. Callers that arrive meanwhile share its result, good or bad.
+_exchanges: dict[tuple[Any, ...], Future] = {}
+_exchanges_lock = threading.Lock()
 
 
 def _vertex_config() -> dict:
@@ -170,6 +170,48 @@ def _cached_credentials(resolved_path: Optional[str], sa_raw: Optional[bytes], c
     return cached
 
 
+def _exchange_token(
+    resolved_path: Optional[str], sa_raw: Optional[bytes], cache_key: tuple[Any, ...]
+) -> Optional[tuple[str, Optional[str]]]:
+    """(token, project_id), refreshed when due; None when ADC is refused. Raises when Google can't be reached."""
+    cached = _cached_credentials(resolved_path, sa_raw, cache_key)
+    if cached is None:
+        return None
+    creds, project_id = cached
+    try:
+        if _needs_refresh(creds):
+            creds.refresh(google.auth.transport.requests.Request())
+    except Exception:
+        _creds_cache.pop(cache_key, None)  # load them again next time: the login may be repaired by then
+        raise
+    return creds.token, project_id
+
+
+def _share_exchange(
+    resolved_path: Optional[str], sa_raw: Optional[bytes], cache_key: tuple[Any, ...]
+) -> Optional[tuple[str, Optional[str]]]:
+    """``_exchange_token``, run once for callers that overlap; a failure is raised in each of them."""
+    with _exchanges_lock:
+        exchange = _exchanges.get(cache_key)
+        ours = exchange is None
+        if exchange is None:
+            exchange = _exchanges[cache_key] = Future()
+    if ours:
+        try:
+            try:
+                exchanged = _exchange_token(resolved_path, sa_raw, cache_key)
+            finally:  # before the result is out: whoever comes after it starts their own
+                with _exchanges_lock:
+                    del _exchanges[cache_key]
+            exchange.set_result(exchanged)
+        except Exception as exc:  # health: allow BLE001 -- not swallowed: result() below raises it in every caller
+            exchange.set_exception(exc)
+        except BaseException:  # an interrupt is meant for this thread; the others see a failed exchange
+            exchange.cancel()
+            raise
+    return exchange.result()
+
+
 def get_vertex_credentials(credentials_path: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
     """Return (fresh access_token, project_id) or (None, None); Credentials cached per file content."""
     if not _ensure_google_auth():
@@ -178,25 +220,14 @@ def get_vertex_credentials(credentials_path: Optional[str] = None) -> tuple[Opti
     resolved_path = _resolve_credentials_path(credentials_path)
     # One read serves both the cache key and credential construction (creds always match the fingerprint).
     sa_raw, cache_key = _sa_snapshot(resolved_path)
-    source = cache_key[0]
-    seen = _last_mint.get(source)
-
-    with _mint_locks.setdefault(source, threading.Lock()):
-        try:
-            cached = _cached_credentials(resolved_path, sa_raw, cache_key)
-            if cached is None:
-                return None, None
-            creds, project_id = cached
-            mint = _last_mint.get(source)
-            minted_while_waiting = creds.token and mint is not None and mint is not seen and mint[0] == cache_key
-            if not minted_while_waiting and _needs_refresh(creds):
-                creds.refresh(google.auth.transport.requests.Request())
-                _last_mint[source] = (cache_key, object())
-            return creds.token, _resolve_project_override() or project_id
-        except Exception as e:
-            logger.error(f"Failed to resolve Vertex AI credentials: {e}")
-            _creds_cache.pop(cache_key, None)
-            _last_mint.pop(source, None)
+    try:
+        exchanged = _share_exchange(resolved_path, sa_raw, cache_key)
+        if exchanged is None:
+            return None, None
+        token, project_id = exchanged
+        return token, _resolve_project_override() or project_id
+    except Exception as e:
+        logger.error(f"Failed to resolve Vertex AI credentials: {e}")
 
     # If ADC failed (e.g. expired refresh token), try the SA file before giving
     # up — it may have been added after startup. Keyed on this attempt being ADC.

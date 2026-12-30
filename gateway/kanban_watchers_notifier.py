@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 
 from agent.i18n import t
 
+from gateway.delivery_ledger import _owner_alive, _owner_stamp
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.wake import session_owned_by_profile
 
@@ -385,6 +386,7 @@ class _Collector:
         old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
             thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
+            claimant=_kbn().Claimant(*_owner_stamp(), is_alive=_owner_alive),
         )
         if not events:
             return None
@@ -831,6 +833,20 @@ class _KanbanNotification:
         return True
 
     async def deliver(self) -> None:
+        """Deliver the batch, then settle its claim. A claim cut off by the process ending stays open, and the
+        next gateway on this board takes it over."""
+        try:
+            await self._deliver()
+        except Exception:
+            await self._settle()
+            raise
+        await self._settle()
+
+    async def _settle(self) -> None:
+        await _to_thread_process_service(
+            self.runner._kanban_sub_op, self.board_slug, "settle_notify_claim", self.sub)
+
+    async def _deliver(self) -> None:
         try:
             self.plat = self.platform_cls(self.platform_str)
         except ValueError:

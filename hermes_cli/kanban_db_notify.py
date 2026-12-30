@@ -12,8 +12,10 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any
+from typing import Callable
 from typing import Iterable
 from typing import Mapping
+from typing import NamedTuple
 from typing import Optional
 from typing import TYPE_CHECKING
 
@@ -24,6 +26,14 @@ if TYPE_CHECKING:
 from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
+
+
+class Claimant(NamedTuple):
+    """The process claiming events, and how it tells whether an earlier claimant ``(pid, started_at)`` still runs."""
+
+    pid: int
+    started_at: Optional[int]
+    is_alive: Callable[[int, Optional[int]], bool]
 
 # Subscription primary key predicate; every per-row statement below binds
 # ``(task_id, platform, chat_id, thread_id or "")`` against it.
@@ -379,6 +389,7 @@ def claim_unseen_events_for_sub(
     chat_id: str,
     thread_id: Optional[str] = None,
     kinds: Optional[Iterable[str]] = None,
+    claimant: Optional[Claimant] = None,
 ) -> tuple[int, int, list[Event]]:
     """Atomically claim unseen events for one subscription.
 
@@ -388,18 +399,28 @@ def claim_unseen_events_for_sub(
     writer lock and only the first claims a given event range. Callers send the
     events, then leave the cursor or call :func:`rewind_notify_cursor` on
     delivery failure.
+
+    A caller that passes ``claimant`` must call :func:`settle_notify_claim` once the batch is handled. Until
+    then the row names the claiming process and where its claim began, so a claim whose process died before
+    delivering is taken over from that point instead of being lost.
     """
+    key = _sub_key(task_id, platform, chat_id, thread_id)
     with _kb.write_txn(conn):
         old_cursor = _notify_cursor(conn, task_id, platform, chat_id, thread_id)
         if old_cursor is None:
             return 0, 0, []
+        if claimant is not None and (began := _abandoned_claim_start(conn, key, claimant)) is not None:
+            _cas_cursor(conn, key, began, old_cursor)
+            old_cursor = began
         new_cursor, events = unseen_events_for_sub(
             conn, task_id=task_id, platform=platform, chat_id=chat_id,
             thread_id=thread_id, kinds=kinds,
         )
         if not events:
             return old_cursor, old_cursor, []
-        _cas_cursor(conn, _sub_key(task_id, platform, chat_id, thread_id), new_cursor, old_cursor)
+        _cas_cursor(conn, key, new_cursor, old_cursor)
+        if claimant is not None:
+            _write_claim(conn, key, claimant, old_cursor)
         return old_cursor, new_cursor, events
 
 
@@ -434,6 +455,33 @@ def _cas_cursor(conn: sqlite3.Connection, key: tuple, new_cursor: int, expected:
         "UPDATE kanban_notify_subs SET last_event_id = ? " + _SUB_KEY_WHERE + " AND last_event_id = ?",
         (int(new_cursor), *key, int(expected)),
     )
+
+
+def _write_claim(conn: sqlite3.Connection, key: tuple, owner: Optional[Claimant], began: Optional[int]) -> None:
+    pid, started_at = (owner.pid, owner.started_at) if owner else (None, None)
+    conn.execute(
+        "UPDATE kanban_notify_subs SET claim_owner_pid = ?, claim_owner_started_at = ?, claim_old_cursor = ? "
+        + _SUB_KEY_WHERE, (pid, started_at, began, *key),
+    )
+
+
+def _abandoned_claim_start(conn: sqlite3.Connection, key: tuple, claimant: Claimant) -> Optional[int]:
+    """Cursor from before an unsettled claim whose process is gone; that claim is cleared. Else None."""
+    pid, started_at, began = conn.execute(
+        "SELECT claim_owner_pid, claim_owner_started_at, claim_old_cursor FROM kanban_notify_subs "
+        + _SUB_KEY_WHERE, key).fetchone()
+    if pid is None or claimant.is_alive(pid, started_at):
+        return None
+    _write_claim(conn, key, None, None)
+    return int(began)
+
+
+def settle_notify_claim(
+    conn: sqlite3.Connection, *, task_id: str, platform: str, chat_id: str, thread_id: Optional[str] = None,
+) -> None:
+    """The claimed batch was handled (delivered, rewound or dropped): a later crash must not replay it."""
+    with _kb.write_txn(conn):
+        _write_claim(conn, _sub_key(task_id, platform, chat_id, thread_id), None, None)
 
 
 def advance_notify_cursor(

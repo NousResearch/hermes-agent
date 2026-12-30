@@ -1,0 +1,20 @@
+name: botphone
+title: BotPhone
+repo: https://github.com/Griffden/botphone-agent-plugin
+sha: e2440419f96fe538d6cd8943f2de954d00289643
+version: "1.0.0"
+description: "A real business phone number for the agent through BotPhone's official MCP server at botphone.tel (Streamable HTTP at https://auth.botphone.tel/mcp, OAuth 2.0 sign-in with PKCE, no keys in config): BotPhone's own voice agent answers the user's line and places outbound calls (US and Canada) for them, and the agent lists calls, reads transcripts and summaries, changes what the phone agent says, and adds business info it answers from. Bundles one skill: botphone. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to BotPhone, which stores the user's number, call records, transcripts and phone agent setup under their BotPhone account. Placing a call rings a real person and spends the user's prepaid BotPhone minutes; the package marks the server untrusted, so Hermes asks before any tool that is not annotated read-only (placing calls, changing the phone agent, adding or removing business info) and refuses them where nobody can answer. Needs a BotPhone account with a number ($25/month plan or pay as you go). Not affiliated with other products named Bot Phone. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: BotPhone
+tier: community
+category: tools
+docs_url: https://www.botphone.tel/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+- "On Hermes v0.23.6, the hand-written `mcp_servers.botphone` entry from the setup steps replaces the package's ask-before-writing setting. Add `trust: untrusted` to that entry (the README's one-line example leaves it out) so write tools still ask first; the next Hermes release keeps it automatically."

@@ -25,6 +25,7 @@ from agent.redact_phone_policy import redact_assistant_reply
 from agent.review_signals import restart_skill_review_count
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.turn_failure_copy import CODEX_RECONNECTING_NOTICE
+from agent.usage_pricing import first_counted_usage
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
@@ -1298,7 +1299,9 @@ class _CodexResponseAssembler:
         self.saw_terminal = True
         resp_obj = _event_field(event, "response")
         if resp_obj is not None:
-            self.terminal_usage, self.terminal_response_id = _event_field(resp_obj, "usage"), _event_field(resp_obj, "id")
+            # Some Responses-compatible servers put usage on the event itself, beside its ``response``.
+            self.terminal_usage = first_counted_usage(_event_field(resp_obj, "usage"), _event_field(event, "usage"))
+            self.terminal_response_id = _event_field(resp_obj, "id")
             self.terminal_service_tier = _event_field(resp_obj, "service_tier")
             rstatus = _event_field(resp_obj, "status")
             if isinstance(rstatus, str):

@@ -56,6 +56,7 @@ from agent.codex_headers import (
 from agent.backend_identity import FailureScope, _failed_backend_skip, _fallback_lane, client_credential, credential_fingerprint, entry_credential
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.usage_pricing import has_chat_usage_counts, hoist_choice_usage
 from hermes_cli.timeouts import FloorTimeout
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
@@ -6450,9 +6451,7 @@ def _validate_llm_response(
 
     Also the single aux-usage accounting chokepoint: every successful non-streaming response
     passes here exactly once; *provider*/*base_url* are optional hints. Async callers
-    await this off-loop because accounting may commit through synchronous worker RPC.
-
-    See #7264.
+    await this off-loop because accounting may commit through synchronous worker RPC. See #7264.
     Recording is best-effort and never affects validation. *provider*/*base_url* are optional accounting
     hints — fallback-path calls omit them and the row keeps the model (read from the response itself) with
     an empty route. See #23270. *client* produced *response*; only its credential's cost lookup reads it.
@@ -6461,7 +6460,7 @@ def _validate_llm_response(
         raise RuntimeError(
             f"Auxiliary {task or 'call'}: LLM returned None response"
         )
-    response = _unwrap_data_envelope(response, task)
+    response = hoist_choice_usage(_unwrap_data_envelope(response, task))
     from agent.aux_accounting import ServingCredential, record_aux_usage
     record_aux_usage(response, task, provider=provider, base_url=base_url, serving=ServingCredential.of(client))
     # Adapter SimpleNamespace responses are fine — they have .choices[0].message.
@@ -6911,8 +6910,8 @@ class _ChatStreamAccumulator:
         self._check_deadlines()
         self.resp_id = getattr(chunk, "id", None) or self.resp_id
         self.resp_model = getattr(chunk, "model", None) or self.resp_model
-        chunk_usage = getattr(chunk, "usage", None)
-        if chunk_usage:
+        chunk_usage = getattr(hoist_choice_usage(chunk), "usage", None)
+        if chunk_usage and (self.usage is None or has_chat_usage_counts(chunk_usage)):  # {} never replaces counts
             self.usage = chunk_usage
         if progress is not None:
             # llama-server is still reading the prompt: new tokens read keep the compression fence

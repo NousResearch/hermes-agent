@@ -70,14 +70,20 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
     return value
 
 
-def expand_paste_references(text: str | None) -> str:
-    """Expand [Pasted text #N -> file] placeholders into file contents."""
+COMPOSER_PASTES: set[str] = set()  # the placeholders this process's composer made
+
+
+def expand_paste_references(text: str | None, *, composer_only: bool = True) -> str:
+    """Expand [Pasted text #N -> file] placeholders into file contents. ``composer_only`` leaves text that
+    merely looks like one (a copied transcript, a typed path) as it is."""
     from cli import logger
     if not isinstance(text, str) or "[Pasted text #" not in text:
         return text or ""
     paste_ref_re = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
 
     def _expand_ref(match):
+        if composer_only and match.group(0) not in COMPOSER_PASTES:
+            return match.group(0)
         path = Path(match.group(1))
         # try/except rather than path.exists(): the paste file may be deleted between
         # check and read (TOCTOU), silently dropping the input.
@@ -257,7 +263,7 @@ class CLIStreamMixin:
         return "\n".join(preview_lines)
 
     def _expand_paste_references(self, text: str | None) -> str:
-        return expand_paste_references(text)
+        return expand_paste_references(text, composer_only=False)
 
     def _print_user_message_preview(self, user_input: str) -> None:
         """Render a user message using the normal chat scrollback style."""

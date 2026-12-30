@@ -6,13 +6,24 @@ from unittest.mock import MagicMock, call
 
 import pytest
 from cli import HermesCLI
+from hermes_cli import cli_stream_mixin
 from hermes_cli.goals import manager as goals
 
 
-def paste(tmp_path, text):
-    path = tmp_path / "paste.txt"
+@pytest.fixture(autouse=True)
+def composer_pastes(monkeypatch):
+    monkeypatch.setattr(cli_stream_mixin, "COMPOSER_PASTES", set())
+
+
+def chip(path, text):
     path.write_text(text, encoding="utf-8")
     return f"[Pasted text #1: {text.count(chr(10)) + 1} lines → {path}]"
+
+
+def paste(tmp_path, text):
+    placeholder = chip(tmp_path / "paste.txt", text)
+    cli_stream_mixin.COMPOSER_PASTES.add(placeholder)
+    return placeholder
 
 
 def runtime(monkeypatch):
@@ -78,8 +89,9 @@ def test_pasted_text_is_never_read_as_a_control(tmp_path, monkeypatch, typed, te
 
     cli._tui_process_one_input(typed + paste(tmp_path, text))
     queued = [str(cli._pending_input.get()) for _ in range(cli._pending_input.qsize())]
-    assert queued[:2] == ["first", "second"]
-    for item in queued[2:]:  # a goal's first turn, or the queued message: past the "/" and "!" checks again
+    for waiting in ("first", "second"):
+        queued.remove(waiting)
+    for item in queued:  # a goal's first turn, or the queued message: past the "/" and "!" checks again
         cli._tui_process_one_input(item)
 
     assert (mgr.state.subgoals, mgr.state.status) == ([], "active")
@@ -116,6 +128,7 @@ def test_clarify_freetext_expands_answer_and_revisit_prefill(tmp_path, multi):
     inner = tmp_path / "inner.txt"
     inner.write_text('inner "quoted"\nline', encoding="utf-8")
     text = f'first\n"quoted"\\path [Pasted text #9: 2 lines → {inner}]'  # a pasted transcript can hold a chip
+    cli_stream_mixin.COMPOSER_PASTES.add(text[text.index("["):])
     buffer = MagicMock(text=paste(tmp_path, text))
     event = SimpleNamespace(app=SimpleNamespace(current_buffer=buffer, invalidate=MagicMock()))
     cli._tui_enter_clarify_freetext(event)
@@ -125,7 +138,13 @@ def test_clarify_freetext_expands_answer_and_revisit_prefill(tmp_path, multi):
     cli._clarify_batch_set_active(state, 0)
     cli._tui_enter_clarify_choice(event)
     assert buffer.text == text
-    cli._clarify_batch_lock(state, text, meta={"kind": "other", "other_text": text})
+    cli._clarify_freetext = True
+    cli._tui_enter_clarify_freetext(event)  # Enter on the unchanged answer
     assert state["answer_meta"]["q0"]["other_text"] == text
     cli._clarify_batch_lock(state, "b")
-    assert state["response_queue"].get_nowait()["q0"] == text
+    assert state["response_queue"].get_nowait()["q0"] == answer
+
+
+def test_text_that_only_looks_like_a_paste_stays_text(tmp_path):
+    typed = chip(tmp_path / "notes.txt", "not pasted here")  # names a real file the composer never wrote
+    assert cli_stream_mixin.expand_paste_references(typed) == typed

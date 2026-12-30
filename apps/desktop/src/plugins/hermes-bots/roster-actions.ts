@@ -169,6 +169,42 @@ async function observeLiveRead(bot: RosterRow, chat: CanonicalSession) {
   }
 }
 
+// The last backend read state seen per bot. Each new one is applied once, so a
+// roster page older than a turn this window lit cannot clear it, and a page from
+// before this window's own read cannot light it again.
+const backendReads = new Map<string, string>()
+
+/** Backend read state is shared by every device. A new read that covers the tip
+ *  retires this window's dot (read elsewhere); a new unread lights it while the
+ *  chat is not on screen (a reply landed while this device was away). Older
+ *  gateways send no watermark and are left to the activity poll. */
+function reconcileBackendRead(bot: RosterRow, chat: CanonicalSession) {
+  if (!chat.id) {
+    return
+  }
+
+  const key = botUnreadKey(bot)
+  const state = JSON.stringify([chat.resolved_id || chat.id, chat.last_read_at, chat.unread === true, chat.message_count])
+  if (backendReads.get(key) === state) {
+    return
+  }
+
+  backendReads.set(key, state)
+  if (chat.unread === true) {
+    if (!isActivityOnScreen(bot, chat, true)) {
+      // Keyed like the activity poll's mark (notifyActivity), so one ack clears both.
+      const connection = botUnreadConnection(bot)
+      if (connection) {
+        markSessionUnreadFinished(chat.id, botUnreadProfile(bot), connection)
+      } else {
+        markSessionUnreadFinished(chat.resolved_id || chat.id, botUnreadProfile(bot))
+      }
+    }
+  } else if ((chat.last_read_at ?? 0) > 0) {
+    ackBotCanonicalIds(bot, [chat.id, chat.resolved_id])
+  }
+}
+
 /** A tab can focus the resolved tip without a roster click. Retire the
  * stable root marker only when both the session and its owner match. */
 export function bindRosterReads() {
@@ -240,9 +276,11 @@ export function bindRosterReads() {
       if (bot.canonical_session === null) {
         known.delete(key)
         liveTurns.delete(key)
+        backendReads.delete(key)
       } else if (bot.canonical_session?.id) {
         const { id, resolved_id } = bot.canonical_session
         known.set(key, { id, resolved_id })
+        reconcileBackendRead(bot, bot.canonical_session)
       }
     }
     acknowledge()
@@ -266,6 +304,7 @@ export function bindRosterReads() {
     confirming.clear()
     liveTurns.clear()
     readRevision.clear()
+    backendReads.clear()
     setBotChatUnreadOwners([])
   }
 }

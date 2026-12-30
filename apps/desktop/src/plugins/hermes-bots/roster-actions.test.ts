@@ -18,11 +18,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
+const { ackMock, hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
   let focused = ''
   let focusedOwner: { connectionId: string; profile: string } | null = null
 
   return {
+    ackMock: vi.fn(),
     hostMock: {
       notify: vi.fn(),
       request: vi.fn(),
@@ -32,7 +33,7 @@ const { hostMock, markUnreadMock, storageMock } = vi.hoisted(() => {
       },
       state: {
         busy: { get: () => false },
-        connectionId: { get: () => 'local' },
+        connectionId: { get: () => 'local', listen: () => () => {} },
         focusedSessionOwner: { get: () => focusedOwner },
         focusedStoredSessionId: { get: () => focused },
         profile: { get: () => 'default' }
@@ -47,14 +48,16 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { atom } = await import('nanostores')
 
   return {
-    ackStoredSessionId: vi.fn(),
+    ackStoredSessionId: ackMock,
     atom,
     haptic: vi.fn(),
     host: hostMock,
     markSessionUnreadFinished: markUnreadMock,
     queryClient: { invalidateQueries: vi.fn() },
+    setBotChatUnreadOwners: vi.fn(),
     useQuery: vi.fn(),
-    useValue: vi.fn()
+    useValue: vi.fn(),
+    waitForBotChatReply: vi.fn(async () => true)
   }
 })
 
@@ -102,6 +105,56 @@ async function loadActions() {
 beforeEach(() => {
   vi.clearAllMocks()
   hostMock.setFocused('')
+})
+
+describe('backend read state shared across devices', () => {
+  const hub = (canonical: Record<string, unknown>) =>
+    ({ canonical_session: { id: 'hub-chat', ...canonical }, name: 'hub' }) as RosterRow
+
+  it('retires the local dot when the gateway says another device read the chat', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+    const stop = bindRosterReads()
+    $lastRoster.set([hub({ last_active: 100, last_read_at: 120, message_count: 2, unread: false })])
+
+    expect(ackMock).toHaveBeenCalledWith('hub-chat', 'hub')
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('lights the dot for a reply that landed while this device was away, once per backend state', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+
+    const stop = bindRosterReads()
+    const unread = hub({ last_active: 200, last_read_at: 120, message_count: 4, unread: true })
+    $lastRoster.set([unread])
+    expect(markUnreadMock).toHaveBeenCalledWith('hub-chat', 'hub')
+
+    // The user reads it here; a page from before that read must not light it again.
+    $lastRoster.set([{ ...unread }])
+    expect(markUnreadMock).toHaveBeenCalledTimes(1)
+
+    $lastRoster.set([hub({ last_active: 260, last_read_at: 120, message_count: 6, unread: true })])
+    expect(markUnreadMock).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('does not light the chat on screen, nor one marked by an older gateway without a watermark', async () => {
+    const { bindRosterReads } = await loadActions()
+    const { $lastRoster } = await import('./data')
+
+    hostMock.setFocused('hub-chat', { connectionId: 'local', profile: 'hub' })
+    const stop = bindRosterReads()
+    $lastRoster.set([
+      { ...hub({ last_active: 200, last_read_at: 120, message_count: 4, unread: true }), connectionId: 'local' } as RosterRow
+    ])
+    hostMock.setFocused('')
+    $lastRoster.set([hub({ last_active: 300, message_count: 8 })])
+
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    stop()
+  })
 })
 
 describe('the first poll only seeds watermarks', () => {

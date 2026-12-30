@@ -1125,9 +1125,10 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
             with cache_lock:
                 snapshot = dict(merge_cache)
             merged = _worktree_commits_merged_verdict(str(entry), timeout=30, cache=snapshot)
-            if merged is not True:
+            if merged is not True and _worktree_branch_pr_merged(str(entry), timeout=15, cache=snapshot):
                 # Rebase-merge escape hatch: cherry misses changed patch-ids, GitHub knows.
-                merged = _worktree_branch_pr_merged(str(entry), timeout=15, cache=snapshot)
+                # A negative lookup must not overwrite an unknown (None) local verdict.
+                merged = True
             with cache_lock:
                 merge_cache.update(snapshot)
             if merged is None:
@@ -1176,6 +1177,32 @@ def removal_blocked(path: str) -> Optional[tuple[str, str]]:
     return removal_blocker(path)
 
 
+def _reap_proof_stale(entry: str, verdict: str, repo_root: str) -> Optional[str]:
+    """Why a planned clean reap may no longer proceed, or None if its proof is current.
+
+    Revalidates the original authority at the effect boundary: exact origin HEAD
+    equality for reap-keep-branch, otherwise a resolvable baseline with HEAD still
+    reachable or confirmed merged (patch-equivalent, or a merged PR for this HEAD).
+    Unknown comparison evidence always preserves. Shared by the sweep recheck and
+    the classic reaper so every destructive consumer gets the same proof.
+    """
+    if verdict == "reap-keep-branch" and _worktree_branch_pushed_exact(
+            entry, _fetch_remote_branch_heads(repo_root, timeout=10), timeout=10):
+        return None
+    if _worktree_baseline_unknown(entry):
+        return "no comparison baseline"
+    unpushed = _worktree_unpushed_verdict(entry, timeout=10)
+    if unpushed is None:
+        return "comparison unavailable"
+    if unpushed:
+        merged = _worktree_commits_merged_verdict(entry, timeout=30)
+        if merged is not True and _worktree_branch_pr_merged(entry, timeout=15):
+            merged = True
+        if merged is not True:
+            return "unpushed commits at recheck"
+    return None
+
+
 def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: float) -> tuple[list, set]:
     """Phase 3, serial unlock / remove / branch -D -> ``(preserved_stale, kept_branches)``.
 
@@ -1201,6 +1228,12 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
         if pinned := pinned_now(str(entry)):  # a continue pinned it after the plan was made
             logger.info("Keeping worktree %s: %s", entry.name, pinned)
             continue
+        if verdict in ("reap", "reap-keep-branch"):
+            # Fresh proof at the shared destructive consumer: a verdict from
+            # classification time is not authorization to remove changed work.
+            if why_stale := _reap_proof_stale(str(entry), verdict, repo_root):
+                logger.info("Keeping worktree %s: %s", entry.name, why_stale)
+                continue
 
         if lock_state == "dead":
             _git_quiet(["worktree", "unlock", str(entry)], repo_root,
@@ -1221,11 +1254,13 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
             elif branch and (guarded := workspace_git(repo_root)) is not None:
                 git, env = guarded
                 # Unattended sweep: the repository's reference-transaction hooks must not run.
-                if branch_oid:
-                    _git(["update-ref", "-d", f"refs/heads/{branch}", branch_oid], repo_root,
-                         stdin=subprocess.DEVNULL, env=env, executable=git)
-                else:
-                    _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env, executable=git)
+                # Missing receipt or a refused CAS keeps the branch: never delete
+                # whatever object the ref happens to point at now.
+                deleted = bool(branch_oid) and _git(
+                    ["update-ref", "-d", f"refs/heads/{branch}", branch_oid], repo_root,
+                    stdin=subprocess.DEVNULL, env=env, executable=git).returncode == 0
+                if not deleted:
+                    kept_branches.add(branch)
             logger.debug("Pruned stale worktree: %s (force=%s)", entry.name, force)
         except Exception as e:
             logger.debug("Failed to prune worktree %s: %s", entry.name, e)

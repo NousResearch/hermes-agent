@@ -556,3 +556,87 @@ def test_sweep_preserves_tree_when_comparison_reads_fail(tmp_path, monkeypatch):
     worktree_sweep.run_sweep(str(repo), 24, settings)
     assert wt.exists()
     assert _git(["rev-parse", "--verify", "-q", "refs/heads/hermes/hermes-unknown"], repo)
+
+
+@pytest.mark.parametrize("fail_seam", ["rev-list", "cherry"])
+def test_sweep_preserves_tree_when_second_comparison_read_fails(tmp_path, monkeypatch, fail_seam):
+    """Each comparison read is isolated: failing only rev-list or only cherry
+    (with the first log succeeding) is unknown, not confirmed-unpushed, so the
+    tree is preserved instead of archive-removed on a guessed verdict."""
+    from hermes_cli import worktree_sweep
+
+    repo = tmp_path / "local"
+    _git(["init", "-q", "-b", "main", str(repo)], tmp_path)
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    _git(["add", "-A"], repo)
+    _git(["commit", "-qm", "init"], repo)
+    wt = repo / ".worktrees" / "hermes-split"
+    _git(["worktree", "add", "-q", "-b", "hermes/hermes-split", str(wt), "HEAD"], repo)
+    (wt / "feature.py").write_text("unique\n", encoding="utf-8")
+    _git(["add", "feature.py"], wt)
+    _git(["commit", "-qm", "wip"], wt)
+    _idle(wt, 100)
+
+    if fail_seam == "rev-list":
+        real_git_out = worktree_ops._git_out
+
+        def failing_git_out(args, cwd, timeout=10, **kwargs):
+            if args[:1] == ["rev-list"]:
+                return None
+            return real_git_out(args, cwd, timeout=timeout, **kwargs)
+
+        monkeypatch.setattr(worktree_ops, "_git_out", failing_git_out)
+    else:
+        real_git = worktree_ops._git
+
+        def failing_git(args, cwd, timeout=10, **kwargs):
+            if args[:1] == ["cherry"]:
+                return subprocess.CompletedProcess(args, 1, "", "cherry failed")
+            return real_git(args, cwd, timeout=timeout, **kwargs)
+
+        monkeypatch.setattr(worktree_ops, "_git", failing_git)
+
+    settings = worktree_sweep.sweep_settings()
+    decisions = {
+        d.name: d
+        for d in worktree_sweep.plan_sweep(str(repo), settings=settings)
+    }
+    assert decisions["hermes-split"].action.startswith("keep-")
+
+    worktree_sweep.run_sweep(str(repo), 24, settings)
+    assert wt.exists()
+    assert _git(["rev-parse", "--verify", "-q", "refs/heads/hermes/hermes-split"], repo)
+
+
+def test_archive_then_remove_baseline_gate_is_unattended_only(tmp_path):
+    """The post-capture no-baseline veto scopes to unattended sweep removal:
+    a deliberate archive (session exit / finished child) still removes the tree
+    after capture even when no comparison baseline exists."""
+    from hermes_cli import worktree_sweep
+
+    repo = tmp_path / "notrunk"
+    _git(["init", "-q", "-b", "feature", str(repo)], tmp_path)
+    (repo / ".gitignore").write_text(".worktrees/\n", encoding="utf-8")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    _git(["add", "-A"], repo)
+    _git(["commit", "-qm", "init"], repo)
+    wt = repo / ".worktrees" / "hermes-notrunk"
+    _git(["worktree", "add", "-q", "-b", "hermes/hermes-notrunk", str(wt), "HEAD"], repo)
+    (wt / "feature.py").write_text("unique\n", encoding="utf-8")
+    _git(["add", "feature.py"], wt)
+    _git(["commit", "-qm", "wip"], wt)
+    _git(["checkout", "-q", "--detach", "HEAD"], repo)
+    _git(["branch", "-D", "feature"], repo)
+    _idle(wt, 100)
+
+    settings = worktree_sweep.sweep_settings()
+    _ref, _kept, removed, _why = worktree_sweep.archive_then_remove(
+        str(repo), str(wt), reason="test", max_untracked_mb=settings["archive_max_file_mb"],
+        unlock=False, unattended=True)
+    assert not removed and wt.exists()
+
+    _ref, _kept, removed, _why = worktree_sweep.archive_then_remove(
+        str(repo), str(wt), reason="test", max_untracked_mb=settings["archive_max_file_mb"],
+        unlock=False, unattended=False)
+    assert removed and not wt.exists()

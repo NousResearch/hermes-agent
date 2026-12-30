@@ -370,7 +370,7 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     also keeps a tree a resumable subagent pinned while the snapshot ran (``pinned_now``).
     """
     from hermes_cli.worktree_archive import snapshot_worktree
-    from hermes_cli.worktree_ops import _git, _git_out, _git_quiet, _worktree_baseline_unknown, release_lsp_clients
+    from hermes_cli.worktree_ops import _git, _git_quiet, _worktree_baseline_unknown, release_lsp_clients
     from hermes_cli.worktree_retention import removal_blocker
     from hermes_cli._subprocess_compat import workspace_git
     started = time.time()
@@ -381,9 +381,11 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     if busy:
         logger.warning("Archived %s to %s but keeping it: %s", path, arc.ref, busy)
         return arc.ref, None, False, busy
-    if _worktree_baseline_unknown(path):
-        # The basis for automatic removal vanished while the snapshot ran (or the
-        # comparison is unreadable now): keep the live tree; the archive may remain.
+    if unattended and _worktree_baseline_unknown(path):
+        # Unattended sweep only: the basis for automatic removal vanished while the
+        # snapshot ran (or the comparison is unreadable now): keep the live tree;
+        # the archive may remain. Deliberate archive intent (session exit, finished
+        # child) carries its own independent receipt and is not vetoed here.
         logger.warning("Archived %s to %s but keeping it: no comparison baseline", path, arc.ref)
         return arc.ref, None, False, "no comparison baseline"
     release_lsp_clients(path)
@@ -404,14 +406,16 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     git, env = workspace_git(repo_root) or (None, None)  # `branch -D` runs the repository's configured hooks
     if env is None or _branch_published(repo_root, branch, heads):
         return arc.ref, branch, True, None
-    expected_oid = _git_out(["rev-parse", "--verify", f"refs/heads/{branch}"], repo_root, timeout=5)
-    if expected_oid:
-        # Fence on the observed OID: refuse to delete a branch that moved since capture.
-        _git(["update-ref", "-d", f"refs/heads/{branch}", expected_oid], repo_root,
-             stdin=subprocess.DEVNULL, env=env, executable=git)
-    else:
-        _git(["branch", "-D", branch], repo_root, stdin=subprocess.DEVNULL, env=env, executable=git)
-    return arc.ref, None, True, None
+    # Fence on the HEAD actually captured in the archive receipt: a branch that
+    # advanced past it was never archived, so a refused CAS (or a missing receipt)
+    # keeps the branch instead of deleting whatever it points at now.
+    expected_oid = arc.meta.get("head")
+    deleted = bool(expected_oid) and _git(
+        ["update-ref", "-d", f"refs/heads/{branch}", expected_oid], repo_root,
+        stdin=subprocess.DEVNULL, env=env, executable=git).returncode == 0
+    if deleted:
+        return arc.ref, None, True, None
+    return arc.ref, branch, True, None
 
 
 def pinned_now(path: str) -> Optional[str]:
@@ -446,15 +450,9 @@ def _recheck(repo_root: str, d: Decision) -> tuple[Optional[str], Optional[str]]
             ops._worktree_baseline_unknown(d.path):
         return "no comparison baseline", lock_state
     if d.action != "archive-remove" and d.verdict in ("reap", "reap-keep-branch"):
-        # Re-prove the clean-reap basis at execution time: the baseline may have
-        # been deleted/rewound, or the tree may have gained commits, since planning.
-        if ops._worktree_baseline_unknown(d.path):
-            return "no comparison baseline", lock_state
-        unpushed = ops._worktree_unpushed_verdict(d.path, timeout=10)
-        if unpushed is None:
-            return "comparison unavailable", lock_state
-        if unpushed and not ops._worktree_commits_all_merged_upstream(d.path, timeout=30):
-            return "unpushed commits at recheck", lock_state
+        # Re-prove the clean-reap basis at execution time (shared with the classic reaper).
+        if why := ops._reap_proof_stale(d.path, d.verdict, repo_root):
+            return why, lock_state
     return None, lock_state
 
 

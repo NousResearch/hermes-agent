@@ -460,6 +460,20 @@ def _slot_request_headers(runtime: dict[str, Any], agent: Any = None) -> dict[st
                         model=str(runtime.get("model") or ""), user_initiated=True, scope=agent)
 
 
+def _reference_deadline(reference_timeout: float | None) -> float | None:
+    """Absolute ``time.monotonic()`` wall-clock deadline of one advisor call (#173219).
+
+    The timeout alone only bounds silence: a slow advisor that keeps streaming runs to
+    ``max(600, 4 × timeout)``. ``None`` inherits ``auxiliary.moa_reference.timeout``; a stricter
+    outer host deadline always wins, so an advisor never extends its caller's budget.
+    """
+    from agent.auxiliary_client import _current_aux_stream_deadline, _get_task_timeout
+
+    timeout = _get_task_timeout("moa_reference") if reference_timeout is None else reference_timeout
+    own = time.monotonic() + timeout if 0 < timeout < float("inf") else None
+    return min((d for d in (own, _current_aux_stream_deadline()) if d is not None), default=None)
+
+
 def _run_reference(
     slot: dict[str, Any], ref_messages: list[dict[str, Any]], *, temperature: float | None = None,
     max_tokens: int | None = None, reference_timeout: float | None = None, context_length_cache: Any = None,
@@ -490,17 +504,12 @@ def _run_reference(
         # Providers may gate premium models on request attribution; MoA fan-out serves the
         # user's current turn, so mirror the main agent's user-initiated request headers.
         initiator_headers = _slot_request_headers(runtime, agent)
-        if agent is not None:
-            from agent.auxiliary_client import aux_progress_hook
+        from agent.auxiliary_client import aux_progress_hook, aux_stream_deadline
 
-            with aux_progress_hook(_reference_liveness_hook(agent, label)):
-                response = call_llm(
-                    task="moa_reference", messages=trimmed, temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                    extra_headers=initiator_headers, **_call_runtime(runtime),
-                )
-        else:
+        # Always install the hook (a no-op without an agent): it makes the call stream, and only a
+        # consumed stream can be cut at the wall-clock deadline.
+        with (aux_progress_hook(_reference_liveness_hook(agent, label)),
+              aux_stream_deadline(_reference_deadline(reference_timeout))):
             response = call_llm(
                 task="moa_reference", messages=trimmed, temperature=temperature,
                 max_tokens=max_tokens,
@@ -683,8 +692,15 @@ def _run_references_parallel(
     total = len(reference_models)
     results: list[tuple[str, str, Any] | None] = [None] * total
     futures: dict[Any, int] = {}
-    # Propagate the turn's contextvars (approval callbacks, Nous conversation tag).
+    # Propagate the turn's contextvars (approval callbacks, Nous conversation tag) and the
+    # caller's thread-local host deadline, which does not cross into pool workers.
+    from agent.auxiliary_client import _aux_stream_deadline, aux_stream_deadline
     from tools.context import propagate_context_to_thread
+    outer_deadline = getattr(_aux_stream_deadline, "value", None)
+
+    def run_reference(*args: Any, **kwargs: Any) -> tuple[str, str, Any]:
+        with aux_stream_deadline(outer_deadline):
+            return _run_reference(*args, **kwargs)
     completed = 0
     executor = ThreadPoolExecutor(max_workers=min(_MAX_REFERENCE_WORKERS, total))
     interrupted = False
@@ -715,7 +731,7 @@ def _run_references_parallel(
                 continue
             futures[
                 executor.submit(
-                    propagate_context_to_thread(_run_reference),
+                    propagate_context_to_thread(run_reference),
                     slot,
                     ref_messages,
                     temperature=temperature,

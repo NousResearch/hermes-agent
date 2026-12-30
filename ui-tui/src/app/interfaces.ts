@@ -441,7 +441,8 @@ export interface ComposerActions {
   handleTextPaste: (event: PasteEvent) => MaybePromise<ComposerPasteResult | null>
   openEditor: () => Promise<void>
   prependQueue: (item: QueueItem, destination?: SubmissionDestination) => void
-  pushHistory: (text: string) => void
+  /** Returns the entry's lasting position. */
+  pushHistory: (text: string) => number | undefined
   /** Put a submitted draft (text with chips + their tokens) back into the same session's empty
    *  composer; false when the session changed or the composer is in use. */
   restoreDraft: (display: string, tokens: readonly ComposerToken[], destination: SubmissionDestination) => boolean
@@ -467,6 +468,8 @@ export interface ComposerRefs {
   inputGeneration: MutableRefObject<number>
   deferRestoreSubmit: MutableRefObject<null | ((value: string) => boolean)>
   historyDraftRef: MutableRefObject<string>
+  /** The chips of the draft `historyDraftRef` holds while history is browsed, and the chat it was written in. */
+  historyDraftTokensRef: MutableRefObject<{ sid: null | string; tokens: ComposerToken[] }>
   historyRef: MutableRefObject<string[]>
   queueEditRef: MutableRefObject<null | number>
   queueRef: MutableRefObject<QueueItem[]>

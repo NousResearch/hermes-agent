@@ -9,6 +9,8 @@ const dir = process.env.HERMES_HOME ?? join(homedir(), '.hermes')
 const file = join(dir, '.hermes_history')
 
 let cache: string[] | null = null
+// Oldest entries trimmed off by `append`, so a position still names the same prompt after a trim.
+let dropped = 0
 
 export function load() {
   if (cache) {
@@ -46,23 +48,27 @@ export function load() {
   return cache
 }
 
-export function append(line: string) {
+/** The lasting position of the prompt at `index` of `load()`. */
+export const position = (index: number) => dropped + index
+
+/** Adds a prompt (the same one twice in a row stays one entry) and returns its lasting position. */
+export function append(line: string): number | undefined {
   const trimmed = line.trim()
 
   if (!trimmed) {
-    return
+    return undefined
   }
 
   const items = load()
 
   if (items.at(-1) === trimmed) {
-    return
+    return position(items.length - 1)
   }
 
   items.push(trimmed)
 
   if (items.length > MAX) {
-    items.splice(0, items.length - MAX)
+    dropped += items.splice(0, items.length - MAX).length
   }
 
   try {
@@ -81,4 +87,6 @@ export function append(line: string) {
   } catch {
     void 0
   }
+
+  return position(items.length - 1)
 }

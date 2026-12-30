@@ -4,6 +4,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { isServerQueued } from '../app/pendingBubbles.js'
+import { bindSentDraft } from '../app/stoppedDraft.js'
 import { captureDestination, type SubmissionDestination } from '../app/submissionDestination.js'
 import { $uiState, getUiState, patchUiState } from '../app/uiStore.js'
 import { t } from '../i18n/runtime.js'
@@ -327,10 +328,13 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
       const owner = pendingInputOwner(destination ?? captureDestination())
       const queue = getQueue(owner)
 
+      const submissionId = randomUUID()
+      bindSentDraft(submissionId, attachments)
+
       const item: QueueItem = {
         ...queueItem(text, display),
         ...(attachments?.length ? { attachments } : {}),
-        submissionId: randomUUID(),
+        submissionId,
         destination: owner,
         createdAt: nextQueueCreatedAt(queue.items.at(-1)?.createdAt)
       }

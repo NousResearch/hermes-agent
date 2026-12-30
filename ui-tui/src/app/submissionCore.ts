@@ -84,10 +84,12 @@ function beginOwnedTurn(
   displayOverride: string | undefined,
   displayText: string,
   show: boolean,
-  images: string[] = []
+  images: string[] = [],
+  submissionId?: string
 ): void {
   turnController.clearStatusTimer()
   deps.setLastUserMsg(text)
+  turnController.startedOn(submissionId ? [submissionId] : [])
 
   if (show) {
     const shown = displayOverride || displayText
@@ -405,7 +407,7 @@ export function submitPrompt(
     if (ownsTurn()) {
       const images = (opts.queueItem?.attachments ?? opts.attachments ?? []).map(attachment => attachment.path)
 
-      beginOwnedTurn(deps, text, displayOverride, displayText, show, images)
+      beginOwnedTurn(deps, text, displayOverride, displayText, show, images, opts.queueItem?.submissionId)
     }
 
     const item = opts.queueItem

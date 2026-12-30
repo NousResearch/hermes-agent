@@ -35,6 +35,7 @@ import type { ActiveTool, ActivityItem, Msg, SubagentProgress, TodoItem } from '
 import type { Notice } from './interfaces.js'
 import { resetFlowOverlays } from './overlayStore.js'
 import { pushSnapshot } from './spawnHistoryStore.js'
+import { noteTurnEnded, noteTurnStarted, noteTurnStopped } from './stoppedDraft.js'
 import { captureDestination, isCurrentDestination } from './submissionDestination.js'
 import { archiveDoneTodos, getTurnState, patchTurnState, resetTurnState } from './turnStore.js'
 import { getUiState, patchUiState } from './uiStore.js'
@@ -388,6 +389,11 @@ class TurnController {
     resetFlowOverlays()
   }
 
+  /** The running turn answers the messages sent as `submissionIds`. */
+  startedOn(submissionIds: readonly string[]) {
+    noteTurnStarted(submissionIds, getUiState().sid)
+  }
+
   // `keepBusy` holds the session busy after interrupting so a queued message
   // drains on the gateway's real settle edge (message.complete, suppressed
   // while `interrupted`) instead of racing the still-unwinding turn — the race
@@ -434,6 +440,7 @@ class TurnController {
     }
 
     this.interrupted = true
+    noteTurnStopped(getUiState().sid)
 
     this.closeReasoningSegment()
 
@@ -719,6 +726,7 @@ class TurnController {
     // (#61520), and interruptTurn, which preserves it as `partial`.
     $turnOutcome.set(errorOutcome(reason))
     this.idle()
+    noteTurnEnded(getUiState().sid)
     this.clearReasoning()
     this.clearStatusTimer()
     this.pendingSegmentTools = []
@@ -835,6 +843,7 @@ class TurnController {
     // Before idle() drops busy, so the terminal reads done/error, never a passing idle.
     $turnOutcome.set(completionOutcome(wasInterrupted, payload))
     this.idle()
+    noteTurnEnded(getUiState().sid)
     this.clearReasoning()
     this.turnTools = []
     this.persistedToolLabels.clear()

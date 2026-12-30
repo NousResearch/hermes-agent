@@ -20,6 +20,7 @@ import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
 import { isRegistrySlashCommand } from './slashOffer.js'
+import { noteSentDraft } from './stoppedDraft.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
@@ -356,12 +357,15 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const submission = prepareSubmission(full, submissionTokens)
       const toHistory = submission.text
 
+      const remember = (entry?: number) =>
+        noteSentDraft({ ...submission, entry, sid: getUiState().sid, tokens: submissionTokens })
+
       // Expanded here, before clearIn() empties the tokens the async rewind would expand against;
       // the tokens ride along so a rewind that cuts nothing restores the draft whole.
       if (sendPendingRewind({ ...submission, tokens: submissionTokens }, getUiState().sid)) {
         // The sent row shows each chip and expands it from these bodies, as an ordinary submit's does.
         stagePastes(full, submission.text, submissionTokens)
-        composerActions.pushHistory(toHistory)
+        remember(composerActions.pushHistory(toHistory))
         composerActions.clearIn()
 
         return
@@ -450,7 +454,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const unbound = !live.sid || live.gatewayConnected === false
 
       if (unbound) {
-        composerActions.pushHistory(toHistory)
+        remember(composerActions.pushHistory(toHistory))
         journaled(() => composerActions.enqueue(submission.text, submission.display, destination, submission.attachments))
 
         return
@@ -459,6 +463,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       const editIdx = composerRefs.queueEditRef.current
 
       if (editIdx !== null) {
+        remember()
         const picked = journaled(() => composerActions.takeQueue(editIdx, full))?.value
         composerActions.setQueueEdit(null)
 
@@ -492,7 +497,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         })
       }
 
-      composerActions.pushHistory(toHistory)
+      remember(composerActions.pushHistory(toHistory))
 
       if (getUiState().busy) {
         return void journaled(() =>

@@ -110,6 +110,12 @@ def test_text_file_url_loses_its_credential(export):
     "$url = 'https://api.example.test/v1?api_key=application-'.\n    $secret_value;",
     "$url = 'https://api.example.test/v1?api_key=application-'\n    . $secret_value;",
     'local url = "https://api.example.test/v1?api_key=application-" ..\n  secret_value',
+    'url = (base\n    + "/v1?u=https://api.example.test/v1?api_key=application-"\n    + secret_value)',
+    '- url: "https://api.example.test/v1?api_key=application-" + secret_value',
+    "script:\n  - node -e 'const url = \"https://api.example.test/v1?api_key=application-\"\n      + process.env.KEY;'",
+    "script:\n  - node -e 'fetch(\"https://api.example.test/v1?api_key=application-\"\n      + process.env.KEY)'",
+    '- {{ "https://api.example.test/v1?api_key=application-"\n    + secret_value }}',
+    "- node -e 'return \"https://api.example.test/v1?api_key=application-\"\n    + process.env.KEY'",
 ])
 def test_templates_and_public_parameters_stay_as_written(export, line):
     assert export({"scripts/run.txt": line + "\n"})["scripts/run.txt"] == line + "\n"
@@ -189,6 +195,9 @@ def test_what_surrounds_a_credential_stays(export, line):
     ('open "https://a.example.test/?token=abc-defghij-".\n\n$ npm install', "abc-defghij-"),
     ('  curl "https://a.example.test/?token=abc-defghij-"\n  . venv/bin/activate', "abc-defghij-"),
     ('url = ("https://a.example.test/?api_key=abc-defghij-" +\n       "&page=2")', "abc-defghij-"),
+    ('- Open "https://a.example.test/?password=correct-horse-battery-"\n  + Sign in', "correct-horse-battery-"),
+    ('  2. Open `https://a.example.test/?password=correct-horse-battery-`\n     + Login', "correct-horse-battery-"),
+    ('* **Login:** `curl https://a.example.test/?password=correct-horse-battery-`\n    + then ask Ann', "correct-horse-battery-"),
 ])
 def test_text_behind_a_value_makes_it_no_template(export, line, value):
     assert export({"notes.txt": line + "\n"})["notes.txt"] == line.replace(value, "***") + "\n"

@@ -109,6 +109,9 @@ _JOINED_PREFIX_RE = re.compile(r"[A-Za-z]+\d{0,2}(?:[-_.:][A-Za-z]+\d{0,2})*(?:[
 # line a ``.`` joins only a ``$variable``: it also ends a sentence, and ``pip install … .`` names a directory.
 _JOIN_RE = re.compile(r"[\"'`](?:[ \t]*(?:\+|\.\.?)[ \t]*[A-Za-z_$(]|[\"']?\$"
                       r"|[ \t]*(?:\n[ \t]+)?(?:(?:\+|\.\.)\s*[A-Za-z_$(]|\.\s*\$\S))")
+# A list item with only prose and one opening quote before the URL: an indented ``+`` line below it is its sub-item.
+# With any other character (``=``, ``(``, ``{{``, a second quote) it is a YAML entry that holds a script's code.
+_LIST_ITEM_RE = re.compile(r"\s*(?:[-*]|\d+[.)])\s[\w\s.,:?*-]*[\"'`][\w\s.,:?*-]*\Z")
 _REPLACED_WORD_RE = re.compile(r"\.replace(?:All)?\(\s*([\"'`])([^\"'`\n]+)\1\s*,(?!\s*[\"'])")  # by a variable
 _PAGE_PARAM_RE = re.compile(r"(?:next|prev|previous)?[_-]?page[_-]?token|continuation[_-]?token", re.IGNORECASE)
 
@@ -136,13 +139,15 @@ def _url_value_end(text: str, start: int, end: int, lead: str) -> int:
     return end
 
 
-def _is_url_template(text: str, start: int, end: int, bare: str, replaced: set[str]) -> bool:
-    """Whether a script or the reader completes the value at *start*, which is *bare* without Markdown bold."""
+def _is_url_template(text: str, start: int, end: int, bare: str, replaced: set[str], lead: str) -> bool:
+    """Whether a script or the reader completes the value at *start*, which is *bare* without Markdown bold,
+    in a URL that follows *lead* on its line."""
     value, word = text[start:end], bare.rstrip(".")
     brace = _FIELD_START_RE.search(value)
+    join = _JOINED_PREFIX_RE.fullmatch(value) and _JOIN_RE.match(text, end)
     return bool(value in replaced or _URL_TEMPLATE_RE.search(word) or _PLACEHOLDER_RE.fullmatch(word)
                 or (brace and _FIELD_RE.match(text, start + brace.end() - 1))
-                or (_JOINED_PREFIX_RE.fullmatch(value) and _JOIN_RE.match(text, end)))
+                or (join and not ("\n" in join[0] and _LIST_ITEM_RE.match(lead))))
 
 
 def _mask_url_params(text: str) -> str:
@@ -165,7 +170,7 @@ def _mask_url_params(text: str) -> str:
             value = text[start:position].rstrip(":")  # a YAML key's colon stays
             bare = re.sub(r"(?<!\*)\*+[.!?]*\Z", "", value)  # the end of Markdown bold stays
             if (len(value) < 8 or not bare or not _is_sensitive_url_param(param[2])
-                    or _PAGE_PARAM_RE.fullmatch(param[2]) or _is_url_template(text, start, start + len(value), bare, replaced)):
+                    or _PAGE_PARAM_RE.fullmatch(param[2]) or _is_url_template(text, start, start + len(value), bare, replaced, lead)):
                 continue
             parts += [text[done:start], "***"]
             done = start + len(bare)

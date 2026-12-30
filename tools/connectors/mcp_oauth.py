@@ -12,7 +12,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from hermes_constants import get_hermes_home
@@ -352,13 +352,21 @@ def _pinned_redirect_uri(cfg: dict) -> str:
     return f"http://{host}:{oauth['redirect_port']}/callback"
 
 
-def choose_callback_receiver(flow, cfg: dict, client_redirect_uri: Optional[str] = None):
-    """Set the redirect consumed by the SDK and return the optional backend HTTP receiver."""
+def choose_callback_receiver(
+    flow, cfg: dict, client_redirect_uri: Optional[str] = None, public_base: Optional[str] = None,
+):
+    """Set the redirect consumed by the SDK and return the optional backend HTTP receiver.
+
+    ``public_base`` is this gateway's own configured public address; its callback route receives the redirect."""
     if _pinned_loopback(cfg):
         flow.redirect_uri = _pinned_redirect_uri(cfg)
         return None
     if client_redirect_uri is not None:
         flow.redirect_uri = _validate_client_redirect_uri(client_redirect_uri)
+        return None
+    if public_base:
+        flow.redirect_uri = (cfg.get("oauth") or {}).get("redirect_uri") or (
+            f"{public_base}/api/mcp/oauth/callback/{quote(flow.server_name, safe='')}")
         return None
     httpd = _start_loopback_receiver(flow)
     flow.redirect_uri = f"http://127.0.0.1:{httpd.server_address[1]}/callback"
@@ -396,6 +404,7 @@ def start(
     server_name: str, *, url_timeout: float = URL_TIMEOUT_SECONDS,
     client_redirect_uri: Optional[str] = None, cfg: Optional[dict] = None,
     env: Optional[dict[str, str]] = None, on_commit: Optional[Callable[[], None]] = None,
+    public_base: Optional[str] = None,
 ) -> OAuthAttempt:
     """Start a card OAuth flow and wait until its authorization URL is published.
 
@@ -422,7 +431,7 @@ def start(
         _ACTIVE[(hermes_home, server_name)] = flow
     if older is not None and not older.worker_done:
         cancel_attempt(older)
-    httpd = choose_callback_receiver(flow, cfg, client_redirect_uri)
+    httpd = choose_callback_receiver(flow, cfg, client_redirect_uri, public_base)
     mcp_oauth_sessions.register_flow(flow, httpd=httpd)
     threading.Thread(
         target=run_worker, args=(hermes_home, server_name, cfg, False),
@@ -438,7 +447,7 @@ def start(
         if snapshot.get("authorization_url"):
             return OAuthAttempt(
                 auth_url=snapshot["authorization_url"], flow=flow,
-                detail=_ssh_detail(flow.redirect_uri) if client_redirect_uri is None else "")
+                detail=_ssh_detail(flow.redirect_uri) if client_redirect_uri is None and not public_base else "")
         if snapshot.get("status") == "error":
             raise _OAuthFlowError(
                 snapshot.get("error") or "the OAuth flow failed before authorization",

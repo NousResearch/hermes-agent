@@ -377,6 +377,9 @@ async def mcp_oauth_callback(
         ]
     flow = next((c for c in candidates if c.state_matches(state)), None)
     if flow is None:
+        from tui_gateway.mcp_oauth_sessions import pending_flow_by_state  # health: allow PLC0415 -- as the other MCP routes
+        flow = pending_flow_by_state(server_name, state)
+    if flow is None:
         return HTMLResponse(
             render_oauth_callback_page(
                 heading="Sign-in link expired.",

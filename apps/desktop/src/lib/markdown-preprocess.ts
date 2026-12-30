@@ -85,12 +85,14 @@ const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // owned spans at odd indices.
 const LINK_LABEL_BODY = String.raw`(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*`
 const LINK_LABEL = String.raw`\[${LINK_LABEL_BODY}\]`
+const LINK_DESTINATION = String.raw`\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`
+const LINK_DEFINITION = String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`
 
 const MARKDOWN_LINK_SPLIT_RE = new RegExp(
   `(${[
-    String.raw`!?${LINK_LABEL}\((?:[^()\n]|\([^()\n]*\))*(?:\)|$)`,
+    String.raw`!?${LINK_LABEL}${LINK_DESTINATION}`,
     String.raw`${LINK_LABEL}\[(?:[^[\]\\\n]|\\.)*\]`,
-    String.raw`^[ \t]{0,3}${LINK_LABEL}:[ \t]*\S*`,
+    LINK_DEFINITION,
     String.raw`\[${LINK_LABEL_BODY}$`
   ].join('|')})`,
   'gm'
@@ -185,9 +187,11 @@ const CITATION_ID_PREFIX = String.raw`(?:t(?:u(?:r(?:n(?:\d+[a-z]{0,24}\d*)?)?)?
 // Every accumulated streaming flush may end anywhere in the envelope.
 // Match unfinished grammar only at the end, not a free-form unclosed range.
 const CITATION_TAIL = String.raw`\uE200(?:c(?:i(?:t(?:e)?)?)?)?$|\uE200(?:cite)?(?:\uE202?${CITATION_REF})*\uE202?${CITATION_ID_PREFIX}$`
-const CITATION_TRANSPORT_MARKER_RE = new RegExp(
-  `${CITATION_FRAMED}\\uE201|${CITATION_TAIL}|${CITATION_FRAMED}|${CITATION_BARE}`,
-  'gu'
+const CITATION_TRANSPORT_MARKER_RE = new RegExp(`${CITATION_FRAMED}\\uE201|${CITATION_TAIL}|${CITATION_FRAMED}`, 'gu')
+// Match link targets before their contents, without shielding visible link labels.
+const BARE_CITATION_OR_LINK_TARGET_RE = new RegExp(
+  `(${CITATION_BARE})|\\]${LINK_DESTINATION}|${LINK_DEFINITION}|${URL_LIKE_SPLIT_RE.source}`,
+  'gmu'
 )
 
 // The `Sources` section header the bundled grounded-citations skill renders —
@@ -839,8 +843,11 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
     out = out.replace(/`{3,}/g, '')
   }
 
-  if (out.includes('\uE200') || out.includes('citeturn')) {
+  if (out.includes('\uE200')) {
     out = out.replace(CITATION_TRANSPORT_MARKER_RE, '')
+  }
+  if (out.includes('citeturn')) {
+    out = out.replace(BARE_CITATION_OR_LINK_TARGET_RE, (match, citation) => (citation ? '' : match))
   }
 
   if (out.includes('[')) {

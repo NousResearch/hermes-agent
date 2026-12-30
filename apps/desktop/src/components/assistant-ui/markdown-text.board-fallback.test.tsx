@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
@@ -62,6 +62,26 @@ describe('board transcript fallback', () => {
     await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
     expect(container.textContent).not.toContain(id)
     expect(screen.getByText('Read this.')).toBeTruthy()
+  })
+
+  it('discards a late board fallback from the previous profile', async () => {
+    let deliverOldBoard!: (value: { markdown: string }) => void
+    const oldBoard = new Promise<{ markdown: string }>(resolve => {
+      deliverOldBoard = resolve
+    })
+    api.mockReturnValueOnce(oldBoard).mockResolvedValueOnce({ markdown: 'Current profile board' })
+    const { rerender } = render(reply(marker))
+    await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, ...owner, profile: 'other' }}>
+        <MarkdownTextContent isRunning={false} text={marker} />
+      </ComposerScopeProvider>
+    )
+    expect(await screen.findByText('Current profile board')).toBeTruthy()
+    await act(async () => deliverOldBoard({ markdown: 'Previous profile board' }))
+    expect(screen.queryByText('Previous profile board')).toBeNull()
+    expect(screen.getByText('Current profile board')).toBeTruthy()
   })
 
   it('honors a registered renderer and preserves literal directives in inline code', async () => {

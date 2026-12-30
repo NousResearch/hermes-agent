@@ -34,6 +34,7 @@ folder = home / "plugin-data" / "hermes-genui" / "blocks"
 folder.mkdir(parents=True, exist_ok=True)
 (folder / f"{board}.json").write_text(json.dumps([{"type": "heading", "text": "Board from stored payload"}]))
 text = "A retained claim.\ue200citeturn8view0\ue201 ([Reviewed source](<https://example.com/review>))"
+text += " [Original link](https://example.org/citeturn1view2?q=citeturn1view3) citeturn1view4."
 text += f'\\n\\n::blocks{{id="{board}"}}'
 with open_persistence(profile_scope(home=home)) as db:
     db.sessions.create(NewSession(session_id=session, source="desktop", model="mock-model"))
@@ -57,6 +58,10 @@ with open_persistence(profile_scope(home=home)) as db:
     await expect(page.getByRole('link', { name: 'Reviewed source' })).toHaveAttribute(
       'href',
       'https://example.com/review'
+    )
+    await expect(page.getByRole('link', { name: 'Original link' })).toHaveAttribute(
+      'href',
+      'https://example.org/citeturn1view2?q=citeturn1view3'
     )
     await expect(page.getByText('Board from stored payload', { exact: false })).toBeVisible()
     const reply = page.getByText('A retained claim.', { exact: false })

@@ -1,5 +1,5 @@
 export type WindowAcceleratorAction =
-  'close-tab' | 'reload' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'swallow' | 'ignore'
+  'close-tab' | 'reload' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'toggle-fullscreen' | 'swallow' | 'ignore'
 
 /**
  * How long after the window gains focus a Close Tab / Reload keyDown is
@@ -18,7 +18,52 @@ export interface WindowAcceleratorInput {
 }
 
 /**
- * Classify a main-process before-input-event for Close Tab, Reload, and Zoom.
+ * Windows and Linux have no application menu, so nothing else offers
+ * fullscreen there: plain F11 is the platform action. macOS keeps Ctrl+Cmd+F
+ * (the View menu's togglefullscreen item) — F11 never maps to fullscreen
+ * there. Auto-repeats are claimed ('swallow') but not acted on, the same
+ * hold-safe policy as Close Tab.
+ *
+ * `rendererOwned` is the F11 shortcut-ownership bridge: when the caller's
+ * window renderer owns the key (a saved binding, keybind recording, or the
+ * focused integrated terminal) neither the keydown nor its auto-repeats are
+ * claimed, so the renderer's own handler receives them. Preview guests leave
+ * it false and decide host ownership themselves.
+ */
+export function f11FullscreenAction(
+  input: WindowAcceleratorInput,
+  isMac: boolean,
+  rendererOwned = false
+): 'toggle-fullscreen' | 'swallow' | null {
+  if (isMac || input.key !== 'F11' || input.control || input.alt || input.meta || input.shift) {
+    return null
+  }
+
+  if (rendererOwned) {
+    return null
+  }
+
+  return input.isAutoRepeat ? 'swallow' : 'toggle-fullscreen'
+}
+
+/** The subset of a BrowserWindow the `toggle-fullscreen` action needs. */
+export interface FullscreenWindow {
+  isDestroyed(): boolean
+  isFullScreen(): boolean
+  isFullScreenable(): boolean
+  setFullScreen(fullscreen: boolean): void
+}
+
+/** Act on a `toggle-fullscreen` classification for its own window. */
+export function toggleWindowFullscreen(window: FullscreenWindow | null | undefined): void {
+  if (window && !window.isDestroyed() && window.isFullScreenable()) {
+    window.setFullScreen(!window.isFullScreen())
+  }
+}
+
+/**
+ * Classify a main-process before-input-event for Close Tab, Reload, zoom, and
+ * fullscreen.
  *
  * `before-input-event` fires for keydown and keyup. A keyup that arrives after
  * Windows transfers focus (Ctrl+W started in another app) is not a chord this
@@ -29,14 +74,25 @@ export interface WindowAcceleratorInput {
  * Ctrl+W keeps repeating once this window is foreground) and anything within
  * FOCUS_GRACE_MS of focus arriving (a keydown synthesized on activation).
  * They are still claimed so the renderer's `mod+w` keybind can't act on them.
+ *
+ * `f11RendererOwned` only affects F11: when the renderer reported it owns the
+ * key, F11 (and its repeats) is 'ignore'd — no preventDefault — and Close Tab
+ * / Reload claiming is unchanged.
  */
 export function windowAcceleratorAction(
   input: WindowAcceleratorInput,
   isMac: boolean,
-  msSinceFocus = Number.POSITIVE_INFINITY
+  msSinceFocus = Number.POSITIVE_INFINITY,
+  f11RendererOwned = false
 ): WindowAcceleratorAction {
   if (input.type !== 'keyDown') {
     return 'ignore'
+  }
+
+  const fullscreen = f11FullscreenAction(input, isMac, f11RendererOwned)
+
+  if (fullscreen !== null) {
+    return fullscreen
   }
 
   const key = String(input.key || '')

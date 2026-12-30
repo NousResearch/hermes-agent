@@ -57,22 +57,56 @@ class TestContextCacheGuard:
 
 
 class TestSelectionContextForAgent:
-    def test_measured_tokens_then_session_counter_fallback(self):
-        class _CC:
-            last_prompt_tokens = 123_456
+    def test_uses_measured_prompt_tokens_not_the_lifetime_counter(self):
+        from agent.compaction.context_compressor import ContextCompressor
+
+        def _engine(prompt_tokens):
+            engine = ContextCompressor(model="gpt-4o", config_context_length=128000, quiet_mode=True)
+            engine.update_from_response({"prompt_tokens": prompt_tokens, "completion_tokens": 0})
+            return engine
 
         class _Measured:
-            context_compressor = _CC()
+            context_compressor = _engine(123_456)
+            session_prompt_tokens = 16_282_033
             model = "current/model"
 
-        class _Fallback:
+        class _LifetimeOnly:
             context_compressor = None
-            session_prompt_tokens = 42_000
+            session_prompt_tokens = 16_282_033
             model = "current/model"
+
+        class _Awaiting:
+            # Compacted: the engine still holds the pre-compaction reading, which no longer
+            # describes the prompt, so the guard must not price a switch by it.
+            context_compressor = _engine(123_456)
+            session_prompt_tokens = 16_282_033
+            model = "current/model"
+
+        _Awaiting.context_compressor.note_native_compaction_checkpoint()
 
         ctx = selection_context_for_agent(_Measured())
+        assert ctx is not None
         assert (ctx.context_tokens, ctx.current_model) == (123_456, "current/model")
-        assert selection_context_for_agent(_Fallback()).context_tokens == 42_000
+        # session_prompt_tokens is a lifetime sum, not live occupancy (#126343).
+        assert selection_context_for_agent(_LifetimeOnly()) is None
+        assert selection_context_for_agent(_Awaiting()) is None
+
+    def test_reads_a_remote_viewers_gateway_usage(self):
+        """The remote viewer's stand-in engine feeds the guard from the gateway's usage frames; after a
+        compaction (``last_prompt_tokens`` -1) it has no reading until the next frame."""
+        from hermes_cli.gateway_agent import _CompressorView
+
+        class _Viewer:
+            context_compressor = _CompressorView()
+            session_prompt_tokens = 16_282_033
+            model = "current/model"
+
+        viewer = _Viewer()
+        viewer.context_compressor.observe({"last_prompt_tokens": 50_000, "context_length": 128000})
+        ctx = selection_context_for_agent(viewer)
+        assert ctx is not None and ctx.context_tokens == 50_000
+        viewer.context_compressor.observe({"last_prompt_tokens": -1, "compression_count": 1})
+        assert selection_context_for_agent(viewer) is None
 
     def test_no_agent_or_empty_session_returns_none(self):
         class _Empty:

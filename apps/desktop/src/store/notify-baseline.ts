@@ -25,6 +25,11 @@ export function withinNativeNotifyBaseline(): boolean {
   return Date.now() < quietUntil
 }
 
+/** Remaining ms in the post-connect quiet window, or 0 once it has elapsed. */
+export function nativeNotifyBaselineRemainingMs(): number {
+  return Math.max(0, quietUntil - Date.now())
+}
+
 export function __resetNativeNotifyBaselineForTests(): void {
   quietUntil = 0
 }

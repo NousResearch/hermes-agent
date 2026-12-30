@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from hermes_cli.config import get_hermes_home
 
@@ -44,6 +44,13 @@ def classify_dead_error(error_text: Optional[str]) -> Optional[str]:
     return kind if dead else None
 
 
+def refused_for_good(result: Any) -> bool:
+    """Whether the adapter itself says no later attempt can succeed (``raw_response["permanent"]``, an SDK transport's
+    ``Receipt.permanent``). It beats the error text and is about this message: the chat may still take others."""
+    raw = getattr(result, "raw_response", None)
+    return isinstance(raw, dict) and bool(raw.get("permanent"))
+
+
 class DeadTargetRegistry:
     """Thread-safe, persistent set of confirmed-dead targets keyed ``platform:chat_id``. Each entry stores
     reason + timestamp for observability; :meth:`clear` (called on a send confirmed delivered) removes
@@ -51,7 +58,7 @@ class DeadTargetRegistry:
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self._lock = threading.RLock()
-        self._dead: Dict[str, Dict[str, object]] = {}
+        self._dead: dict[str, dict[str, object]] = {}
         self._path = path if path is not None else get_hermes_home() / "gateway" / "dead_targets.json"
         try:
             if self._path.exists():

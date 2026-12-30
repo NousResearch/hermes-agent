@@ -13,11 +13,29 @@ from tools.terminal_tool import terminal_tool
 def small_cap(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     from hermes_constants import hermes_home_key
-    import tools.tool_output_limits as lim
+    import tools.results as lim
     monkeypatch.setattr(lim, "_cached_limits", {hermes_home_key(): {
         "max_bytes": 2000, "max_lines": 2000, "max_line_length": 2000,
     }})
     return tmp_path
+
+
+def test_same_second_spills_keep_both_outputs(small_cap, monkeypatch):
+    from types import SimpleNamespace
+    from terminal_backends import environment_output as output
+
+    monkeypatch.setattr(output, "time", SimpleNamespace(time=lambda: 1700000000))
+    # Two distinct processes can share the low bits of their object addresses.
+    monkeypatch.setattr(output, "id", lambda proc: 1234, raising=False)
+    paths = []
+    for marker in ("first", "second"):
+        collector = output._new_output_collector(object(), bounded_capture=True)
+        collector.append(marker * 3000)
+        collector.render()
+        path = collector.close_spill()
+        assert path is not None
+        paths.append(Path(path))
+    assert [p.read_text() for p in paths] == ["first" * 3000, "second" * 3000]
 
 
 class TestTruncationSpill:

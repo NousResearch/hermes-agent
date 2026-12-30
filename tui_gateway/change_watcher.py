@@ -818,13 +818,19 @@ def _bot_relay_outbox_sig() -> frozenset[tuple[Path, str, int, int, int]]:
     homes = {_resolve_path_cached(home): home for home in (*_served_skin_roots(), _watcher_home())}
     pending: set[tuple[Path, str, int, int, int]] = set()
     for resolved, home in homes.items():
-        with contextlib.suppress(OSError), os.scandir(relay_root(home) / OUTBOX_DIR) as it:
+        try:
+            scan = os.scandir(relay_root(home) / OUTBOX_DIR)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        with scan as it:
             for entry in it:
                 if not entry.name.endswith(".json"):
                     continue
-                with contextlib.suppress(OSError):
+                try:
                     st = entry.stat()
-                    pending.add((resolved, entry.name, st.st_ino, st.st_mtime_ns, st.st_size))
+                except FileNotFoundError:
+                    continue
+                pending.add((resolved, entry.name, st.st_ino, st.st_mtime_ns, st.st_size))
     return frozenset(pending)
 
 

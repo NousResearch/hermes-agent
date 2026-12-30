@@ -650,6 +650,153 @@ def test_same_mtime_envelope_and_replacement_fire_without_drain_refire(watcher_h
     assert _event_payloads(events, "bot_relay.outbox.pending") == [{}, {}]
 
 
+def test_transient_outbox_scandir_error_preserves_prior_snapshot(watcher_home, monkeypatch):
+    """A transient scandir OSError (e.g. PermissionError) must not replace the confirmed
+    outbox snapshot with an empty set and trigger a spurious pending alert on recovery."""
+    from pathlib import Path
+
+    home, events = watcher_home
+    outbox = home / "bot_relay" / "outbox"
+    outbox.mkdir(parents=True)
+    (outbox / ("a" * 32 + ".json")).write_text("{}")
+    (outbox / ("b" * 32 + ".json")).write_text("{}")
+    server._broadcast_watched_changes(now=0.0)
+    prior_sig = server._change_sigs["bot_relay.outbox.pending"]
+    assert len(prior_sig) == 2
+
+    real_scandir = os.scandir
+    fail_scan = True
+
+    def flaky_scandir(path="."):
+        if fail_scan and Path(path) == outbox:
+            raise PermissionError("transient outbox scandir failure")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", flaky_scandir)
+    with pytest.raises(PermissionError, match="transient outbox scandir failure"):
+        server._bot_relay_outbox_sig()
+    server._broadcast_watched_changes(now=10.0)
+    assert server._change_sigs["bot_relay.outbox.pending"] == prior_sig
+
+    fail_scan = False
+    server._broadcast_watched_changes(now=20.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == []
+    assert server._change_sigs["bot_relay.outbox.pending"] == prior_sig
+
+
+def test_transient_outbox_entry_stat_error_preserves_prior_snapshot(watcher_home, monkeypatch):
+    """A transient entry.stat() OSError must not store a partial outbox snapshot that causes
+    the next healthy poll to spuriously broadcast bot_relay.outbox.pending."""
+    from pathlib import Path
+
+    home, events = watcher_home
+    outbox = home / "bot_relay" / "outbox"
+    outbox.mkdir(parents=True)
+    (outbox / ("a" * 32 + ".json")).write_text("{}")
+    second = outbox / ("b" * 32 + ".json")
+    second.write_text("{}")
+    server._broadcast_watched_changes(now=0.0)
+    prior_sig = server._change_sigs["bot_relay.outbox.pending"]
+    assert len(prior_sig) == 2
+
+    real_scandir = os.scandir
+    fail_stat = True
+
+    class _FlakyEntry:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+            self.name = wrapped.name
+
+        def stat(self, *args, **kwargs):
+            if fail_stat and self.name == second.name:
+                raise PermissionError("transient entry stat failure")
+            return self._wrapped.stat(*args, **kwargs)
+
+    class _WrappedScan:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return (_FlakyEntry(e) for e in self._inner)
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def flaky_scandir(path="."):
+        scan = real_scandir(path)
+        return _WrappedScan(scan) if Path(path) == outbox else scan
+
+    monkeypatch.setattr(os, "scandir", flaky_scandir)
+    with pytest.raises(PermissionError, match="transient entry stat failure"):
+        server._bot_relay_outbox_sig()
+    server._broadcast_watched_changes(now=10.0)
+    assert server._change_sigs["bot_relay.outbox.pending"] == prior_sig
+
+    fail_stat = False
+    server._broadcast_watched_changes(now=20.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == []
+    assert server._change_sigs["bot_relay.outbox.pending"] == prior_sig
+
+
+def test_outbox_entry_unlinked_between_scandir_and_stat_succeeds_cleanly(watcher_home, monkeypatch):
+    """A genuine FileNotFoundError on entry.stat() (concurrent drain) skips only that entry
+    without aborting the rest of the directory scan or falsely alerting."""
+    from pathlib import Path
+
+    home, events = watcher_home
+    outbox = home / "bot_relay" / "outbox"
+    outbox.mkdir(parents=True)
+    first = outbox / ("a" * 32 + ".json")
+    second = outbox / ("b" * 32 + ".json")
+    first.write_text("{}")
+    second.write_text("{}")
+    server._broadcast_watched_changes(now=0.0)
+    assert len(server._change_sigs["bot_relay.outbox.pending"]) == 2
+
+    real_scandir = os.scandir
+    simulate_race = True
+
+    class _RacingEntry:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+            self.name = wrapped.name
+
+        def stat(self, *args, **kwargs):
+            if simulate_race and self.name == second.name:
+                second.unlink()
+                raise FileNotFoundError(second.name)
+            return self._wrapped.stat(*args, **kwargs)
+
+    class _OrderedScan:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            entries = list(self._inner.__enter__())
+            # Yield the racing entry first so we also prove skipping it does not abort remaining entries.
+            entries.sort(key=lambda e: e.name != second.name)
+            return (_RacingEntry(e) for e in entries)
+
+        def __exit__(self, *exc):
+            return self._inner.__exit__(*exc)
+
+    def racing_scandir(path="."):
+        scan = real_scandir(path)
+        return _OrderedScan(scan) if Path(path) == outbox else scan
+
+    monkeypatch.setattr(os, "scandir", racing_scandir)
+    server._broadcast_watched_changes(now=10.0)
+    remaining = server._change_sigs["bot_relay.outbox.pending"]
+    assert {entry[1] for entry in remaining} == {first.name}
+    assert _event_payloads(events, "bot_relay.outbox.pending") == []
+
+    simulate_race = False
+    server._broadcast_watched_changes(now=20.0)
+    assert _event_payloads(events, "bot_relay.outbox.pending") == []
+    assert server._change_sigs["bot_relay.outbox.pending"] == remaining
+
+
 def test_broken_probe_never_kills_the_pass(watcher_home, monkeypatch):
     home, events = watcher_home
     server._broadcast_watched_changes(now=0.0)

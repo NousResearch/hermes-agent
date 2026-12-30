@@ -40,6 +40,11 @@ describe('packageAnnotatePin', () => {
     expect(packed.prompt).toContain('font-size: 14px')
   })
 
+  it('does not speak of a picture that could not be taken', () => {
+    expect(packageAnnotatePin(pin()).prompt).toContain('Image 1 marks the target')
+    expect(packageAnnotatePin(pin({ imageDataUrl: '' })).prompt).not.toContain('Image')
+  })
+
   it('names the page each comment was left on, not the one open when they are added', async () => {
     const ports = { attachImage: vi.fn(), insertText: vi.fn() }
     const elsewhere = pin({ number: 2, pageUrl: 'http://127.0.0.1:4173/about' })

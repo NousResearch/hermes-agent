@@ -51,7 +51,7 @@ export function packageAnnotatePin(pin: AnnotatePin, pageUrl?: string): Composer
     identity?.html ? `HTML: ${identity.html}` : '',
     identity ? cssBlock(identity) : '',
     note ? `Note: ${note}` : '',
-    `Image ${pin.number} marks the target in blue.`
+    pin.imageDataUrl ? `Image ${pin.number} marks the target in blue.` : ''
   ]
     .filter(Boolean)
     .join('\n')

@@ -652,18 +652,16 @@ function resolveSavedGatewaysBounded(
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve([]), timeoutMs)
 
-    relays
-      .gateways()
-      .then(
-        rows => {
-          clearTimeout(timer)
-          resolve(rows.filter(row => !isAgentToolsOnlyConnection(row)))
-        },
-        () => {
-          clearTimeout(timer)
-          resolve([])
-        }
-      )
+    relays.gateways().then(
+      rows => {
+        clearTimeout(timer)
+        resolve(rows.filter(row => !isAgentToolsOnlyConnection(row)))
+      },
+      () => {
+        clearTimeout(timer)
+        resolve([])
+      }
+    )
   })
 }
 
@@ -819,7 +817,8 @@ function archivedGatewayReads(
   options: MergedSessionsOptions = {}
 ): (connectionId: string) => PageRead | undefined {
   const { archivedLoads } = options
-  const scope = `${request.connectionId || LOCAL_CONNECTION_ID}\0${options.pinnedConnectionId ?? ''}`
+  // The transport appends the request's profile to every read, so it is part of the load.
+  const scope = `${request.connectionId || LOCAL_CONNECTION_ID}\0${request.profile ?? ''}`
   archivedLoads?.notePage(request.path, scope)
   const load: ArchivedLoad | null =
     parsed.pathname === '/api/profiles/sessions' ? (archivedLoads?.begin(parsed.searchParams, scope) ?? null) : null
@@ -844,7 +843,6 @@ export async function fetchMergedBrowserSessions<T>(
 ): Promise<T> {
   const parsed = new URL(request.path, 'http://webapp.local')
   const timeoutMs = Math.min(request.timeoutMs ?? RELAYED_SESSION_LIST_TIMEOUT_MS, RELAYED_SESSION_LIST_TIMEOUT_MS)
-  const readsOf = archivedGatewayReads(request, parsed, bootstrapFor, options)
 
   // A relayed secondary pop-out is pinned to one saved gateway (HADESK-151):
   // keep the single-gateway read and its legacy `/api/sessions` 404 fallback,
@@ -854,6 +852,8 @@ export async function fetchMergedBrowserSessions<T>(
   }
 
   const owner = request.connectionId || LOCAL_CONNECTION_ID
+  // A pinned pop-out reads one gateway once per page, so only a merged read takes an Archived load.
+  const readsOf = archivedGatewayReads(request, parsed, bootstrapFor, options)
 
   const startPrimary = (singleGateway = false) =>
     fetchGatewaySessions(bootstrapFor(owner), request, parsed.pathname, parsed.searchParams, {

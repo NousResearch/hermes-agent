@@ -14259,9 +14259,7 @@ async function interceptSessionRequestForRemote(request, registryConnectionId = 
       return profileHasRemoteOverride(requested) ? remoteSessionList(requested, searchParams) : undefined
     }
 
-    return archivedLoadMemo.during(searchParams, registryConnectionId, () =>
-      mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySources, registryConnectionId)
-    )
+    return mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySources, registryConnectionId)
   }
 
   // Batched sidebar slices. With no remote profiles the local batched endpoint
@@ -14617,11 +14615,10 @@ async function handleHermesApiRequest(request) {
   // An absent/empty id falls through to the byte-identical v1 route below.
   // Explicit `local` stays registry-pinned so it cannot inherit a v1 remote.
   const registryConnectionId = apiRequestRegistryConnectionId(request)
-  archivedLoadMemo.notePage(request?.path, registryConnectionId)
 
   // A launched profile's listing is this computer's to answer, also when the
   // request is pinned to "This device"; a pinned remote gateway answers its own.
-  return launchedProfiles.answerOr(
+  return archivedLoadMemo.around(request ?? {}, registryConnectionId, () => launchedProfiles.answerOr(
     request,
     registryConnectionId
       ? {
@@ -14630,7 +14627,7 @@ async function handleHermesApiRequest(request) {
         }
       : undefined,
     async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId)
-  )
+  ))
 }
 
 // Every request the launched-profile host does not answer itself.

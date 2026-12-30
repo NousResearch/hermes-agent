@@ -1,6 +1,7 @@
 /**
- * The read memo for one Archived load (#160495), shared by Electron's merge and the
- * webapp's browser merge; it imports nothing, so the renderer bundle can carry it.
+ * The read memo for one Archived load (#160495), shared by Electron's request path
+ * (`archived-load-context.ts`) and the webapp's browser merge; it imports nothing, so
+ * the renderer bundle can carry it.
  *
  * The renderer reads the archive as `archived=only` pages at offset 0, 500, 1000, ...
  * and both merges answer page k by re-reading every source's prefix through
@@ -11,11 +12,11 @@
  * requests, and a remote that timed out on one dropped its rows. With the memo each
  * read reaches a backend once per load.
  *
- * A load starts at a first page. `notePage` sees every list request before it is
- * routed, so a first page answered off the merge path still starts a new load, and a
- * load never reuses an earlier load's rows (a row archived in between shifts every
- * deeper sub-page). A load is dropped a minute after its last read and then holds
- * nothing: a merge still holding it reads straight through. Reads in flight are
+ * A load starts at a first page, so a load never reuses an earlier load's rows (a row
+ * archived in between shifts every deeper sub-page); `notePage` lets a caller whose
+ * first page can be answered off the memoized path still start one. A load is dropped
+ * a minute after its last read ends (never while a read runs) and then holds nothing:
+ * a merge still holding it reads straight through. Reads in flight are
  * shared. A read that throws or reports scan `errors` is forgotten, so a later page
  * retries it; a rejection `keepRejection` accepts (an older backend's 400/404, whose
  * fallback is the same on every page) is replayed. Responses are cloned on the way
@@ -28,8 +29,9 @@ export interface ArchivedLoad {
 }
 
 export interface ArchivedLoads {
-  /** Every all-profiles list request, before it is routed. `scope` names the
-   *  connection the request is pinned to. */
+  /** The webapp's hook: every all-profiles list request, before it is routed, so a
+   *  first page answered off the memoized path still starts a load. `scope` names the
+   *  connection (and profile) the request belongs to. */
   notePage(path: unknown, scope: string): void
   /** The load an `/api/profiles/sessions` page reads through, or null when the page
    *  is not an Archived one. */
@@ -37,6 +39,7 @@ export interface ArchivedLoads {
 }
 
 interface Load {
+  inFlight: number
   key: string
   reads: Map<string, Promise<unknown>>
   timer?: ReturnType<typeof setTimeout>
@@ -92,7 +95,8 @@ export function createArchivedLoads(keepRejection: (error: unknown) => boolean):
     }
   }
 
-  // Most recently used last; the idle timer never keeps a process alive.
+  // Most recently used last; the idle timer never keeps a process alive. A load with a read
+  // still running is not idle: the read's end re-arms the timer.
   const touch = (load: Load) => {
     if (!live(load)) {
       return load
@@ -101,7 +105,7 @@ export function createArchivedLoads(keepRejection: (error: unknown) => boolean):
     loads.delete(load.key)
     loads.set(load.key, load)
     clearTimeout(load.timer)
-    load.timer = setTimeout(() => drop(load), IDLE_MS)
+    load.timer = setTimeout(() => load.inFlight === 0 && drop(load), IDLE_MS)
     ;(load.timer as { unref?: () => void }).unref?.()
 
     return load
@@ -109,7 +113,7 @@ export function createArchivedLoads(keepRejection: (error: unknown) => boolean):
 
   const start = (key: string) => {
     drop(loads.get(key))
-    const load: Load = { key, reads: new Map() }
+    const load: Load = { inFlight: 0, key, reads: new Map() }
     loads.set(key, load)
 
     for (const oldest of [...loads.keys()].slice(0, -MAX_LOADS)) {
@@ -140,8 +144,15 @@ export function createArchivedLoads(keepRejection: (error: unknown) => boolean):
         read = pending
       }
 
-      const response = await read
-      touch(load) // idle counts from the last read's end, so one slow read keeps its load
+      load.inFlight += 1
+      let response: unknown
+
+      try {
+        response = await read
+      } finally {
+        load.inFlight -= 1
+        touch(load) // idle counts from the last read's end
+      }
 
       return structuredClone(response) as Awaited<ReturnType<typeof fetch>>
     }
@@ -160,7 +171,7 @@ export function createArchivedLoads(keepRejection: (error: unknown) => boolean):
         return null
       }
 
-      // A first page takes the load notePage just started for it while that is still empty.
+      // A first page starts a load, or takes the one notePage just started for it while empty.
       const key = loadKey(searchParams, scope)
       const running = loads.get(key)
       const reuse = running && (!isFirstPage(searchParams) || running.reads.size === 0)

@@ -81,6 +81,16 @@ test('an Archived load never serves an earlier load, a failed read or a stale on
   await page(1_000, load => read(load, sub(0)))
   assert.equal(sent(sub(0)), 4)
 
+  // One read slower than the idle window keeps its load: the next page takes its answer.
+  let finish: (value: unknown) => void = () => {}
+  reply[sub(500)] = () => new Promise(resolve => (finish = resolve))
+  const slow = page(1_500, load => read(load, sub(500)))
+  await vi.advanceTimersByTimeAsync(90_000)
+  finish({ sessions: [], total: 0 })
+  await slow
+  await page(2_000, load => read(load, sub(500)))
+  assert.equal(sent(sub(500)), 1)
+
   assert.doesNotThrow(() => loads.notePage('//[bad', ''))
   assert.equal(loads.begin(new URLSearchParams('archived=exclude&offset=500'), 'studio'), null)
 })

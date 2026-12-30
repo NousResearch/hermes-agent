@@ -75,7 +75,9 @@ function hosts(local: () => Row[], studio: () => Record<string, Row[]>, memo: Ar
   return { log, transport }
 }
 
-const primary = { baseUrl: 'http://primary' }
+const primaryConnection = { baseUrl: 'http://primary', headers: { 'X-Hermes': '1' } }
+// The primary route hands out a fresh copy of its connection on every call, as ensureBackend does.
+const primary = () => ({ ...primaryConnection, profile: 'default' })
 const studio = { baseUrl: 'http://studio', gatewayEndpoint: { url: 'wss://studio/gateway' } }
 const studioSource: RegistrySessionSource = {
   connectionId: 'studio',
@@ -91,10 +93,9 @@ async function archivedPage(
 ) {
   const path = `/api/profiles/sessions?limit=${PAGE}&offset=${offset}&min_messages=0&archived=only&order=recent&profile=all`
   const searchParams = new URL(path, 'http://desktop.local').searchParams
-  memo.notePage(path, null)
 
-  return memo.during(searchParams, null, async () => {
-    const base = await fetchPrimaryProfileSessions(searchParams, (_profile, p) => transport(primary, p), {
+  return memo.around({ path }, null, async () => {
+    const base = await fetchPrimaryProfileSessions(searchParams, (_profile, p) => transport(primary(), p), {
       prefixForMerge: true
     })
     const remoteParams = new URLSearchParams(searchParams)
@@ -158,7 +159,39 @@ test('an Archived load over a native-ticket gateway sends each session-list read
 
   // A sidebar list in the same process is never memoized.
   const sidebarPath = '/api/profiles/sessions?limit=50&offset=0&archived=exclude&profile=all'
-  await transport(primary, sidebarPath)
-  await memo.during(new URLSearchParams('archived=exclude'), null, () => transport(primary, sidebarPath))
+  await transport(primary(), sidebarPath)
+  await memo.around({ path: sidebarPath }, null, () => transport(primary(), sidebarPath))
   assert.equal(log.filter(url => url === `http://primary${sidebarPath}`).length, 2)
+})
+
+test('a pinned gateway answering its own Archived pages reads each profile sub-page once', async () => {
+  const remote = { default: archivedRows('d', 1_400, 100_000, 'default'), work: archivedRows('w', 900, 99_999, 'work') }
+  const memo = createArchivedLoadContext()
+  const { log, transport } = hosts(
+    () => [],
+    () => remote,
+    memo
+  )
+  const seen = new Set<string>()
+
+  // No merge: the page goes straight to the gateway, whose transport assembles it per profile.
+  for (let offset = 0; offset < 10 * PAGE; offset += PAGE) {
+    const path = `/api/profiles/sessions?limit=${PAGE}&offset=${offset}&archived=only&order=recent&profile=all`
+    const page = (await memo.around({ path }, 'studio', () => transport({ ...studio }, path))) as {
+      sessions: Row[]
+      total: number
+    }
+
+    page.sessions.forEach(row => seen.add(row.id))
+
+    if (page.sessions.length === 0 || seen.size >= page.total) {
+      break
+    }
+  }
+
+  assert.equal(seen.size, 2_300)
+  const profileReads = log.filter(
+    url => new URL(url).searchParams.get('profile') !== 'all' && !url.endsWith('/api/profiles')
+  )
+  assert.deepEqual(profileReads, [...new Set(profileReads)])
 })

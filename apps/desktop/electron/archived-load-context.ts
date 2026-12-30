@@ -1,13 +1,18 @@
 /**
  * Electron's side of the Archived load memo (#160495, `archived-load-memo.ts`).
  *
- * The main-process merge reaches its backends through many call paths (the primary
- * or global-remote aggregate, remote-override profiles, registry gateways, and a
- * native-ticket gateway's per-profile reads inside the transport), so instead of
- * threading the load through each, the merge runs `during` its load and the backend
- * transport hands every archived session-list GET to `read`. Reads are keyed by the
- * resolved backend descriptor: a re-dialed or re-pointed backend is a new descriptor
- * and reads fresh. Anything else, or anything outside a merge, runs as it is.
+ * An archived `/api/profiles/sessions` page reaches its backends through many call
+ * paths (the merge's primary or global-remote aggregate, remote-override profiles and
+ * registry gateways, a pinned gateway's direct read, and a native-ticket gateway's
+ * per-profile reads inside the transport). Instead of threading the load through
+ * each, the request runs `around` its load and the backend transport hands every
+ * archived session-list GET to `read`.
+ *
+ * Reads are keyed by the backend a descriptor names, not by the descriptor object:
+ * the primary route hands out a fresh `{ ...connection, profile }` on every call. Plain
+ * fields count by value and nested objects (a gateway endpoint, headers) by
+ * reference, so copies of one connection share reads while a re-dial, which mints new
+ * nested objects or changes a value, reads fresh. Anything else runs as it is.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -23,10 +28,9 @@ interface ReadOptions {
 }
 
 export interface ArchivedLoadContext {
-  /** Every renderer API request, before it is routed; `scope` is its pinned connection. */
-  notePage(path: unknown, scope: null | string): void
-  /** Run one `/api/profiles/sessions` merge in its load. */
-  during<T>(searchParams: URLSearchParams, scope: null | string, merge: () => Promise<T>): Promise<T>
+  /** Run one renderer API request; an archived `/api/profiles/sessions` page runs inside
+   *  its load (a first page starts one). `scope` is the connection the request is pinned to. */
+  around<T>(request: { method?: string; path?: unknown }, scope: null | string, work: () => T): T
   /** The backend transport's read-through. */
   read<T>(descriptor: object, path: string, opts: ReadOptions, fetch: () => Promise<T>): Promise<T>
 }
@@ -34,26 +38,37 @@ export interface ArchivedLoadContext {
 export function createArchivedLoadContext(): ArchivedLoadContext {
   const loads = createArchivedLoads(isRemoteProfileScopeError)
   const current = new AsyncLocalStorage<ArchivedLoad>()
-  const descriptorIds = new WeakMap<object, number>()
-  let nextDescriptorId = 0
+  const referenceIds = new WeakMap<object, number>()
+  let nextReferenceId = 0
 
-  const descriptorKey = (descriptor: object) => {
-    let id = descriptorIds.get(descriptor)
+  const referenceKey = (value: object) => {
+    let id = referenceIds.get(value)
 
     if (id === undefined) {
-      id = nextDescriptorId++
-      descriptorIds.set(descriptor, id)
+      id = nextReferenceId++
+      referenceIds.set(value, id)
     }
 
-    return id
+    return `#${id}`
   }
 
-  return {
-    notePage: (path, scope) => loads.notePage(path, scope ?? ''),
-    during(searchParams, scope, merge) {
-      const load = loads.begin(searchParams, scope ?? '')
+  const descriptorKey = (descriptor: object) =>
+    Object.entries(descriptor)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([field, value]) =>
+        value !== null && (typeof value === 'object' || typeof value === 'function')
+          ? `${field}=${referenceKey(value)}`
+          : `${field}=${typeof value}:${String(value)}`
+      )
+      .join('\0')
 
-      return load ? current.run(load, merge) : merge()
+  return {
+    around(request, scope, work) {
+      const method = (request.method || 'GET').toUpperCase()
+      const url = method === 'GET' && typeof request.path === 'string' ? archivedListUrl(request.path) : null
+      const load = url?.pathname === '/api/profiles/sessions' ? loads.begin(url.searchParams, scope ?? '') : null
+
+      return load ? current.run(load, work) : work()
     },
     read(descriptor, path, opts, fetch) {
       const load = current.getStore()

@@ -1,0 +1,18 @@
+name: easygroupflights
+title: easygroupflights
+repo: https://github.com/codeblockssk/easygroupflights-mcp
+sha: 52e2ee9a55f12e835f7f4ebc1c4c0fd0582925b1
+subdir: integrations/hermes
+description: "Group travel desk for groups of 10 or more: request group flight quotes (negotiated group fares, no online price), group hotel room blocks and group trip votes on dates and places, plus public fares for 1 to 9 travellers, through the hosted easygroupflights MCP server (Streamable HTTP at mcp.easygroupflights.com, no account or key), with the easygroupflights workflow skill bundled. Portable Agent Plugins v1 package (mcp.json + skills/). Every send is two-step: a read-only prepare tool returns the exact brief and a confirmation token, and the send tool takes only that token. Disclosure — hosted-only connector with no local code: every tool call goes to mcp.easygroupflights.com over HTTPS; a sent request carries the organiser's name, e-mail and phone to the easygroupflights group desk, which replies by e-mail with a written quote. Nothing is booked or charged."
+maintainer: codeblockssk
+tier: community
+category: tools
+version: "1.0.0"
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/codeblockssk/easygroupflights-mcp/tree/main/integrations/hermes
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

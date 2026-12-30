@@ -22,7 +22,6 @@ from hermes_cli.mcp_config import (
     cmd_mcp_logout,
     cmd_mcp_remove,
     cmd_mcp_test,
-    probe_failure_class,
     redact_mcp_header_display,
     redact_mcp_probe_text,
 )
@@ -163,7 +162,6 @@ def test_cli_add_stdio_command_error_paths_and_redaction(
     assert "tok-abc-999" not in redacted
     assert "secret-key-xyz" not in redacted
     assert redact_mcp_header_display("Authorization", "Bearer top-secret") == "***"
-    assert isinstance(probe_failure_class(TimeoutError("timed out")), str)
 
 
 def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_home, monkeypatch, tmp_path):

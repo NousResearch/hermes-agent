@@ -708,8 +708,8 @@ def _systemctl_reset_and_restart(manage_cmd: list, svc_name: str, *, scope_cmd: 
     return run_unit_job(manage_cmd, scope_cmd, "restart", svc_name, timeout=timeout)
 
 
-def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
-    """Gate a unit restart on the unit's home being one this update owns (#93349).
+def _systemd_unit_owned_home(scope_cmd: list, svc_name: str) -> str | None:
+    """The in-scope Hermes home of *svc_name*, or ``None`` (after announcing why it is skipped).
 
     ``hermes-gateway*`` is an account-wide namespace: a second install's ``hermes update`` used
     to drain and restart the account's real ``hermes-gateway.service`` because the unit was
@@ -722,9 +722,14 @@ def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
     home = systemd_unit_hermes_home(scope_cmd, svc_name)
     checkout = systemd_unit_foreign_checkout(scope_cmd, svc_name) if home is not None else None
     if home is not None and checkout is None and home_in_update_scope(home):
-        return True
+        return home
     announce_skipped_runtime("systemd unit", svc_name, home, checkout=checkout)
-    return False
+    return None
+
+
+def _systemd_unit_owned_by_update(scope_cmd: list, svc_name: str) -> bool:
+    """Gate a unit restart on the unit's home being one this update owns (#93349)."""
+    return _systemd_unit_owned_home(scope_cmd, svc_name) is not None
 
 
 def _scoped_manual_gateway_pids(pids, *, keep=(), quiet: bool = False) -> list[int]:
@@ -1473,11 +1478,16 @@ def _restart_systemd_gateway_units(
             "together with: hermes gateway migrate"
         )
 
-    from hermes_cli.update_cmd_posix_pause import already_restarted
+    from hermes_cli.update_cmd_posix_pause import already_restarted, unit_kept_live_isolated
     for key in keys:
         scope, scope_cmd, svc_name = targets[key]
         if key in already_restarted()["units"]:  # paused for the update, restarted on the new code
             restarted_scoped_units.add(key)
+            continue
+        if unit_kept_live_isolated(key, lambda _c=scope_cmd, _n=svc_name: _unit_main_pid(_c, _n)):
+            failed_or_stale_units.append(svc_name)
+            if left_running is not None:
+                left_running.add(svc_name)
             continue
         # Scope-qualify before the next unit; ``finally`` so a mid-pass abort keeps settled units.
         _scope_mark = len(restarted_services)
@@ -1616,9 +1626,12 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
         _wait_for_gateway_exit,
     )
     # Exclude just-restarted service PIDs so we don't kill what systemd/launchd spawned.
-    from hermes_cli.update_cmd_posix_pause import already_restarted
-    # Plus the gateways this update paused and already restarted on the new code.
-    service_pids = _get_service_pids(all_profiles=True) | already_restarted()["pids"]
+    from hermes_cli.update_cmd_posix_pause import already_restarted, is_isolated_kept_live, kept_live_isolated
+    # Plus the gateways this update paused and already restarted on the new code, and isolated owners kept live.
+    kept_isolated_pids = {pid for pid in kept_live_isolated()["pids"] if is_isolated_kept_live(pid)}
+    if kept_isolated_pids:
+        out.incomplete = True
+    service_pids = _get_service_pids(all_profiles=True) | already_restarted()["pids"] | kept_isolated_pids
     manual_pids = find_gateway_pids(exclude_pids=service_pids, all_profiles=True)
     profile_processes = {
         proc.pid: proc
@@ -1753,9 +1766,14 @@ def _recover_after_restart_phase_abort(
         for profile in _planned_gateway_profiles
         if any(_gateway_service_matches_profile(profile, service) for service in out.restarted_services)
     )
+    from hermes_cli.update_cmd_posix_pause import kept_live_isolated_abort_skips
+    _kept_profiles, _kept_units, _has_kept_live = kept_live_isolated_abort_skips(
+        _pre_update_plan, _planned_gateway_profiles, _gateway_service_matches_profile,
+    )
     _recovery_result = _recover_gateway_restart_after_abort(
-        _pre_update_plan, gateway_mode=gateway_mode, skip_profiles=_already_restarted_profiles,
-        skip_units=set(restarted_scoped_units),
+        _pre_update_plan, gateway_mode=gateway_mode,
+        skip_profiles=_already_restarted_profiles | _kept_profiles,
+        skip_units=set(restarted_scoped_units) | _kept_units,
     )
     _serve_units_failed = list((_recovery_result.get("serve_units") or {}).get("failed") or [])
     # Deliberately NOT merged into ``restarted_services`` (gateway vocabulary feeding the
@@ -1771,7 +1789,7 @@ def _recover_after_restart_phase_abort(
     out.relaunched_profiles.extend(
         profile for profile in sorted(_recovery_verified) if profile not in out.relaunched_profiles
     )
-    if _abort_recovery_is_complete(
+    if not _has_kept_live and _abort_recovery_is_complete(
         planned_gateway_profiles=_planned_gateway_profiles,
         covered_gateway_profiles=_already_restarted_profiles | _recovery_verified,
         recovery_result=_recovery_result,
@@ -1783,7 +1801,8 @@ def _recover_after_restart_phase_abort(
         out.incomplete = False
         _warn_stale_serve_runtimes(_stale_runtime_rows)
     elif (
-        _restart_phase_failure_is_incomplete(_surviving, out.pre_restart_gateway_pids)
+        _has_kept_live
+        or _restart_phase_failure_is_incomplete(_surviving, out.pre_restart_gateway_pids)
         or _owed_stale_serve_rows(_stale_runtime_rows)
         or _serve_units_failed
     ):

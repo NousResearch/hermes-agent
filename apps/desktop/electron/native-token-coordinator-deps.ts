@@ -40,6 +40,7 @@ import { type NativeAccessTokenCoordinatorDeps, NativeAuthChangedError } from '.
 import type { NativeTokenSet } from './native-oauth'
 
 export interface DesktopNativeTokenDeps {
+  commitRefresh?: NativeAccessTokenCoordinatorDeps['commitRefresh']
   loadTokens: (baseUrl: string) => NativeTokenSet | null
   storeTokens: (baseUrl: string, tokens: NativeTokenSet) => void
   clearTokens: (baseUrl: string) => void
@@ -136,6 +137,7 @@ export function createNativeTokenCoordinatorDeps(deps: DesktopNativeTokenDeps): 
   }
 
   return {
+    commitRefresh: deps.commitRefresh,
     loadTokens: deps.loadTokens,
     storeTokens: deps.storeTokens,
     clearTokens: deps.clearTokens,

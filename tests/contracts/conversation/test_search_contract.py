@@ -258,6 +258,35 @@ def test_session_scope_and_rows_that_left_one_session(backend, scope_a):
     assert {i for i, s in states.items() if s.superseded} == {original, *second}
 
 
+def test_unchanged_copies_that_left_one_session_count_once(backend, scope_a):
+    store_a = backend.open(scope_a)
+    for sid in ("own", "near"):
+        store_a.search.seed_session(sid, source="cli", started_at=T0)
+    hidden, archived, live = RowVisibility.REWOUND, RowVisibility.COMPACTION_ARCHIVED, RowVisibility.ACTIVE
+
+    def put(uid, *copies, sid="own", role="tool"):
+        return [store_a.search.seed_message(sid, role, text, timestamp=T0 + 1, visibility=vis, message_uid=uid, tool_calls=calls)
+                for vis, text, calls in ((*copy, ())[:3] for copy in copies)]
+
+    whole, stub = "copyterm whole", "copyterm stub"
+    # CONTRACT: compacted_in_session returns the earliest archived copy of equal rows, else the earliest rewound one.
+    demoted = put("demoted", (hidden, whole), (hidden, whole), (live, stub))
+    head = put("head", (archived, whole), (archived, whole))
+    mixed = put("mixed", (hidden, whole), (archived, whole), (archived, stub))
+    # CONTRACT: equal text under another uid or in another session is another message; an undone row stays out.
+    other, near = put("other", (archived, whole)), put("mixed", (archived, whole), sid="near")
+    put("undone", (hidden, whole), (hidden, whole))
+    carried = put("carried", (hidden, whole), (archived, whole))
+    want = [demoted[0], head[0], *mixed[1:], *other, carried[1]]
+    assert sorted(ids(backend, scope_a, "copyterm", role_filter=["tool"], compacted_in_session="own")) == sorted(want)
+    assert ids(backend, scope_a, "copyterm", role_filter=["tool"], compacted_in_session="near") == near
+    assert len(ids(backend, scope_a, "copyterm", role_filter=["tool"], session_ids=["own"], include_inactive=True)) == 13
+    # CONTRACT: copies whose tool calls differ are different rows.
+    calls = [({"id": "c", "type": "function", "function": {"name": "terminal", "arguments": arg}},) for arg in ("{}", '{"a": 1}')]
+    pair = put("calls", *((archived, "callterm", c) for c in calls), role="assistant")
+    assert sorted(ids(backend, scope_a, "callterm", role_filter=["assistant"], compacted_in_session="own")) == pair
+
+
 def test_source_role_and_session_start_filters(backend, scope_a):
     found = {source: seed_rows(backend, scope_a, f"s-{source}", [("user", "sourced needle row")], source=source, start=i,
                                started_at=T0 + 100 * (i + 2))[0] for i, source in enumerate(("cron", "subagent", "telegram"))}

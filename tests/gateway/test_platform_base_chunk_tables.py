@@ -68,3 +68,41 @@ def test_long_row_and_pipeless_table_split_between_rows_with_header():
         first_row = next(i for i, line in enumerate(lines) if line.startswith("row"))
         assert lines[first_row - 2:first_row] == pipeless_header.split("\n"), chunk[:120]
     assert [line for c in chunks for line in _body(c).split("\n") if line.startswith("row")] == rows
+
+
+
+def test_cut_data_row_does_not_promote_a_separator_to_header():
+    rows = [f"| r{i} | v |" for i in range(400)]
+    dash = "| --- | --- |"
+    text = "\n".join([HEADER, *rows[:175], "| long | " + "X" * 2600 + " |", dash, *rows[175:]])
+    chunks = BasePlatformAdapter.truncate_message(text, 2000)
+    assert sum(c.count(dash) for c in chunks) == 1
+    assert all(c.startswith(HEADER) for c in chunks if "| r" in c)
+
+
+def test_blank_line_ends_header_carry_after_a_split_row():
+    new = "| new | x |\n|---|---|"
+    rows = "\n".join(f"| n{i} | z |" for i in range(20))
+    for following in (new, "prose | not a table"):
+        text = HEADER + "\n| long | " + "X" * 3895 + " |\n\n" + following + "\n" + rows
+        chunks = BasePlatformAdapter.truncate_message(text, 2000)
+        assert chunks[-1].startswith(following)
+        assert sum(c.count("X") for c in chunks) == 3895
+
+
+def test_cut_header_line_tail_is_never_repeated_as_a_header():
+    """A header line too long for one chunk is cut mid-line; its tail fragment sits above the
+    separator but is not a header, so it is sent once. A later complete table still repeats."""
+    huge = "\n".join(["| key | " + "X" * 1990 + " |", "| --- | --- |"] + [f"| r{i} | v |" for i in range(800)])
+    chunks = BasePlatformAdapter.truncate_message(huge + "\n\nNext:\n\n" + HEADER + "\n" + "\n".join(ROWS), 2000)
+
+    assert all(len(c) <= 2000 for c in chunks)
+    assert sum(c.count("X") for c in chunks) == 1990, [c.count("X") for c in chunks]
+    rows = [line for c in chunks for line in _body(c).split("\n") if re.match(r"\| r\d+ \|", line)]
+    assert rows == [f"| r{i} | v |" for i in range(800)]
+    later = [c for c in chunks if "| row" in c and "Next:" not in c]
+    assert len(later) > 1
+    for chunk in later:
+        lines = _body(chunk).split("\n")
+        first_row = next(i for i, line in enumerate(lines) if line.startswith("| row"))
+        assert lines[first_row - 2:first_row] == HEADER.split("\n"), chunk[:120]

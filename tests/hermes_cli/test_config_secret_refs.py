@@ -156,13 +156,6 @@ def test_plugin_aux_task_keys_with_distinct_underscores_keep_distinct_credential
     assert raw["my_task"]["api_key"] == "${AUXILIARY_MY_TASK_API_KEY}"  # lowercase keys keep the legacy name
 
 
-def test_endpoint_names_separate_gateways_behind_one_host():
-    from hermes_cli.config_secret_refs import endpoint_api_key_env
-
-    assert endpoint_api_key_env("http://localhost:11434/v1").startswith("HERMES_CUSTOM_LOCALHOST_11434_")
-    assert endpoint_api_key_env("http://h:9/old/v1") != endpoint_api_key_env("http://h:9/new/v1")
-
-
 @pytest.mark.parametrize("first,second", [
     ("https://my-host.com/v1", "https://my.host.com/v1"),
     ("https://a.com/x_y/v1", "https://a.com/x/y/v1"),

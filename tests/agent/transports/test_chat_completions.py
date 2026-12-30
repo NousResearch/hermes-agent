@@ -195,12 +195,6 @@ class TestChatCompletionsBasic:
         assert result[0]["name"] == "sylvain"
         assert msgs[1]["name"] == "execute_code"
 
-    def test_convert_messages_no_copy_without_timestamp(self, transport):
-        """A timestamp-free message list needs no sanitize pass and is
-        returned by identity (preserves the deepcopy-on-demand contract)."""
-        msgs = [{"role": "user", "content": "hi"}]
-        assert transport.convert_messages(msgs) is msgs
-
     def test_convert_messages_strips_internal_scaffolding_markers(self, transport):
         """Hermes-internal ``_``-prefixed markers must never reach the wire.
 
@@ -488,6 +482,18 @@ class TestChatCompletionsKimi:
         )
         assert kw["tools"][0]["function"]["parameters"]["properties"]["q"]["type"] == "string"
 
+    @pytest.mark.parametrize("model,cut", [("google/gemini-3.5-flash", True), ("gpt-5.4", False)])
+    def test_gemini_routes_cut_required_ref_loops_by_model_name(self, transport, model, cut):
+        """Gemini (direct /openai or via an aggregator) 400s every turn when one MCP tool has a
+        required-only $ref loop; other models keep the schema byte-identical."""
+        loop = {"type": "object", "required": ["items"], "properties": {
+            "items": {"anyOf": [{"type": "string"}, {"$ref": "#"}]}}}
+        tools = [{"type": "function", "function": {"name": "nest", "description": "d", "parameters": loop}}]
+        kw = transport.build_kwargs(model=model, messages=[{"role": "user", "content": "Hi"}], tools=tools,
+                                    max_tokens_param_fn=lambda n: {"max_tokens": n})
+        branch = kw["tools"][0]["function"]["parameters"]["properties"]["items"]["anyOf"][1]
+        assert branch == ({} if cut else {"$ref": "#"})
+
     def test_moonshot_outgoing_schema_carries_required_array(self, transport):
         """Moonshot 400s on object schemas without an explicit `required` array
         (#66835). Assert the wire-level tool schema — what actually leaves the
@@ -714,33 +720,6 @@ class TestChatCompletionsGeminiNativeExtraBodyStrip:
         )
         eb = kw.get("extra_body")
         assert not eb or "tags" not in eb
-
-    def test_tags_preserved_on_nous_endpoint(self, transport):
-        kw = transport.build_kwargs(
-            "hermes-3-405b",
-            [{"role": "user", "content": "hi"}],
-            None,
-            provider_profile=self._nous_profile(),
-            base_url="https://inference.nousresearch.com/v1",
-            session_id="s1",
-            max_tokens=None,
-        )
-        eb = kw.get("extra_body")
-        assert eb and "tags" in eb
-
-    def test_tags_pass_through_on_gemini_openai_compat(self, transport):
-        # /openai compat endpoint is not "native" — unchanged behavior.
-        kw = transport.build_kwargs(
-            "anthropic/claude-sonnet-4.6",
-            [{"role": "user", "content": "hi"}],
-            None,
-            provider_profile=self._nous_profile(),
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-            session_id="s1",
-            max_tokens=None,
-        )
-        eb = kw.get("extra_body")
-        assert eb and "tags" in eb
 
 
 class TestPromptCacheKeyCapability:

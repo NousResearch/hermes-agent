@@ -170,11 +170,7 @@ function renderMenu(controller = makeController()) {
 describe('Webapp (no Electron preload flag): configured Local models are selectable', () => {
   beforeEach(() => setHost('browser'))
 
-  it.each([
-    ['Portal', true],
-    ['Classic', false]
-  ] as const)('%s shell: ModelPickerDialog shows and selects the advertised Local model', async (_shell, portal) => {
-    $shellChoice.set(portal)
+  it('ModelPickerDialog shows and selects the advertised Local model', async () => {
     const onSelect = renderPicker()
 
     const row = await screen.findByText(LOCAL_MODEL)

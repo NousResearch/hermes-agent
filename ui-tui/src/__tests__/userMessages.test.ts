@@ -1,3 +1,4 @@
+import { type GatewayFailureKind, GatewayTransportError } from '@hermes/shared/gateway-failure'
 import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -11,6 +12,7 @@ import {
   describeTurnFailure,
   isVersionSkewError,
   lastStderrLine,
+  markFailureNoAnswer,
   promptTimeoutNotice,
   setRpcErrorLogSink,
   shouldFallbackToDispatch,
@@ -21,6 +23,19 @@ import { applyLocale, resetLocale } from '../i18n/runtime.js'
 
 // Behaviour contracts for the user-facing wording, not snapshots: each test
 // asserts the message names what happened and cites the real next step.
+
+describe('markFailureNoAnswer', () => {
+  const answer = { role: 'assistant' as const, text: 'Let me look that up first.' }
+  const failure = { role: 'assistant' as const, text: 'Provider error' }
+
+  it('tags only the trailing failure copy so /copy skips it, never a partial reply', () => {
+    const out = markFailureNoAnswer([answer, failure], { status: 'error' })
+
+    expect(out.map(m => m.noAnswer)).toEqual([undefined, true])
+    expect(markFailureNoAnswer([answer], { partial: true, status: 'error' })[0]!.noAnswer).toBeUndefined()
+    expect(markFailureNoAnswer([answer], { status: 'complete' })[0]!.noAnswer).toBeUndefined()
+  })
+})
 
 describe('describeTurnFailure', () => {
   it('turns an auth error_surface into a plain title, a Details line and the /model + /retry hint', () => {
@@ -121,12 +136,32 @@ describe('describeRpcError', () => {
     }
   })
 
-  it('keeps the timeout seconds but drops the method', () => {
-    const text = describeRpcError(new Error('request timed out after 120s: slash.exec'))
+  it('says a missed reply is slow, never naming the method or the timeout', () => {
+    for (const raw of ['request timed out after 120s: slash.exec', 'request timed out after 30s: session.resume']) {
+      const text = describeRpcError(new Error(raw))
 
-    expect(text).toContain('120s')
-    expect(text).not.toContain('slash.exec')
-    expect(text).toContain('/logs')
+      expect(text).not.toMatch(/slash\.exec|session\.resume|\d+s\b|timed out/)
+      expect(text).toMatch(/taking too long/)
+      expect(text).toContain('/logs')
+    }
+  })
+
+  it('names every typed transport failure in words, even when its own text is translated', () => {
+    const cases: Array<[GatewayFailureKind, RegExp]> = [
+      ['no_reply', /taking too long/],
+      ['disconnected', /Lost the connection/],
+      ['connection_changed', /reconnected while this was in progress/],
+      ['not_connected', /not connected/],
+      ['unreachable', /not reachable/],
+      ['restarting', /restarting/]
+    ]
+
+    for (const [kind, copy] of cases) {
+      const text = describeRpcError(new GatewayTransportError(kind, 'Gateway-Websocket geschlossen (1006)'))
+
+      expect(text).toMatch(copy)
+      expect(text).not.toMatch(/prompt\.submit|geschlossen|1006/)
+    }
   })
 
   it('explains a stale session id as saved-and-reopenable, not as loss', () => {

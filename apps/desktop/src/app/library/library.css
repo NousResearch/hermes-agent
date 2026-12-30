@@ -30,6 +30,13 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* Compact Library follows the zone's 48px navigation row: 8 to the title, not the page top. */
+@media (max-width: 639.98px) {
+  .library-stage {
+    padding-block-start: 0.5rem;
+  }
+}
+
 /* The tab bar takes the header's own 24 with no extra top margin (HADESK-387); the first row under
    the bar, and every row after another, stacks 20 apart. */
 .library-stage > .portal-page-sticky-bar + * {

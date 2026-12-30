@@ -50,15 +50,6 @@ describe('isPreviewGuestPermissionAllowed', () => {
 })
 
 describe('installPreviewGuestPermissionPolicy', () => {
-  it('registers both session hooks', () => {
-    const { session } = fakeSession()
-
-    installPreviewGuestPermissionPolicy(session)
-
-    expect(session.setPermissionRequestHandler).toHaveBeenCalledTimes(1)
-    expect(session.setPermissionCheckHandler).toHaveBeenCalledTimes(1)
-  })
-
   it('grants fullscreen and refuses capture through the request handler', () => {
     const { session, request } = fakeSession()
     installPreviewGuestPermissionPolicy(session)

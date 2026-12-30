@@ -8,7 +8,12 @@
  *                             composer.underside — floating strip BELOW the
  *                                                  whole composer (no chrome)
  *                             composer.leading   — inline after the "+" menu
- *                             composer.actions   — inline before the model pill
+ *                             composer.actions   — the tool lane, beside Send
+ *
+ * A control in `leading` or `actions` still takes the card's two-row layout while it is registered:
+ * the field keeps a row of its own and `+`/the tool lane take the next one, so a plugin's icons
+ * never squeeze the input or truncate the model name into one row. Unregistering the last one
+ * restores the single-row pill.
  *
  *   data kinds (`data`):      composer.middleware    (ComposerMiddleware)
  *                             composer.attachments   (ComposerAttachmentProvider)

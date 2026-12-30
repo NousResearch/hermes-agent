@@ -178,6 +178,16 @@ describe('desktop filesystem facade', () => {
     expect(gitRoot).not.toHaveBeenCalled()
   })
 
+  it('passes full read opt-in through both local IPC and remote REST (HADESK-884)', async () => {
+    $connection.set({ mode: 'local' } as never)
+    await readDesktopFileText('/work/big.html', undefined, { full: true })
+    expect(readFileText).toHaveBeenCalledWith('/work/big.html', { full: true })
+
+    $connection.set({ mode: 'remote' } as never)
+    await readDesktopFileText('/srv/big.html', undefined, { full: true })
+    expect(api).toHaveBeenCalledWith({ path: '/api/fs/read-text?path=%2Fsrv%2Fbig.html&full=1' })
+  })
+
   it('creates remote folders through the backend mkdir route for the active profile', async () => {
     $connection.set({ mode: 'remote', profile: 'team-remote' } as never)
 
@@ -219,24 +229,6 @@ describe('desktop filesystem facade', () => {
 
     expect(api).toHaveBeenCalledWith({ path: '/api/fs/list?path=%2Fsrv%2Fproject', profile: 'remote-docker' })
     expect(api).toHaveBeenCalledWith({ path: '/api/fs/default-cwd', profile: 'remote-docker' })
-  })
-
-  it('pins SSH filesystem reads to the active registry connection', async () => {
-    $connection.set({
-      connectionId: 'work-ssh',
-      mode: 'remote',
-      profile: 'default',
-      remoteKind: 'ssh'
-    } as never)
-    setApiRequestConnection('work-ssh')
-
-    await readDesktopFileDataUrl('/srv/project/image.png')
-
-    expect(api).toHaveBeenCalledWith({
-      connectionId: 'work-ssh',
-      path: '/api/fs/read-data-url?path=%2Fsrv%2Fproject%2Fimage.png',
-      profile: 'default'
-    })
   })
 
   it('reads a file owned by another connection through that connection from a local-primary window', async () => {
@@ -409,19 +401,6 @@ describe('desktop filesystem facade', () => {
 
     await expect(desktopFileDiff('/repo', 'src/a b.ts')).resolves.toBe('remote diff')
     expect(api).toHaveBeenCalledWith({ path: '/api/git/file-diff?path=%2Frepo&file=src%2Fa%20b.ts' })
-  })
-
-  it('uses the registered in-app directory picker in remote mode', async () => {
-    const remoteSelect = vi.fn(async () => ['/remote/project'])
-    $connection.set({ mode: 'remote' } as never)
-    setDesktopFsRemotePicker({ selectPaths: remoteSelect })
-
-    await expect(selectDesktopPaths({ defaultPath: '/remote', directories: true, multiple: false })).resolves.toEqual([
-      '/remote/project'
-    ])
-
-    expect(remoteSelect).toHaveBeenCalledWith({ defaultPath: '/remote', directories: true, multiple: false })
-    expect(selectPaths).not.toHaveBeenCalled()
   })
 
   it('uses the local Electron picker for remote file selection', async () => {

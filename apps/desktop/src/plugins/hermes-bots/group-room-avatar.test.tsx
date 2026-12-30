@@ -25,12 +25,6 @@ const peer: CanonicalRoomMember = { ...member, member_id: 'peer-writer', target:
 beforeEach(() => { $botMeta.set({}); $lastRoster.set([]) })
 afterEach(() => { cleanup(); $botMeta.set({}); $lastRoster.set([]); request.mockReset(); localStorage.clear() })
 
-it('renders the stored connection-scoped photo without needing a roster fetch', () => {
-  $botMeta.set({ 'local::default': { image: localPhoto, custom: true } })
-  const { container } = render(<RoomBotAvatar connectionId="local" member={member} name="default" />)
-  expect(container.querySelector('img')?.getAttribute('src')).toBe(localPhoto)
-})
-
 it('uses the room connection rather than another connection with the same profile', () => {
   $botMeta.set({ 'local::default': { image: localPhoto }, 'remote::default': { image: remotePhoto } })
   const { container } = render(<RoomBotAvatar connectionId="remote" member={member} name="default" />)

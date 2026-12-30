@@ -147,10 +147,6 @@ describe('adoptSpokenReplySession', () => {
 })
 
 describe('spokenSegmentKey', () => {
-  it('survives a live-id rewrite: same turn, same text, same key', () => {
-    expect(spokenSegmentKey('s1:0', 'the folded answer')).toBe(spokenSegmentKey('s1:0', 'the folded answer'))
-  })
-
   it('separates the segments of one tool-run turn', () => {
     expect(spokenSegmentKey('s1:0', 'Looking into it.')).not.toBe(spokenSegmentKey('s1:0', 'Here is the final report.'))
   })

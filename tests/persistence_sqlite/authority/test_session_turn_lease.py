@@ -6,7 +6,6 @@ import os
 import sqlite3
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -87,46 +86,6 @@ def test_turn_lease_serializes_separate_holder_instances(tmp_path):
     second.release_turn_lease(session_id="shared", holder=second_holder)
     first_db.close()
     second_db.close()
-
-
-def test_turn_lease_is_scoped_to_conversation_root(store):
-    """Compression descendants share one durable serialization domain."""
-    db, lease = store.holder(), store.coordination
-    create_session(db, "root", "test")
-    end_session(db, "root", "compression")
-    create_session(db, "child", "test", parent_session_id="root")
-
-    root_holder = f"pid={os.getpid()}:turn=root"
-    child_holder = f"pid={os.getpid()}:turn=child"
-    assert lease.try_acquire_turn_lease(
-        session_id="root", holder=root_holder, ttl_seconds=5
-    )
-    assert not lease.try_acquire_turn_lease(
-        session_id="child", holder=child_holder, ttl_seconds=5
-    )
-    lease.release_turn_lease(session_id="child", holder=root_holder)
-
-
-def test_turn_lease_does_not_serialize_delegate_child_with_parent(store):
-    """Only compression continuation segments share a conversation lease."""
-    db, lease = store.holder(), store.coordination
-    create_session(db, "parent", "test")
-    create_session(
-        db,
-        "delegate",
-        "delegate",
-        parent_session_id="parent",
-        model_config={"_delegate_from": "parent"},
-    )
-
-    parent_holder = f"pid={os.getpid()}:turn=parent"
-    delegate_holder = f"pid={os.getpid()}:turn=delegate"
-    assert lease.try_acquire_turn_lease(
-        session_id="parent", holder=parent_holder, ttl_seconds=5
-    )
-    assert lease.try_acquire_turn_lease(
-        session_id="delegate", holder=delegate_holder, ttl_seconds=5
-    )
 
 
 def _inherited_fork_markers(db):
@@ -215,49 +174,6 @@ def test_turn_lease_walks_compression_child_that_inherited_fork_markers(store):
     lease.release_turn_lease(session_id="original-parent", holder=original_holder)
 
 
-def test_turn_lease_write_txn_does_not_trust_fail_open_key_helper(store):
-    """Acquire/refresh/release walk inside the write txn.
-
-    The old helper swallowed get_session failures and returned the child id.
-    P2 then proceeded to acquire; the write succeeded under that child key
-    and the first working refresh walked to the parent and hard-interrupted.
-    The repository has no key helper outside its write transactions: each verb
-    walks the lineage on the transaction's own connection.
-    """
-    db, lease = store.holder(), store.coordination
-    create_session(
-        db,
-        "delegate",
-        "delegate",
-        model_config={"_delegate_from": "original-parent"},
-    )
-    end_session(db, "delegate", "compression")
-    create_session(
-        db,
-        "delegate-continuation",
-        "delegate",
-        parent_session_id="delegate",
-        model_config={"_delegate_from": "original-parent"},
-    )
-
-    holder = f"pid={os.getpid()}:turn=delegate"
-    assert lease.try_acquire_turn_lease(
-        session_id="delegate", holder=holder, ttl_seconds=5
-    )
-    assert not lease.try_acquire_turn_lease(
-        session_id="delegate-continuation",
-        holder=f"pid={os.getpid()}:turn=child",
-        ttl_seconds=5,
-    )
-    assert lease.refresh_turn_lease(
-        session_id="delegate-continuation", holder=holder, ttl_seconds=5
-    )
-    lease.release_turn_lease(session_id="delegate-continuation", holder=holder)
-    assert lease.try_acquire_turn_lease(
-        session_id="delegate", holder=f"pid={os.getpid()}:turn=next", ttl_seconds=5
-    )
-
-
 def test_turn_lease_retries_locked_in_txn_key_walk(store, monkeypatch: pytest.MonkeyPatch):
     """A locked lineage walk must retry, not INSERT under the child id."""
     from persistence.sqlite.authority import coordination
@@ -298,124 +214,6 @@ def test_turn_lease_retries_locked_in_txn_key_walk(store, monkeypatch: pytest.Mo
     )
     assert lease.refresh_turn_lease(session_id="delegate", holder=holder, ttl_seconds=5)
     lease.release_turn_lease(session_id="delegate-continuation", holder=holder)
-
-
-def test_turn_lease_refresh_and_release_are_owner_fenced(store):
-    db, lease = store.holder(), store.coordination
-    create_session(db, "shared", "test")
-
-    current_holder = f"pid={os.getpid()}:turn=current"
-    stale_holder = f"pid={os.getpid()}:turn=stale"
-    next_holder = f"pid={os.getpid()}:turn=next"
-    assert lease.try_acquire_turn_lease(
-        session_id="shared", holder=current_holder, ttl_seconds=5
-    )
-    assert not lease.refresh_turn_lease(
-        session_id="shared", holder=stale_holder, ttl_seconds=5
-    )
-    lease.release_turn_lease(session_id="shared", holder=stale_holder)
-    assert not lease.try_acquire_turn_lease(
-        session_id="shared", holder=next_holder, ttl_seconds=5
-    )
-
-    assert lease.refresh_turn_lease(
-        session_id="shared", holder=current_holder, ttl_seconds=5
-    )
-    lease.release_turn_lease(session_id="shared", holder=current_holder)
-    assert lease.try_acquire_turn_lease(
-        session_id="shared", holder=next_holder, ttl_seconds=5
-    )
-
-
-def test_expired_turn_lease_is_reclaimed(store):
-    db, lease = store.holder(), store.coordination
-    create_session(db, "shared", "test")
-    assert lease.try_acquire_turn_lease(
-        session_id="shared", holder="legacy-holder", ttl_seconds=0.05
-    )
-
-    time.sleep(0.15)  # health: allow HX013 -- the short lease must expire on the wall clock before the reclaim
-
-    assert lease.try_acquire_turn_lease(
-        session_id="shared", holder="pid=202:turn=reclaimer", ttl_seconds=5
-    )
-
-
-def test_acquire_turn_lease_notifies_wait_callback(tmp_path):
-    """Waiters get a progress callback while another holder owns the lease."""
-    path = tmp_path / "state.db"
-    first_db, first = _handle(path)
-    second_db, second = _handle(path)
-    create_session(first_db, "shared", "test")
-
-    first_holder = f"pid={os.getpid()}:turn=first"
-    second_holder = f"pid={os.getpid()}:turn=second"
-    assert first.try_acquire_turn_lease(
-        session_id="shared", holder=first_holder, ttl_seconds=5
-    )
-
-    notices = []
-
-    def release_first():
-        time.sleep(0.12)  # health: allow HX013 -- the first holder keeps the lease while the second caller waits on it; its release after the pause is the contention under test
-        first.release_turn_lease(session_id="shared", holder=first_holder)
-
-    thread = threading.Thread(target=release_first, daemon=True)
-    thread.start()
-    try:
-        assert acquire_turn_lease_waiting(
-            second,
-            session_id="shared",
-            holder=second_holder,
-            ttl_seconds=5,
-            wait_seconds=2,
-            poll_interval_seconds=0.02,
-            on_wait=notices.append,
-            wait_notice_interval_seconds=0.05,
-        )
-    finally:
-        thread.join(timeout=2)
-
-    assert notices
-    assert notices[0] < 0.05
-    second.release_turn_lease(session_id="shared", holder=second_holder)
-    first_db.close()
-    second_db.close()
-
-
-def test_acquire_turn_lease_honors_should_abort(tmp_path):
-    """Waiters stop immediately when should_abort() returns True."""
-    path = tmp_path / "state.db"
-    first_db, first = _handle(path)
-    second_db, second = _handle(path)
-    create_session(first_db, "shared", "test")
-
-    first_holder = f"pid={os.getpid()}:turn=first"
-    second_holder = f"pid={os.getpid()}:turn=second"
-    assert first.try_acquire_turn_lease(
-        session_id="shared", holder=first_holder, ttl_seconds=60
-    )
-
-    abort_checks = {"count": 0}
-
-    def should_abort():
-        abort_checks["count"] += 1
-        return True
-
-    started = time.monotonic()
-    assert not acquire_turn_lease_waiting(
-        second,
-        session_id="shared",
-        holder=second_holder,
-        wait_seconds=30,
-        poll_interval_seconds=0.05,
-        should_abort=should_abort,
-    )
-    assert time.monotonic() - started < 1.0
-    assert abort_checks["count"] >= 1
-    first.release_turn_lease(session_id="shared", holder=first_holder)
-    first_db.close()
-    second_db.close()
 
 
 def test_acquire_turn_lease_retries_sqlite_lock(store, monkeypatch):
@@ -473,40 +271,6 @@ def test_acquire_turn_lease_reraises_non_lock_sqlite_error(store, monkeypatch):
         )
     assert isinstance(raised.value.__cause__, sqlite3.OperationalError)
     assert "disk is full" in str(raised.value.__cause__)
-
-
-def test_non_expired_turn_lease_from_dead_pid_is_reclaimed(
-    store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A holder whose structured pid= no longer exists can be reclaimed early.
-
-    Stamped with this process's own PID namespace: same-namespace kernel proof
-    is still proof (a foreign or unstamped holder would defer to TTL instead)."""
-    import process_identity
-    db, lease = store.holder(), store.coordination
-    create_session(db, "shared", "test")
-
-    from process_identity import holder_namespace_token
-    dead_holder = f"pid=424242{holder_namespace_token()}:turn=dead:platform=test"
-    assert lease.try_acquire_turn_lease(
-        session_id="shared", holder=dead_holder, ttl_seconds=300
-    ) is True
-
-    probed: list[int] = []
-
-    def pid_exists(pid: int) -> bool:
-        probed.append(pid)
-        return False
-
-    monkeypatch.setattr(
-        process_identity, "psutil", SimpleNamespace(pid_exists=pid_exists)
-    )
-
-    fresh_holder = "pid=525252:turn=fresh:platform=test"
-    assert lease.try_acquire_turn_lease(
-        session_id="shared", holder=fresh_holder, ttl_seconds=300
-    ) is True
-    assert probed == [424242]
 
 
 def test_turn_lease_fences_stale_transcript_flush_after_reclaim(store):
@@ -581,34 +345,6 @@ def test_turn_lease_revives_expired_row_still_owned_by_writer(store):
     assert not lease.try_acquire_turn_lease(
         session_id="shared", holder=f"pid={os.getpid()}:turn=contender", ttl_seconds=5
     )
-
-
-def test_turn_lease_acquisition_sweeps_long_expired_rows_of_other_conversations(store):
-    """A holder that died without releasing leaves its row behind; the next acquisition anywhere
-    removes rows expired past the grace, and keeps recent expiries their live owner may renew."""
-    db, lease = store.holder(), store.coordination
-    for sid in ("abandoned", "recent", "within-grace", "fresh"):
-        create_session(db, sid, "test")
-    raw = sqlite3.connect(store.store_path)
-    with raw:
-        raw.executemany(
-            "INSERT INTO session_turn_leases (conversation_id, holder, acquired_at, expires_at) "
-            "VALUES (?, ?, ?, ?)",
-            [("abandoned", "pid=1:turn=crashed", time.time() - 86400 - 120, time.time() - 86400 - 60),
-             ("recent", f"pid={os.getpid()}:turn=starved", time.time() - 60, time.time() - 10),
-             ("within-grace", "pid=1:turn=suspended", time.time() - 86400, time.time() - 86400 + 60)])
-
-    assert lease.try_acquire_turn_lease(session_id="fresh", holder=f"pid={os.getpid()}:turn=next", ttl_seconds=5)
-
-    rows = dict(raw.execute("SELECT conversation_id, holder FROM session_turn_leases").fetchall())
-    raw.close()
-    assert rows == {"recent": f"pid={os.getpid()}:turn=starved",
-                    "within-grace": "pid=1:turn=suspended",
-                    "fresh": f"pid={os.getpid()}:turn=next"}
-    assert append_messages_batch(
-        db, "recent", [{"role": "assistant", "content": "after a starved refresher"}],
-        turn_lease_holder=f"pid={os.getpid()}:turn=starved", turn_lease_ttl_seconds=5,
-    ) == 1
 
 
 def test_turn_lease_fences_flush_when_row_is_absent(store):

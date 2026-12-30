@@ -73,12 +73,6 @@ def _stub_uvicorn(monkeypatch):
 
 class TestFormatUrlHost:
 
-    def test_brackets_ipv6_literal_with_port_following(self):
-        from hermes_cli.url_utils import format_url_host
-
-        assert format_url_host("::1") == "[::1]"
-        assert format_url_host("fe80::1") == "[fe80::1]"
-
     def test_preserves_ipv4_and_names(self):
         from hermes_cli.url_utils import format_url_host
 

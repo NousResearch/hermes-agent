@@ -3,6 +3,11 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { routeSessionId, sessionRouteOwner } from '../routes'
 
+export interface SessionRouteOwner {
+  connectionId: string
+  profile: string
+}
+
 interface ActiveTranscriptState {
   activeRuntimeId: null | string
   contextSwitching: boolean
@@ -21,7 +26,7 @@ export function routeOwnerForPrimarySession(
   isPrimary: boolean,
   storedSessionId: null | string,
   location: { pathname: string; search: string }
-): undefined | { connectionId: string; profile: string } {
+): SessionRouteOwner | undefined {
   if (!isPrimary || !storedSessionId || routeSessionId(location.pathname) !== storedSessionId) {
     return undefined
   }

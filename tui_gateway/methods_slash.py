@@ -259,7 +259,7 @@ def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
 
     breakdown_lines: list[str] = []
     if (agent := session.get("agent")) is not None:
-        # Live agent: the desktop gauge's engine (agent.context_breakdown) —
+        # Live agent: the desktop gauge's engine (agent.compaction.ui.display) —
         # full Cursor-style breakdown, provider-anchored, no provider calls.
         # `all` expands per-skill / per-toolset costs, matching the CLI.
         with session["history_lock"]:
@@ -269,7 +269,7 @@ def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
             # prompt build inside would key its workspace pin on the backend's cwd.
             tokens = _set_session_context(session["session_key"], cwd=_session_cwd(session))
             try:
-                from agent.context_breakdown import (
+                from agent.compaction.ui.display import (
                     compute_context_details,
                     compute_session_context_breakdown,
                     render_context_breakdown_lines)
@@ -372,6 +372,21 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
         return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
 
 
+def _format_live_approvals_output(sid: str, session: dict | None, arg: str) -> str:
+    """``/approvals`` runs here, against the live session's approval key: the slash worker is another process, so
+    a ``preapproved`` it turned on (or ended) would only change the worker's memory, never this session's gate."""
+    from hermes_cli.approval_mode import CHAT_APPROVAL_MODE, run_approval_mode_command
+    session = session or {}
+    if session and arg.strip().lower() == CHAT_APPROVAL_MODE and _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        # An isolated turn runs in the compute host, which never sees this process's chat-local mode.
+        return "Preapproved-only is not available while this chat's turns run on an isolated compute host."
+    with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        result = run_approval_mode_command(arg or None, session_key=session.get("session_key") or "")
+    if arg:
+        broadcast_session_info()  # ty: ignore[unresolved-reference]  # rebound from server.py
+    return result.message
+
+
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     response = _methods["session.status"]("status", {"session_id": sid})
     if response.get("error"):
@@ -389,6 +404,7 @@ _LIVE_SLASH_OUTPUT = {
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),
+    "approvals": (None, _format_live_approvals_output),
     "reload": (None, _format_live_reload_output),
     "context": ("Conversation is empty (no messages yet).", _format_live_context_output),
     "tools": ("No tools available.", _format_live_tools_output),
@@ -436,10 +452,11 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
     ``_compress_session_history``; the raw arg goes through unparsed (the choke point parses
     ``here [N]`` / ``--keep N``). CompressionLockHeld is a clean no-op (skip note returned);
     other errors propagate to the caller, which finalizes the context-engine notification."""
-    from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.conversation_compression_manual import (
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.modes.manual import (
         AGGRESSIVE_UNSUPPORTED, compress_now, parse_compress_args, render_compress_result)
-    from agent.manual_compression_feedback import describe_compression_lock_skip, summarize_manual_compression
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import describe_compression_lock_skip, engine_outcome, summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     request = parse_compress_args(arg)
     if request.aggressive:
@@ -478,13 +495,14 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
         _emit("session.info", sid, _session_info(agent, session))
         fb = summarize_manual_compression(
             before_messages, after_messages, before_tokens, after_tokens,
-            compression_state=getattr(agent, "context_compressor", None))
+            compression_state=engine_outcome(agent_engine(agent)),
+            outcome=getattr(agent, "_last_compression_outcome", None))
         finalize_context_engine_compression_notification(agent, committed=True)
         return "\n".join(filter(None, [fb["headline"], fb["token_line"], fb.get("note")]))
 
 
 def _mirror_approvals(sid, session, agent, arg) -> None:
-    if arg:  # the worker already persisted approvals.mode; the bare read-only form needs no repaint
+    if arg:  # a slash worker that ran /approvals persisted approvals.mode out of band; the bare form only reads
         broadcast_session_info()
 
 
@@ -593,7 +611,7 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
         raise  # another surface owns the chat: the RPC answers 4090, not a sync warning
     except Exception as e:
         if name == "compress" and agent:
-            from agent.conversation_compression import finalize_context_engine_compression_notification
+            from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
             finalize_context_engine_compression_notification(agent, committed=False)
         return f"live session sync failed: {e}"
 

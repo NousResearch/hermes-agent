@@ -10,6 +10,7 @@ import {
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
   desktopSlashCommandArgumentMode,
+  desktopSlashCommandPicksArgument,
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   filterDesktopCommandsCatalog,
@@ -18,8 +19,6 @@ import {
   isDesktopSlashExtensionCommand,
   isDesktopSlashSuggestion,
   isDesktopSlashSuggestionWithOptions,
-  isModelPickerCommand,
-  isPickerCommand,
   rankSkillCommands,
   rememberDesktopCommandsCatalog,
   resolveDesktopCommand,
@@ -141,6 +140,63 @@ describe('desktop slash command curation', () => {
     ])
   })
 
+  it('keeps only the bare /suggestions here when the catalog marks it bare-only', () => {
+    // A shared-gateway local session runs only the bare /suggestions read (its verbs schedule
+    // cron jobs that deliver to a messaging chat). `desktop_bare_only` — never
+    // `desktop_subcommands: ['']`, which older desktop builds read as "nothing allowed" —
+    // keeps the command and its alias, drops the write verbs, and opens no argument step.
+    rememberDesktopCommandsCatalog({
+      canon: { '/suggest': '/suggestions', '/suggestions': '/suggestions' },
+      commands: {
+        '/suggest': { argument_mode: null, desktop: null, desktop_bare_only: true },
+        '/suggestions': { argument_mode: null, desktop: null, desktop_bare_only: true }
+      }
+    })
+
+    expect(isDesktopSlashSuggestion('/suggestions')).toBe(true)
+
+    for (const command of ['/suggestions', '/suggest']) {
+      expect(isDesktopSlashCommand(command)).toBe(true)
+      expect(desktopSubcommandUnavailableMessage(command, '')).toBeNull()
+      expect(desktopSubcommandUnavailableMessage(command, '   ')).toBeNull()
+      // Picking it commits the chip: no argument picker with every choice filtered out.
+      expect(desktopSlashCommandArgumentMode(command)).toBeNull()
+      expect(desktopSlashCommandPicksArgument(command)).toBe(false)
+    }
+
+    for (const verb of ['accept 1', 'dismiss 1', 'catalog', 'clear']) {
+      expect(desktopSubcommandUnavailableMessage('/suggestions', verb)).toContain('not available in the desktop app')
+    }
+
+    // The argument stage drops every refused verb; the bare command still completes.
+    expect(
+      filterDesktopSubcommandCompletions(
+        '/suggestions ',
+        [{ text: 'accept 1' }, { text: 'dismiss 1' }, { text: 'catalog' }, { text: 'clear' }],
+        { isArgCompletion: true }
+      )
+    ).toEqual([])
+    expect(
+      filterDesktopSubcommandCompletions('/sugg', [{ text: '/suggestions' }], { isArgCompletion: false })
+    ).toEqual([{ text: '/suggestions' }])
+  })
+
+  it('leaves the /suggestions write verbs alone when a standalone backend runs them', () => {
+    // `dashboard.sessions: legacy` serves its catalog without `desktop_bare_only`: its slash.exec
+    // runs accept/dismiss/catalog/clear itself, so the desktop must forward them and keep the
+    // argument step instead of refusing them.
+    rememberDesktopCommandsCatalog({
+      canon: { '/suggestions': '/suggestions' },
+      commands: { '/suggestions': { argument_mode: 'options', desktop: null } }
+    })
+
+    expect(desktopSlashCommandArgumentMode('/suggestions')).toBe('options')
+    expect(desktopSlashCommandPicksArgument('/suggestions')).toBe(true)
+    for (const verb of ['accept 1', 'dismiss 1', 'catalog', 'clear']) {
+      expect(desktopSubcommandUnavailableMessage('/suggestions', verb)).toBeNull()
+    }
+  })
+
   it('groups complete.slash rows by backend kind, not the desktop table', () => {
     // A registry command the table has never heard of is still a command.
     expect(slashCompletionGroup('/refine', 'command')).toBe('Commands')
@@ -195,29 +251,6 @@ describe('desktop slash command curation', () => {
         session_id: 's-1'
       })
     }
-  })
-
-  it('still routes commands without dedicated RPCs through exec()', () => {
-    // /background deliberately NOT here — it has the dedicated
-    // prompt.background RPC since #97635 (the slash worker's completion
-    // print lands after the capture window closes, so the result never
-    // reached the originating conversation).
-    // /undo /retry /steer /queue are local actions now: the shared gateway refuses them as exec.
-    const execNames = ['/debug', '/goal', '/personality', '/version']
-
-    for (const name of execNames) {
-      expect(resolveDesktopCommand(name)?.surface).toEqual({ kind: 'exec' })
-    }
-  })
-
-  it('distinguishes free prose from finite slash option lists', () => {
-    expect(desktopSlashCommandArgumentMode('/goal')).toBe('mixed')
-    expect(desktopSlashCommandArgumentMode('/steer')).toBe('text')
-    expect(desktopSlashCommandArgumentMode('/queue')).toBe('text')
-    expect(desktopSlashCommandArgumentMode('/background')).toBe('text')
-    expect(desktopSlashCommandArgumentMode('/personality')).toBe('options')
-    expect(desktopSlashCommandArgumentMode('/handoff')).toBe('options')
-    expect(desktopSlashCommandArgumentMode('/version')).toBeNull()
   })
 
   it('treats _ and - as the same character in command names', () => {
@@ -313,21 +346,6 @@ describe('desktop slash command curation', () => {
     expect(filtered.skill_count).toBe(1)
   })
 
-  it('recomputes skill_count to reflect only extensions surfaced on desktop', () => {
-    const filtered = filterDesktopCommandsCatalog({
-      pairs: [
-        ['/new', 'Start a new session'],
-        ['/clear', 'Clear terminal screen'],
-        ['/gif-search', 'Search for a gif'],
-        ['/ship-it', 'Run release checklist']
-      ],
-      skill_count: 12
-    })
-
-    expect(filtered.pairs?.map(([cmd]) => cmd)).toEqual(['/new', '/gif-search', '/ship-it'])
-    expect(filtered.skill_count).toBe(2)
-  })
-
   it('builds /skin completions from desktop themes', () => {
     const completions = desktopSkinSlashCompletions(
       [
@@ -353,25 +371,16 @@ describe('desktop slash command curation', () => {
     ])
   })
 
-  it('flags /model as a picker-owned command so the desktop opens the overlay', () => {
-    expect(isModelPickerCommand('/model')).toBe(true)
-    expect(isModelPickerCommand('/model sonnet')).toBe(true)
-    expect(isModelPickerCommand('/new')).toBe(false)
-    expect(isModelPickerCommand('/skills')).toBe(false)
-  })
-
-  it('gives /resume a first-class session picker surface', () => {
-    expect(isPickerCommand('/resume', 'session')).toBe(true)
+  it('offers /resume in the popover', () => {
     // Unlike /model, /resume shows in the popover.
     expect(isDesktopSlashSuggestion('/resume')).toBe(true)
-    // The session picker is distinct from the model picker.
-    expect(isModelPickerCommand('/resume')).toBe(false)
   })
 
   it('resolves commands and aliases to their declared surface', () => {
     expect(resolveDesktopCommand('/new')?.surface).toEqual({ kind: 'action', action: 'new' })
     expect(resolveDesktopCommand('/reset')?.surface).toEqual({ kind: 'action', action: 'new' })
     expect(resolveDesktopCommand('/clear')?.surface).toEqual({ kind: 'action', action: 'new' })
+    expect(resolveDesktopCommand('/model')?.surface).toEqual({ kind: 'picker', picker: 'model' })
     expect(resolveDesktopCommand('/resume')?.surface).toEqual({ kind: 'picker', picker: 'session' })
     expect(resolveDesktopCommand('/usage')?.surface).toEqual({ kind: 'exec' })
     expect(desktopSlashUnavailableMessage('/clear')).toBeNull()
@@ -457,11 +466,8 @@ describe('rankSkillCommands', () => {
   it('drops never-used built-ins when browsing, keeping everything else', () => {
     const browsing = rankSkillCommands(rows, skills, { pruneUnusedBuiltins: true }).map(row => row.text)
 
+    // The user's own unused skill (/docx) and unclassified rows (/ship-it) survive.
     expect(browsing).toEqual(['/work', '/research', '/docx', '/ship-it'])
-    // A user's own unused skill survives — only shipped-and-ignored goes.
-    expect(browsing).toContain('/docx')
-    // Unclassified rows (quick commands, skills newer than the map) survive too.
-    expect(browsing).toContain('/ship-it')
   })
 
   it('leaves the backend order untouched when the catalog carries no usage', () => {

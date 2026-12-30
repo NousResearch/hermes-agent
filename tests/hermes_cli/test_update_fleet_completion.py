@@ -37,7 +37,7 @@ def test_fleet_completion_preserves_runtime_verdict_and_restart_obligation(
     )
     monkeypatch.setattr(update_receipt, "_code_identity", lambda **kwargs: {})
 
-    def migrate():
+    def migrate(**_):
         migrated.append(True)
         return migration_warning
 

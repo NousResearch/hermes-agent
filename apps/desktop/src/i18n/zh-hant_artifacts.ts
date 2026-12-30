@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { zhHantReportExport } from './zh-hant_report_export'
+import { zhHantVersionHistory } from './zh-hant_version_history'
 
 export const zhHantArtifacts = {
   artifacts: {
@@ -82,9 +83,10 @@ export const zhHantArtifacts = {
     binaryTitle: '這看起來像二進位檔案',
     binaryBody: label => `預覽 ${label} 可能會顯示無法讀取的文字。`,
     largeTitle: '此檔案較大',
-    largeBody: (label, size) => `${label} 大小為 ${size}。Hermes 只會顯示前 512 KB。`,
+    largeBody: (label, size) => `${label} 大小為 ${size}。載入大檔案可能需要片刻。`,
     previewAnyway: '仍然預覽',
-    truncated: '顯示前 512 KB。',
+    truncated: '預覽已依大小上限截斷。',
+    notUtf8: '此檔案不是 UTF-8 編碼，部分字元無法顯示，因此在此處為唯讀。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,
     edit: '編輯',
@@ -94,6 +96,8 @@ export const zhHantArtifacts = {
     saveScopeChanged: '請切換回原本的連線和設定檔以儲存此草稿。',
     diskChangedTitle: '檔案已在磁碟上變更',
     diskChangedBody: '此檔案自開啟以來已變更。用你的版本覆寫，還是放棄你的編輯並重新載入？',
+    diskChangedKeepBoth: '你編輯時，Hermes 或其他程式變更了此檔案。雙方變更的位置不同，因此可以都保留。',
+    keepBoth: '兩者都保留',
     overwrite: '覆寫',
     discardReload: '放棄並重新載入',
     console: {
@@ -120,6 +124,16 @@ export const zhHantArtifacts = {
       embeddedPreviewHint: '部分網站不允許嵌入式預覽。請在瀏覽器分頁中開啟原始頁面。',
       appFailedToBoot: '預覽應用程式啟動失敗',
       serverNotFound: '找不到伺服器',
+      siteSignInTitle: '登入此網站',
+      siteSignInBody: '此網站要求輸入使用者名稱和密碼。該要求來自網站，而不是 Hermes。',
+      siteSignInUser: '使用者名稱',
+      siteSignInPassword: '密碼',
+      siteSignInRetry: '網站未接受該使用者名稱和密碼。請再試一次。',
+      siteSignInSubmit: '登入',
+      certificateTitle: '此網站的憑證不受信任',
+      certificateBody: '這台電腦上沒有任何憑證能證明此網站的身分，因此未開啟該頁面。',
+      certificateLocalBody: '這台電腦上沒有任何憑證能為此憑證擔保。對於你自己電腦或網路上的伺服器，這很常見。僅在你了解該伺服器時才開啟；此許可在結束應用程式前有效。',
+      certificateOpenAnyway: '仍要開啟',
       remoteLoopback:
         '這個位址指向執行代理的那台機器，而不是本機。瀏覽器窗格會在本機載入頁面，因此遠端開發伺服器需要連接埠轉送或可連線的主機名稱。',
       failedToLoad: '預覽載入失敗',
@@ -135,11 +149,20 @@ export const zhHantArtifacts = {
       showConsole: '顯示預覽主控台',
       hideDevTools: '隱藏預覽 DevTools',
       openDevTools: '開啟預覽 DevTools',
+      zoom: '縮放',
+      zoomIn: '放大',
+      zoomOut: '縮小',
+      resetZoom: (percent: number) => `重設縮放 (${percent}%)`,
       goBack: '上一頁',
       goForward: '下一頁',
       reload: '重新載入頁面',
       address: '網址',
-      addressPlaceholder: '輸入網址',
+      addressPlaceholder: '搜尋或輸入網址',
+      stopLoading: '停止載入',
+      searchWeb: text => `在網路上搜尋「${text}」`,
+      recentPages: '最近造訪的頁面',
+      clearRecentPages: '全部清除',
+      removeRecentPage: page => `移除 ${page}`,
       blankPageBody: '在上方輸入網址開始瀏覽，或請 Hermes 開啟頁面。',
       finishedRestarting: message => `Hermes 已完成預覽伺服器重新啟動${message ? `：${message}` : ''}`,
       failedRestarting: message => `伺服器重新啟動失敗：${message}`,
@@ -170,6 +193,7 @@ export const zhHantArtifacts = {
       vaultLoadFailed: '無法載入已儲存的登入資訊',
       vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
     },
-    reportExport: zhHantReportExport
+    reportExport: zhHantReportExport,
+    versionHistory: zhHantVersionHistory
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

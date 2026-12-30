@@ -216,7 +216,7 @@ def scenario(wire: _FakeChat, *, shape: str, real: int, chars: int, tmp: Path) -
     persisted = [m.as_openai_message() for m in reopened.messages.read_conversation(sid)]
     compress_by_turn = [calls_t1]
     fresh = _make_agent(wire.base_url, session_id=sid, persistence=reopened)
-    from agent.usage_anchor import restore_usage_anchor
+    from agent.compaction.context_accounting import restore_usage_anchor
 
     probe = _make_agent(wire.base_url, session_id=sid, persistence=reopened)
     restore_usage_anchor(probe, persisted)
@@ -282,7 +282,7 @@ def main() -> int:
     wire = _FakeChat()
     result: dict = {"checkout": str(ROOT), "head": head,
                     "compressor_sha256": hashlib.sha256(
-                        (ROOT / "agent/context_compressor.py").read_bytes()).hexdigest()}
+                        (ROOT / "agent/compaction/context_compressor.py").read_bytes()).hexdigest()}
     try:
         for shape in ("cli", "gateway", "restore"):
             result[f"{shape}_past_window_inflated"] = scenario(

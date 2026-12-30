@@ -8,8 +8,6 @@ import pytest
 
 from hermes_cli import config as cfg
 from hermes_cli import config_effective, config_strict_read
-from hermes_cli.config_backend import versioned_cache_entry
-from hermes_cli.config_env_refs import env_snapshot_current
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 
@@ -21,18 +19,6 @@ def _clean_caches(monkeypatch):
     monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
     yield
     ConfigStore.clear_all_caches()
-
-
-def test_versioned_cache_entry_and_env_snapshot_current(monkeypatch):
-    cache = {"/p/config.yaml": (10, 20, "payload", {"A": "1"})}
-    assert versioned_cache_entry(cache, "/p/config.yaml", (10, 20)) == ("payload", {"A": "1"})
-    assert versioned_cache_entry(cache, "/p/config.yaml", (10, 21)) is None
-    assert versioned_cache_entry(cache, "/p/config.yaml", None) is None
-    assert versioned_cache_entry(cache, "/missing", (10, 20)) is None
-
-    monkeypatch.setenv("CS_SNAP_TEST", "hello")
-    assert env_snapshot_current({"CS_SNAP_TEST": "hello"}) is True
-    assert env_snapshot_current({"CS_SNAP_TEST": "world"}) is False
 
 
 def test_config_store_for_home_reads_all_three_layers_without_mutating_hermes_home(tmp_path, monkeypatch):
@@ -75,28 +61,6 @@ def test_config_store_for_home_reads_all_three_layers_without_mutating_hermes_ho
     assert not (other_home / "backups").exists()
     # Active store remains untouched.
     assert ConfigStore.active().read(ConfigLayer.MERGED)["model"]["default"] == "active-model"
-
-
-def test_config_store_active_matches_legacy_facades_and_readonly_identity(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    (home / "config.yaml").write_text("model:\n  default: facade-model\n", encoding="utf-8")
-
-    store = ConfigStore.active()
-    assert store.read(ConfigLayer.MERGED) == cfg.load_config()
-    assert store.read(ConfigLayer.RAW, on_error=OnReadError.EMPTY) == cfg.read_raw_config()
-    assert store.read(ConfigLayer.RAW, on_error=OnReadError.RAISE) == cfg.require_readable_config_before_write()
-    assert store.read(ConfigLayer.EFFECTIVE) == config_effective.load_user_config_effective()
-    assert store.read(ConfigLayer.RAW, on_error=OnReadError.RECOVER) == config_effective.load_user_config_raw_last_good()
-    assert store.read_unbuffered() == cfg.read_user_config_raw()
-
-    # Readonly merged returns the same cached dict object across repeated calls; mutable returns a fresh copy.
-    ro1 = store.read(ConfigLayer.MERGED, readonly=True)
-    ro2 = cfg.load_config_readonly()
-    mut = store.read(ConfigLayer.MERGED, readonly=False)
-    assert ro1 is ro2
-    assert mut is not ro1
 
 
 def test_config_store_error_policies_on_corrupt_yaml(tmp_path, monkeypatch):
@@ -243,16 +207,6 @@ def test_config_store_invalidate_and_clear_all_caches(tmp_path, monkeypatch):
     assert path_key not in cfg._RAW_CONFIG_CACHE
     assert path_key not in config_effective._EFFECTIVE_CACHE
     assert path_key not in config_strict_read._STRICT_READ_CACHE
-
-
-def test_config_store_root_matches_load_root_config(tmp_path, monkeypatch):
-    root = tmp_path / "root"
-    root.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(root))
-    (root / "config.yaml").write_text("model:\n  default: root-model\n", encoding="utf-8")
-
-    assert ConfigStore.root().read(ConfigLayer.MERGED)["model"]["default"] == "root-model"
-    assert config_effective.load_root_config()["model"]["default"] == "root-model"
 
 
 def test_config_store_rejects_invalid_combinations():

@@ -19,7 +19,8 @@ import pytest
 
 import hermes_yaml
 from hermes_cli import lifecycle
-from hermes_cli.observability import relay_shared_metrics, shared_metrics
+from hermes_cli.observability import relay_shared_metrics
+from hermes_cli.observability.shared_metrics import store as shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
 from hermes_cli.observability.shared_metrics_config_off_default import off_default_settings

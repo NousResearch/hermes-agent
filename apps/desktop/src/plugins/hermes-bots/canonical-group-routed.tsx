@@ -2,6 +2,7 @@ import { Button } from '@hermes/plugin-sdk'
 
 import type { CanonicalGroupEvent } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
+import { isWholeLog } from './canonical-group-log'
 import type { CanonicalRoomMember } from './canonical-groups'
 import { fill, RoomNoticeRow } from './group-room-ui'
 
@@ -106,6 +107,7 @@ function movedOnPauses(ordered: readonly CanonicalGroupEvent[]) {
  */
 export function pausedDiscussions(events: readonly CanonicalGroupEvent[], maxContinues: number): Map<number, CanonicalPausedDiscussion> {
   const ordered = [...events].sort((a, b) => a.seq - b.seq)
+  const whole = isWholeLog(ordered)
   const { counts, grants } = pauseCounts(ordered)
   const moved = movedOnPauses(ordered)
   // A Stop, or a newer user message in its thread, after the discussion's own message fences it for
@@ -119,6 +121,10 @@ export function pausedDiscussions(events: readonly CanonicalGroupEvent[], maxCon
     if (!isBoundedActivity(event)) {continue}
 
     const discussion = discussionOf(event)
+
+    // Its opening message is still loading, and so are some of the messages and Continues it counts.
+    if (!whole && !sourceSeq.has(discussion)) {continue}
+
     const source = sourceSeq.get(discussion) ?? event.seq
     const thread = typeof event.payload.thread_id === 'string' ? event.payload.thread_id : ''
     const fenced = lastStop > source || (!!thread && (lastUserInThread.get(thread) ?? 0) > source)

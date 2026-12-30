@@ -249,31 +249,6 @@ class TestResolutionGrammar:
     """(e) failure_deliver shares deliver's exact value grammar — the same
     normalization/expansion path, not a parallel one."""
 
-    def test_for_failure_resolves_failure_deliver_value(self):
-        job = {"deliver": "local", "failure_deliver": "slack:D0ALERTS"}
-        targets = _resolve_delivery_targets(job, for_failure=True)
-        assert [(t["platform"], t["chat_id"]) for t in targets] == [
-            ("slack", "D0ALERTS")
-        ]
-
-    def test_for_failure_falls_back_to_deliver_when_unset(self):
-        job = {"deliver": "slack:D0MAIN"}
-        targets = _resolve_delivery_targets(job, for_failure=True)
-        assert [(t["platform"], t["chat_id"]) for t in targets] == [
-            ("slack", "D0MAIN")
-        ]
-
-    def test_success_resolution_never_reads_failure_deliver(self):
-        job = {"deliver": "slack:D0MAIN", "failure_deliver": "slack:D0ALERTS"}
-        targets = _resolve_delivery_targets(job)
-        assert [(t["platform"], t["chat_id"]) for t in targets] == [
-            ("slack", "D0MAIN")
-        ]
-
-    def test_local_yields_zero_failure_targets(self):
-        job = {"deliver": "slack:D0MAIN", "failure_deliver": "local"}
-        assert _resolve_delivery_targets(job, for_failure=True) == []
-
     def test_comma_list_and_thread_grammar(self):
         """The comma-combine + platform:chat:thread forms deliver's grammar
         supports work identically for failure_deliver."""

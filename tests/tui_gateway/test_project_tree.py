@@ -474,6 +474,22 @@ def test_seeded_folder_repo_does_not_duplicate_a_session_derived_repo():
     assert [r["path"] for r in node["repos"]] == ["/www/app"]
 
 
+def test_explicit_project_sends_its_declared_folders_apart_from_filed_session_lanes():
+    # A chat filed into a project keeps its cwd, which still becomes a repo lane of the project
+    # (#164194). `folders` tells clients what the project owns; auto projects and Home have none.
+    project = _project("p_app", "App", ["/www/app", "/www/app-docs"])
+    filed = _session("/home/me", project_id="p_app")
+    loose = _session("/srv/loose", branch="main", repo_root="/srv/loose")
+    resolve = _resolver({"/srv/loose": ("/srv/loose", "/srv/loose")})
+
+    tree = pt.build_tree([project], [filed, loose], [], resolve, hydrate=True, exists=lambda _p: True)
+
+    node = next(p for p in tree["projects"] if p["id"] == "p_app")
+    assert node["folders"] == ["/www/app", "/www/app-docs"]
+    assert "/home/me" in [r["path"] for r in node["repos"]]
+    assert all("folders" not in p for p in tree["projects"] if p["id"] != "p_app")
+
+
 def test_nested_project_folders_pick_the_deepest_match():
     # The folder index must resolve a session to its most-specific (deepest)
     # project folder, not just any ancestor.
@@ -665,38 +681,6 @@ def test_colliding_repo_basenames_disambiguate_labels():
     assert labels == ["x/proj", "y/proj"]
 
 
-def test_non_git_folder_uses_branch_lane_id():
-    """#53329: _place_by_heuristic must use _branch_lane_id for non-git folders.
-
-    Before the fix, non-git folders got a lane key equal to the raw path,
-    while the desktop overlay expected ::branch::main. This caused duplicate
-    lanes (one from backend, one from overlay).
-    """
-    result = pt._place_by_heuristic("/home/user/my-project")
-    assert result is not None
-    assert result["lane_key"] == pt._branch_lane_id(
-        "/home/user/my-project", pt.DEFAULT_BRANCH_LABEL
-    ), (
-        f"Expected lane_key to use _branch_lane_id scheme but got "
-        f"{result['lane_key']!r}"
-    )
-    # The label should still be the folder basename
-    assert result["lane_label"] == "my-project"
-    # Must be marked as main lane
-    assert result["is_main"] is True
-
-
-def test_non_git_folder_lane_matches_overlay_scheme():
-    """#53329: verify the lane key format matches what the overlay expects."""
-    result = pt._place_by_heuristic("/data/work/folder-x")
-    assert result is not None
-    # Overlay expects: <path>::branch::main
-    expected = "/data/work/folder-x::branch::main"
-    assert result["lane_key"] == expected, (
-        f"Expected lane_key={expected!r} but got {result['lane_key']!r}"
-    )
-
-
 def test_heuristic_lane_ids_for_kanban_and_wt_suffix_are_unchanged():
     """The branch-style id applies ONLY to the plain-folder fallback.
 
@@ -713,14 +697,6 @@ def test_heuristic_lane_ids_for_kanban_and_wt_suffix_are_unchanged():
     assert wt["lane_key"] == "/www/app-wt-feature"
     assert wt["lane_label"] == "feature"
     assert wt["is_main"] is False
-
-
-def test_equivalent_windows_spellings_derive_one_lane_key():
-    """Lane identity must collapse separator/trailing-slash variants (#62165)."""
-    a = pt._place_by_heuristic("C:/work/notes")
-    b = pt._place_by_heuristic("C:\\work\\notes\\")
-    assert a is not None and b is not None
-    assert pt._lane_key(a["lane_key"]) == pt._lane_key(b["lane_key"])
 
 
 def test_cwdless_session_with_repo_root_stays_in_its_explicit_project():

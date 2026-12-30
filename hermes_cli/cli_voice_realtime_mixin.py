@@ -43,7 +43,10 @@ class _CLIVoiceTurnRunner:
         # must be submitted literally as a plain turn (full toolset, no voice
         # prefix) — a bare str would go through `!` shell dispatch, slash
         # routing and file-drop detection in process_loop.
-        self._cli._pending_input.put(_SeededQueryMessage(task))
+        from hermes_cli.cli_loops_mixin import AutomaticPrompt
+        prompt = AutomaticPrompt(task)
+        prompt.typed = True  # a person asked for it out loud, wake word included
+        self._cli._pending_input.put(_SeededQueryMessage(prompt))
         app = getattr(self._cli, "_app", None)
         if app:
             app.invalidate()

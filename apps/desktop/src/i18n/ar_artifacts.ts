@@ -1,4 +1,5 @@
 import { arReportExport } from './ar_report_export'
+import { arVersionHistory } from './ar_version_history'
 import type { TranslationOverrides } from './define-locale'
 
 export const arArtifacts = {
@@ -80,9 +81,10 @@ export const arArtifacts = {
     binaryTitle: 'يبدو هذا ملفا ثنائيا',
     binaryBody: label => `قد تعرض معاينة ${label} نصا غير قابل للقراءة.`,
     largeTitle: 'هذا الملف كبير',
-    largeBody: (label, size) => `حجم ${label} هو ${size}. سيعرض Hermes أول 512 KB فقط.`,
+    largeBody: (label, size) => `حجم ${label} هو ${size}. قد يستغرق تحميل الملفات الكبيرة لحظة.`,
     previewAnyway: 'معاينة على أي حال',
-    truncated: 'عرض أول 512 KB.',
+    truncated: 'تم اقتطاع المعاينة عند الحد الأقصى للحجم.',
+    notUtf8: 'هذا الملف ليس بترميز UTF-8، لذا لا يمكن عرض بعض الأحرف وهو هنا للقراءة فقط.',
     noInlineTitle: 'لا توجد معاينة مضمّنة',
     noInlineBody: mimeType => `${mimeType || 'هذا النوع من الملفات'} لا يزال بالإمكان إرفاقه كسياق.`,
     edit: 'تحرير',
@@ -92,6 +94,9 @@ export const arArtifacts = {
     saveScopeChanged: 'عُد إلى الاتصال والملف الشخصي الأصليين لحفظ هذه المسودة.',
     diskChangedTitle: 'تغيّر الملف على القرص',
     diskChangedBody: 'تغيّر هذا الملف منذ أن فتحته. هل تريد الكتابة فوقه بنسختك، أم تجاهل تعديلاتك وإعادة التحميل؟',
+    diskChangedKeepBoth:
+      'غيّر Hermes أو برنامج آخر هذا الملف أثناء تحريرك له. التغييرات في مواضع مختلفة، لذا يمكن الاحتفاظ بكليهما.',
+    keepBoth: 'الاحتفاظ بكليهما',
     overwrite: 'الكتابة فوقه',
     discardReload: 'تجاهل وإعادة التحميل',
     console: {
@@ -118,6 +123,17 @@ export const arArtifacts = {
       embeddedPreviewHint: 'تمنع بعض المواقع المعاينات المضمّنة. افتح الصفحة الأصلية في علامة تبويب بالمتصفح.',
       appFailedToBoot: 'فشل إقلاع تطبيق المعاينة',
       serverNotFound: 'الخادم غير موجود',
+      siteSignInTitle: 'تسجيل الدخول إلى هذا الموقع',
+      siteSignInBody: 'يطلب هذا الموقع اسم مستخدم وكلمة مرور. الطلب صادر عن الموقع وليس عن Hermes.',
+      siteSignInUser: 'اسم المستخدم',
+      siteSignInPassword: 'كلمة المرور',
+      siteSignInRetry: 'لم يقبل الموقع اسم المستخدم وكلمة المرور. حاول مرة أخرى.',
+      siteSignInSubmit: 'تسجيل الدخول',
+      certificateTitle: 'شهادة هذا الموقع غير موثوقة',
+      certificateBody: 'لا شيء على هذا الكمبيوتر يؤكد هوية هذا الموقع، لذلك لم تُفتح الصفحة.',
+      certificateLocalBody:
+        'لا شيء على هذا الكمبيوتر يضمن هذه الشهادة. هذا شائع لخادم على جهازك أو شبكتك. افتحه فقط إذا كنت تعرف الخادم؛ يستمر ذلك حتى إغلاق التطبيق.',
+      certificateOpenAnyway: 'فتح على أي حال',
       remoteLoopback:
         'يشير هذا العنوان إلى الجهاز الذي يشغّل الوكيل، وليس هذا الجهاز. تحمّل لوحة المتصفح الصفحات محليًا، لذا يحتاج خادم التطوير البعيد إلى إعادة توجيه منفذ أو اسم مضيف يمكن الوصول إليه.',
       failedToLoad: 'فشل تحميل المعاينة',
@@ -133,11 +149,20 @@ export const arArtifacts = {
       showConsole: 'إظهار كونسول المعاينة',
       hideDevTools: 'إخفاء DevTools المعاينة',
       openDevTools: 'فتح DevTools المعاينة',
+      zoom: 'التكبير',
+      zoomIn: 'تكبير',
+      zoomOut: 'تصغير',
+      resetZoom: (percent: number) => `إعادة ضبط التكبير (${percent}%)`,
       goBack: 'رجوع',
       goForward: 'تقدم',
       reload: 'إعادة تحميل الصفحة',
       address: 'العنوان',
-      addressPlaceholder: 'أدخل العنوان',
+      addressPlaceholder: 'ابحث أو أدخل العنوان',
+      stopLoading: 'إيقاف التحميل',
+      searchWeb: text => `البحث في الويب عن «${text}»`,
+      recentPages: 'الصفحات الأخيرة',
+      clearRecentPages: 'مسح الكل',
+      removeRecentPage: page => `إزالة ${page}`,
       blankPageBody: 'اكتب عنوانًا في الأعلى للتصفح، أو اطلب من Hermes فتح صفحة.',
       finishedRestarting: message => `أنهى Hermes إعادة تشغيل خادم المعاينة${message ? `: ${message}` : ''}`,
       failedRestarting: message => `فشلت إعادة تشغيل الخادم: ${message}`,
@@ -169,6 +194,7 @@ export const arArtifacts = {
       vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
       vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
     },
-    reportExport: arReportExport
+    reportExport: arReportExport,
+    versionHistory: arVersionHistory
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

@@ -1,5 +1,10 @@
 # Terminal Environment Provider Plugins
 
+:::caution[Legacy native API]
+`ctx.register_terminal_environment_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`TerminalEnvironmentProvider`](./plugins/sdk/terminal.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Hermes runs shell commands through a pluggable set of **terminal backends**.
 The built-in backends (local, Docker, Modal, Daytona, Vercel Sandbox, SSH)
 live in the core repo under `terminal_backends/`. The official
@@ -35,6 +40,30 @@ Declaring these flags on the provider closes the classic "new backend missed
 classification site N" bug class — the core consults the registry at each
 site instead of a hardcoded list of names.
 
+## Choose a shell contract
+
+Import these types from `agent.terminal_env_provider`. `create_environment()`
+returns a `TerminalEnvironment`. Existing providers can keep their environments.
+
+- For a host sandbox, implement `HostSandbox.prefix(launch)`. Return a nonempty
+  tuple of argv words to run before the host command, or raise to refuse the
+  launch. Hermes applies it to login shells, commands and long-lived services.
+  `launch.cwd` is the host spawn directory. When `launch.secret_handoff` is
+  true, the launcher must preserve inherited descriptors through to Bash.
+  Hermes owns those pipes, shell snapshots, timeouts and process cleanup.
+- For Bash on a separate filesystem, implement `ScriptBackend.start(request)`.
+  Run `request.script` as written, honor `login`, `timeout` and `stdin`, and
+  return a `ProcessHandle` with merged text output. Provide private scratch
+  storage and clean it up in `close()`. Local handoff pipes do not cross a
+  remote transport.
+
+Return `backend.open(cwd=cwd, timeout=timeout, scratch=directory)` from the
+factory. Host scratch must already exist at the same absolute path on both
+sides. Use `prepare(command, cwd)` to change the command body that runs after
+shell state loads. `accept_cwd(path)` may reject a directory as the next default
+without changing the directory reported for this command. `close()` must be
+safe to repeat. Neither adapter grants permission to bypass command approval.
+
 ## Minimal provider
 
 ```python title="~/.hermes/plugins/acmebox/__init__.py"
@@ -42,14 +71,17 @@ from agent.terminal_env_provider import TerminalEnvironmentProvider
 
 
 class AcmeBoxEnvironment:
-    """Must satisfy the BaseEnvironment duck-typed contract."""
+    """A provider with its own command runner."""
 
     def __init__(self, cwd, timeout, task_id):
         self.cwd, self.timeout, self.task_id = cwd, timeout, task_id
 
-    def execute(self, command, timeout=None, **kwargs):
+    def get_temp_dir(self):
+        return "/sandbox/scratch"  # inside the remote sandbox
+
+    def execute(self, command, cwd="", *, timeout=None, **kwargs):
         ...  # run the command in the sandbox
-        return {"output": "...", "exit_code": 0}
+        return {"output": "...", "returncode": 0}
 
     def cleanup(self):
         ...  # tear down / detach
@@ -124,16 +156,15 @@ hermes config set terminal.backend acmebox
 
 ## Environment object contract
 
-`create_environment()` returns an object satisfying the same duck-typed
-interface as `BaseEnvironment` (`from tools.environments.base import BaseEnvironment`,
-part of the published plugin API):
+`create_environment()` returns a session with the `TerminalEnvironment` interface:
 
-- `execute(command, timeout=None, ...)` → `{"output": str, "exit_code": int}`
+- `cwd` and `get_temp_dir()` refer to paths inside the environment.
+- `execute(command, cwd="", timeout=None, ...)` returns `{"output": str, "returncode": int}`.
 - `cleanup()` — release resources; called on session teardown / idle reaping
 - Optional: persistence hooks mirroring the built-in cloud backends
 
-Subclassing `BaseEnvironment` is recommended (you inherit the shared file-sync
-and background-process plumbing) but not required.
+Existing subclasses of `BaseEnvironment` remain supported. New providers can
+use the shell contracts above without subclassing core implementations.
 
 ## Background processes and `cleanup()`
 

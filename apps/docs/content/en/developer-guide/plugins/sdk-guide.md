@@ -269,6 +269,7 @@ plugin. Its `evaluate` method returns a `PageValue`.
 
 ## Outside the current SDK
 
+- **Cron scheduler providers** use the [native cron loader](../cron-internals.md#cron-scheduler-providers). Use `services.cron` for creating and managing a plugin's jobs.
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
 - **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
 - **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.

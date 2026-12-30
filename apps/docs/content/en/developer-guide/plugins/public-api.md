@@ -240,6 +240,7 @@ with a name allows that one name only.
 | `hermes_cli.profiles_run_elsewhere` | `mark_profile_run_elsewhere` | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
 | `hermes_cli.profiles_run_elsewhere` | `clear_profile_run_elsewhere` | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
 | `hermes_cli.profiles_run_elsewhere` | `run_elsewhere` | user-guide/multi-profile-gateways.md § Profiles a plugin runs elsewhere |
+| `cron.scheduler_provider` | `CronScheduler` | cron-internals.md § Cron scheduler providers (experimental) |
 | `cron.plugin_api` | whole module | plugins/index.md § Schedule a job once and read where cron delivers it |
 | `hermes_cli.gateway_platform_live` | `reconcile_running_gateway_platforms` | plugins/index.md § Reconcile a profile's platforms in a running gateway |
 | `agent.bounded_response` | `read_streaming_error_body` | model-provider-plugin.md § Public helpers for native Gemini reasoning |

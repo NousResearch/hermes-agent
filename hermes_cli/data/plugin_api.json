@@ -333,6 +333,12 @@
       ]
     },
     {
+      "source": "cron-internals.md § Cron scheduler providers (experimental)",
+      "entries": [
+        "cron.scheduler_provider:CronScheduler"
+      ]
+    },
+    {
       "source": "plugins/index.md § Schedule a job once and read where cron delivers it",
       "entries": [
         "cron.plugin_api"

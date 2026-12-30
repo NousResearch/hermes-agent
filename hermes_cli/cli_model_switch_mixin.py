@@ -259,8 +259,10 @@ def _switch_model_from(
     cli, raw_input, *, is_global, explicit_provider, user_providers, custom_providers):
     """``switch_model`` seeded with this CLI's live route."""
     from hermes_cli.model_switch import switch_model
+    from hermes_cli.providers import managed_local_identity
+    provider = managed_local_identity(cli.provider or "", cli.base_url or "", getattr(cli, "requested_provider", None))
     return switch_model(
-        raw_input=raw_input, current_provider=cli.provider or "", current_model=cli.model or "",
+        raw_input=raw_input, current_provider=provider, current_model=cli.model or "",
         current_base_url=cli.base_url or "", current_api_key=cli.api_key or "", is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers,
         custom_providers=custom_providers)

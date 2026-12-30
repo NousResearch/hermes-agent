@@ -356,6 +356,9 @@ def build_error_surface_from_exception(
             return _surface(LAYER_DISK, "disk_full", False, provider, model)
         if (auth_err := _auth_error_in_chain(exc)) is not None:
             return _auth_error_surface(auth_err, message, provider, model)
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+        if isinstance(exc, LocalRuntimeUnavailableError):  # the local server, whatever route the chat had before
+            return _surface(LAYER_ENDPOINT, exc.error_code, exc.retryable, "llamacpp")
         api_like = (type(exc).__module__ or "").split(".")[0] in _API_EXC_MODULE_PREFIXES or hasattr(exc, "status_code")
         if not api_like or not isinstance(exc, Exception):
             return _surface(LAYER_GATEWAY, type(exc).__name__, True, provider, model)

@@ -346,6 +346,10 @@ class GatewayTurnPrepareMixin:
             try:
                 runtime_kwargs = _resolve_session_override_runtime(override, managed_oauth=managed_oauth)
             except Exception as exc:
+                from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+                if isinstance(exc.__cause__, LocalRuntimeUnavailableError):
+                    # The chat was put on the local model: its messages never go out on the default route.
+                    raise exc.__cause__
                 if managed_oauth and override_runtime.get("api_key"):
                     # The auth store cannot vouch for a newer bearer: keep the session's last-known one
                     # (pre-refresh behaviour) rather than silently moving the session off its route.

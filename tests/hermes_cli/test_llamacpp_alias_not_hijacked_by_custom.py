@@ -84,30 +84,62 @@ def remote_custom():
     server.server_close()
 
 
-@pytest.mark.parametrize("server_up", [True, False])
+def _switch(providers, current, **kw):
+    from hermes_cli.model_switch import switch_model
+    return switch_model("Spark-X2.6-4B-Q4_K_M", current_provider=current, current_model="Qwen3.5-4B-Q4_K_M",
+                        user_providers=providers, custom_providers=[], **kw)
+
+
+@pytest.fixture
+def local_library(monkeypatch, remote_custom):
+    providers, received = remote_custom
+    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda: {"providers": providers})
+    monkeypatch.setattr("hermes_cli.local_runtime.bootstrap.staged_model_ids", lambda: ["Spark-X2.6-4B-Q4_K_M"])
+    return providers, received
+
+
 @pytest.mark.parametrize("current, explicit", [("openrouter", "llamacpp"), ("custom", "")])
-def test_a_local_model_pick_sends_nothing_to_the_custom_endpoint(
-        monkeypatch, remote_custom, server_up, current, explicit):
+def test_a_local_model_pick_sends_nothing_to_the_custom_endpoint(monkeypatch, local_library, current, explicit):
     """Picked under Local, or typed in a chat already on the managed server (which reports ``custom``)."""
     from hermes_cli.local_runtime import endpoint
-    from hermes_cli.model_switch import switch_model
 
-    providers, received = remote_custom
+    providers, received = local_library
     managed = {"base_url": "http://127.0.0.1:18434/v1", "api_key": "local-key"}
-    monkeypatch.setattr("hermes_cli.runtime_provider.load_config", lambda: {"providers": providers})
     monkeypatch.setattr(endpoint, "_state_endpoint", lambda: managed)
-    monkeypatch.setattr(endpoint, "resolve_llamacpp_endpoint", lambda **kw: managed if server_up else None)
-    monkeypatch.setattr("hermes_cli.local_runtime.bootstrap.staged_model_ids", lambda: ["Spark-X2.6-4B-Q4_K_M"])
-
-    result = switch_model(
-        "Spark-X2.6-4B-Q4_K_M", current_provider=current, current_model="Qwen3.5-4B-Q4_K_M",
-        current_base_url=managed["base_url"] if current == "custom" else "", explicit_provider=explicit,
-        user_providers=providers, custom_providers=[])
-
+    result = _switch(providers, current, explicit_provider=explicit,
+                     current_base_url=managed["base_url"] if current == "custom" else "")
     assert received == []
-    assert result.api_key != "remote-key"
-    if server_up:
-        assert (result.target_provider, result.base_url) == ("llamacpp", managed["base_url"])
+    assert (result.target_provider, result.base_url, result.api_key) == ("llamacpp", managed["base_url"], "local-key")
+
+
+@pytest.mark.parametrize("current, explicit", [("openrouter", "llamacpp"), ("custom", "")])
+def test_a_local_model_pick_without_a_server_is_refused(monkeypatch, local_library, current, explicit):
+    """No server state at all: the chat's own record (``requested_provider``) is what still says Local."""
+    from hermes_cli.local_runtime import detect
+    from hermes_cli.local_runtime.recovery import read_state
+
+    providers, received = local_library
+    monkeypatch.setattr(detect, "detect_server", lambda **kw: None)
+    assert not read_state()
+    url = "http://127.0.0.1:18434/v1" if current == "custom" else ""
+    result = _switch(providers, P.managed_local_identity(current, url, "llamacpp"), explicit_provider=explicit,
+                     current_base_url=url)
+    assert received == []
+    assert not result.success and "local model server" in result.error_message
+    assert result.local_pick_failed is (current != "custom")  # a chat already on Local has no other route to protect
+
+
+@pytest.mark.parametrize("requested, url, expected", [
+    ("llamacpp", "http://127.0.0.1:51489/v1", "llamacpp"),
+    ("custom", "http://127.0.0.1:51489/v1", "custom"),
+    ("ollama", "http://127.0.0.1:11434/v1", "custom"),
+    ("lmstudio", "http://127.0.0.1:1234/v1", "custom"),
+    ("llamacpp", "http://10.0.0.5:9000/v1", "custom"),  # an explicit --base-url on another machine
+])
+def test_only_the_local_alias_on_this_machine_is_the_managed_server(requested, url, expected):
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    assert P.managed_local_identity("custom", url, requested) == expected
+    assert session_provider_identity("custom", requested, url, config={}) == expected
 
 
 def test_no_local_server_is_not_read_as_the_custom_entry(monkeypatch):

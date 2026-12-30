@@ -61,16 +61,23 @@ def _current_route(authority, live, old):
                           runtime.get('api_mode') or block.get('api_mode') or '')
 
 
-def resolve_model_pick(**kwargs):
+def resolve_model_pick(*, hold_local=False, **kwargs):
     """Off-loop for both session types. Even a same-provider switch can reuse an expired route.
 
     Judged by the resolved route's own credential: an ``anthropic`` route on Azure Foundry that
-    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row."""
+    resolved ``model.api_key``/``key_env`` works beside a dead Anthropic OAuth row.
+
+    ``hold_local`` (a pick accepted while a reply ran): a pick of the local model whose server is not
+    running still puts the session on the local route. Its next turn then fails with the local server's own
+    message; dropped, the pick left that message to the previous model."""
     from hermes_cli.model_switch import switch_model
     from hermes_cli.model_switch_providers import expired_oauth_pools
-    from hermes_cli.providers import normalize_provider, overlay_profile_id
+    from hermes_cli.providers import LLAMACPP_PROVIDER_ID, normalize_provider, overlay_profile_id
 
     result = switch_model(**kwargs)
+    if hold_local and result.local_pick_failed:
+        return replace(result, success=True, new_model=kwargs['raw_input'].strip(), error_message='',
+                       target_provider=LLAMACPP_PROVIDER_ID, api_mode='chat_completions')
     slug = result.target_provider or overlay_profile_id(normalize_provider(kwargs['explicit_provider']))
     if slug and (expiry := expired_oauth_pools(slug).get(slug)) and expiry.blocks(
             result.api_key if result.success else ''):
@@ -80,7 +87,7 @@ def resolve_model_pick(**kwargs):
     return result
 
 
-async def prepare_model(authority, live, payload, prepared):
+async def prepare_model(authority, live, payload, prepared, *, hold_local=False):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
@@ -101,7 +108,7 @@ async def prepare_model(authority, live, payload, prepared):
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
-        result = resolve_model_pick(**kwargs)
+        result = resolve_model_pick(hold_local=hold_local, **kwargs)
         return result, _alias_credential(authority, result)
     result, alias_credential = await asyncio.to_thread(switch, raw_input=payload['model'],
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,

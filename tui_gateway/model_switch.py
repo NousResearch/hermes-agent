@@ -191,8 +191,11 @@ def _switch_request(raw_input: str, parsed_flags, persist_override) -> tuple[str
 def _current_model_runtime(agent, explicit_provider: str) -> tuple:
     """(provider, model, base_url, api_key) to switch from: live agent, else configured runtime."""
     if agent:
-        return tuple(
+        from hermes_cli.providers import managed_local_identity
+        provider, model, base_url, api_key = (
             getattr(agent, k, "") or "" for k in ("provider", "model", "base_url", "api_key"))
+        provider = managed_local_identity(provider, base_url, getattr(agent, "requested_provider", None))
+        return provider, model, base_url, api_key
     current_model = _resolve_model()
     if explicit_provider:
         return explicit_provider.strip(), current_model, "", ""
@@ -321,6 +324,9 @@ def _apply_model_switch(
         explicit_provider=explicit_provider, user_providers=user_provs,
         custom_providers=custom_provs)
     if not result.success:
+        if result.local_pick_failed:
+            from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
+            raise LocalRuntimeUnavailableError(result.error_message)
         raise ValueError(result.error_message or "model switch failed")
     if persist_global:  # the exact plan, incl. conditional clears: still before any confirm or commit
         _refuse_managed_model_pick(reasoning_effort, result)
@@ -364,6 +370,7 @@ def _apply_model_switch(
     if reasoning_effort:
         _apply_switch_reasoning(sid, session, agent, reasoning_effort, persist_global=persist_global, one_turn=one_turn)
     if count_switch:
+        session.pop("pending_model_switch", None)  # a pick kept from a refused turn: this one replaces it
         from hermes_cli.observability.shared_metrics_events import record_model_switch
 
         record_model_switch(
@@ -387,6 +394,7 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
         had_override = bool(session.get("model_override"))
         session.pop("model_override", None)
         session.pop("one_turn_model_restore", None)
+        session.pop("pending_model_switch", None)
         session.pop("config_model_seen", None)  # the pinned sync recorded the target without adopting it
         if "composer_override_profile" in session:
             session["composer_override_profile"] = None  # persisted as a removal
@@ -513,12 +521,17 @@ def _sync_agent_model_with_config(sid: str, session: dict) -> None:
             _persist_live_session_runtime(session)
         return
     raw = f"{model} --provider {provider}" if provider else model
+    from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     try:
         # This sync ADOPTS a config.yaml change; it must never write config back (that is
         # how `hermes --tui -m` once leaked into config.yaml).
         _apply_model_switch(
             sid, session, raw, confirm_expensive_model=True, pin_session_override=False,
             persist_override=False, count_switch=False)
+    except LocalRuntimeUnavailableError:
+        # The profile now runs on the local model: its message must not go out on the previous one.
+        session["config_model_seen"] = seen
+        raise
     except Exception as e:
         logger.warning("Configured model %s could not be adopted for session %s: %s", model, sid, e)
         from gateway.warning_notifications import render_notification

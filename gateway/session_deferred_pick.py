@@ -9,6 +9,7 @@ runs before a model pick: a level picked with a later model pick wins, a later l
 import asyncio
 import logging
 from dataclasses import asdict
+from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -205,7 +206,8 @@ async def _apply_pick(authority, ref, live):
         # that still applies mints a fresh token (the stored one is never replayed as consent).
         pick = {k: v for k, v in pick.items() if k != 'awaiting_confirm'}
     live.reask_pick = False
-    result = await _commit(authority, ref, pick, 'model')
+    from gateway.session_mutation_model import prepare_model
+    result = await _commit(authority, ref, pick, 'model', prepare=partial(prepare_model, hold_local=True))
     if result is None:
         return
     if result.get('status') == 'confirmation_required':

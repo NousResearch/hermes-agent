@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label, managed_local_identity,
-    host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
+    host_mandated_api_mode, is_aggregator, moves_to_managed_local, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
@@ -459,6 +459,7 @@ class ModelSwitchResult:
     # provider's route. ``resolved_via_alias`` alone is also set by a built-in shortcut, an endpointless
     # entry or a process provider's declared id, which name a model like a plain pick.
     alias_endpoint_applied: bool = False
+    local_pick_failed: bool = False  # the managed local server was picked: text typed for it stays off the old route
 
 
 @dataclass(frozen=True)
@@ -1525,7 +1526,7 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     return None
 
 
-def _creds_for_current_provider(st: _Switch) -> None:
+def _creds_for_current_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     """Credentials when staying on the current provider. Mid-session ``/model <name>`` on a local
     Ollama-compatible endpoint keeps the endpoint in use; re-resolving bare ``custom`` from config
     can fall through to an unrelated default provider."""
@@ -1552,8 +1553,11 @@ def _creds_for_current_provider(st: _Switch) -> None:
         st.api_mode = determine_api_mode(st.current_provider, st.base_url)
         st.validation_headers = ollama_headers
     else:
+        from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
         try:
             st.resolve_runtime(requested=st.current_provider)
+        except LocalRuntimeUnavailableError as e:
+            return st.fail_on_target(str(e))  # keeping the last address would switch the chat to a dead server
         except Exception:
             pass
         # Bare ``custom``/``local`` sessions whose base_url is session-only (not a trusted config
@@ -1623,12 +1627,9 @@ def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
     final (provider, base_url) before validation."""
     st.provider_label = _switch_provider_label(st)
     st.api_key, st.base_url = st.current_api_key, st.current_base_url
-    if st.provider_changed or st.explicit_provider:
-        fail = _creds_for_switched_provider(st)
-        if fail is not None:
-            return fail
-    else:
-        _creds_for_current_provider(st)
+    creds = _creds_for_switched_provider if st.provider_changed or st.explicit_provider else _creds_for_current_provider
+    if (fail := creds(st)) is not None:
+        return fail
 
     # Direct alias override: use the alias's exact base_url if set.
     if st.resolved_alias:
@@ -1777,7 +1778,6 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 
     # Carry the switched provider's request_overrides (custom_providers ``extra_body`` such as
     # chat_template_kwargs) so the gateway applies them like the default-provider path does.
-    request_overrides = None
     try:
         from hermes_cli.runtime_provider import _get_named_custom_provider, _custom_provider_request_overrides
         cp_for_ro = _get_named_custom_provider(st.target_provider)
@@ -1811,8 +1811,8 @@ def switch_model(
         new_model=raw_input.strip(), target_provider=current, trust_config=trust_config)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
-        fail = step(st)
-        if fail is not None:
+        if (fail := step(st)) is not None:
+            fail.local_pick_failed = moves_to_managed_local(current, st.explicit_provider or st.target_provider, user_providers, custom_providers)
             return fail
     return _build_switch_result(st)
 

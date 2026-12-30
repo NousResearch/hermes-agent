@@ -668,12 +668,33 @@ def _llamacpp_pdef() -> Optional[ProviderDef]:
                        base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")
 
 
-def managed_local_identity(provider: str, base_url: str) -> str:
-    """*provider*, or ``llamacpp`` for a bare ``custom`` route on the managed server's own address. A chat on that
+def on_managed_local_route(requested: Any, base_url: Any) -> bool:
+    """A route asked for by the local alias, on this machine (an explicit ``--base-url`` elsewhere is its own route)."""
+    from agent.proxy_bypass import is_loopback_host
+    from utils import base_url_hostname
+    return (isinstance(requested, str) and requested.strip().lower() in LLAMACPP_ALIASES
+            and is_loopback_host(base_url_hostname(str(base_url or ""))))
+
+
+def moves_to_managed_local(current: str, target: str, user_providers: Optional[dict[str, Any]] = None,
+                           custom_providers: Optional[list[dict[str, Any]]] = None) -> bool:
+    """Whether a switch leaves another route for the local server Hermes runs (not an entry the user gave that name)."""
+    def managed(name: str) -> bool:
+        raw = name.strip().lower()
+        return (raw in LLAMACPP_ALIASES and resolve_custom_provider(name, custom_providers) is None
+                and (not user_providers or resolve_user_provider(raw, user_providers) is None))
+    return managed(target) and not managed(current)
+
+
+def managed_local_identity(provider: str, base_url: str, requested: Any = None) -> str:
+    """*provider*, or ``llamacpp`` for a bare ``custom`` route that is the managed local server's. A chat on that
     server reports the generic ``custom``; read by name, that is the user's ``providers.custom`` entry, so a
-    model typed in the chat went to that endpoint."""
+    model typed in the chat went to that endpoint. *requested* is the chat's own record of the provider it runs
+    on: it still answers once the server stopped or came back on another port."""
     if (provider or "").strip().lower() != "custom" or not base_url:
         return provider
+    if on_managed_local_route(requested, base_url):
+        return LLAMACPP_PROVIDER_ID
     from hermes_cli.runtime_provider_custom import _endpoint_identity
     return LLAMACPP_PROVIDER_ID if _endpoint_identity(base_url) == LLAMACPP_PROVIDER_ID else provider
 

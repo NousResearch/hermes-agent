@@ -777,7 +777,11 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
         if entry and _route_key(_entry_url(entry)) == url:
             return requested
     if url:
-        return _endpoint_identity(_clean(base_url)) or adapter
+        from hermes_cli.providers import on_managed_local_route
+        # A stopped or moved local server owns no address, but the chat's own record still names it. Saved as
+        # bare ``custom``, the reopened chat ran on the user's ``providers.custom``.
+        local = "llamacpp" if on_managed_local_route(requested, base_url) else None
+        return _endpoint_identity(_clean(base_url)) or local or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
 
 

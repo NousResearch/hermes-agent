@@ -233,9 +233,13 @@ def test_a_route_change_reprobes_after_any_path_that_latched_the_probe(first_pro
     assert compressor.threshold_tokens == 750_000
 
 
-def test_a_moved_providers_entry_reprobes_a_warm_agent():
-    """The compression task names a ``providers:`` entry; moving that entry to another server moves the
-    summariser even though the task block itself is unchanged."""
+@pytest.mark.parametrize("task_block", [
+    {"provider": "work-gateway", "model": "small"},
+    {"provider": "deepseek", "model": "primary", "fallback_chain": [{"provider": "work-gateway", "model": "small"}]},
+], ids=["own_route", "fallback_entry"])
+def test_a_moved_providers_entry_reprobes_a_warm_agent(task_block):
+    """The compression task, or an entry of its ``fallback_chain``, names a ``providers:`` entry; moving that
+    entry to another server moves the summariser even though the task block itself is unchanged."""
     from agent.auxiliary_task_config import session_auxiliary_scope
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
 
@@ -246,16 +250,47 @@ def test_a_moved_providers_entry_reprobes_a_warm_agent():
     agent._emit_warning = lambda message: None
     agent._compression_feasibility_checked = False
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
-    task = {"compression": {"provider": "work-gateway", "model": "small"}}
+    task = {"compression": task_block}
     entries = [{"base_url": "http://old.invalid/v1"}, {"base_url": "http://new.invalid/v1"}]
     with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")) as aux_client, \
          patch("agent.model_metadata.get_model_context_length", side_effect=[80_000, 900_000]), \
-         patch("hermes_cli.runtime_provider_custom._get_named_custom_provider", side_effect=lambda *a, **k: entries[0]):
+         patch("hermes_cli.runtime_provider_custom._get_named_custom_provider",
+               side_effect=lambda name, **k: entries[0] if name == "work-gateway" else None):
         with session_auxiliary_scope(task):
             ensure_compression_feasibility_checked(agent, 200_000)
             entries.pop(0)
             ensure_compression_feasibility_checked(agent, 200_000)
     assert aux_client.call_count == 2
+
+
+def test_an_edited_fallback_chain_reprobes_a_warm_agent(monkeypatch):
+    """With no key for the task's own provider, the summariser is the ``fallback_chain`` entry: replacing
+    that entry moves the summariser to another window even though the task's own route is unchanged."""
+    from agent.auxiliary_task_config import session_auxiliary_scope
+    from agent.compaction._feasibility import ensure_compression_feasibility_checked
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    agent = _make_agent(main_context=1_000_000)
+    compressor = agent.context_compressor = ContextCompressor(
+        "test-main-model", config_context_length=1_000_000, threshold_percent=0.75, quiet_mode=True,
+    )
+    agent._emit_warning = lambda message: None
+    agent._compression_feasibility_checked = False
+
+    def task(fallback_model):
+        return {"compression": {"provider": "deepseek", "model": "primary", "fallback_chain": [
+            {"provider": "custom", "model": fallback_model, "base_url": "http://localhost:9/v1", "api_key": "test-key"}]}}
+
+    windows = {"large": 900_000, "small": 80_000}
+    with patch("agent.auxiliary_client._resolve_task_provider_model",
+               return_value=("deepseek", "primary", None, None, None)), \
+         patch("agent.model_metadata.get_model_context_length", side_effect=lambda model, *a, **k: windows[model]):
+        with session_auxiliary_scope(task("large")):
+            ensure_compression_feasibility_checked(agent, 200_000)
+        assert agent._compression_feasibility_checked and compressor.threshold_tokens == 750_000
+        with session_auxiliary_scope(task("small")):
+            ensure_compression_feasibility_checked(agent, 200_000)
+    assert compressor.threshold_tokens == 80_000
 
 
 def test_a_replacement_summariser_is_measured_with_its_own_context_length_pin():

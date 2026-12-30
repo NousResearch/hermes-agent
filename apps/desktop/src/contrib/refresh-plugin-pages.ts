@@ -1,40 +1,61 @@
 /** Updated plugin pages, taken over while the app is open.
  *
- *  A new page starts from scratch, so it waits for whoever is in the middle of something. */
+ *  A new page starts from scratch, so it waits for whoever has written something they did not send yet. */
 
 const RETRY_MS = 2_000
 
-/** Text fields that are not part of any plugin's page: the chat's own, and the terminal's hidden one. */
+/** Text that no plugin page holds: the chat's own field, and the terminal's hidden one. */
 const NOT_A_PAGE = '[data-slot="composer-rich-input"], .xterm'
-const FIELDS = 'textarea, input:not([type=button], [type=checkbox], [type=radio], [type=range]), [contenteditable=true]'
+const SEARCH = '[type=search], [role=searchbox]'
 
-const written = (field: Element) =>
-  field instanceof HTMLTextAreaElement
-    ? !field.readOnly && !field.disabled && Boolean(field.value.trim())
-    : !(field instanceof HTMLInputElement) && Boolean(field.textContent?.trim())
+/** Fields somebody typed in. A plugin draws in pages, panes, settings and dialogs outside all of them, so what
+ *  counts is the typing, not the place; text a page put there itself is not a draft. */
+const typedIn = new Set<Element>()
 
-/** Somebody is typing, or has left text in a plugin's page that they may still want to send. */
-export function isWritingInPage(): boolean {
-  const focused = document.activeElement
-
-  return (
-    Boolean(focused?.matches(FIELDS) && !focused.closest(NOT_A_PAGE)) ||
-    [...document.querySelectorAll('[data-plugin-page] :is(textarea, [contenteditable=true])')].some(written)
+if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'input',
+    ({ target }) => {
+      if (target instanceof Element && !target.closest(NOT_A_PAGE)) {
+        typedIn.add(target)
+      }
+    },
+    true
   )
 }
 
-async function untilNobodyWrites(): Promise<void> {
-  while (isWritingInPage()) {
+const textOf = (field: Element) =>
+  field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && !field.matches('[type=checkbox], [type=radio], [type=range]'))
+    ? field.value
+    : field instanceof HTMLElement && field.matches('[contenteditable]')
+      ? field.textContent
+      : ''
+
+/** Somebody left text in a field that is still there. Emptied (sent, or cleared) or closed, it no longer counts. */
+export function hasDraft(): boolean {
+  for (const field of typedIn) {
+    if (!field.isConnected || !textOf(field)?.trim()) {
+      typedIn.delete(field)
+    } else if (!field.matches(SEARCH) || field === document.activeElement) {
+      return true
+    }
+  }
+
+  return false
+}
+
+export async function untilNoDraft(): Promise<void> {
+  while (hasDraft()) {
     await new Promise(resolve => setTimeout(resolve, RETRY_MS))
   }
 }
 
 let waiting: null | Promise<void> = null
 
-/** Bring every plugin page up to date with what is installed on this computer, once nobody is writing in one.
+/** Bring every plugin page up to date with what is installed on this computer, once nobody has a draft.
  *  Asked again while it waits, it is still done once. */
 export function refreshPluginPages(): Promise<void> {
-  waiting ??= untilNobodyWrites().then(async () => {
+  waiting ??= untilNoDraft().then(async () => {
     // From here on a new request is about something this pass may already have read.
     waiting = null
     // Loaded on use: the loader's module graph is the app's plugin host, not the event stream's.

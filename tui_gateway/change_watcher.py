@@ -928,7 +928,7 @@ def _plugins_sig() -> tuple:
     gateway serves. An app runs a copy of that page, so it has to hear when a terminal or the daily auto-update
     replaced the original."""
     found = []
-    for home in _watched_homes():
+    for home in _served_skin_roots():
         with contextlib.suppress(OSError):  # no plugins folder yet, or one being swapped: the next probe reads it
             for package in sorted(os.scandir(home / "plugins"), key=lambda entry: entry.name):
                 pages = _files_sig([Path(package.path, "desktop", "plugin.js"), Path(package.path, "plugin.js")])

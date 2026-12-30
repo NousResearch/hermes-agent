@@ -20,8 +20,9 @@ Unsloth: 2-5x faster LoRA/QLoRA fine-tuning, less VRAM.
 | Author | Orchestra Research |
 | License | MIT |
 | Dependencies | `unsloth`, `torch`, `transformers`, `trl`, `datasets`, `peft` |
-| Platforms | linux, macos |
+| Platforms | linux, macos, windows |
 | Tags | `Fine-Tuning`, `Unsloth`, `Fast Training`, `LoRA`, `QLoRA`, `Memory-Efficient`, `Optimization`, `Llama`, `Mistral`, `Gemma`, `Qwen` |
+| Related skills | [`axolotl`](../../optional/mlops/mlops-training-axolotl.md), [`llama-cpp`](../../optional/mlops/mlops-inference-llama-cpp.md), [`serving-llms-vllm`](../../optional/mlops/mlops-inference-serving-llms-vllm.md) |
 
 ## Reference: full SKILL.md
 
@@ -52,7 +53,12 @@ This skill should be triggered when:
 
 This skill includes full documentation in `references/`:
 
-- **llms-txt.md** - Llms-Txt documentation
+- **llms.md** - Index of every doc page with its canonical URL.
+- **llms-full-01-*.md** … **llms-full-14-*.md** - The full doc set, split into 14 per-page chunks.
+- **llms-txt-01-*.md** … **llms-txt-13-*.md** - The Llms-Txt doc set, split into 13 per-page chunks.
+- **index.md** - Maps every chunk to the pages it covers (chunk lists for both doc sets).
+
+`llms.md` is a deliberate 78-page SUBSET of the live upstream catalogue, which nests several hundred bullets — it is a lookup index, not a mirror, and must not be expanded to match upstream's page count. Each bullet is `- [Title](https://github.com/NousResearch/hermes-agent/blob/main/optional-skills/mlops/training/unsloth/path): description`, where the path is site-root-relative. Descriptions are either byte-identical to upstream's own summary or curated; a curated description is prose taken verbatim from the live page - usually its first prose line after the H1 - so keep that convention when editing one.
 
 Use `view` to read specific reference files when detailed information is needed.
 
@@ -65,7 +71,7 @@ Start with the getting_started or tutorials reference files for foundational con
 Use the appropriate category reference file (api, guides, etc.) for detailed information.
 
 ### For Code Examples
-The quick reference section above contains common patterns extracted from the official docs.
+The `llms-full-*` and `llms-txt-*` chunks in `references/` hold the runnable examples extracted from the official docs.
 
 ## Resources
 

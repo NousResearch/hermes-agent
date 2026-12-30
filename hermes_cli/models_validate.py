@@ -10,6 +10,7 @@ here — keep walking the ladder". The ladder ORDER is behavior (see ``_LADDER``
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from difflib import get_close_matches
@@ -17,6 +18,8 @@ from typing import Any, Callable, Optional
 
 from utils import base_url_host_matches
 from hermes_constants import openrouter_variant_base
+
+logger = logging.getLogger(__name__)
 
 # Full-budget ceiling for custom-endpoint /models discovery: gateways that build the authed
 # catalog server-side (per-key entitlement lists) answer in ~8s TTFB, so the historical 5s
@@ -39,8 +42,13 @@ def _accept_with_note(message: str) -> dict[str, Any]:
     return _verdict(True, True, True, message)
 
 
-def _reject(message: str) -> dict[str, Any]:
-    return _verdict(False, False, False, message)
+def _reject(message: str, *, overridable: bool = True) -> dict[str, Any]:
+    """Reject a request. ``overridable=False`` survives the config-declared-model fallback in
+    ``model_switch`` (catalog misses may be overridden; a managed planner refusal must not)."""
+    out = _verdict(False, False, False, message)
+    if not overridable:
+        out["overridable"] = False
+    return out
 
 
 def _soft_accept(message: Optional[str]) -> dict[str, Any]:
@@ -583,6 +591,35 @@ def _nous_portal_recommended_names() -> set[str]:
         return set()
 
 
+def _managed_refusal(model_id_lower: str) -> str:
+    """The launch planner's refusal reason for a staged model (matched case-insensitively), or ""
+    when it isn't refused or the preset record can't be read (fail open: never block on a bad read)."""
+    try:
+        from hermes_cli.local_runtime.presets import read_preset_decisions
+
+        for model_id, entry in read_preset_decisions().items():
+            if model_id.lower() == model_id_lower and entry.refusal:
+                return entry.refusal
+    except Exception:
+        logger.debug("preset refusal lookup failed", exc_info=True)
+    return ""
+
+
+def _is_managed_llamacpp_route(req: _Request) -> bool:
+    """True when validation targets the managed llama.cpp server.
+
+    A ``llamacpp`` alias can also resolve to a detected external server
+    (``local_runtime.endpoint.resolve_llamacpp_endpoint``); planner refusals only apply to the
+    managed route. An unset base_url is the managed alias path (the managed address is not
+    persisted into config)."""
+    url = (req.base_url or "").strip()
+    if not url:
+        return True
+    from hermes_cli.local_runtime.growth import is_managed_endpoint
+
+    return is_managed_endpoint(url)
+
+
 def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
     """The managed llama.cpp runtime: the staged library on disk is the source of truth, not the
     live listing. The router's model list is spawn-only (a GGUF landed after its start is
@@ -591,11 +628,23 @@ def _validate_managed_local(req: _Request) -> Optional[dict[str, Any]]:
     and the composer picker could never succeed for a non-catalog model. A staged id accepts
     (case-insensitive: typing matches the file name, the router registers the preset id);
     anything else falls through to the live listing, which stays authoritative for ids that
-    were never downloaded here."""
+    were never downloaded here.
+
+    A staged file the launch planner REFUSED (it can't fit this machine — recorded in the preset
+    INI) is on disk but not served: the router never registers it, so every request for it 400s
+    ``model '<id>' not found``. Accepting it would persist a default that can never answer, so it
+    is rejected here with the planner's own reason — but only on the managed route. An external
+    llama-server offering the same id is not blocked by a local planner refusal."""
     from hermes_cli.local_runtime.bootstrap import staged_model_ids
 
     staged = {sid.lower() for sid in staged_model_ids()}
-    if req.lookup.strip().lower() in staged:
+    wanted = req.lookup.strip().lower()
+    if wanted in staged:
+        if _is_managed_llamacpp_route(req):
+            refusal = _managed_refusal(wanted)
+            if refusal:
+                return _reject(
+                    f"`{req.requested}` can't run on this machine: {refusal}", overridable=False)
         return _accept_with_note(
             f"Note: `{req.requested}` was not found in the live /v1/models listing "
             "but is downloaded in the managed local-models library — accepted."

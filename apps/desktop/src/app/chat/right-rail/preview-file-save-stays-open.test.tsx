@@ -160,3 +160,29 @@ it('runs a save asked for while another is still writing', async () => {
   await screen.findByRole('button', { name: 'Edit' })
   expect(disk).toBe('ABCon disk')
 })
+
+it('keeps a save pressed just as a queued one starts from taking our own text for a change', async () => {
+  const { chord, type, view } = await openEditor()
+  let land = () => undefined as void
+  beforeWrite = () => new Promise(resolve => (land = resolve))
+  type('A')
+  chord('s')
+  await waitFor(() => expect(disk).toBe('on disk'))
+  await act(async () => undefined)
+  type('B')
+  chord('s')
+
+  // The queued save has started, and nothing has rendered since.
+  let reads = 0
+  afterRead = async () => {
+    if (++reads === 1) {
+      view.contentDOM.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ctrlKey: true, key: 's' }))
+    }
+  }
+  beforeWrite = async () => undefined
+  land()
+
+  await waitFor(() => expect(reads).toBeGreaterThan(1))
+  await saved('ABon disk')
+  expect(screen.queryByRole('alert')).toBeNull()
+})

@@ -1361,6 +1361,16 @@ def failed_plugin_loads_nowait() -> Optional[list[LoadedPlugin]]:
     return failed if loaded else None
 
 
+def config_disabled_plugins_nowait() -> list[LoadedPlugin]:
+    """The plugins the last sweep skipped because ``plugins.disabled`` names them; empty while this home's
+    plugins are not loaded."""
+    from hermes_cli.plugins_discovery import DISABLED_VIA_CONFIG, IN_BOTH_LISTS
+
+    loaded: list[LoadedPlugin] = []
+    _loaded_registry_nowait(lambda manager: loaded.extend(manager._plugins.values()) or True)
+    return [p for p in loaded if p.error in (DISABLED_VIA_CONFIG, IN_BOTH_LISTS)]
+
+
 def iter_hook_callbacks(hook_name: str) -> tuple[Callable, ...]:
     """Return a stable snapshot of callbacks registered for a hook."""
     return get_plugin_manager().iter_hook_callbacks(hook_name)

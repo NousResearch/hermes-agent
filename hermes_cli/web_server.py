@@ -1026,6 +1026,10 @@ def _no_auth_provider_message(host: str) -> str:
             skip_reasons.append(f"  • nous: {_nous_plugin.LAST_SKIP_REASON}")
     except Exception:
         pass
+    skip_reasons.extend(
+        f"  • {key}: turned off by plugins.disabled in config.yaml, so its settings are not read. "
+        f"Run `hermes plugins enable {key}`, then restart."
+        for key in _disabled_sign_in_plugins())
 
     # A listener that declares its own public URL (the gateway's Webapp: webapp.public_url) is
     # gated by that setting, never by dashboard.public_url.
@@ -1108,6 +1112,17 @@ def _no_auth_provider_message(host: str) -> str:
     if skip_reasons:
         msg += "Bundled providers reported these issues:\n" + "\n".join(skip_reasons) + "\n\n"
     return msg + fix_hint
+
+
+def _disabled_sign_in_plugins() -> list[str]:
+    """Keys of the bundled sign-in plugins ``plugins.disabled`` turns off. ``basic`` is left to the hint
+    that also checks for a stored password (#54489)."""
+    from hermes_cli.plugins import config_disabled_plugins_nowait
+    from hermes_cli.plugins_cmd import _BASIC_AUTH_PLUGIN_KEYS
+    from hermes_cli.plugins_manifest import manifest_key
+
+    keys = [manifest_key(p.manifest) for p in config_disabled_plugins_nowait() if p.manifest.source == "bundled"]
+    return sorted(key for key in keys if key.startswith("dashboard_auth/") and key not in _BASIC_AUTH_PLUGIN_KEYS)
 
 
 def _sign_in_plugin_load_gaps() -> list[str]:

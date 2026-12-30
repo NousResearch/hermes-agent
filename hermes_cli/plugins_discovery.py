@@ -270,6 +270,7 @@ class ManifestGate:
     log: Optional[tuple] = None  # (level, message, *args)
 
 
+DISABLED_VIA_CONFIG = "disabled via config"
 IN_BOTH_LISTS = "listed in both plugins.enabled and plugins.disabled — disabled wins"
 
 
@@ -313,7 +314,7 @@ def gate_manifest(
                 "Plugin '%s' is listed in both plugins.enabled and plugins.disabled; the disable "
                 "wins and it will not load — remove it from one of the two lists",
             )
-        return _placeholder("disabled via config", logging.DEBUG, "Skipping disabled plugin '%s'")
+        return _placeholder(DISABLED_VIA_CONFIG, logging.DEBUG, "Skipping disabled plugin '%s'")
     # Exclusive plugins (memory providers) have their own activation path; record only.
     if manifest.kind == "exclusive":
         return _placeholder(

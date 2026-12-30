@@ -3242,7 +3242,9 @@ web:
 
   # One-shot keyless rescue (default: true). When the chosen/keyed backend
   # fails a call, that single call retries on the keyless ring; the next
-  # call attempts the chosen backend again (never sticky).
+  # call attempts the chosen backend again (never sticky). Self-hosted
+  # SearXNG and Firecrawl (FIRECRAWL_API_URL) are rescued only when this
+  # line is in your config.yaml; without it their failed calls stay local.
   keyless_rescue: true
 
   # Pin Exa/Parallel to a tier (set by the hermes tools Free/Paid rows).

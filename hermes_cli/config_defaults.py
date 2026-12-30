@@ -374,7 +374,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "keyless_fallback": True,
         # One-shot rescue: when the chosen/keyed backend fails a call, THAT call retries once on the
         # keyless ring; the next call tries the chosen backend again (no sticky failover). Off when
-        # keyless_fallback is false.
+        # keyless_fallback is false; self-hosted SearXNG/Firecrawl need `true` in config.yaml itself.
         "keyless_rescue": True,
         # Per-vendor tier for vendors with both a keyless free endpoint and a keyed paid path (exa,
         # parallel, firecrawl, keenable; tavily is opt-in keyless via `hermes tools`, not a ring

@@ -403,6 +403,7 @@ def _(rid, params):
 @_connector_guard
 def _(rid, params):
     from tui_gateway.contracts.connectors_operation import ConnectionSignInParams
+    from tui_gateway.transport import current_transport
 
     request, session, error = _connector_params(rid, params, ConnectionSignInParams)
     if error:
@@ -410,7 +411,7 @@ def _(rid, params):
     operation, error = _operation_for_request(rid, request, session)
     if error:
         return error
-    public_base = "" if request.client_redirect_uri else _refusals().serving_public_base()
+    public_base = "" if request.client_redirect_uri else _refusals().socket_browser_base(getattr(current_transport(), "ws", None))
     home = session.get("profile_home") if session else _account_home(request)
     with _session_profile_runtime_scope({"profile_home": home or str(_hermes_home)}):  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         result, refusal = _refusals().sign_in(operation, request, public_base)

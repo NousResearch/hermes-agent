@@ -65,7 +65,7 @@ function parseHttpUrl(raw: null | string | undefined): null | URL {
   }
 }
 
-export function isLoopbackHost(hostname: string): boolean {
+function isLoopbackHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
 
   return host === '127.0.0.1' || host === 'localhost' || host === '::1'
@@ -284,7 +284,7 @@ function cardFlow(card: CardSignIn, serverName: string, scope: BrowserScope): Br
       return {
         authorization_url: authUrl,
         error: null,
-        flow_id: flowId ?? '',
+        flow_id: flowId,
         server_name: serverName,
         status: 'authorization_required'
       }
@@ -292,12 +292,12 @@ function cardFlow(card: CardSignIn, serverName: string, scope: BrowserScope): Br
   }
 }
 
-function authorizationOf(started: McpOAuthFlow, needsFlow: boolean): { authUrl: string; flowId: string } {
+function authorizationOf(started: McpOAuthFlow): { authUrl: string; flowId: string } {
   if (started.status === 'error') {
     throw new Error(started.error || 'MCP OAuth failed to start')
   }
 
-  if (!started.authorization_url || (needsFlow && !started.flow_id)) {
+  if (!started.flow_id || !started.authorization_url) {
     throw new Error('OAuth server did not provide an authorization URL')
   }
 
@@ -388,7 +388,7 @@ async function completeMcpBrowserOAuth({
     flowId = started.flow_id
     checkCancelled()
 
-    const { authUrl, flowId: startedFlowId } = authorizationOf(started, !card)
+    const { authUrl, flowId: startedFlowId } = authorizationOf(started)
     const safeAuthUrl = await validateBrowserAuthorizationUrl(authUrl, serverName, scope)
 
     // A relayed check awaits the saved-connection read; a profile switch meanwhile opens nothing.
@@ -400,12 +400,6 @@ async function completeMcpBrowserOAuth({
     }
 
     popup.location.href = safeAuthUrl
-
-    if (card && !startedFlowId) {
-      approved = true
-
-      return { ...started, authorization_url: safeAuthUrl }
-    }
 
     const current = await awaitBrowserFlow(flow, startedFlowId, { checkCancelled, deadline, maxPollFailures, sleep })
 

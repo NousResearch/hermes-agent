@@ -6,8 +6,7 @@ import { hostHas } from './host-capabilities'
 
 /** A chat card's sign-in: the card's open operation mints the link and owns the attempt. */
 export interface CardSignIn {
-  /** `flowId` null: the card's own link still works from here; the gateway watches it by itself. */
-  start: (clientRedirectUri?: string) => Promise<{ authUrl: null | string; flowId: null | string }>
+  start: (clientRedirectUri?: string) => Promise<{ authUrl: string; flowId: string }>
 }
 
 export interface CompleteOptions {
@@ -118,7 +117,7 @@ async function startSignIn(
   if (card) {
     const started = await card.start(redirectUri)
 
-    return { authUrl: started.authUrl ?? undefined, sessionId: started.flowId ?? undefined }
+    return { authUrl: started.authUrl, sessionId: started.flowId }
   }
 
   const started = await request('start', redirectUri ? { client_redirect_uri: redirectUri } : {})

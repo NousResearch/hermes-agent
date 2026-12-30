@@ -278,7 +278,7 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     assert seen == {'names': ['linear'], 'key': authority.sessions[sid].route, 'platform': 'local'}, seen
 
     # A client on another machine gets its own link: made under the session's own context, with its listener or
-    # this gateway's configured address, and refused when neither exists.
+    # the address this socket was opened at, as the Connections page's sign-in returns there.
     from types import SimpleNamespace
     from tools.connectors import mcp
 
@@ -288,18 +288,13 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
         return SimpleNamespace(auth_url='https://idp.example/authorize', flow=SimpleNamespace(flow_id='flow-1'))
 
     mcp.sign_in = signed
-    loopback, public = 'http://127.0.0.1:4100/callback', 'https://agent.example'
-    served, authority.runner.session_api = getattr(authority.runner, 'session_api', None), None
+    loopback, opened_at = 'http://127.0.0.1:4100/callback', f'http://{ws.request.headers["Host"]}'
     ask = {'owner': owner, 'op_id': operation.op_id, 'name': 'linear'}
-    homeless = await rpc(ws, 'connection.sign_in', **ask)
-    assert homeless['error']['data']['reason'] == 'NO_PUBLIC_ADDRESS', homeless
-    authority.runner.session_api = SimpleNamespace(app=SimpleNamespace(public_url=public))
-    for extra, expected in (({'client_redirect_uri': loopback}, (loopback, None)), ({}, (None, public))):
+    for extra, expected in (({'client_redirect_uri': loopback}, (loopback, None)), ({}, (None, opened_at))):
         seen.clear()
         reply = await rpc(ws, 'connection.sign_in', **ask, **extra)
         assert reply.get('result') == {'connect_url': 'https://idp.example/authorize', 'flow_id': 'flow-1'}, reply
         assert seen == {'name': 'linear', 'client': expected[0], 'public': expected[1], 'key': authority.sessions[sid].route}
-    authority.runner.session_api = served
 
     def auth_failure(op, names):
         raise GatewayAuthError('expired', code='invalid_token', status=401)

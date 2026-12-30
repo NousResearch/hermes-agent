@@ -357,7 +357,7 @@ def choose_callback_receiver(
 ):
     """Set the redirect consumed by the SDK and return the optional backend HTTP receiver.
 
-    ``public_base`` is this gateway's own configured public address; its callback route receives the redirect."""
+    ``public_base`` is where the asking browser reaches this server; its callback route receives the redirect."""
     if _pinned_loopback(cfg):
         flow.redirect_uri = _pinned_redirect_uri(cfg)
         return None

@@ -1,6 +1,4 @@
 """Connector refusals both connector handlers send: the legacy one (``methods_connectors``) and the session authority's (``gateway/session_connections``). Each entry is ``(code, ConnectorErrorReason, message)``."""
-import sys
-
 from tools.connectors.run import LINK_STILL_VALID, MIXED_KINDS, NOT_ALLOWED, REFUSED, SETTLED, UNKNOWN_TARGET
 
 from tui_gateway.contracts.connectors import ConnectorErrorReason as Reason
@@ -34,12 +32,16 @@ def auth_refusal(exc):
     return 4030, Reason.forbidden_scope, "Connector access is not permitted for this account."
 
 
-def serving_public_base():
-    """The configured public address of the web server in this process, "" for none."""
-    from hermes_cli.dashboard_auth.prefix import resolve_public_url
+def socket_browser_base(ws):
+    """The address the Connections page's sign-in returns to for the browser on this chat WebSocket, "" when no
+    browser is known to be on it. Worked out by the server, or by the dashboard that relays the socket."""
+    if ws is None:
+        return ""
+    if (relayed := ws.scope.get("hermes.browser_base")) is not None:
+        return relayed
+    from hermes_cli.dashboard_auth.prefix import browser_base
 
-    web = sys.modules.get("hermes_cli.web_server")
-    return resolve_public_url(web.app.state) if web is not None else ""
+    return browser_base(ws)
 
 
 def sign_in(operation, request, public_base):

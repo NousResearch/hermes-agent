@@ -1332,7 +1332,7 @@ export interface CatalogServerError {
 export interface ConnectionWakeResult {
   status: 'ok'
 }
-/** ``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and relays the redirect through ``mcp.servers.oauth.callback``; without it the gateway's configured public address receives the redirect. */
+/** ``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and relays the redirect through ``mcp.servers.oauth.callback``; without it the redirect returns to the address the server is open at in the asking browser, as for the Connections page. */
 export interface ConnectionSignInParams {
   profile?: string | null
   owner: SessionOwner | AccountOwner

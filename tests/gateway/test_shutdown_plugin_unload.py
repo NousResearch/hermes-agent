@@ -547,3 +547,151 @@ def test_queued_executor_timeout_releases_ticket_so_retry_succeeds(tmp_path: Pat
         pool.shutdown(wait=True)
         loop.close()
         plugins_mod._reset_plugin_managers_for_tests()
+
+
+def test_executor_submission_rejection_releases_ticket_so_retry_succeeds(tmp_path: Path) -> None:
+    """Executor rejection before admission must abandon the ticket so a healthy retry succeeds."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager, ctx = _make_profile_ctx(tmp_path, "f4b-submit-reject")
+    calls = 0
+
+    def _cleanup() -> None:
+        nonlocal calls
+        calls += 1
+
+    ctx.on_unload(_cleanup)
+
+    loop = asyncio.new_event_loop()
+    closed_pool = ThreadPoolExecutor(max_workers=1)
+    closed_pool.shutdown(wait=True)
+    live_pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        loop.set_default_executor(closed_pool)
+        with pytest.raises(RuntimeError):
+            loop.run_until_complete(plugins_mod.ashutdown_all_plugins(timeout=1.0))
+        assert calls == 0
+        assert id(manager) not in plugins_mod._finalizing_tickets
+
+        loop.set_default_executor(live_pool)
+        res = loop.run_until_complete(plugins_mod.ashutdown_all_plugins(timeout=2.0))
+        assert calls == 1
+        assert manager.scope_key in res.settled
+        assert res.unresolved_count == 0
+        assert id(manager) not in plugins_mod._finalizing_tickets
+    finally:
+        live_pool.shutdown(wait=True)
+        loop.close()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+def test_foreign_loop_task_settlement_honors_coordinator_deadline_when_executor_busy(
+    tmp_path: Path,
+) -> None:
+    """Foreign-loop settlement must enforce the coordinator's deadline without waiting on the executor."""
+    plugins_mod._reset_plugin_managers_for_tests()
+    _manager, ctx = _make_profile_ctx(tmp_path, "f5-foreign-deadline")
+    coord_loop = asyncio.new_event_loop()
+    other_loop = asyncio.new_event_loop()
+    other_loop.set_debug(True)
+    pool = ThreadPoolExecutor(max_workers=1)
+    coord_loop.set_default_executor(pool)
+
+    ready = threading.Event()
+    entered_cleanup = threading.Event()
+    release_cleanup = threading.Event()
+    release_occupier = threading.Event()
+    occupier_futs: list[asyncio.Future[object]] = []
+    task_holder: list[asyncio.Task[object]] = []
+    cleanup_marker = tmp_path / "f5-cleanup.txt"
+    cancel_errors = 0
+
+    def _occupy_pool() -> None:
+        release_occupier.wait(timeout=5.0)
+
+    def _after_cancel_occupy_executor() -> None:
+        entered_cleanup.wait(timeout=2.0)
+        # Queue an occupier onto the sole default-executor worker right as finalize() finishes.
+        coord_loop.call_soon_threadsafe(
+            lambda: occupier_futs.append(coord_loop.run_in_executor(None, _occupy_pool))
+        )
+
+    # Reverse-order teardown cancels the foreign task first, then schedules the executor occupier.
+    ctx.on_unload(_after_cancel_occupy_executor)
+
+    def _run_other() -> None:
+        asyncio.set_event_loop(other_loop)
+
+        async def _spawn() -> None:
+            parked_evt = asyncio.Event()
+            cleanup_gate = asyncio.Event()
+
+            def _watch_release() -> None:
+                release_cleanup.wait(timeout=5.0)
+                if not other_loop.is_closed():
+                    other_loop.call_soon_threadsafe(cleanup_gate.set)
+
+            async def _worker() -> None:
+                nonlocal cancel_errors
+                try:
+                    await parked_evt.wait()
+                except asyncio.CancelledError:
+                    cancel_errors += 1
+                    entered_cleanup.set()
+                    threading.Thread(target=_watch_release, daemon=True).start()
+                    try:
+                        await cleanup_gate.wait()
+                        cleanup_marker.write_text("flushed", encoding="utf-8")
+                    except asyncio.CancelledError:
+                        cancel_errors += 1
+                        raise
+                    raise
+
+            task_holder.append(ctx.spawn_task(_worker(), name="f5-foreign-task"))
+            await asyncio.sleep(0)
+            ready.set()
+
+        other_loop.create_task(_spawn())
+        other_loop.run_forever()
+
+    thread = threading.Thread(target=_run_other, daemon=True)
+    thread.start()
+
+    async def _scenario() -> tuple[plugins_mod.PluginShutdownResult, float, bool]:
+        t0 = coord_loop.time()
+        res = await plugins_mod.ashutdown_all_plugins(timeout=0.15)
+        elapsed = coord_loop.time() - t0
+        done_at_return = task_holder[0].done()
+        return res, elapsed, done_at_return
+
+    try:
+        assert ready.wait(timeout=5.0)
+        res, elapsed, done_at_return = coord_loop.run_until_complete(_scenario())
+        assert elapsed < 0.4, f"foreign settlement overran 150ms budget: {elapsed:.3f}s"
+        assert res.unresolved_tasks == 1
+        assert res.unresolved_count == 1
+        assert not done_at_return
+
+        # Release the foreign task and ensure late notification after timeout is safe and F3 holds.
+        release_cleanup.set()
+        late_done = threading.Event()
+        other_loop.call_soon_threadsafe(
+            lambda: (
+                late_done.set()
+                if task_holder[0].done()
+                else task_holder[0].add_done_callback(lambda _t: late_done.set())
+            )
+        )
+        assert late_done.wait(timeout=5.0)
+        assert cancel_errors == 1
+        assert cleanup_marker.exists() and cleanup_marker.read_text(encoding="utf-8") == "flushed"
+    finally:
+        release_cleanup.set()
+        release_occupier.set()
+        if occupier_futs:
+            coord_loop.run_until_complete(asyncio.gather(*occupier_futs, return_exceptions=True))
+        other_loop.call_soon_threadsafe(other_loop.stop)
+        thread.join(timeout=5.0)
+        other_loop.close()
+        pool.shutdown(wait=True)
+        coord_loop.close()
+        plugins_mod._reset_plugin_managers_for_tests()

@@ -86,6 +86,9 @@ def test_every_official_agent_passes_with_nothing_new_to_explain(name, tmp_path,
         "skills/palette-decision/server.pem",
         "node_modules/x/index.js",
         ".git/config/nested/.git/config",
+        ".market-ownership.json",
+        ".market-origin.json",
+        "skills/palette-decision/.market-origin.json",
     ],
 )
 def test_private_and_runtime_files_fail(package, path):

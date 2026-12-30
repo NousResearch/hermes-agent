@@ -1235,6 +1235,11 @@ MARKET_FILES = (
     "skills/notes/data/.market-update.json",
     "extra/.market-ownership.json",
     "extra/deep/.market-ownership.json",
+    ".market-origin.json",
+    ".Market-Origin.JSON. ",
+    "skills/.market-origin.json",
+    "skills/notes/data/.market-origin.json",
+    "extra/deep/.market-origin.json",
 )
 
 
@@ -1244,6 +1249,7 @@ def ordinary_package(root, version, *, owned=None, claim=None, files=()):
 
     shutil.rmtree(root, ignore_errors=True)
     receipt = Baseline("x-pulse", "1.0.0", {}, {}, (), (), ()).serialize()
+    origin = {"catalog_id": "x-pulse", "catalog_repo": "", "skills": ["skills/notes"]}
     meta = {"display_name": "Notés", "description": "My notes", "ui_meta": {"a": [1]}}
     data = {"name": "notes", "version": version}
     if owned:
@@ -1260,7 +1266,8 @@ def ordinary_package(root, version, *, owned=None, claim=None, files=()):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text, encoding="utf-8")
     for name in files:
-        (root / name).write_bytes(receipt)
+        claims_origin = "origin" in name.casefold()
+        (root / name).write_bytes(json.dumps(origin).encode() if claims_origin else receipt)
     return meta
 
 
@@ -1328,6 +1335,33 @@ def test_an_ordinary_package_cannot_pass_as_a_marketplace_agent(
     assert (dest / "skills/notes/data/a.txt").read_text() == "a"
     assert (dest / "extra/deep/b.txt").read_text() == "b"
     assert profiles._load_yaml_dict(dest / "profile.yaml") == meta
+
+
+def test_a_package_cannot_replace_the_origin_record_of_a_clone(shipped, tmp_path):
+    from hermes_cli.marketplace import install_agent
+    from hermes_cli.marketplace.ownership import ORIGIN
+
+    _, home = shipped
+    install_agent("x-pulse", "pulse")
+    dest = profiles.create_profile(
+        "notes", clone_from="pulse", clone_config=True, no_alias=True
+    )
+    record = (dest / ORIGIN).read_bytes()
+    root = tmp_path / "package"
+    ordinary_package(root, "1.0.0", files=(ORIGIN,))
+    assert (root / ORIGIN).read_bytes() != record
+    run_profile("install", source=str(root), force=True)
+    ordinary_package(root, "1.1.0", files=(ORIGIN,))
+    run_profile("update", profile_name="notes")
+    assert (dest / "SOUL.md").read_text() == "1.1.0"
+    assert (dest / ORIGIN).read_bytes() == record
+
+    # Hermes' own copies of the clone keep it.
+    for name, mode in (("again", "clone_config"), ("whole", "clone_all")):
+        profiles.create_profile(name, clone_from="notes", no_alias=True, **{mode: True})
+        assert (home / "profiles" / name / ORIGIN).read_bytes() == record
+    archive = profiles.export_profile("notes", str(tmp_path / "notes.tar.gz"))
+    assert (profiles.import_profile(str(archive), "back") / ORIGIN).read_bytes() == record
 
 
 def test_an_ordinary_profile_yaml_is_copied_as_written(shipped, tmp_path):

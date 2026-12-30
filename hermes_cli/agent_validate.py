@@ -101,6 +101,7 @@ def _is_private(rel: str) -> bool:
     from hermes_cli.profile_distribution import (
         USER_OWNED_EXCLUDE,
         _is_installer_owned_path,
+        _market_files,
     )
 
     parts = tuple(rel.split("/"))
@@ -112,6 +113,7 @@ def _is_private(rel: str) -> bool:
         # The scanner skips these, so nothing in one could be reviewed.
         or not EXCLUDED_DIRS.isdisjoint(folded[:-1])
         or _is_installer_owned_path(parts)
+        or bool(_market_files("", parts))
     )
 
 

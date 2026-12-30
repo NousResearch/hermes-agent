@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 # home.
 EXECUTIONS_FILE: Optional[Path] = None
 MAX_TERMINAL_EXECUTIONS = 1000
+# Rows a job that still recurs keeps even when busier jobs fill the whole ledger. Deleted and one-time jobs get no such
+# share, so the ledger stays within MAX_TERMINAL_EXECUTIONS + this * recurring jobs.
+RETAINED_PER_RECURRING_JOB = 30
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
@@ -242,16 +245,38 @@ def touch_execution_progress(execution_id: str) -> bool:
         return cur.rowcount == 1
 
 
+def _recurring_job_ids() -> Optional[list[str]]:
+    """Ids of this store's recurring jobs, or ``None`` when jobs.json cannot be read. Reads without the jobs lock:
+    a scheduler thread holding that lock may be waiting for the ledger this caller has locked."""
+    from cron.jobs import _peek_jobs_unlocked
+
+    jobs = _peek_jobs_unlocked()
+    if jobs is None:
+        return None
+    return [str(job.get("id")) for job in jobs if isinstance(job, dict)
+            and isinstance(schedule := job.get("schedule"), dict) and schedule.get("kind") in ("cron", "interval")
+            and job.get("state") != "completed"]
+
+
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """DELETE FROM executions WHERE id IN (
-             SELECT id FROM executions
-             WHERE status IN ('completed','failed','unknown','cancelled','missed')
-             ORDER BY julianday(finished_at) DESC, finished_at DESC,
-                      julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
-           )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
-    )
+    # Newest first by finish time: a long run that just finished outlives rows claimed after it.
+    newest = ("julianday(finished_at) DESC, finished_at DESC, julianday(claimed_at) DESC, claimed_at DESC, id DESC")
+    extra = conn.execute(
+        f"""SELECT id, job_id FROM executions
+            WHERE status IN ('completed','failed','unknown','cancelled','missed')
+            ORDER BY {newest} LIMIT -1 OFFSET ?""", (max(0, int(MAX_TERMINAL_EXECUTIONS)),)).fetchall()
+    if not extra:
+        return
+    recurring = _recurring_job_ids()
+    if recurring is None:
+        return  # which jobs still recur is unknown: a later finish prunes
+    kept: set[str] = set()
+    for job_id in {row["job_id"] for row in extra} & set(recurring):
+        kept.update(row["id"] for row in conn.execute(
+            f"""SELECT id FROM executions
+                WHERE job_id=? AND status IN ('completed','failed','unknown','cancelled','missed')
+                ORDER BY {newest} LIMIT ?""", (job_id, RETAINED_PER_RECURRING_JOB)))
+    conn.executemany("DELETE FROM executions WHERE id=?", [(row["id"],) for row in extra if row["id"] not in kept])
 
 
 def create_execution(

@@ -1076,8 +1076,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         prev_thread_count = self._thread_count_store.incr(space_name, thread_name) if thread_name and space_name else 0
         # DMs and in-line threaded spaces alike: prev_count == 0 → Chat auto-created this thread for a top-level
         # message: keep the space-level session (no thread_id), reply top-level (thread.name would render an
-        # expandable thread); >= 1 → user engaged an existing thread: isolate + reply in-thread.
-        is_side_thread = prev_thread_count > 0
+        # expandable thread); >= 1 → user engaged an existing thread: isolate + reply in-thread. In a space the
+        # first message seen of a thread can also be a reply in it (the bot is mentioned later): ``threadReply``.
+        is_side_thread = prev_thread_count > 0 or (chat_type != "dm" and msg.get("threadReply") is True)
         session_thread_id = thread_name if is_side_thread else None
         # Outbound cache only for side-threads so main-flow replies land top-level.
         if thread_name and space_name and is_side_thread:

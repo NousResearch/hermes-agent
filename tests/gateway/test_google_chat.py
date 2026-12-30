@@ -745,6 +745,18 @@ class TestBuildMessageEvent:
         assert adapter._last_inbound_thread["spaces/G"] == "spaces/G/threads/T1"
 
     @pytest.mark.asyncio
+    async def test_group_first_mention_in_existing_thread_is_side_thread(self, adapter):
+        """The bot may see a thread for the first time when it is mentioned in a reply."""
+        env = _make_chat_envelope(text="reply", thread_name="spaces/S/threads/T1")
+        env["chat"]["messagePayload"]["space"]["spaceType"] = "SPACE"
+        env["chat"]["messagePayload"]["message"]["threadReply"] = True
+        event = await adapter._build_message_event(
+            env["chat"]["messagePayload"]["message"], env
+        )
+        assert event.source.thread_id == "spaces/S/threads/T1"
+        assert adapter._last_inbound_thread["spaces/S"] == "spaces/S/threads/T1"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("verdict, fetched", [(True, 1), (False, 0), (None, 0)])
     async def test_attachments_are_downloaded_only_for_authorized_senders(self, adapter, verdict, fetched):
         adapter.set_authorization_check(None if verdict is None else (lambda *args, **kwargs: verdict))
@@ -769,6 +781,7 @@ class TestBuildMessageEvent:
         env["chat"]["messagePayload"]["space"]["spaceType"] = "SPACE"
         env["chat"]["messagePayload"]["message"]["space"]["spaceType"] = "SPACE"
         msg = env["chat"]["messagePayload"]["message"]
+        msg["threadReply"] = True
 
         event = await adapter._build_message_event(msg, env)
 

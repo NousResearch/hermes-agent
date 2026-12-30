@@ -104,3 +104,9 @@ def warning_notifications_enabled(platform, user_config=None) -> bool:
         user_config = {}
     platform_key = getattr(platform, "value", platform)
     return not resolve_display_setting(user_config, platform_key, "suppress_warning_notifications", False)
+
+
+def show_shutdown_notifications(platform) -> bool:
+    """Allow shutdown and restart notices independently of diagnostic muting."""
+    platform_key = getattr(platform, "value", platform)
+    return resolve_display_setting(effective_user_config(), platform_key, "show_shutdown_notifications", False)

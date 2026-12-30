@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { activePreviewTabFor } from '@/app/chat/right-rail/preview-active-tab'
+import { noteAgentTouch, noteTabOpened, noteUserTouch, userTouchedLast } from '@/lib/preview-touch'
 
+import { recentPagesOwnerOfTab } from './browser-recents'
 import { $rightRailActiveTabId } from './layout'
 import { $offscreenPreviewOpen, $previewTabs, closeRightRail, openPreview, openUrlInNewBrowserTab } from './preview'
 import { openTabFromPage } from './preview-page-tab'
@@ -48,6 +50,37 @@ describe('openTabFromPage', () => {
     expect(opened).toMatchObject({ sessionId: 'chat-a', target: { url: 'https://a.example/next' } })
     expect($rightRailActiveTabId.get()).toBe(front)
     expect($offscreenPreviewOpen.get()).toEqual({ id: opened.id })
+  })
+
+  it('counts as visited by the user only when the user, not the agent, clicked the link', () => {
+    openPreview(page('https://a.example'))
+    const [opener] = $previewTabs.get()
+
+    // The new tab's pane asks this as it mounts.
+    const visited = (url: string) => {
+      openTabFromPage(opener.id, url)
+      const [, opened] = $previewTabs.get()
+      noteTabOpened(opened.id, url)
+
+      return userTouchedLast(opened.id)
+    }
+
+    noteUserTouch(opener.id)
+    expect(visited('https://a.example/mine')).toBe(true)
+    noteAgentTouch(opener.id)
+    expect(visited('https://a.example/agent')).toBe(false)
+  })
+
+  it('lists its visits under the machine of the page that asked', () => {
+    openPreview(page('https://a.example'))
+    const [opener] = $previewTabs.get()
+    $previewTabs.set([{ ...opener, connectionId: 'studio' }])
+
+    openTabFromPage(opener.id, 'https://a.example/next')
+
+    const [, opened] = $previewTabs.get()
+    expect(recentPagesOwnerOfTab(opened.sessionId, opened.id)).toContain('studio')
+    expect(recentPagesOwnerOfTab(opened.sessionId, opened.id)).toBe(recentPagesOwnerOfTab(opener.sessionId, opener.id))
   })
 
   it('opens nothing for a page that is not one of this window’s tabs', () => {

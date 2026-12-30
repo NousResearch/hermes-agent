@@ -12,6 +12,7 @@
 
 import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
 import { installGuestExternalHandoff, installGuestPressReport } from './preview-guest-preload'
+import { installGuestUserInput } from './preview-guest-user-input'
 
 const { ipcRenderer } = require('electron') as {
   ipcRenderer: {
@@ -31,4 +32,11 @@ installGuestExternalHandoff({
   addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
   sendToHost: (channel, ...args) => ipcRenderer.sendToHost(channel, ...args),
   spendPress: () => ipcRenderer.sendSync(GUEST_SPEND_CHANNEL) === true
+})
+
+// An event fires in the one frame it happened in, so a click in an embedded frame is the user
+// using this page too, and is reported once.
+installGuestUserInput({
+  addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
+  sendToHost: channel => ipcRenderer.sendToHost(channel)
 })

@@ -21,7 +21,7 @@ from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationMessage, NewMessage, TranscriptView
 from persistence.conversation.sessions import (
     CANONICAL_BOT_CHAT_TITLE, SKILL_SCAFFOLD_PREFIX, SESSION_ROW_COLUMNS, CanonicalTitleLocked, NewSession, ReplaceSessionConfig,
-    RecentBrowseQuery, SessionCountQuery, SessionExists, SessionLineageKind, SessionOrder, SessionQuery, SessionRecord, SessionWindow,
+    RecentBrowseQuery, SessionExists, SessionLineageKind, SessionOrder, SessionQuery, SessionRecord, SessionWindow,
     TitleConflict, TitleSource,
 )
 from persistence.sqlite.conversation._store.compression import _CONVERSATION_MODEL_CONFIG_KEYS
@@ -829,27 +829,6 @@ def _fold_rollup(store: Any) -> None:
         conn.execute("INSERT OR REPLACE INTO rollup_state(singleton, msg_through, runtime_through, folded_at, "
                      "session_count) VALUES (1, ?, ?, ?, ?)", (head, time.time() + 60, time.time() + 60, len(rows)))
     store.holder().write(write, file="projections")
-
-
-@pytest.mark.parametrize("folded", [False, True], ids=["tail", "rollup"])
-def test_a_chat_whose_only_message_is_kept_from_the_model_stays_listed(store: Any, folded: bool):
-    """A new chat whose one message was refused, or stopped before its turn began, clears a floor of one message; a chat
-    whose message was undone does not (main e83155cc7d8)."""
-    for name in ("kept", "undone", "empty"):
-        store.sessions.create(new(name))
-    for name in ("kept", "undone"):
-        store.messages.append(sid(name), NewMessage("user", "my question"))
-    assert store.messages.retain_refused_turn_for_display(sid("kept"), notice="not processed")
-    store.messages.rewind_user_turn(sid("undone"), 0)
-    if folded:
-        _fold_rollup(store)
-        store.holder().write(lambda conn: conn.execute("UPDATE session_rollup SET live_count = 0"), file="projections")
-    for order in (SessionOrder.STARTED_AT, SessionOrder.LAST_ACTIVE):
-        for limit in (5, None):
-            listed = {floor: [str(e.session.session_id) for e in store.sessions.list_sessions(
-                SessionQuery(min_message_count=floor, order=order), SessionWindow(limit=limit))] for floor in (1, 2)}
-            assert listed == {1: ["kept"], 2: []}
-    assert [store.sessions.count_sessions(SessionCountQuery(min_message_count=floor)) for floor in (1, 2)] == [1, 0]
 
 
 def test_an_unarchived_page_behind_archived_sessions_reads_one_window(store: Any):

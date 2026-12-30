@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
+from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
 from gateway.run import _build_gateway_agent_history
 from persistence import RowVisibility
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
+from tests.persistence_sqlite_v2.test_stmt_budgets import store  # noqa: F401 -- the sqlite-v2 store fixture
 
 SID = "sid"
 SUMMARY = {"role": "user", "content": "SUMMARY"}

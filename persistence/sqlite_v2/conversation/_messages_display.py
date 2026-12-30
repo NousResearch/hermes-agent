@@ -246,7 +246,7 @@ def display_set(rows: Sequence[Row], *, first_ids: Optional[dict[int, int]] = No
     (else its newest), ordered by its first row; a message whose newest copy was removed shows not at all.
     ``first_ids`` gets each shown row's id -> its message's first durable row id (a removed copy's included).
     A carried original is taken as displays show it (``on_display``). ``active_only``: ``rows`` are an ACTIVE read's,
-    where a row only the model reads stands for its message and no text copy is folded."""
+    where a compaction's carried copy (marked for the model) stands for its message and no text copy is folded."""
     rows = sorted((on_display(r) for r in rows), key=lambda r: r.id)
     seen: dict[Any, Row] = {}
     first_id: dict[Any, int] = {}
@@ -255,6 +255,7 @@ def display_set(rows: Sequence[Row], *, first_ids: Optional[dict[int, int]] = No
     removed_first: dict[Any, int] = {}
     by_uid: dict[str, Any] = {}
     lineage = len({row.session_id for row in rows}) > 1
+    hidden = _marked_model_only if active_only else model_only
     later = _later_tool_copies(rows) | (_text_copies(rows) if lineage and not active_only else set())
     multi = multi_live(rows)
     occurrences: dict[tuple, int] = {}
@@ -284,7 +285,7 @@ def display_set(rows: Sequence[Row], *, first_ids: Optional[dict[int, int]] = No
             for copy in copies:
                 removed_first.setdefault(copy, row.id)
             continue
-        if key is None or (not active_only and model_only(row)) or row.id in later:
+        if key is None or hidden(row) or row.id in later:
             continue
         if lineage and key[0] == "uid" and occurrences.get((row.session_id, uid)) == 1:
             # A rotation carries a segment's tail into the next under the same content: the n-th such row of a

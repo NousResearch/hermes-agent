@@ -20,7 +20,6 @@ from persistence.authority.vocabulary import OwnerRule
 from process_identity import holder_process_is_dead
 
 from .. import sql_registry
-from .._lineage import MAX_DEPTH
 from ..conversation._session_graph import Graph
 from ._local import local_lineage_owner
 from ._runtime_core import counters
@@ -200,7 +199,7 @@ def delete_targets(conn: Any, session_id: str, rule: Optional[OwnerRule]) -> lis
     anchor = dict.fromkeys(targets, session_id)
     frontier = sorted(targets)
     graph.prefetch(frontier)
-    for _ in range(MAX_DEPTH):
+    while True:                                      # each round adds rows it has not reached yet, or ends the walk
         kids = _children(conn, frontier)
         graph.prefetch([*(n.parent_id for sid in frontier if (n := graph.by_id.get(sid)) is not None),
                         *(kid for found in kids.values() for kid in found)])

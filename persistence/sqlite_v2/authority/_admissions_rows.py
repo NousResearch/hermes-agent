@@ -24,11 +24,9 @@ from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission, 
 from persistence.authority.vocabulary import REPLY_SURFACES, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_dumps, canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
-from persistence.workers.vocabulary import CHILD_SEPARATOR
 
 from .. import sql_registry
 from .._backend import translated
-from ..housekeeping.projections_maint import bump_session_projection_revision
 from ._local import create_cells, receipt_target
 from .._lineage import MAX_DEPTH
 from ._shared import _STANDALONE_SOURCES, compression_relatives
@@ -153,23 +151,6 @@ RETURNING id, session_id""",
     reason="the turn's session and its physical target (each a runs_session_status range) or the runs the turn "
            "started (the runs_origin_turn partial index), one multi-index OR",
     expect="MULTI-INDEX OR")
-# A delegated child never outlives the execution that reserved it: every live descendant id (``<parent>/child:...``,
-# a primary-key range) goes terminal with it.
-_RETIRE_DESCENDANTS = sql_registry.declare(
-    "admissions.runs.retire_descendants", "hot write",
-    f"""UPDATE runs SET status = 'terminal', ended_at = ?2, updated_at = ?2
-WHERE status != 'terminal' AND id IN (
-    SELECT r.id FROM json_each(?1) j CROSS JOIN runs r
-    WHERE r.id >= j.value || '{CHILD_SEPARATOR}' AND r.id < j.value || '{CHILD_SEPARATOR[:-1]};')
-RETURNING session_id""",
-    reason="the retired workers' ids (a JSON array, at most a turn's workers), each a runs primary-key range",
-    expect="VIRTUAL TABLE INDEX")
-_END_CHILD_SESSIONS = sql_registry.declare(
-    "admissions.runs.end_child_sessions", "hot write",
-    """UPDATE sessions SET ended_at = ?2, end_reason = 'agent_close'
-WHERE id IN (SELECT value FROM json_each(?1)) AND ended_at IS NULL""",
-    reason="the retired children's sessions (a JSON array), each a sessions primary-key seek",
-    expect="VIRTUAL TABLE INDEX")
 # The turn clock (main 6e15c2a9328), legacy's ``sync_turn_clock`` in one statement: the start of the earliest started
 # turn on the session (``?2``), its local relatives (``?1``, a JSON array) and its compression ancestors, written on the
 # open rows among the session, its local relatives and its compression continuations; a row is written only when its
@@ -664,8 +645,8 @@ def sync_turn_clock(conn: Any, session_id: str, local: Optional[set[str]] = None
     conn.execute(_SYNC_CLOCK, (json.dumps(sorted(ids)), session_id, time.time()))
 
 
-def retire_workers(conn: Any, row: Mapping[str, Any], owner_epoch: Any, detached: bool = True) -> None:
-    """The workers the row's generation owns (at ``owner_epoch``) go terminal: those on its session and that
+def retire_workers(holder: Any, conn: Any, row: Mapping[str, Any], owner_epoch: Any, detached: bool = True) -> None:
+    """The workers the row's generation owns (at ``owner_epoch``) are retired: those on its session and that
     session's physical target, and those the turn started wherever a compression moved them. The admission's
     detached-worker declaration and hold go first, unless ``detached`` is False (the caller read that it has none)."""
     if detached:
@@ -674,13 +655,8 @@ def retire_workers(conn: Any, row: Mapping[str, Any], owner_epoch: Any, detached
         clear_detached_reservation(conn, ADMISSION_WORKER_PREFIX + row["id"])
     if row["generation"] is None or owner_epoch is None:
         return
+    from ..workers._core import retire
     now = time.time()
     retired = conn.execute(_RETIRE_RUNS, (row["session_id"], row["generation"], owner_epoch, now, row["id"])).fetchall()
-    if not retired:
-        return
-    ended = {sid for run_id, sid in retired if sid and CHILD_SEPARATOR in run_id}
-    ids = json.dumps(sorted({run_id for run_id, _sid in retired}))
-    ended |= {sid for (sid,) in conn.execute(_RETIRE_DESCENDANTS, (ids, now)).fetchall() if sid}
-    if ended:
-        conn.execute(_END_CHILD_SESSIONS, (json.dumps(sorted(ended)), now))
-        bump_session_projection_revision(conn)
+    for run_id, session_id in retired:       # with its read receipts, each a copy of the conversation
+        retire(holder, conn, run_id, session_id, now=now)

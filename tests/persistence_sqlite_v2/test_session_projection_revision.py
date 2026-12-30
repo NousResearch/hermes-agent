@@ -308,7 +308,7 @@ def test_every_projection_write_is_accounted_for():
     """Every registered write of a projection table is bumped or exempt with a reason, and every exemption still
     names a registered projection write (a renamed statement cannot keep a stale exemption)."""
     writes = projection_writes()
-    assert len(writes) >= 100, sorted(writes)
+    assert len(writes) >= 99, sorted(writes)
     assert set(EXEMPT) <= set(writes), sorted(set(EXEMPT) - set(writes))
     assert all(reason.strip() for reason in EXEMPT.values())
     sql_registry.get("maintenance.projection_revision.bump")

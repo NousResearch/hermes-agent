@@ -8,26 +8,19 @@ node outside the component (a fork parent, a child under another link kind) is r
 
 The resume descent reads the component's narrow form (``sessions.component_nodes.descent``): only the cells the descent
 reads, so no view, runtime, rollup or message-time read per node.
-
-A read that only shows messages also crosses an overflow reset (``across_overflow_resets``): the move Hermes itself made
-of a local chat to an empty session because the chat no longer fitted its model.
 """
 
 from __future__ import annotations
 
 import json
-import re
-from itertools import pairwise
-from typing import Any, Callable, Iterable, Optional, Sequence
-
-from persistence.conversation.sessions import parse_model_config
+from typing import Any, Iterable, Optional
 
 from .. import sql_registry
 from ._session_graph import (
     _COMPONENT_NODES, _G_COMPONENT, _HAS_MIN, Graph, Node, _decode, _node_statement, _on_writer, newest_prefix,
 )
 
-__all__ = ["across_overflow_resets", "component_graph", "compression_tips", "descent_graph"]
+__all__ = ["component_graph", "descent_graph"]
 
 _W_COMPONENT_NODES = _node_statement(
     "sessions.component_nodes.writer", _G_COMPONENT, rollup=False,
@@ -60,56 +53,6 @@ _DESCENT_NODES = sql_registry.declare(
            "primary-key or index seeks",
     expect="links_from (from_session_id=? AND kind=?)",
 )
-
-# The most segments a display read walks (legacy's bound on the same walk).
-_DISPLAY_SEGMENTS = 100
-# The id an automatic reset gives the new session (``gateway/session_lifecycle.py::_new_session_id``). A reset the user
-# asked for mints a bare uuid.
-_AUTOMATIC_RESET_ID = re.compile(r"\d{8}_\d{6}_[0-9a-f]{8}")
-# The parent a local chat was reset from (both carry the chat's id), the child's config, and whether the chat's newest
-# settled turn that ran in the parent ended with no room left to compress: the one ending after which Hermes resets a
-# chat by itself. A stored result keeps both fields for good.
-_OVERFLOW_RESET = sql_registry.declare(
-    "lineage.overflow_reset", "hot read",
-    f"""SELECT p.id,
-           (SELECT x.model_config_json FROM prefixes x INDEXED BY p1_prefixes_narrow
-            WHERE x.sha256 = {newest_prefix('k.session_id')}),
-           (SELECT json_extract(t.result_text, '$.result.compression_exhausted') FROM turns t
-            WHERE t.session_id = o.chat_id AND t.status = 'terminal'
-              AND CASE WHEN json_valid(t.result_text) THEN json_extract(t.result_text, '$.result.session_id') END = p.id
-            ORDER BY t.ordinal DESC LIMIT 1)
-    FROM links k CROSS JOIN sessions p ON p.id = k.from_session_id
-    CROSS JOIN session_origins o ON o.session_id = k.session_id
-    CROSS JOIN session_origins po ON po.session_id = p.id
-    WHERE k.session_id = ?1 AND p.end_reason = 'session_reset' AND o.chat_id != '' AND po.chat_id = o.chat_id""",
-)
-
-
-def _overflow_parent(conn: Any, sid: str) -> Optional[str]:
-    """The session Hermes itself moved a local chat from, to the empty ``sid``, because the chat no longer fitted its
-    model (legacy ``is_overflow_reset``, main 91f651d26fa, f1e0ce37a27); None for every other session, whose reset is a
-    boundary. The id tells the move from a reset the user asked for after such a turn, before any read."""
-    if not _AUTOMATIC_RESET_ID.fullmatch(sid):
-        return None
-    row = conn.execute(_OVERFLOW_RESET, (sid,)).fetchone()
-    if row is None or not row[2] or parse_model_config(row[1]).get("_reset_from") != row[0]:
-        return None
-    return str(row[0])
-
-
-def across_overflow_resets(conn: Any, chain: Sequence[str], segments: Callable[[str], Sequence[str]]) -> list[str]:
-    """``chain`` (a session's segments, root first) with the segments before each overflow reset its root came from;
-    ``segments`` answers the chain ending at a session."""
-    out = list(chain)
-    while len(out) < _DISPLAY_SEGMENTS and (parent := _overflow_parent(conn, out[0])) is not None and parent not in out:
-        out = [*(sid for sid in segments(parent) if sid not in out), *out]
-    return out
-
-
-def compression_tips(conn: Any, chain: Sequence[str]) -> list[str]:
-    """The last segment of each compression run of a display ``chain``. An overflow reset starts an empty session, so no
-    run holds a copy of another's row."""
-    return [parent for parent, child in pairwise(chain) if _overflow_parent(conn, child) == parent] + [chain[-1]]
 
 
 def _hold(graph: Graph, found: list[Node]) -> Graph:

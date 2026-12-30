@@ -35,7 +35,7 @@ from persistence.gateway.routing import (
 from .. import sql_registry
 from .._backend import SQLiteV2Store, register_repository, translated
 from .._holder import WRITE_PATIENCE_S
-from .._lineage import MAX_DEPTH, resolve_session_id
+from .._lineage import resolve_session_id
 from ..conversation._session_rows import build_record, read_rows, totals_loader
 from ..conversation._session_writes import (
     _INSERT_ORIGIN, _INSERT_SESSION, _ORIGIN, _PRINCIPAL, _SET_SESSION_TITLE, LOCAL_PRINCIPAL, set_views,
@@ -200,8 +200,8 @@ _STAMP_SET = """source = ?2, session_key = ?3, user_id = ?4, chat_id = ?5, chat_
 _STAMP = _q("peer.stamp", "hot write", f"UPDATE session_origins SET {_STAMP_SET} WHERE session_id = ?1")
 _STAMP_MANY = _q("peer.stamp_many", "user read",
                  f"UPDATE session_origins SET {_STAMP_SET} WHERE session_id IN (SELECT value FROM json_each(?1))",
-                 reason="the stamped compression chain (the JSON array, at most MAX_DEPTH ids), each a primary-key "
-                        "seek", expect="USING PRIMARY KEY (session_id=?)")
+                 reason="the stamped compression chain (the JSON array), each a primary-key seek",
+                 expect="USING PRIMARY KEY (session_id=?)")
 
 def _json_set(config: str, key: str) -> str:
     """A config text's ``key`` holds a value other than JSON null and '' (legacy's ``COALESCE(json_extract(..), '')
@@ -226,13 +226,13 @@ _CHAT_WORKER_EDGE = f"""(COALESCE((SELECT co.created_source FROM session_origins
 
 # A session and its compression ancestors: each hop the parent of a continuation edge whose parent ended by
 # compression, the child no fork (branch, delegate or reset marker), no ``tool`` row and no row a subagent created
-# under a chat.
-_COMPRESSION_ANCESTORS = _q("peer.ancestors", "user read", f"""WITH RECURSIVE chain(id, depth) AS (
-        SELECT ?1, 0
+# under a chat. No depth limit: the UNION drops an id already walked, so a loop of links ends it.
+_COMPRESSION_ANCESTORS = _q("peer.ancestors", "user read", f"""WITH RECURSIVE chain(id) AS (
+        SELECT ?1
         UNION
-        SELECT l.from_session_id, chain.depth + 1 FROM chain CROSS JOIN links l ON l.session_id = chain.id
+        SELECT l.from_session_id FROM chain CROSS JOIN links l ON l.session_id = chain.id
         CROSS JOIN sessions p ON p.id = l.from_session_id
-        WHERE l.kind = 'continuation' AND p.end_reason = 'compression' AND chain.depth < {MAX_DEPTH}
+        WHERE l.kind = 'continuation' AND p.end_reason = 'compression'
           AND COALESCE((SELECT co.source FROM session_origins co WHERE co.session_id = chain.id), '') != 'tool'
           AND {_marker(_config('chain.id'), '_branched_from')} IS NULL
           AND {_marker(_config('chain.id'), '_delegate_from')} IS NULL
@@ -240,7 +240,7 @@ _COMPRESSION_ANCESTORS = _q("peer.ancestors", "user read", f"""WITH RECURSIVE ch
           AND NOT {_CHAT_WORKER_EDGE})
     SELECT id FROM chain""",
                             reason="recursive walk up one compression chain: the queue holds the chain's sessions "
-                                   "only (at most MAX_DEPTH), each hop a primary-key seek",
+                                   "only, each hop a primary-key seek",
                             expect="SEARCH l USING PRIMARY KEY (session_id=?)")
 
 # Every creation receipt whose current target is one of the stamped rows and now carries another route.
@@ -249,8 +249,8 @@ _MOVED = _q("peer.moved", "user read", """SELECT substr(r.key, 8), r.result_json
     CROSS JOIN receipts r ON r.key >= 'create:' AND r.key < 'create;' AND r.kind = 'create'
     WHERE r.r_target = j.value
       AND o.session_key IS NOT NULL AND o.session_key IS NOT r.r_route""",
-            reason="the creation receipts (one key range, one per local conversation) against the stamped chain "
-                   "(at most MAX_DEPTH ids): a rare explicit repoint to a messaging lane",
+            reason="the creation receipts (one key range, one per local conversation) against the stamped "
+                   "chain: a rare explicit repoint to a messaging lane",
             expect="SCAN j")
 _LANE = _q("peer.lane", "user read", """UPDATE session_origins SET
         (session_key, source, user_id, chat_id, chat_type, thread_id, display_name, origin_text, transport_profile) =

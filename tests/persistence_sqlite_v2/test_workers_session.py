@@ -50,7 +50,7 @@ def _clean_registry():
 def store(tmp_path: Path) -> Iterator[Any]:
     home = tmp_path / "profile"
     home.mkdir()
-    backend = SQLiteV2Backend({str(home): home / "state.db"})
+    backend = SQLiteV2Backend({ProfileScope(profile_dir=home, name="default").hermes_home_key: home / "state.db"})
     try:
         yield backend.open(ProfileScope(profile_dir=home, name="default"))
     finally:

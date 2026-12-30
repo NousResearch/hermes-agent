@@ -37,7 +37,7 @@ from .._holder import TRANSCRIPT_WRITE_PATIENCE_S, WRITE_PATIENCE_S
 from ..housekeeping.projections_maint import bump_session_projection_revision
 from ._parts import summary_stamps
 from ._session_handoff import _epochs, copy_tail, encode, spill, tail_rows, write_handoff
-from ._lineage_graph import across_overflow_resets, component_graph, descent_graph
+from ._lineage_graph import component_graph, descent_graph
 from ._session_graph import (
     _EPOCH_MAX, _MSG, _SEQ_END, RESET_REASONS, Graph, Node, chain_step, chat_worker_edge, children_of,
     delegate_children, is_subagent_row, is_worker_segment, newest_prefix, nodes,
@@ -90,7 +90,7 @@ _ROOT_CLIMB = sql_registry.declare(
 _RUNTIME_READ = sql_registry.declare(
     "lineage.counters.read", "hot read",
     """SELECT compaction_fallback_streak, compaction_ineffective_count, compaction_overload_streak,
-              compaction_recovery_deadline, compaction_count
+              compaction_recovery_deadline
     FROM session_runtime WHERE session_id = ?1""",
 )
 
@@ -106,7 +106,7 @@ def _counter_upsert(column: str) -> str:
 
 _SET_COUNTER = {column: _counter_upsert(column) for column in (
     "compaction_fallback_streak", "compaction_ineffective_count", "compaction_overload_streak",
-    "compaction_count", "compaction_recovery_deadline")}
+    "compaction_recovery_deadline")}
 _INCREMENT_OVERLOAD = sql_registry.declare(
     "lineage.counters.overload_increment", "hot write",
     """INSERT INTO session_runtime(session_id, compaction_overload_streak, updated_at)
@@ -392,15 +392,14 @@ def restore_turn_clock(conn: Any, sid: str) -> None:
         conn.execute(_SET_TURN_CLOCK, (sid, claimed, time.time()))
 
 
-def resume_lineage_in(conn: Any, sid: str, *, display: bool = False) -> list[str]:
-    """The ids a resume reads, root first: the session and its verified compression ancestors, or the session alone for
-    a fork child. ``display``: a read that only shows messages also crosses an overflow reset."""
+def resume_lineage_in(conn: Any, sid: str) -> list[str]:
+    """The ids a display resume reads, root first: the session and its verified compression ancestors, or the
+    session alone for a fork child."""
     graph = component_graph(conn, [sid])
     node = graph.get(sid)
     if node is None or node.is_fork_of_parent():
         return [sid]
-    chain = list(reversed([sid, *_verified_ancestors(graph, node)[1:]]))
-    return across_overflow_resets(conn, chain, lambda parent: resume_lineage_in(conn, parent)) if display else chain
+    return list(reversed([sid, *_verified_ancestors(graph, node)[1:]]))
 
 
 def current_segments_in(conn: Any, wanted: Sequence[str]) -> dict[str, str]:
@@ -593,7 +592,7 @@ class SQLiteV2LineageRepository:
 
     def resume_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
         with self._read() as conn:
-            return tuple(SessionId(s) for s in resume_lineage_in(conn, str(session_id), display=True))
+            return tuple(SessionId(s) for s in resume_lineage_in(conn, str(session_id)))
 
     def delegated_child_lineage_ids(self, session_id: SessionId) -> tuple[SessionId, ...]:
         with self._read() as conn:
@@ -638,7 +637,7 @@ class SQLiteV2LineageRepository:
 
     def ancestor_display_prefix(self, session_id: SessionId) -> tuple[ConversationMessage, ...]:
         with self._read() as conn:
-            ids = resume_lineage_in(conn, str(session_id), display=True)
+            ids = resume_lineage_in(conn, str(session_id))
             found = read_rows(conn, [str(session_id)])
         if len(ids) <= 1 or not found:
             return ()
@@ -822,13 +821,6 @@ class SQLiteV2LineageRepository:
 
     def set_compression_overload_streak(self, session_id: SessionId, value: int) -> None:
         self._set(session_id, "compaction_overload_streak", max(0, int(value)))
-
-    def compression_count(self, session_id: SessionId) -> int:
-        row = self._counters(session_id)
-        return 0 if row is None else self._clamped(row[4])
-
-    def set_compression_count(self, session_id: SessionId, value: int) -> None:
-        self._set(session_id, "compaction_count", max(0, int(value)))
 
     def increment_compression_overload_streak(self, session_id: SessionId) -> Optional[int]:
         if not session_id:

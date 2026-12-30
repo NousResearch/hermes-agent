@@ -5,14 +5,12 @@ fenced runtime ``Delete``, ``delete``, ``delete_many``, ``delete_if_empty``, ``d
 never-active sweep) and queues ``post_commit_purge`` to run after that transaction committed. The engine never
 begins, commits or rolls back.
 
-A delete is set based: the requested roots and, by mode, their local conversation, compression chain and recursive
-delegation closure (``links.kind IN ('delegation', 'continuation')`` up to ``MAX_DEPTH``, following every delegation
-edge and a continuation edge only when the continued session's newest prefix still carries ``$._delegate_from`` in
-``model_config_json``, so a compressed sub-agent continuation goes with its chat while a conversation a person
-continued stays) land in TEMP ``_del_*`` tables, and every state write is one statement keyed by those tables, so a
-delete's statement count is the same for one session as for fifty. Every join out of a TEMP table is a ``CROSS JOIN``
-(the planner holds no statistics for TEMP tables and would otherwise drive from the big table), and every lease probe
-reads ``+l.expires_at`` so the primary key, not ``leases_expires``, serves it.
+A delete is set based: the requested roots and, by mode, their local conversation,
+compression chain and recursive delegation closure (``links.kind = 'delegation'``) land in TEMP ``_del_*`` tables, and
+every state write is one statement keyed by those tables, so a delete's statement count is the same for one session as
+for fifty. Every join out of a TEMP table is a ``CROSS JOIN`` (the planner holds no statistics for TEMP tables and would
+otherwise drive from the big table), and every lease probe reads ``+l.expires_at`` so the primary key, not
+``leases_expires``, serves it.
 
 The victim pass, in one transaction: the victims' presenting entries (their ``messages.id``, the search docids, in-flight
 unfed rows included) are collected; the media their admissions hold and the archives their rows point at become

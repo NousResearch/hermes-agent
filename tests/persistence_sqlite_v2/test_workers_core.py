@@ -52,7 +52,7 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def store(home: Path) -> Iterator[Any]:
-    backend = SQLiteV2Backend({str(home): home / "state.db"})
+    backend = SQLiteV2Backend({ProfileScope(profile_dir=home, name="default").hermes_home_key: home / "state.db"})
     try:
         yield backend.open(ProfileScope(profile_dir=home, name="default"))
     finally:
@@ -133,10 +133,13 @@ def counted() -> Iterator[list[str]]:
         statement_counting.remove_statement_observer(observe)
 
 
-def dead_pid() -> int:
+def dead_pid() -> str:
+    """The pid of an exited process, stamped as real holders stamp it: Linux probes only its own PID namespace."""
+    from process_identity import holder_namespace_token
+
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     assert proc.wait(timeout=60.0) == 0
-    return proc.pid
+    return f"{proc.pid}{holder_namespace_token()}"
 
 
 def apply(store: Any, epoch: int, operation: str, handler: Any, payload: Optional[dict] = None, **identity: Any) -> Any:
@@ -912,8 +915,9 @@ def test_reserve_child_and_usage_budgets(store):
     with counted() as usage:
         store.worker_executions.record_usage(**ident(epoch, sequence=2), input_tokens=1, model="m",
                                              billing_provider="p")
-    # usage: + the first-usage-model revision check, + the page cache drop every non-page receipt runs (main 4c0afd288f6)
-    assert len(child) <= 24 and len(usage) <= 14
+    # usage: + the first-usage-model revision check, + the page cache drop every non-page receipt runs (main 4c0afd288f6),
+    # + the session's model read on its first call
+    assert len(child) <= 24 and len(usage) <= 15
 
 
 def test_reserve_for_admission_is_constant_in_the_receipt_lineage(store):

@@ -612,8 +612,7 @@ class SQLiteV2SessionRepository:
                 return False
             current = title_source_of(row["title_source"])
             if not is_user and row["title"] is not None and _TITLE_RANK[current] >= _TITLE_RANK[source]:
-                if not (clean and source is TitleSource.DERIVED and current is TitleSource.DERIVED):
-                    return False
+                return False
             if clean:
                 self._free_title(conn, row["id"], clean)
             set_title_cells(conn, row, clean, source_cell(source) if clean else None)

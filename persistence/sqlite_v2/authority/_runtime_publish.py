@@ -1,9 +1,9 @@
 """The receipted mutation commands that publish a new physical target or route inside ``mutate``'s write: ``branch``
 (an independent local route with its copied transcript and frozen policy), ``reset`` (a fresh target for a local
-conversation) and ``compress`` (a prepared summary, in place or on a new segment).
+conversation) and ``compress`` (a prepared summary, always in place).
 
-A published child is a ``sessions`` row whose ``links`` edge names its kind (``branch``, ``reset`` or
-``continuation``), created by the lineage repository's own child step (routing, owner, tools and git copied from the
+A published child is a ``sessions`` row whose ``links`` edge names its kind (``branch`` or
+``reset``), created by the lineage repository's own child step (routing, owner, tools and git copied from the
 parent; project membership kept except on a reset). A branch's prefix config carries ``_branched_from`` and
 ``_fork_after_row_id``, the child's largest copied message id (``0`` when nothing was copied), which every later prefix
 write carries forward. Message bodies over the spill threshold are written to payloads.db before the write opens
@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from dataclasses import replace
 from typing import Any, Mapping, Optional
 
 from persistence import AuthorityRefusal, RowVisibility, SessionId
@@ -28,10 +27,11 @@ from .. import sql_registry
 from .._holder import TRANSCRIPT_WRITE_PATIENCE_S
 from ..conversation import _messages_append, _payloads
 from ..conversation._messages_log import insert_entries, insert_parts
-from ..conversation._messages_rewrites import _COMPACTION, _cover, _insert
+from ..conversation._messages_edits import _REACT, _TAKE
+from ..conversation._messages_edits import _current as current_reactions
 from ..conversation._messages_rows import load_ids, load_page
 from ..conversation._parts import Part
-from ..conversation._parts import entry_role, epochs
+from ..conversation._session_handoff import _shown
 from ..conversation._session_listing import numbered_titles
 from ..conversation._session_rows import read_rows
 from ..conversation._session_writes import (
@@ -63,7 +63,8 @@ _RELINK = sql_registry.declare(
 _DISCARD_WORKERS = sql_registry.declare(
     "runtime.reset.discard_workers", "hot write",
     """UPDATE runs SET status = 'terminal', ended_at = ?2, updated_at = ?2
-    WHERE session_id IN (SELECT value FROM json_each(?1)) AND status = 'unknown' AND id NOT LIKE 'admission-worker:%'""",
+    WHERE session_id IN (SELECT value FROM json_each(?1)) AND status = 'unknown' AND id NOT LIKE 'admission-worker:%'
+    RETURNING id, session_id""",
     reason="the conversation's lineage ids (a JSON array of a few ids), each one runs_session_status seek",
     expect="runs_session_status (session_id=? AND status=?)",
 )
@@ -142,7 +143,9 @@ def _completed_boundary(rows: list[Any]) -> int:
     transcript after a compression; a summary merged into a live user turn is not one); 0 when none did."""
     done = [row.id for row in rows if (
         row.role == "user" and row.cells.get("_compressed_summary") and row.cells.get("display_kind") == "hidden") or (
-        row.role == "assistant" and not row.tool_call_list() and (row.cells.get("display_kind") or "") != "hidden"
+        # Not ``tool_call_list``: inside the write a large call is only a preview, which decodes to no calls.
+        row.role == "assistant" and row.cells.get("tool_calls") in (None, "", "[]")
+        and (row.cells.get("display_kind") or "") != "hidden"
         and (row.entry.get("finish_reason") or "") not in _INTERIM_FINISH)]
     return max(done, default=0)
 
@@ -201,11 +204,17 @@ def _copy_rows(conn: Any, child_id: str, rows: list[Any]) -> int:
     call_seqs: dict[str, int] = {}
     batch = []
     for (message_id, seq), row in zip(placed, rows):
-        parts = [Part(p.ordinal, p.kind, p.format, p.audience, p.call_id, p.tool_name, p.effect, p.body, p.blob_sha256)
-                 for p in row.parts]
+        # A copy a compaction kept is hidden behind its archived original, which the child does not have.
+        parts = _shown([Part(p.ordinal, p.kind, p.format, p.audience, p.call_id, p.tool_name, p.effect, p.body,
+                             p.blob_sha256) for p in row.parts])
         batch.append((message_id, seq, parts, dict(call_seqs)))
         call_seqs.update({p.call_id: seq for p in parts if p.kind == "tool_call" and p.call_id})
     insert_parts(conn, child_id, batch)
+    for (message_id, _seq), row in zip(placed, rows):
+        for reaction in current_reactions(conn, row.id) if row.reactions else ():
+            cur = conn.execute(_REACT, (message_id, child_id, reaction.author, reaction.emoji, reaction.at))
+            if reaction.seen:
+                conn.execute(_TAKE, (cur.lastrowid, reaction.at))
     return max(int(message_id) for message_id, _seq in placed)
 
 
@@ -276,7 +285,9 @@ def reset(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any]) 
     """Publish a fresh child of the local conversation's target and end the target; queued input does not hold it."""
     saved, target = _local_receipt(conn, session_id)
     lineage = sorted(compression_relatives(conn, {session_id, target}))
-    conn.execute(_DISCARD_WORKERS, (json.dumps(lineage), ctx.now))
+    from ..workers._core import retire
+    for run_id, sid in conn.execute(_DISCARD_WORKERS, (json.dumps(lineage), ctx.now)).fetchall():
+        retire(ctx.store.holder(), conn, run_id, sid, now=ctx.now)     # with its read receipts
     require_target_advanceable(conn, [session_id, target])
     parent = _row(conn, target)
     policy = saved["policy"]
@@ -316,30 +327,6 @@ def encode_compress(holder: Any, prepared: Any) -> Optional[tuple[Any, ...]]:
     return messages, uids, _payloads.spill(holder, parts, patience_s=TRANSCRIPT_WRITE_PATIENCE_S)
 
 
-def _compact_in_place(conn: Any, target: str, encoded: tuple[Any, ...], now: float) -> None:
-    """Archive the target's active rows under the summary (a ``compaction`` entry over their range, or a ``prune``
-    cover when no summary row came) and append the rest of the prepared rows."""
-    messages, uids, parts = encoded
-    oldest = load_page(conn, target, view="active", limit=1, full=False, in_write=True)[0]
-    newest = load_page(conn, target, view="active", latest=True, limit=1, full=False, in_write=True)[0]
-    active = [*oldest, *newest]
-    times = epochs([m.timestamp for m in messages], now)
-    first = 0
-    if active and messages:
-        summary = messages[0]
-        token_count = summary.token_count if type(summary.token_count) is int else None
-        mid, seq = conn.execute(_COMPACTION, (target, entry_role(summary.role), times[0], summary.finish_reason,
-                                              token_count, active[0].seq, active[-1].seq,
-                                              uids[0].message_uid)).fetchone()
-        bump_session_projection_revision(conn)
-        insert_parts(conn, target, [(mid, seq, parts[0], {})])
-        first = 1
-    elif active:
-        _cover(conn, target, "prune", active[0].seq, active[-1].seq, now)
-    rest = [replace(m, timestamp=t) for m, t in zip(messages[first:], times[first:])]
-    _insert(conn, target, rest, uids[first:], parts[first:], now)
-
-
 def compress(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any]) -> tuple[set[str], dict[str, Any]]:
     snapshot = validate_prepared(conn, session_id, ctx.prepared)
     values = ctx.prepared.values
@@ -347,8 +334,10 @@ def compress(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any
     if encoded is None:
         raise AuthorityRefusal("invalid_params")
     target = snapshot.target
-    # Compaction is always in place (main d460d3f2249): the conversation keeps its id and its name.
-    _compact_in_place(conn, target, encoded, ctx.now)
+    # Compaction is always in place (main d460d3f2249): the conversation keeps its id and its name. The one compaction
+    # body marks each kept copy, so a display shows its message once and in its place.
+    from ..workers._session import _ReceiptStore
+    _ReceiptStore(ctx.store.holder(), conn).messages.compact(SessionId(target), encoded[0], watermark=None)
     bump(conn, [session_id], "generation")
     found = counters(conn, session_id)
     return {session_id, target}, {"target_session_id": target, "previous_target_session_id": target,

@@ -16,7 +16,7 @@ import pytest
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.core.identity import SessionId
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
+from tests.persistence_sqlite_v2.test_stmt_budgets import store  # noqa: F401 -- the sqlite-v2 store fixture
 
 
 def _seed(store: Any) -> None:

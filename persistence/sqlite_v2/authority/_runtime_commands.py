@@ -239,6 +239,7 @@ def rewind(ctx: Context, conn: Any, session_id: str, payload: Mapping[str, Any])
                                detail="target user message is no longer in session history")
     fill(ctx.store.holder(), [target])
     (message,) = openai_messages([target], session_id=physical, include_row_ids=True, summary_markers=True)
+    message["id"] = target.id                      # a replayed receipt names the row a client cuts its view at
     handoff, live = split_user_originated_turn(message)
     if handoff is None and payload.get("preserve_compaction_handoff"):
         raise RewindTargetUnavailable("preserve_compaction_handoff requires an active composite carrier")

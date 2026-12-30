@@ -185,7 +185,7 @@ _PROPAGATE = (AuthorityRefusal, sqlite3.Error, TransientStoreError, PermanentSto
               StoreReplaced)
 
 
-def _active_replace(conn: Any, prepared: PreparedRewrite, now: float) -> None:
+def _active_replace(conn: Any, holder: Any, prepared: PreparedRewrite, now: float) -> None:
     """Replace the active rows of the rewrite's session as ``ReplaceMode.ARCHIVE_DROPPED`` does, when the active ids
     are still the planned ones: the leading rows the replacement repeats stay in place and the rest are marked removed,
     so no archived or parent copy of a replaced row is shown again."""
@@ -196,6 +196,7 @@ def _active_replace(conn: Any, prepared: PreparedRewrite, now: float) -> None:
     active = _active(rows)
     if [row.id for row in active] != list(rewrite.expected_active_ids):
         raise RuntimeError("active transcript changed before the rewrite could be persisted")
+    fill(holder, active[:len(prepared.messages)])             # a spilled body is compared whole, not by its preview
     start = 0
     while start < min(len(active), len(prepared.messages)) and _repeats(active[start], prepared.messages[start]):
         start += 1
@@ -224,7 +225,7 @@ def _retry_rewrite(conn: Any, holder: Any, prepared: PreparedRewrite, now: float
         if isinstance(prepared.rewrite, CarrierRewind):
             _carrier_rewind(conn, holder, prepared.rewrite, now)
         else:
-            _active_replace(conn, prepared, now)
+            _active_replace(conn, holder, prepared, now)
     except _PROPAGATE:
         raise
     except Exception as exc:

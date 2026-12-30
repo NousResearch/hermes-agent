@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import time
+from itertools import pairwise
 from typing import Any, Optional
 
 import pytest
@@ -28,6 +29,7 @@ from persistence.conversation.sessions import (
 from persistence.core.canonical import canonical_json
 from persistence.sqlite_v2.authority import runtime as runtime_module
 from persistence.sqlite_v2.housekeeping import delete_engine
+from persistence.sqlite_v2.workers._core import RETIRED_RECEIPT
 from tests.persistence_sqlite_v2.conftest import require_implemented
 from tests.persistence_sqlite_v2.test_stmt_budgets import (
     _traced_connections, assert_independent_of_n, assert_within, measuring, store,
@@ -523,6 +525,19 @@ def test_delete_end_to_end_retires_the_walk_and_replays_after_the_rows_are_gone(
     assert mutate(store, epoch, "tip", rt.Delete(), expected_revision=revision, expected_generation=generation).replayed
 
 
+def test_a_delete_takes_every_part_of_a_chat_split_more_than_64_times(store):
+    require_implemented("housekeeping.delete_engine")
+    epoch = begin(store)
+    parts = [f"part-{n}" for n in range(67)]
+    create(store, parts[0])
+    for parent, sid in pairwise(parts):
+        store.sessions.end(SessionId(parent), END_REASON_COMPRESSION)
+        create(store, sid, parent_session_id=SessionId(parent))
+    assert set(store.runtime.delete_footprint(SessionId(parts[-1]), None).targets) == set(parts)
+    mutate(store, epoch, parts[-1], rt.Delete())
+    assert read(store, "SELECT id FROM sessions") == []
+
+
 # ── policy commands and the local snapshot ────────────────────────────────
 
 
@@ -698,6 +713,8 @@ def test_reset_publishes_a_fresh_target_advances_the_receipt_and_discards_unknow
     sid = local(store)
     turn(store, sid, "queued")
     run(store, sid, "unknown", "orphan")
+    raw(store, "INSERT INTO run_receipts(run_id, sequence, payload_digest, result_text) VALUES ('orphan', 1, 'd', ?)",
+        (json.dumps({"messages": [{"role": "user", "content": "a copy of the chat"}]}),))
     out = mutate(store, epoch, sid, rt.Reset())
     child = out.result["target_session_id"]
     assert (out.result["previous_target_session_id"], out.result["execution_generation"]) == (sid, 1)
@@ -709,6 +726,7 @@ def test_reset_publishes_a_fresh_target_advances_the_receipt_and_discards_unknow
         [sid, child], child, True)
     assert read(store, "SELECT session_ref FROM routes WHERE session_key = ?", (saved["route"],)) == [(child,)]
     assert read(store, "SELECT status FROM runs WHERE id = 'orphan'") == [("terminal",)]
+    assert read(store, "SELECT result_text FROM run_receipts") == [(json.dumps(RETIRED_RECEIPT),)]
     # The advanced receipt's revision is the owner's.
     assert counters(store, sid)[0] == out.result["revision"] == 1
 
@@ -735,6 +753,25 @@ def test_compress_compacts_in_place(store):
         request_id="c2")
     assert kept.result["target_session_id"] == other and kept.result["execution_generation"] == 1
     assert [r.content for r in store.messages.read_transcript(SessionId(other))] == ["summary", "kept"]
+
+
+def test_a_compress_shows_each_kept_message_once_and_a_branch_of_it_shows_them_all(store):
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+
+    epoch = begin(store)
+    sid = local(store)
+    store.messages.append_batch(SessionId(sid), [
+        NewMessage("user" if n % 2 == 0 else "assistant", f"m{n}", 1000.0 + n) for n in range(8)])
+    history = [m.as_openai_message() for m in store.messages.read_conversation(SessionId(sid))]
+    summary = {"role": "assistant", "content": "SUMMARY", "_compressed_summary": True, "timestamp": 1005.0}
+    commit(store, epoch, sid, rt.Compress(), {"messages": [history[0], summary, *history[-2:]], "summary": "s"})
+
+    def shown(of: str) -> list[str]:
+        rows = store.messages.read_transcript(SessionId(of), TranscriptRead(view=TranscriptView.DISPLAY))
+        return [r.content for r in rows if str(r.content).startswith("m")]
+    assert shown(sid) == [f"m{n}" for n in range(8)]
+    out = mutate(store, epoch, sid, rt.Branch(), request_id="b1")
+    assert shown(out.result["branched_session_id"]) == ["m0", "m6", "m7"]
 
 
 # ── import ────────────────────────────────────────────────────────────────

@@ -60,10 +60,10 @@ from session_rules.surfaces import created_surface
 from .. import sql_registry
 from .._backend import register_repository
 from ..authority._admissions_rows import sync_turn_clock
-from ..conversation._session_writes import create_in_txn
+from ..conversation._session_writes import FACETS, append_prefix, create_in_txn
 from ..conversation.lineage import stamp_ancestors
-from ..conversation.usage import _CLOCK_SET, _GENERATION, LEDGER_COST, SESSION_FACTS
-from ..housekeeping.projections_maint import bump_if_first_usage_model, bump_session_projection_revision
+from ..conversation.usage import _CLOCK_SET, _GENERATION, _PREFIX_FACETS, LEDGER_COST, SESSION_FACTS
+from ..housekeeping.projections_maint import _BUMP_FIRST_USAGE_MODEL, bump_session_projection_revision
 from ..housekeeping.state_meta import _GET as _META_GET
 from ..housekeeping.state_meta import _SET as _META_SET
 from . import _core
@@ -286,6 +286,16 @@ def _target(conn: Any, addressed: str) -> str:
     return target[0]
 
 
+def _name_serving_model(conn: Any, sid: str, model: str) -> None:
+    """The first accounted call names the model that served it (a fallback, when the configured one failed), as the
+    queued path does."""
+    found = conn.execute(_PREFIX_FACETS, (sid,)).fetchone()
+    if found is None or found[FACETS.index("model")] in (None, model):
+        return
+    append_prefix(conn, sid, None, {**dict(zip(FACETS, found)), "model": model}, "model",
+                  known=dict(zip(("system_prompt", "tools_json"), found[len(FACETS):])))
+
+
 def _usage_main(holder: Any, conn: Any, session_id: str, payload: Any) -> dict[str, Any]:
     raw_source = payload.get("source")
     source = raw_source if isinstance(raw_source, str) else None
@@ -311,8 +321,9 @@ def _usage_main(holder: Any, conn: Any, session_id: str, payload: Any) -> dict[s
                                     base_url, mode, task, counts[5], *counts[:5], usage.get("estimated_cost_usd"),
                                     actual, usage.get("cost_status"), usage.get("cost_source"),
                                     usage.get("pricing_version")))
-    if model is not None and not task:
-        bump_if_first_usage_model(conn, sid, row.lastrowid)
+    if (model is not None and not task and conn.execute(_BUMP_FIRST_USAGE_MODEL, (sid, row.lastrowid)).rowcount
+            and not absolute and usage.get("model") and usage.get("billing_provider")):
+        _name_serving_model(conn, sid, model)                        # the session's first call with a model
     if usage.get("prompt_cache_clock") is not None:
         conn.execute(_CLOCK_SET, (session_id, _stamped_clock(conn, session_id, usage["prompt_cache_clock"]),
                                   time.time()))

@@ -235,9 +235,6 @@ _STALE_CHILDREN = sql_registry.declare(
     "admissions.recover.children", "maintenance",
     """SELECT id, session_id FROM runs WHERE kind = 'child' AND status IN ('registered', 'running', 'unknown')
   AND owner_epoch != ?1""")
-_RETIRE_CHILD = sql_registry.declare(
-    "admissions.recover.retire_child", "maintenance",
-    "UPDATE runs SET status = 'terminal', ended_at = ?2, updated_at = ?2 WHERE id = ?1 AND status != 'terminal'")
 _END_CHILD_SESSION = sql_registry.declare(
     "admissions.recover.end_child", "maintenance",
     "UPDATE sessions SET ended_at = ?2, end_reason = 'agent_close' WHERE id = ?1 AND ended_at IS NULL")
@@ -608,7 +605,7 @@ def settle(holder: Any, *, epoch: int, admission_id: str, generation: int, outco
         if stored is not None:                  # every spill this write needs is staged before anything is written
             for member in members:
                 stored.columns(member)
-        retire_workers(conn, row, epoch, detached=detached)
+        retire_workers(holder, conn, row, epoch, detached=detached)
         if closing is not None:
             close_discarded_turn(conn, row["session_id"], closing, replace_after=boundary.replace_after, mark=mark)
         now = time.time()
@@ -716,7 +713,7 @@ def resolve_unknown(holder: Any, *, epoch: int, admission_id: str, generation: i
                 stored.columns(member)
         (mark,) = conn.execute(_MARK, (admission_id,)).fetchone()
         close_discarded_turn(conn, row["session_id"], closings[None if commits else notice], mark=mark)
-        retire_workers(conn, row, row["owner_epoch"])
+        retire_workers(holder, conn, row, row["owner_epoch"])
         now = time.time()
         settled = {member["id"]: _terminal(conn, member, outcome, stored if commits else None, now)
                    for member in members}
@@ -855,7 +852,9 @@ def recover(holder: Any, *, epoch: int) -> int:
         if held:   # a held detached root keeps its live children (legacy retire_stale_children)
             children = [child for child in children if not child[0].startswith(held)]
         if children:
-            conn.executemany(_RETIRE_CHILD, [(run_id, now) for run_id, _sid in children])
+            from ..workers._core import retire
+            for run_id, _sid in children:    # with its read receipts, each a copy of the sub-agent's transcript
+                retire(holder, conn, run_id, None, now=now)
             conn.executemany(_END_CHILD_SESSION, [(sid, now) for _run_id, sid in children if sid])
             bump_session_projection_revision(conn)
         conn.execute(_UNKNOWN_WORKERS, (epoch, now))

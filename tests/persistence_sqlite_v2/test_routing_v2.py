@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import time
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -309,6 +310,21 @@ def test_record_peer_with_ancestors_stamps_the_compression_chain_only(store: Any
     assert store.sessions.get(SessionId("gr-a1")).session_key == "telegram:anc"
     store.routing.record_session_peer("gr-absent", source=SRC, session_key="x", include_compression_ancestors=True)
     assert store.sessions.get(SessionId("gr-absent")) is None
+
+
+def test_record_peer_stamps_every_part_of_a_chat_split_more_than_64_times(store: Any):
+    parts = [SessionId(f"part-{n}") for n in range(67)]
+    create(store, parts[0], source="cli")
+    for parent, sid in pairwise(parts):
+        store.sessions.end(parent, "compression")
+        create(store, sid, source="cli", parent_session_id=parent)
+    # The first part names the last as its parent: the walk ends on a loop.
+    raw(store, "INSERT INTO links(session_id, kind, from_session_id, created_at) VALUES (?, 'continuation', ?, 1.0)",
+        (parts[0], parts[-1]))
+    store.sessions.end(parts[-1], "compression")
+    store.routing.record_session_peer(parts[-1], source=SRC, session_key="telegram:long", chat_id="9",
+                                      include_compression_ancestors=True)
+    assert [sid for sid in parts if store.sessions.get(sid).session_key != "telegram:long"] == []
 
 
 def _local_conversation(store: Any, owner: str, target: str, route: str) -> None:

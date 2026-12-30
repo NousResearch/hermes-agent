@@ -52,9 +52,9 @@ __all__ = [
     "live_counts",
     "load_now",
     "load_texts",
+    "record_source",
     "marker",
     "read_rows",
-    "record_source",
     "same_json",
     "sidecars_of",
     "title_source_of",
@@ -105,7 +105,7 @@ _SELECT = f"""
      ORDER BY u.id LIMIT 1),
     r.activity_at, r.activity_description, r.activity_provenance, r.turn_started_at, r.compaction_cooldown_until,
     r.compaction_error, r.compaction_fallback_streak, r.compaction_ineffective_count, r.compaction_overload_streak,
-    r.compaction_count, r.compaction_recovery_deadline, r.prompt_cache_clock_json,
+    r.compaction_recovery_deadline, r.prompt_cache_clock_json,
     v.pinned, v.archived, v.hidden, v.last_read_at, v.project_id,
     h.state, h.platform, h.error,
     l.generation, l.revision,
@@ -126,7 +126,7 @@ ROW_COLUMNS: tuple[str, ...] = (
     "usage_model",
     "activity_at", "activity_description", "activity_provenance", "turn_started_at", "compaction_cooldown_until",
     "compaction_error", "compaction_fallback_streak", "compaction_ineffective_count", "compaction_overload_streak",
-    "compaction_count", "compaction_recovery_deadline", "prompt_cache_clock_json",
+    "compaction_recovery_deadline", "prompt_cache_clock_json",
     "pinned", "archived", "hidden", "last_read_at", "project_id",
     "handoff_state", "handoff_platform", "handoff_error",
     "lease_generation", "lease_revision",
@@ -325,7 +325,7 @@ class ListedPrompts:
     statement when the first of the listing's records reads its ``system_prompt``, and held by that listing's records
     until each has read its own (nothing is shared between listings). A listing reads no prompt body until then."""
 
-    __slots__ = ("_holder", "_lock", "_texts", "_wanted")
+    __slots__ = ("_holder", "_lock", "_wanted", "_texts")
 
     def __init__(self, holder: Any) -> None:
         self._holder = holder
@@ -650,7 +650,6 @@ def build_record(row: Row, *, resolve_pin: bool = True,
         compression_ineffective_count=int(row["compaction_ineffective_count"] or 0),
         compression_recovery_deadline=row["compaction_recovery_deadline"],
         compression_overload_streak=int(row["compaction_overload_streak"] or 0),
-        compression_count=int(row["compaction_count"] or 0),
         profile_name=row["profile_name"],
         transport_profile=row["transport_profile"],
         archived=archived is not None,
@@ -713,7 +712,7 @@ def _usage_sql() -> str:
     full = rollup._totals_sql(fold=False)
     select = "SELECT " + ", ".join(expr for _, expr in rollup._TOTALS_COLUMNS)
     tail = re.search(r"\n    CROSS JOIN \(\n        SELECT COUNT\(\*\) FILTER \(WHERE m\.kind IN .*?FROM messages m WHERE m\.session_id = \?1 "
-                     r"AND m\.seq > [^\n]*\) t", full, re.DOTALL)
+                     r"AND m\.seq > [^\n]*\) t", full, re.S)
     assert full.startswith(select) and tail is not None, "p3.totals changed shape"
     narrowed = full.replace(tail.group(0), "")
     return "SELECT " + ", ".join(expr for name, expr in rollup._TOTALS_COLUMNS if not name.startswith("t_")) + \

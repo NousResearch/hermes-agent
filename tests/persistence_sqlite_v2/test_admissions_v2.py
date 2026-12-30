@@ -25,6 +25,7 @@ from persistence.conversation.sessions import NewSession
 from persistence.core.errors import FenceStale, UnknownExecution
 from persistence.sqlite_v2 import _registry, sql_registry
 from persistence.sqlite_v2._backend import SQLiteV2Backend
+from persistence.sqlite_v2.workers._core import RETIRED_RECEIPT
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
 from tests.persistence_sqlite_v2 import test_query_plans as g2
 from tests.persistence_sqlite_v2 import statement_counting
@@ -50,7 +51,7 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def backend(home: Path) -> Iterator[SQLiteV2Backend]:
-    built = SQLiteV2Backend({str(home): home / "state.db"})
+    built = SQLiteV2Backend({ProfileScope(profile_dir=home, name="default").hermes_home_key: home / "state.db"})
     try:
         yield built
     finally:
@@ -387,6 +388,21 @@ def test_active_replace_rewrites_the_transcript_inside_the_admission_or_refuses(
         admit(adm, ep, "retry-2", rewrite=ActiveReplace(session_id="s1", messages=(), expected_active_ids=live))
 
 
+def test_a_retry_keeps_the_rows_before_it_when_one_holds_a_large_tool_call(store, adm):
+    ep = epoch(store)
+    sid = session(store, "s1")
+    call = {"id": "c1", "type": "function",
+            "function": {"name": "write_file", "arguments": json.dumps({"content": "x" * (70 * 1024)})}}
+    store.messages.append_batch(sid, [
+        NewMessage("user", "write it"), NewMessage("assistant", "", tool_calls=(call,)),
+        NewMessage("tool", "ok", tool_call_id="c1", tool_name="write_file"), NewMessage("assistant", "done"),
+        NewMessage("user", "again"), NewMessage("assistant", "answer")])
+    ids = tuple(int(i) for i in store.messages.active_message_ids(sid))
+    kept = [m.as_openai_message() for m in store.messages.read_conversation(sid, ConversationRequest())][:4]
+    admit(adm, ep, "retry-1", rewrite=ActiveReplace(session_id="s1", messages=tuple(kept), expected_active_ids=ids))
+    assert tuple(int(i) for i in store.messages.active_message_ids(sid)) == ids[:4]
+
+
 def test_carrier_rewind_refuses_a_changed_target_and_rewinds_an_unchanged_one(store, adm):
     ep = epoch(store)
     sid = session(store, "s1")
@@ -639,6 +655,33 @@ def test_settlement_retires_its_workers_delegated_children_and_ends_their_sessio
         ("w10/child:a", "running")]
     assert raw(store, "SELECT id, end_reason FROM sessions WHERE ended_at IS NOT NULL ORDER BY id") == [
         ("grandkid", "agent_close"), ("kid", "agent_close")]
+
+
+@pytest.mark.parametrize("messages", [4, 100], ids=["inline", "spilled"])
+@pytest.mark.parametrize("lost", [False, True], ids=["settled", "lost to a restart"])
+def test_an_ended_turn_keeps_no_copy_of_the_conversation_its_worker_read(store, adm, messages, lost):
+    ep = epoch(store)
+    sid = session(store, "s1")
+    store.messages.append_batch(sid, [NewMessage("user", f"{n} " + "x" * 1000) for n in range(messages)])
+    record = admit(adm, ep, "r1")
+    turn = adm.claim(epoch=ep, session_id="s1")
+    worker = store.worker_executions.reserve_for_admission(
+        epoch=ep, admission_id=record.admission_id, principal_id=P, profile_id="default", pid=1, birth=1.0,
+        secret="s" * 32, owner=None)
+    store.worker_executions.compression_history(
+        epoch=ep, execution_id=worker.execution_id, session_id=sid, generation=worker.generation, sequence=1,
+        target_session_id=sid, include_ancestors=False, include_inactive=False, repair_alternation=False,
+        include_row_ids=False, include_compacted=False)
+    [(text, sha)] = raw(store, "SELECT result_text, result_sha256 FROM run_receipts")
+    assert (sha is not None) == (messages == 100) and (sha or "x" * 1000 in text)
+    if lost:
+        ep = epoch(store)
+        adm.recover(epoch=ep)
+        adm.resolve_unknown(epoch=ep, admission_id=record.admission_id, generation=turn.generation, notice="gone")
+    else:
+        adm.settle(epoch=ep, admission_id=record.admission_id, generation=turn.generation, outcome="interrupted")
+    assert raw(store, "SELECT status FROM runs") == [("terminal",)]
+    assert raw(store, "SELECT result_text, result_sha256 FROM run_receipts") == [(json.dumps(RETIRED_RECEIPT), None)]
 
 
 def test_return_claim_refuses_while_a_moved_worker_holds_the_claim(store, adm):

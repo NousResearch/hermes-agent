@@ -1,5 +1,5 @@
 """``AdmissionRepository`` on sqlite-v2: the bound profile's admission ledger in ``turns`` (one row per admitted input,
-its per-session ordinal the FIFO position, the settled result inline), its execution generation and runtime revision
+its store-wide ordinal the FIFO position, the settled result inline), its execution generation and runtime revision
 on the session's ``turn`` lease row, and its retired admissions as ``turn_tombstone`` receipts.
 
 Each verb runs one transaction (:mod:`._admissions_writes`, :mod:`._admissions_reads`) under :func:`refused`, which

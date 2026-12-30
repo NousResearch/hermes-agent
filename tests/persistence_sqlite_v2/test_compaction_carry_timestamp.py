@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import NewSession
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
+from tests.persistence_sqlite_v2.test_stmt_budgets import store  # noqa: F401 -- the sqlite-v2 store fixture
 
 TS = 1727000000.0
 

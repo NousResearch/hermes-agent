@@ -355,7 +355,7 @@ def _current(conn: Any, message_id: int) -> list[Reaction]:
 def set_reaction(holder: Any, raw_id: str, message_id: int, emoji: Optional[str], *,
                  author: str) -> Optional[tuple[Reaction, ...]]:
     def write(conn: Any) -> Optional[tuple[Reaction, ...]]:
-        for sid in reversed(resume_chain(conn, raw_id, display=True)):
+        for sid in reversed(resume_chain(conn, raw_id)):
             row = _row(conn, holder, sid, message_id)
             if row is None:
                 continue

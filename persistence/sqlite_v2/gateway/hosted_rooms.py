@@ -148,7 +148,7 @@ _GROUP_CHAT_ROOMS = _q("group_chat_rooms", "user read", """SELECT r.room_id, r.d
                     FROM hosted_rooms r WHERE r.authority_gateway_id NOT LIKE '%:gateway-store'""",
                        reason=_ROOMS_BOUND, expect="SCAN r")
 _RETIRED_IDS = _q("retired_ids", "user read", "SELECT room_id FROM hosted_room_retired_ids",
-                  reason="the retired ids retention keeps: MAX_DISBANDED_ROOM_TOMBSTONES at most",
+                  reason="every retired id is wanted: one row per room ever disbanded, kept for good",
                   expect="SCAN hosted_room_retired_ids")
 _ROOM_TABLES = _q("group_chat_tables", "user read", """SELECT name FROM sqlite_master WHERE type='table'
                     AND name IN ('hosted_rooms', 'hosted_room_events', 'hosted_room_links', 'hosted_room_retired_ids')""",
@@ -400,8 +400,9 @@ def _purge_candidates(conn: HostedConnection, *, now: float | None,
         candidates.add(str(row["room_id"]))
         retained_bytes -= int(row["event_bytes"])
         if retained_bytes <= max_gateway_event_bytes:
-            break
-    return sorted(candidates)
+            return sorted(candidates)
+    # Purging every disbanded room would not make room for the waiting write: it will be refused, so they stay.
+    return due if now is None else sorted(candidates)
 
 
 def _purge_room(conn: HostedConnection, room_id: str) -> bool:

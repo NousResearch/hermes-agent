@@ -46,7 +46,6 @@ from .._backend import translated
 from ..conversation._messages_append import _mirror_reactions, encode
 from ..conversation._messages_compact import _carried_cells
 from ..conversation._messages_display import _restated_uids, display_set
-from ..conversation._messages_joins import joined_replies, with_join
 from ..conversation._messages_log import append_edit, insert_entries, insert_parts
 from ..conversation._messages_rewrites import _cover
 from ..conversation._messages_rows import LIVE_CARRY_SLOT, Row
@@ -106,12 +105,6 @@ def _q(name: str, sql: str, *, reason: Optional[str] = None, expect: Optional[st
 
 _SET_STARTED = _q("started", "UPDATE sessions SET created_at = ?2 WHERE id = ?1")
 _SET_ENDED = _q("ended", "UPDATE sessions SET end_reason = ?3, ended_at = ?2 WHERE id = ?1")
-_SET_COMPRESSION_COUNT = _q(
-    "compression_count",
-    """INSERT INTO session_runtime(session_id, compaction_count, updated_at) VALUES (?1, ?2, ?3)
-       ON CONFLICT(session_id) DO UPDATE SET compaction_count = excluded.compaction_count,
-           updated_at = excluded.updated_at""",
-)
 _SET_ORIGIN_TEXT = _q("origin_text", "UPDATE session_origins SET origin_text = ?2, profile_name = ?3 WHERE session_id = ?1")
 _SESSION_EXISTS = _q("session_exists", "SELECT 1 FROM sessions WHERE id = ?1")
 # Kept for ``authority/_runtime_commands.py`` (another file's import).
@@ -416,9 +409,6 @@ def _shown_once(session_id: str, messages: Sequence[Mapping[str, Any]], entries:
         if probe.id not in keep and probe.visibility is not RowVisibility.REWOUND:
             hidden[probe.id] = [dataclasses.replace(part, audience="model") if part.ordinal == CONTENT_SLOT else part
                                 for part in probe.parts]
-    for join, replies in joined_replies(None, probes).items():
-        for reply in replies:                             # shown in place of a live join (``_messages_joins``)
-            hidden[reply.id] = with_join(hidden[reply.id], probes[join].cells["message_uid"])
     return hidden, carried
 
 
@@ -494,9 +484,6 @@ def _write_row(conn: Any, raw: Mapping[str, Any], messages: Sequence[Mapping[str
         set_views(conn, [session_id], now, pinned=flags["pinned"], hidden=flags["hidden"])
     if project_id is not None:
         set_views(conn, [session_id], now, project_id=project_id)
-    comp_count = max(0, _int_or_bounded(raw.get("compression_count"), 0))
-    if comp_count:
-        conn.execute(_SET_COMPRESSION_COUNT, (session_id, comp_count, now))
     totals = {col: _int_or_bounded(raw.get(col), 0) for col in _IMPORT_INT_COLS}
     costs = {col: _float_or_finite(raw.get(col)) for col in ("estimated_cost_usd", "actual_cost_usd")}
     if any(totals.values()) or any(v is not None for v in costs.values()):

@@ -34,6 +34,7 @@ The gate's runtime half (no repository statement runs unregistered) lives in ``c
 from __future__ import annotations
 
 import importlib
+import os
 import pkgutil
 import random
 import re
@@ -1015,9 +1016,10 @@ def test_replace_and_close_under_reach_the_open_handles(contract_backend: seams.
     store: Any = contract_backend.open(scope)
     _raw_session(store, "s1")
     holder = store.holder()
-    contract_backend.replace_store(scope)
-    with pytest.raises(StoreFileReplacedError):
-        holder.write(lambda conn: conn.execute("UPDATE sessions SET title = 't' WHERE id = 's1'"))
+    if os.name != "nt":                                             # Windows refuses to replace a file that is open
+        contract_backend.replace_store(scope)
+        with pytest.raises(StoreFileReplacedError):
+            holder.write(lambda conn: conn.execute("UPDATE sessions SET title = 't' WHERE id = 's1'"))
     fresh: Any = contract_backend.open(profile_scope("profile-b"))
     fresh.ready()
     fresh_holder = fresh.holder()

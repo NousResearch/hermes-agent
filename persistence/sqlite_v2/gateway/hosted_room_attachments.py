@@ -1,8 +1,8 @@
 """``HostedRoomAttachmentRepository`` on sqlite-v2: room attachment rows and their content-deduplicated blob files in
 the hosted-room tables of either file.
 
-Blob bytes are files under ``<dir of the file>/hosted-room-attachments/blobs/`` (``HostedFiles.attachment_root``). A
-blob is written or verified inside the write transaction that records it, so a committed row always names a verified
+Blob bytes are files under ``<dir of the file>/hosted-room-attachments/blobs/`` (``HostedFiles.attachment_root``). New
+bytes are staged before the write transaction, which checks or rewrites the file, so a committed row names a verified
 file; released blobs are unlinked after the commit, and the orphan sweep renames ``.tmp-`` staging files, ``.prune-``
 quarantine files and unreferenced ``blob_*`` files inside its own write and unlinks them after it. The first attachment
 verb on a file in a process first runs the reconciliation of commitments their durable events name, then the prune
@@ -528,7 +528,8 @@ class SQLiteV2HostedRoomAttachmentRepository:
                 quarantined.append(quarantine)
             return quarantined
 
-        if self._shares_blob_root():
+        # A shared file that does not exist names no blob, and opening it for a write would import this profile's rooms.
+        if self._shares_blob_root() and self._files.path("shared").is_file():
             quarantined = self._files.write("profile", lambda profile: self._files.write(
                 "shared", lambda shared: sweep(live(profile) | live(shared))))
         else:

@@ -69,6 +69,15 @@ def _raw(path: Path, sql: str, params: tuple = ()) -> list[tuple]:
         return conn.execute(sql, params).fetchall()
 
 
+def test_a_first_upload_check_on_the_root_profile_creates_no_shared_file(tmp_path: Path):
+    """The root profile keeps its blobs beside the shared file; opening that file for a write imports the profile's
+    rooms into it, and the Desktop then sends to that copy."""
+    with _backend(tmp_path) as root:
+        _room(root)
+        root.hosted_room_attachments.prepare(placement="profile")
+        assert not shared_state_path(tmp_path).exists()
+
+
 def _room(store: SQLiteV2Store, room_id: str = "room", *, placement: str = "profile") -> None:
     store.hosted_rooms.create_room(placement=placement, room_id=room_id, name=room_id, members=MEMBERS,
                                    authority_gateway_id=LOCAL, now=100.0)
@@ -284,7 +293,8 @@ def test_blobs_are_private_files_beside_the_store_shared_by_identical_bytes(stor
     assert ref_count == 2
     path = _blob_root(home) / blob_id
     assert path.read_bytes() == b"same"
-    assert (path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+    if os.name != "nt":                                             # Windows has no such permission bits
+        assert (path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777) == (0o600, 0o700)
     assert first["sha256"] == second["sha256"] == hashlib.sha256(b"same").hexdigest()
 
 

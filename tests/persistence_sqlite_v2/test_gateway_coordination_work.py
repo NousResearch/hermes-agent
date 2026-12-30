@@ -8,6 +8,7 @@ ROLLBACK each). Behaviour stays the contract suites'; these cases hold what a ve
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import stat
 import time
@@ -459,11 +460,15 @@ def test_a_prepared_file_skips_the_directory_work(store, home, monkeypatch):
     real = hosted_room_attachments._private_dir
     monkeypatch.setattr(hosted_room_attachments, "_private_dir", lambda path: made.append(path) or real(path))
     attachments.prepare(placement="profile", now=101.0)
-    assert made == []
+    if os.name != "nt":                             # Windows keeps no 0700 mode: there each call prepares them again
+        assert made == []
+    made.clear()
     blobs = home / _hosted_store.ATTACHMENT_DIR_NAME / "blobs"
     blobs.rmdir()
     attachments.prepare(placement="profile", now=102.0)
     assert blobs.is_dir() and len(made) == 2
+    if os.name == "nt":
+        return                                                      # no permission bits to loosen and repair
     blobs.chmod(0o755)                                              # a loosened private directory is repaired
     attachments.prepare(placement="profile", now=103.0)
     assert len(made) == 4 and stat.S_IMODE(blobs.stat().st_mode) == 0o700
@@ -512,6 +517,7 @@ def test_the_live_probe_still_sees_each_damaged_file(store, home, name, detail):
     assert (probe.status, probe.detail) == ("degraded", detail)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace a file the live holder has open")
 def test_a_sibling_replaced_under_a_live_holder_is_judged_by_a_fresh_open(store, home, monkeypatch):
     store.state_meta.set("k", "v")
     with closing(sqlite3.connect(str(home / "projections.db"), isolation_level=None)) as conn:

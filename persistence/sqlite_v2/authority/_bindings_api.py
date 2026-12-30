@@ -18,7 +18,7 @@ from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import NewSession
 from persistence.core.canonical import canonical_json
 from session_rules.legacy_local import (
-    binding_names, legacy_account_label, legacy_history_row, login_owned_by, same_owner,
+    binding_names, legacy_account_label, legacy_history_row, login_owned_by,
 )
 
 from .. import sql_registry
@@ -219,7 +219,7 @@ def authorize_history(conn: Any, *, session_id: str, subject: str, may_create: b
         return True
     if not (row["source"] == "import" or legacy_history_row(legacy_row(row), owner)):
         return False
-    if _owner_user(row, owner) and not same_owner(row["user_id"], subject, owner):
+    if _owner_user(row, owner) and not login_owned_by(row, subject, owner):
         raise ProofRejected("session", session_id)
     if not may_create:
         raise ProofRejected("session", session_id)

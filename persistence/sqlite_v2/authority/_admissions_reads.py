@@ -442,21 +442,23 @@ def _mentions(conn: Any, holder: Any, references: Sequence[Mapping[str, Any]], a
     if not needles:
         return set()
     digests = sorted({reference["sha256"] for reference in references})
-    bodies: list[str] = []
+    found: set[str] = set()
     spilled: set[str] = set()
     for body, sha in conn.execute(_MENTIONS, (json.dumps(digests), int(after_id))):
-        if body is not None:
-            bodies.append(body)
         if sha is not None:
-            spilled.add(sha)
-    if spilled:
+            spilled.add(sha)                                 # its inline body is only a preview
+        elif body is not None:
+            found.update(raw for needle, raw in needles.items() if needle in body)
+    names = sorted(spilled)
+    for start in range(0, len(names), 16):                   # every large body of the store: a few in memory at a time
+        batch = names[start:start + 16]
         with holder.read() as reader:
-            fetched = fetch_bodies(reader, spilled)
+            fetched = fetch_bodies(reader, batch)
         # A body that cannot be read is no proof the file is unmentioned.
-        if fetched.keys() != spilled:
+        if fetched.keys() != set(batch):
             raise AuthorityRefusal("storage_unavailable")
-        bodies += [text for text in fetched.values() if text]
-    return {raw for body in bodies for needle, raw in needles.items() if needle in body}
+        found.update(raw for text in fetched.values() if text for needle, raw in needles.items() if needle in text)
+    return found
 
 
 def history_mentions(holder: Any, references: Sequence[Mapping[str, Any]]) -> tuple[int, set[str]]:

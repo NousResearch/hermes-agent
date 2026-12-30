@@ -10,10 +10,13 @@ Every automatic-notice egress asks ``automatic_notices_allowed``; none re-derive
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Awaitable, Optional
 
 from agent.i18n import t
 from gateway.session_context import turn_replies_on_github
+
+logger = logging.getLogger(__name__)
 
 
 def automatic_notices_allowed(source: Any) -> bool:
@@ -41,6 +44,27 @@ async def public_error_reply(error_copy: Awaitable[Optional[str]]) -> Optional[s
     """The reply to a turn that raised: *error_copy*, or the neutral line on a public PR."""
     reply = await error_copy
     return public_failure_notice() or reply
+
+
+class ProxyStreamEnding:
+    """Whether, and why, a proxied chat stream says its turn failed."""
+
+    def __init__(self) -> None:
+        self.cause = ""
+
+    def note(self, frame: dict) -> None:
+        """Read one stream frame. A length stop also carries an ``error``, but its text is the reply."""
+        choices, error = frame.get("choices"), frame.get("error")
+        finish = choices[0].get("finish_reason") if choices else "error" if error else None
+        if finish in ("error", "cancelled"):
+            message = error.get("message") if isinstance(error, dict) else error
+            self.cause = str(message or f"no details sent (finish_reason={finish})")
+
+    def settle(self, text: str, proxy: str) -> dict[str, Any]:
+        """Log the cause for the operator and return the turn result's ``proxy_error``."""
+        if self.cause:
+            logger.warning("Proxy stream from %s ended in an error: %s", proxy, self.cause[:500])
+        return {"proxy_error": bool(self.cause) or not text}
 
 
 def is_exhausted_empty_terminal(result: dict, text: str) -> bool:

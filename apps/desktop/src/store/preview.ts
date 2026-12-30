@@ -27,7 +27,7 @@ import {
 import { readJson, writeKey } from '@/lib/storage'
 import { normalize } from '@/lib/text'
 
-import { $browserPages, forgetBrowserPage, noteBrowserPage } from './browser-pages'
+import { $browserPages, forgetBrowserPage, forgetReplacedPage, noteBrowserPage } from './browser-pages'
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
@@ -1491,10 +1491,7 @@ export function openPreview(
     target: withRenderMode(target, existing?.target)
   }
 
-  // The page it showed is no longer the address to save for it.
-  if (existing && existing.target.url !== target.url) {
-    forgetBrowserPage(id)
-  }
+  forgetReplacedPage(existing, target.url)
 
   // An explicit open in the wide redesign is an intent to SEE the page in the
   // side panel: restore that column BEFORE the mirror docks the new pane, so

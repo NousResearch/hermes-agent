@@ -36,3 +36,10 @@ export function forgetBrowserPage(tabId: string) {
 export function shownPageUrl(tab: { id: string; target: { url: string } }): string {
   return $browserPages.get()[tab.id]?.url || tab.target.url
 }
+
+/** `tab` is being sent to `url`: the page it showed is no longer the address to save for it. */
+export function forgetReplacedPage(tab: undefined | { id: string; target: { url: string } }, url: string) {
+  if (tab && tab.target.url !== url) {
+    forgetBrowserPage(tab.id)
+  }
+}

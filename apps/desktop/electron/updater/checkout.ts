@@ -28,6 +28,7 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
+import type { CheckoutPrefetch } from './checkout-prefetch'
 import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
 
@@ -72,6 +73,8 @@ export interface CheckoutStrategyDeps {
   runningAppBundle: () => string | null
   markQuittingForHandoff: () => void
   quit: () => void
+  /** Downloads an available update's git objects while the app runs. */
+  prefetch?: Pick<CheckoutPrefetch, 'observe' | 'cancel' | 'resume'>
   /** The checkout script's marker helper (A7 rule 3); injectable for tests. */
   markerHelper?: typeof runMarkerHelper
 }
@@ -360,6 +363,8 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       }
     }
 
+    deps.prefetch?.observe(root, status)
+
     return status
   }
 
@@ -432,10 +437,21 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
   }
 
   async function apply(): Promise<UpdaterApplyResultWire> {
-    const result: UpdaterApplyResultWire = await applyBody()
-    result.mechanism = mechanism
+    // Before anything else: the hand-off's own git must not meet ours in `.git`.
+    await deps.prefetch?.cancel()
+    let handedOff = false
 
-    return result
+    try {
+      const result: UpdaterApplyResultWire = await applyBody()
+      result.mechanism = mechanism
+      handedOff = result.handedOff === true
+
+      return result
+    } finally {
+      if (!handedOff) {
+        deps.prefetch?.resume()
+      }
+    }
   }
 
   return { mechanism, check, apply }

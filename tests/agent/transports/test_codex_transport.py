@@ -1652,12 +1652,13 @@ class TestCodexTransportXaiReasoningEffort:
 
         assert kw["reasoning"]["effort"] == "xhigh"
 
+    @pytest.mark.parametrize("model", ["x-ai/grok-4.6-latest", "x-ai/grok-4.7-latest"])
     @pytest.mark.parametrize("effort", ["max", "ultra"])
-    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, effort):
+    def test_grok_46_clamps_hermes_aliases_to_model_ceiling(self, transport, model, effort):
         """Hermes ladder aliases mean "this model's ceiling" — on grok-4.6
         that is xhigh, not one rung below it (#87279)."""
         kw = transport.build_kwargs(
-            model="x-ai/grok-4.6-latest",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
@@ -1665,6 +1666,13 @@ class TestCodexTransportXaiReasoningEffort:
         )
 
         assert kw["reasoning"]["effort"] == "xhigh"
+
+    def test_grok_47_sends_only_a_chosen_effort(self, transport):
+        """Unset effort keeps xAI's default (high); a chosen medium is still sent (#121796)."""
+        request = dict(model="grok-4.7", messages=[{"role": "user", "content": "hi"}], tools=[], is_xai_responses=True)
+        assert "reasoning" not in transport.build_kwargs(**request, reasoning_config=None)
+        kw = transport.build_kwargs(**request, reasoning_config={"enabled": True, "effort": "medium"})
+        assert kw.get("reasoning") == {"effort": "medium"}
 
     @pytest.mark.parametrize("effort", ["max", "ultra"])
     def test_older_grok_clamps_aliases_to_high(self, transport, effort):
@@ -1708,20 +1716,23 @@ class TestCodexTransportXaiServiceTierStrip:
         from agent.transports.codex import ResponsesApiTransport
         return ResponsesApiTransport()
 
-    def test_xai_strips_service_tier_from_request_overrides(self, transport):
+    @pytest.mark.parametrize("model,wire_effort", [("grok-4.3", "high"), ("grok-4.7", "xhigh")])
+    def test_xai_strips_service_tier_from_request_overrides(self, transport, model, wire_effort):
         """Headline #28490 case: service_tier=priority leaks through
         request_overrides, must not reach the xAI request body."""
         kw = transport.build_kwargs(
-            model="grok-4.3",
+            model=model,
             messages=[{"role": "user", "content": "hi"}],
             tools=[],
             is_xai_responses=True,
+            reasoning_config={"effort": "xhigh"},
             request_overrides={"service_tier": "priority"},
         )
         assert "service_tier" not in kw, (
             f"service_tier must be stripped on xAI requests, "
             f"got {kw.get('service_tier')!r}"
         )
+        assert kw.get("reasoning") == {"effort": wire_effort}
 
     def test_grok_46_preserves_priority_service_tier(self, transport):
         kw = transport.build_kwargs(

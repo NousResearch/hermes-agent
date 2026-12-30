@@ -513,11 +513,11 @@ class TestProbeEndpointCredentialPairing:
     entry contributes neither."""
 
     @staticmethod
-    def _probed(cfg):
+    def _probed(cfg, provider="openai"):
         with patch("agent.models_dev.get_model_capabilities", return_value=None), \
              patch("agent.process_transport.is_local_server", return_value=True), \
              patch("agent.model_metadata.detect_local_server_type", return_value=None) as detect:
-            _lookup_supports_vision("openai", "some-model", cfg)
+            _lookup_supports_vision(provider, "some-model", cfg)
         return [(c.args[0], c.kwargs.get("api_key")) for c in detect.call_args_list]
 
     def test_disabled_entry_is_skipped_for_its_enabled_case_twin(self):
@@ -545,16 +545,21 @@ class TestProbeEndpointCredentialPairing:
         }
         assert self._probed(cfg) == [("http://b.test/v1", ProbeAuth("", {}))]
 
-    def test_a_keyless_entry_is_probed_without_a_same_named_entrys_key(self):
+    @pytest.mark.parametrize("name", ["openai", "deepseek"])
+    def test_a_keyless_entry_is_probed_without_a_same_named_entrys_key(self, name):
+        from hermes_cli.auth import write_credential_pool
         from hermes_cli.config import save_config
+        if name == "deepseek":  # the built-in account's key: it is none of the entry that shares its name
+            write_credential_pool(name, [{"id": "b", "label": "b", "auth_type": "api_key", "priority": 0,
+                                          "source": "manual", "access_token": _fake_key("builtin")}])
         url = "http://a.test/v1"
         cfg = {
-            "model": {"provider": "openai"},
+            "model": {"provider": name},
             "providers": {"other": {"name": "Shared", "base_url": url, "api_key": _fake_key("other")},
-                          "openai": {"name": "Shared", "base_url": url}},
+                          name: {"name": "Shared", "base_url": url}},
         }
         save_config(cfg)
-        assert self._probed(cfg) == [(url, ProbeAuth("", {}))]
+        assert self._probed(cfg, name) == [(url, ProbeAuth("", {}))]
 
     @pytest.mark.parametrize("port,key,headers", [
         (19842, "", {}), (19843, "", {"X-Account": "chosen"}), (19844, _fake_key("chosen"), {}),

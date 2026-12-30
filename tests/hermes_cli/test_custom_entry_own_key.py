@@ -178,6 +178,18 @@ def _keys(pool):
     return set() if pool is None else {row.access_token for row in pool.entries()}
 
 
+def _session_keeps_its_pool(name, url):
+    """Whether a session accepts the pool its requests draw from, and the key selected from it: at start, after
+    ``/model`` or a fallback (which run under the entry's name), and when restored. A refused pool or key leaves the
+    session on one fixed key."""
+    from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, pool_matches_runtime, runtime_entry_owner, snapshot_pool_matches
+    pool = _runtime(name)["credential_pool"]
+    snapshot = {SNAPSHOT_OWNER_KEY: runtime_entry_owner("custom", name, url), "provider": "custom",
+                "requested_provider": name, "base_url": url}
+    return all(pool_matches_runtime(held, provider, name, url) and snapshot_pool_matches(held, snapshot)
+               for held in (pool, pool.select()) for provider in ("custom", name))
+
+
 @ORDERS
 @pytest.mark.parametrize("two", [{"api_key": KEY_B}, {"key_env": "RELAY_TEST_B"}], ids=["two-inline", "two-env"])
 @pytest.mark.parametrize("one", [{}, {"api_key": MODEL_KEY}, {"key_env": "RELAY_TEST_M"}],
@@ -294,6 +306,7 @@ def test_a_keyless_providers_entry_stays_on_the_model_blocks_key_after_resolutio
     assert _sent("custom:relay") == _aux_sent("custom:relay") == (url, MODEL_KEY)
     assert _probe_keys("custom:relay") == (MODEL_KEY, MODEL_KEY)
     assert [_keys(pool) for pool in _later_pools("custom:relay", url)] == [{MODEL_KEY}] * 3
+    assert _session_keeps_its_pool("custom:relay", url)
 
 
 def test_a_delegated_child_keeps_the_pool_when_the_model_blocks_key_is_not_the_entrys():
@@ -334,15 +347,98 @@ def test_the_model_blocks_key_stays_off_another_path_of_its_host():
     assert _sent("two")[0] == other and _sent("two")[1] != MODEL_KEY
 
 
-def test_a_legacy_entry_mirrored_under_providers_keeps_its_pool():
+def test_a_restored_session_leaves_the_pool_of_a_fallback_that_shares_its_name():
+    """``one`` and ``two`` hold one key and share a pool; ``two`` also has an added key, which its requests use. Back
+    from a fallback onto ``one``, the session on ``two`` reloads its own pool instead of keeping the shared one."""
+    from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner, snapshot_pool_matches
+    from hermes_cli.auth import write_credential_pool
+    url = f"{HOST_A}/v1"
+    _write([(name, {"name": "Shared", "api": url, "api_key": KEY_A}) for name in ("one", "two")])
+    write_credential_pool("two", [{"id": "added", "label": "added", "auth_type": "api_key", "priority": 0,
+                                   "source": "manual", "access_token": KEY_B, "base_url": url}])
+    snapshot = {SNAPSHOT_OWNER_KEY: runtime_entry_owner("custom", "two", url), "provider": "custom",
+                "requested_provider": "two", "base_url": url}
+    left = _runtime("one")["credential_pool"]
+
+    assert left.provider == "custom:shared"
+    assert not snapshot_pool_matches(left, snapshot) and not snapshot_pool_matches(left.select(), snapshot)
+    assert _session_keeps_its_pool("two", url)
+
+
+def test_a_keyless_mirrored_entry_starts_while_the_key_store_is_unreadable(monkeypatch):
+    from agent.custom_entry_pool import runtime_entry_owner
+    url = f"{HOST_A}/v1"
+    _legacy_config([{"name": "relay", "base_url": url}], providers={"relay": {"base_url": url}})
+
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError("auth.json")
+    monkeypatch.setattr("hermes_cli.auth.read_credential_pool", unreadable)
+    assert runtime_entry_owner("custom", "relay", url)["name"] == "relay"
+
+
+@pytest.mark.parametrize("new", [{"api_key": KEY_A}, {}], ids=["same-key", "keyless"])
+@pytest.mark.parametrize("key, display", [("relay", "relay"), ("custom:relay", "relay"), ("relay", "Shared")])
+def test_a_legacy_entry_mirrored_under_providers_keeps_its_pool(key, display, new):
     """The same account in both places is one entry: the pool, and what a delegated child leases, are unchanged."""
     url = f"{HOST_A}/v1"
-    entry = {"base_url": url, "api_key": KEY_A}
-    _legacy_config([{"name": "relay", **entry}], providers={"relay": entry})
+    _legacy_config([{"name": display, "base_url": url, "api_key": KEY_A}],
+                   providers={key: {"base_url": url, **({"name": display} if display != "relay" else {}), **new}})
 
-    assert _runtime("relay")["source"] == "pool:custom:relay"
-    for pool in _later_pools("relay", url):
-        assert _keys(pool) == {KEY_A}
+    for name in ("relay", "custom:relay", display.lower()):
+        assert _runtime(name)["source"] == f"pool:custom:{display.lower()}", name
+        for pool in _later_pools(name, url):
+            assert _keys(pool) == {KEY_A}, name
+        assert _session_keeps_its_pool(name, url), name
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["shared-pool", "own-pool"])
+def test_a_session_refuses_a_pool_that_holds_another_entrys_key(added):
+    """Two accounts on one address under one display name: the pool of a fallback onto the first is not the second's."""
+    from hermes_cli.auth import write_credential_pool
+    from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, pool_matches_runtime, runtime_entry_owner, snapshot_pool_matches
+    url = f"{HOST_A}/v1"
+    _write([("one", {"name": "Shared", "api": url, "api_key": KEY_A}), ("two", {"name": "Shared", "api": url, "api_key": KEY_B})])
+    if added:
+        write_credential_pool("one", [{"id": "added", "label": "added", "auth_type": "api_key", "priority": 0,
+                                       "source": "manual", "access_token": MODEL_KEY, "base_url": url}])
+    pool = _runtime("one")["credential_pool"]
+    snapshot = {SNAPSHOT_OWNER_KEY: runtime_entry_owner("custom", "two", url), "provider": "custom",
+                "requested_provider": "two", "base_url": url}
+
+    assert _keys(pool) == {MODEL_KEY if added else KEY_A} and _session_keeps_its_pool("one", url)
+    assert not pool_matches_runtime(pool, "custom", "two", url) and not snapshot_pool_matches(pool, snapshot)
+    # A name whose entry is gone owns no pool, though its address is still an entry's.
+    assert not pool_matches_runtime(pool, "custom", "custom:gone", url)
+
+
+def test_a_session_on_the_legacy_entrys_address_keeps_that_entrys_pool():
+    """A ``providers:`` entry of the same name on another host does not take the session's pool away."""
+    old, new = f"{HOST_A}/v1", f"{HOST_B}/v1"
+    _legacy_config([{"name": "relay", "base_url": old, "api_key": KEY_A}], providers={"relay": {"base_url": new, "api_key": KEY_B}})
+
+    assert [_keys(pool) for pool in _later_pools("relay", old)] == [{KEY_A}] * 3
+    assert _sent("relay") == (new, KEY_B)
+
+
+@pytest.mark.parametrize("block", [None, MODEL_KEY], ids=["no-block", "block"])
+@pytest.mark.parametrize("legacy, new", [({"api_key": KEY_A}, {"api_key": KEY_A}),
+                                         ({"key_env": "RELAY_TEST_A"}, {"key_env": "RELAY_TEST_A"}),
+                                         ({"api_key": KEY_A}, {})], ids=["inline", "env", "keyless"])
+def test_a_key_added_to_a_mirrored_entry_is_the_one_everything_after_resolution_uses(legacy, new, block, monkeypatch):
+    """``hermes auth add relay`` stores under ``relay``, a pool the legacy twin does not have: requests take the added
+    key, so a delegated child, a route switch and a restore must not fall back to the configured one."""
+    from hermes_cli.auth import write_credential_pool
+    monkeypatch.setenv("RELAY_TEST_A", KEY_A)
+    url = f"{HOST_A}/v1"
+    _legacy_config([{"name": "relay", "base_url": url, **legacy}], providers={"relay": {"base_url": url, **new}},
+                   model=block and {"provider": "custom", "base_url": url, "api_key": block, "default": "m"})
+    write_credential_pool("relay", [{"id": "added", "label": "added", "auth_type": "api_key", "priority": 0,
+                                     "source": "manual", "access_token": KEY_B, "base_url": url}])
+
+    for name in ("relay", "custom:relay"):
+        assert _keys(_runtime(name)["credential_pool"]) == {KEY_B}, name
+        assert [_keys(pool) for pool in _later_pools(name, url)] == [{KEY_B}] * 3, name
+        assert _session_keeps_its_pool(name, url), name
 
 
 @pytest.mark.parametrize("bound", [True, False], ids=["bound", "no-address"])

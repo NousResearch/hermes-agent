@@ -56,19 +56,13 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     The pool itself when every row is kept, else a view sharing its rows and token baselines
     (persisting it merges into the stored pool under its lock), None when nothing is left.
     """
-    from agent.credential_pool import CUSTOM_POOL_PREFIX, CredentialPool
+    from agent.credential_pool import CredentialPool
     if pool is None or not isinstance(entry, dict):
         return pool
     target = str(base_url or entry.get("base_url") or "").strip()
     bind_unrecorded_rows(pool, str(entry.get("base_url") or "").strip())
-    whole = str(pool_key or "").startswith(CUSTOM_POOL_PREFIX) or not entry_declares_credential(entry)
-    own = _own_seeded_sources(entry)
     rows = pool.entries()
-    kept = [row for row in rows if (whole or row_owned_by_entry(row, entry))
-            and _row_serves(row, own, target, pool.provider, entry)]
-    if not entry_declares_credential(entry) and any(row.source == "model_config" for row in kept):
-        # The ``model:`` block's key is for this very address: no same-named entry's key is borrowed beside it.
-        kept = [row for row in kept if not str(row.source or "").startswith("config:")]
+    kept = _serving_rows(rows, str(pool_key or ""), entry, target)
     if len(kept) == len(rows):
         return pool
     if not kept:
@@ -77,6 +71,18 @@ def entry_scoped_pool(pool: Any, pool_key: str, entry: Optional[dict[str, Any]],
     view = CredentialPool(pool.provider, kept)
     view._persisted_token_pairs = pool._persisted_token_pairs
     return view
+
+
+def _serving_rows(rows: list[Any], pool_key: str, entry: dict[str, Any], target: str) -> list[Any]:
+    """The ``rows`` of the pool ``pool_key`` that ``entry`` may send to ``target`` (see ``entry_scoped_pool``)."""
+    from agent.credential_pool import CUSTOM_POOL_PREFIX
+    whole = pool_key.startswith(CUSTOM_POOL_PREFIX) or not entry_declares_credential(entry)
+    own = _own_seeded_sources(entry)
+    kept = [row for row in rows if (whole or row_owned_by_entry(row, entry)) and _row_serves(row, own, target, pool_key, entry)]
+    if not entry_declares_credential(entry) and any(row.source == "model_config" for row in kept):
+        # The ``model:`` block's key is for this very address: no same-named entry's key is borrowed beside it.
+        kept = [row for row in kept if not str(row.source or "").startswith("config:")]
+    return kept
 
 
 _WARNED_WITHHELD: set[tuple[str, str, str]] = set()
@@ -119,8 +125,15 @@ def _own_seeded_sources(entry: dict[str, Any]) -> set[str]:
     return {f"env:{name}" for name in (str(entry.get(k) or "").strip() for k in ("key_env", "api_key_env")) if name}
 
 
+def _entry_ident(entry: dict[str, Any]) -> Any:
+    """What tells two entries apart: the config key, else (legacy list entries) name, address and model."""
+    from agent.credential_pool import _norm_url, _normalize_custom_pool_name as norm
+    return norm(str(entry.get("provider_key") or "")) or (
+        norm(str(entry.get("name") or "")), _norm_url(entry.get("base_url")), str(entry.get("model") or "").strip().lower())
+
+
 def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str, entry: dict[str, Any]) -> bool:
-    from agent.credential_pool import _get_custom_provider_config, _norm_url, _normalize_custom_pool_name as norm
+    from agent.credential_pool import _get_custom_provider_config, _norm_url
     from utils import same_base_url_origin
     source = str(getattr(row, "source", "") or "").strip()
     if source == "model_config" and _norm_url(getattr(row, "base_url", "")) != _norm_url(target):
@@ -129,11 +142,9 @@ def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str, ent
         # Pools are shared by NAME, so the source does not say which entry declared the key. It serves the entry
         # it was seeded from and entries declaring that same key (one account listed once per model); an entry
         # naming another credential never takes it, and a key-less one only on the key's own origin (below).
-        def ident(e: dict[str, Any]) -> Any:  # the config key, else (legacy list entries) name, address and model
-            return norm(str(e.get("provider_key") or "")) or (
-                norm(str(e.get("name") or "")), _norm_url(e.get("base_url")), str(e.get("model") or "").strip().lower())
         if _entry_holds_credential(entry, str(getattr(row, "access_token", None) or ""), "") or (
-                source != "model_config" and ident(_get_custom_provider_config(pool_key) or {}) == ident(entry)):
+                source != "model_config" and _entry_ident(_get_custom_provider_config(pool_key) or {}) in (
+                    _entry_ident(entry), *(entry.get("same_account_as") or ()))):
             return True
         if entry_declares_credential(entry):
             return False
@@ -299,12 +310,32 @@ def pool_matches_runtime(pool: Any, provider: Optional[str], requested_provider:
     route's owner when entries share the URL."""
     from agent.credential_pool import credential_pool_matches_provider
     prov = str(provider or "").strip().lower()
-    if prov == "custom" and (name := custom_runtime_name(provider, requested_provider, base_url)):
-        return credential_pool_matches_provider(pool, name, base_url=base_url)
+    name = custom_runtime_name(provider, requested_provider, base_url)
+    if prov == "custom" and name:
+        return credential_pool_matches_provider(pool, name, base_url=base_url) or _holds_only_the_entrys_keys(pool, name, base_url)
     requested = requested_provider.strip().lower() if isinstance(requested_provider, str) else ""
     return credential_pool_matches_provider(pool, provider, base_url=base_url) or bool(
         requested and requested != prov
-        and credential_pool_matches_provider(pool, requested, base_url=base_url))
+        and credential_pool_matches_provider(pool, requested, base_url=base_url)) or bool(
+        name and _holds_only_the_entrys_keys(pool, name, base_url))  # ``/model`` and fallbacks run under the entry's name
+
+
+def _holds_only_the_entrys_keys(pool: Any, name: str, base_url: Optional[str]) -> bool:
+    """Whether ``pool`` (or one row selected from it) is of a pool of the entry ``name`` means on ``base_url`` and
+    holds no other entry's row. The provider match reads the merged list view, which drops an entry that repeats
+    another's display name and address, so it cannot tell for that one."""
+    from agent.credential_pool import CredentialPool, PooledCredential, _pool_keys_for_custom_entry
+    from agent.credential_pool.providers import _load_config_safe
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    if not isinstance(pool, (CredentialPool, PooledCredential)):
+        return False
+    if named_custom_provider_config_path(name, _load_config_safe() or {}) is None:
+        return False  # a name with no entry left owns no pool, though its address may be another entry's
+    match = custom_entry_for_endpoint(base_url, name)
+    if match is None or pool.provider not in _pool_keys_for_custom_entry(*match):
+        return False
+    rows = pool.entries() if isinstance(pool, CredentialPool) else [pool]
+    return len(_serving_rows(rows, pool.provider, match[1], str(base_url or "").strip())) == len(rows)
 
 
 def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool:
@@ -320,8 +351,14 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
         # Identified by its durable ``providers.<key>`` when it has one, so a display-name edit keeps it.
         from agent.credential_pool import CUSTOM_POOL_PREFIX, credential_pool_matches_provider
         identity = f"{CUSTOM_POOL_PREFIX}{str(owner.get('provider_key') or '').strip() or owner['name']}"
-        return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner) and (
-            credential_pool_matches_provider(pool, identity, base_url=snap.get("base_url")))
+        keys, url = _pool_keys_for_custom_entry(owner["name"], owner), snap.get("base_url")
+        if pool_key.strip().lower() not in keys:
+            return False
+        # A pool only the second check knows may be one a fallback onto a same-named entry left: it is the primary's
+        # when the primary would load it now.
+        return credential_pool_matches_provider(pool, identity, base_url=url) or (
+            _holds_only_the_entrys_keys(pool, identity, url)
+            and getattr(first_usable_view(keys, owner, url), "provider", None) == pool_key)
     if _entry_supplies_builtin_route_key(snap):
         return False
     return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
@@ -353,10 +390,10 @@ def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = No
     """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None.
 
     Resolution reads ``providers:`` first; the merged list view reads legacy entries first and drops the
-    second of two entries with one name, address and model. Where the two then mean different accounts on
-    one address (or the view has no match), resolution's entry is the answer: the session runs on its key.
-    A key-less one names no account, so the list view's answer stands unless the ``model:`` block's key is
-    its own (``bare_custom_key_owner``), which the session then runs on."""
+    second of two entries with one name, address and model. On one address (or when the view has no match)
+    resolution's entry is the answer, also when both hold one key: only it reaches the keys added to its own
+    pool, which the session runs on. A key-less one names no account, so the list view's answer stands unless
+    the ``model:`` block's key is its own (``bare_custom_key_owner``) or keys were added to its own pool."""
     from agent.credential_pool import providers as cp
     aliases = cp._requested_custom_name_aliases(provider_name) if provider_name else set()
     if not aliases:
@@ -365,13 +402,26 @@ def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = No
     named = next(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)), None)
     from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
     chosen = _providers_entry_at(named_custom_provider_config_path(str(provider_name), config), config)
-    if chosen is None or not (entry_declares_credential(chosen[1])
-                              or bare_custom_key_owner(chosen[1]["base_url"], config) == (True, chosen)):
+    if chosen is None or named == chosen or (named and cp._norm_url(named[1].get("base_url")) != cp._norm_url(chosen[1]["base_url"])):
         return named
-    if named is None or (cp._norm_url(named[1].get("base_url")) == cp._norm_url(chosen[1]["base_url"]) and any(
-            named[1].get(k) != chosen[1].get(k) for k in _DECLARED_CREDENTIAL_KEYS)):
+    if entry_declares_credential(chosen[1]) or _own_pool_serves(chosen[1]) or (
+            bare_custom_key_owner(chosen[1]["base_url"], config) == (True, chosen)):
         return chosen
     return named
+
+
+def _own_pool_serves(entry: dict[str, Any]) -> bool:
+    """Whether the pool under the entry's own config key stores a key for its address. Reads the store only."""
+    from agent.credential_pool import _normalize_custom_pool_name
+    from hermes_cli.auth import read_credential_pool
+    from utils import same_base_url_origin
+    key, url = _normalize_custom_pool_name(str(entry.get("provider_key") or "")), str(entry.get("base_url") or "")
+    default = url if builtin_pool_address(key) is None else builtin_pool_address(key)  # as ``bind_unrecorded_rows``
+    try:
+        rows = read_credential_pool(key) if key else None
+    except OSError:  # an unreadable store has no added key to offer; a key-less endpoint works without it
+        return False
+    return any(isinstance(row, dict) and same_base_url_origin(str(row.get("base_url") or default), url) for row in rows or ())
 
 
 def _providers_entry_at(path: Optional[tuple], config: dict) -> Optional[tuple[str, dict[str, Any]]]:
@@ -498,7 +548,11 @@ def runtime_entry_owner(provider: Optional[str], requested_provider: Optional[st
         return None
     norm_name, entry = match
     provenance = {k: entry.get(k) for k in ("provider_key", "base_url", "model", "key_env", "api_key_env")}
-    return {"name": norm_name, **provenance, "declares_credential": entry_declares_credential(entry)}
+    # A pool of its own may be seeded from an entry that repeats its key; without the key, only that entry's identity says so.
+    from agent.credential_pool import _get_custom_provider_config, _pool_keys_for_custom_entry
+    seeders = [_get_custom_provider_config(key) or {} for key in _pool_keys_for_custom_entry(norm_name, entry)]
+    twins = [_entry_ident(e) for e in seeders if (key := str(e.get("api_key") or "").strip()) and _entry_holds_credential(entry, key, "")]
+    return {"name": norm_name, **provenance, "declares_credential": entry_declares_credential(entry), "same_account_as": twins}
 
 
 def load_runtime_pool(

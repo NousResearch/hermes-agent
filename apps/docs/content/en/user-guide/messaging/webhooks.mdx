@@ -165,7 +165,7 @@ Supported operators:
 - `regex`
 - `all`, `any`, and `not` groups
 
-Field paths use dot notation. `payload.foo` reads from a top-level `payload` object when one exists, or from the root webhook body for flat payloads. `event` / `event_type` match the resolved event type, and `headers.<Name>` reads request headers.
+Groups can nest up to 64 levels; deeper filter specs log a warning and do not match. Field paths use dot notation. `payload.foo` reads from a top-level `payload` object when one exists, or from the root webhook body for flat payloads. `event` / `event_type` match the resolved event type, and `headers.<Name>` reads request headers.
 
 ### Event Coalescing [#event-coalescing]
 

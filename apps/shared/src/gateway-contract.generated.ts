@@ -5720,6 +5720,14 @@ export interface PromptResponseResult {
   status: 'resolved' | 'already_resolved'
   prompt_id: string
 }
+export interface ClarifyActivityParams {
+  session_id: string
+  request_id: string
+  profile?: string | null
+}
+export interface ClarifyActivityResult {
+  status: ClarifyLockStatus
+}
 export interface CronRunParams {
   job_id: string
   request_id: string
@@ -8176,6 +8184,8 @@ export interface CanonicalRpcMethods {
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
+  /** Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal. */
+  'clarify.activity': { params: ClarifyActivityParams; result: ClarifyActivityResult }
   /** Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock. */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Generation-fenced answer to a pending clarify prompt (empty answer = skipped). */
@@ -8296,6 +8306,7 @@ export const CANONICAL_RPC_METHODS = [
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
+  'clarify.activity',
   'clarify.lock',
   'clarify.respond',
   'client.hello',

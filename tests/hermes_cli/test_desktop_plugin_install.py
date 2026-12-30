@@ -109,7 +109,9 @@ def test_package_lands_its_desktop_half_under_the_agent_name_with_a_marker(home,
     ({"plugin.yaml": "name: pulled\nversion: 1.0.0\n"}, True),  # desktop-only: its folder is named after the URL
     ({}, False),
     ({"plugin.yaml": "name: gizmo\nversion: 1.0.0\n"}, False),
-], ids=["package", "desktop-only", "no-manifest", "other-name"])
+    ({"plugin.yaml": "name: '   '\n", "plugin.json": '{"name": "pulled"}'}, True),  # installs as "pulled"
+    ({"plugin.yaml/x": "", "plugin.yml": "name: pulled\n"}, True),  # the first one that is a file
+], ids=["package", "desktop-only", "no-manifest", "other-name", "blank-then-portable", "yaml-folder"])
 def test_a_package_whose_own_name_is_on_the_kill_list_is_refused(home, repo, tmp_path, monkeypatch, files, refused):
     """The URL is checked before the clone; the name a package gives itself is only known after it."""
     _kill_list(tmp_path, monkeypatch, "pulled")
@@ -126,7 +128,9 @@ def test_a_package_whose_own_name_is_on_the_kill_list_is_refused(home, repo, tmp
 @pytest.mark.parametrize(("files", "refused"), [
     ({}, True),  # nothing but the repository names it
     ({"plugin.yaml": "name: renamed\nversion: 2.0.0\n"}, False),  # the replacement of a pulled plugin, same repo
-], ids=["no-manifest", "renamed"])
+    ({"plugin.yaml": "name: '   '\n"}, True),
+    ({"plugin.yaml": "name: renamed\n" + "#" * (256 * 1024)}, True),  # over the size limit: never parsed
+], ids=["no-manifest", "renamed", "blank", "oversized"])
 def test_a_repository_named_like_a_pulled_plugin_is_judged_by_its_manifest_first(
         home, repo, tmp_path, monkeypatch, files, refused):
     _kill_list(tmp_path, monkeypatch, "gizmo")

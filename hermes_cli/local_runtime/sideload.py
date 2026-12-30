@@ -21,8 +21,11 @@ A sideloaded model's companions come from, in order:
    attached to the wrong model fails the model's load. A co-located companion whose recorded width
    differs from the model's is skipped either way (``fits_model``).
 
-Deleting a sideloaded model removes its model file and its declaration entry, never a companion
-file: a projector may be the user's own or shared with another model, and nothing on disk says which.
+Deleting a sideloaded model removes its model file and its declaration entry. A companion Hermes
+fetched for it goes too: the fetch names it ``<model_id>.<name in the repo>`` in ``assets/`` and
+declares it by that relative name, while a companion of the user's own is declared by absolute
+path — so on disk the two are told apart after all. A fetched companion another staged model
+still loads is handed to that model instead, and goes when it does.
 """
 
 from __future__ import annotations
@@ -291,12 +294,73 @@ def declare(model_id: str, kind: str, value: str | Path) -> None:
 
 
 def forget(model_id: str) -> None:
-    """Drop ``model_id``'s declaration entry. The companion files stay: they may be the user's
-    own or shared with another model, and only the user can tell."""
+    """Drop ``model_id``'s declaration entry. Companion files are not touched here: the delete
+    route removes the ones Hermes fetched (``fetched_companions``) once the model files are gone."""
     with _WRITE_LOCK:
         data = _load_raw()
         if data is not None and data.pop(model_id, None) is not None:
             _write_declared(data)
+
+
+def fetched_companions(model_id: str) -> dict[str, Path]:
+    """Companions Hermes fetched for ``model_id``, by kind: declared by the relative name the
+    browsed download gave them, ``<model_id>.<name in the repo>`` in ``assets/``. A companion of
+    the user's own is declared by absolute path (``adopt_beside``) and never matches, nor does a
+    hand-declared relative name that is not a companion file of the declared kind."""
+    from hermes_cli.local_runtime.bootstrap import assets_dir
+
+    prefix = f"{model_id}."
+    out: dict[str, Path] = {}
+    for kind, name in load_declared().get(model_id, {}).items():
+        if (name.startswith(prefix) and "/" not in name and "\\" not in name
+                and companion_kind(name[len(prefix):]) == kind):
+            out[kind] = assets_dir() / name
+    return out
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
+
+
+def delete_fetched_companions(model_id: str, fetched: dict[str, Path],
+                              also_in_use: list[Path] | tuple[Path, ...] = ()) -> None:
+    """Remove ``fetched`` (from ``fetched_companions``, captured before ``forget``) now that
+    ``model_id``'s own files are gone. One a remaining staged model still loads — declared for
+    it, or lent by ``find_colocated`` to another quant — is handed to that model instead:
+    renamed to its fetched name and declared for it, so it goes when that model does. One in
+    ``also_in_use`` (a catalog model's asset of the same name) is left alone. Failures are
+    logged, never raised: the model is already deleted."""
+    from hermes_cli.local_runtime.bootstrap import staged_models
+    from hermes_cli.local_runtime.gguf import model_id_from_stem
+
+    if not fetched:
+        return
+    users: dict[str, list[str]] = {}  # fetched kind -> model ids still loading it
+    for gguf in staged_models():
+        loaded = list(companions_for(gguf).values())
+        for kind, path in fetched.items():
+            if any(_same_file(path, used) for used in loaded):
+                users.setdefault(kind, []).append(model_id_from_stem(gguf.stem))
+    for kind, path in fetched.items():
+        try:
+            if any(_same_file(path, used) for used in also_in_use):
+                continue
+            heirs = users.get(kind) or []
+            if not heirs:
+                path.unlink(missing_ok=True)
+                continue
+            heir = heirs[0]
+            handed = path.with_name(f"{heir}.{path.name[len(model_id) + 1:]}")
+            if handed == path or handed.exists():
+                declare(heir, kind, path.name)
+            else:
+                path.rename(handed)
+                declare(heir, kind, handed.name)
+        except OSError as exc:
+            logger.warning("fetched %s for %s left behind: %s", kind, model_id, exc)
 
 
 def adopt_beside(src: Path, model_id: str) -> dict[str, Path]:

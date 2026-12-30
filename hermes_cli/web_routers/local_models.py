@@ -920,12 +920,19 @@ async def local_models_delete(model_id: str):
     files = _variant_files_on_disk(model_id)
     if not files:
         raise HTTPException(status_code=404, detail="model not found")
-    # A sideloaded model's companions stay on disk: only its declaration entry goes (sideload.py).
-    # A catalog model's delete is main's: its files, nothing else.
+    # A catalog model's delete is main's: its files, nothing else. A sideloaded model's fetched
+    # companions (declared "<model_id>.<repo name>") go with it once its files are gone, unless a
+    # remaining model still loads them (sideload.py); the user's own companions stay.
+    fetched: dict[str, Path] = {}
     if catalog.find_entry_for_model(model_id) is None:
+        fetched = sideload.fetched_companions(model_id)
         sideload.forget(model_id)
     for path in files:
         path.unlink(missing_ok=True)
+    if fetched:
+        also_in_use = [p for gguf in bootstrap.staged_models()
+                       for p in _variant_files_on_disk(model_id_from_stem(gguf.stem))]
+        sideload.delete_fetched_companions(model_id, fetched, also_in_use)
     # Growth state dies with the model: a re-download starts back at its zero-spill window, not a stale grown one.
     _quiet(lambda: growth.clear_window_override(model_id), None, debug="window-override clear skipped")
     spawn_context_thread(_refresh_runtime, args=("post-delete runtime refresh skipped",),

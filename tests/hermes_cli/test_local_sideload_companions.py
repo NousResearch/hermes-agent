@@ -158,13 +158,15 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
                                          "gemma-3-4b-it-Q4_K_M.gguf") == {"mmproj": "mmproj-model-f16.gguf"}
 
 
-@pytest.mark.parametrize("deleted, path, kept", [
-    ("Zed", "Zed.mmproj-F16.gguf", True),          # fetched for Zed, but the file may be shared
-    ("Orion", "Orion.custom.gguf", True),          # the user's own file
-    ("Qwen3.8-27B-UD-Q4_K_M", "mmproj-Qwen3.8-27B-BF16.gguf", False),  # a catalog delete, as on main
+@pytest.mark.parametrize("deleted, path, kept, declaration_kept", [
+    ("Zed", "Zed.mmproj-F16.gguf", False, False),  # fetched for Zed, nobody else loads it: goes with it
+    ("Orion", "Orion.custom.gguf", True, False),   # not a fetched name: the user's own file stays
+    ("Qwen3.8-27B-UD-Q4_K_M", "mmproj-Qwen3.8-27B-BF16.gguf", False, True),  # a catalog delete, as on main
 ])
-def test_deleting_a_sideloaded_model_never_takes_a_companion_file(sideloaded, monkeypatch, deleted, path, kept):
-    """A sideloaded model's delete drops its file and declaration only; a catalog delete is main's."""
+def test_deleting_a_model_takes_only_its_fetched_companions(sideloaded, monkeypatch, deleted, path, kept,
+                                                            declaration_kept):
+    """A sideloaded model's delete drops its file, declaration and fetched companions; a catalog
+    delete is main's."""
     from hermes_cli.web_routers import local_models
 
     monkeypatch.setattr(local_models, "_refresh_runtime", lambda *a, **k: None)
@@ -184,7 +186,51 @@ def test_deleting_a_sideloaded_model_never_takes_a_companion_file(sideloaded, mo
     assert (assets / path).exists() is kept
     # A sideloaded model's declaration goes with it; a catalog delete leaves the file alone, as main.
     declared = sideload._load_raw() or {}
-    assert (deleted in declared) is not kept and "Custom" in declared
+    assert (deleted in declared) is declaration_kept and "Custom" in declared
+
+
+def test_a_fetched_projector_lent_to_another_quant_goes_with_the_last_user(sideloaded, monkeypatch):
+    """Deleting the quant a projector was fetched for hands it to the quant still loading it
+    (renamed to that model's fetched name and declared for it); deleting that one takes it."""
+    from hermes_cli.web_routers import local_models
+
+    monkeypatch.setattr(local_models, "_refresh_runtime", lambda *a, **k: None)
+    assets = bootstrap.assets_dir()
+    _touch(sideloaded / "Zed-Q4_K_M.gguf")
+    _touch(sideloaded / "Zed-Q8_0.gguf")
+    _touch(assets / "Zed-Q4_K_M.mmproj-F16.gguf")
+    sideload.declare("Zed-Q4_K_M", "mmproj", "Zed-Q4_K_M.mmproj-F16.gguf")
+
+    asyncio.run(local_models.local_models_delete("Zed-Q4_K_M"))
+
+    assert not (assets / "Zed-Q4_K_M.mmproj-F16.gguf").exists()
+    assert (assets / "Zed-Q8_0.mmproj-F16.gguf").exists()
+    assert sideload.load_declared() == {"Zed-Q8_0": {"mmproj": "Zed-Q8_0.mmproj-F16.gguf"}}
+
+    asyncio.run(local_models.local_models_delete("Zed-Q8_0"))
+
+    assert not (assets / "Zed-Q8_0.mmproj-F16.gguf").exists()
+    assert sideload.load_declared() == {}
+
+
+def test_deleting_a_browsed_model_takes_its_fetched_head_not_the_users_projector(sideloaded, monkeypatch, tmp_path):
+    """The fetched MTP head (relative fetched name) goes; a projector declared by absolute
+    path is the user's own and stays, wherever it lives."""
+    from hermes_cli.web_routers import local_models
+
+    monkeypatch.setattr(local_models, "_refresh_runtime", lambda *a, **k: None)
+    assets = bootstrap.assets_dir()
+    _touch(sideloaded / "Browsed.gguf")
+    _touch(assets / "Browsed.mtp-Browsed-Q8_0.gguf")
+    mine = _touch(tmp_path / "my-mmproj.gguf")
+    sideload.declare("Browsed", "mtp_head", "Browsed.mtp-Browsed-Q8_0.gguf")
+    sideload.declare("Browsed", "mmproj", mine)
+
+    asyncio.run(local_models.local_models_delete("Browsed"))
+
+    assert not (assets / "Browsed.mtp-Browsed-Q8_0.gguf").exists()
+    assert mine.exists()
+    assert sideload.load_declared() == {}
 
 
 def test_a_companion_landing_after_its_model_was_deleted_is_not_declared(sideloaded, monkeypatch):

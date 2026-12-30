@@ -609,6 +609,57 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     })
   })
 
+  it('lets an expanded project retry a failed first page without a fetch loop or a false empty state', async () => {
+    const project = { id: 'p_retry', name: 'Atlas' }
+    const key = portalProjectCacheKey(remoteOwner, project.id)
+    mergeBackendPortalProjects(remoteOwner, [project])
+    $portalProjectExpanded.set({ [project.id]: true })
+    requestGatewayForAgent.mockRejectedValueOnce(new Error('timed out')).mockResolvedValueOnce({ project: null })
+
+    const initial = renderProjectList({})
+    await waitFor(() => expect($portalProjectSessions.get()[key]?.failed).toBe(true))
+    initial.unmount()
+
+    const failed = renderProjectList({})
+    expect(screen.queryByText('0')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'New chat' })).toBeNull()
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+    await waitFor(() => expect($portalProjectSessions.get()[key]?.sessions).toEqual([]))
+    expect(requestGatewayForAgent).toHaveBeenCalledTimes(2)
+    expect(requestGatewayForAgent).toHaveBeenLastCalledWith(
+      'ham',
+      'default',
+      'projects.project_sessions',
+      { profile: 'default', project_id: project.id },
+      15_000
+    )
+    failed.unmount()
+    renderProjectList({})
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
+  })
+
+  it('keeps recent chats visible beside Retry and keeps the failure out of search results', () => {
+    const project = { id: 'p_recent', name: 'Atlas' }
+    mergeBackendPortalProjects(remoteOwner, [project])
+    $portalProjectExpanded.set({ [project.id]: true })
+    setPortalProjectSessionsFailed(remoteOwner, project.id)
+    const recent = makeSessionInfo({ id: 'recent', title: 'Latest design' })
+    const sessionsByProject = new Map([[project.id, [recent]]])
+
+    const failed = renderProjectList({ sessionsByProject })
+    expect(screen.getByText('Latest design')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+    failed.unmount()
+
+    renderProjectList({ searching: true, sessionsByProject })
+    expect(screen.getByText('Latest design')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+  })
+
   it('fetches a collapsed project again on open after a sync found new members, also after a failed refresh', async () => {
     const project = { id: 'p_cutover', name: 'hermes-gateway-cutover' }
     mergeBackendPortalProjects(remoteOwner, [project])

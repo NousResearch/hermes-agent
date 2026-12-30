@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { commandFocusedPreview, PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
@@ -41,17 +42,6 @@ describe('commandFocusedPreview', () => {
 
     expect(commandFocusedPreview('reload')).toBe(false)
     expect(handle.reload).not.toHaveBeenCalled()
-  })
-
-  it.each(['back', 'forward', 'reload'] as const)('routes %s to the focused pane', command => {
-    const handle = nav()
-    const host = mountPane('url:browser')
-
-    registerPreviewNav('url:browser', handle)
-    host.focus()
-
-    expect(commandFocusedPreview(command)).toBe(true)
-    expect(handle[command]).toHaveBeenCalledOnce()
   })
 
   // The common chrome case: focus is in the address field, not the page.

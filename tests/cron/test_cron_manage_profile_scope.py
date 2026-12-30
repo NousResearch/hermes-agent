@@ -1,6 +1,6 @@
 """cron.manage optional ``profile`` param — per-profile store scoping.
 
-Mirrors ``skills.manage`` / ``mcp.catalog``: when a ``profile`` is passed the
+Mirrors ``skills.manage`` / ``mcp.servers.list``: when a ``profile`` is passed the
 handler resolves ``get_profile_dir(profile)`` and wraps the action dispatch in
 ``set_hermes_home_override`` / ``reset_hermes_home_override``. Because
 ``cronjob()`` -> ``list_jobs()`` keys off ``get_hermes_home()``, the list action
@@ -36,7 +36,7 @@ def test_cron_manage_profile_reads_that_profiles_store(tmp_path, monkeypatch):
     )
 
     # Route the profile name the handler resolves to our temp home.
-    import hermes_cli.profiles as profiles
+    from hermes_cli import profiles
 
     monkeypatch.setattr(profiles, "get_profile_dir", lambda name: profile_home)
 
@@ -66,7 +66,7 @@ def test_cron_manage_profile_reads_that_profiles_store(tmp_path, monkeypatch):
 
 
 def test_cron_manage_unknown_profile_errors(tmp_path, monkeypatch):
-    import hermes_cli.profiles as profiles
+    from hermes_cli import profiles
 
     missing = tmp_path / "profiles" / "ghost"
     monkeypatch.setattr(profiles, "get_profile_dir", lambda name: missing)

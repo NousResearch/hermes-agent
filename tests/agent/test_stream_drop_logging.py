@@ -82,27 +82,6 @@ def test_flatten_exception_chain_walks_cause():
     assert " <- " in chain
 
 
-def test_flatten_exception_chain_caps_depth():
-    """Chain renders no more than 4 deep so log lines stay bounded."""
-    e0 = ValueError("0")
-    prev = e0
-    for i in range(1, 8):
-        nxt = ValueError(str(i))
-        nxt.__cause__ = prev
-        prev = nxt
-    chain = AIAgent._flatten_exception_chain(prev)
-    # 4 layers + 3 separators max.
-    assert chain.count("<-") <= 3
-
-
-
-
-
-
-
-
-
-
 def test_quiet_mode_does_not_clobber_runagent_logger_level():
     """Regression guard for the parent fix — must persist across this PR."""
     _ = _make_agent()

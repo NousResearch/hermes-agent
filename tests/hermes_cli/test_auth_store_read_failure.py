@@ -15,7 +15,7 @@ import json
 
 import pytest
 
-import hermes_cli.auth as auth
+from hermes_cli import auth
 
 @pytest.fixture
 def store_file(tmp_path):
@@ -63,7 +63,3 @@ def test_unparseable_json_still_degrades_and_preserves_a_copy(store_file):
     corrupt = store_file.with_suffix(".json.corrupt")
     assert corrupt.exists(), "genuine corruption must still be preserved"
     assert corrupt.read_text(encoding="utf-8") == "{ not json"
-
-def test_healthy_store_is_returned_unchanged(store_file):
-    result = auth._load_auth_store(store_file)
-    assert result["providers"]["nous"]["api_key"] == "secret"

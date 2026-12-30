@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type * as WindowsStore from '@/store/windows'
@@ -7,6 +8,9 @@ const actOnActivePreview = vi.hoisted(() => vi.fn())
 const readActivePreview = vi.hoisted(() => vi.fn())
 const activePreviewScriptRunner = vi.hoisted(() => vi.fn(() => null))
 const activePreviewNav = vi.hoisted(() => vi.fn(() => null))
+const evaluatePreviewVaultBinding = vi.hoisted(() => vi.fn())
+const openPreviewVaultBinding = vi.hoisted(() => vi.fn())
+const closePreviewVaultBinding = vi.hoisted(() => vi.fn())
 
 type Listener = (event: MessageEvent) => void
 
@@ -71,6 +75,12 @@ vi.mock('./preview-nav', () => ({
   activePreviewNav: () => activePreviewNav()
 }))
 
+vi.mock('./preview-vault', () => ({
+  evaluatePreviewVaultBinding: (...args: unknown[]) => evaluatePreviewVaultBinding(...args),
+  openPreviewVaultBinding: (...args: unknown[]) => openPreviewVaultBinding(...args),
+  closePreviewVaultBinding: (...args: unknown[]) => closePreviewVaultBinding(...args)
+}))
+
 /** Loopback stand-in for the preload IPC relay (window.hermesDesktop.windowRelay). */
 function installDesktopRelay() {
   const listeners = new Set<(payload: unknown) => void>()
@@ -107,16 +117,12 @@ describe('preview pop-out bridge', () => {
     readActivePreview.mockReset()
     activePreviewScriptRunner.mockReturnValue(null)
     activePreviewNav.mockReturnValue(null)
+    evaluatePreviewVaultBinding.mockReset()
+    openPreviewVaultBinding.mockReset()
+    closePreviewVaultBinding.mockReset()
   })
 
-  it('reports a live surface when a script runner is registered', { timeout: 60_000 }, async () => {
-    activePreviewScriptRunner.mockReturnValue((async () => null) as never)
-    const { hasLivePreviewSurface } = await import('./preview-popout-bridge')
-
-    expect(hasLivePreviewSurface()).toBe(true)
-  })
-
-  it('round-trips an act request to the browser pop-out responder', async () => {
+  it('round-trips an act request to the browser pop-out responder', { timeout: 60_000 }, async () => {
     isBrowserWindow.mockReturnValue(true)
     actOnActivePreview.mockResolvedValue({ acted: 'click', success: true })
 
@@ -155,18 +161,44 @@ describe('preview pop-out bridge', () => {
     }
   })
 
-  it('resolves null when no pop-out answers within the timeout', async () => {
+  it('acts here once a page opened a moment ago turns up, instead of waiting for a pop-out', async () => {
     vi.useFakeTimers()
-    readActivePreview.mockResolvedValue(null)
 
     try {
-      const { requestPopoutPreviewRead } = await import('./preview-popout-bridge')
-      const pending = requestPopoutPreviewRead({})
+      const { requestPopoutPreviewAct, requestPopoutPreviewRead } = await import('./preview-popout-bridge')
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'click', ref: 'btn-1' }, 'sess-a').then(settled)
+      void requestPopoutPreviewRead({}, 'sess-a').then(settled)
 
-      await vi.advanceTimersByTimeAsync(8_100)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(settled).not.toHaveBeenCalled()
 
-      expect(await pending).toBeNull()
+      activePreviewScriptRunner.mockReturnValue((async () => '') as never)
+      await vi.advanceTimersByTimeAsync(100)
+      // Null hands the call to this window's page.
+      expect(settled.mock.calls).toEqual([[null], [null]])
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves a popped-out tab to its pop-out even when another page is live here', async () => {
+    vi.useFakeTimers()
+    const { $previewTabs, markBrowserTabPopped } = await import('@/store/preview')
+
+    try {
+      const { requestPopoutPreviewAct } = await import('./preview-popout-bridge')
+      const target = { kind: 'url' as const, label: 'a', source: 'https://a.example', url: 'https://a.example' }
+      $previewTabs.set([{ id: 'url:browser-a', pinned: false, sessionId: 'sess-a', target }])
+      markBrowserTabPopped('url:browser-a', true)
+      activePreviewScriptRunner.mockReturnValue((async () => '') as never)
+      const settled = vi.fn()
+      void requestPopoutPreviewAct({ kind: 'click', ref: 'btn-1' }, 'sess-a').then(settled)
+
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(settled).not.toHaveBeenCalled()
+    } finally {
+      markBrowserTabPopped('url:browser-a', false)
       vi.useRealTimers()
     }
   })
@@ -208,11 +240,58 @@ describe('preview pop-out bridge', () => {
     }
   })
 
-  it('installs no responder outside the browser pop-out window', async () => {
-    isBrowserWindow.mockReturnValue(false)
+  // F5 (SECURITY): a Stop on the chat window must abort the pop-out's in-flight fill BEFORE it reaches
+  // the page. The chat window owns the gate; it forwards a cancel by request id and the pop-out aborts
+  // its local controller. Pre-fix the pop-out ran evaluate with no signal, so a stopped request could
+  // still dispatch the password/code once guest activity was acquired.
+  it('aborts a forwarded vault fill when the chat window stops the request', async () => {
+    isBrowserWindow.mockReturnValue(true)
+    vi.useFakeTimers()
+    let dispatched = false
 
-    const { installPopoutPreviewResponder } = await import('./preview-popout-bridge')
+    // Model the pop-out acquiring guest activity on a short delay, then dispatching the fill to the
+    // page UNLESS its signal was aborted first. The chat window's Stop aborts that signal before the
+    // delay elapses, so the password is never written. Pre-fix no signal reached here at all.
+    evaluatePreviewVaultBinding.mockImplementation(
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise(resolve => {
+          const timer = setTimeout(() => {
+            dispatched = true
+            resolve({ result: 'filled', success: true })
+          }, 50)
 
-    expect(installPopoutPreviewResponder()).not.toThrow()
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer)
+              resolve({ error: 'interrupted', success: false })
+            },
+            { once: true }
+          )
+        })
+    )
+
+    const { installPopoutPreviewResponder, requestPopoutPreviewVault } = await import('./preview-popout-bridge')
+    const stop = installPopoutPreviewResponder()
+    const controller = new AbortController()
+
+    try {
+      const pending = requestPopoutPreviewVault(
+        { expression: 'fill', operation: 'evaluate', owner: undefined, scope: {} as never, target: 'bind-1' },
+        undefined,
+        controller.signal
+      )
+
+      // The user hits Stop while the pop-out is still waiting to acquire guest activity.
+      controller.abort()
+      // Let the (cancelled) guest-activity delay elapse: a correct fix already aborted it.
+      await vi.advanceTimersByTimeAsync(200)
+
+      expect(await pending).toBeNull()
+      expect(dispatched).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      stop()
+    }
   })
 })

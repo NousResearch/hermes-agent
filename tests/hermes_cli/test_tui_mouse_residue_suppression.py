@@ -28,7 +28,7 @@ class TestEarlyMouseDisable:
         monkeypatch.delenv("HERMES_TUI", raising=False)
         monkeypatch.setenv("HERMES_TUI_NO_EARLY_DISABLE", "1")
 
-        with patch("os.write") as mock_write:
+        with patch("os.isatty", return_value=True), patch("os.write") as mock_write:
             _suppress_mouse_residue_early()
 
         mock_write.assert_not_called()

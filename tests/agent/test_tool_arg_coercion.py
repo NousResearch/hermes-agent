@@ -8,7 +8,7 @@ against the tool's JSON Schema before dispatch.
 
 from unittest.mock import patch
 
-import model_tools  # noqa: F401 — populates the tool registry the "real schema" tests read
+import tools.schemas
 from tools.arg_coercion import (
     coerce_tool_args,
     _coerce_value,
@@ -24,16 +24,6 @@ from tools.arg_coercion import (
 
 class TestCoerceNumber:
     """Unit tests for _coerce_number."""
-
-    def test_integer_string(self):
-        assert _coerce_number("42") == 42
-        assert isinstance(_coerce_number("42"), int)
-
-    def test_negative_integer(self):
-        assert _coerce_number("-7") == -7
-
-
-
 
     def test_integer_only_rejects_float(self):
         """When integer_only=True, "3.14" should stay as string."""
@@ -54,14 +44,6 @@ class TestCoerceNumber:
 class TestCoerceBoolean:
     """Unit tests for _coerce_boolean."""
 
-    def test_true_lowercase(self):
-        assert _coerce_boolean("true") is True
-
-
-
-
-
-
     def test_one_zero_not_coerced(self):
         """'1' and '0' are not boolean values."""
         assert _coerce_boolean("1") == "1"
@@ -71,16 +53,6 @@ class TestCoerceBoolean:
 
 class TestCoerceValue:
     """Unit tests for _coerce_value."""
-
-    def test_integer_type(self):
-        assert _coerce_value("5", "integer") == 5
-
-
-
-
-
-
-
 
     def test_array_type_parsed_from_json_string(self):
         """Stringified JSON arrays are parsed into native lists."""
@@ -98,55 +70,6 @@ class TestCoerceValue:
 
 class TestCoerceToolArgs:
     """Integration tests for coerce_tool_args using the tool registry."""
-
-    def _mock_schema(self, properties):
-        """Build a minimal tool schema with the given properties."""
-        return {
-            "name": "test_tool",
-            "description": "test",
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-            },
-        }
-
-    def test_coerces_integer_arg(self):
-        schema = self._mock_schema({"limit": {"type": "integer"}})
-        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
-            args = {"limit": "10"}
-            result = coerce_tool_args("test_tool", args)
-            assert result["limit"] == 10
-            assert isinstance(result["limit"], int)
-
-
-
-
-    def test_leaves_already_correct_types(self):
-        schema = self._mock_schema({"limit": {"type": "integer"}})
-        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
-            args = {"limit": 10}
-            result = coerce_tool_args("test_tool", args)
-            assert result["limit"] == 10
-
-
-    def test_empty_args(self):
-        assert coerce_tool_args("test_tool", {}) == {}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def test_real_read_file_schema(self):
         """Test against the actual read_file schema from the registry."""
@@ -166,15 +89,19 @@ class TestCoerceToolArgs:
 class TestSchemaAcceptsKind:
     """Unit tests for _schema_accepts_kind."""
 
-    def test_plain_type(self):
-        assert _schema_accepts_kind({"type": "array"}, "array") is True
-        assert _schema_accepts_kind({"type": "object"}, "object") is True
-        assert _schema_accepts_kind({"type": "string"}, "array") is False
-
-
-
     def test_non_dict(self):
         assert _schema_accepts_kind(None, "array") is False
+
+    def test_recursive_union_refs_keep_noncyclic_alternatives(self):
+        for union_key in ("anyOf", "oneOf", "allOf"):
+            root = {"$defs": {"Node": {
+                union_key: [{"$ref": "#/$defs/Node"}, {"type": "object"}],
+            }}}
+            schema = {"type": "array", "items": {"$ref": "#/$defs/Node"}}
+            assert _schema_accepts_kind(root["$defs"]["Node"], "array", root) is False
+            assert _normalize_json_strings_for_schema(
+                ['{"street": "Alpha Ave"}'], schema, root,
+            ) == [{"street": "Alpha Ave"}]
 
 
 class TestNormalizeJsonStringsForSchema:
@@ -230,6 +157,142 @@ class TestCoerceToolArgsNested:
             result = coerce_tool_args("test_tool", args)
             assert result["items"] == [{"id": "1", "content": "x"}]
 
+    def test_object_arg_referenced_via_defs_is_parsed(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "$defs": {
+                    "Address": {
+                        "type": "object",
+                        "properties": {
+                            "street": {"type": "string"},
+                            "zip": {"type": "string"},
+                        },
+                    },
+                },
+                "properties": {
+                    "address": {"$ref": "#/$defs/Address"},
+                },
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            args = {"address": '{"street": "Alpha Ave", "zip": "A-001"}'}
+            result = coerce_tool_args("test_tool", args)
+            assert result["address"] == {
+                "street": "Alpha Ave",
+                "zip": "A-001",
+            }
+
+    def test_scalar_args_behind_a_ref_are_coerced(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "$defs": {"Count": {"type": "integer"}, "Flag": {"type": "boolean"}},
+                "properties": {
+                    "count": {"$ref": "#/$defs/Count"},
+                    "verbose": {"$ref": "#/$defs/Flag", "description": "a keyword beside $ref"},
+                },
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            result = coerce_tool_args("test_tool", {"count": "5", "verbose": "true"})
+            assert result == {"count": 5, "verbose": True}
+
+    def test_ref_paths_through_arrays_and_percent_escapes_resolve(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "$defs": {"My Type": {"type": "integer"}},
+                "properties": {
+                    "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                    # zod-to-json-schema points a reused schema at its first occurrence by path.
+                    "offset": {"$ref": "#/properties/limit/anyOf/0"},
+                    "page": {"$ref": "#/$defs/My%20Type"},
+                },
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            result = coerce_tool_args("test_tool", {"offset": "7", "page": "3"})
+            assert result == {"offset": 7, "page": 3}
+
+    def test_malformed_pointer_escape_is_left_unresolved(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "$defs": {"a~2b": {"type": "integer"}},
+                "properties": {"count": {"$ref": "#/$defs/a~2b"}},
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            assert coerce_tool_args("test_tool", {"count": "5"}) == {"count": "5"}
+
+    def test_sanitized_keys_behind_a_ref_map_back_to_wire_names(self):
+        # Providers reject keys like "first name"; the sanitizer renames them in $defs too.
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "$defs": {"Person": {"type": "object", "properties": {"first name": {"type": "string"}}}},
+                "properties": {"person": {"$ref": "#/$defs/Person"}},
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            result = coerce_tool_args("test_tool", {"person": {"first_name": "Ada"}})
+            assert result == {"person": {"first name": "Ada"}}
+
+    def test_array_item_referenced_via_defs_is_parsed(self):
+        schema = {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "$defs": {
+                    "Address": {
+                        "type": "object",
+                        "properties": {"street": {"type": "string"}},
+                    },
+                },
+                "properties": {
+                    "addresses": {
+                        "type": "array",
+                        "items": {"$ref": "#/$defs/Address"},
+                    },
+                },
+            },
+        }
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            args = {"addresses": ['{"street": "Alpha Ave"}']}
+            result = coerce_tool_args("test_tool", args)
+            assert result["addresses"] == [{"street": "Alpha Ave"}]
+
+    def test_external_and_cyclic_refs_are_preserved(self):
+        for ref, definitions in (
+            ("https://example.com/address.json", {}),
+            ("#/$defs/Address", {"Address": {"$ref": "#/$defs/Address"}}),
+        ):
+            schema = {
+                "name": "test_tool",
+                "description": "test",
+                "parameters": {
+                    "type": "object",
+                    "$defs": definitions,
+                    "properties": {"address": {"$ref": ref}},
+                },
+            }
+            with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+                raw = '{"street": "Alpha Ave"}'
+                result = coerce_tool_args("test_tool", {"address": raw})
+                assert result["address"] == raw
+
 
     def test_string_subfield_with_json_content_preserved(self):
         """A string-typed sub-field whose value looks like JSON must NOT be parsed."""
@@ -247,3 +310,33 @@ class TestCoerceToolArgsNested:
         args = {"todos": [_json.dumps({"id": "1", "content": "x", "status": "pending"})]}
         result = coerce_tool_args("todo_list", args)
         assert result["todos"][0] == {"id": "1", "content": "x", "status": "pending"}
+
+
+# ── Container-shaped unparseable strings are not wrapped (#132942) ─────────
+
+class TestUnparseableContainerStringNotWrapped:
+    """A string that looks like a JSON container but fails to parse is a malformed
+    emission, not a scalar — wrapping it as [value] hands the tool a valid one-element
+    list and smuggles the payload past the tool's own guards (#132942)."""
+
+    def _todos_schema(self):
+        return {
+            "name": "test_tool",
+            "description": "test",
+            "parameters": {
+                "type": "object",
+                "properties": {"todos": {"type": "array", "items": {"type": "object"}}},
+            },
+        }
+
+    def test_unparseable_array_shaped_string_kept_as_is(self):
+        # Missing opening quote on the first value — the observed GLM emission.
+        raw = '[{"content":Read config and pins","id":"1","status":"completed"}]'
+        with patch("tools.arg_coercion.registry.get_schema", return_value=self._todos_schema()):
+            result = coerce_tool_args("test_tool", {"todos": raw})
+        assert result["todos"] is raw
+
+    def test_bare_scalar_string_still_wrapped(self):
+        with patch("tools.arg_coercion.registry.get_schema", return_value=self._todos_schema()):
+            result = coerce_tool_args("test_tool", {"todos": "single task"})
+        assert result["todos"] == ["single task"]

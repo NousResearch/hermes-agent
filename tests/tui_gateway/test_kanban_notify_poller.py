@@ -419,3 +419,83 @@ class TestKanbanCursorFollowsSubmission:
         assert attempts == [attempts[0], attempts[0]], attempts
         assert tid in attempts[1]
         assert self._seen(tid) > before
+
+    def test_ownership_refusal_retries_quietly_without_emitting_error(self, monkeypatch):
+        tid = _create_subscribed_task()
+        _complete(tid, summary="held by gateway")
+        seen_flags = []
+
+        def submit(rid, sid, session, text, **kw):
+            seen_flags.append(kw.get("report_ownership_refusal"))
+            return False
+
+        monkeypatch.setattr(server, "_run_prompt_submit", submit)
+        session = self._session(running=False)
+
+        for _ in range(3):
+            server._notif_poll_kanban("sid", session)
+
+        assert seen_flags == [False, False, False]
+
+    def test_failed_cursor_write_retries_receipt_without_resubmitting_turn(self, monkeypatch):
+        from hermes_cli import kanban_db_notify as _kbn
+
+        tid = _create_subscribed_task()
+        _complete(tid, summary="write fails five times")
+        before = self._seen(tid)
+        submits = []
+        real_advance = _kbn.advance_notify_cursor
+        failures = [5]
+
+        def flaky_advance(*args, **kwargs):
+            if failures[0] > 0:
+                failures[0] -= 1
+                raise OSError("database is locked")
+            return real_advance(*args, **kwargs)
+
+        monkeypatch.setattr(_kbn, "advance_notify_cursor", flaky_advance)
+        monkeypatch.setattr(
+            server, "_run_prompt_submit",
+            lambda rid, sid, sess, text, **_kw: submits.append(text) or True,
+        )
+        session = self._session(running=False)
+
+        for _ in range(6):
+            session["running"] = False
+            server._notif_poll_kanban("sid", session)
+
+        assert len(submits) == 1
+        assert self._seen(tid) > before
+        assert not session.get("_kanban_uncommitted_cursors")
+
+    def test_split_diagnostic_batch_leaves_later_completion_unseen_on_board(self, monkeypatch):
+        from gateway import warning_notifications as _wn
+
+        tid = _create_subscribed_task()
+        conn = kbc.connect()
+        try:
+            kb._append_event(conn, tid, "crashed", {"error": "boom"})
+            conn.commit()
+        finally:
+            conn.close()
+        _complete(tid, summary="recovered completion")
+
+        monkeypatch.setattr(_wn, "warning_notifications_enabled", lambda *_a, **_kw: False)
+        submits = []
+        monkeypatch.setattr(
+            server, "_run_prompt_submit",
+            lambda rid, sid, sess, text, **_kw: submits.append((sid, text)) or True,
+        )
+
+        # Session 1 takes ONLY the diagnostic event; the completion must remain unseen on the board.
+        first = self._session(running=False)
+        server._notif_poll_kanban("sid-1", first)
+        assert len(submits) == 1
+        assert "boom" in submits[0][1] or "crashed" in submits[0][1].lower()
+        assert "recovered completion" not in submits[0][1]
+
+        # A brand-new session with the same session key still receives the completion from the board.
+        second = self._session(running=False)
+        server._notif_poll_kanban("sid-2", second)
+        assert len(submits) == 2
+        assert "recovered completion" in submits[1][1]

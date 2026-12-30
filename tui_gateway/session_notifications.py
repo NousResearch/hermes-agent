@@ -700,15 +700,21 @@ def _kb_sub_ident(sub: dict) -> dict:
                 thread_id=sub.get("thread_id") or "")
 
 
+def _kb_receipt_key(slug: str, sub_ident: dict) -> tuple:
+    return (slug, sub_ident["task_id"], sub_ident["platform"], sub_ident["chat_id"], sub_ident["thread_id"])
+
+
 def _kb_poll_sub(_kb, conn, slug: str, sub: dict, delivery: dict | None = None) -> list:
     """Format one subscription's unseen events as texts. Without ``delivery`` the range is claimed here and now (the
     direct ``_collect_kanban_notifications`` path). With it the TUI poller owns the cursor: a busy chat leaves it
-    untouched (the next poll still sees the events), and ``delivery["advance"]`` carries the range a turn actually
-    took. Pings are checkpointed per event, so a chat that stays busy is not shown the same notice on every poll."""
+    untouched (the next poll still sees the events), and ``delivery["subs"]`` carries each subscription's ordered
+    events so split diagnostic/visible batches advance only the contiguous prefix a turn actually took."""
     from hermes_cli import kanban_db_notify as _kbn
     from gateway.kanban_watchers_notifier import diagnostic_event
     from gateway.warning_notifications import DiagnosticText, render_notification
     sub_ident = _kb_sub_ident(sub)
+    if delivery is not None and _kb_receipt_key(slug, sub_ident) in delivery.get("skip_subs", ()):
+        return []  # prior turn's cursor write is still retrying; do not re-submit the same events
     if delivery is None:
         _old, end, events = _kbn.claim_unseen_events_for_sub(conn, kinds=_KANBAN_NOTIFY_KINDS, **sub_ident)
     else:
@@ -718,16 +724,20 @@ def _kb_poll_sub(_kb, conn, slug: str, sub: dict, delivery: dict | None = None) 
     task = _kb.get_task(conn, sub["task_id"])
     archived = getattr(task, "status", "") == "archived"
     texts = []
+    entries = []
     for ev in events:
         text = _format_kanban_event_text(sub, task, ev, slug)
         if not text:
+            entries.append((ev.id, None))
             continue
         diagnostic = diagnostic_event(ev)
         if delivery is not None and ev.id > sub.get("last_ping_event_id", 0):
             render_notification(lambda: _emit("status.update", delivery["sid"], {"kind": "process", "text": text}),
                                 platform="tui", diagnostic=diagnostic)
             _kbn.record_notify_ping(conn, event_id=ev.id, **sub_ident)
-        texts.append(DiagnosticText(text) if diagnostic else text)
+        item = DiagnosticText(text) if diagnostic else text
+        texts.append(item)
+        entries.append((ev.id, item))
     # Unsubscribe only on archive: ``done`` is reversible in review/controller flows, so keeping the sub lets a later
     # reopen notify the same session. The advanced cursor prevents replay.
     if delivery is None:
@@ -737,27 +747,55 @@ def _kb_poll_sub(_kb, conn, slug: str, sub: dict, delivery: dict | None = None) 
         return texts
     if not delivery["ready"]:
         return []  # busy: the board keeps the range for the poll that can run the turn
-    delivery["advance"].append((slug, sub_ident, end, archived))
+    delivery["subs"].append((slug, sub_ident, end, archived, entries))
     return texts
 
 
-def _kb_advance_boards(items: list) -> None:
-    """Move this session's board cursors to the ranges accepted turns carried (``_kb_poll_sub``'s
-    ``delivery["advance"]``). Nothing is claimed before turn admission, so a refused or failed turn has nothing to
-    rewind: its events stay unseen. A failed write here re-delivers that range once instead of losing the notice."""
+def _kb_advance_boards(items: list, uncommitted: dict | None = None) -> None:
+    """Move this session's board cursors to the ranges accepted turns carried. Failed writes are retained in
+    ``uncommitted`` so the live session retries the cursor write on later polls instead of re-submitting the turn."""
     if not items:
         return
     from hermes_cli import kanban_db_connect as _kbc
     from hermes_cli import kanban_db_notify as _kbn
     for slug, sub_ident, end, archived in items:
+        key = _kb_receipt_key(slug, sub_ident)
         try:
             with contextlib.closing(_kbc.connect(board=slug)) as conn:
                 _kbn.advance_notify_cursor(conn, new_cursor=end, **sub_ident)
                 if archived:
                     _kbn.remove_notify_sub(conn, **sub_ident)
-        except Exception as exc:  # health: allow BLE001 -- a board that cannot record the delivery must re-deliver,
-            # never stop the poller; the same events are read again on the next poll.
+            if uncommitted is not None:
+                uncommitted.pop(key, None)
+        except Exception as exc:  # health: allow BLE001 -- a board that cannot record the delivery must retry the
+            # receipt on the next poll, never stop the poller or re-submit the already-accepted turn.
+            if uncommitted is not None:
+                uncommitted[key] = (slug, sub_ident, end, archived)
             _notif_log_failure(f"kanban notification cursor advance failed on {slug}", exc)
+
+
+def _kb_select_batch(prior: list, subs: list, split: bool, diagnostic_cls) -> tuple[list, list, list, bool]:
+    """Select one turn's texts and the exact contiguous cursor ranges it covers. When ``split`` separates diagnostic
+    and visible notices, only the contiguous prefix matching the chosen category is taken per subscription; later
+    events stay unseen on the board rather than advancing past unsubmitted notices."""
+    first = prior[0] if prior else next((item for *_, entries in subs for _, item in entries if item is not None), None)
+    want_diag = split and isinstance(first, diagnostic_cls)
+    batch = [t for t in prior if not split or isinstance(t, diagnostic_cls) == want_diag]
+    leftover = [t for t in prior if split and isinstance(t, diagnostic_cls) != want_diag]
+    advances: list = []
+    for slug, sub_ident, end, archived, entries in subs:
+        prefix_end = None
+        took_all = True
+        for ev_id, item in entries:
+            if item is not None and split and isinstance(item, diagnostic_cls) != want_diag:
+                took_all = False
+                break
+            prefix_end = ev_id
+            if item is not None:
+                batch.append(item)
+        if prefix_end is not None:
+            advances.append((slug, sub_ident, end if took_all else prefix_end, archived and took_all))
+    return batch, leftover, advances, want_diag
 
 
 def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclaimed: list | None = None,
@@ -834,25 +872,27 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
     is busy (the next poll still sees the events), and a batch advances its boards only after the turn carrying it
     was accepted — so a refused or failed turn leaves the notice for a later poll instead of recording a delivery
     nobody saw."""
+    uncommitted = session.setdefault("_kanban_uncommitted_cursors", {})
+    if uncommitted:
+        _kb_advance_boards(list(uncommitted.values()), uncommitted)
     prior = session.get("_kanban_pending") or []
-    delivery = {"sid": sid, "ready": not _notif_busy(session), "advance": []}
+    delivery = {"sid": sid, "ready": not _notif_busy(session), "subs": [], "skip_subs": set(uncommitted)}
     pending = prior
     try:
         pending = prior + _collect_kanban_notifications(session, delivery)
     except Exception as exc:
         _notif_log_failure("kanban notification poll failed", exc)
-        delivery["advance"].clear()  # texts read before the failure are not in the batch: keep them on the board
+        delivery["subs"].clear()  # texts read before the failure are not in the batch: keep them on the board
     if not pending:
-        _kb_advance_boards(delivery["advance"])  # silent kinds only: nothing to wake the agent for
+        silent = [(slug, ident, end, arch) for slug, ident, end, arch, _ in delivery["subs"]]
+        _kb_advance_boards(silent, uncommitted)  # silent kinds only: nothing to wake the agent for
         return
     if not _notif_claim_turn(session):
         return  # a user turn holds the session; the pending texts and their board cursors stay put
     with session["history_lock"]:
         from gateway.warning_notifications import DiagnosticText, warning_notifications_enabled
         split = not warning_notifications_enabled("tui")
-        diagnostic = split and isinstance(pending[0], DiagnosticText)
-        batch = [text for text in pending if not split or isinstance(text, DiagnosticText) == diagnostic]
-        leftover = [text for text in pending if split and isinstance(text, DiagnosticText) != diagnostic]
+        batch, leftover, advances, diagnostic = _kb_select_batch(prior, delivery["subs"], split, DiagnosticText)
     from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     accepted = False
     with contextlib.suppress(Exception):  # logged by ``_notif_submit``; its events stay unseen below
@@ -860,10 +900,11 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
             f"__notif__{int(time.time() * 1000)}", sid, session, "\n".join(batch),
             "kanban notification dispatch failed", display_kind=INTERNAL_NOTIFICATION_DISPLAY_KIND,
             display_metadata=notice_presentation({"notification_category": "diagnostic"} if diagnostic else None),
+            report_ownership_refusal=False,
         ) is not False
     session["_kanban_pending"] = leftover if accepted else prior
     if accepted:
-        _kb_advance_boards(delivery["advance"])
+        _kb_advance_boards(advances, uncommitted)
 
 
 def _notif_defer_event(evt, claim, put=None):

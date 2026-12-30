@@ -127,12 +127,12 @@ def _post_setup_python(spec: dict) -> bool:
 
 
 
-def _post_setup_local_stt() -> bool:
+def _post_setup_local_stt(stt_config: dict | None = None) -> bool:
     """Fetch what local speech-to-text runs on: TinyASR's engine and models, or Whisper's packages for a
-    config that needs Whisper."""
+    config that needs Whisper. ``stt_config`` is a pick not saved yet; None reads the saved one."""
     from speech.transcription import tinyasr, transcriber
 
-    config = transcriber._load_stt_config()
+    config = transcriber._load_stt_config() if stt_config is None else stt_config
     if not transcriber._uses_tinyasr(config):
         return _post_setup_python(_python_hook(
             "faster_whisper", "whisper", "faster-whisper", "Installing Whisper (its model downloads on first use)...",

@@ -1632,10 +1632,10 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
     missing_packages, details, environment}``. ``list_devices`` (``/voice status`` only, never the
     record path) appends the configured input/output device and the PortAudio device list."""
     from speech.transcription.transcriber import (
-        _get_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
+        _action_provider, _load_stt_config, _resolve_command_stt_provider_config, is_stt_enabled)
     stt_config = _load_stt_config()
     stt_enabled = is_stt_enabled(stt_config)
-    stt_provider = _get_provider(stt_config)
+    stt_provider = _action_provider(stt_config)  # a local engine may still install on first use
     stt_label = None  # "OK (...)" once a native / command / plugin provider resolves
     if stt_provider in _NATIVE_STT_LABELS:
         stt_label = f"OK ({_NATIVE_STT_LABELS[stt_provider]})"

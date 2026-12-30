@@ -35,4 +35,4 @@ routines:
     description: "List open color decisions dated in the last seven days from one file you choose."
     name: Weekly palette review
     schedule: "0 9 * * 1"
-    deliver: local
+    deliver: inbox

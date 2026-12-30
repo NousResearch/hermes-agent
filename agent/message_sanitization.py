@@ -16,6 +16,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, hidden_interrupt_placeholder_row
 from agent.message_metadata import DB_ROW_SNAPSHOT
+from agent.stuck_reasoning import is_stuck_reasoning
 from agent.vision_message_prep import _provider_model_key, _reset_computer_use_dedup
 from session_rules.recovery import tool_may_have_side_effect
 from session_rules.turns import _tc_field, coalesce_tool_call_id
@@ -1063,10 +1064,15 @@ def apply_reasoning_content_policy(
     (``reasoning_replay_route``). ``carriers=None`` is a non-chat-completions wire: only the
     must-echo ``reasoning_content`` rides there and ``reasoning_details`` is left to the adapter.
     Keys the route does not read are removed, so a strict host never sees one (#45655, #70233).
+    A tool-call turn with stuck plain reasoning (``stuck_reasoning``) is replayed without it, unless
+    ``reasoning_details`` ride too: those may be signed and must match their text.
     """
     if source_msg.get("role") != "assistant":
         return
     text = _replayable_reasoning_text(source_msg)
+    if (text and carriers is not None and source_msg.get("tool_calls")
+            and not (RD in carriers and source_msg.get(RD)) and is_stuck_reasoning(text)):
+        text = None
     effective = carriers if carriers is not None else (frozenset({RC}) if needs_thinking_pad else frozenset())
     if carriers is None and needs_thinking_pad:
         _apply_legacy_must_echo_pad(source_msg, api_msg)

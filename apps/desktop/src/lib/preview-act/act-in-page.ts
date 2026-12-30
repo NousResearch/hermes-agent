@@ -134,7 +134,8 @@ export function actInPageCore(
     bound.name = entry.label || entry.value || ''
     bound.off = !!entry.disabled
     bound.options = kit.dropdown.keyOf(entry.options)
-    bound.selector = entry.selector
+    // One it was told and that now fits a twin as well is still what it goes by.
+    bound.selector = entry.selector || bound.selector
     bound.value = entry.value || ''
 
     return moved

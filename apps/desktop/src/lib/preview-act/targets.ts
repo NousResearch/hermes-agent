@@ -84,7 +84,8 @@ export function targetsKit(doc: Document, secrets: SecretKit, visibility: Visibi
     }
 
     const el = first(matches)
-    const told = (holder.book || []).find(bound => bound.selector === selector)
+    const holders = (holder.book || []).filter(bound => bound.selector === selector)
+    const told = holders.find(bound => bound.el === el) || holders[0]
 
     // The agent was told this selector for one control. If it now means one in
     // another component or frame, the page changed under it.

@@ -1631,7 +1631,7 @@ describe('one control per handle, across components and frames', () => {
     ])
   })
 
-  it('does not follow a told selector into another component', () => {
+  it.each([false, true])('does not follow a told selector into another component (listed again: %s)', again => {
     const holder = page('<shop-card></shop-card>')
     const build = (host: Element, label: string) =>
       (host.attachShadow({ mode: 'open' }).innerHTML = `<input id="email" aria-label="${label}">`)
@@ -1643,6 +1643,12 @@ describe('one control per handle, across components and frames', () => {
 
     build(other, 'Shipping')
     document.querySelector('shop-card')!.before(other)
+
+    // Both answer to it now, so this list names it for neither.
+    if (again) {
+      inventory(holder)
+    }
+
     expect(actInPage(document, holder, { kind: 'type', selector: '#email', text: 'Ada' }).acted).toContain('Billing')
 
     document.querySelectorAll('shop-card')[1].remove()

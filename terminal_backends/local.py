@@ -45,6 +45,7 @@ from terminal_backends.local_env_policy import (
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
+from terminal_backends.command_env import drop_withheld_from_commands, withheld_from_commands
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -1012,7 +1013,7 @@ def routed_terminal_base() -> dict:
             {k: v for k, v in (current_secret_scope() or {}).items()
              if not _is_terminal_first_party_env(k)})
         restore_managed_env(base)
-    return base
+    return drop_withheld_from_commands(base)
 
 
 def _make_run_env(env: dict) -> dict:
@@ -1582,9 +1583,10 @@ class HostEnvShell(BaseEnvironment):
     @staticmethod
     def _declared_secret_names() -> tuple[frozenset[str], frozenset[str]]:
         """Upper-folded ``(declared, numbered)``: the config-declared key holders, secret-source bootstrap tokens,
-        plugin strip keys and plugin secrets, and those of them that a numbered suffix matches too."""
+        plugin strip keys, plugin secrets and what the config keeps from commands, and those of them that a
+        numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
-        withheld = _plugin_terminal_env_strip_folded() | numbered
+        withheld = _plugin_terminal_env_strip_folded() | numbered | withheld_from_commands(os.environ)
         # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
         return withheld | _profile_suffixed(withheld) | plugin_secret_env(), numbered
 

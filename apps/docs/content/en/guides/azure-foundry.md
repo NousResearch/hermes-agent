@@ -319,6 +319,15 @@ The runtime picker resolves the endpoint from `model.base_url` while Azure Found
 
 The Azure SDK reads the `AZURE_*` env vars directly. Hermes never inspects them other than to report which sources are present in `hermes doctor` output.
 
+With `model.auth_mode: entra_id`, commands the agent runs on this machine (the terminal, background commands, `execute_code` and `no_agent` cron scripts) do not get `AZURE_CLIENT_SECRET`, `AZURE_CLIENT_CERTIFICATE_PASSWORD`, `AZURE_CLIENT_CERTIFICATE_PATH` or `AZURE_FEDERATED_TOKEN_FILE`. If your own Terraform or Azure SDK scripts sign in with them, list the ones they need:
+
+```yaml
+terminal:
+  env_passthrough: [AZURE_CLIENT_SECRET]
+```
+
+Agents that use another sign-in method or provider are not affected.
+
 ## Troubleshooting
 
 **401 Unauthorized on gpt-5.x deployments.**

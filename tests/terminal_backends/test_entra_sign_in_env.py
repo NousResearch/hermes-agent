@@ -1,0 +1,150 @@
+"""Commands do not get the Entra ID sign-in of a profile that signs in to Azure Foundry with it.
+
+``model.auth_mode: entra_id`` makes ``azure-identity`` read ``AZURE_CLIENT_SECRET`` and its siblings from
+the environment, and every command inherited them. Other profiles keep them: Terraform and Azure SDK
+scripts sign in with the same names. ``terminal.env_passthrough`` allows them again.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent import secret_scope
+from cron.scheduler_script import _run_job_script
+from gateway.session_managed_worker import _worker_env
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from terminal_backends import env_passthrough, local
+from terminal_backends.process_registry import ProcessRegistry
+from tests.tools._child_env_fixtures import child_env as _isolated_child_env
+from tests.tools._child_env_fixtures import observe_terminal
+
+VALUE = "azure-TEST-value"
+SIGN_IN = ["AZURE_CLIENT_SECRET", "AZURE_CLIENT_CERTIFICATE_PASSWORD", "AZURE_CLIENT_CERTIFICATE_PATH",
+           "AZURE_FEDERATED_TOKEN_FILE"]
+IDS = ["AZURE_CLIENT_ID", "AZURE_TENANT_ID"]
+NAMES = SIGN_IN + IDS
+ENTRA = "model: {provider: azure-foundry, auth_mode: entra_id}\n"
+API_KEY = "model: {provider: azure-foundry, auth_mode: api_key}\n"
+KEPT = dict.fromkeys(NAMES, VALUE)
+WITHHELD = {**KEPT, **dict.fromkeys(SIGN_IN)}
+
+
+@pytest.fixture
+def home(_isolated_child_env, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter, the shape every file in tests/tools uses
+    home = _isolated_child_env / "hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    for name in NAMES:
+        monkeypatch.setenv(name, VALUE)
+    return home
+
+
+def _config(home: Path, text: str) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+    env_passthrough._config_passthrough.clear()
+
+
+def _pick(env, names=NAMES) -> dict:
+    return {name: env.get(name) for name in names}
+
+
+def _foreground(home: Path) -> dict:
+    env = local.LocalEnvironment(cwd=str(home.parent), timeout=30)
+    try:
+        return observe_terminal(env, NAMES)
+    finally:
+        env.cleanup()
+
+
+def _cron_script(home: Path) -> dict:
+    """The script prints names only: its output is redacted."""
+    (home / "scripts").mkdir(exist_ok=True)
+    (home / "scripts" / "probe.py").write_text(
+        f"import json, os\nprint(json.dumps([k for k in {NAMES!r} if os.environ.get(k) == {VALUE!r}]))\n", encoding="utf-8")
+    ok, output = _run_job_script("probe.py", interpreter=sys.executable)
+    assert ok, output
+    return _pick(dict.fromkeys(json.loads(output), VALUE))
+
+
+SURFACES = {"foreground": _foreground, "background": lambda _home: _pick(ProcessRegistry._spawn_env({})),
+            "cron_script": _cron_script}
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("config, expected", [
+    (ENTRA, WITHHELD),
+    ("model: {provider: azure-foundry, auth_mode: ' Entra_ID '}\n", WITHHELD),
+    (ENTRA + "terminal: {env_passthrough: [AZURE_CLIENT_SECRET]}\n", {**WITHHELD, "AZURE_CLIENT_SECRET": VALUE}),
+    (API_KEY, KEPT),
+    ("display: {skin: default}\n", KEPT),
+], ids=["entra", "entra-spelling", "entra-passthrough", "api-key", "no-azure"])
+def test_only_an_entra_profile_withholds_its_sign_in(home, surface, config, expected):
+    _config(home, config)
+    before = dict(os.environ)
+    assert SURFACES[surface](home) == expected
+    assert dict(os.environ) == before
+
+
+def test_switching_to_entra_reaches_a_running_shell_and_its_startup_file(home):
+    """The session captured the values before the switch, and the login profile exports one itself."""
+    (home.parent / ".bash_profile").write_text(f"export AZURE_CLIENT_SECRET={VALUE}\n", encoding="utf-8")
+    _config(home, API_KEY)
+    env = local.LocalEnvironment(cwd=str(home.parent), timeout=30)
+    try:
+        assert observe_terminal(env, NAMES) == KEPT
+        _config(home, ENTRA)
+        assert observe_terminal(env, NAMES) == WITHHELD
+    finally:
+        env.cleanup()
+
+
+def test_a_profile_suffixed_spelling_is_withheld_too(home, monkeypatch):
+    work = home / "profiles" / "work"
+    _config(work, ENTRA)
+    monkeypatch.setenv("HERMES_HOME", str(work))
+    names = ["AZURE_CLIENT_SECRET_WORK", "AZURE_CLIENT_ID_WORK"]
+    for name in names:
+        monkeypatch.setenv(name, VALUE)
+    assert _pick(local._make_run_env({}), names) == {"AZURE_CLIENT_SECRET_WORK": None, "AZURE_CLIENT_ID_WORK": VALUE}
+
+
+@pytest.mark.parametrize("own", [None, "served-profile-value"])
+def test_served_profile_gets_its_own_values_not_the_launch_sign_in(home, own):
+    """The launch profile signs in with Entra; the served one does not and may use the names itself."""
+    _config(home, ENTRA)
+    served = home / "profiles" / "other"
+    _config(served, API_KEY)
+    secret_scope.set_multiplex_active(True)
+    home_token = set_hermes_home_override(served)
+    scope_token = secret_scope.set_secret_scope({"AZURE_CLIENT_SECRET": own} if own else {})
+    try:
+        seen = _pick(local._make_run_env({}))
+    finally:
+        secret_scope.reset_secret_scope(scope_token)
+        reset_hermes_home_override(home_token)
+        secret_scope.set_multiplex_active(False)
+    assert seen == {**WITHHELD, "AZURE_CLIENT_SECRET": own}
+
+
+def test_an_unreadable_config_withholds(home, monkeypatch):
+    from terminal_backends import command_env
+
+    def unreadable(*_args, **_kwargs):
+        raise OSError(5, "Input/output error")
+    monkeypatch.setattr(command_env, "load_user_config_effective", unreadable)
+    assert _pick(local._make_run_env({})) == WITHHELD
+
+
+def test_hermes_own_worker_can_still_sign_in(home):
+    """The turn's worker process signs in itself; only the commands it runs go without."""
+    _config(home, ENTRA)
+    secret_scope.set_multiplex_active(True)
+    try:
+        worker = _worker_env(SimpleNamespace(profile_id=str(home)))
+    finally:
+        secret_scope.set_multiplex_active(False)
+    assert worker is not None and _pick(worker) == KEPT

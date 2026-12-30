@@ -161,6 +161,35 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
     assert supported == {"win32-arm64": False, "darwin-x64": False, "linux-x64": True}
 
 
+def test_an_update_keeps_whisper_only_for_a_home_that_uses_it(tmp_path, monkeypatch):
+    """Every voice user's environment holds faster-whisper, the old default engine. TinyASR replaced it, so the
+    update carries it over for a chosen Whisper model or a plugin that imports it, and drops it for the rest."""
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "captions"
+    plugin.mkdir(parents=True)
+    monkeypatch.setattr("pm.plugins_state.dependency_homes", lambda: [home])
+    config, code = home / "config.yaml", plugin / "tools.py"
+    held = ["edge-tts", "whisper"]
+
+    config.write_text("_config_version: 66\nstt:\n  local:\n    model: base\n", encoding="utf-8")
+    code.write_text("import json\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == ["edge-tts"]
+
+    code.write_text("def run():\n    from faster_whisper import WhisperModel\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == held
+
+    code.unlink()
+    config.write_text("_config_version: 66\nstt:\n  local:\n    model: small\n", encoding="utf-8")
+    assert extras._without_unused_whisper(held) == held
+
+
+def test_plugins_can_still_ask_for_whisper_by_its_former_name(monkeypatch):
+    asked = []
+    monkeypatch.setattr(extras, "available", lambda extra: asked.append(extra) or True)
+    extras.ensure_import("stt-whisper")
+    assert asked == ["whisper"]
+
+
 def test_faster_whisper_carriers_pin_av_below_pyav19():
     """faster-whisper 1.2.1 passes ``metadata_errors`` to ``av.open()``, a kwarg
     PyAV 19 removed, so the pair fails every local transcription with a TypeError

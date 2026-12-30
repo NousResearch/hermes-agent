@@ -1105,8 +1105,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "echo_transcripts": True,
         # No seeded "provider" (stored = explicit pick; unset = local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
-        # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
-        # TinyASR detects the language itself: only a value other than "en" pins it.
+        # overrides it; "en" because Whisper misreads short clips (TinyASR detects anyway); "" = auto; "es", ...
         "language": "en",
         "streaming": False,  # live partial text while speaking (openai/xai/elevenlabs); failure = file path
         # Pre-upload ffmpeg silence trim (local whisper uses VAD); failure = raw upload.
@@ -1114,8 +1113,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cloud_trim_threshold_db": -40,  # quieter than this counts as silence
         "cloud_trim_keep_ms": 300,  # how much of each pause survives (natural pacing)
         "local": {
-            # tinyasr (75 languages, detected per clip), or a Whisper size: tiny, base, small, medium, large-v3, turbo
-            "model": "tinyasr",
+            "model": "tinyasr",  # or a Whisper size: tiny, base, small, medium, large-v3, turbo
             "language": "",  # blank = detect (Whisper: inherit stt.language); set "en", "es", ... to force
             "initial_prompt": "",  # names and terms to expect
             # Whisper only, as is everything below. Anti-hallucination (it decodes junk from silence). vad: Silero filter

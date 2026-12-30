@@ -234,7 +234,7 @@ def _local_stt_backend_available() -> bool:
         from speech.transcription.transcriber import _detect_local_backend
 
         return _detect_local_backend() is not None
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a status row never fails on the speech stack
         return False
 
 
@@ -246,7 +246,7 @@ def _local_stt_usable() -> bool:
         from speech.transcription.transcriber import _load_stt_config, _local_stt_installable
 
         return _local_stt_installable(_load_stt_config())
-    except Exception:
+    except Exception:  # health: allow BLE001 -- a status row never fails on the speech stack
         return False
 
 

@@ -144,6 +144,11 @@ def _resolve_preset_cached(preset_name: str) -> tuple[dict[str, Any], Any]:
     return preset, moa_raw
 
 
+def aggregator_runtime(preset_name: str) -> dict[str, Any]:
+    """The ``call_llm`` route (provider, model, base_url, api_mode) the preset's aggregator call goes to."""
+    return _slot_runtime(_resolve_preset_cached(preset_name)[0].get("aggregator") or {})
+
+
 _runtime_cache_lock = threading.Lock()
 _runtime_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 

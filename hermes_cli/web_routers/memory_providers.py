@@ -26,15 +26,16 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
     config_write_allowed_or_409, env_write_allowed_or_409, scoped_to_thread,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from plugins.memory.config_schema import (
-    STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, get_provider_config_schema,
+    STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, ProviderTurnedOffError, get_provider_config_schema,
 )
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_discover_memory_provider_statuses = late("_discover_memory_provider_statuses", "hermes_cli.web_server_memory")
+_named_memory_provider_status = late("_named_memory_provider_status", "hermes_cli.web_server_memory")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
 save_config = late("save_config", "hermes_cli.config")
@@ -135,6 +136,15 @@ def _provider_instance(provider: ProviderConfigSchema):
         detail = parked_provider_notice(provider.name) or f"Memory provider {provider.name} could not be loaded; see the logs"
         raise HTTPException(status_code=503, detail=detail)
     return instance
+
+
+def _declared_schema(name: str) -> Optional[ProviderConfigSchema]:
+    """The provider's ``CONFIG_SCHEMA``, None when it declares no panel; 503 with the way back on when the
+    provider is turned off."""
+    try:
+        return get_provider_config_schema(name)
+    except ProviderTurnedOffError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -> list:
@@ -400,8 +410,7 @@ def _install_memory_provider_setup(name: str) -> dict[str, Any]:
     if not results:
         results.append(_command_result(kind="setup", name=name, status="no_declared_steps"))
     ok = all(result["status"] != "failed" for result in results)
-    statuses = {row["name"]: row for row in _discover_memory_provider_statuses()}
-    return {"ok": ok, "provider": name, "results": results, "status": statuses.get(name)}
+    return {"ok": ok, "provider": name, "results": results, "status": _named_memory_provider_status(name)}
 
 
 # ── Legacy provider surface (provider.config_schema()) ────────────────────────
@@ -519,7 +528,7 @@ async def get_memory_provider_config(name: str, surface: Optional[str] = None, p
         # Undeclared providers (e.g. builtin) have no config surface; an
         # empty schema makes the generic panel render nothing.
         if surface == "declared":
-            declared = get_provider_config_schema(name)
+            declared = _declared_schema(name)
             if declared is None:
                 return {"name": name, "label": name, "docs_url": "", "fields": []}
             return _declared_provider_payload(declared)
@@ -549,7 +558,7 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
             raise _unknown_provider(name)
         if provider is not None and body.values:
             with _value_errors_as_http("Failed to persist memory provider setup values for %s", name,
-                                       passthrough_http=False):
+                                       passthrough_http=False), SAVE_GATE.save():
                 _write_memory_provider_config_values(name, provider, body.values)
         _invalidate_plugins_hub_cache()
         return _install_memory_provider_setup(name)
@@ -567,21 +576,28 @@ async def update_memory_provider_config(
     def _run():
         config_write_allowed_or_409(f"save memory provider {name} configuration")
         if surface == "declared":
-            declared = get_provider_config_schema(name)
+            declared = _declared_schema(name)
             if declared is None:
                 raise _unknown_provider(name)
-            _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
+            with SAVE_GATE.save():
+                _update_memory_provider_config(declared, {k: _stringify_submitted(v) for k, v in values.items()})
             _invalidate_plugins_hub_cache()
             return {"ok": True}
         provider = _load_memory_provider(name)
         if provider is None:
+            from plugins.memory import parked_provider_notice
+            if notice := parked_provider_notice(name):
+                raise HTTPException(status_code=503, detail=notice)
             raise _unknown_provider(name)
-        _write_memory_provider_config_values(name, provider, values)
-        _require_memory_provider_ready(name)
-        with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
-            config = load_config()
-            _memory_section(config)["provider"] = name
-            save_config(config)
+        # The settings and the activation are one save to a reader, so the readiness check between them holds
+        # reads up too: each external dependency the provider declares can take its check's 20 s.
+        with SAVE_GATE.save():
+            _write_memory_provider_config_values(name, provider, values)
+            _require_memory_provider_ready(name)
+            with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
+                config = load_config()
+                _memory_section(config)["provider"] = name
+                save_config(config)
         _invalidate_plugins_hub_cache()
         return {"ok": True, "active": name}
 

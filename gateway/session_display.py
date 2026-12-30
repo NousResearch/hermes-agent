@@ -196,7 +196,7 @@ def _native_payload_needs_post_admission_enrichment(native: dict) -> bool:
     event: dict[str, object] = raw_event if isinstance(raw_event, dict) else {}
     if event.get('reply_to_text') and event.get('reply_to_message_id'):
         return True
-    if event.get('channel_context'):
+    if event.get('channel_context') or event.get('attachment_note'):
         return True
     if (native.get('message_type') or event.get('message_type')) in ('voice', 'audio', 'video'):
         return True
@@ -212,6 +212,13 @@ def _native_payload_needs_post_admission_enrichment(native: dict) -> bool:
         if chat_type and chat_type not in ('dm', 'direct', 'private'):
             return True
     return False
+
+
+def _projected_text(text: object) -> str:
+    """A sent text as its bubble shows it: an expanded skill reads as its invocation."""
+    text = text if isinstance(text, str) else ''
+    projected = describe_skill_invocation(text, separator=' ')
+    return projected if isinstance(projected, str) else text
 
 
 def start_user_prompt_payload(row: dict) -> dict:
@@ -234,36 +241,35 @@ def start_user_prompt_payload(row: dict) -> dict:
     out: dict = {}
     if isinstance(submission_id, str) and submission_id:
         out['user_submission_id'] = submission_id
-    # A compiled queue batch can combine automation notices ("[Internal notification, not user
-    # input]") with one or more queued prompts: defer to canonical stored hydration on settle
-    # rather than painting internal scaffolding as a user bubble. Its single stored row joins
-    # every send, so a viewer holding a bubble for one of them must still hydrate (`_batch`).
+    # A deferred prompt re-reads its stored row at settle, but still names the person's words here:
+    # without a prompt on screen the running reply reads as part of the turn before it.
+    # A compiled queue batch joins every send into one stored row, so a viewer holding a bubble for
+    # one of them must still hydrate (`_batch`).
     if row.get('batch_ids'):
         out['user_prompt_deferred'] = True
         out['user_prompt_batch'] = True
-        return out
     # A quoted reply's ``display_v1.reply_to`` is persisted on the stored row and rendered as the
-    # bubble's quote header. The live start frame does not carry it, so defer the send: hydration
-    # then paints the same quote header the transcript shows.
+    # bubble's quote header, which the live start frame does not carry.
     display = payload.get('display_v1')
     if isinstance(display, dict) and display.get('reply_to'):
         out['user_prompt_deferred'] = True
-        return out
     native = payload.get('native_text_v1')
     if isinstance(native, dict) and _native_payload_needs_post_admission_enrichment(native):
         out['user_prompt_deferred'] = True
         return out
-    text = payload.get('text')
-    if text is None:
-        native_event = native.get('event') if isinstance(native, dict) else None
-        text = native_event.get('text', '') if isinstance(native_event, dict) else ''
-    text = text if isinstance(text, str) else ''
-    projected = describe_skill_invocation(text, separator=' ')
-    if isinstance(projected, str):
-        text = projected
+    if row.get('batch_ids'):
+        # The joined ``text`` can hold automation notices and labels ("[Internal notification, not
+        # user input]"); ``goal_reply`` is only the words people sent, in order.
+        text = '\n\n'.join(_projected_text(sent) for _, sent in row.get('goal_reply') or ())
+    else:
+        text = payload.get('text')
+        if text is None:
+            native_event = native.get('event') if isinstance(native, dict) else None
+            text = native_event.get('text', '') if isinstance(native_event, dict) else ''
+        text = _projected_text(text)
     refs = _media_refs_from_payload(payload)
     if not text.strip() and not refs:
-        return {}
+        return out if out.get('user_prompt_deferred') else {}
     if len(text) > _START_USER_TEXT_LIMIT:
         out['user_prompt_deferred'] = True
         return out
@@ -283,10 +289,7 @@ def tui_start_user_prompt_payload(
     """Same public human-prompt fields for standalone ``tui_gateway`` ``message.start`` frames."""
     if display_kind:
         return {}
-    prompt_text = text if isinstance(text, str) else ''
-    projected = describe_skill_invocation(prompt_text, separator=' ')
-    if isinstance(projected, str):
-        prompt_text = projected
+    prompt_text = _projected_text(text)
     refs = [_attachment_ref_for_path(p) for p in (images or []) if isinstance(p, str) and p.strip()]
     if not prompt_text.strip() and not refs:
         return {}
@@ -298,7 +301,6 @@ def tui_start_user_prompt_payload(
     # bubble's quote header; the live frame does not, so hydrate on settle to match.
     if (display_metadata or {}).get('reply_to'):
         out['user_prompt_deferred'] = True
-        return out
     if len(prompt_text) > _START_USER_TEXT_LIMIT:
         out['user_prompt_deferred'] = True
         return out

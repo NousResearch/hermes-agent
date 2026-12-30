@@ -18,8 +18,7 @@ class HostedControls:
                 or not isinstance(task_id, str) or not task_id):
             raise AuthorityRefusal('invalid_params')
         gateway, epoch = self._owned_authority(room_id)
-        task = next((t for t in tasks.list_tasks(self.store, placement=self.placement, room_id=room_id)
-                     if t['identity'].task_id == task_id), None)
+        task = tasks.task_by_id(self.store, placement=self.placement, room_id=room_id, task_id=task_id)
         if (task is None or task['execution_generation'] != execution_generation
                 or task_member_id(task) != member_id):
             raise AuthorityRefusal('stale_generation')

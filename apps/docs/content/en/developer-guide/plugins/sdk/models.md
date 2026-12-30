@@ -691,7 +691,7 @@ parse_reasoning_effort(effort) -> dict | None
 
 ## parse_retry_after_seconds [#parse_retry_after_seconds]
 
-Parse a `Retry-After` value (numeric / HTTP-date) or a headers mapping (both casings tried) into seconds, clamped at 0.0; None when absent / unparseable.
+Parse a `Retry-After` value (numeric / HTTP-date) or a headers mapping (both casings tried) into seconds, clamped at 0.0; None when absent / unparseable. A mapping's `retry-after-ms` wins over `Retry-After`, matching the OpenAI SDK whose own retries Hermes disables (Azure sends it); under a second it counts as 1 s, the least `Retry-After` can ask for, so a 20 ms hint cannot spend every retry at once.
 
 `from hermes_sdk.models import parse_retry_after_seconds`
 

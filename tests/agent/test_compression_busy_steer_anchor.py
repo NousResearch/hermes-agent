@@ -10,11 +10,11 @@ request.
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSION_CONTINUATION_USER_CONTENT,
     SUMMARY_PREFIX,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _compressed_has_busy_steer,
     _ensure_compressed_has_user_turn,
 )

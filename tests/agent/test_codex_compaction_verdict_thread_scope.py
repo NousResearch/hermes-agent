@@ -14,12 +14,12 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine.contract import ContextEngine
 
 
 def _armed_compressor() -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(model="test-model", quiet_mode=True)
     compressor.awaiting_real_usage_after_compression = True
     compressor._verify_compaction_cleared_threshold = True

@@ -2,7 +2,7 @@
 
 The bare bracketed truncation idiom those renderers used to compose was imitated
 from replayed context into new durable writes (see #83435/#83714). All elision now
-routes through ``agent.compaction.compression_marker.elide`` / ``elide_middle``; this file pins
+routes through ``agent.compaction.stubs.elide`` / ``elide_middle``; this file pins
 guard parity and that the real renderers emit a guard-visible marker, never the idiom.
 """
 from __future__ import annotations
@@ -10,12 +10,12 @@ from __future__ import annotations
 import json
 import re
 
-from agent.compaction.compression_marker import (
+from agent.compaction.stubs import (
     _COMPRESSION_MARKER_RE,
     elide,
     elide_middle,
 )
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _build_verbatim_user_section,
     _compact_fallback_turn,
@@ -50,6 +50,8 @@ def test_real_renderers_emit_a_guard_visible_marker_never_the_imitable_idiom():
     for name, out in outputs.items():
         assert out and _COMPRESSION_MARKER_RE.search(out), (name, out[-300:] if out else out)
         assert not IMITABLE_MARKER_RE.search(out), (name, out[-300:])
-    # A budget too small for marker + content skips the straddler instead of a marker-only quote.
+    # A budget too small for marker + content skips the straddler instead of a marker-only quote. The oldest
+    # message (the opening brief) has its room reserved first, so it is one character here.
     fills_budget = [{"role": "user", "content": "u" * 3_998}] * 6  # 23,988 of the 24,000 budget
-    assert "chars omitted" not in _build_verbatim_user_section([{"role": "user", "content": "v" * 500}, *fills_budget])
+    opening = {"role": "user", "content": "o"}
+    assert "chars omitted" not in _build_verbatim_user_section([opening, {"role": "user", "content": "v" * 500}, *fills_budget])

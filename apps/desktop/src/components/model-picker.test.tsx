@@ -115,6 +115,15 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('shows the selected route when the last response used a fallback', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    ...OPTIONS,
+    serving_fallback: { model: 'Hermes-4.5', provider: 'nous' }
+  })
+  renderPicker({ currentModel: 'Hermes-4.5', currentProvider: 'nous', sessionId: 's' })
+  expect(await screen.findByText(/Qwen3\.6-27B-UD-Q4_K_XL · llamacpp/)).toBeTruthy()
+})
+
 it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
   vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
   const onOpenChange = vi.fn()
@@ -782,6 +791,24 @@ describe('ModelPickerDialog search ranking', () => {
     })
   })
 
+  // The ranker took each query letter at its first occurrence, so `opus` and
+  // `opus55` were scattered over `anthropic`/`claude` and Sonnet came first.
+  it.each(['opus', 'opus55'])('puts the model named by %s first', async query => {
+    const catalog = ['qwen/qwen3-coder-plus', 'cohere/command-a-plus', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5']
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'qwen/qwen3-coder-plus', currentProvider: 'openrouter' })
+    await screen.findByText('qwen/qwen3-coder-plus')
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } })
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option')[0]?.textContent?.trim()).toBe('anthropic/claude-opus-5.5')
+    })
+  })
+
   // Regression guard: main folded `[-_.]` on both sides (foldIncludes); the
   // shared ranker must too, or a query typed with the "wrong" separator
   // drops every row while the highlighter (which still folds) disagrees.
@@ -832,5 +859,36 @@ describe('Enter with no query', () => {
 
     await waitFor(() => expect(onSelect).toHaveBeenCalled())
     expect(onSelect.mock.calls[0][0]).toMatchObject({ model: 'gemini-test', provider: 'google' })
+  })
+})
+
+describe('opening on a long catalog', () => {
+  it('centers the highlighted model in the list once, after the list arrives', async () => {
+    const catalog = Array.from({ length: 40 }, (_, i) => `model-${i}`)
+
+    // jsdom has no layout: the current row sits at 900 (20 tall), everything else at the top (400 tall).
+    const layout = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const current = this.getAttribute('role') === 'option' && this.textContent === 'model-33'
+
+      return new DOMRect(0, current ? 900 : 0, 100, current ? 20 : 400)
+    })
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'model-33', currentProvider: 'openrouter' })
+
+    const current = await screen.findByRole('option', { name: /model-33/ })
+    const list = current.closest<HTMLElement>('[data-slot="command-list"]')!
+
+    expect(current.getAttribute('aria-selected')).toBe('true')
+    expect(list.scrollTop).toBe(710)
+
+    // Searching re-renders the rows; the user's own scroll position is not taken over again.
+    list.scrollTop = 5
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'model-3' } })
+    await waitFor(() => expect(screen.queryByRole('option', { name: /model-12/ })).toBeNull())
+    expect(list.scrollTop).toBe(5)
+    layout.mockRestore()
   })
 })

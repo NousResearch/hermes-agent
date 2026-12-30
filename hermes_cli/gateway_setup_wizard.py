@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 
 from hermes_cli.gateway_service_owner import separate_service_operations
 
@@ -19,7 +18,7 @@ def _gw():
 
 
 # Built-in per-platform setup config (env vars, instructions, prompts). Telegram, WhatsApp, Email,
-# SMS, etc. live in plugins/platforms/<name>/ and are discovered via the platform registry.
+# etc. live in plugins/platforms/<name>/ and are discovered via the platform registry.
 _PLATFORMS = [
     {
         "key": "mattermost", "label": "Mattermost", "emoji": "💬", "token_var": "MATTERMOST_TOKEN",
@@ -56,11 +55,18 @@ _PLATFORMS = [
 ]
 
 
+def _matrix_unsupported() -> bool:
+    """Hide Matrix exactly where pm refuses its extra: [tool.hermes.extras-platforms] is the one
+    authority for which extra installs where (today: not on Android)."""
+    from pm.extras import extra_supported
+    return not extra_supported("matrix", importable=lambda _anchor: False)
+
+
 def _all_platforms(catalog: bool = False) -> list[dict]:
     """Built-in ``_PLATFORMS`` plus registry plugin platforms (same dict shape, source in
     ``_registry_entry``). Plugins are discovered here (idempotent) so the setup menu works without a
     running gateway; user-installed ones still need ``plugins.enabled`` (untrusted code). Matrix is
-    hidden on Windows: python-olm has no wheel or native build (use WSL). ``catalog`` (the pick menus)
+    hidden where its extra cannot install (``_matrix_unsupported``). ``catalog`` (the pick menus)
     appends the catalog platforms nothing loaded provides yet (``_catalog_platform``): picking one
     installs it first. Status summaries leave it off: a row that is not installed is no progress."""
     try:
@@ -69,7 +75,7 @@ def _all_platforms(catalog: bool = False) -> list[dict]:
     except Exception as e:
         _gw().logger.debug("plugin discovery failed during platform enumeration: %s", e)
 
-    hide_matrix = sys.platform == "win32"
+    hide_matrix = _matrix_unsupported()
     platforms = [dict(p) for p in _gw()._PLATFORMS if not (hide_matrix and p.get("key") == "matrix")]
     by_key = {p["key"]: p for p in platforms}
 

@@ -14,7 +14,7 @@ from agent.auxiliary_task_config import (
     _get_auxiliary_task_config,
     authoritative_auxiliary_task,
 )
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 
 CONFLICTING_COMPRESSION = {
@@ -78,7 +78,7 @@ def test_authoritative_task_strips_only_destination_fields():
 
 
 def test_truncated_aux_summary_retries_on_complete_main_route():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="main-model",
             provider="openrouter",
@@ -98,7 +98,7 @@ def test_truncated_aux_summary_retries_on_complete_main_route():
             route_info.update(provider="google", model="aux-model")
         return _response("partial summary", finish_reason="length")
 
-    with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
         result = compressor._generate_summary(_messages())
 
     assert result is not None and "complete summary via main model" in result

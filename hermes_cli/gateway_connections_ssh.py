@@ -3,7 +3,8 @@
 Server-side port of Desktop's SSH attach path (``apps/desktop/electron/ssh-connection.ts`` +
 ``remote-lifecycle.ts``). ``ensure_tunnel`` opens (or reuses) a ControlMaster to the registry
 entry's host, starts or attaches a provably-owned ``serve --isolated`` there and forwards a
-127.0.0.1-only local port to it. Linux/macOS on both ends.
+127.0.0.1-only local port to it. The remote is Linux/macOS; a Windows gateway has no ControlMaster and
+uses ``gateway_connections_ssh_nomux``.
 
 Ownership is scoped to THIS gateway's connections store, not to a Desktop install: two clients
 sharing one remote never reap each other's serve. The serve's session token lives in process memory
@@ -14,15 +15,18 @@ and spawns anew.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
+import sys
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from hermes_cli.gateway_connections_normalize import ConnectionStoreBusy
 from hermes_cli.gateway_connections_ssh_remote import (
     DEFAULT_READY_TIMEOUT_S,
     ConnectDeps,
@@ -38,11 +42,14 @@ from hermes_cli.gateway_connections_ssh_transport import (
     build_exec_args,
     control_socket_path,
     default_control_dir,
-    login_shell_quote,
     pick_local_port,
     resolve_ssh_binary,
 )
+from hermes_cli.machine_notes import HERMES_PRESENCE_SH, hermes_presence, note_hermes
+from terminal_backends.remote_common import login_shell_quote
 from utils.atomic_rename import publish_file_exclusive
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["SshReachError", "SshTarget", "close_all", "disconnect", "ensure_tunnel", "tunnel_status"]
 
@@ -153,6 +160,24 @@ def _probe_reuse_proof(base_url: str, token: str, spawn_nonce: str) -> str:
     return classify_ssh_reuse_proof(response.json(), spawn_nonce)
 
 
+def _has_mux() -> bool:
+    return sys.platform != "win32"
+
+
+def _open_connection(connection: dict, root: Path, oid: str) -> SshConnection:
+    ssh_binary = resolve_ssh_binary()
+    if _has_mux():
+        ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
+    else:
+        from hermes_cli.gateway_connections_ssh_nomux import NoMuxSshConnection
+        ssh = NoMuxSshConnection(SshEndpoint(
+            host=str(connection.get("host") or ""), user=str(connection.get("user") or ""),
+            port=int(connection.get("port") or 22), key_path=str(connection.get("keyPath") or "")),
+            ssh_binary=ssh_binary)
+    ssh.open()
+    return ssh
+
+
 def _endpoint(connection: dict, root: Path, oid: str) -> SshEndpoint:
     host, user = str(connection.get("host") or ""), str(connection.get("user") or "")
     port = int(connection.get("port") or 22)
@@ -214,12 +239,9 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
 
 
 def _bootstrap(connection: dict, root: Path, previous: _Tunnel | None) -> SshTarget:
-    # Check platform/binary support before _endpoint() computes a POSIX control dir (os.getuid()).
-    ssh_binary = resolve_ssh_binary()
     connection_id = str(connection["id"])
     oid = ownership_id(root, connection_id)
-    ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
-    ssh.open()
+    ssh = _open_connection(connection, root, oid)
     reuse_token = previous.connected.token if previous else ""
     try:
         connected = connect(ConnectDeps(
@@ -227,12 +249,26 @@ def _bootstrap(connection: dict, root: Path, previous: _Tunnel | None) -> SshTar
             probe_reuse_proof=_probe_reuse_proof, profile=str(connection.get("remoteProfile") or ""),
             remote_hermes_path=str(connection.get("remoteHermesPath") or ""), reuse_token=reuse_token,
             ready_timeout_s=DEFAULT_READY_TIMEOUT_S))
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, SshReachError) and exc.kind == "hermes-not-found":
+            _note_hermes(connection, root, ssh)
         ssh.close()
         raise
+    if connection.get("agentToolsOnly"):
+        _note_hermes(connection, root, ssh)
     tunnel = _Tunnel(ssh, oid, connected, str(connection.get("host") or ""), _fingerprint(connection))
     _tunnels[connection_id] = tunnel
     return _target(tunnel)
+
+
+def _note_hermes(connection: dict, root: Path, ssh: SshConnection) -> None:
+    """Settle, in one answer, whether the machine has Hermes; an unsettled one keeps its note."""
+    try:
+        present = hermes_presence(ssh.exec(HERMES_PRESENCE_SH).strip().splitlines()[-1:])
+        if present is not None:
+            note_hermes(connection, root, present)
+    except (SshReachError, ConnectionStoreBusy, OSError) as exc:
+        logger.warning("Could not note whether SSH machine %r has Hermes: %s", connection["id"], exc)
 
 
 def disconnect(connection_id: str) -> bool:

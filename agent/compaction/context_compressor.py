@@ -20,7 +20,7 @@ from agent.compaction.stubs import (
     tool_calls_by_result_index,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
-from agent.compaction.attachments import archive_summary_files, file_message_budget, offload_file_previews
+from agent.compaction.attachments import archive_summary_files, file_message_budget, offload_only, shed_retained_previews
 from agent.auxiliary_client import call_llm
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.protocols import CooldownReader, class_provides
@@ -1639,12 +1639,7 @@ class ContextCompressor(
         self.compression_count += 1
         # Historical base64 media can wedge every later request on the provider body limit (#9434).
         compressed = _strip_historical_media(strip_stale_audio_and_video(compressed, spared=spared), spared=spared)
-
-        # Only shed retained previews when ordinary compaction did not reclaim enough space.
-        if projected := offload_file_previews(compressed, file_budget, self._session_id):
-            compressed = projected
-            if self._active_compression_telemetry is not None:
-                self._active_compression_telemetry["file_previews_archived"] = True
+        compressed = shed_retained_previews(self, compressed, file_budget)
         return self._finish_rewrite(compressed, messages, n_messages, pruned_count)
 
     def _finish_rewrite(self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
@@ -1666,8 +1661,6 @@ class ContextCompressor(
             logger.info("Pruned stale replay items from %d assistant message(s) during compaction", _pruned_replay)
         self._record_compression_effect(n_messages, compressed, pre_estimate, pruned_count, _pruned_replay)
         self._last_compression_made_progress = True
-        if offloaded and self._active_compression_telemetry is not None:
-            self._active_compression_telemetry.update(method="file_offload", file_previews_archived=True)
 
         # Return freed pages to the OS (#70782). A failed trim must never fail compaction.
         try:
@@ -1697,12 +1690,9 @@ class ContextCompressor(
         n_messages = len(messages)
         min_for_compress = self._protect_head_size(messages) + 4
         budget = file_message_budget(messages, self.threshold_tokens, current_tokens)
-        # Even an empty summary cannot shrink an oversized user turn. Keep every row in this pass.
-        if not (focus_topic or fresh_summary) and (projected := offload_file_previews(
-            messages, budget, self._session_id, can_summarize=n_messages > min_for_compress, retain_all=True,
-        )):
-            self.compression_count += 1
-            return self._finish_rewrite(projected, messages, n_messages, 0, offloaded=True)
+        if offloaded := offload_only(self, messages, None if focus_topic or fresh_summary else budget, n_messages,
+                                     can_summarize=n_messages > min_for_compress):
+            return offloaded
         if n_messages <= min_for_compress:
             self._structural_no_op_result(
                 telemetry, "insufficient_messages", f"only {n_messages} messages (need > {min_for_compress})", n_messages)
@@ -1716,9 +1706,8 @@ class ContextCompressor(
             logger.info("Pre-compression: pruned %d old tool result(s)", pruned_count)
         n_messages = len(messages)
         if compress_start >= compress_end:
-            if projected := offload_file_previews(canonical_messages, budget, self._session_id, retain_all=True):
-                self.compression_count += 1
-                return self._finish_rewrite(projected, canonical_messages, n_messages, 0, offloaded=True)
+            if offloaded := offload_only(self, canonical_messages, budget, n_messages):
+                return offloaded
             self._record_compression_regions(
                 head_messages=messages[:compress_start], middle_messages=[], tail_messages=messages[compress_end:],
             )
@@ -1759,9 +1748,7 @@ class ContextCompressor(
         )
         if summary is None:
             return canonical_messages
-        # The summarizer saw the originals. Preserve a recovery path for previews it replaces.
-        if budget is not None:
-            archive_summary_files(plan, compress_start, compress_end, self._session_id, telemetry)
+        archive_summary_files(plan, compress_start, compress_end, self._session_id, telemetry, budget=budget)
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
         return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count, budget)

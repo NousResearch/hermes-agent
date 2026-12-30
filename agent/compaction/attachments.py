@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent.compaction.assembly import _COMPACTION_TAIL_MARKER
 from agent.compaction.stubs import signed_replay_span
@@ -13,6 +13,9 @@ from agent.context_references import (
 )
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 from session_rules.turns import _strip_context_summary_handoff_message, drop_stale_api_content
+
+if TYPE_CHECKING:
+    from agent.compaction.context_compressor import ContextCompressor
 
 _FOOTER = "\n\n--- Attached Context ---\n\n"
 _NEXT_BLOCK = re.compile(r"\n\n(?=📄 @file:|📎 @|📁 @folder:|🌐 @url:|🧾 git |📌 @)")
@@ -40,7 +43,7 @@ class _Preview:
             return None
         if saved is None:
             return None
-        pointer = (f"📎 {self.ref} ({self.tokens} tokens) — archived preview. "
+        pointer = (f"📎 {self.ref} ({self.tokens} tokens) — attached text, saved. "
                    f"Read line ranges with offset and limit using read_file on {saved[1]}")
         return saved[0], pointer
 
@@ -234,12 +237,49 @@ def offload_file_previews(
     return result
 
 
+def offload_only(compressor: ContextCompressor, messages: list[dict[str, Any]], budget: int | None, n_messages: int, *,
+                 can_summarize: bool = False) -> list[dict[str, Any]] | None:
+    """The whole pass when moving previews out is enough, else None. Even an empty summary cannot shrink an oversized
+    user turn, so this keeps every row."""
+    projected = offload_file_previews(
+        messages, budget, compressor._session_id, can_summarize=can_summarize, retain_all=True)
+    if not projected:
+        return None
+    compressor.compression_count += 1
+    result = compressor._finish_rewrite(projected, messages, n_messages, 0, offloaded=True)
+    if compressor._active_compression_telemetry is not None:
+        compressor._active_compression_telemetry.update(method="file_offload", file_previews_archived=True)
+    return result
+
+
+def shed_retained_previews(compressor: ContextCompressor, rows: list[dict[str, Any]],
+                           budget: int | None) -> list[dict[str, Any]]:
+    """Only shed retained previews when ordinary compaction did not reclaim enough space."""
+    projected = offload_file_previews(rows, budget, compressor._session_id)
+    if projected and compressor._active_compression_telemetry is not None:
+        compressor._active_compression_telemetry["file_previews_archived"] = True
+    return projected or rows
+
+
+def warn_previews_archived(agent: Any, *, compacted: bool) -> None:
+    """Tell the user once per compaction that attached text moved to a saved copy."""
+    from agent.compaction.ui.telemetry import CompressionTelemetryMixin
+
+    compressor = agent.context_compressor
+    if (compacted and isinstance(compressor, CompressionTelemetryMixin)
+            and (compressor._active_compression_telemetry or {}).get("file_previews_archived")):
+        agent._emit_warning("The text of large @file attachments was saved during compression. The agent can use read_file "
+                            "on the saved text, or you can reattach the files with @file.")
+
+
 def archive_summary_files(rows: list[dict[str, Any]], start: int, end: int, session_id: str,
-                          telemetry: dict[str, Any]) -> None:
+                          telemetry: dict[str, Any], *, budget: int | None) -> None:
     """After summarization, give the existing archive list a pointer for each replaced preview.
 
     A preview that cannot be read back or saved is summarized like any other text: refusing the compaction
     would refuse it on every later pass too, and block the chat for good."""
+    if budget is None:  # no attachment in this chat
+        return
     changes: _Changes = {}
     frozen = signed_replay_span(rows)
     for i in range(start, end):

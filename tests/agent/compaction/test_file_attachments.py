@@ -45,8 +45,29 @@ def test_a_chat_with_a_huge_attachment_shrinks_below_the_trigger(tmp_path, monke
     assert "large file content" not in str(reduced)
     if case not in ("only-row", "newest-row"):
         return
-    # The request stays as asked, with a pointer to a byte-exact copy instead of the body.
+    # The request stays as asked, with a pointer to a copy of the attached text instead of the body.
     kept = next(row for row in reduced if ask in str(row["content"]))
     assert "short note" in kept["content"] and kept["api_content"] == kept["content"] + _SUFFIX
     copies = (Path(os.environ["HERMES_HOME"]) / "cache" / "pruned").glob("*")
     assert any(copy.name in kept["content"] and copy.read_bytes() == _BODY.encode() for copy in copies)
+
+
+def test_a_saved_attachment_is_never_called_an_exact_original(tmp_path):
+    """What is saved is the attached text: a byte order mark is gone and line endings are LF."""
+    from tools.results import strip_archive_list
+
+    (tmp_path / "report.csv").write_bytes(b"\xef\xbb\xbf" + b"id,name\r\n" * 3_000)
+    text = preprocess_context_references("Sum up @file:report.csv", cwd=tmp_path, context_length=1_000_000).message
+    engine = ContextCompressor(model="offline", config_context_length=32_000, threshold_tokens_cap=12_000,
+                               quiet_mode=True, protect_first_n=0)
+    engine._generate_summary = lambda *a, **kw: "Summary of previous work."
+    chat = [row for n in range(24) for row in (
+        {"role": "assistant", "content": "OK"}, {"role": "user", "content": f"Question {n} " + "word " * 400})]
+    reduced = str(engine.compress([{"role": "user", "content": text}, *chat]))
+
+    [copy] = (Path(os.environ["HERMES_HOME"]) / "cache" / "pruned").glob("*")
+    assert copy.read_bytes() == b"id,name\n" * 3_000
+    assert copy.name in reduced and "exact" not in reduced
+    # A list stored under the earlier heading is still recognized, so lists never stack up.
+    old = "Archived tool output (exact originals; read_file a path to recover one):\n- ~/.hermes/cache/pruned/a.txt"
+    assert strip_archive_list("Summary.\n\n" + old) == "Summary."

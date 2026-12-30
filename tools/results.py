@@ -831,7 +831,8 @@ def archive_compaction_drops(
     return archive_pruned_originals(messages, dropped, session_id)
 
 
-ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
+ARCHIVE_LIST_HEADING = "Archived tool output and attached text (read_file a path to recover one):"
+_OLD_ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"  # in stored summaries
 # Hard cap on one appended list (heading and overflow line included). A tool-heavy window can replace
 # hundreds of results; listing every path grew committed summaries to 40-75KB of file names.
 ARCHIVE_LIST_MAX_CHARS = 4_000
@@ -839,7 +840,7 @@ _ARCHIVE_LIST_OVERFLOW = "- ... {count:,} older archived output(s) not listed; t
 # Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines,
 # then at most one overflow line.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
-    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
+    rf"\n*(?:{re.escape(ARCHIVE_LIST_HEADING)}|{re.escape(_OLD_ARCHIVE_LIST_HEADING)})" + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
     + r"(?:\n" + re.escape(_ARCHIVE_LIST_OVERFLOW.split("{", 1)[0]) + r"\d[\d,]* older archived output\(s\) not listed"
     + r"[^\n]*)?(?=\n|$)")
 
@@ -848,7 +849,8 @@ def strip_archive_list(summary: str) -> str:
     """*summary* without the archive list block(s) a compaction appended (a summary written before lists
     stopped re-stacking can carry several). Only the generated shape matches, so a quoted heading in summary
     text survives. The lists stay on the stored rows the retention sweep reads."""
-    return _ARCHIVE_LIST_BLOCK_RE.sub("", summary).rstrip() if ARCHIVE_LIST_HEADING in summary else summary
+    listed = ARCHIVE_LIST_HEADING in summary or _OLD_ARCHIVE_LIST_HEADING in summary
+    return _ARCHIVE_LIST_BLOCK_RE.sub("", summary).rstrip() if listed else summary
 
 
 def _row_text(row: Any) -> str:

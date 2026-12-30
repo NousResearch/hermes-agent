@@ -792,3 +792,18 @@ def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite
     srv.connect(held)  # its first read is the rewritten record; it signs in again
     assert srv.token_posts == [("https://as1.example.com", "configured", True)] * 2
     assert HermesTokenStorage("coerced").configured_client_issuer("configured") == "https://as1.example.com"
+
+
+def test_a_new_client_secret_keeps_the_sign_in_and_a_new_client_id_drops_it(hermes_home, monkeypatch) -> None:
+    """The provider rotates the secret of the configured client. A refresh token belongs to the client it was
+    issued to, not to the secret, so the stored one renews with the new secret and no browser opens."""
+    srv = _MovingAuthServer(hermes_home, monkeypatch)
+    srv.refresh_tokens = True
+    srv.connect()
+    srv.expire_tokens()
+    srv.configured_secret = srv.SECRET = "rotated"
+    srv.connect()
+    assert srv.grants == ["authorization_code", "refresh_token"]
+    assert srv.token_posts[-1] == ("https://as1.example.com", "configured", True)  # with the new secret
+    srv.provider(client_id="another-client")
+    assert not HermesTokenStorage(srv.name)._tokens_path().exists()

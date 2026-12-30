@@ -19,6 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, Optional
 from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, setup_platforms, version_info
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
@@ -32,7 +33,7 @@ if os.name == "posix":
 PROJECT_ROOT = Path(_startup_fast.project_root_str())
 
 from gateway.config import coerce_systemd_watchdog_seconds, load_gateway_config
-from gateway.status import terminate_pid
+from gateway.status import TRANSIENT_EXIT_AFTER, TRANSIENT_EXIT_CAP_S, terminate_pid
 from agent.deadline import poll_until
 from utils.env import env_var_enabled
 from gateway.restart import (
@@ -4120,7 +4121,13 @@ def _attach_to_host_gateway_or_guard(force: bool = False, replace: bool = False)
     if force:
         return
     try:
-        from gateway.host_attach import ATTACH, REFUSE, REPLACE_HOST, decide
+        from gateway.host_attach import (
+            ATTACH,
+            REFUSE,
+            REPLACE_HOST,
+            _backoff_transient_host_attach,
+            decide,
+        )
         decision = decide(get_hermes_home(), replace=replace)
     except Exception:
         logger.debug("Host gateway attach probe failed", exc_info=True)
@@ -4135,9 +4142,14 @@ def _attach_to_host_gateway_or_guard(force: bool = False, replace: bool = False)
             # mapped to a clean exit and the unit is parked. The profile's own logs (errors.log,
             # WARNING+) are where a parked fleet is diagnosed, so name the verdict and the remedy there.
             logger.warning("gateway run refused (exit %d): %s", code, decision.message)
+            if code == GATEWAY_SERVICE_RESTART_EXIT_CODE:
+                _backoff_transient_host_attach()
             sys.exit(code)
         if _running_under_gateway_supervisor():
-            sys.exit(_host_decision_exit_code(decision))
+            code = _host_decision_exit_code(decision)
+            if code == GATEWAY_SERVICE_RESTART_EXIT_CODE:
+                _backoff_transient_host_attach()
+            sys.exit(code)
         sys.exit(0)
     # No host record (older gateway, unwritable lock dir): the config-derived refusal still applies.
     _guard_named_profile_under_multiplexer(force=force)
@@ -4311,10 +4323,15 @@ def _make_exit_diag():
     return _exit_diag
 
 
-def _respawn_storm_backoff() -> None:
-    """Portable app-level respawn-storm breaker (for supervisors without a floor). Defaults mirror
-    DEFAULT_CONFIG ``gateway.respawn_storm``; HERMES_GATEWAY_MAX_STARTS / HERMES_GATEWAY_START_WINDOW_S
-    override; max_starts <= 0 disables. Never blocks startup."""
+def _respawn_storm_backoff(
+    *,
+    transient_exit: bool = False,
+    transient_after: int = TRANSIENT_EXIT_AFTER,
+    backoff_cap_s: float = TRANSIENT_EXIT_CAP_S,
+    clock: Optional[Callable[[], float]] = None,
+    sleep_fn: Optional[Callable[[float], None]] = None,
+) -> None:
+    """Apply the existing respawn-storm breaker, or its pre-exit transient delay."""
     try:
         from gateway.status import record_start_and_check_storm
         _max_starts = 5
@@ -4339,19 +4356,39 @@ def _respawn_storm_backoff() -> None:
             _win = float(os.environ["HERMES_GATEWAY_START_WINDOW_S"])
         except (KeyError, ValueError):
             pass
-        _storm = record_start_and_check_storm(max_starts=_max_starts, window_s=_win) if _max_starts > 0 else None
-        if _storm is not None:
+        _storm = (
+            record_start_and_check_storm(
+                max_starts=_max_starts,
+                window_s=_win,
+                backoff_cap_s=backoff_cap_s,
+                event="transient_exit" if transient_exit else "start",
+                transient_after=transient_after,
+                clock=clock,
+            )
+            if _max_starts > 0
+            else None
+        )
+        if _storm is None or (transient_exit and _storm.backoff_s <= 0):
+            return
+        if transient_exit:
+            logger.warning(
+                "Gateway host-attach transient exit %d; backing off %.0fs before exit.",
+                _storm.consecutive_transient,
+                _storm.backoff_s,
+            )
+        else:
             logger.warning(
                 "Gateway (re)started %d times in %.0fs — backing off %.0fs to break a respawn storm.",
-                _storm.count, _storm.window_s, _storm.backoff_s,
+                _storm.count,
+                _storm.window_s,
+                _storm.backoff_s,
             )
-            # Tell the startup watchdog the backoff sleep is intentional, not a parked deadlock.
-            try:
-                from hermes_startup_watchdog import kick_startup_watchdog
-                kick_startup_watchdog(extra_s=_storm.backoff_s)
-            except Exception:
-                pass
-            time.sleep(_storm.backoff_s)
+        try:
+            from hermes_startup_watchdog import kick_startup_watchdog
+            kick_startup_watchdog(extra_s=_storm.backoff_s)
+        except Exception:
+            pass
+        (sleep_fn if sleep_fn is not None else time.sleep)(_storm.backoff_s)
     except Exception as _be:
         logger.debug("respawn-storm breaker check failed (non-fatal): %s", _be)
 

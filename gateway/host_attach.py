@@ -425,3 +425,22 @@ def decide(our_home: Path, *, replace: bool = False) -> HostAttachDecision:
         return HostAttachDecision(
             REFUSE, _unknown_served_message(gateway, profile), gateway, transient=True)
     return HostAttachDecision(REFUSE, _refuse_message(gateway, profile), gateway)
+
+
+def _backoff_transient_host_attach() -> None:
+    from hermes_cli.gateway import _respawn_storm_backoff
+    _respawn_storm_backoff(transient_exit=True)
+
+
+def refuse_start(decision: HostAttachDecision) -> bool:
+    """Print a ``REFUSE`` verdict and end the start on it: ``False`` when the refusal stands. One
+    that ends by itself (the owner has not published its served set yet) raises ``SystemExit`` with
+    the code every supervisor generated for a gateway retries, the one the CLI guard exits with for
+    the same verdict."""
+    print(decision.message)
+    if decision.transient:
+        _backoff_transient_host_attach()
+        from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
+
+        raise SystemExit(GATEWAY_SERVICE_RESTART_EXIT_CODE)
+    return False

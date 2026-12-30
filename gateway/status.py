@@ -195,40 +195,121 @@ async def flush_runtime_status_async(timeout: float = 2.0) -> bool:
     return await asyncio.to_thread(writer.flush, timeout=max(float(timeout), 0.0))
 
 
+TRANSIENT_EXIT_AFTER = 3
+TRANSIENT_EXIT_BASE_S = 5.0
+TRANSIENT_EXIT_CAP_S = 300.0
+_STORM_EVENT_START = "start"
+_STORM_EVENT_TRANSIENT_EXIT = "transient_exit"
+_STORM_EVENT_SUCCESS = "success"
+_STORM_EVENTS = (_STORM_EVENT_START, _STORM_EVENT_TRANSIENT_EXIT, _STORM_EVENT_SUCCESS)
+
+
 class StormInfo(NamedTuple):
     """Respawn-storm check result: start count, window, and backoff to sleep."""
 
     count: int
     window_s: float
     backoff_s: float
+    consecutive_transient: int = 0
+
+
+def _read_storm_events(path: Path) -> list[tuple[float, str]]:
+    if not path.exists():
+        return []
+    events: list[tuple[float, str]] = []
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            if line.startswith("{"):
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    continue
+                event = record.get("event")
+                if event not in _STORM_EVENTS:
+                    continue
+                events.append((float(record["ts"]), event))
+            else:
+                events.append((float(line), _STORM_EVENT_START))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return events
+
+
+def _storm_event_line(timestamp: float, event: str) -> str:
+    if event == _STORM_EVENT_START:
+        return repr(timestamp)
+    return json.dumps({"event": event, "ts": timestamp}, sort_keys=True)
+
+
+def _transient_exit_backoff(consecutive: int, after: int, cap_s: float) -> float:
+    if consecutive < after:
+        return 0.0
+    cap_s = max(0.0, float(cap_s))
+    try:
+        return min(cap_s, TRANSIENT_EXIT_BASE_S * (2.0 ** (consecutive - after)))
+    except OverflowError:
+        return cap_s
 
 
 def record_start_and_check_storm(
-    max_starts: int = 5, window_s: float = 120.0, *, backoff_cap_s: float = 300.0
+    max_starts: int = 5,
+    window_s: float = 120.0,
+    *,
+    backoff_cap_s: float = TRANSIENT_EXIT_CAP_S,
+    event: str = _STORM_EVENT_START,
+    transient_after: int = TRANSIENT_EXIT_AFTER,
+    clock: Optional[Callable[[], float]] = None,
 ) -> Optional[StormInfo]:
-    """Record this start; :class:`StormInfo` when > ``max_starts`` landed in ``window_s``.
-    Best-effort: a broken ``gateway-starts.log`` ledger is logged and swallowed, never fatal."""
+    """Record a gateway event and return storm backoff when one is due.
+
+    Timestamp-only ledger entries remain valid start events. Transient exits and
+    successful host claims use the same ledger and never create a second tracker.
+    Bookkeeping failures are logged and swallowed, never fatal.
+    """
     try:
+        if event not in _STORM_EVENTS:
+            raise ValueError(f"unknown gateway storm event: {event}")
         path = get_hermes_home() / "gateway-starts.log"
         make_user_dir(path.parent, parents=True, exist_ok=True)
-        now = datetime.now(UTC).timestamp()
-        existing: list[float] = []
-        if path.exists():
-            for line in path.read_text(encoding="utf-8-sig").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    existing.append(float(line))
-                except ValueError:
-                    pass  # corrupt/truncated ledger line — skip, never fatal
-        existing.append(now)
-        recent = [ts for ts in existing if now - ts <= window_s]
-        # Ring-buffer the persisted file so it stays bounded.
-        to_write = existing[-max(max_starts * 4, 40):]
+        now = float(clock() if clock is not None else datetime.now(UTC).timestamp())
+        events = _read_storm_events(path)
+        events.append((now, event))
+        retention = max(max_starts * 4, 40)
+        if any(kind != _STORM_EVENT_START for _, kind in events):
+            retention = max(retention, 256)
+        to_write = events[-retention:]
         tmp = path.with_suffix(".tmp")
-        tmp.write_text("\n".join(repr(ts) for ts in to_write) + "\n", encoding="utf-8")
+        tmp.write_text(
+            "\n".join(_storm_event_line(ts, kind) for ts, kind in to_write) + "\n",
+            encoding="utf-8",
+        )
         os.replace(tmp, path)
+
+        if event == _STORM_EVENT_SUCCESS:
+            return None
+        recent = [
+            ts
+            for ts, kind in events
+            if kind == _STORM_EVENT_START and now - ts <= window_s
+        ]
+        if event == _STORM_EVENT_TRANSIENT_EXIT:
+            consecutive = 0
+            for _, kind in reversed(events):
+                if kind == _STORM_EVENT_SUCCESS:
+                    break
+                if kind == _STORM_EVENT_TRANSIENT_EXIT:
+                    consecutive += 1
+            backoff = _transient_exit_backoff(
+                consecutive, max(1, int(transient_after)), backoff_cap_s
+            )
+            return StormInfo(
+                count=len(recent),
+                window_s=window_s,
+                backoff_s=backoff,
+                consecutive_transient=consecutive,
+            )
         if len(recent) <= max_starts:
             return None
         backoff = min(backoff_cap_s, 5.0 * (2 ** min(len(recent) - max_starts, 6)))

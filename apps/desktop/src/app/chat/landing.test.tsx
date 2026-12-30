@@ -157,10 +157,7 @@ it('lays the newcomer’s greeting above the redesign landing', () => {
   $shellChoice.set(true)
   $guidanceLedger.set({ renameSplash: 'not_applicable' })
 
-  const { result } = renderHook(() => useComposerLanding(true, true, 'main', true))
-  const around = result.current.around
-
-  const { container } = render(<>{around?.above}</>)
+  const { container } = render(<LandingHarness />)
 
   expect(container.querySelector('.discovery-landing-greeting')).toBeTruthy()
 })
@@ -175,8 +172,7 @@ it('introduces the draft owner, even when another machine has the same profile',
   ])
   setPortalAgentAvatar('desk', { index: 71 }, 'lab')
   $newChatRoute.set({ connectionId: 'lab', profile: 'desk' })
-  const { result } = renderHook(() => useComposerLanding(true, true, 'main', true))
-  const { container, getByRole, getByText } = render(<>{result.current.around?.above}</>)
+  const { container, getByRole, getByText } = render(<LandingHarness />)
   const heading = () => getByRole('heading', { level: 1 }).textContent
 
   expect(heading()).toBe('Research Desk')
@@ -224,22 +220,22 @@ function useEmptyRuntime() {
   })
 }
 
-function BelowHarness({ gatewayOpen = true, primary = true }: { gatewayOpen?: boolean; primary?: boolean }) {
+function LandingHarness({ gatewayOpen = true, primary = true }: { gatewayOpen?: boolean; primary?: boolean }) {
   const runtime = useEmptyRuntime()
   const { around } = useComposerLanding(true, primary, 'main', gatewayOpen)
 
-  return <AssistantRuntimeProvider runtime={runtime}>{around?.below}</AssistantRuntimeProvider>
+  return <AssistantRuntimeProvider runtime={runtime}>{around?.above}</AssistantRuntimeProvider>
 }
 
-describe('agent landing starter pills', () => {
+describe('agent landing starters', () => {
   it('shows pills for a Marketplace agent and hides them for default, check-in, sign-up, recalled, split pane, or other machines', () => {
     $shellChoice.set(true)
     setAgentStarters('local', 'coach', COACH_STARTERS)
     setAgentStarters('lab', 'coach', [{ label: 'Lab starter', prompt: 'Run lab probe.' }])
     $newChatRoute.set({ connectionId: 'local', profile: 'coach' })
 
-    const { getByRole, queryByRole, rerender } = render(<BelowHarness />)
-    expect(getByRole('button', { name: 'Weigh two options' }).getAttribute('aria-pressed')).toBe('false')
+    const { getByRole, queryByRole, rerender } = render(<LandingHarness />)
+    expect(getByRole('button', { name: 'Weigh two options' })).toBeTruthy()
     expect(queryByRole('button', { name: 'Lab starter' })).toBeNull()
 
     // Same profile name on another machine shows only that machine's starters.
@@ -248,9 +244,9 @@ describe('agent landing starter pills', () => {
     expect(queryByRole('button', { name: 'Weigh two options' })).toBeNull()
 
     // Split panes (primary=false) render no landing starters.
-    rerender(<BelowHarness primary={false} />)
+    rerender(<LandingHarness primary={false} />)
     expect(queryByRole('button', { name: 'Lab starter' })).toBeNull()
-    rerender(<BelowHarness primary />)
+    rerender(<LandingHarness primary />)
 
     // Default, check-in, sign-up required, and recalled hide starters.
     act(() => $newChatRoute.set({ connectionId: 'local', profile: 'coach' }))
@@ -290,11 +286,11 @@ describe('agent landing starter pills', () => {
     // Ordinary profile with no distribution_name makes zero requests.
     $profiles.set([{ name: 'plain', display_name: 'Plain' }] as never)
     $newChatRoute.set({ connectionId: 'local', profile: 'plain' })
-    const { getByRole, rerender } = render(<BelowHarness gatewayOpen />)
+    const { getByRole, rerender } = render(<LandingHarness gatewayOpen />)
     expect(api).not.toHaveBeenCalled()
 
     // Distribution profile while gateway is closed makes zero requests.
-    rerender(<BelowHarness gatewayOpen={false} />)
+    rerender(<LandingHarness gatewayOpen={false} />)
     act(() => {
       $profiles.set([
         { name: 'coach', distribution_name: 'decision-coach', distribution_source: 'bundled:decision-coach' }
@@ -304,8 +300,8 @@ describe('agent landing starter pills', () => {
     expect(api).not.toHaveBeenCalled()
 
     // Opening gateway triggers a single deduplicated include_entries=false call.
-    rerender(<BelowHarness gatewayOpen />)
-    rerender(<BelowHarness gatewayOpen />)
+    rerender(<LandingHarness gatewayOpen />)
+    rerender(<LandingHarness gatewayOpen />)
     expect(api).toHaveBeenCalledTimes(1)
     expect(api).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -322,7 +318,7 @@ describe('agent landing starter pills', () => {
     expect($agentStarters.get()[agentStartersKey('local', 'coach')]).toEqual(COACH_STARTERS)
   })
 
-  it('loads and replaces drafts in the real ChatBar without auto-sending and protects custom text', async () => {
+  it('fills the empty draft from above the composer, hides once there is one, and never sends or overwrites', async () => {
     $shellChoice.set(true)
     setAgentStarters('local', 'coach', COACH_STARTERS)
     $newChatRoute.set({ connectionId: 'local', profile: 'coach' })
@@ -372,30 +368,27 @@ describe('agent landing starter pills', () => {
     const editor = container.querySelector<HTMLDivElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
     expect(editor).toBeTruthy()
 
-    // Click first starter: populates draft, marks pressed, never submits.
+    const starters = () => queryByRole('group', { name: 'Conversation starters' })
+
+    // The chips sit between the greeting and the composer.
+    expect(starters()!.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    // Picking one fills and focuses the draft, never submits, and takes the chips away.
     fireEvent.click(getByRole('button', { name: 'Weigh two options' }))
     expect(editor.textContent).toBe('Compare role A and role B.')
-    expect(getByRole('button', { name: 'Weigh two options' }).getAttribute('aria-pressed')).toBe('true')
-    expect(getByRole('button', { name: 'Design a small test' }).getAttribute('aria-pressed')).toBe('false')
+    await waitFor(() => expect(editor.ownerDocument.activeElement).toBe(editor))
+    expect(starters()).toBeNull()
     expect(onSubmit).not.toHaveBeenCalled()
 
-    // Click second starter: replaces first cleanly (never concatenates).
-    fireEvent.click(getByRole('button', { name: 'Design a small test' }))
-    expect(editor.textContent).toBe('What could I test this week?')
-    expect(getByRole('button', { name: 'Design a small test' }).getAttribute('aria-pressed')).toBe('true')
-    expect(getByRole('button', { name: 'Weigh two options' }).getAttribute('aria-pressed')).toBe('false')
-    expect(onSubmit).not.toHaveBeenCalled()
-
-    // Typing custom text in the live DOM before the typing debounce flushes refuses overwrite and hides the strip.
-    editor.textContent = 'My own custom question'
-    fireEvent.click(getByRole('button', { name: 'Weigh two options' }))
-    expect(editor.textContent).toBe('My own custom question')
-    expect(queryByRole('group', { name: 'Conversation starters' })).toBeNull()
-
-    // Clearing the composer brings the starter pills back; pre-filled starter marks matching pill pressed.
+    // Clearing the composer brings them back.
     await act(async () => setComposerDraft?.(''))
-    expect(getByRole('group', { name: 'Conversation starters' })).toBeTruthy()
-    await act(async () => setComposerDraft?.('Compare role A and role B.'))
-    expect(getByRole('button', { name: 'Weigh two options' }).getAttribute('aria-pressed')).toBe('true')
+    expect(starters()).toBeTruthy()
+
+    // Text typed before the debounce reaches the runtime is never overwritten, and hides them too.
+    editor.textContent = 'My own custom question'
+    fireEvent.click(getByRole('button', { name: 'Design a small test' }))
+    expect(editor.textContent).toBe('My own custom question')
+    expect(starters()).toBeNull()
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

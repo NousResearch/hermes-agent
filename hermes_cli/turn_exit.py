@@ -3,6 +3,10 @@
 Worker identity is supplied by the caller, not inferred from a daemon's environment.
 """
 
+# An explicitly non-retryable request/data-policy refusal is not a worker crash.
+KANBAN_POLICY_REFUSAL_EXIT_CODE = 79
+
+
 # Provider walls do not spend a Kanban task's retry budget.
 TRANSIENT_PROVIDER_REASONS = frozenset({
     "rate_limit", "upstream_rate_limit", "billing", "overloaded", "server_error", "timeout",
@@ -33,6 +37,10 @@ def turn_exit_code(
         return 0
     if kanban_worker:
         reason = result.get("failure_reason")
+        if result.get("failure_retryable") is False:
+            from agent.error_classifier import POLICY_REFUSAL_REASONS
+            if reason in {item.value for item in POLICY_REFUSAL_REASONS}:
+                return KANBAN_POLICY_REFUSAL_EXIT_CODE
         if reason in transient_reasons:
             from hermes_cli.kanban_db import KANBAN_RATE_LIMIT_EXIT_CODE
             return KANBAN_RATE_LIMIT_EXIT_CODE
@@ -57,3 +65,17 @@ def credential_failure_flags(exc) -> dict:
                     "credentials_terminal": bool(exc.relogin_required)}
         exc = exc.__cause__ or exc.__context__
     return {}
+
+
+def worker_exit_kind(code: int) -> tuple[str, int]:
+    """``(kind, code)`` for a worker's exit code, however it was observed."""
+    from hermes_cli import kanban_db as _kb
+    if code == 0:
+        return ("clean_exit", 0)
+    if code == _kb.KANBAN_RATE_LIMIT_EXIT_CODE:
+        return ("rate_limited", code)
+    if code == _kb.KANBAN_TERMINAL_PROVIDER_EXIT_CODE:
+        return ("terminal_provider", code)
+    if code == KANBAN_POLICY_REFUSAL_EXIT_CODE:
+        return ("provider_refused", code)
+    return ("nonzero_exit", code)

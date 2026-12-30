@@ -109,3 +109,35 @@ def test_respawn_guard_cleared_stamp_lets_operator_retry(kanban_home):
         assert kb.unblock_task(conn, tid)
         assert kb.get_task(conn, tid).status == "ready"
         assert kbd.check_respawn_guard(conn, tid) is None
+
+
+@pytest.mark.parametrize("reason", ["content_policy_blocked", "data_policy_denied", "guardrail_blocked"])
+def test_policy_refused_worker_parks_without_crash_or_replay(kanban_home, monkeypatch, reason):
+    from hermes_cli.turn_exit import turn_exit_code
+
+    result = {"failed": True, "failure_reason": reason, "failure_retryable": False}
+    code = turn_exit_code(result, kanban_worker=True)
+    assert code == 79
+    assert turn_exit_code(result, kanban_worker=False) == 1
+    assert turn_exit_code({**result, "failure_retryable": True}, kanban_worker=True) == 1
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="refused turn", assignee="a", max_retries=5)
+        assert kb.claim_task(conn, tid, claimer=f"{host}:w0") is not None
+        pid = 71031
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (pid, tid))
+        conn.commit()
+        kbd._record_worker_exit(pid, code << 8)
+        assert tid not in kbd.detect_crashed_workers(conn)
+        task = kb.get_task(conn, tid)
+        assert task.status == "blocked"
+        assert task.consecutive_failures == 0
+        assert task.block_kind == "needs_input"
+        assert conn.execute("SELECT COUNT(*) FROM task_events WHERE task_id=? AND kind='provider_refused'",
+                            (tid,)).fetchone()[0] == 1
+        assert conn.execute("SELECT outcome FROM task_runs WHERE task_id=?", (tid,)).fetchone()[0] == "blocked"
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, tid).status == "blocked"
+        assert not kb.claim_task(conn, tid, claimer=f"{host}:w1")

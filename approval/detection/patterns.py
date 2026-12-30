@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.output_options import FIND_GROUP_RE, FIND_NAMES, OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -1857,12 +1857,13 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
 def _output_option_write_findings(command: str):
     """Yield the output-option rule when a command's own output option names a sensitive target:
     `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
+    find_text = FIND_GROUP_RE.sub("_", command)  # same length, so the starts below fit both
     for start, _, word in _iter_shell_command_word_spans(command):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
         if name not in OUTPUT_OPTION_TOOLS:
             continue
         # Redirections stay in (output_options drops sed's): a quoted `sort -t '>'` separator looks the same here.
-        args = (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]
+        args = (_shell_segment_tokens(_shell_command_segment(find_text if name in FIND_NAMES else command, start), 0) or [])[1:]
         for path, is_dir in output_operands(name, args):
             # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
             path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))

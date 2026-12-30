@@ -14,6 +14,7 @@ against the sensitive-target set lives with the other write rules in
 :mod:`approval.detection.patterns`.
 """
 
+import itertools
 import re
 from dataclasses import dataclass, field
 
@@ -105,10 +106,12 @@ _GIT_GRAMMARS = {
 }
 
 _SED_NAMES = frozenset({"sed", "gsed"})
-_FIND_NAMES = frozenset({"find", "gfind"})
+FIND_NAMES = frozenset({"find", "gfind"})
+# `\\(` and `\\)` group find's tests. The detector sees them without the backslash, like a subshell's parentheses.
+FIND_GROUP_RE = re.compile(r"(?<=\s)[()](?=\s)")
 # find's actions that write their report to the file named by the next word.
 _FIND_FILE_ACTIONS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
-OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES | _FIND_NAMES
+OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES | FIND_NAMES
 
 # sed's `w F` / `W F` command (`w F`, `1,2w F`, `/x/w F`) and the `w F` flag of `s` (`s/x/y/gw F`, `s/x/y/wF`). Read by
 # shape, not by parsing the script: the detector sees it with its backslashes stripped, so `s/\\//x/` has no
@@ -221,8 +224,8 @@ def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     if tool in _SED_NAMES:
         scripts = dict.fromkeys(script for reading in _SED_SHORT_OPTIONS_RES for script in _sed_scripts(args, reading))
         return [(path, False) for script in scripts for path in _sed_write_targets(script)]
-    if tool in _FIND_NAMES:
-        return [(path, False) for action, path in zip(args, args[1:]) if action in _FIND_FILE_ACTIONS]
+    if tool in FIND_NAMES:
+        return [(path, False) for action, path in itertools.pairwise(args) if action in _FIND_FILE_ACTIONS]
     grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:
         return []

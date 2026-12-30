@@ -9,6 +9,8 @@ and opens ``mydb``). A call without a login option (``mysqldump -p… app``) is 
 import re
 from collections.abc import Callable, Iterator
 
+from agent.redact_db_url import _is_userinfo_placeholder
+
 _GAP = r"(?:[ \t\"',]|\\\r?\n|\\{3,}+n|\\++[\"'])++"  # between two words, also in JSON or in an argument list
 _CHAR = r"[^\s\"',;|&<>()`\\]"
 _CMD_SUB = r"(?:\$\([^()\n]{1,300}+\)|`[^`\n]{1,300}+`)"
@@ -44,6 +46,10 @@ _RUNS_RE = re.compile(r"[\s\"',\\]++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|a
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
 _NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
+
+
+# What an example writes in place of a password; a scan that refuses files with secrets must accept such a README.
+_EXAMPLE_RE = re.compile(r"(?:your|my)[-_]?(?:password|passwd|pass)|x{3,}", re.IGNORECASE)
 
 
 class _Quotes:
@@ -152,6 +158,8 @@ def _is_password(m: re.Match[str], start: int, end: int, quoted: bool) -> bool:
     if not value.strip(".…*,:?!)]}`\"'\\ -–—/") or value.startswith("«redacted"):
         return False  # the end of a sentence or of a code span, or masked already
     if _NO_PASSWORD_RE.match(value) or (not quoted and re.fullmatch(r",[a-z]*", value)):
+        return False
+    if _is_userinfo_placeholder(value) or _EXAMPLE_RE.fullmatch(value):
         return False
     if m.re is _MYSQL_RE:
         return not _PORT_RE.fullmatch(value)

@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from agent.outbound_files import OutboundFileError, scan_outbound_file
 from agent.redact import redact_for_egress, redact_sensitive_text, redact_terminal_output
 
 S = "Geheim" + "123Test"
@@ -141,6 +142,17 @@ def test_a_password_after_other_quotes_a_substitution_or_a_redirect_is_masked(te
 def test_an_unfinished_quote_ends_with_its_line():
     out = redact_sensitive_text(f"mysql -u root -p'{S}\necho 'done'", force=True)
     assert S not in out and out.endswith("\necho 'done'")
+
+
+def test_a_readme_with_an_example_password_can_be_uploaded(tmp_path):
+    readme = tmp_path / "README.md"
+    examples = "mysql -u root -pPASSWORD\nmysql -u root -pyourpassword db\nmysql -u root -pXXXX\nsshpass -p password ssh host\n"
+    readme.write_text(examples, encoding="utf-8")
+    assert scan_outbound_file(readme).files
+    readme.write_text(f"{examples}mysql -u root -p{S} db\n", encoding="utf-8")
+    with pytest.raises(OutboundFileError) as refused:
+        scan_outbound_file(readme)
+    assert refused.value.code == "FILE_SECRET_DETECTED"
 
 
 def test_an_all_digit_sshpass_password_is_masked():

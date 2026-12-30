@@ -6,6 +6,7 @@ import { $focusedSessionIsTile } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
   $focusedSessionState,
+  $sessionStates,
   requestForOwnedSession,
   writeSessionState
 } from '@/store/session-states'
@@ -36,7 +37,12 @@ export async function setSessionYolo(
   })
 
   const active = result?.value === '1'
+  showSessionYolo(sessionId, active)
 
+  return active
+}
+
+function showSessionYolo(sessionId: string, active: boolean): void {
   // The next transcript update copies the chat's cached value back over `$yoloActive`, so keep it current.
   writeSessionState(sessionId, state => ({ ...state, yolo: active }))
 
@@ -45,8 +51,27 @@ export async function setSessionYolo(
   if ($activeSessionId.get() === sessionId) {
     setYoloActive(active)
   }
+}
 
-  return active
+/**
+ * Read a chat's bypass from its own gateway. A gateway without the push neither tells a second window
+ * about a `/yolo` nor, after a restart, reports a saved one in its snapshot; this read is right on both.
+ * An answer that a newer toggle or event overtook is dropped.
+ */
+export async function syncSessionYolo(requestGateway: GatewayRequester, sessionId: string): Promise<void> {
+  const known = () => $sessionStates.get()[sessionId]?.yolo
+  const before = known()
+
+  const result = await requestForOwnedSession<{ value?: string }>(sessionId, requestGateway, 'config.get', {
+    key: 'yolo',
+    session_id: sessionId
+  })
+
+  const active = result?.value === '1'
+
+  if ((active || result?.value === '0') && known() === before && before !== active) {
+    showSessionYolo(sessionId, active)
+  }
 }
 
 /** The bypass state of the chat in front, which the status bar shows and the ⌘K row flips. A draft

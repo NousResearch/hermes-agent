@@ -34,6 +34,10 @@ def _runner(*, admins=(), group_admins=()):
         }
     )
     manager = MagicMock()
+    # A MagicMock answers every attribute lookup, so authority_invalid would read as truthy and the
+    # dispatcher would refuse before reaching the gate handlers this test is about. Declare the
+    # authority a real manager would hold for a session with no goal.
+    manager.authority_invalid = False
     manager.add_gate.return_value = SimpleNamespace(
         command="touch /tmp/host-in-the-shell",
         max_retries=3,

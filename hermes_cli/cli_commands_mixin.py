@@ -42,8 +42,8 @@ from hermes_cli.browser_connect import (
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
 from hermes_cli.cli_loops_mixin import AutomaticPrompt, queue_slash_turn
-from hermes_cli.cli_stream_mixin import expand_paste_references
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
+from hermes_cli.cli_stream_mixin import expand_paste_references
 
 
 # Output helpers. Slash-command text is user-visible: every literal below is load-bearing.

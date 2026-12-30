@@ -39,7 +39,7 @@ from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin, que
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
-from hermes_cli.cli_stream_mixin import CLIStreamMixin
+from hermes_cli.cli_stream_mixin import CLIStreamMixin, expand_paste_references
 from hermes_cli.cli_stream_output import worker_output
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
@@ -1298,7 +1298,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _run_plugin_slash_command(self, base_cmd: str, user_args: str):
         from hermes_cli import gateway_plugin_commands
-        user_args = self._expand_paste_references(user_args)  # free text here: the command name is already resolved
+        user_args = expand_paste_references(user_args)  # free text here: the command name is already resolved
         answered = gateway_plugin_commands.run(self, base_cmd.lstrip("/"), user_args)
         if answered:
             return answered  # ran beside the plugin's hooks, tools and MCP servers in the gateway, or GONE

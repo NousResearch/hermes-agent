@@ -32,6 +32,22 @@ describe('subagent store', () => {
     expect(item?.summary).toBe('done')
   })
 
+  it('maps route_label into routeLabel, keeps it across later events and roster refreshes', () => {
+    upsertSubagent('s1', { goal: 'routed', status: 'running', subagent_id: 'a1', task_index: 0, route_label: 'stackr' })
+    expect(listFor('s1')[0]?.routeLabel).toBe('stackr')
+
+    // A later live event without route_label must not erase the identity.
+    upsertSubagent('s1', { goal: 'routed', status: 'running', subagent_id: 'a1', task_index: 0, text: 'working' })
+    expect(listFor('s1')[0]?.routeLabel).toBe('stackr')
+
+    // The roster snapshot path (subagent.list) carries the same field.
+    clearSessionSubagents('s1')
+    reconcileSubagentSnapshot('s1', [
+      { goal: 'routed', status: 'running', subagent_id: 'a1', task_index: 0, route_label: 'stackr', started_at: 1_700_000_000 }
+    ])
+    expect(listFor('s1')[0]?.routeLabel).toBe('stackr')
+  })
+
   it('accepts a terminal subagent.complete for an interrupted session, and still drops live progress', () => {
     upsertSubagent('stopped', { goal: 'finishing', status: 'running', subagent_id: 'sa-1', task_index: 0 })
 

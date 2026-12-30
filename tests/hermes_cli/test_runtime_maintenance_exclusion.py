@@ -9,6 +9,7 @@ import threading
 
 from tests.gateway.fixtures.local_recovery_probe import Model, daemon, rpc, websocket
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 def test_restore_refuses_live_authority_without_changing_data(tmp_path):
@@ -30,7 +31,7 @@ def test_restore_refuses_live_authority_without_changing_data(tmp_path):
         'auxiliary': {'title_generation': {'enabled': False}},
         'platform_toolsets': {'cli': []},
     }))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
 
@@ -104,6 +105,7 @@ def test_import_and_startup_exclude_each_other_before_publication(tmp_path, monk
     import zipfile
     from gateway.runtime_ownership import ProfileOwnership
     from hermes_cli import backup
+    from hermes_cli.backup_restore import external_restore_roots
 
     home = tmp_path / 'state'
     home.mkdir(mode=0o700)
@@ -127,14 +129,14 @@ def test_import_and_startup_exclude_each_other_before_publication(tmp_path, monk
 
     def restore():
         with zipfile.ZipFile(archive) as zf:
-            results.append(backup._import_members(zf, zf.namelist(), '', home, 2))
+            results.append(backup._import_members(zf, zf.namelist(), '', home, 2, external=external_restore_roots(False).plan(zf.namelist(), '_external/')))
 
     thread = threading.Thread(target=restore)
     thread.start()
     try:
         assert arrived.wait(20)
         root = Path(__file__).resolve().parents[2]
-        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
         env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(home), PYTHONPATH=str(root))
         contender = subprocess.run([sys.executable, '-c',
             "import logging, runpy; logging.basicConfig(level=logging.INFO); runpy.run_module('gateway.run', run_name='__main__')"], cwd=root, env=env,

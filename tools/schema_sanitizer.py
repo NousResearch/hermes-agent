@@ -8,6 +8,7 @@ Legacy boolean ``required`` flags are removed from schema positions, lifting pro
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import re
 from typing import Any, Callable
@@ -64,28 +65,19 @@ _POINTER_INDEX = re.compile(r"0|[1-9][0-9]*")
 _BAD_POINTER_ESCAPE = re.compile(r"~(?![01])")
 
 
-def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] | None = None) -> Any:
-    """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
-    decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
-    unchanged; sibling keywords are kept, and the referenced schema wins where they conflict."""
-    if not isinstance(schema, dict) or not isinstance(root_schema, dict):
-        return schema
-
+def _local_ref_target(schema: dict, root_schema: Any) -> dict | None:
+    """The node itself that *schema*'s document-local ``$ref`` points at, or None (no ref, remote, dangling)."""
     ref = schema.get("$ref")
     if not isinstance(ref, str) or not ref.startswith("#"):
-        return schema
+        return None
     # A $ref is a URI reference: percent-decode the fragment, then read it as a JSON Pointer.
     pointer = unquote(ref[1:])
     if pointer and not pointer.startswith("/"):
-        return schema  # a plain-name anchor such as "#Address", not a pointer
-    seen = seen_refs or set()
-    if ref in seen:
-        return schema
-
+        return None  # a plain-name anchor such as "#Address", not a pointer
     target: Any = root_schema
     for raw_token in pointer.split("/")[1:]:
         if _BAD_POINTER_ESCAPE.search(raw_token):
-            return schema
+            return None
         token = raw_token.replace("~1", "/").replace("~0", "~")
         if isinstance(target, dict) and token in target:
             target = target[token]
@@ -93,8 +85,19 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
             # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
             target = target[int(token)]
         else:
-            return schema
-    if not isinstance(target, dict):
+            return None
+    return target if isinstance(target, dict) else None
+
+
+def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] | None = None) -> Any:
+    """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
+    decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
+    unchanged; sibling keywords are kept, and the referenced schema wins where they conflict."""
+    if not isinstance(schema, dict) or not isinstance(root_schema, dict):
+        return schema
+    seen = seen_refs or set()
+    target = _local_ref_target(schema, root_schema)
+    if target is None or (ref := schema["$ref"]) in seen:
         return schema
 
     resolved = resolve_local_schema_ref(target, root_schema, seen | {ref})
@@ -107,27 +110,160 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
     return combined
 
 
+_ROOT_COMBINATOR_KEYS = ("allOf", "anyOf", "oneOf")
+_ROOT_COMBINATOR_REF = re.compile(r"#/(?:allOf|anyOf|oneOf)/")
+
+
+def _as_const(sub: Any) -> Any:
+    """A single-value ``enum`` (older pydantic ``Literal``) spelled as the equivalent ``const``."""
+    enum = sub.get("enum") if isinstance(sub, dict) else None
+    if not isinstance(enum, list) or len(enum) != 1 or "const" in sub:
+        return sub
+    return {**{key: value for key, value in sub.items() if key != "enum"}, "const": enum[0]}
+
+
+def _argument_set(variants: dict[str, list], required: list[str]) -> str:
+    """``action="get", id``: one alternative's required names, fixed values inline."""
+    parts = []
+    for name in required:
+        subs = [_as_const(sub) for sub in variants.get(name, ())]
+        fixed = len(subs) == 1 and isinstance(subs[0], dict) and "const" in subs[0]
+        parts.append(f"{name}={json.dumps(subs[0]['const'])}" if fixed else name)
+    return ", ".join(parts)
+
+
+def _collect_arguments(node: Any, root: dict, seen: frozenset[int] = frozenset()
+                       ) -> tuple[dict[str, list], list[str], list[str]]:
+    """``({name: [schema, ...]}, required names, argument sets)`` of an object schema, combinators at
+    any depth included. A name the node declares itself wins over its branches. A name is required
+    when every ``anyOf``/``oneOf`` alternative, or any ``allOf`` part, requires it."""
+    node = resolve_local_schema_ref(node, root)
+    if not isinstance(node, dict):
+        return {}, [], []  # ``true`` accepts anything, so it requires nothing
+    own, needs = node.get("properties"), node.get("required")
+    own = own if isinstance(own, dict) else {}
+    found = {name: [sub] for name, sub in own.items()}
+    required = [name for name in needs if isinstance(name, str)] if isinstance(needs, list) else []
+    sets: list[str] = []
+    for key in _ROOT_COMBINATOR_KEYS:
+        raw = node.get(key)
+        if not isinstance(raw, list) or not raw or id(raw) in seen:  # seen: a recursive union
+            continue
+        # Tool arguments are always an object, so a ``null`` alternative is never taken.
+        branches = [_collect_arguments(branch, root, seen | {id(raw)}) for branch in raw if not _is_null_branch(branch)]
+        for variants, _, _ in branches:
+            for name, subs in variants.items():
+                if name not in own:
+                    known = found.setdefault(name, [])
+                    known.extend(sub for sub in subs if sub not in known)
+        needed = [names for _, names, _ in branches]
+        if key == "allOf":
+            required += [name for names in needed for name in names]
+            sets += [entry for _, _, nested in branches for entry in nested]
+        else:
+            required += [name for name in (needed or [[]])[0] if all(name in names for names in needed)]
+            if all(needed) and any(variants for variants, _, _ in branches):
+                sets += dict.fromkeys(_argument_set(variants, names) for variants, names, _ in branches)
+    return found, list(dict.fromkeys(required)), sets
+
+
+def _ref_as_all_of(node: dict) -> dict:
+    """``$ref`` beside its own ``properties``/``required`` as the equivalent ``allOf``: both apply,
+    while ``resolve_local_schema_ref`` lets the target win. Siblings stay put, so paths still resolve."""
+    if not isinstance(node.get("$ref"), str) or not node.keys() & {"properties", "required"}:
+        return node
+    rest = {key: value for key, value in node.items() if key != "$ref"}
+    parts = rest.get("allOf")
+    return {**rest, "allOf": [*(parts if isinstance(parts, list) else []), {"$ref": node["$ref"]}]}
+
+
+def _move_combinator_refs_to_defs(params: dict, source: dict) -> dict:
+    """Repoint every ``$ref`` into a root combinator (zod-to-json-schema writes a reused sub-schema as
+    ``#/anyOf/0/properties/filter``) at a copy in ``$defs``: the combinator itself is stripped."""
+    names: dict[str, str] = {}
+    defs = dict(params["$defs"]) if isinstance(params.get("$defs"), dict) else {}
+
+    def repoint(node: dict) -> dict:
+        ref = node.get("$ref")
+        if not isinstance(ref, str) or not _ROOT_COMBINATOR_REF.match(ref):
+            return node
+        if ref not in names:
+            target = resolve_local_schema_ref({"$ref": ref}, source)
+            if target.get("$ref") == ref:
+                return node  # dangling in the server's own schema
+            name = sanitize_property_key(ref[2:].replace("/", "_"))
+            while name in defs:
+                name += "_"
+            names[ref], defs[name] = name, {}  # registered first: the target may refer to itself
+            defs[name] = _rewrite(target, repoint)
+        return {**node, "$ref": f"#/$defs/{names[ref]}"}
+
+    defs.update({name: _rewrite(sub, repoint) for name, sub in list(defs.items())})
+    out = {**params, "properties": _rewrite(params["properties"], repoint)}
+    if defs:
+        out["$defs"] = defs
+    return out
+
+
+def lift_root_union_properties(params: Any) -> tuple[Any, list[str]]:
+    """Lift the arguments inside a ROOT ``anyOf``/``oneOf``/``allOf`` into root ``properties``.
+
+    Strict backends reject root combinators, so they are stripped; servers that build a schema from
+    zod's ``z.union``/``discriminatedUnion`` keep every argument inside the branches, and the model
+    saw ``properties: {}``. A name with several schemas becomes an ``anyOf`` (same-typed consts an
+    ``enum``). Returns the schema, combinators still in place, plus one entry per alternative's
+    argument set when they differ. A schema whose branches add no name comes back as is; the input
+    is never mutated."""
+    if not isinstance(params, dict) or not any(key in params for key in _ROOT_COMBINATOR_KEYS):
+        return params, []
+    original, params = params, _rewrite(params, _ref_as_all_of)
+    found, required, sets = _collect_arguments(params, params)
+    own = params.get("properties")
+    own = own if isinstance(own, dict) else {}
+    if not found.keys() - own.keys():
+        return original, []
+    props = {}
+    for name, subs in found.items():
+        if name not in own:  # a direct ref into the union is resolved, so equal schemas merge
+            subs = [resolve_local_schema_ref(sub, params) if isinstance(sub, dict)
+                    and _ROOT_COMBINATOR_REF.match(str(sub.get("$ref"))) else sub for sub in subs]
+            subs = [sub for i, sub in enumerate(subs) if sub not in subs[:i]]
+        props[name] = subs[0] if len(subs) == 1 else collapse_const_unions({"anyOf": [_as_const(s) for s in subs]})
+    lifted = {**params, "properties": props, "required": [name for name in required if name in props]}
+    return _move_combinator_refs_to_defs(lifted, params), sets if len(sets) > 1 else []
+
+
+def _with_branches(schema: Any, root: Any, seen: set[int]) -> list[dict]:
+    """*schema* and every schema in its combinators, ``$ref``s resolved, each once."""
+    if id(schema) in seen:
+        return []
+    seen.add(id(schema))
+    node = resolve_local_schema_ref(schema, root)
+    if not isinstance(node, dict):
+        return []
+    branches = [branch for key in _ROOT_COMBINATOR_KEYS if isinstance(node.get(key), list) for branch in node[key]]
+    return [node, *(sub for branch in branches for sub in _with_branches(branch, root, seen))]
+
+
 def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
-    ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
-    (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through."""
-    root = params_schema if root_schema is None else root_schema
-    params_schema = resolve_local_schema_ref(params_schema, root)
-    props = params_schema.get("properties") if isinstance(params_schema, dict) else None
-    if not isinstance(props, dict) or not isinstance(args, dict):
+    ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s and
+    union branches (the sanitizer renames keys inside both); unknown keys pass through, and so
+    does a key that some branch declares under exactly that name."""
+    if not isinstance(args, (dict, list)):
         return args
+    root = params_schema if root_schema is None else root_schema
+    nodes = _with_branches(params_schema, root, set())
+    if isinstance(args, list):
+        items = {"anyOf": [node["items"] for node in nodes if isinstance(node.get("items"), dict)]}
+        return [unrename_tool_args(items, item, root) for item in args]
+    props: dict[str, list] = {}
+    for node in nodes:
+        for name, sub in node["properties"].items() if isinstance(node.get("properties"), dict) else ():
+            props.setdefault(name, []).append(sub)
     reverse = {v: k for k, v in _rename_property_keys(props, "<unrename>").items()}
-    out = {}
-    for key, value in args.items():
-        orig = reverse.get(key, key)
-        sub = resolve_local_schema_ref(props[orig], root) if isinstance(props.get(orig), dict) else {}
-        if isinstance(value, dict) and sub:
-            value = unrename_tool_args(sub, value, root)
-        elif isinstance(value, list) and isinstance(sub.get("items"), dict):
-            value = [unrename_tool_args(sub["items"], item, root) if isinstance(item, dict) else item
-                     for item in value]
-        out[orig] = value
-    return out
+    return {(orig := reverse.get(key, key)): unrename_tool_args({"anyOf": props.get(orig, [])}, value, root)
+            for key, value in args.items()}
 
 
 def sanitize_tool_schemas(tools: list[dict]) -> list[dict]:
@@ -145,6 +281,10 @@ def _sanitize_single_tool(tool: dict) -> dict:
         fn["parameters"] = _empty_object()
         return out
     name = fn.get("name", "<tool>")
+    params, argument_sets = lift_root_union_properties(params)
+    if argument_sets:  # the strip below drops which arguments go together; say it once here
+        hint = "Argument sets (provide one): " + " | ".join(argument_sets)
+        fn["description"] = f"{fn.get('description') or ''}\n\n{hint}".lstrip()
     top = _sanitize_node(params, path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
@@ -176,9 +316,9 @@ _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
 
 
 def _strip_top_level_combinators(params: dict, *, path: str = "<tool>") -> dict:
-    """Drop combinators from the TOP level only (Codex rejects them there). They are usually
-    conditional-required hints, so validity is unchanged (handlers re-validate); nested ones
-    stay."""
+    """Drop combinators from the TOP level only (Codex rejects them there). What remains of them is
+    conditional-required hints (``lift_root_union_properties`` kept the arguments), so validity is
+    unchanged (handlers re-validate); nested ones stay."""
     if not isinstance(params, dict):
         return params
     out = dict(params)
@@ -294,6 +434,9 @@ def _normalize_type_array(value: list, out: dict) -> None:
         out.setdefault("nullable", True)
 
 
+normalize_type_array = _normalize_type_array
+
+
 def _sanitize_node(node: Any, path: str) -> Any:
     """Recursively sanitize a JSON-Schema fragment: bare-string schemas → ``{"type": <value>}``
     (unknown strings → permissive object); object nodes gain ``properties: {}``; ``type`` arrays
@@ -378,21 +521,30 @@ def _sanitize_node(node: Any, path: str) -> Any:
 
 # ---- Reactive strips — only invoked after a backend rejects a schema ----
 _STRIP_ON_RECOVERY_KEYS = frozenset({"pattern", "format"})
-_SCHEMA_MARKERS = frozenset({"type", "anyOf", "oneOf", "allOf"})  # a node with one IS a schema
 
 
-def _dict_nodes(node: Any):
-    """Pre-order walk over every dict node (yielded before its values, so it may be mutated)."""
-    if isinstance(node, dict):
-        yield node
-    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
-    for child in children:
-        yield from _dict_nodes(child)
+def _schema_nodes(node: Any):
+    """Pre-order walk over schema positions only (yielded before their children, so they may be
+    mutated). Map entries (``properties``, ``$defs``...) are property names, never keywords, so a
+    property literally named ``format`` or ``pattern`` is a child to visit, not a key to strip."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _schema_nodes(item)
+        return
+    if not isinstance(node, dict):
+        return
+    yield node
+    for key, value in list(node.items()):
+        if (key in _SCHEMA_MAP_KEYS or key == "dependencies") and isinstance(value, dict):
+            for child in list(value.values()):
+                yield from _schema_nodes(child)
+        elif key in _SCHEMA_CHILD_KEYS:
+            yield from _schema_nodes(value)
 
 
 def _reactive_strip(
     tools: list[dict], strip_node: Callable[[dict], int], log_msg: str) -> tuple[list[dict], int]:
-    """Apply *strip_node* (-> keywords removed) to every dict node of each tool's parameters, in
+    """Apply *strip_node* (-> keywords removed) to every schema node of each tool's parameters, in
     place; OpenAI (``{"function": {"parameters"}}``) and Responses (``{"parameters"}``) formats."""
     stripped = 0
     for tool in tools or ():
@@ -402,7 +554,7 @@ def _reactive_strip(
         params = fn.get("parameters") if isinstance(fn, dict) else None
         params = params if isinstance(params, dict) else tool.get("parameters")
         if isinstance(params, dict):
-            stripped += sum(strip_node(node) for node in _dict_nodes(params))
+            stripped += sum(strip_node(node) for node in _schema_nodes(params))
     if stripped:
         logger.info(log_msg, stripped)
     return tools, stripped
@@ -411,10 +563,9 @@ def _reactive_strip(
 def strip_pattern_and_format(tools: list[dict]) -> tuple[list[dict], int]:
     """Strip ``pattern``/``format`` in place — reactive, only after llama.cpp's grammar converter
     rejected a schema (its regex engine is a small ECMAScript subset); cloud providers use these as
-    prompting hints. Only beside ``type``/combinators, so a property *named* ``pattern`` stays."""
+    prompting hints. Schema positions only, so a property *named* ``pattern`` stays."""
     def _strip(node: dict) -> int:
-        is_schema = bool(node.keys() & _SCHEMA_MARKERS)
-        hits = [k for k in node if k in _STRIP_ON_RECOVERY_KEYS] if is_schema else []
+        hits = [k for k in node if k in _STRIP_ON_RECOVERY_KEYS]
         for k in hits:
             del node[k]
         return len(hits)
@@ -437,3 +588,87 @@ def strip_slash_enum(tools: list[dict]) -> tuple[list[dict], int]:
         tools, _strip,
         "schema_sanitizer: stripped %d enum keyword(s) containing '/' "
         "from tool schemas (xAI Responses grammar-compile recovery)")
+
+
+def _required_edges(node: dict, root: dict):
+    """Yield ``(child, is_ref)`` for each link of *node* that Gemini counts as required in a ``$ref`` loop: the
+    ``$ref`` itself, a required property, a combinator branch, ``additionalProperties``, non-empty ``items``.
+    Optional properties and arrays that may be empty end a loop."""
+    target = _local_ref_target(node, root)
+    if target is not None:
+        yield target, True
+    required, min_items = node.get("required"), node.get("minItems")
+    for key, value in node.items():
+        if key == "properties" and isinstance(value, dict):
+            children = [child for name, child in value.items() if isinstance(required, list) and name in required]
+        elif key in ("patternProperties", "dependentSchemas", "dependencies") and isinstance(value, dict):
+            children = list(value.values())
+        elif key in _SCHEMA_CHILD_KEYS and (key != "items" or (isinstance(min_items, (int, float)) and min_items > 0)):
+            children = value if isinstance(value, list) else [value]
+        else:
+            continue
+        for child in children:
+            if isinstance(child, dict):
+                yield child, False
+
+
+def _nullable(node: dict) -> bool:
+    """A schema node whose own ``type`` admits null ends a loop (live: ``type: X, nullable: true`` and
+    ``type: [X, "null"]`` pass); Gemini does NOT count a null ``anyOf`` branch or ``nullable`` beside
+    a ``$ref``, so those stay required."""
+    kind = node.get("type")
+    if "$ref" in node or kind is None:
+        return False
+    return node.get("nullable") is True or kind == "null" or (isinstance(kind, list) and "null" in kind)
+
+
+def _required_loop_ref(root: dict) -> dict | None:
+    """The ``$ref`` node closing a required-only loop anywhere in *root*, or None. Nodes are followed by the
+    place a ``$ref`` resolves to, so a loop through ``#/properties/x`` or a nested ``$defs`` is found too."""
+    done: set[int] = set()
+    for start in _schema_nodes(root):
+        path = [(start, False, _required_edges(start, root))]  # (node, reached by $ref, links left)
+        open_ids = {id(start)}
+        if id(start) in done or _nullable(start):
+            continue
+        while path:
+            node, _, links = path[-1]
+            child, is_ref = next(links, (None, False))
+            if child is None:
+                done.add(id(node))
+                open_ids.discard(id(node))
+                path.pop()
+            elif id(child) in open_ids:
+                if is_ref:
+                    return node
+                # Closed by a plain nesting link: cut the last $ref followed on the way round.
+                return next(path[i - 1][0] for i in range(len(path) - 1, 0, -1) if path[i][1])
+            elif id(child) not in done and not _nullable(child):
+                open_ids.add(id(child))
+                path.append((child, is_ref, _required_edges(child, root)))
+    return None
+
+
+def cut_required_ref_loops(tools: list[dict]) -> list[dict]:
+    """Gemini rejects the WHOLE request (HTTP 400 "ref loops are only supported if they include
+    optional or nullable property values, or a potentially-zero-length array items") when one tool
+    schema has a ``$ref`` cycle through required fields only, e.g. a JSON-value type
+    ``anyOf: [string, {$ref: self}]``. Cut each such loop's closing ``$ref`` to ``{}`` (any value).
+    Tools without a required loop come back as the same objects, so the request bytes and the
+    prompt-cache prefix are unchanged."""
+    out = tools
+    for i, tool in enumerate(tools or ()):
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(fn, dict):
+            continue
+        params = fn.get("parameters")
+        if not isinstance(params, dict) or _required_loop_ref(params) is None:
+            continue
+        fixed = json.loads(json.dumps(params))  # a tree copy: no two places share a node that is cut below
+        while (closing := _required_loop_ref(fixed)) is not None:
+            logger.debug("schema_sanitizer: cut required $ref loop at %s", closing["$ref"])
+            del closing["$ref"]  # only the link: a definition nested beside it may be another parameter's target
+        if out is tools:
+            out = list(tools)
+        out[i] = {**tool, "function": {**fn, "parameters": fixed}}
+    return out

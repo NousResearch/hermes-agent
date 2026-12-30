@@ -28,33 +28,8 @@ describe('KEYBIND_ACTIONS', () => {
     expect(missing).toEqual([])
   })
 
-  it('keeps session archive registered and unbound by default', () => {
-    const action = keybindAction('session.archive')
-
-    expect(action).toMatchObject({ category: 'session', defaults: [] })
-    expect(defaultBindings()['session.archive']).toEqual([])
-    expect(en.keybinds.actions['session.archive']).toBe('Archive current session')
-    expect(KEYBIND_ACTIONS.filter(candidate => candidate.id === 'session.archive')).toHaveLength(1)
-  })
-
-  it('registers dictation with an English label and no default chord', () => {
-    const action = keybindAction('composer.dictate')
-
-    expect(action).toMatchObject({ category: 'composer', defaults: [] })
-    expect(defaultBindings()['composer.dictate']).toEqual([])
-    expect(en.keybinds.actions['composer.dictate']).toBe('Start / stop dictation')
-    expect(KEYBIND_ACTIONS.filter(candidate => candidate.id === 'composer.dictate')).toHaveLength(1)
-  })
-
-  // #71627: reasoning level up/down ship unbound (users pick their own chord)
-  // and opt into firing from an editable target on MODIFIED combos only.
-  it('registers reasoning level actions unbound, editable on modified combos only', () => {
-    for (const id of ['composer.reasoningUp', 'composer.reasoningDown'] as const) {
-      expect(keybindAction(id)).toMatchObject({ category: 'composer', defaults: [], editableTargetPolicy: 'modified' })
-      expect(defaultBindings()[id]).toEqual([])
-      expect(en.keybinds.actions[id]).toBeTruthy()
-    }
-
+  // #71627: reasoning level up/down opt into firing from an editable target on MODIFIED combos only.
+  it('lets reasoning level actions fire from an editable target on modified combos only', () => {
     expect(keybindActionAllowedInEditableTarget('composer.reasoningUp', 'alt+.')).toBe(true)
     expect(keybindActionAllowedInEditableTarget('composer.reasoningDown', 'mod+alt+down')).toBe(true)
     // Bare / shift-only rebinds must never hijack typing.

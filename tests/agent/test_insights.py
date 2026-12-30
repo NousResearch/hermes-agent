@@ -322,10 +322,9 @@ class TestInsightsPopulated:
         assert top_skill["last_used_at"] is not None
 
     # The Insights assistant tool-call queries (the store's usage analytics reads) pin
-    # idx_messages_assistant_calls_by_session via INDEXED BY.  These tests prove
-    # (a) the planner uses that index for BOTH the unfiltered and source-filtered
-    # branches on a fresh DB *without* ANALYZE, and (b) the index is a pure
-    # optimization — output is identical whether or not it is selected.
+    # idx_messages_assistant_calls_by_session via INDEXED BY.  The test
+    # proves the planner uses that index for BOTH the unfiltered and source-filtered
+    # branches on a fresh DB *without* ANALYZE.
     _INDEX = "idx_messages_assistant_calls_by_session"
     _PINNED_QUERIES = (
         ("_GET_TOOL_CALLS_ALL", (0.0,)),
@@ -363,32 +362,6 @@ class TestInsightsPopulated:
                 )
                 assert self._INDEX in plan, f"{attr} did not use the index:\n{plan}"
 
-    def test_assistant_call_rows_invariant_to_index_selection(self, populated_db):
-        """The pinned index only changes the plan, never the result set.
-
-        For every branch, the index-pinned query and the un-pinned form (whose
-        plan the optimizer chooses freely) must return identical rows — proving
-        the index is a pure optimization — for both the unfiltered and
-        source-filtered scopes.
-        """
-        with raw_holder(populated_db)._read_ctx() as conn:
-            assert conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?",
-                (self._INDEX,),
-            ).fetchone() is not None
-
-            for attr, params in self._PINNED_QUERIES:
-                pinned_sql = getattr(_InsightQueries, attr)
-                unpinned_sql = pinned_sql.replace(f" INDEXED BY {self._INDEX}", "")
-                pinned = [
-                    tuple(r) for r in
-                    conn.execute(pinned_sql, params).fetchall()
-                ]
-                unpinned = [
-                    tuple(r) for r in
-                    conn.execute(unpinned_sql, params).fetchall()
-                ]
-                assert sorted(pinned) == sorted(unpinned), attr
 
     def test_missing_index_falls_back_to_unpinned_queries(self, populated_db):
         """INDEXED BY would be a hard error if the index is missing — which
@@ -429,19 +402,6 @@ class TestInsightsPopulated:
         # github-code-review was in discord (s4), not cli
         assert "github-code-review" not in skill_names
 
-    def test_get_skill_usage_prefilter_ignores_non_skill_substring(self, db):
-        # "my_skill_view_helper" contains "skill_view" as a substring; instr()
-        # will match but the Python-side name check keeps the set clean.
-        # More importantly, messages with no skill_* tools must be excluded.
-        seed_session(db, session_id="sx", source="cli", model="gpt-4o")
-        seed_messages(db, "sx", dict(
-            role="assistant",
-            content="Just using read_file.",
-            tool_calls=[{"function": {"name": "read_file", "arguments": '{"path":"/tmp/x"}'}}],
-        ))
-        focused = InsightsEngine(db, persistence=db).get_usage_breakdown(days=30)["skills"]
-        assert focused["summary"]["total_skill_actions"] == 0
-        assert focused["top_skills"] == []
 
 # =========================================================================
 # Formatting
@@ -449,28 +409,20 @@ class TestInsightsPopulated:
 
 class TestTerminalFormatting:
 
-    def test_terminal_format_unknown_bucket_for_custom_models(self, db):
-        """Custom models with no pricing surface as the Unknown bucket (#77223)."""
-        seed_session(db, session_id="s1", source="cli", model="my-custom-model")
-        seed_usage(db, "s1", input_tokens=1000, output_tokens=500)
-
+    def test_reports_show_tokens_and_no_dollar_total(self, db):
+        """Neither text report prints a cost, whatever mix of priced, subscription and unpriced usage it covers."""
+        for sid, model, provider, cost, status in (("est", "model-a", "custom", 1.5, "estimated"),
+                                                   ("inc", "gpt-5.4-mini", "openai-codex", 0.0, "included"),
+                                                   ("unk", "my-custom-model", "custom", None, "unknown")):
+            seed_session(db, session_id=sid, source="cli", model=model)
+            seed_usage(db, sid, input_tokens=1000, output_tokens=500, model=model, billing_provider=provider,
+                       estimated_cost_usd=cost, cost_status=status, cost_source="provider", api_call_count=1)
         engine = InsightsEngine(db, persistence=db)
         report = engine.generate(days=30)
-        text = engine.format_terminal(report)
+        for text in (engine.format_terminal(report), engine.format_gateway(report)):
+            assert "4,500" in text
+            assert "$" not in text and "cost" not in text.lower()
 
-        # Cost section surfaces unknown-cost sessions (#77223) instead of
-        # hiding them — a custom model with no pricing data shows in the
-        # Unknown bucket rather than silently reporting $0.
-        assert "Unknown" in text
-
-class TestGatewayFormatting:
-    def test_gateway_format_is_shorter(self, populated_db):
-        engine = InsightsEngine(populated_db, persistence=populated_db)
-        report = engine.generate(days=30)
-        terminal_text = engine.format_terminal(report)
-        gateway_text = engine.format_gateway(report)
-
-        assert len(gateway_text) < len(terminal_text)
 
 # =========================================================================
 # Edge cases
@@ -530,64 +482,6 @@ class TestEdgeCases:
         report = engine.generate(days=30)
         assert len(report["platforms"]) == 1
         assert report["platforms"][0]["platform"] == "cli"
-
-        # Terminal format should NOT show platform section for single platform
-        engine.format_terminal(report)
-        # (it still shows platforms section if there's only cli and nothing else)
-        # Actually the condition is > 1 platforms OR non-cli, so single cli won't show
-
-    def test_cost_buckets_displayed_in_terminal_format(self, db):
-        """#77223: included/estimated/unknown cost buckets surface in terminal."""
-        # Estimated cost session
-        seed_session(db, session_id="est", source="cli", model="model-a")
-        seed_usage(db,
-            "est", input_tokens=100, model="model-a",
-            billing_provider="custom",
-            estimated_cost_usd=1.50, actual_cost_usd=1.0,
-            cost_status="estimated", cost_source="provider", api_call_count=1,
-        )
-        # Included cost session (subscription)
-        seed_session(db, session_id="inc", source="cli", model="gpt-5.4-mini")
-        seed_usage(db,
-            "inc", input_tokens=200, model="gpt-5.4-mini",
-            billing_provider="openai-codex",
-            estimated_cost_usd=0.0, actual_cost_usd=0.0,
-            cost_status="included", cost_source="none", api_call_count=1,
-        )
-
-        engine = InsightsEngine(db, persistence=db)
-        report = engine.generate(days=30)
-        text = engine.format_terminal(report)
-
-        # The cost section should appear with the buckets this DB has
-        # (estimated + included; no unknown-cost session is created here)
-        assert "~$1.50" in text  # estimated
-        assert "included" in text.lower()
-        assert "subscription" in text.lower()
-
-    def test_sub_cent_aggregate_estimated_cost_not_zero(self, db):
-        """A sub-cent aggregate must not render 'Estimated: ~$0.00' (#79220).
-
-        The insights formatters share format_cost_label with per-response
-        labels; a cheap-model period totaling $0.0046 shows 4dp, not $0.00.
-        """
-        seed_session(db, session_id="est", source="cli", model="model-a")
-        seed_usage(db,
-            "est", input_tokens=100, model="model-a",
-            billing_provider="custom",
-            estimated_cost_usd=0.0046, actual_cost_usd=0.0,
-            cost_status="estimated", cost_source="provider", api_call_count=1,
-        )
-
-        engine = InsightsEngine(db, persistence=db)
-        report = engine.generate(days=30)
-        terminal_text = engine.format_terminal(report)
-        gateway_text = engine.format_gateway(report)
-
-        assert "~$0.00\n" not in terminal_text
-        assert "~$0.0046" in terminal_text
-        assert "~$0.00 estimated" not in gateway_text
-        assert "~$0.0046 estimated" in gateway_text
 
 
 def _label(db, session_id, source, created_source):

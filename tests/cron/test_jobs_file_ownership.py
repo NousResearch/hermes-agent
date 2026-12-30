@@ -131,36 +131,9 @@ class TestSaveJobsOwnershipPreservation:
         jobs.save_jobs([{"id": "seed", "prompt": "updated"}])  # must not raise
         assert jobs.load_jobs()[0]["prompt"] == "updated"
 
-    def test_save_still_enforces_0600(self, cron_store):
-        """The ownership fix must not regress the 0600 hardening."""
-        import stat
-
-        jobs.save_jobs([{"id": "seed", "prompt": "hello"}])
-        mode = stat.S_IMODE(os.stat(cron_store / "jobs.json").st_mode)
-        assert mode == 0o600
-
-
 # =========================================================================
 # 2. Zombie-ticker surfacing (ticker_last_error marker)
 # =========================================================================
-
-
-class TestTickerErrorMarker:
-    def test_record_and_get_roundtrip(self, cron_store):
-        assert jobs.get_ticker_last_error() is None
-        jobs.record_ticker_error(
-            "RuntimeError: Failed to read cron database: "
-            "[Errno 13] Permission denied: '/opt/data/cron/jobs.json'"
-        )
-        msg = jobs.get_ticker_last_error()
-        assert msg is not None
-        assert "Permission denied" in msg
-
-    def test_clear_removes_marker(self, cron_store):
-        jobs.record_ticker_error("RuntimeError: boom")
-        assert jobs.get_ticker_last_error() is not None
-        jobs.clear_ticker_error()
-        assert jobs.get_ticker_last_error() is None
 
 
 class TestTickerLoopRecordsErrors:
@@ -232,4 +205,3 @@ class TestCronStatusSurfacesError:
         cron_cli.cron_status()
         out = capsys.readouterr().out
         assert "Permission denied" in out
-

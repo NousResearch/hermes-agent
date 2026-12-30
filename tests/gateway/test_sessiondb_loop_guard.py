@@ -18,12 +18,14 @@ import hermes_state_loop_guard as guard
 # it is paired, in one loop step, with loop-only state:
 KEPT_ON_LOOP = {
     # The pending/handle snapshot published under ``event_stream.lock`` with the stream's own state.
-    ('gateway/session_authority.py', '_handle'), ('gateway/session_authority.py', '_pending_rows'),
+    ('gateway/session_authority.py', '_handle_and_rows'), ('gateway/session_authority.py', '_pending_rows'),
     # Restores mutate ``authority.sessions`` and the SessionStore's entries, which only the loop mutates.
     ('gateway/session_local_recovery.py', 'owned_receipt'), ('gateway/session_local_recovery.py', '_stored_receipt'),
     ('gateway/session_local_recovery.py', '_checked_entry'),
     ('gateway/session_local_recovery.py', '_with_untracked_compression'),
     ('gateway/session_local_recovery.py', 'restore_local_session'),
+    # On-demand restore validates then publishes without yielding; startup calls this helper in a worker.
+    ('gateway/session_local_recovery.py', 'prepare_local_session'),
     # Compression-lineage lookups used by the synchronous route helpers.
     ('gateway/session_authority.py', 'logical_owner'), ('gateway/session_authority.py', 'physical_target'),
     # Registered in the same step as the delivery waiter: an await here lets a settled drain hand the
@@ -32,7 +34,7 @@ KEPT_ON_LOOP = {
     # A cron fire's exact-retry check before its off-loop creation commit (``_create``).
     ('gateway/session_cron.py', '_create'),
     # The routing index's one-time load in a fresh process.
-    ('gateway/session_persistence.py', '_load_routing_rows_locked'),
+    ('gateway/session_persistence.py', '_load_routing_rows_into'),
 }
 # The hot paths: a running cron job's poll (every <= 2 s per job) and the FIFO claim's reads (every
 # turn). Their direct reads (the innermost caller of the store) must never be on the loop again.

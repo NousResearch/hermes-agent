@@ -22,12 +22,19 @@ async def test_maintenance_routes_refuse_live_owner_without_changing_rows(tmp_pa
         owner.reserve([tmp_path])
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
-                for method, path, body in [('POST', 'bulk-delete', {'ids': ['ended-empty']}),
-                        ('DELETE', 'empty', None), ('POST', 'owner-backfill', {}),
-                        ('POST', 'prune', {'older_than_days': 1})]:
+                # A held lock without a control socket reads as a starting owner: routes that hand
+                # over to the gateway answer a retryable 503; offline-only owner-backfill keeps 409.
+                for method, path, body, expected_status in [
+                        ('POST', 'bulk-delete', {'ids': ['ended-empty']}, 503),
+                        ('DELETE', 'empty', None, 503),
+                        ('POST', 'owner-backfill', {}, 409),
+                        ('POST', 'prune', {'older_than_days': 1}, 503)]:
                     response = await client.request(method, '/api/sessions/' + path, json=body)
-                    assert response.status_code == 409, (path, response.text)
-                    assert 'maintenance' in response.json()['detail'].lower()
+                    assert response.status_code == expected_status, (path, response.text)
+                    detail = response.json()['detail']
+                    assert 'maintenance' in detail.lower()
+                    if expected_status == 503:
+                        assert detail.startswith('owner_unavailable: starting: ')
                     assert session_row(store, 'ended-empty') == before
         finally:
             owner.close()

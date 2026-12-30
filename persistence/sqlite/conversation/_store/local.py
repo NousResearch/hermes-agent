@@ -5,8 +5,10 @@ import json
 import threading
 from collections import OrderedDict
 
-
-POLICY_PREFIX = 'gateway.local_policy.v1:'
+from persistence.sqlite._schema_ddl import (
+    LOCAL_LINEAGE_LEN_EXPR, LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr,
+)
+from persistence.sqlite._state.packed_rows import fetch_rows
 
 
 API_BINDING_PREFIX = 'gateway.api.binding.v1.'
@@ -36,10 +38,14 @@ def retire_local_receipts(conn, session_ids):
     targets = set(session_ids)
     if not targets:
         return
-    # Prefix scans (GLOB uses the key index), not one LIKE per id: a prune retires thousands.
-    gone = [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
-                                               (POLICY_PREFIX + '*',))
-            if _policy_target(value) in targets]
+    # Covering partial index scan (idx_state_meta_local_policy_target) avoids reading
+    # tens-of-KB receipt blobs into Python and calling json.loads() on every row.
+    target_expr = local_policy_target_expr('value')
+    gone = [key for (key,) in conn.execute(
+        f"SELECT key FROM state_meta WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL} "
+        f"AND {target_expr} IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(targets)),),
+    )]
     gone += [key for key, value in conn.execute('SELECT key,value FROM state_meta WHERE key GLOB ?',
                                                 (API_DECLARED_PREFIX + '*',)) if value in targets]
     gone += [API_BINDING_PREFIX + sid for sid in targets]
@@ -59,6 +65,85 @@ def local_lineage_owner(conn, session_id):
     except (TypeError, ValueError, AttributeError):
         return session_id
     return owner if isinstance(lineage, list) and session_id in lineage else session_id
+
+
+def _is_local_route(route):
+    """Whether *route* is a LOCAL chat's session key (``agent:<namespace>:local:...``)."""
+    return isinstance(route, str) and route.startswith('agent:') and ':local:' in route
+
+
+def _reset_from(model_config):
+    try:
+        config = json.loads(model_config or '{}')
+    except (TypeError, ValueError):
+        return None
+    return config.get('_reset_from') if isinstance(config, dict) else None
+
+
+def recovered_local_lineage(conn, owner):
+    """The segments of the local chat *owner* rebuilt from its rows, for a delete when its creation receipt is gone:
+    from *owner* (a local root, which carries itself as ``chat_id``), each ``/new`` child that names its parent in
+    ``_reset_from`` and each compression chain step, carrying the owner's ``chat_id``, route and user. A fork is
+    neither. None for a row that is not a local chat's root; ``storage_unavailable`` when the walk cannot be
+    established (two children each claiming the next step, or a chain past the cap)."""
+    from persistence.core.errors import AuthorityRefusal
+    from .compression import _CHAIN_CAP, _CHAIN_STEP_SQL
+    root = conn.execute('SELECT chat_id, session_key, user_id FROM sessions WHERE id=?', (owner,)).fetchone()
+    if root is None or root[0] != owner or not _is_local_route(root[1]):
+        return None
+    same = 'chat_id=? AND session_key IS ? AND user_id IS ?'
+    lineage = [owner]
+    for _ in range(_CHAIN_CAP):
+        tip = lineage[-1]
+        ended = conn.execute('SELECT end_reason FROM sessions WHERE id=?', (tip,)).fetchone()[0]
+        steps = []
+        if ended == 'session_reset':
+            steps = [sid for sid, config in conn.execute(
+                f'SELECT id, model_config FROM sessions WHERE parent_session_id=? AND {same}', (tip, *root))
+                if _reset_from(config) == tip]
+        elif ended == 'compression':
+            step = conn.execute(_CHAIN_STEP_SQL, (tip,)).fetchone()
+            if step is not None and conn.execute(f'SELECT 1 FROM sessions WHERE id=? AND {same}',
+                                                 (step[0], *root)).fetchone():
+                steps = [step[0]]
+        if len(steps) > 1:
+            raise AuthorityRefusal('storage_unavailable')
+        if not steps or steps[0] in lineage:
+            return lineage
+        lineage.append(steps[0])
+    raise AuthorityRefusal('storage_unavailable')
+
+
+def delete_lineage_owner(conn, session_id):
+    """The creation id a delete of *session_id* answers for: ``local_lineage_owner``, except that a segment of a local
+    chat (its ``chat_id`` names a root that carries itself) whose owner receipt cannot vouch for it still answers for
+    that owner: when the receipt is gone and the rows' verified lineage (``recovered_local_lineage``) holds the
+    segment, and whenever the receipt does not read as a receipt, so the delete refuses instead of taking the lone
+    segment. A readable receipt whose lineage leaves the segment out (a fork) keeps it its own."""
+    from persistence.core.errors import AuthorityRefusal
+    owner = local_lineage_owner(conn, session_id)
+    row = conn.execute('SELECT chat_id FROM sessions WHERE id=?', (session_id,)).fetchone()
+    root = row[0] if row else None
+    if owner != session_id or not root or root == session_id:
+        return owner
+    if conn.execute('SELECT 1 FROM sessions WHERE id=? AND chat_id=?', (root, root)).fetchone() is None:
+        return session_id
+    saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + root,)).fetchone()
+    if saved is None:
+        try:
+            recovered = recovered_local_lineage(conn, root)
+        except AuthorityRefusal:
+            return root
+        return root if recovered and session_id in recovered else session_id
+    from persistence.sqlite.conversation._store.local_lineage import validate_local_lineage
+    try:
+        receipt = json.loads(saved[0])
+        if not isinstance(receipt, dict):
+            return root
+        validate_local_lineage(conn, receipt)
+    except (AuthorityRefusal, KeyError, TypeError, ValueError):
+        return root
+    return session_id
 
 
 def owned_lineage_ids(conn, session_id):
@@ -92,15 +177,20 @@ def local_lineage_index(conn):
     reset segment to ``(owner, lineage)`` for the row that represents the conversation. A delete
     of that row removes the whole lineage (``hermes_state_mutation_guards.delete_targets``)."""
     superseded, heads = set(), {}
-    rows = conn.execute("SELECT value FROM state_meta WHERE key GLOB ? AND json_valid(value) "
-                        "AND json_array_length(value, '$.lineage') > 1", (POLICY_PREFIX + '*',)).fetchall()
-    for (raw,) in rows:
+    # Same rows as ``key GLOB POLICY_PREFIX* AND json_valid AND json_array_length(lineage) > 1``,
+    # phrased as the indexed expression (idx_state_meta_local_lineage) so it is an index seek.
+    receipts = []
+    for (raw,) in fetch_rows(conn, f"SELECT value FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} > 1"):
         receipt = json.loads(raw)
         owner, lineage = receipt.get('session_id'), receipt.get('lineage')
-        if not isinstance(owner, str) or not all(isinstance(sid, str) for sid in lineage):
-            continue
-        marks = ','.join('?' * len(lineage))
-        ended = dict(conn.execute(f'SELECT id,end_reason FROM sessions WHERE id IN ({marks})', lineage).fetchall())
+        if isinstance(owner, str) and all(isinstance(sid, str) for sid in lineage):
+            receipts.append((owner, lineage))
+    if not receipts:
+        return superseded, heads
+    segments = json.dumps([sid for _owner, lineage in receipts for sid in lineage])
+    ended = dict(map(tuple, fetch_rows(
+        conn, 'SELECT id,end_reason FROM sessions WHERE id IN (SELECT value FROM json_each(?))', (segments,))))
+    for owner, lineage in receipts:
         starts = [sid for i, sid in enumerate(lineage) if i == 0 or ended.get(lineage[i - 1]) == 'session_reset']
         superseded.update(starts[:-1])
         heads[starts[-1]] = (owner, lineage)

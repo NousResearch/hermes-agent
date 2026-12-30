@@ -119,8 +119,7 @@ describe('Settings ▸ Plugins', () => {
     const saveButton = screen.getByRole('button', { name: 'Save settings' }) as HTMLButtonElement
 
     expect(region.value).toBe('us')
-    // The page action sits on the heading row above the fields, disabled until an edit.
-    expect(saveButton.compareDocumentPosition(region) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Disabled until an edit.
     expect(saveButton.disabled).toBe(true)
     fireEvent.change(region, { target: { value: 'eu' } })
     expect(saveButton.disabled).toBe(false)

@@ -54,9 +54,9 @@ const renderAnsi = (node: React.ReactNode) => {
 
   const instance = renderSync(node, {
     patchConsole: false,
-    stderr: stderr as NodeJS.WriteStream,
-    stdin: stdin as NodeJS.ReadStream,
-    stdout: stdout as NodeJS.WriteStream
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
   })
 
   instance.unmount()
@@ -290,6 +290,87 @@ describe('Md link labels', () => {
     expect(rendered).toContain(url)
   })
 
+  it('drops a raw OSC 8 link inside plain text, keeping its label and real <Link>s', () => {
+    const spoof = `see ${ESC}]8;;https://evil.example/x${BEL}docs.python.org${ESC}]8;;${BEL} ok`
+
+    const ansi = renderAnsi(
+      React.createElement(
+        Box,
+        { flexDirection: 'column' },
+        React.createElement(Text, null, spoof),
+        React.createElement(Link, { url: 'https://docs.example.com/real' }, 'real')
+      )
+    )
+
+    expect(ansi).not.toContain('evil.example')
+    expect(ansi).toContain(';https://docs.example.com/real')
+    expect(renderPlain(React.createElement(Text, null, spoof)).join('\n')).toContain('see docs.python.org ok')
+
+    // Removing one sequence must not splice the leftovers into a new link.
+    const nested = `${ESC}${ESC}]8;;x${BEL}]8;;https://evil.example/phish${BEL}docs.python.org${ESC}]8;;${BEL}`
+
+    expect(renderAnsi(React.createElement(Text, null, nested))).not.toContain('evil.example/phish')
+  })
+
+  it('drops a raw OSC 8 link split across text nodes, nested <Text> and <Link> labels', () => {
+    const t = (...children: React.ReactNode[]) => React.createElement(Text, null, ...children)
+    const opener = `]8;;https://evil.example/x${BEL}docs.python.org`
+    const closer = `]8;;${BEL}`
+    const real = React.createElement(Link, { url: 'https://docs.example.com/real' }, `real${ESC}`)
+
+    const spoofs = {
+      siblings: t(ESC, opener, ESC, closer),
+      nested: t(ESC, t(opener), t(ESC), closer),
+      link: t(real, opener, ESC, closer)
+    }
+
+    for (const [shape, node] of Object.entries(spoofs)) {
+      const ansi = renderAnsi(node)
+
+      expect(ansi, shape).not.toContain('evil.example')
+      expect(renderPlain(node).join('\n'), shape).toContain('docs.python.org')
+    }
+
+    expect(renderAnsi(spoofs.link)).toContain(';https://docs.example.com/real')
+  })
+
+  it('drops only the opener of an unterminated raw OSC 8, never the text after it', () => {
+    const t = (...children: React.ReactNode[]) => React.createElement(Text, null, ...children)
+    const trusted = React.createElement(Link, { url: 'https://docs.example.com/real' }, 'TRUSTED')
+    const warning = React.createElement(Text, { color: 'ansi:red' }, ' WARNING: do not run this')
+
+    const siblings = t(`before ${ESC}]8;;`, warning, trusted, ' after')
+    const lines = t(`line1 ${ESC}]8;;\nline2 `, trusted, '\nline3')
+    const oneNode = t(`before ${ESC}]8;;\nline2 still here`)
+
+    expect(renderPlain(siblings).join('\n')).toContain('before ; WARNING: do not run thisTRUSTED after')
+    expect(renderAnsi(siblings)).toContain(`;https://docs.example.com/real${BEL}TRUSTED`)
+    expect(renderPlain(lines).join('\n')).toMatch(/^line1 ;\nline2 TRUSTED\nline3/)
+    expect(renderAnsi(lines)).toContain(`;https://docs.example.com/real${BEL}TRUSTED`)
+    expect(renderPlain(oneNode).join('\n')).toMatch(/^before ;\nline2 still here/)
+
+    const markdown = md(
+      `See ${ESC}]8;; then **do not run** this, read [the docs](https://docs.example.com/real) first.`
+    )
+
+    expect(renderPlain(markdown).join('\n')).toContain('See ; then do not run this, read the docs first.')
+    expect(renderAnsi(markdown)).toContain(`;https://docs.example.com/real${BEL}`)
+  })
+
+  it('measures a text node by its stripped text, so no phantom width pads its siblings', () => {
+    const raw = `${ESC}${ESC}]8;;${'x'.repeat(12)}${BEL}]8;;${BEL}ab`
+
+    const row = React.createElement(
+      Box,
+      null,
+      React.createElement(Text, null, raw),
+      React.createElement(Text, null, '|SIB')
+    )
+
+    // Non-TTY output repeats the frame, so match from the start of the first one.
+    expect(renderPlain(row)[0]).toMatch(/^ab\|SIB/)
+  })
+
   it('strips control bytes from a link target so it cannot end OSC 8 early (#131565)', () => {
     const ansi = renderAnsi(md(`[x](https://example.com/x${BEL}${ESC}]2;TITLE${BEL})`))
 
@@ -376,6 +457,63 @@ describe('Md link labels', () => {
   })
 })
 
+describe('renderTable links', () => {
+  // cols picks the layout: single-line rows, wrapped rows, then the vertical label/value fallback.
+  it.each([120, 34, 16])('keeps every link target at %i columns without moving a character', cols => {
+    const cell = '[the *setup* guide](https://a.example/setup) or https://b.example/x_y.'
+    const table = (text: string) => ['| Site | Notes |', '|---|---|', `| ${text} | short words fit here |`].join('\n')
+
+    const md = (text: string) =>
+      React.createElement(Box, { width: 200 }, React.createElement(Md, { cols, t: DEFAULT_THEME, text: table(text) }))
+
+    const linked = renderAnsi(md(cell))
+    const targets = [...linked.matchAll(new RegExp(`${ESC}\\]8;[^;${BEL}]*;([^${BEL}${ESC}]+)`, 'g'))].map(m => m[1])
+
+    expect([...new Set(targets)]).toEqual(['https://a.example/setup', 'https://b.example/x_y'])
+    // Same words without the markdown link: identical layout, so a link costs no width.
+    expect(renderPlain(md(cell))).toEqual(renderPlain(md('the setup guide or https://b.example/x_y.')))
+  })
+})
+
+describe('renderTable link pairing', () => {
+  it('never pairs a label with the target of a link the markup stripping removed', () => {
+    const text = '| Site | N |\n|---|---|\n| [a [b [c]]](https://a.example/) [docs](https://d.example/) | x |'
+
+    const out = renderAnsi(
+      React.createElement(Box, { width: 200 }, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text }))
+    )
+
+    expect(out).toMatch(/8;[^;]*;https:\/\/d\.example\/[^\n]*docs/)
+    expect(out).not.toMatch(new RegExp(`a\\.example/${BEL}[^\\n]{0,40}docs`))
+  })
+})
+
+describe('renderTable bare URLs', () => {
+  it.each([
+    ['https://x.example/t?k=abc_', 'https://x.example/t?k=abc_'],
+    ['https://x.example/t?k=abc==', 'https://x.example/t?k=abc=='],
+    ['https://x.example/ref#object.__init__', 'https://x.example/ref#object.__init__'],
+    ['~~https://x.example/a~~', 'https://x.example/a'],
+    ['**see https://x.example/a**.', 'https://x.example/a'],
+    ['_see https://x.example/a_', 'https://x.example/a'],
+    ['https://x.example/a<br>next', 'https://x.example/a']
+  ])('links %s to the address prose would open', (cell, target) => {
+    const render = (text: string) =>
+      renderAnsi(
+        React.createElement(Box, { width: 200 }, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text }))
+      )
+
+    const targets = (out: string) =>
+      [...new Set([...out.matchAll(new RegExp(`${ESC}\\]8;[^;${BEL}]*;([^${BEL}${ESC}]+)`, 'g'))].map(m => m[1]))]
+
+    const table = render(`| Site | N |\n|---|---|\n| ${cell} | x |`)
+
+    expect(targets(table)).toEqual([target])
+    expect(targets(render(cell))).toEqual([target])
+    expect(stripAnsi(table.replace(OSC_RE, '')).replace(CSI_RE, '')).toContain(target)
+  })
+})
+
 describe('renderTable CJK width alignment', () => {
   it('column starts share the same display offset across CJK rows', async () => {
     const { stringWidth } = await import('@hermes/ink')
@@ -424,6 +562,34 @@ describe('renderTable CJK width alignment', () => {
   })
 })
 
+describe('<br> line breaks', () => {
+  // The harness paints a second frame on unmount: read the first, up to the closing marker.
+  const lines = (text: string, cols?: number) => {
+    const props = { cols, compact: true, t: DEFAULT_THEME, text: `${text}\n\nEND` }
+    const shown = renderPlain(React.createElement(Box, null, React.createElement(Md, props)))
+      .map(line => line.trimEnd())
+      .filter(Boolean)
+
+    return shown.slice(0, shown.findIndex(line => line.trim().startsWith('END')))
+  }
+
+  const table = '| Day | Tasks |\n|---|---|\n| Mon | **Write<br>tests**<br/>Ship |\n| Tue | Use `<br>` here |'
+
+  it('stacks the lines of a table cell under its column and leaves code alone', () => {
+    const shown = lines(table, 60)
+    const at = shown.findIndex(line => line.includes('Write'))
+    const column = shown[at]!.indexOf('Write')
+
+    expect(shown[at + 1]!.indexOf('tests')).toBe(column)
+    expect(shown[at + 2]!.indexOf('Ship')).toBe(column)
+    expect(shown.filter(line => line.includes('<br'))).toEqual([expect.stringContaining('Use <br> here')])
+  })
+
+  it('breaks prose at the tag, inside emphasis too', () => {
+    expect(lines('one<br>**two<BR />three** `<br>`').map(line => line.trim())).toEqual(['one', 'two', 'three <br>'])
+  })
+})
+
 describe('body prose stays in the theme palette', () => {
   // Prose used to render in the terminal's DEFAULT foreground while inline
   // tokens beside it carried a theme color, so one line mixed two inks.
@@ -452,9 +618,9 @@ describe('body prose stays in the theme palette', () => {
       React.createElement(Box, { width: 70 }, React.createElement(Md, { cols: 68, t: LIGHT_THEME, text })),
       {
         patchConsole: false,
-        stderr: stderr as NodeJS.WriteStream,
-        stdin: stdin as NodeJS.ReadStream,
-        stdout: stdout as NodeJS.WriteStream
+        stderr: stderr as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
       }
     )
 

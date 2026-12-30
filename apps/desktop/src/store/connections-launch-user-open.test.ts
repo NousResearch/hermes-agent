@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
+import type * as ProfileStore from '@/store/profile'
 
 import { deferred } from '../test/deferred'
 
@@ -34,7 +36,8 @@ const ensureGatewayAgent = vi.fn(
 
 const openGatewayAgent = vi.fn(async (_connectionId: string, _profile: string): Promise<void> => undefined)
 
-vi.mock('@/store/session', () => ({
+vi.mock('@/store/session', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   $connection,
   $activeSessionId,
   $selectedStoredSessionId,
@@ -43,24 +46,30 @@ vi.mock('@/store/session', () => ({
 }))
 vi.mock('@/store/project-scope', () => ({ exitProjectScope: vi.fn() }))
 vi.mock('@/store/gateway-switch', () => ({ supersedeGatewaySwitch: vi.fn() }))
-vi.mock('@/store/profile', () => ({
-  $activeGatewayProfile,
-  $freshSessionRequest,
-  $newChatConnectionId: atom(null),
-  $newChatProfile: atom(null),
-  $newChatRoute: atom(null),
-  $showAllProfiles: atom(false),
-  captureNewChatSource: vi.fn(),
-  currentNewChatIntent: () => 0,
-  ensureGatewayAgent,
-  isLegacyNewChatProfile: () => false,
-  normalizeProfileKey: (name: null | string | undefined) => (name ?? '').trim() || 'default',
-  openGatewayAgent,
-  pinLegacyNewChatProfile: vi.fn(),
-  refreshActiveProfile: vi.fn(async () => undefined),
-  requestFreshSession: vi.fn()
-}))
+vi.mock('@/store/profile', async importOriginal => {
+  // Keep the real selection listener and draft clock: automatic resumes are not draft intent.
+  const { captureNewChatSource, currentNewChatIntent } = await importOriginal<typeof ProfileStore>()
 
+  return {
+    $activeGatewayProfile,
+    $freshSessionRequest,
+    $newChatConnectionId: atom(null),
+    $newChatProfile: atom(null),
+    $newChatRoute: atom(null),
+    $showAllProfiles: atom(false),
+    captureNewChatSource,
+    currentNewChatIntent,
+    ensureGatewayAgent,
+    isLegacyNewChatProfile: () => false,
+    normalizeProfileKey: (name: null | string | undefined) => (name ?? '').trim() || 'default',
+    openGatewayAgent,
+    pinLegacyNewChatProfile: vi.fn(),
+    refreshActiveProfile: vi.fn(async () => undefined),
+    requestFreshSession: vi.fn()
+  }
+})
+
+// The mocked modules close over initialized atoms above; static imports run before those exist.
 const { _resetConnectionsForTests, initializeConnectionsRegistry } = await import('./connections')
 const { _resetFleetRosterForTests } = await import('./fleet-roster')
 const { _resetUserSessionOpenForTests, noteUserSessionOpen } = await import('./session-open-intent')
@@ -158,6 +167,22 @@ describe('launch restore onto the last-used gateway', () => {
 
     expect($selectedStoredSessionId.get()).toBe('early-click')
     expect($connection.get()?.connectionId).toBe('local')
+    expect(setLastUsed).not.toHaveBeenCalled()
+  })
+
+  it('never takes over a new chat the person started before the registry began initializing', async () => {
+    // Same gap, other door: an agent's "+" (or any New chat) starts a draft and
+    // the first send binds it, all before boot reaches the registry. Reading the
+    // fresh-draft count as the baseline there made that chat the baseline, and
+    // the restore replaced it with a blank draft on the launch source.
+    $freshSessionRequest.set($freshSessionRequest.get() + 1)
+    $activeSessionId.set('started-by-user')
+
+    await initializeConnectionsRegistry()
+
+    expect($activeSessionId.get()).toBe('started-by-user')
+    expect($connection.get()?.connectionId).toBe('local')
+    expect(openGatewayAgent).not.toHaveBeenCalled()
     expect(setLastUsed).not.toHaveBeenCalled()
   })
 })

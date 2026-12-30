@@ -94,6 +94,53 @@ describe('model-status-label', () => {
     expect(formatModelPillLabel('')).toBe('No model')
   })
 
+  it('omits speed tags when fastMode is off or the model does not support the tier', () => {
+    expect(formatModelPillLabel('gemini-4-neon', { fastMode: false, serviceTier: 'ultrafast' })).toBe('Gemini 4 Neon')
+    expect(formatModelPillLabel('gemini-2.5-flash', { fastMode: false, serviceTier: 'ultrafast' })).toBe(
+      'Gemini 2.5 · Flash'
+    )
+    expect(
+      formatModelPillLabel('gemini-4-neon', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: false,
+        supportsUltrafast: false
+      })
+    ).toBe('Gemini 4 Neon')
+    expect(
+      formatModelPillLabel('gemini-4-neon', {
+        fastMode: true,
+        serviceTier: 'priority',
+        supportsFast: false,
+        supportsUltrafast: false
+      })
+    ).toBe('Gemini 4 Neon')
+    expect(
+      formatModelPillLabel('anthropic/claude-opus-4.8', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: true,
+        supportsUltrafast: false
+      })
+    ).toBe('Opus 4.8')
+    expect(
+      formatModelPillLabel('anthropic/claude-opus-4.8-fast', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: false,
+        supportsUltrafast: false
+      })
+    ).toBe('Opus 4.8 · Fast')
+    expect(
+      formatModelPillLabel('openai/gpt-6.1-sol', {
+        fastMode: true,
+        serviceTier: 'ultrafast',
+        supportsFast: true,
+        supportsUltrafast: true
+      })
+    ).toBe('GPT-6.1-sol · Ultrafast')
+  })
+
   it('rides the same variant tags on the pill as the catalog rows (#118083)', () => {
     // A `-flash` id must render its tag on the composer pill too: without it,
     // `gemini-2.5-flash` and `gemini-2.5` produce identical pill text, so a
@@ -133,6 +180,21 @@ describe('model-status-label', () => {
 
     it('prefers the sticky composer pick over the profile default pre-session', () => {
       expect(currentPickerSelection(store, options)).toEqual(store)
+    })
+
+    it('checks the primary pick when the composer shows the serving fallback', () => {
+      const catalog = { ...options, serving_fallback: store }
+      expect(currentPickerSelection(store, catalog)).toEqual(options)
+
+      const sameModel = { model: store.model, provider: 'other' }
+      expect(currentPickerSelection(store, { ...sameModel, serving_fallback: store })).toEqual(sameModel)
+    })
+
+    it('keeps a newer selection when an old fallback catalog resolves', () => {
+      const catalog = { ...options, serving_fallback: store }
+      for (const newer of [{ ...store, model: 'sonnet' }, { ...store, provider: 'other' }]) {
+        expect(currentPickerSelection(newer, catalog)).toEqual(newer)
+      }
     })
 
     it('falls back to options when the store is empty', () => {

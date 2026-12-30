@@ -160,6 +160,9 @@ export async function startRemoteBackend(
         PYTHONPATH: REPO_ROOT,
         HOME: sandbox.home,
         HERMES_HOME: sandbox.hermesHome,
+        // Each remote stands in for a different host. An inherited XDG_STATE_HOME
+        // would make concurrent servers contend for the same serve record.
+        HERMES_GATEWAY_LOCK_DIR: path.join(sandbox.root, 'gateway-locks'),
         HERMES_DASHBOARD_SESSION_TOKEN: token,
         GIT_NO_LAZY_FETCH: '1'
       },

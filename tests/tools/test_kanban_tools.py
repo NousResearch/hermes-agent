@@ -8,6 +8,7 @@ Verifies:
 """
 from __future__ import annotations
 
+import datetime
 import json
 
 import pytest
@@ -28,7 +29,7 @@ def test_kanban_tools_hidden_without_env_var(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     from tools.registry import invalidate_check_fn_cache, registry
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     invalidate_check_fn_cache()
     schema = registry.get_definitions(set(resolve_toolset("hermes-cli")), quiet=True)
@@ -440,7 +441,7 @@ def test_schedule_parks_current_worker_with_reason(worker_env):
     from tools import kanban_tools
     from tools.registry import registry
 
-    reason = "SCHEDULED_UNTIL=2026-09-13T00:00:00Z waiting for reconnect"
+    reason = "waiting for reconnect"
     entry = registry.get_entry("kanban_schedule")
     assert entry is not None and entry.toolset == "kanban"
     out = json.loads(entry.handler({"reason": reason}))
@@ -457,6 +458,37 @@ def test_schedule_parks_current_worker_with_reason(worker_env):
             event.kind == "scheduled" and event.payload == {"reason": reason}
             for event in kb.list_events(conn, worker_env)
         )
+
+
+def test_schedule_until_persists_deadline(worker_env):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    stamp = "2000-01-01T00:00:00Z"
+    out = json.loads(kt._handle_schedule({"reason": "vendor", "until": stamp}))
+
+    assert out["ok"] is True
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, worker_env)
+        expected = int(datetime.datetime.fromisoformat(stamp).timestamp())
+        assert (task.status, task.scheduled_until) == ("scheduled", expected)
+        # The persisted deadline is live: one recompute pass wakes the park.
+        kb.recompute_ready(conn)
+        task = kb.get_task(conn, worker_env)
+        assert (task.status, task.scheduled_until) == ("ready", None)
+
+
+def test_schedule_rejects_unparseable_until(worker_env):
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    out = json.loads(kt._handle_schedule({"until": "next tuesday"}))
+
+    assert "unparseable until" in out["error"]
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, worker_env).status == "running"
 
 
 def test_schedule_rejects_invalid_reason_and_unowned_contexts(monkeypatch, worker_env):
@@ -1334,7 +1366,7 @@ def test_attach_url_rejects_non_http_scheme(worker_env):
 
 
 # ---------------------------------------------------------------------------
-# kanban_attach_url — SSRF guard (tools/url_safety.is_safe_url per hop)
+# kanban_attach_url — SSRF guard (utils/url_safety.is_safe_url per hop)
 # ---------------------------------------------------------------------------
 
 
@@ -1345,7 +1377,7 @@ def default_url_guard(monkeypatch):
     Clears HERMES_ALLOW_PRIVATE_URLS and resets url_safety's process-lifetime
     cache on both sides so a prior test's opt-in can't leak in.
     """
-    from tools import url_safety
+    from utils import url_safety
 
     monkeypatch.delenv("HERMES_ALLOW_PRIVATE_URLS", raising=False)
     url_safety._reset_allow_private_cache()
@@ -1396,7 +1428,7 @@ def _fake_public_dns(monkeypatch, mapping):
             ip = host
         return [(real_af, real_sock, 6, "", (ip, 0))]
 
-    from tools import url_safety
+    from utils import url_safety
     monkeypatch.setattr(url_safety.socket, "getaddrinfo", fake_getaddrinfo)
 
 
@@ -1464,6 +1496,61 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
         assert Path(atts[0].stored_path).read_bytes() == payload
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("case", ["same-dir", "other-dir", "other-dir-same-profile", "omitted"])
+def test_child_filed_by_another_profile_keeps_parent_project_only_in_its_workspace(
+        monkeypatch, tmp_path, case):
+    """The filing profile's projects.db never held the parent's project (the board is shared,
+    projects are per-profile). A ``dir`` child in the parent's own directory and an omitted
+    workspace keep the project; a child pointed at another directory never acquires it, even
+    when the filing profile could resolve the project itself."""
+    from pathlib import Path as _Path
+
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import projects_db as pdb
+    from tools import kanban_tools as kt
+
+    repo, other = tmp_path / "governed-repo", tmp_path / "unrelated-repo"
+    repo.mkdir()
+    other.mkdir()
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "kanban.db"))
+    monkeypatch.setattr(_Path, "home", lambda: tmp_path)
+    for name in ("home-owner", "home-filer"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-owner"))
+    with pdb.connect_closing() as pconn:
+        project_id = pdb.create_project(pconn, name="Governed Repo", primary_path=str(repo))
+    parent_ws = {"workspace_kind": "worktree"} if case == "omitted" else {
+        "workspace_kind": "dir", "workspace_path": str(repo)}
+    with kbc.connect_closing() as conn:
+        parent_id = kb.create_task(conn, title="steward card", assignee="default",
+                                   project_id=project_id, **parent_ws)
+    if case != "other-dir-same-profile":  # there the filer's own store does hold the project
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-filer"))
+    monkeypatch.setenv("HERMES_PROFILE", "builder")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", parent_id)
+
+    child_ws = {"same-dir": {"workspace_kind": "dir", "workspace_path": str(repo)},
+                "omitted": {}}.get(case, {"workspace_kind": "dir", "workspace_path": str(other)})
+    payload = json.loads(kt._handle_create(
+        {"title": "builder child", "assignee": "default", "parents": [parent_id], **child_ws}))
+    assert payload.get("ok") is True, payload
+    with kbc.connect_closing() as conn:
+        child = kb.get_task(conn, payload["task_id"])
+
+    expected = {
+        "same-dir": (project_id, "dir", str(repo), None),
+        "other-dir": (None, "dir", str(other), None),
+        "other-dir-same-profile": (None, "dir", str(other), None),
+        "omitted": (project_id, "worktree", str(repo / ".worktrees" / child.id), child.branch_name),
+    }[case]
+    assert (child.project_id, child.workspace_kind, child.workspace_path, child.branch_name) == expected
+    if case == "omitted":
+        assert child.branch_name and child.id in child.branch_name
+    else:
+        assert not (repo / ".worktrees").exists()
 
 
 class TestDefaultTaskId:

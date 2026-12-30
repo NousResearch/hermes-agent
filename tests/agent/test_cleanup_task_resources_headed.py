@@ -8,17 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent import chat_completion_helpers
 from agent.chat_completion_helpers import cleanup_task_resources
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
-    import run_agent
-
     closed = []
-    monkeypatch.setattr(run_agent, "cleanup_browser", closed.append)
-    monkeypatch.setattr(run_agent, "cleanup_vm", lambda task_id: None)
+    monkeypatch.setattr(chat_completion_helpers, "cleanup_browser", closed.append)
+    monkeypatch.setattr(chat_completion_helpers, "cleanup_vm", lambda task_id: None)
 
     def go(config_text: str) -> list:
         (tmp_path / "config.yaml").write_text(config_text, encoding="utf-8")

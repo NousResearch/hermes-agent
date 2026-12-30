@@ -59,3 +59,56 @@ def test_fix_stages_an_lf_copy_that_then_passes(tmp_path):
     assert cle.main(["--root", str(repo), "--fix"]) == 0
     assert cle.main(["--root", str(repo)]) == 0
     assert _git(repo, "show", ":contrib/email") == "someone\n# PR #1"
+
+
+def test_base_ignores_preexisting_crlf_and_catches_new_crlf(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    _stage_raw(repo, "catalog/drift.yaml", b"name: x\r\n")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "base drift")
+    base = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "ok.yaml").write_bytes(b"a: 2\n")
+    _git(repo, "add", "ok.yaml")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "clean pr")
+    assert cle.main(["--root", str(repo), "--base", base]) == 0
+    assert cle.main(["--root", str(repo)]) == 1  # full scan still catches base drift
+    capsys.readouterr()
+
+    _stage_raw(repo, "catalog/new.yaml", b"name: y\r\n")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "bad pr")
+    assert cle.main(["--root", str(repo), "--base", base]) == 1
+    out = capsys.readouterr().out
+    assert "catalog/new.yaml" in out
+    assert "catalog/drift.yaml" not in out
+
+    # Deleting a nested .gitattributes fails open to a full-index check so newly exposed CRLF fails.
+    (repo / "catalog" / "new.yaml").write_bytes(b"name: y\n")
+    _git(repo, "add", "catalog/new.yaml")
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".gitattributes").write_text("*.txt -text\n")
+    _stage_raw(repo, "sub/kept.txt", b"hello\r\n")
+    _git(repo, "add", "sub/.gitattributes")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "nested attrs")
+    attr_base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "rm", "-q", "sub/.gitattributes")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "drop nested attrs")
+    capsys.readouterr()
+    assert cle.main(["--root", str(repo), "--base", attr_base]) == 1
+    assert "sub/kept.txt" in capsys.readouterr().out
+
+
+def test_base_fails_open_when_gitattributes_is_renamed_away(tmp_path, capsys):
+    repo = _repo(tmp_path)
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".gitattributes").write_text("*.txt -text\n", encoding="utf-8")
+    _stage_raw(repo, "sub/kept.txt", b"hello\r\n")
+    _git(repo, "add", "sub/.gitattributes")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "nested attrs")
+    attr_base = _git(repo, "rev-parse", "HEAD")
+
+    # Renaming .gitattributes to an ordinary filename removes the exemption; old path must trigger full scan.
+    _git(repo, "mv", "sub/.gitattributes", "sub/archived_attributes.txt")
+    _git(repo, "-c", "user.name=T", "-c", "user.email=t@e.com", "commit", "-q", "-m", "rename nested attrs away")
+    capsys.readouterr()
+    assert cle.main(["--root", str(repo), "--base", attr_base]) == 1
+    assert "sub/kept.txt" in capsys.readouterr().out

@@ -157,8 +157,9 @@ class ReasoningParamsMixin:
         profile = self._reasoning_endpoint_profile()
         if profile is None:
             return None
+        from agent.codex_persistent_turn import request_reasoning
         from agent.provider_route_hooks import ask_profile
-        return ask_profile(profile, "reasoning_payload", None, self.model, self.reasoning_config,
+        return ask_profile(profile, "reasoning_payload", None, self.model, request_reasoning(self)[0],
                            base_url=str(base_url), scope=self)
 
     def _build_assistant_message(self, assistant_message, finish_reason: str) -> dict:
@@ -255,9 +256,9 @@ class ReasoningParamsMixin:
         tool_calls = api_msg.get("tool_calls")
         if not isinstance(tool_calls, list):
             return api_msg
-        from agent.transports.chat_completions import _model_consumes_thought_signature
+        from agent.transports.chat_completions import _model_consumes_thought_signature, RESPONSES_TOOL_CALL_FIELDS
         keep_signature = _model_consumes_thought_signature(model, base_url, provider)
-        strip = {"call_id", "response_item_id"} | (set() if keep_signature else {"extra_content"})
+        strip = RESPONSES_TOOL_CALL_FIELDS if keep_signature else RESPONSES_TOOL_CALL_FIELDS | {"extra_content"}
         api_msg["tool_calls"] = [{k: v for k, v in tc.items() if k not in strip} if isinstance(tc, dict) else tc
                                  for tc in tool_calls]
         return api_msg

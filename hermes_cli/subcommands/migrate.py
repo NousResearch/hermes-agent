@@ -3,10 +3,26 @@
 from __future__ import annotations
 
 
+def _cmd_migrate(args):
+    from hermes_cli.migrate import cmd_migrate
+
+    return cmd_migrate(args)
+
+
+def _cmd_migrate_xai(args):
+    from hermes_cli.migrate import cmd_migrate_xai
+
+    return cmd_migrate_xai(args)
+
+
+def _cmd_migrate_agent(args):
+    from hermes_cli.migrate import cmd_migrate_agent
+
+    return cmd_migrate_agent(args)
+
+
 def build_migrate_parser(subparsers) -> None:
     """Attach the ``migrate`` subcommand to ``subparsers``."""
-    from hermes_cli.migrate import cmd_migrate, cmd_migrate_xai
-
     migrate_parser = subparsers.add_parser(
         "migrate", help="Move over from another agent, or migrate retired models and deprecated settings",
         description="With no type: find another agent's setup on this computer (OpenClaw, Claude Code, "
@@ -26,7 +42,7 @@ def build_migrate_parser(subparsers) -> None:
     migrate_xai.add_argument(
         "--no-backup", action="store_true",
         help="Skip the timestamped backup of config.yaml when applying")
-    migrate_xai.set_defaults(func=cmd_migrate_xai)
+    migrate_xai.set_defaults(func=_cmd_migrate_xai)
 
     migrate_relay = migrate_subparsers.add_parser(
         "relay", help="Convert legacy HERMES_NEMO_RELAY_ATIF_*/ATOF_* exporter vars into relay-plugins.toml",
@@ -41,13 +57,12 @@ def build_migrate_parser(subparsers) -> None:
         help="Skip activating the generated file through Relay's validator before writing it")
     migrate_relay.set_defaults(func=_cmd_migrate_relay)
     _add_agent_import_parsers(migrate_subparsers)
-    migrate_parser.set_defaults(func=cmd_migrate)
+    migrate_parser.set_defaults(func=_cmd_migrate)
 
 
 def _add_agent_import_parsers(migrate_subparsers) -> None:
     """``hermes migrate <agent>``: one per importer setup offers; runs the agent-importers plugin's
     ``hermes import-agent <agent>`` (installing the plugin first when it is missing)."""
-    from hermes_cli.migrate import cmd_migrate_agent
     from hermes_cli.setup_agent_import import IMPORT_SOURCES
 
     for source in IMPORT_SOURCES:
@@ -68,7 +83,7 @@ def _add_agent_import_parsers(migrate_subparsers) -> None:
                              help="Create the imported cron jobs running instead of paused")
             sub.add_argument("--bot", action="append", metavar="NAME",
                              help="Only this Bot or agent, by name (repeatable)")
-        sub.set_defaults(func=cmd_migrate_agent, migrate_agent=source.name)
+        sub.set_defaults(func=_cmd_migrate_agent, migrate_agent=source.name)
 
 
 def _cmd_migrate_relay(args) -> None:

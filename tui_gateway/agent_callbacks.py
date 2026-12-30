@@ -623,6 +623,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
             # their old owner, and the reapers' notify keepalive (and close's kill set) match on it.
             if inherited := set(getattr(old_agent, "_process_owner_task_ids", ())):
                 agent._process_owner_task_ids = {*inherited, *getattr(agent, "_process_owner_task_ids", ())}
+                agent._process_owner_home = getattr(old_agent, "_process_owner_home", "")
             session.update(agent=agent, config_model_seen=config_model_seen)
             owned = opened or bool(getattr(old_agent, "_owns_session_db", False))
             if owned and _transfer_db_to_agent(agent, session_db):

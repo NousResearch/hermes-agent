@@ -292,7 +292,7 @@ def _(rid, params: dict, session) -> dict:
         return _err(rid, 4012, "process_id required")
     registry = _tools_mod("terminal_backends.process_registry").process_registry
     proc = registry.get(proc_id)
-    if proc is None or str(getattr(proc, "session_key", "") or "") not in _session_process_keys(session):
+    if proc is None or not _owns_process(session, proc, _session_process_keys(session)):  # ty: ignore[unresolved-reference]  # bound by server.py
         return _err(rid, 4044, f"no such process: {proc_id}")
     return _ok(rid, registry.kill_process(proc_id))
 

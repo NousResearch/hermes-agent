@@ -23,9 +23,19 @@ interface FakeCookie {
   value: string
 }
 
-const cookie = (name: string, value: string): FakeCookie => ({ domain: '10.0.0.7', name, path: '/', secure: false, value })
+const cookie = (name: string, value: string): FakeCookie => ({
+  domain: '10.0.0.7',
+  name,
+  path: '/',
+  secure: false,
+  value
+})
 
-const secureCookie = (name: string, value: string): FakeCookie => ({ ...cookie(name, value), domain: 'hermes.example.test', secure: true })
+const secureCookie = (name: string, value: string): FakeCookie => ({
+  ...cookie(name, value),
+  domain: 'hermes.example.test',
+  secure: true
+})
 
 /** The gate's own 401, as a gateway mounted at `mount` (`''` is the root path) answers it. */
 const refusal = (reason: string, mount = '') =>
@@ -52,7 +62,9 @@ function fakeJar(cookies: FakeCookie[], slow = false) {
     },
     async remove(url: string, name: string) {
       await settle()
-      const at = cookies.findIndex(c => c.name === name && url === `${c.secure ? 'https' : 'http'}://${c.domain}${c.path}`)
+      const at = cookies.findIndex(
+        c => c.name === name && url === `${c.secure ? 'https' : 'http'}://${c.domain}${c.path}`
+      )
 
       if (at >= 0) {
         cookies.splice(at, 1)
@@ -141,7 +153,8 @@ function desktop(opts: {
           isExpectedNavigationAbort: () => false,
           loadOptionsFor: () => undefined,
           log: () => {},
-          onLanded: () => void session.get({ url: origin }).then(found => mirror.recordFromJar(partition, origin, found))
+          onLanded: () =>
+            void session.get({ url: origin }).then(found => mirror.recordFromJar(partition, origin, found))
         }
       )
     })
@@ -208,7 +221,11 @@ const jarNames = (app: ReturnType<typeof desktop>) => app.jar.cookies.map(c => c
 test('cookies from the backend this address used to serve are deleted once the gateway refuses them', async () => {
   // The old backend set the bare names; the gateway that took over the address reads only its own.
   const app = desktop({
-    jar: [cookie('hermes_session_at', 'old-at'), cookie('hermes_session_rt', 'old-rt'), cookie('hermes_session_provider', 'basic')],
+    jar: [
+      cookie('hermes_session_at', 'old-at'),
+      cookie('hermes_session_rt', 'old-rt'),
+      cookie('hermes_session_provider', 'basic')
+    ],
     slowJar: true,
     readsCookie: name => name.endsWith(`_${GATEWAY}`)
   })
@@ -372,7 +389,7 @@ test('cookies of another gateway on a host the jar shares are kept when this gat
   expect(app.mirror.cookieHeaderFor(PARTITION, TICKET_URL)).toBe(`${names[0]}=a-at; ${names[1]}=a-rt`)
 })
 
-test('a sign-in that landed in another partition is retried with that partition\'s cookies', async () => {
+test("a sign-in that landed in another partition is retried with that partition's cookies", async () => {
   const fresh = [`hermes_session_at_${GATEWAY}`, `hermes_session_rt_${GATEWAY}`]
   // While the first attempt is pending the connection list changes: this address now rides
   // another partition, and the sign-in for the refusal lands there.

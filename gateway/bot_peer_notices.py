@@ -106,12 +106,15 @@ def runtime_copy_withheld(source: Any, result: dict, text: str) -> bool:
 
 
 def _public_runtime_copy(result: dict, text: str) -> bool:
-    """Whether a GitHub reply's ``text`` is the runtime's: also a cut-off turn's own explanation. Answer text
-    the model wrote before the cut-off, and its summary at the iteration limit, stay the reply."""
-    from agent.turn_failure_copy import kept_answer_text
+    """Whether a GitHub reply's ``text`` is the runtime's, by the turn's one outcome (``classify_turn_outcome``):
+    also a cut-off turn's own explanation. Answer text the model wrote before the cut-off, and its summary at
+    the iteration limit, stay the reply. The named flags mark runtime text whatever the outcome."""
+    from agent.turn_failure_copy import classify_turn_outcome, kept_answer_text
 
-    return (any(result.get(key) for key in ("failed", "interrupted", "compression_deferred", "proxy_error", "runtime_reply"))
-            or bool(result.get("partial")) and not kept_answer_text(result)
+    outcome = classify_turn_outcome(result)
+    return (outcome == "interrupted" or outcome == "unfinished" and not kept_answer_text(result)
+            or result.get("answer_kept") is False
+            or any(result.get(key) for key in ("failed", "compression_deferred", "proxy_error", "runtime_reply"))
             or text == "(empty)" or is_exhausted_empty_terminal(result, text) or _is_missing_summary(text))
 
 

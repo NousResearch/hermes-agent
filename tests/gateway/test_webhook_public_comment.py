@@ -77,6 +77,22 @@ def test_a_run_that_spent_its_turn_limit_without_a_word_posts_the_neutral_line(p
 
 
 @pytest.mark.platforms('posix')
+@pytest.mark.parametrize('mode', ['agent', 'budget'])
+def test_a_run_stopped_for_repeating_a_failing_tool_posts_the_neutral_line(posted, mode):
+    """The stop notice is Hermes's text on a turn that is not marked failed."""
+    assert posted(mode)['guardrail']['comments'] == [NEUTRAL]
+    private = posted(mode)['log:guardrail']
+    assert private['comments'] == [] and 'I stopped retrying' in private['reply'] and NEUTRAL not in private['reply']
+
+
+@pytest.mark.platforms('posix')
+def test_what_a_turn_stores_does_not_depend_on_the_public_comment_rule(posted):
+    """The API reports the stored ``partial`` flag, so the presenter's own marks must not move it."""
+    assert posted('budget')['log:guardrail']['partial'] is True
+    assert posted('agent')['log:guardrail']['partial'] is False
+
+
+@pytest.mark.platforms('posix')
 def test_a_follow_on_turn_over_the_session_limit_posts_no_limit_notice(posted):
     assert posted('limit')['follow-on']['comments'] == [NEUTRAL]
 
@@ -159,6 +175,10 @@ async def _probe(mode, home):
             return await remote._write_sse_chat_completion(request, 'c', 'stub-model', 1, queue, result)
         elif mode == 'proxy':
             frames, done = _PROXY_STREAMS[scenario]
+        elif scenario == 'guardrail':
+            call = {'index': 0, 'id': f'call_{calls}', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': f'/nonexistent/{calls}'})}}
+            frames, done = [_chunk({'tool_calls': [call]}), _chunk({}, 'tool_calls')], True
         elif scenario == 'empty':
             frames, done = [_chunk({'content': ''}), _chunk({}, 'stop')], True
         elif scenario == 'answered' or (scenario == 'recovered' and calls > 1):
@@ -205,12 +225,15 @@ async def _probe(mode, home):
             'model': {'default': 'stub-model', 'provider': 'custom', 'base_url': f'{url}/v1', 'context_length': 200000},
             'agent': {'max_turns': 1 if mode == 'budget' else 20, 'api_max_retries': 1},
             'auxiliary': {'title_generation': {'enabled': False}},
+            'platform_toolsets': {'webhook': ['file']},
+            'tool_loop_guardrails': {'hard_stop_after': {'same_tool_failure': 1 if mode == 'budget' else 2}},
             **({'max_concurrent_sessions': 1} if mode == 'limit' else {})}))
 
         from gateway.config import Platform, PlatformConfig
         from gateway.platforms.webhook import WebhookAdapter
         from gateway.run import GatewayRunner
         from gateway.session_authority import initialize_session_authority
+        from gateway.session_results import prepare_result
         from tests.waiting import async_wait_until
 
         runner = GatewayRunner()
@@ -224,6 +247,12 @@ async def _probe(mode, home):
         adapter.gateway_runner = runner
         runner.adapters[Platform.WEBHOOK] = adapter
         runner._wire_adapter_handlers(adapter)
+        run_agent, results = runner._run_agent, []
+
+        async def run_and_keep(*args, **kwargs):
+            results.append(await run_agent(*args, **kwargs))
+            return results[-1]
+        runner._run_agent = run_and_keep
         send = adapter.send = AsyncMock(side_effect=adapter.send)
         assert await adapter.connect()
         port = next(iter(adapter._runner.sites))._server.sockets[0].getsockname()[1]
@@ -241,7 +270,9 @@ async def _probe(mode, home):
                                    timeout=60, what='the webhook run to settle')
 
         def outcome(since):
-            return {'comments': [json.loads(line) for line in comments.read_text().splitlines()[since[0]:]],
+            row, value = {'payload': {'text': ''}}, dict(results[-1])
+            return {'partial': bool(prepare_result(row, '', 'completed', {'result': value, 'usage': {}})[1]['result'].get('partial')),
+                    'comments': [json.loads(line) for line in comments.read_text().splitlines()[since[0]:]],
                     'log': log.read_text()[since[1]:],
                     'reply': '\n'.join(str(call.args[1] if len(call.args) > 1 else call.kwargs.get('content'))
                                        for call in send.await_args_list[since[2]:])}
@@ -267,9 +298,9 @@ async def _probe(mode, home):
                 gate.set()
                 await settled()
             else:
-                names = {'proxy': ['single-review', 'no-answer', 'partial-answer', 'window-full', *_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty'], 'agent': [
+                names = {'proxy': ['single-review', 'no-answer', 'partial-answer', 'window-full', *_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty', 'guardrail', 'log:guardrail'], 'agent': [
                     'markdown-401', 'dropped-401', 'dropped-402', 'dropped-invalid', 'closed-401', 'stalled-tool-401', 'window-full', 'quoting-401',
-                    'plain-401', 'answered', 'recovered', 'log:closed-401']}[mode]
+                    'plain-401', 'answered', 'recovered', 'guardrail', 'log:closed-401', 'log:guardrail']}[mode]
                 for name in names:
                     route, _, scenario = name.rpartition(':')
                     calls, since = 0, mark()

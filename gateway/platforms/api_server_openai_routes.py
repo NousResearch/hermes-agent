@@ -155,7 +155,8 @@ def _fallback_answer_meta(result: dict, text: str) -> dict[str, int]:
     answer = result.get("answer_text")
     if isinstance(answer, str) and text.startswith(answer):
         return {"answer_prefix_chars": len(answer)}
-    return {"answer_prefix_chars": 0} if result.get("answer_kept") is False else {}
+    runtime_text = result.get("answer_kept") is False or result.get("runtime_reply")
+    return {"answer_prefix_chars": 0} if runtime_text else {}
 
 
 def _transformed_notice() -> str:

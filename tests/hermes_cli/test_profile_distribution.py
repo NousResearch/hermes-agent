@@ -1031,12 +1031,9 @@ def test_an_ordinary_distribution_keeps_its_free_form_setup_notes(profile_env, a
     assert installed is not None and installed.version == "1.1.0" and installed.plugins == installed.mcp_servers == []
     assert not {"plugins", "mcp_servers"} & describe_distribution("notes").keys()
 
-    # A catalog package, or one with a marketplace section, is still held to the declared shapes.
+    # A catalog package is still held to the declared shapes.
     with pytest.raises(DistributionManifestError):
         read_manifest(package, catalog=True)
-    ship("1.2.0", "marketplace: {title: Notes}\n")
-    with pytest.raises(DistributionManifestError):
-        update_distribution("notes")
 
     manifest.write_text(
         f"name: notes\nversion: 1.3.0\nplugins: [{{name: studio, ref: '{'a' * 40}'}}]\n", encoding="utf-8")
@@ -1069,3 +1066,82 @@ def test_an_ordinary_distribution_may_use_revision_and_subdir_for_its_own_notes(
         out.write("catalog_id: notes\n")
     with pytest.raises(DistributionManifestError):
         read_manifest(package)
+
+
+_REF = "a" * 40
+
+
+@pytest.mark.parametrize("authored", [
+    "author: {name: Ann, email: ann@example.org}",
+    "license: [MIT, Apache-2.0]",
+    "description: [one, two]\nhermes_requires: ''",
+    "env_requires: [{name: REGION, description: [x], default: {a: b}, required: 'yes'}, {name: REGION}]",
+    "env_requires: [{name: api_key, default: sample, prompt: Which key}]",
+    "distribution_owned: [SOUL.md, config.yaml, [skills], {cron: jobs.json}]",
+    "mcp_servers: [github]",
+    "mcp_servers: [{name: news, url: 'http://example.org', token: x}]",
+    "plugins: [{name: studio}]",
+    f"plugins: [{{name: studio, ref: {_REF}}}, export]",
+    "plugins: {studio: main}",
+    "plugins: studio",
+    "connectors: [gmail]",
+    "connectors: {gmail: true}",
+    "marketplace: https://example.org/listing",
+    "marketplace: {price: 5}",
+    "marketplace: {title: Notes}\nmcp_servers: [github]\nenv_requires: [{name: region}]",
+    "marketplace: {routines: [{id: elsewhere, description: Runs on my server}]}",
+    "pack: mine\nconnectors: [{slug: gmail}]",
+    "revision: [1]\nsubdir: {a: b}",
+])
+def test_a_distribution_from_outside_the_catalog_installs_and_updates_as_before(profile_env, capsys, authored):
+    """Leaving out the catalog id drops the catalog's rules, and with them everything the catalog gives."""
+    from hermes_cli import profile_distribution as pd
+    from hermes_cli.marketplace import ownership
+    from hermes_cli.marketplace.install import installed_agents
+    from hermes_cli.profile_cmd import cmd_profile
+    from hermes_cli.profiles import export_profile, import_profile
+
+    package = _make_staging_dir(profile_env, "notes")
+    manifest = package / MANIFEST_FILENAME
+
+    def ship(version):
+        manifest.write_text(f"name: notes\nversion: {version}\n{authored}\n", encoding="utf-8")
+
+    ship("1.0.0")
+    cmd_profile(SimpleNamespace(profile_action="install", source=str(package), yes=True))
+    ship("1.1.0")
+    cmd_profile(SimpleNamespace(profile_action="update", profile_name="notes", yes=True))
+    capsys.readouterr()
+    cmd_profile(SimpleNamespace(profile_action="info", profile_name="notes"))
+    assert "1.1.0" in capsys.readouterr().out
+
+    home = profile_env / ".hermes/profiles/notes"
+    copy = import_profile(str(export_profile("notes", str(profile_env / "notes.tar.gz"))), name="copy")
+    authored_data = pd.yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    for path in (home, copy):
+        installed = read_manifest(path)
+        assert installed is not None and installed.version == "1.1.0" and installed.catalog_id == ""
+        for key in ("author", "license", "description"):
+            assert getattr(installed, key) == str(authored_data.get(key) or "")
+        # Nothing an ignored group named is recorded, turned on or put in place.
+        assert installed.plugins == installed.mcp_servers == []
+        assert not {"plugins", "mcp_servers", "revision", "subdir"} & installed.to_dict().keys()
+        config = pd.yaml.safe_load((path / "config.yaml").read_text(encoding="utf-8"))
+        assert not config.get("mcp_servers") and not config.get("plugins")
+        assert not list((path / "plugins").glob("*"))
+        assert not (path / ownership.RECEIPT).exists()
+    assert installed_agents() == []
+
+    # The same file is refused as a catalog package, whether the caller or the file says it is one.
+    staging = profile_env / "stage"
+    with pytest.raises(pd.DistributionManifestError):
+        pd.stage_distribution(package, target_dir=staging, catalog_id="notes", source="bundled:notes",
+                              revision="1.1.0")
+    assert not (staging / "SOUL.md").exists()
+    with manifest.open("a", encoding="utf-8") as out:
+        out.write("catalog_id: notes\nsource: bundled:notes\n")
+        if "revision" not in authored:
+            out.write("revision: 1.1.0\n")
+    with pytest.raises(DistributionError):
+        install_distribution(str(package), name="claimed")
+    assert not (home.parent / "claimed").exists()

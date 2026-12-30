@@ -137,7 +137,7 @@ def test_round_trip_dependencies_and_marketplace(package):
 )
 def test_invalid_declarations_never_disappear(bad):
     with pytest.raises(dist.DistributionError):
-        dist.DistributionManifest.from_dict({"name": "desk", **bad})
+        dist.DistributionManifest.from_dict({"name": "desk", **bad}, catalog=True)
 
 
 def test_generic_compatibility_and_required_plugin_refusal(package):
@@ -347,7 +347,9 @@ def test_pack_parser_refusal_is_typed_and_does_not_echo_input(monkeypatch):
 
     monkeypatch.setattr(plugin_packs, "parse_pack", refuse)
     with pytest.raises(dist.DistributionManifestError, match="plugins") as error:
-        dist.DistributionManifest.from_dict({"name": "desk", "plugins": [PLUGIN]})
+        dist.DistributionManifest.from_dict(
+            {"name": "desk", "plugins": [PLUGIN]}, catalog=True
+        )
     assert "private diagnostic" not in str(error.value)
 
 
@@ -369,7 +371,7 @@ def test_pack_parser_refusal_is_typed_and_does_not_echo_input(monkeypatch):
 def test_marketplace_refuses_ambiguous_setup(fields):
     with pytest.raises(dist.DistributionManifestError):
         dist.DistributionManifest.from_dict(
-            {"name": "desk", "marketplace": {}, **fields}
+            {"name": "desk", "marketplace": {}, **fields}, catalog=True
         )
 
 
@@ -480,7 +482,10 @@ def test_text_fields_refuse_other_values_and_unbounded_size(package, text, reaso
     path = package / dist.MANIFEST_FILENAME
     path.write_text(f"name: desk\n{text}\n", encoding="utf-8")
     with pytest.raises(dist.DistributionManifestError, match=reason):
-        dist.read_manifest(package)
+        dist.read_manifest(package, catalog=True)
+    if reason == "too large":
+        with pytest.raises(dist.DistributionManifestError, match=reason):
+            dist.read_manifest(package)
 
 
 def test_unquoted_numbers_and_dates_still_read_as_text(package):

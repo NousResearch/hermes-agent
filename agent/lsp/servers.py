@@ -149,11 +149,18 @@ def _find_binary(ctx: ServerContext, server_id: str, which: Sequence[str], insta
     return bin_path
 
 
+def _merge_options(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """``override`` over ``base``, option objects key by key: one configured ``tsserver`` option must not
+    drop its siblings (``tsserver.path`` is what keeps an untrusted checkout's own SDK from loading)."""
+    return {**base, **{k: _merge_options(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+                       for k, v in override.items()}}
+
+
 def _make_spec(root: str, ctx: ServerContext, server_id: str, command: list[str],
                base_init: Optional[dict[str, Any]] = None, seed: bool = False) -> SpawnSpec:
     from pm import env_for
 
-    init = ctx.init_overrides.get(server_id, {}) if base_init is None else {**base_init, **ctx.init_overrides.get(server_id, {})}
+    init = _merge_options(base_init or {}, ctx.init_overrides.get(server_id, {}))
     env = env_for("node")
     env.update(ctx.env_overrides.get(server_id, {}))
     return SpawnSpec(command, root, root, env=env,
@@ -340,13 +347,16 @@ def _spawn_typescript(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
     bin_path = _find_binary(ctx, "typescript", ("typescript-language-server",), "typescript-language-server")
     if bin_path is None:
         return None
-    base: dict[str, Any] = {}
+    # Hermes only asks for diagnostics, so the default second, syntax-only tsserver and the
+    # typingsInstaller (npm @types downloads) are dead weight: 4 processes -> 2.
+    tsserver: dict[str, Any] = {"useSyntaxServer": "never"}
     if not ctx.trusted:
         sdk = _typescript_sdk_dir(_node_modules_trees(bin_path, None))
         if sdk is None:
             _warn_once("ts-untrusted", _TS_UNTRUSTED_MSG)
             return None
-        base = {"tsserver": {"path": sdk}}
+        tsserver["path"] = sdk
+    base = {"tsserver": tsserver, "disableAutomaticTypingAcquisition": True}
     return _make_spec(root, ctx, "typescript", [bin_path, "--stdio"], base, seed=True)
 
 

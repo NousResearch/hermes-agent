@@ -30,7 +30,6 @@ import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
 import type { HermesConnection } from '@/global'
-import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import { isMessagingSource } from '@/lib/session-source'
@@ -71,7 +70,6 @@ import {
   ownerLookupSessionRows,
   requestSessionResume,
   sessionMatchesStoredId,
-  sessionOwnerRouteFromRow,
   sessionPinId,
   setAwaitingResponse,
   setBusy,
@@ -82,7 +80,7 @@ import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { unpinSessionDurable } from '@/store/session-pin-sync'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import { sessionRowForOwner } from '@/store/session-row-owner'
-import { $sessionTiles, knownOwnerForSession, sessionOwnerOpenable } from '@/store/session-states'
+import { knownOwnerForSession } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -155,11 +153,10 @@ import { useRouteResumeLocation } from '../session/hooks/use-route-resume-locati
 import { useSavedChatPreview } from '../session/hooks/use-saved-chat-preview'
 import { useSessionActions } from '../session/hooks/use-session-actions'
 import type { BranchTarget } from '../session/hooks/use-session-actions/options'
-import { transcriptRestScope } from '../session/hooks/use-session-actions/provisional-transcript'
-import { ambientResumeConnectionId } from '../session/hooks/use-session-actions/resume-owner'
 import { useSessionListActions } from '../session/hooks/use-session-list-actions'
 import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
+import { seedSessionTranscript, sessionOpenTarget } from '../session/session-preload'
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
 import { settingsEntryRoute } from '../settings/last-page'
@@ -203,7 +200,7 @@ import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useResumeLastSession } from './hooks/use-resume-last-session'
-import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
+import { useSessionCacheDelegates } from './hooks/use-session-cache-delegates'
 import { MainWindowOverlays } from './main-window-overlays'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
@@ -428,32 +425,13 @@ function openStoredSessionFromWiring(
   sessionId: string,
   session: SessionInfo | undefined,
   navigate: OpenSessionNavigate,
-  runtimeIdByStoredSessionId: Map<string, string>,
   intent: 'in-place' | 'sidebar' = 'in-place'
 ): void {
-  // An omitted row still has durable metadata in the unified list; resolve it
-  // before deciding the owner and whether a speculative read is safe.
-  const listedRow = session ?? ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
-  const ownerRoute = sessionOwnerRouteFromRow(listedRow)
-  const hasExplicitOwner = Boolean(ownerRoute)
-  const alreadyWarm = runtimeIdByStoredSessionId.has(sessionId)
-  const alreadyOpen = $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
+  const { ownerRoute } = sessionOpenTarget(sessionId, session)
 
   // Dispatch the newest-page read at click time, before React commits the
-  // route transition (HADESK-427), but only for a row whose owner is proven
-  // and whose transcript is not already in hand. A speculative untagged read
-  // could poison another backend's tail.
-  if (sessionId && hasExplicitOwner && !alreadyWarm && !alreadyOpen && sessionOwnerOpenable(sessionId, ownerRoute)) {
-    void Promise.resolve()
-      .then(() =>
-        getLatestSessionMessages(
-          sessionId,
-          transcriptRestScope(ownerRoute, listedRow, ambientResumeConnectionId()),
-          { handoff: 'seed' }
-        )
-      )
-      .catch(() => undefined)
-  }
+  // route transition; joins the read a hover already made.
+  seedSessionTranscript(sessionId, session)
 
   if (ownerRoute) {
     requestSessionResume(sessionId, ownerRoute)
@@ -828,8 +806,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useAskHermesRun(openNewSessionTile, closeSettings)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
-  const openStoredSession = (sessionId: string, session?: SessionInfo) =>
-    openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)
+  const openStoredSession = (id: string, row?: SessionInfo) => openStoredSessionFromWiring(id, row, navigate)
 
   const branchInNewChat = useCallback(
     async (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
@@ -888,7 +865,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   // Session-tile delegate (resume/submit/interrupt/slash + the session verbs
   // the tile TAB menu needs, without touching the primary view).
-  useSessionTileDelegate({
+  useSessionCacheDelegates({
     archiveSession,
     branchLoadedSession,
     branchStoredSession,
@@ -1215,8 +1192,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onRemoveAttachment: id => void composer.removeAttachment(id),
     onRestoreToMessage: restoreToMessage,
     // Only a sidebar row targets the last chat split; Cron and Command Center still open in main.
-    onResumeSession: (id, row) =>
-      openStoredSessionFromWiring(id, row, navigate, runtimeIdByStoredSessionIdRef.current, 'sidebar'),
+    onResumeSession: (id, row) => openStoredSessionFromWiring(id, row, navigate, 'sidebar'),
     onRetryResume: sessionId => retryManualRouteResume(resumeSession, sessionId),
     onSteer: steerPrompt,
     onStartVoiceChat: said => createBackendSessionForSend(said, { voiceChat: said }),

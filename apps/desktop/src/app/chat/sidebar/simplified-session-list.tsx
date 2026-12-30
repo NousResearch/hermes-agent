@@ -20,6 +20,7 @@ import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
+import { preloadHoveredSession } from '@/app/session/session-preload'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
@@ -96,6 +97,7 @@ import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } fro
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
+import { useHoverDwell } from './use-hover-dwell'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
 /** An agent card's cap: its most recent chats, stepped "Show more" (+10) and paired "Show less". */
@@ -803,6 +805,7 @@ function StoredSessionRow({
   const { t } = useI18n()
   const branchCopy = usePortalBranchCopy()
   const navigate = useStableNavigate()
+  const { armDwell, cancelDwell, noteDwellMove } = useHoverDwell(() => preloadHoveredSession(row), { rest: true })
   const rowRef = useRef<HTMLDivElement | null>(null)
   const liveBranchMessage = useStoreSelector($messages, messages =>
     branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
@@ -935,7 +938,9 @@ function StoredSessionRow({
       // carries a chat into a pane — or, the other way, lands it back in a list as a pin · unpin.
       // Each declines where the other commits, so no timing rule arbitrates them. A press that
       // started in the row's menu or a dialog is not a grab, and a finger scrolls the list.
-      onPointerDown={event =>
+      onPointerDown={event => {
+        // The press takes over from the hover, whose timer would otherwise read the chat a second time.
+        cancelDwell()
         beginRowGesture({
           carryable,
           event,
@@ -957,7 +962,15 @@ function StoredSessionRow({
             ),
           reorderHandle: sortable?.dragHandleProps
         })
-      }
+      }}
+      // Resting the mouse here reads the chat ahead of the click. A finger or a drag passing over does not.
+      onPointerEnter={event => {
+        if (event.pointerType === 'mouse' && !event.buttons) {
+          armDwell()
+        }
+      }}
+      onPointerLeave={cancelDwell}
+      onPointerMove={noteDwellMove}
       ref={attachRow}
     >
       <SessionRowMark row={row} state={dotState} />

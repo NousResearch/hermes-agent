@@ -835,8 +835,11 @@ export const LATEST_SESSION_MESSAGES_LIMIT = 120
 // receive another backend's page, and a passive background read must never
 // satisfy a foreground read. `tailCapture` callers bypass the cache entirely —
 // a tail capture must run for its own caller.
-const LATEST_MESSAGES_HANDOFF_TTL_MS = 2_000
+export const LATEST_MESSAGES_HANDOFF_TTL_MS = 2_000
 const LATEST_MESSAGES_PREFETCH_MAX = 8
+// A click reuses the page a hover already read, unless it would expire before
+// the resume that click starts gets to adopt it: then it reads afresh.
+const LATEST_MESSAGES_RESEED_AFTER_MS = 1_500
 
 interface LatestMessagesPrefetchEntry {
   at: number
@@ -952,6 +955,10 @@ export function getLatestSessionMessages(
           cached.handoff = false
         }
 
+        return cached.promise
+      }
+
+      if (handoff === 'seed' && cached.handoff && now - cached.at <= LATEST_MESSAGES_RESEED_AFTER_MS) {
         return cached.promise
       }
 

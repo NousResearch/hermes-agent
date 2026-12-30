@@ -219,13 +219,15 @@ class CLISessionMixin:
     base_url: str | None
     _provider_source: str | None
 
-    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
+    def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False, mid_chat: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
         Idempotent; called from every resume path. Both ``os.chdir()`` and ``TERMINAL_CWD``
         are retargeted so the process and the terminal/code-exec tools agree (the local
         terminal backend snapshots cwd on first use, after this). No-op when no cwd was
         recorded, the directory is gone (dim warning, never a crash), or we're already there.
+        *mid_chat* (``/resume``): ``-w`` never moved the process, so a chat recorded in the launch folder
+        is "already there" while the terminal still points at the worktree; take the folder over.
         """
         recorded = (session_meta or {}).get("cwd")
         if not recorded:
@@ -236,6 +238,10 @@ class CLISessionMixin:
         except OSError:
             current = None
         if current and os.path.realpath(recorded) == os.path.realpath(current):
+            if mid_chat:
+                from hermes_cli.terminal_env import local_backend_active, claim_session_cwd
+                if local_backend_active():  # a remote backend's TERMINAL_CWD is a folder on that host
+                    claim_session_cwd(recorded)
             return
         if not os.path.isdir(recorded):
             msg = t("cli.session.cwd_gone", recorded=recorded, current=current or ".")

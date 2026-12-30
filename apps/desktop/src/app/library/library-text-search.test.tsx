@@ -286,7 +286,7 @@ it('reads a container path again at the host path this computer has it under', a
 })
 
 it("names a local chat's own machine when the window is connected to another one", async () => {
-  const api = vi.fn(async () => ({ path: '/out/notes.md', text: 'Cobalt orchard' }))
+  const api = vi.fn(async (_request: unknown) => ({ path: '/out/notes.md', text: 'Cobalt orchard' }))
 
   vi.stubGlobal('hermesDesktop', { api })
   $connection.set({ connectionId: 'box', mode: 'remote', profile: 'shipping' } as never)

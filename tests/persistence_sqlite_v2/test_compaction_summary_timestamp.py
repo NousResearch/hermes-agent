@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
+from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
 from agent.message_metadata import INFLIGHT_TASK_RESTATEMENT
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage

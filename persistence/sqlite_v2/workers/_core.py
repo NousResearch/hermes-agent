@@ -88,7 +88,8 @@ PERSIST_OPERATIONS = frozenset({
     "compression.append", "compression.reopen", "compression.watermark", "compression.archive",
     "compression.publish", "compression.context", "compression.lineage", "compression.boundary",
     "compression.history", "compression.cooldown.record", "compression.cooldown.restore",
-    "compression.cooldown.clear", "compression.fallback", "compression.ineffective", "compression.recovery",
+    "compression.cooldown.clear", "compression.fallback", "compression.ineffective", "compression.count",
+    "compression.recovery",
 })
 
 #: The receipt-stream read of one page of a stored receipt's annotations (``{"sequence", "page"}``); the receipt

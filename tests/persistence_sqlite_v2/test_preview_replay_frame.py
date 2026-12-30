@@ -7,7 +7,7 @@ compaction summary carrier case reads a preview v2 does not shape at the port's 
 
 from __future__ import annotations
 
-from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
+from agent.compaction.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER
 from tests.persistence_sqlite_v2.test_carried_original_display import v2
 
 

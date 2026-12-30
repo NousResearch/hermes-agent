@@ -296,5 +296,11 @@ class V2StorageHealth:
     def storage_state(self) -> StorageState:
         return StorageState.CORRUPT if storage_corrupt(self._path) else StorageState.OK
 
+    def initialized(self) -> bool:
+        if self._path.exists() or storage_corrupt(self._path):
+            return True
+        paths = {key: self._path.parent / name for key, name in holder_module.FILE_KEYS.items()}
+        return holder_module.siblings_hold_data(paths)
+
     def probe(self) -> StorageProbe:
         return probe_store(self._path)

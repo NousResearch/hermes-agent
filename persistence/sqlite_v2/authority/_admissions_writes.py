@@ -43,7 +43,7 @@ from ._shared import compression_relatives
 __all__ = [
     "admit", "cancel", "claim", "clear_wait", "hold_queue", "mark_unknown", "record_wait", "recover", "rehome_queued",
     "release_queue_hold", "resolve_unknown", "retarget_automation", "retired_identity", "retired_replay",
-    "return_claim", "revert_steer", "settle", "steer",
+    "return_claim", "revert_steer", "send_next", "settle", "steer",
 ]
 
 logger = logging.getLogger("hermes_state")
@@ -651,10 +651,58 @@ def steer(holder: Any, *, epoch: int, admission_id: str, generation: int) -> tup
     return _write(holder, write)
 
 
+_SET_REDIRECT = sql_registry.declare(
+    "admissions.send_next.redirect", "hot write",
+    "UPDATE turns SET intent = 'redirect' WHERE id = ?1",
+)
+_QUEUED_REDIRECTS = sql_registry.declare(
+    "admissions.send_next.redirects", "hot write",
+    "SELECT ordinal, id FROM turns WHERE session_id = ?1 AND status = 'queued' AND intent = 'redirect' ORDER BY ordinal",
+)
+_MAX_ORDINAL = sql_registry.declare(
+    "admissions.send_next.max_ordinal", "hot write",
+    "SELECT COALESCE(MAX(ordinal), 0) FROM turns WHERE session_id = ?1",
+)
+_SET_ORDINAL = sql_registry.declare(
+    "admissions.send_next.set_ordinal", "hot write",
+    "UPDATE turns SET ordinal = ?1 WHERE id = ?2",
+)
+_UNKNOWN_FENCE = sql_registry.declare(
+    "admissions.send_next.unknown_fence", "hot write",
+    """SELECT 1 FROM turns WHERE session_id = ?1 AND status = 'unknown'
+UNION ALL SELECT 1 FROM runs WHERE session_id = ?1 AND status = 'unknown'
+LIMIT 1""",
+)
+
+
 def revert_steer(holder: Any, *, epoch: int, admission_id: str, generation: int) -> bool:
     def write(conn: Any) -> bool:
         check_epoch(conn, epoch)
         return requeue_transfer(conn, admission_id, epoch, generation)
+    return _write(holder, write)
+
+
+def send_next(holder: Any, *, epoch: int, admission_id: str) -> tuple[TurnRow, bool]:
+    """Promote a still-queued admission ahead of ordinary FIFO (and ahead of earlier queued redirects) and release any
+    queue hold unless an unknown turn or worker fences the session."""
+    def write(conn: Any) -> tuple[TurnRow, bool]:
+        check_epoch(conn, epoch)
+        row = admission(conn, admission_id)
+        if row["status"] != "queued":
+            raise AuthorityRefusal("admission_started")
+        sid = row["session_id"]
+        conn.execute(_SET_REDIRECT, (admission_id,))
+        places = conn.execute(_QUEUED_REDIRECTS, (sid,)).fetchall()
+        order = [admission_id, *(other for _, other in places if other != admission_id)]
+        moves = [(place[0], moved) for place, moved in zip(places, order) if place[1] != moved]
+        if moves:
+            high = int(conn.execute(_MAX_ORDINAL, (sid,)).fetchone()[0])
+            conn.executemany(_SET_ORDINAL, [(high + 1 + i, moved) for i, (_, moved) in enumerate(moves)])
+            conn.executemany(_SET_ORDINAL, moves)
+        fenced = conn.execute(_UNKNOWN_FENCE, (sid,)).fetchone() is not None
+        if not fenced:
+            release_hold(conn, sid)
+        return admission(conn, admission_id), fenced
     return _write(holder, write)
 
 

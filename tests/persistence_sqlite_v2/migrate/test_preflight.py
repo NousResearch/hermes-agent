@@ -162,7 +162,7 @@ def test_the_preflight_probes_only_read_the_store(home):
     state_db = home / "state.db"
     before, digest = _preflight.identity(state_db), kw.sha(state_db)
     assert _preflight.legacy_store(state_db) == SCHEMA_VERSION
-    assert _preflight.drift(state_db, home) is None
+    assert _preflight.drift(state_db) is None
     assert _stage.unsupported(state_db) == [] and not _preflight.is_v2(state_db)
     _preflight.require_quiet_wal(state_db)
     with closing(_preflight.connect_ro(state_db)) as conn, pytest.raises(sqlite3.OperationalError):

@@ -222,7 +222,7 @@ def migrate(home: Path | str, *, confirm: Callable[[str], bool] = lambda _t: Tru
     _stage.refuse_invalid_payloads(layout.state_db)
     size = layout.state_db.stat().st_size
     copied = (_preflight.outdated(layout.state_db) is not None
-              or _preflight.drift(layout.state_db, layout.home) is not None
+              or _preflight.drift(layout.state_db) is not None
               or _preflight.backfill_unfinished(layout.state_db)
               or _preflight.parent_gone(layout.state_db))
     if not _done(led, "P1"):  # a resumed run already holds its backup and most of its files
@@ -257,7 +257,7 @@ def _normalised_copy(layout: Layout, backup: Path) -> Optional[str]:
     Returns what it repaired."""
     reason = _preflight.outdated(backup, immutable=True)
     if reason is None:
-        reason = _preflight.drift(backup, layout.home, immutable=True)
+        reason = _preflight.drift(backup, immutable=True)
     if reason is None and _preflight.backfill_unfinished(backup, immutable=True):
         reason = "message_uid backfill unfinished"
     if reason is None and _preflight.parent_gone(backup, immutable=True):

@@ -14,7 +14,8 @@ An unseen row a replacement message already carries is claimed instead of cloned
 (``repair_target``, else its uid) with its identity and replays its sidecars (the original is rewound), weakly when
 the compressor's rewrite explains the difference (archived as history). The carried tail's originals are rewound: the
 ``carried`` held messages resolved to live rows, then the newest covered rows for each tail slot no claim filled.
-Every other unseen row is cloned after the replacement, keeping its uid.
+Every other unseen row is cloned after the replacement, keeping its uid. A carried message that joins several replies
+for the model is written for the model only, archived copies of the replies before it (``_messages_joins``).
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from session_rules.turns import STEER_DISPLAY_KIND, _loaded_view_content
 from ..housekeeping.projections_maint import bump_session_projection_revision
 from ._messages_append import _CLONE_SLOTS, _slots, drop_shadowed_checkpoints, encode
 from ._messages_display import _restated_uids, display_key, handoff_key, model_only
+from ._messages_joins import as_joined, marked, repaired_replies
 from ._messages_log import append_edit, fence, insert_parts, transcript_write
 from ._messages_rows import LIVE_CARRY_SLOT, Row, carried_to, on_display
 from ._messages_rewrites import (
@@ -42,8 +44,8 @@ from ._messages_rewrites import (
     held_reactions,
 )
 from ._parts import (
-    CONTENT_SLOT, RAW_TOOL_CALLS_SLOT, TEXT_SLOT_ORDINALS, TOOL_FIELDS_SLOT, Part, _epoch as _epoch_of,
-    cells_from_parts, entry_role, epochs, row_snapshot, summary_stamps, unset_part_at,
+    CONTENT_SLOT, DISPLAY_METADATA_SLOT, RAW_TOOL_CALLS_SLOT, TEXT_SLOT_ORDINALS, TOOL_FIELDS_SLOT, Part,
+    _epoch as _epoch_of, cells_from_parts, entry_role, epochs, row_snapshot, summary_stamps, unset_part_at,
 )
 from ._payloads import fill, spill
 
@@ -506,6 +508,24 @@ def _durable_copies(active: Sequence[Row], replacement: Sequence[NewMessage], ui
     return out
 
 
+def _insert_rows(conn: Any, session_id: str, messages: Sequence[NewMessage], uids: Sequence[Any],
+                 parts: Sequence[Sequence[Part]], now: float, replies: Mapping[int, Sequence[Row]]) -> list[RowStamp]:
+    """Append ``messages``, and archived copies of ``replies`` (by index) right before the join each stands for."""
+    stamps: list[RowStamp] = []
+    start = 0
+    for index in [*sorted(replies), len(messages)]:
+        stamps += _insert(conn, session_id, messages[start:index], uids[start:index], parts[start:index], now)
+        if index in replies:
+            _archive_copies(conn, session_id, replies[index], uids[index].message_uid, now)
+        start = index
+    return stamps
+
+
+def _archive_copies(conn: Any, session_id: str, replies: Sequence[Row], join_uid: Optional[str], now: float) -> None:
+    placed = _clone(conn, session_id, [as_joined(row, join_uid) for row in replies])
+    _cover(conn, session_id, "prune", placed[0][1], placed[-1][1], now)
+
+
 def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, watermark: Optional[Watermark],
             carried_tail_count: int, lock_holder: Optional[str], model_config_patch: Optional[Mapping[str, Any]],
             carried: Sequence[HeldMessage], coverage: Optional[HeldCoverage],
@@ -513,8 +533,8 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
     """See ``MessageRepository.compact``. A given ``system_prompt`` lands in the compaction's own prefix entry, in its
     transaction (main a28d62ab85e)."""
     replacement = list(replacement)
-    uids, parts = encode(replacement)
-    parts = spill(holder, parts, patience_s=60.0)
+    uids, encoded = encode(replacement)
+    encoded = spill(holder, encoded, patience_s=60.0)
     now = time.time()
     tail = max(0, int(carried_tail_count))
 
@@ -537,6 +557,7 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
         if held_for_cas and held_mismatches(rows, held_for_cas):
             raise HeldRowRewritten(SessionId(raw_id))
         mark = None if watermark is None else int(watermark.last_active or 0)
+        parts = list(encoded)
         plan = _Replacement(replacement, parts, uids)
         proof = _proved(active, coverage, mark)
         rewind: list[int] = _resolve_carried(active, carried, plan)
@@ -555,6 +576,11 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
             if below > 0:
                 seen = [r.id for r in active if mark is None or r.id <= mark]
                 rewind += seen[-(below + _uncounted(replacement[-tail:])):]
+        # Without a coverage proof only the rows already rewound can supply a joined reply.
+        replies, model_marks = repaired_replies(holder, rows, replacement, tail,
+                                                set(rewind) if proof is None else covered, rewind)
+        for i, on in model_marks.items():
+            parts[i] = marked(parts[i], on)
         rewind += [r.id for r in unseen if r.id not in weak]
         retired = set(rewind)
         _retire(conn, session_id, rows, retired, now, cover=False)
@@ -599,6 +625,9 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
         write_parts: list[list[Part]] = []
         for idx, (msg, uid, row_parts, ts) in enumerate(zip(replacement, write_uids, parts, times)):
             probe_cells = dict(plan.cells[idx], timestamp=ts, message_uid=uid.message_uid)
+            if idx in model_marks:
+                probe_cells["display_metadata"] = next(
+                    (p.text for p in row_parts if p.ordinal == DISPLAY_METADATA_SLOT), None)
             probe_row = Row(id=0, session_id=session_id, seq=0, kind="message", cells=probe_cells,
                             visibility=RowVisibility.ACTIVE, revision=0, parts=list(row_parts))
             is_tool_stub = (msg.role == "tool" and bool(uid.message_uid)
@@ -634,6 +663,8 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
         first = 0
         if active and replacement:
             summary, uid = replacement[0], write_uids[0]
+            if 0 in replies:
+                _archive_copies(conn, session_id, replies[0], uid.message_uid, now)
             mid, seq = conn.execute(_COMPACTION, (
                 session_id, entry_role(summary.role), times[0], summary.finish_reason,
                 summary.token_count if type(summary.token_count) is int else None, active[0].seq, active[-1].seq,
@@ -647,7 +678,8 @@ def compact(holder: Any, raw_id: str, replacement: Sequence[NewMessage], *, wate
         elif active:
             _cover(conn, session_id, "prune", active[0].seq, active[-1].seq, now)
         stamped = [dc_replace(m, timestamp=t) for m, t in zip(replacement[first:], times[first:])]
-        stamps += _insert(conn, session_id, stamped, write_uids[first:], write_parts[first:], now)
+        stamps += _insert_rows(conn, session_id, stamped, write_uids[first:], write_parts[first:], now,
+                               {i - first: found for i, found in replies.items() if i >= first})
         # The carried copy of a retired row is the message from here on: it takes the row's reactions. A row that stays
         # shown (its copy is the model's only) keeps its own.
         reactions = held_reactions(conn, [r for r in active if r.id in retired])

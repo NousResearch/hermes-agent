@@ -261,12 +261,12 @@ def check_holders(paths: Iterable[Path], *, command: str = "migrate-store") -> N
             raise MigrationRefused("held", refusal)
 
 
-def drift(state_db: Path, home: Path, *, immutable: bool = False) -> str | None:
+def drift(state_db: Path, *, immutable: bool = False) -> str | None:
     """The read error naming a declared table or column ``state_db`` lacks (main's reader probe), or None."""
     from persistence.sqlite._schema import declared_schema_drift
 
     with closing(connect_ro(state_db, immutable=immutable)) as conn:
-        return declared_schema_drift(conn, home)
+        return declared_schema_drift(conn)
 
 
 def normalise(home: Path) -> None:

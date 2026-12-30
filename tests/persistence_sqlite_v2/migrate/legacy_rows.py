@@ -33,6 +33,8 @@ OLD_EPOCH = 7
 MOVED_FROM, MOVED_TO = "c-root", "c-k2"
 ADMISSION_WORKER = "admission-worker:"
 TITLE_CANDIDATE = "A refused title"
+# The compacted session and the number of compactions its row counts.
+COMPACTED, COMPACTIONS = "cp", 3
 BIG_RESULT = json.dumps({"messages": [{"role": "user", "content": "r" * (SPILL_BYTES + 50)}]})
 
 
@@ -114,6 +116,8 @@ def plant(conn: sqlite3.Connection, at: float) -> None:
                  (at,))
     conn.execute("UPDATE sessions SET turn_started_at = ? WHERE id = (SELECT id FROM sessions WHERE ended_at IS NULL"
                  " AND turn_started_at IS NULL ORDER BY id LIMIT 1)", (at + 0.5,))
+    # The compaction count (main 974c0e8c83), on a session with no other compression state.
+    conn.execute("UPDATE sessions SET compression_count = ? WHERE id = ?", (COMPACTIONS, COMPACTED))
     for table, _columns, ddl in _TOPIC_TABLES:
         conn.execute(f"CREATE TABLE IF NOT EXISTS {table} ({ddl})")
     conn.execute("INSERT INTO telegram_dm_topic_mode (profile_name, chat_id, user_id, enabled, activated_at,"

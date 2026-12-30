@@ -484,8 +484,6 @@ _COUNTED: tuple[tuple[str, Callable[[_Facts, Node, Any], bool]], ...] = (
 _USED: tuple[tuple[str, Callable[[_Facts, Node, Any], bool]], ...] = (
     ("min_tokens", lambda f, n, v: f.tokens(n) >= v),
     ("max_tokens", lambda f, n, v: f.tokens(n) <= v),
-    ("min_cost", lambda f, n, v: f.cost(n) >= v),
-    ("max_cost", lambda f, n, v: f.cost(n) <= v),
     ("provider", lambda f, n, v: f.provider(n) == str(v).lower()),
 )
 

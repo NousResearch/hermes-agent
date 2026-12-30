@@ -12,11 +12,12 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from persistence.authority.admissions import AdmissionWait, wait_view
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
+from session_rules.automation import admits_identity
 from session_rules.media import hosted_document_references
 
 from .. import sql_registry
@@ -31,7 +32,7 @@ from ._admissions_rows import (
 )
 
 __all__ = [
-    "MEDIA_KEY", "SPILLOVER_KEY", "api_compaction_candidates", "compact_api_payloads", "drop_retired_candidates",
+    "MEDIA_KEY", "SPILLOVER_KEY", "admitting", "api_compaction_candidates", "compact_api_payloads", "drop_retired_candidates",
     "find", "finish_result", "has_pending", "history_mentions", "latest", "ledger_busy", "list_rows", "list_unknown",
     "match", "pending_targets", "queue_hold", "record_retired_media", "retired_candidates", "settled_media",
     "settled_result", "steer_evidence", "terminal_ids", "unfinalized_webhook_admissions", "unheld_media", "wait",
@@ -231,8 +232,28 @@ def list_rows(conn: Any, *, session_id: str, pending_only: bool) -> list[TurnRow
     return _rows(conn.execute(_PENDING if pending_only else _ALL, (session_id,)))
 
 
-def latest(conn: Any, *, session_id: str, payload_marker: str) -> Optional[TurnRow]:
-    """The newest row whose payload holds ``payload_marker``, walking the session's ordinals down to the first."""
+_ADMITTING = sql_registry.declare(
+    "admissions.admitting", "hot read",
+    f"""SELECT {RECORD_COLS} FROM turns
+WHERE principal_id >= 'automation:' AND principal_id < 'automation;'
+  AND +session_id = ?1
+  AND (instr(payload_json, ?2) OR instr(payload_json, ?3))
+ORDER BY ordinal""",
+    reason="producer rows of one session on the (principal_id, session_id, request_id) unique index, ordered by ordinal",
+    expect="USING INDEX sqlite_autoindex_turns_2",
+)
+
+
+def _stored_spellings(text: str) -> tuple[str, str]:
+    spellings = {json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+    clean = sorted(s for s in spellings if s.isascii() or not any("\ud800" <= c <= "\udfff" for c in s))
+    return (clean[0], clean[-1])
+
+
+def latest(conn: Any, *, session_id: str, payload_marker: str,
+           accept: Optional[Callable[[Mapping[str, Any]], bool]] = None) -> Optional[TurnRow]:
+    """The newest row whose payload holds ``payload_marker`` (and passes ``accept``), walking the session's ordinals
+    down to the first."""
     cursor = conn.execute(_NEWEST_FIRST, (session_id,))
     try:
         while True:
@@ -241,10 +262,18 @@ def latest(conn: Any, *, session_id: str, payload_marker: str) -> Optional[TurnR
                 return None
             for values in batch:
                 row = TurnRow.of(values)
-                if isinstance(row["payload"], dict) and payload_marker in row["payload"]:
+                if (isinstance(row["payload"], dict) and payload_marker in row["payload"]
+                        and (accept is None or accept(row["payload"]))):
                     return row
     finally:
         cursor.close()
+
+
+def admitting(conn: Any, *, session_id: str, identity: str) -> Optional[TurnRow]:
+    """The first row of ``session_id`` by ordinal whose automation descriptor admits ``identity``."""
+    s0, s1 = _stored_spellings(identity)
+    rows = _rows(conn.execute(_ADMITTING, (session_id, s0, s1)))
+    return next((row for row in rows if admits_identity(row["payload"], identity)), None)
 
 
 def match(conn: Any, *, request_id: Optional[str], admission_id: Optional[str], principal_id: Optional[str],

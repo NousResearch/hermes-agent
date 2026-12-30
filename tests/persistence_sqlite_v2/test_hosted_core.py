@@ -217,6 +217,19 @@ def test_a_shared_file_of_an_older_layout_is_refused_and_left_alone(store: SQLit
     assert [row[1] for row in _raw(shared, "PRAGMA table_info(hosted_rooms)")] == ["room_id", "name"]
 
 
+def test_a_shared_file_from_before_links_named_their_connection_gains_the_column(store: SQLiteV2Store, home: Path):
+    """As main's provider does on its own open of such a file (main 1b2d8e679a)."""
+    shared = shared_state_path(home)
+    with closing(sqlite3.connect(str(shared))) as conn:
+        _hosted_schema.ensure_shared(conn)
+        conn.execute("ALTER TABLE hosted_room_links DROP COLUMN connection_id")
+        conn.execute("INSERT INTO hosted_room_links VALUES "
+                     "('room', 'm1', 'https://peer', 'p', 'grant', '{}', 'scope', 'trace', 'tls', 'ready', 1.0)")
+        conn.commit()
+    (link,) = store.hosted_room_peers.list_room_link_records(placement="shared")
+    assert (link["member_id"], link["connection_id"]) == ("m1", "")
+
+
 class _Recorder:
     """A raw connection that records the statements run on it."""
 

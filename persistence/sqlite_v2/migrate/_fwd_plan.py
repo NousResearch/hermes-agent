@@ -170,24 +170,26 @@ def step_sessions(ctx: Ctx) -> dict[str, int]:
                   WHERE t.handoff_state IN ({_HANDOFF_STATES}) AND g.ord = (SELECT MAX(g2.ord) FROM w.seg g2
                     JOIN old.sessions t2 ON t2.id = g2.seg_id WHERE g2.sess = g.sess AND t2.handoff_state IS NOT NULL)
                   ORDER BY g.sess""")
-    # A store whose gateway has not reconciled the turn clock lacks it (legacy ``READER_OPTIONAL_COLUMNS``).
-    clock = "s.turn_started_at" if "turn_started_at" in {
-        r[1] for r in c.execute("PRAGMA old.table_info(sessions)")} else "NULL"
+    # A store whose gateway has not reconciled optional columns lacks them (legacy ``READER_OPTIONAL_COLUMNS``).
+    old_cols = {r[1] for r in c.execute("PRAGMA old.table_info(sessions)")}
+    clock = "s.turn_started_at" if "turn_started_at" in old_cols else "NULL"
+    comp_count = "COALESCE(s.compression_count, 0)" if "compression_count" in old_cols else "0"
     c.execute(f"""INSERT INTO main.session_runtime (session_id, activity_at, activity_description, activity_provenance,
                    turn_started_at, compaction_cooldown_until, compaction_error, compaction_fallback_streak,
-                   compaction_ineffective_count, compaction_overload_streak, compaction_recovery_deadline,
-                   prompt_cache_clock_json, updated_at)
+                   compaction_ineffective_count, compaction_overload_streak, compaction_count,
+                   compaction_recovery_deadline, prompt_cache_clock_json, updated_at)
                  SELECT s.id, s.last_activity_at, s.last_activity_description, s.last_activity_provenance, {clock},
                         s.compression_failure_cooldown_until, s.compression_failure_error,
                         COALESCE(s.compression_fallback_streak, 0), COALESCE(s.compression_ineffective_count, 0),
-                        COALESCE(s.compression_overload_streak, 0), s.compression_recovery_deadline, s.prompt_cache_clock,
-                        COALESCE(s.last_activity_at, s.started_at)
+                        COALESCE(s.compression_overload_streak, 0), {comp_count}, s.compression_recovery_deadline,
+                        s.prompt_cache_clock, COALESCE(s.last_activity_at, s.started_at)
                  FROM w.seg g JOIN old.sessions s ON s.id = g.seg_id
                  WHERE s.last_activity_at IS NOT NULL OR s.last_activity_description IS NOT NULL
                    OR s.last_activity_provenance IS NOT NULL OR {clock} IS NOT NULL
                    OR s.compression_failure_cooldown_until IS NOT NULL
                    OR s.compression_failure_error IS NOT NULL OR COALESCE(s.compression_fallback_streak, 0) != 0
                    OR COALESCE(s.compression_ineffective_count, 0) != 0 OR COALESCE(s.compression_overload_streak, 0) != 0
+                   OR {comp_count} != 0
                    OR s.compression_recovery_deadline IS NOT NULL OR s.prompt_cache_clock IS NOT NULL
                  ORDER BY s.id""")
     counts = {

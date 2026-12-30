@@ -18,6 +18,7 @@ import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import type { Translations } from '../i18n/types.js'
 import { useT } from '../i18n/useT.js'
+import { useClockMs } from '../lib/motion.js'
 import { asRpcResult } from '../lib/rpc.js'
 import { statusGlyph as agentStatusGlyph } from '../lib/subagentGlyph.js'
 import {
@@ -663,6 +664,8 @@ function useFeedbackLines(flash: string, cols: number, height: number, active: b
   return footer
 }
 
+const tickMs = (replay: boolean) => (replay ? 300 : 500)
+
 export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: AgentsOverlayProps) {
   const T = useT().hubs.agents
   const liveSubagents = useAgentRoster()
@@ -722,15 +725,16 @@ export function AgentsOverlay({ gw, initialHistoryIndex = 0, onClose, t }: Agent
   } = rosterViewport(height - footer.length, rows.length, cursor)
 
   // ── Effects ────────────────────────────────────────────────────────
+  const clockMs = useClockMs(tickMs(replayMode))
 
   useEffect(() => {
     // Ticker drives both the live gantt and OverlayScrollbar content-reflow
     // detection.  Slower in replay (nothing's growing) but not stopped
     // because accordions still expand.
-    const id = setInterval(() => setNow(Date.now()), replayMode ? 300 : 500)
+    const id = setInterval(() => setNow(Date.now()), clockMs)
 
     return () => clearInterval(id)
-  }, [replayMode])
+  }, [clockMs])
 
   useLayoutEffect(() => {
     // An acknowledgement from the live turn must not replace replay or turn-finished feedback.

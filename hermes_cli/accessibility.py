@@ -17,12 +17,15 @@ import logging
 import os
 import subprocess
 import sys
+import time
+from collections.abc import Sequence
 from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
 _PROBE_TIMEOUT_S = 0.45
 _SPI_GETSCREENREADER = 0x0046
+STATIC_BUSY_GLYPH = "•"
 
 
 def _env_bool(name: str) -> bool | None:
@@ -37,7 +40,7 @@ def _env_bool(name: str) -> bool | None:
 def _run_probe(argv: list[str]) -> str:
     """Stdout of a short-lived probe command, ``""`` on any failure or timeout."""
     try:
-        proc = subprocess.run(  # noqa: S603 - fixed argv, no user input
+        proc = subprocess.run(
             argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S,
             stdin=subprocess.DEVNULL, check=False,
         )
@@ -47,15 +50,12 @@ def _run_probe(argv: list[str]) -> str:
 
 
 def _windows_screen_reader() -> bool:
-    try:
-        import ctypes
+    import ctypes
 
-        flag = ctypes.c_int(0)
-        ok = ctypes.windll.user32.SystemParametersInfoW(  # type: ignore[attr-defined]
-            _SPI_GETSCREENREADER, 0, ctypes.byref(flag), 0)
-        return bool(ok) and bool(flag.value)
-    except Exception:
-        return False
+    flag = ctypes.c_int(0)
+    ok = ctypes.windll.user32.SystemParametersInfoW(  # ty: ignore[missing-attribute]
+        _SPI_GETSCREENREADER, 0, ctypes.byref(flag), 0)
+    return bool(ok) and bool(flag.value)
 
 
 def _macos_screen_reader() -> bool:
@@ -114,6 +114,7 @@ def _resolve_from_process() -> bool:
 
         display_config = (load_config_readonly() or {}).get("display") or {}
     except Exception:
+        logger.debug("display config unreadable; reduced motion falls back to the probe", exc_info=True)
         display_config = {}
     return _resolve(display_config)
 
@@ -129,6 +130,13 @@ def _resolve(display_config: dict) -> bool:
         logger.info("Screen reader detected: animations off (display.reduced_motion: false overrides).")
         return True
     return False
+
+
+def spinner_frame(frames: Sequence[str]) -> str:
+    """The frame a repainting CLI spinner shows now: ten a second, or one static glyph under reduced motion."""
+    if reduced_motion_enabled():
+        return STATIC_BUSY_GLYPH
+    return frames[int(time.monotonic() * 10) % len(frames)]
 
 
 def reset_caches() -> None:

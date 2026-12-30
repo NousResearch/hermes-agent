@@ -460,13 +460,12 @@ def _launch_tui(
         except Exception:
             native_mode = False
     env["HERMES_TUI_NATIVE"] = "1" if native_mode else "0"
-    # The Ink TUI reads display.reduced_motion itself; the env carries the screen-reader probe
-    # result (and any HERMES_REDUCED_MOTION override) so an unset key still freezes its spinners.
+    # The TUI resolves HERMES_REDUCED_MOTION and display.reduced_motion itself; this carries the
+    # screen-reader probe, and covers the frames painted before the TUI has read the config.
     try:
         from hermes_cli.accessibility import reduced_motion_enabled
 
-        if reduced_motion_enabled():
-            env["HERMES_REDUCED_MOTION"] = "1"
+        env["HERMES_TUI_REDUCED_MOTION"] = "1" if reduced_motion_enabled() else "0"
     except Exception:
         logger.debug("reduced-motion probe failed; TUI keeps animations", exc_info=True)
 

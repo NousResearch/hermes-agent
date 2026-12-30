@@ -852,17 +852,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "language": "en",
         # TUI busy indicator: kaomoji | emoji | unicode (braille) | ascii. `/statusbar indicator <style>`.
         "tui_status_indicator": "kaomoji",
-        # Freeze spinners, blinking cursors and rotating verbs in the CLI and TUI (screen readers
-        # re-announce every repaint, #26689). Unset = auto: on while a screen reader is active.
-        # HERMES_REDUCED_MOTION=1|0 overrides for one launch.
+        # Freeze CLI/TUI spinners (#26689). Unset: on while a screen reader runs. HERMES_REDUCED_MOTION=1|0 wins.
         "reduced_motion": None,
         # Seconds between idle prompt_toolkit redraws in the classic CLI; keeps wall-clock
         # status-bar read-outs ticking and the bottom chrome from going stale. 0 disables it if it
-        # fights terminal auto-scroll in non-fullscreen mode.
-        # See #45592.
+        # fights terminal auto-scroll in non-fullscreen mode. See #45592.
         "cli_refresh_interval": 1.0,
-        # Vi/vim keybindings in the CLI input composer (config-only, no slash command).
-        # Off by default, preserving prompt_toolkit's standard emacs bindings.
+        # Vi/vim keybindings in the CLI composer (config-only). Off keeps prompt_toolkit's emacs bindings.
         "vim_mode": False,
         "user_message_preview": {  # CLI: submitted user-message lines echoed to scrollback
             "first_lines": 2,

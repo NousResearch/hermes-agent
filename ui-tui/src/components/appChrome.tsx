@@ -16,7 +16,7 @@ import { fmtDuration } from '../domain/messages.js'
 import { promptCacheLive, promptCacheTimeLeft, promptCacheWidestTimeLeft } from '../domain/usage.js'
 import { stickyPromptFromViewport } from '../domain/viewport.js'
 import { messages, t as tr } from '../i18n/runtime.js'
-import { STATIC_BUSY_GLYPH, useReducedMotion } from '../lib/motion.js'
+import { STATIC_BUSY_GLYPH, useClockMs, useReducedMotion } from '../lib/motion.js'
 import { buildSubagentTree, treeTotals, widthByDepth } from '../lib/subagentTree.js'
 import { useScrollbarSnapshot, useViewportSnapshot } from '../lib/viewportStore.js'
 import type { Theme } from '../theme.js'
@@ -153,6 +153,7 @@ function FaceTicker({
   const [now, setNow] = useState(() => Date.now())
   const isOccluded = useStore($isStatusRuleOccluded)
   const reducedMotion = useReducedMotion()
+  const clockMs = useClockMs(1000)
 
   // Pre-compute cadence + verb-visibility for the active style so an
   // `/statusbar indicator` switch re-arms the interval (and skips the verb timer
@@ -177,11 +178,9 @@ function FaceTicker({
 
     setNow(Date.now())
 
-    // Reduced motion: no glyph frames, no verb rotation, and the elapsed clock
-    // advances every 10 s instead of every second (each repaint is an
-    // announcement for a screen reader).
+    // Reduced motion: no glyph frames, no verb rotation, and a slow elapsed clock.
     const glyph = reducedMotion ? null : setInterval(() => setTick(n => n + 1), intervalMs)
-    const clock = setInterval(() => setNow(Date.now()), reducedMotion ? 10_000 : 1000)
+    const clock = setInterval(() => setNow(Date.now()), clockMs)
 
     // Verb timer is gated on `displayVerb` — `unicode` style hides the verb
     // entirely, so cycling `verbTick` would be an avoidable re-render. A
@@ -200,7 +199,7 @@ function FaceTicker({
         clearInterval(verb)
       }
     }
-  }, [displayVerb, freezeVerb, intervalMs, isOccluded, reducedMotion])
+  }, [clockMs, displayVerb, freezeVerb, intervalMs, isOccluded, reducedMotion])
 
   const frame = reducedMotion ? STATIC_BUSY_GLYPH : renderIndicator(style, tick).frame
   const verb = verbOverride ?? (reducedMotion ? 'working' : (VERBS[verbTick % VERBS.length] ?? ''))
@@ -443,6 +442,7 @@ function SpawnHud({ t }: { t: Theme }) {
 function SessionDuration({ startedAt }: { startedAt: number }) {
   const [now, setNow] = useState(() => Date.now())
   const isOccluded = useStore($isStatusRuleOccluded)
+  const clockMs = useClockMs(1000)
 
   useEffect(() => {
     // Paused only while an overlay actually covers the status rule — see
@@ -453,10 +453,10 @@ function SessionDuration({ startedAt }: { startedAt: number }) {
     }
 
     setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
+    const id = setInterval(() => setNow(Date.now()), clockMs)
 
     return () => clearInterval(id)
-  }, [isOccluded, startedAt])
+  }, [clockMs, isOccluded, startedAt])
 
   return fmtDuration(now - startedAt)
 }
@@ -466,6 +466,7 @@ function IdleSince({ endedAt }: { endedAt: number }) {
   // SessionDuration so the read-out stays live while the session idles.
   const [now, setNow] = useState(() => Date.now())
   const isOccluded = useStore($isStatusRuleOccluded)
+  const clockMs = useClockMs(1000)
 
   useEffect(() => {
     // Paused only while an overlay actually covers the status rule — see
@@ -476,10 +477,10 @@ function IdleSince({ endedAt }: { endedAt: number }) {
     }
 
     setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
+    const id = setInterval(() => setNow(Date.now()), clockMs)
 
     return () => clearInterval(id)
-  }, [endedAt, isOccluded])
+  }, [clockMs, endedAt, isOccluded])
 
   return `✓ ${fmtDuration(now - endedAt)}`
 }
@@ -489,6 +490,7 @@ function IdleSince({ endedAt }: { endedAt: number }) {
 function PromptCacheState({ t, warmUntil }: { t: Theme; warmUntil: number }) {
   const [now, setNow] = useState(() => Date.now())
   const isOccluded = useStore($isStatusRuleOccluded)
+  const clockMs = useClockMs(1000)
 
   useEffect(() => {
     if (isOccluded) {
@@ -496,10 +498,10 @@ function PromptCacheState({ t, warmUntil }: { t: Theme; warmUntil: number }) {
     }
 
     setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
+    const id = setInterval(() => setNow(Date.now()), clockMs)
 
     return () => clearInterval(id)
-  }, [isOccluded, warmUntil])
+  }, [clockMs, isOccluded, warmUntil])
 
   const live = promptCacheLive(warmUntil, now)
 

@@ -6,7 +6,7 @@ import spinners, { type BrailleSpinnerName } from 'unicode-animations'
 import { THINKING_COT_MAX } from '../config/limits.js'
 import { sectionMode } from '../domain/details.js'
 import { useT } from '../i18n/useT.js'
-import { STATIC_BUSY_GLYPH, useReducedMotion } from '../lib/motion.js'
+import { STATIC_BUSY_GLYPH, useClockMs, useReducedMotion } from '../lib/motion.js'
 import {
   buildSubagentTree,
   fmtTokens,
@@ -693,6 +693,24 @@ interface Group {
   label: string
 }
 
+/** Keeps the elapsed time beside running tools moving while their rows are open. */
+function useToolClock(running: number, mode: DetailsMode, open: boolean) {
+  const [now, setNow] = useState(() => Date.now())
+  const clockMs = useClockMs(500)
+
+  useEffect(() => {
+    if (!running || (mode !== 'expanded' && !open)) {
+      return
+    }
+
+    const id = setInterval(() => setNow(Date.now()), clockMs)
+
+    return () => clearInterval(id)
+  }, [clockMs, mode, open, running])
+
+  return now
+}
+
 export const ToolTrail = memo(function ToolTrail({
   busy = false,
   commandOverride = false,
@@ -748,7 +766,6 @@ export const ToolTrail = memo(function ToolTrail({
   const thinkingDefaultExpanded =
     visible.thinking === 'expanded' && (preferExpandedThinking || commandOverride || sections?.thinking === 'expanded')
 
-  const [now, setNow] = useState(() => Date.now())
   // Local toggles own the open state once mounted.  Init from the resolved
   // section visibility so default-expanded sections (thinking/tools) render
   // open on first paint; the useEffect below re-syncs when the user mutates
@@ -767,16 +784,7 @@ export const ToolTrail = memo(function ToolTrail({
   const [openSubagents, setOpenSubagents] = useState(visible.subagents === 'expanded')
   const [deepSubagents, setDeepSubagents] = useState(visible.subagents === 'expanded')
   const [openMeta, setOpenMeta] = useState(visible.activity === 'expanded')
-
-  useEffect(() => {
-    if (!tools.length || (visible.tools !== 'expanded' && !openTools)) {
-      return
-    }
-
-    const id = setInterval(() => setNow(Date.now()), 500)
-
-    return () => clearInterval(id)
-  }, [openTools, tools.length, visible.tools])
+  const now = useToolClock(tools.length, visible.tools, openTools)
 
   // Effects run after the FIRST render too, not just on later updates — so
   // this re-sync was clobbering the reasoningAlwaysVisible mount value above

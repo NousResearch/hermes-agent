@@ -52,3 +52,23 @@ def test_probe_is_bounded_and_fails_closed_to_animations(monkeypatch):
         "hermes_cli.config.load_config_readonly", lambda: {"display": {}}
     )
     assert accessibility.reduced_motion_enabled() is False
+
+
+@pytest.mark.parametrize("reduced", [True, False])
+def test_every_repainting_cli_spinner_obeys_the_switch(monkeypatch, reduced):
+    """The composer's status rule (default layout) and the slash-command spinner share the switch."""
+    from cli import HermesCLI
+    from hermes_cli.cli_modern_layout import top_rule_fragments
+
+    monkeypatch.setenv("HERMES_REDUCED_MOTION", "1" if reduced else "0")
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._agent_running, cli._spinner_text = True, "running tests"
+    monkeypatch.setattr(HermesCLI, "_get_tui_terminal_width", lambda self: 80)
+    monkeypatch.setattr(HermesCLI, "_spinner_token_flow", lambda self: "")
+    monkeypatch.setattr(HermesCLI, "_get_status_bar_session_title", lambda self: "")
+    shown = {"rule": set(), "command": set()}
+    for tenth in range(10):
+        monkeypatch.setattr(accessibility.time, "monotonic", lambda now=tenth / 10 + 0.05: now)
+        shown["rule"].add("".join(text for _, text in top_rule_fragments(cli)))
+        shown["command"].add(cli._command_spinner_frame())
+    assert {name: len(frames) for name, frames in shown.items()} == dict.fromkeys(shown, 1 if reduced else 10)

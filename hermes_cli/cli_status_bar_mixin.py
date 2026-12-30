@@ -15,6 +15,7 @@ import time
 from agent.i18n import t
 from agent import terminal_image
 from agent.pet import render as pet_render
+from hermes_cli.accessibility import reduced_motion_enabled
 from hermes_cli.banner import _format_context_length
 from typing import Any, Dict, Optional
 
@@ -633,7 +634,7 @@ class CLIStatusBarMixin:
                 elapsed_str = t("cli.shared.duration_ms_compact",
                                 minutes=f"{int(elapsed // 60):02d}", seconds=f"{int(elapsed % 60):02d}")
             else:
-                elapsed_str = t("cli.shared.duration_s", seconds=f"{elapsed:5.1f}")
+                elapsed_str = t("cli.shared.duration_s", seconds=f"{elapsed:5.{0 if reduced_motion_enabled() else 1}f}")
             return f"  {txt}  ({elapsed_str} · {flow})" if flow else f"  {txt}  ({elapsed_str})"
         return f"  {txt}  ({flow})" if flow else f"  {txt}"
 

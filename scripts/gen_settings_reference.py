@@ -65,6 +65,7 @@ SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("cron.session_db_timeout_seconds", "HERMES_CRON_SESSION_DB_TIMEOUT", True, "cron/scheduler_script.py"),
     ("display.busy_steer_ack_enabled", "HERMES_GATEWAY_BUSY_STEER_ACK_ENABLED", True, "gateway/run.py"),
     ("display.language", "HERMES_LANGUAGE", True, "agent/i18n.py"),
+    ("display.reduced_motion", "HERMES_REDUCED_MOTION", True, "hermes_cli/accessibility.py"),
     ("model.provider", "HERMES_INFERENCE_PROVIDER", False, "hermes_cli/runtime_provider.py"),
     ("gateway.platform_connect_timeout", "HERMES_GATEWAY_PLATFORM_CONNECT_TIMEOUT", True, "gateway/run.py"),
     ("gateway.respawn_storm.max_starts", "HERMES_GATEWAY_MAX_STARTS", True, "hermes_cli/gateway.py"),

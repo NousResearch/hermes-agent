@@ -17,3 +17,8 @@ export const STATIC_BUSY_GLYPH = '•'
 export const useReducedMotion = (): boolean => useStore($reducedMotion)
 
 export const isReducedMotion = (): boolean => $reducedMotion.get()
+
+const REDUCED_CLOCK_MS = 10_000
+
+/** How often an elapsed-time read-out repaints: `ms` normally, every 10 s under reduced motion. */
+export const useClockMs = (ms: number): number => (useReducedMotion() ? REDUCED_CLOCK_MS : ms)

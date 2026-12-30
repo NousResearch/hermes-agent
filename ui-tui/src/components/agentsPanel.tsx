@@ -9,6 +9,7 @@ import { $uiState } from '../app/uiStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { type AgentRows, buildAgentRows, dockRowLimit } from '../lib/agentRows.js'
+import { useClockMs } from '../lib/motion.js'
 import { processGlyph } from '../lib/processGlyph.js'
 import { statusGlyph } from '../lib/subagentGlyph.js'
 import { fmtDuration } from '../lib/subagentTree.js'
@@ -154,15 +155,16 @@ export function LiveAgentsPanel({ cols }: { cols: number }) {
   const processRows = useProcessRows(now)
   // Process rows carry `Ns ago` / elapsed text, so the clock ticks while any are shown.
   const ticking = live || processRows.length > 0
+  const clockMs = useClockMs(1000)
   useEffect(() => {
     if (!ticking) {
       return
     }
 
-    const timer = setInterval(() => setNow(Date.now()), 1000)
+    const timer = setInterval(() => setNow(Date.now()), clockMs)
 
     return () => clearInterval(timer)
-  }, [ticking])
+  }, [clockMs, ticking])
 
   const budget = splitDockBudget(dockRowLimit(stdout?.rows ?? 24), subagents.length, processRows.length)
 

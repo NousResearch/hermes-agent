@@ -200,7 +200,7 @@ Or in-session: `/statusbar indicator emoji` (etc.). Styles ship with matched gly
 
 ## Reduced motion (screen readers)
 
-Screen readers re-announce a line every time it repaints, so a braille spinner, a blinking stream cursor or a verb that rotates every few seconds becomes a stream of noise. `display.reduced_motion` freezes every animated glyph in the TUI **and** the classic CLI: busy indicators render one static `•`, the stream cursor stops blinking, skeleton shimmers and the pet hold a single frame, and the elapsed-time read-out advances every 10 seconds instead of every second.
+Screen readers re-announce a line every time it repaints, so a braille spinner, a blinking stream cursor or a verb that rotates every few seconds becomes a stream of noise. `display.reduced_motion` freezes every animated glyph in the TUI **and** the classic CLI: busy indicators render one static `•`, the stream cursor stops blinking, skeleton shimmers and the pet hold a single frame, and elapsed-time read-outs advance every 10 seconds in the TUI. In the classic CLI they still count whole seconds.
 
 ```yaml
 display:

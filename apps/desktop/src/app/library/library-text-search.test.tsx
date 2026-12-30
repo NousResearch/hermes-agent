@@ -9,8 +9,10 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
+import { chatOfItem } from './library-actions'
 import { LibraryPage } from './library-page'
 import { findExcerpt, phrasePattern, scanTextFiles, type TextScanProgress } from './library-text-search'
+import { hitsOnTheirMachines } from './use-library-text-search'
 
 const listAllProfileSessions = vi.hoisted(() => vi.fn())
 const getSessionMessages = vi.hoisted(() => vi.fn())
@@ -326,6 +328,45 @@ it("names a local chat's own machine when the window is connected to another one
 
   // The chat's file is on this computer, so the read names `local` rather than the window's machine.
   expect(api.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'local', profile: 'design' })
+})
+
+it('reads a kept hit on its own machine after a refresh replaces the records', () => {
+  const record = (at: number): ArtifactRecord => ({
+    href: '',
+    id: 'art:/out/notes.md',
+    kind: 'file',
+    label: 'notes.md',
+    profile: 'design',
+    sessionId: 'art',
+    sessionTitle: 'Moodboard',
+    timestamp: at,
+    value: '/out/notes.md'
+  })
+  const chat = (connectionId: string): IndexedChat => ({
+    connectionId,
+    items: [record(1)],
+    key: `${connectionId}:design:art`,
+    lastActive: 10,
+    marker: null,
+    profile: 'design',
+    sessionId: 'art',
+    title: 'Moodboard',
+    updatedAt: 0
+  })
+  const chats = { local: chat('local'), studio: chat('studio') }
+  const found = { before: '', match: 'Cobalt', after: '' }
+  const kept = [
+    { excerpt: found, item: record(0), machine: 'studio' },
+    { excerpt: found, item: record(0), machine: 'gone' }
+  ]
+
+  // The other machine also lists that id: only the machine the hit was read from may name it.
+  const [hit] = hitsOnTheirMachines(kept, chats)
+
+  expect(kept[0]?.item).not.toBe(hit?.item)
+  expect(hit?.item).toBe(chats.studio.items[0])
+  expect(chatOfItem(chats, hit!.item)?.connectionId).toBe('studio')
+  expect(hitsOnTheirMachines([kept[1]!], chats)).toEqual([])
 })
 
 it('quotes the passage around a match without splitting an emoji', () => {

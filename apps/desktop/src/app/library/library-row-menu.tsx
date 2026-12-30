@@ -67,7 +67,9 @@ export function LibraryRowMenu({ chat, item, onOpenChat }: RowMenuProps) {
 
   const items = (kit: MenuKit) => (
     <>
-      <kit.Label className="library-row-menu-location">{item.value}</kit.Label>
+      <kit.Label>
+        <span className="library-row-menu-location">{item.value}</span>
+      </kit.Label>
       <kit.Separator />
       <CopyButton appearance={kit.copyAppearance} label={link ? copy.copyUrl : copy.copyPath} text={item.value} />
       {link
@@ -89,7 +91,7 @@ export function LibraryRowMenu({ chat, item, onOpenChat }: RowMenuProps) {
 
   return (
     <ActionsMenu ariaLabel={label} contentClassName="library-row-menu" items={items}>
-      <Button aria-label={label} className="library-row-menu-trigger" size="icon" type="button" variant="ghost">
+      <Button aria-label={label} className="library-row-menu-trigger" size="icon-sm" type="button" variant="ghost">
         <Codicon name="ellipsis" size="1rem" />
       </Button>
     </ActionsMenu>

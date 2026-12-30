@@ -321,11 +321,15 @@
   width: 18rem;
 }
 
+/* Its own element: the shell sets menu labels in capitals, and a path is case-sensitive. */
 .library-row-menu-location {
+  display: block;
   max-height: 8rem;
   overflow-y: auto;
   font-family: var(--portal-font-mono);
+  letter-spacing: normal;
   overflow-wrap: anywhere;
+  text-transform: none;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -714,11 +718,11 @@
   }
 
   .library-table .library-col-chat {
-    width: 34%;
+    width: 30%;
   }
 
   .library-table .library-col-menu {
-    width: 2.75rem;
+    width: 2rem;
     padding-inline: 0;
   }
 
@@ -729,11 +733,15 @@
     white-space: normal;
   }
 
-  /* The 44px touch target; the row's own padding gives back what it adds to a one-line row. */
+  /* A 32px button with a 44px touch target around it. */
   .library-row-menu-trigger {
-    width: 2.75rem;
-    height: 2.75rem;
-    margin-block: -0.375rem;
+    position: relative;
+  }
+
+  .library-row-menu-trigger::after {
+    position: absolute;
+    inset: -0.375rem;
+    content: '';
   }
 
   .library-preview-head {

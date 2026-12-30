@@ -111,7 +111,8 @@ def _split(ffmpeg: str, path: str, work_dir: str, cuts: list[float]) -> list[str
     _run_quiet([ffmpeg, "-y", "-loglevel", "error", "-i", path, "-vn", "-c", "copy", "-f", "segment",
                 "-segment_times", ",".join(f"{c:.3f}" for c in cuts), "-reset_timestamps", "1", pattern],
                timeout=300)
-    return sorted(os.path.join(work_dir, name) for name in os.listdir(work_dir) if name.startswith("part"))
+    return sorted(os.path.join(work_dir, name) for name in os.listdir(work_dir)
+                  if re.fullmatch(r"part[0-9]{3,}\.m4a", name))
 
 
 def transcribe_oversized(
@@ -130,8 +131,8 @@ def transcribe_oversized(
             return _too_large(path, max_bytes, error or "re-encoding produced no file")
         duration = _probe_audio_duration(compact)
         if _fits(compact, limit, duration):
-            logger.info("Re-encoded oversized audio %s to %.1fMB for a single STT upload",
-                        os.path.basename(path), os.path.getsize(compact) / _MB)
+            logger.info("Re-encoded oversized audio to %.1fMB for a single STT upload",
+                        os.path.getsize(compact) / _MB)
             return dispatch(compact)
         if not duration:
             return _too_large(path, max_bytes, "its duration could not be read")
@@ -139,8 +140,8 @@ def transcribe_oversized(
         if max_seconds:
             target = min(target, max_seconds * _SEGMENT_HEADROOM)
         parts = _split(ffmpeg, compact, work_dir, _cut_points(duration, target, _silence_midpoints(ffmpeg, compact)))
-        logger.info("Transcribing %s (%.0fs) in %d segments of <= %.0fs",
-                    os.path.basename(path), duration, len(parts), math.ceil(target))
+        logger.info("Transcribing oversized audio (%.0fs) in %d segments of <= %.0fs",
+                    duration, len(parts), math.ceil(target))
         transcripts: list[str] = []
         provider = ""
         for index, part in enumerate(parts, start=1):

@@ -1593,8 +1593,8 @@ class Searcher:
             cmd_parts.append(crlf)
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
-            if output_mode not in _OUTPUT_MODE_FLAGS:
-                cmd_parts.append("--null")
+        if output_mode not in _OUTPUT_MODE_FLAGS:
+            cmd_parts.append("--null")
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(_rg_name_filter_words(file_glob, self.shell.quote))
@@ -1672,9 +1672,9 @@ class Searcher:
             parts.append("-i")
         if context > 0:
             parts.extend(["-C", str(context)])
-            if output_mode not in _OUTPUT_MODE_FLAGS:  # BusyBox grep lacks --null, its cut turns NUL into LF
-                parts.append("$(echo x | grep -q --null x 2>/dev/null"
-                             " && ! printf 'a\\0b\\n' | cut -c1-5 | grep -qa '^a$' && echo --null)")
+        if output_mode not in _OUTPUT_MODE_FLAGS:  # BusyBox grep lacks --null, its cut turns NUL into LF
+            parts.append("$(echo x | grep -q --null x 2>/dev/null"
+                         " && ! printf 'a\\0b\\n' | cut -c1-5 | grep -qa '^a$' && echo --null)")
         if file_glob:
             parts.extend(["--include", self.shell.quote(file_glob)])
         if output_mode in _OUTPUT_MODE_FLAGS:

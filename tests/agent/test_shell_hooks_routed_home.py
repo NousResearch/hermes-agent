@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -225,6 +226,38 @@ def test_a_command_named_by_the_profiles_own_env_arms_once_that_is_bound(guarded
         assert _messages() == [f"guarded:{guarded_home}:unset"]
     finally:
         reset_secret_scope(token)
+
+
+@pytest.fixture
+def guard_dir(guarded_home, monkeypatch):
+    """The guard's command names its directory by a variable of the profile; ``bound(dir)`` binds it for a delivery."""
+    monkeypatch.delenv("GUARD_DIR", raising=False)
+    config = guarded_home / "config.yaml"
+    config.write_text(config.read_text(encoding="utf-8-sig").replace(str(guarded_home), "${GUARD_DIR}"), encoding="utf-8")
+
+    @contextmanager
+    def bound(directory):
+        token = set_secret_scope({"GUARD_DIR": str(directory)}, profile_home=str(guarded_home))
+        try:
+            yield
+        finally:
+            reset_secret_scope(token)
+
+    return bound
+
+
+def test_a_delivery_without_the_profiles_secrets_adds_no_block_beside_the_approved_guard(guarded_home, guard_dir):
+    with guard_dir(guarded_home):
+        assert _messages() == [f"guarded:{guarded_home}:unset"]
+        _messages()  # the first run pinned the script's hash in the allowlist
+    assert _messages() == [f"guarded:{guarded_home}:unset"]
+
+
+def test_a_changed_value_in_the_guards_command_is_noticed(guarded_home, guard_dir, tmp_path):
+    with guard_dir(tmp_path / "elsewhere"):
+        assert _unapproved(_messages())
+    with guard_dir(guarded_home):
+        assert _messages() == [f"guarded:{guarded_home}:unset"]
 
 
 def test_a_profile_created_again_under_the_same_name_is_guarded(guarded_home):

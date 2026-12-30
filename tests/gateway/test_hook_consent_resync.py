@@ -8,7 +8,7 @@ import pytest
 
 from agent import shell_hooks
 from gateway.config import GatewayConfig
-from gateway.run import GatewayRunner
+from gateway.run import GatewayRunner, _profile_runtime_scope
 from tests.waiting import async_wait_until
 
 
@@ -117,6 +117,43 @@ async def test_a_guard_removed_from_the_managed_config_frees_its_tools(tmp_path,
         (managed / "config.yaml").write_text("display:\n  compact: true\n", encoding="utf-8")
         await runner._sync_hooks_on_consent_change()
         assert _hooks_in(home) == []
+    finally:
+        shell_hooks.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_a_guard_named_by_a_variable_added_to_the_profiles_env_gives_way_once_it_resolves(tmp_path, monkeypatch):
+    launch = tmp_path / ".hermes"
+    profile = launch / "profiles" / "guarded"
+    profile.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    monkeypatch.delenv("GUARD_DIR", raising=False)
+    shell_hooks.reset_for_tests()
+    (profile / "config.yaml").write_text(
+        "hooks:\n  pre_tool_call:\n    - command: ${GUARD_DIR}/guard.sh\n      fail_closed: true\n", encoding="utf-8")
+    _approve(profile, f"{tmp_path}/guard.sh", True)
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(multiplex_profiles=True)
+    runner._served_profile_homes = {"guarded": profile}
+    try:
+        await runner._sync_hooks_on_consent_change()
+        assert _hooks_in(profile) == ["stand-in"]
+        (profile / ".env").write_text(f"GUARD_DIR={tmp_path}\n", encoding="utf-8")
+        await runner._sync_hooks_on_consent_change()
+        assert _hooks_in(profile) == ["guard"]
+
+        # A turn that began before the edit still holds the old value: its next tool call changes nothing.
+        with _profile_runtime_scope(profile):
+            shell_hooks.arm_routed_home()
+            (profile / ".env").write_text(f"GUARD_DIR={tmp_path}/new\n", encoding="utf-8")
+            _approve(profile, f"{tmp_path}/new/guard.sh", True)
+            await runner._sync_hooks_on_consent_change()
+            with _profile_runtime_scope(profile):
+                shell_hooks.arm_routed_home()
+            assert _hooks_in(profile) == ["guard"]
+            shell_hooks.arm_routed_home()
+            assert _hooks_in(profile) == ["guard"]
     finally:
         shell_hooks.reset_for_tests()
 

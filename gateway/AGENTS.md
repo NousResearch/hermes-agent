@@ -201,7 +201,7 @@ stop gateways through the `pause-for-update` control verb. `status.py` stamps
   and on profile add/remove; idempotence keys include the profile, and `hooks/` paths resolve at call
   time (a module constant freezes to the first importer). Only
   `shell_hooks.sync_from_config` unregisters shell hooks: on local session create/resume
-  (`session_policy.refresh_profile_hooks`) and when a served home's config or hook allowlist changes.
+  (`session_policy.refresh_profile_hooks`) and when a served home's config, `.env` or hook allowlist changes.
 - **Adapter YAML never reaches `os.environ` under multiplex.** `platforms/_shared.py::
   apply_yaml_bridge` seeds `PlatformConfig.extra` and skips the environ write under a secondary
   profile's scope; gate/allowlist reads go through `platform_gate_env`. A `if not os.getenv(X):

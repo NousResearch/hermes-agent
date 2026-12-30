@@ -35,15 +35,16 @@ _registered_lock = threading.Lock()
 # sync_from_config: read + apply as one step, so an older snapshot never lands after a newer one.
 _sync_lock = threading.Lock()
 
-# Consent that lives only in this process (guarded by _sync_lock): (home, event, command) a launch's
+# Consent that lives only in this process (changed under _sync_lock): (home, event, command) a launch's
 # --accept-hooks approved but the allowlist does not hold yet, this process's own --accept-hooks, and
 # the skipped hooks already logged.
 _launch_consent: set[tuple[str, str, str]] = set()
 
 _skip_logged: set[tuple[str, str, str]] = set()
 
-# Routed homes (never the process's own) -> the (allowlist, config, managed config, secrets bound) last synced on delivery.
-_armed_homes: dict[str, tuple] = {}
+# Routed homes (never the process's own) -> what the last sync on delivery read: the (allowlist, config, managed
+# config) versions, and the bound secrets (None: none bound; a hash; 0 for a home the gateway's watcher keeps in step).
+_armed_homes: dict[str, tuple[tuple, Optional[int]]] = {}
 
 
 def _home_key() -> str:
@@ -81,6 +82,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     with _registered_lock:  # an already-wired hook is never re-asked for (main checked this first)
         specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
     accept, allowed = accept_hooks or _accept_in_force(cfg or {}), allowlisted_pairs()
+    allowed |= {(event, command) for home, event, command in _launch_consent.copy() if home == home_key}
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
     consented, unapproved = [], []
     for spec in specs:
@@ -177,13 +179,12 @@ def arm_routed_home() -> None:
     process's own. Startup registers only the launch home, and only the gateway re-syncs the homes it
     serves; any other in-process turn under a routed home (the desktop cron ticker, a pooled backend)
     would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or the
-    config (the home's or the managed one) changes, and on every delivery while a file of the
-    home cannot be read. Only adds: a process that is not the gateway keeps a removed or revoked hook
+    config (the home's or the managed one) or the bound secrets change, and on every delivery while a file
+    of the home cannot be read. Only adds: a process that is not the gateway keeps a removed or revoked hook
     until it restarts, so no half-saved file can take a guard away here."""
     if is_process_home(get_hermes_home()):
         return
     home_key = hermes_home_key()
-    # The secret scope: a hook command's ${VAR} may only resolve once the profile's own values are bound.
     managed = get_managed_dir()
     from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
     from hermes_cli.config_effective import load_user_config_effective
@@ -199,16 +200,23 @@ def arm_routed_home() -> None:
 
     try:
         # The config backend's version: a remote config changes without touching config.yaml.
-        state = (_file_state(allowlist_path()), config_cache_version_or_none(get_hermes_home() / "config.yaml"),
-                 _file_state(managed and managed / "config.yaml"), current_secret_scope() is not None)
-        if _armed_homes.get(home_key) == state:
+        files = (_file_state(allowlist_path()), config_cache_version_or_none(get_hermes_home() / "config.yaml"),
+                 _file_state(managed and managed / "config.yaml"))
+        # A hook command's ${VAR} resolves from the profile's own values. A delivery without them would read the
+        # approved guard's command as an unapproved one and block beside it, so it keeps what the last sync wired.
+        scope = current_secret_scope()
+        # The gateway's watcher follows a served home's .env; a turn that still holds the old values must not undo that.
+        served = home_key in consent._process_consent_homes
+        secrets = None if scope is None else 0 if served else hash(frozenset(scope.items()))
+        armed_files, armed_secrets = _armed_homes.get(home_key, (None, None))
+        if armed_files == files and secrets in (None, armed_secrets):
             return
         complete = sync_from_config(load, remove=False) and complete
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- arming never breaks the delivery, and never fails silently
         logger.warning("shell hooks could not be armed for %s; retrying on the next delivery", home_key, exc_info=True)
         return
     if complete:
-        _armed_homes[home_key] = state
+        _armed_homes[home_key] = (files, secrets)
 
 
 @on_retire

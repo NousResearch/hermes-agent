@@ -14,7 +14,7 @@ changed since its adapters were last built is re-scanned too: creators make the 
 bot token afterwards, and without this an adapter-less profile would stay adapter-less forever.
 
 The same watcher tick (on every gateway, multiplexed or not) re-syncs a home's shell hooks when its
-``shell-hooks-allowlist.json`` (or ``config.yaml``) changed: a non-TTY gateway skips unconsented hooks, so consent recorded
+``shell-hooks-allowlist.json`` (or ``config.yaml``, or ``.env``) changed: a non-TTY gateway skips unconsented hooks, so consent recorded
 afterwards must register them without a restart (#132993). That re-runs hook registration only, never
 an adapter rebuild.
 """
@@ -216,7 +216,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
 
     def _resync_changed_hook_consent(self, homes, seen: dict) -> dict:
         """Blocking half of ``_sync_hooks_on_consent_change``; returns the signatures it applied. The
-        key covers the config too, the home's (as its config backend reports it) and the managed one: a
+        key covers the config too, the home's (as its config backend reports it) and the managed one, and ``.env``: a
         sync that read an empty/unreadable config applied nothing, so its recovery must re-run it. A
         failed sync is left unrecorded and retried next tick."""
         from agent.shell_hooks import ALLOWLIST_FILENAME, sync_from_config
@@ -227,7 +227,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         managed_sig = managed and _stat_signature(managed / "config.yaml")
         for home in (h.resolve() for h in homes):
             try:
-                sig = (_stat_signature(home / ALLOWLIST_FILENAME), _config_signature(home), managed_sig)
+                # .env: a hook command's ${VAR} may resolve from it.
+                sig = (_stat_signature(home / ALLOWLIST_FILENAME), _config_signature(home), managed_sig,
+                       _stat_signature(home / ".env"))
             except ConfigBackendUnavailable:
                 logger.warning("shell-hook re-sync skipped for %s: its config is unavailable", home, exc_info=True)
                 continue

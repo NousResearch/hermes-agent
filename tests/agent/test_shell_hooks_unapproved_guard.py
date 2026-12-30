@@ -307,6 +307,26 @@ def test_a_gateway_launch_keeps_its_accept_hooks_when_an_approval_cannot_be_save
     assert "could not be saved" in caplog.text
 
 
+def test_a_plugin_reload_keeps_a_launch_approval_that_could_not_be_saved(home, tmp_path):
+    cfg = {**_cfg(_guard(home)), "model": "kept"}
+    (home / "config.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+    (home / "shell-hooks-allowlist.json.lock").mkdir()
+    shell_hooks.accept_for_launch(cfg)
+    registry.sync_from_config(lambda: cfg)
+    assert _blocks() == ["guard ran"]
+    plugins.get_plugin_manager().discover_and_load(force=True)
+    assert _blocks() == ["guard ran"]
+    other = tmp_path / "other"  # the approval was given for one profile
+    other.mkdir()
+    token = set_hermes_home_override(str(other))
+    try:
+        registry.register_from_config(cfg)
+        [message] = _blocks()
+        assert "not approved for this profile" in message
+    finally:
+        reset_hermes_home_override(token)
+
+
 @pytest.fixture
 def routed(tmp_path):
     """Another profile's home, served by this process, with one unapproved fail-closed guard."""

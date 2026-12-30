@@ -238,16 +238,28 @@ people the user names, and stop the tunnel (step 7) when they are done.
 ### 7. Cleanup
 
 ```bash
-# Stop services
+# Linux and macOS: stop this session's services
 pkill -f "gitnexus serve"
 pkill -f "proxy.mjs"
-pkill -f cloudflared
+pkill -f "cloudflared.*127.0.0.1:8888"
+```
 
-# Windows (Git Bash has no pkill): close the tunnel, then the two listeners by PID
-taskkill //F //IM cloudflared.exe
-netstat -ano | grep -E '^ *TCP +[^ ]+:(4747|8888) '    # the last column is the PID
-taskkill //F //PID 1234                                # once per PID printed above
+Git Bash on Windows has no `pkill`. Look up the PIDs first; these two commands stop nothing:
 
+```bash
+# Listeners of the backend (4747) and the proxy (8888); the last column is the PID
+netstat -ano | grep -E '^ *TCP +[^ ]+:(4747|8888) +[^ ]+:0 '
+# PID and command line of every cloudflared and node process
+powershell.exe -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object Name -in cloudflared.exe,node.exe | Format-List ProcessId,CommandLine"
+```
+
+Then run `taskkill //F //PID <PID>` once for each process of this session, and for no other:
+
+- the `cloudflared.exe` whose command line contains `--url http://127.0.0.1:8888`. Any other
+  `cloudflared.exe` is a different tunnel of the user, so never stop it by image name (`//IM`).
+- each PID `netstat` printed, if its command line is `gitnexus` with `serve`, or `proxy.mjs`
+
+```bash
 # Remove index from the target repo
 cd /path/to/target-repo
 npx gitnexus clean

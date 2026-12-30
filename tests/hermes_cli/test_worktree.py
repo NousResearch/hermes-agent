@@ -797,7 +797,10 @@ class TestPrMergedEscapeHatch:
         wt = self._mk_diverged(git_repo, "hermes-dirty-merged")
         (wt / "uncommitted.txt").write_text("in-flight\n")
         self._age(wt, 100)
-        self._stub_gh(tmp_path, monkeypatch)
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self._stub_gh(tmp_path, monkeypatch, stdout=f'[{{"number": 1, "headRefOid": "{head}"}}]')
         cli._prune_stale_worktrees(str(git_repo))
         assert wt.exists(), "dirty guard outranks the PR-merged verdict"
 
@@ -805,7 +808,10 @@ class TestPrMergedEscapeHatch:
         self, git_repo, tmp_path, monkeypatch
     ):
         wt = self._mk_diverged(git_repo, "hermes-memo")
-        self._stub_gh(tmp_path, monkeypatch)
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=wt, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self._stub_gh(tmp_path, monkeypatch, stdout=f'[{{"number": 1, "headRefOid": "{head}"}}]')
         cache: dict = {}
         assert worktree_ops._worktree_branch_pr_merged(str(wt), cache=cache) is True
         keys = [k for k in cache if k.startswith("pr-merged:")]

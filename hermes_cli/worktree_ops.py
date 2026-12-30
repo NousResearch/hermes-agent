@@ -1305,8 +1305,19 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
                 logger.debug("Pruned stale worktree: %s (force=%s)", entry.name, force)
             finally:
                 if anchored:
-                    _git_quiet(["update-ref", "-d", anchor_ref], repo_root,
-                               log=f"release reap anchor {anchor_ref}")
+                    # Settle the anchor only on a positive surviving-reachability
+                    # receipt (excluding the anchor itself): if no remaining ref
+                    # contains the proved HEAD, the anchor is the only thing
+                    # keeping it recoverable - keep it and say so.
+                    containing = _git_out(
+                        ["for-each-ref", "--contains", receipt_head, "--format=%(refname)"],
+                        repo_root, timeout=10) or ""
+                    if any(line.strip() != anchor_ref for line in containing.splitlines()):
+                        _git_quiet(["update-ref", "-d", anchor_ref], repo_root,
+                                   log=f"release reap anchor {anchor_ref}")
+                    else:
+                        logger.warning("Keeping reap anchor %s: proved HEAD %s is not reachable "
+                                       "from any remaining ref", anchor_ref, receipt_head)
         except Exception as e:
             logger.debug("Failed to prune worktree %s: %s", entry.name, e)
     return preserved_stale, kept_branches

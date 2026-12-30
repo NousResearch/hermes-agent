@@ -150,6 +150,18 @@ def ensure_cdp_supervisor(task_id: str) -> None:
         logger.debug("CDP supervisor attach for task=%s failed (non-fatal): %s", task_id, exc)
 
 
+def attach_configured_browser(task_id: str):
+    """The supervisor for ``task_id`` on the configured CDP browser, for tools that may run before browser_exec
+    (#179925); None when no endpoint is configured. It records the task's session, so the task's ordinary
+    cleanup closes the supervisor too."""
+    if not get_cdp_override_raw():
+        return None
+    from browser.session import get_session_info  # health: allow PLC0415 -- browser.session imports this module
+    from browser.supervisor import SUPERVISOR_REGISTRY  # health: allow PLC0415 -- as in ensure_cdp_supervisor
+    get_session_info(task_id)
+    return SUPERVISOR_REGISTRY.get(task_id)
+
+
 def stop_cdp_supervisor(task_id: str) -> None:
     """Stop ``task_id``'s CDP supervisor if one exists."""
     try:

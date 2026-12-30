@@ -1284,11 +1284,12 @@ def _review_tool_whitelist(
     memory_on = review_agent._memory_enabled or review_agent._user_profile_enabled
     review_toolsets = ["memory", "skills"] if memory_on and review_memory else ["skills"]
     whitelist = {t["function"]["name"] for t in get_tool_definitions(enabled_toolsets=review_toolsets, quiet_mode=True)}
-    # The memory toolset also holds what an external provider registered into it. The fork has no provider of
-    # its own (skip_memory), so such a call would reach the process-wide registry's newest instance: another
-    # chat's. Tool Search hides these names by deferring them; with it off they are listed here. A provider
-    # tool needs the ``extra_tools`` opt-in below.
-    whitelist -= set(resolve_toolset("memory")) - set(resolve_toolset("memory", include_registry=False))
+    # Plugins, memory providers and MCP servers can register tools into these toolsets too. Tool Search hides
+    # those names by deferring them; with it off they are listed here. Keep the built-in ones: anything else
+    # needs the ``extra_tools`` opt-in below. A provider's tool would even reach another chat: the fork has no
+    # provider of its own (skip_memory), so the process-wide registry answers with the newest chat's.
+    for toolset in review_toolsets:
+        whitelist -= set(resolve_toolset(toolset)) - set(resolve_toolset(toolset, include_registry=False))
     # Read-only file tools: denying read_file/search_files caused a per-review denial storm that
     # starved the loop (read_file also registers the read with the read-before-write guard).
     # Write tools stay denied — autonomous maintenance goes through skill_manage's validation.

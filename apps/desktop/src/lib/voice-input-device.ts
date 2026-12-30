@@ -80,13 +80,15 @@ function reportMissing(hint: string): void {
   }
 }
 
-const deviceGone = (error: unknown) =>
-  error instanceof DOMException && (error.name === 'NotFoundError' || error.name === 'OverconstrainedError')
+/** The chosen microphone cannot be used: not there, held by another app, or dead. A refused permission
+ *  is not one of these, it holds for every microphone. */
+const UNUSABLE = ['AbortError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError']
+const deviceUnusable = (error: unknown) => error instanceof DOMException && UNUSABLE.includes(error.name)
 
 /**
  * The one way every voice capture (dictation, Voice Chat, the live engines and their uncancelled
  * twin) opens the microphone: the device `voice.input_device` names, else the system default. A
- * named device that is not there (unplugged, renamed) falls back to the default and says so.
+ * named device that is not there or does not open falls back to the default and says so.
  */
 export async function openVoiceMicrophone(audio: MediaTrackConstraints): Promise<MediaStream> {
   const hint = $voiceInputDevice.get()
@@ -113,7 +115,7 @@ export async function openVoiceMicrophone(audio: MediaTrackConstraints): Promise
 
       return chosen
     } catch (error) {
-      if (!deviceGone(error)) {
+      if (!deviceUnusable(error)) {
         fallback?.getTracks().forEach(track => track.stop())
 
         throw error

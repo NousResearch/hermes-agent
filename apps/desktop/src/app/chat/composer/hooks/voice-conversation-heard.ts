@@ -81,73 +81,28 @@ const PLAIN_ANSWERS = new Set(
  *  Wednesday?" "Tuesday."). */
 const CLOSING_QUESTION = /[^.!?。！？]*[?？]["'”’»)\s]*$/u
 
-/** A short sound over the reply was the user after all: words that fit into it and that the reply
- *  did not say just then. A stop command, a yes and a no always count. */
-export function isDoubtAnswered(heard: string, spoken: string): boolean {
+/** Never an echo, whatever the reply said just then: a stop command, a yes or a no. */
+const alwaysCounts = (heard: string) => isVoiceStopCommand(heard) || PLAIN_ANSWERS.has(spokenWords(heard))
+
+/** A short sound over the reply was the user after all: words that fit into it and that the reply did
+ *  not say just then. An answer to the card read aloud (`answersCard`) may repeat its words ("Blue."),
+ *  but not a longer stretch of them: that is the voice reading it. A question takes any words as its
+ *  answer, so there only a choice counts (`answersCard` false: they name none), not garbled echo. */
+export function isDoubtAnswered(heard: string, spoken: string, answersCard?: boolean): boolean {
   const words = spokenWords(heard)
 
-  if (isVoiceStopCommand(heard)) {
+  if (alwaysCounts(heard)) {
     return true
   }
 
-  if (!words.trim() || isTtsEcho(heard, spoken) || saysMoreThanWasHeard(heard, DOUBT_SOUND_MS)) {
+  if (!words.trim() || answersCard === false || saysMoreThanWasHeard(heard, DOUBT_SOUND_MS)) {
     return false
   }
 
   const short = heard.trim().length < MIN_FRAGMENT_LENGTH_FOR_ECHO
+  const said = short ? spoken.replace(CLOSING_QUESTION, '') : spoken
 
-  return PLAIN_ANSWERS.has(words) || !spokenWords(short ? spoken.replace(CLOSING_QUESTION, '') : spoken).includes(words)
-}
-
-interface HeldWords {
-  /** The reply they were said over (null: something else was playing). */
-  reply: null | string
-  settled: Promise<string>
-  /** null until speech-to-text answered. */
-  text: null | string
-}
-
-/** What short sounds over a reply said, from the end of the sound until it goes out exactly once:
- *  in front of the words the user says next, or on its own. */
-export function createHeldWords() {
-  let held: HeldWords | null = null
-
-  return {
-    drop: () => {
-      held = null
-    },
-    /** `words` resolves to '' for an echo or a noise. True once there are words to deliver. */
-    hold: async (reply: null | string, words: Promise<string>): Promise<boolean> => {
-      const settled = Promise.all([held?.settled ?? '', words]).then(parts => parts.filter(Boolean).join(' '))
-      const mine: HeldWords = { reply, settled, text: null }
-      held = mine
-      mine.text = await settled
-
-      if (held === mine && !mine.text) {
-        held = null
-      }
-
-      return held === mine
-    },
-    ready: () => (held?.text ? held : null),
-    /** `said` with the held words in front, which are taken; null once the call ended (`live`). */
-    lead: async (said: null | string, live: () => boolean): Promise<null | string> => {
-      const mine = held
-      const before = await mine?.settled
-
-      if (said === null || !live()) {
-        return null
-      }
-
-      if (!before || held !== mine) {
-        return said
-      }
-
-      held = null
-
-      return `${before} ${said}`.trim()
-    }
-  }
+  return !isTtsEcho(heard, said) && (answersCard || !spokenWords(said).includes(words))
 }
 
 interface ClosedTake {
@@ -156,13 +111,12 @@ interface ClosedTake {
   result: MicRecording
   take: ListenTake | null
   takeEndedAt: number
-  /** null: the call ended meanwhile. */
-  transcript: null | string
+  transcript: string
 }
 
 /** What the user said in a listening take: '' for silence, a caption made up for a noise, or the
  *  reply's own tail heard by a take that opened right after it finished playing over speakers. */
-export function takenWords({ forced, result, take, takeEndedAt, transcript }: ClosedTake): null | string {
+export function takenWords({ forced, result, take, takeEndedAt, transcript }: ClosedTake): string {
   const nobody =
     transcript &&
     ((!forced && heardNobody(transcript, result, take)) || heardOwnReply(transcript, result, takeEndedAt))
@@ -171,8 +125,7 @@ export function takenWords({ forced, result, take, takeEndedAt, transcript }: Cl
 }
 
 /** What the user said in an interruption: '' when it is the reply `spoken` then, bleeding from the
- *  speakers into the microphone (fail-closed, speech/voice_mode_transcript.is_tts_echo). A stop
- *  command always counts. */
-export function capturedWords(transcript: null | string, spoken: string): null | string {
-  return transcript && !isVoiceStopCommand(transcript) && isTtsEcho(transcript, spoken) ? '' : transcript
+ *  speakers into the microphone (fail-closed, speech/voice_mode_transcript.is_tts_echo). */
+export function capturedWords(transcript: string, spoken: string): string {
+  return !alwaysCounts(transcript) && isTtsEcho(transcript, spoken) ? '' : transcript
 }

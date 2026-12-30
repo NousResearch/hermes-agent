@@ -34,6 +34,8 @@ export interface VoicePromptCopy {
 
 /** The seam a voice conversation uses: what is pending, how to ask it, how to answer it. */
 export interface VoicePrompts {
+  /** What the words are to the card: a clear yes that approves it, another answer it takes, or null. */
+  readAnswer?: (prompt: VoicePrompt, transcript: string) => 'answers' | 'approves' | null
   pending: () => null | VoicePrompt
   speech: (prompt: VoicePrompt) => string
   answer: (prompt: VoicePrompt, transcript: string) => Promise<boolean>
@@ -51,6 +53,13 @@ function approvalWhat(request: ApprovalRequest): string {
   const what = access ? `use the folder ${access.path}` : network ? `reach ${networkTargetName(network)}` : ''
 
   return (what || request.description.trim() || `run ${request.command}`).slice(0, SPOKEN_DETAIL_MAX_CHARS)
+}
+
+/** `VoicePrompts.readAnswer`. */
+export function readCardAnswer(prompt: VoicePrompt, transcript: string): 'answers' | 'approves' | null {
+  const answer = prompt.kind === 'approval' ? spokenApproval(transcript) : spokenChoice(transcript, prompt.choices)
+
+  return answer === null ? null : prompt.kind === 'approval' && answer === 'once' ? 'approves' : 'answers'
 }
 
 /** The card the session's turn is blocked on, clarify first (it is what the agent asked). */

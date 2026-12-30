@@ -110,6 +110,42 @@ describe('openVoiceMicrophone', () => {
     ])
   })
 
+  it.each([
+    ['NotReadableError', 'HyperX'],
+    ['AbortError', 'QuadCast S']
+  ])('a chosen microphone that does not open (%s) falls back too', async (name, hint) => {
+    const opened = browser(() => plugged)
+    $voiceInputDevice.set(hint)
+    const open = navigator.mediaDevices.getUserMedia
+
+    navigator.mediaDevices.getUserMedia = async constraints => {
+      const stream = await open(constraints)
+
+      if (opened.at(-1) === 'usb') {
+        throw new DOMException('in use', name)
+      }
+
+      return stream
+    }
+
+    await openVoiceMicrophone({})
+
+    expect(opened).toEqual(['usb', 'default'])
+    expect($notifications.get()).toHaveLength(1)
+  })
+
+  it('a refused permission fails, whatever microphone is chosen', async () => {
+    browser(() => plugged)
+    $voiceInputDevice.set('QuadCast')
+
+    navigator.mediaDevices.getUserMedia = async () => {
+      throw new DOMException('denied', 'NotAllowedError')
+    }
+
+    await expect(openVoiceMicrophone({})).rejects.toThrow('denied')
+    expect($notifications.get()).toEqual([])
+  })
+
   it('device names hidden before the microphone permission do not count as unplugged', async () => {
     let allowed = false
     const opened = browser(() => plugged.map(device => (allowed ? device : { ...device, deviceId: '', label: '' })))

@@ -91,7 +91,31 @@ def _current_scope_key() -> str:
 
 
 _VERSION_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-_HANDLE_BIND_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+
+
+def host_snapshot(resolved: str) -> tuple | None:
+    """``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` of a regular host file, or None while it changes.
+
+    Every recorded field comes from a path ``os.stat``: on Windows ``st_ctime`` is the creation time from
+    ``os.stat`` but the last change time from ``os.fstat``, so a snapshot mixing the two never settles for
+    a file edited after it was created (#126622). The open handle is matched on the other fields, so a
+    file swapped in between is still caught.
+    """
+    try:
+        before = os.stat(resolved)
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as stream:
+            handle = os.fstat(stream.fileno())
+            if any(getattr(handle, name) != getattr(before, name) for name in ("st_mode", *_VERSION_FIELDS[:-1])):
+                return None
+            digest = hashlib.file_digest(stream, "sha256").digest()
+        after = os.stat(resolved)
+    except OSError:
+        return None
+    version = tuple(getattr(before, name) for name in _VERSION_FIELDS)
+    return (*version, digest) if version == tuple(getattr(after, name) for name in _VERSION_FIELDS) else None
 
 
 def _host_version_for_compat(resolved: str) -> Version | None:
@@ -101,28 +125,8 @@ def _host_version_for_compat(resolved: str) -> Version | None:
     """
     if hosted_scope() is not None:
         return None
-    # Same rule as tracking._file_version (#126622): metadata from path os.stat on both
-    # sides; the handle is bound on every field except ctime, which os.stat and os.fstat
-    # report differently on Windows with Python 3.12+.
-    try:
-        before = os.stat(resolved)
-        if not stat.S_ISREG(before.st_mode):
-            return None
-        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(fd, "rb") as stream:
-            handle = os.fstat(stream.fileno())
-            if not stat.S_ISREG(handle.st_mode):
-                return None
-            if any(getattr(handle, name) != getattr(before, name) for name in _HANDLE_BIND_FIELDS):
-                return None
-            digest = hashlib.file_digest(stream, "sha256").digest()
-        after = os.stat(resolved)
-        snap = tuple(getattr(before, name) for name in _VERSION_FIELDS)
-        if snap == tuple(getattr(after, name) for name in _VERSION_FIELDS):
-            return version_from_snapshot((*snap, digest))
-        return None
-    except OSError:
-        return None
+    snap = host_snapshot(resolved)
+    return version_from_snapshot(snap) if snap is not None else None
 
 
 class FileLedger:

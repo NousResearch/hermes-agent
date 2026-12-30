@@ -99,6 +99,7 @@ def _arch_guard(store_dir: Path) -> list[str]:
 
 
 
+from pm.uv_cache_archive import VENV_FILES_NAME, borrow_from_venv
 from pm.uv_cache_prune import lock_package_names, prune_uv_cache_to_lock
 
 __all__ = [
@@ -199,7 +200,7 @@ def _section_tail_pad(
     return b""
 
 
-def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
+def pack_uv_cache_archive(source: Path, archive_path: Path, *, venv: Path | None = None) -> int:
     """Pack a staged Windows uv-cache tree into a deterministic ZIP_STORED ``.hpkg``.
 
     Uses ``ZIP_STORED`` under the non-excluded ``.hpkg`` extension so MakeAppx
@@ -210,6 +211,9 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
     ``archive-v0/<bucket>`` section (and the non-archive tail) starts on a 64 KiB
     MSIX block boundary via LFH-only zero padding so updating one dependency wheel
     never cascades block-hash changes across subsequent unchanged buckets.
+
+    Files that *venv*, beside the archive, holds byte for byte are listed instead of packed
+    (``pm.uv_cache_archive``). Returns the number of cache files the archive serves.
     """
     root = long_root(source)
     entries: list[tuple[str, Path]] = []
@@ -228,6 +232,11 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
             if rel == ".seeded":
                 continue
             entries.append((rel, candidate))
+    served = len(entries)
+    if venv is not None:
+        entries, manifest = borrow_from_venv(entries, archive_path.parent, venv)
+        (root / VENV_FILES_NAME).write_bytes(manifest)
+        entries.append((VENV_FILES_NAME, root / VENV_FILES_NAME))
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
     sections = _group_uv_cache_sections(entries)
 
@@ -257,7 +266,7 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
-    return len(entries)
+    return served
 
 
 # Audited non-runtime PortableGit trees to trim on Windows payloads:
@@ -565,10 +574,6 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         from scripts.bundles.msix_names import drop_msix_reserved_names
         for tree in drop_msix_reserved_names(out):
             print(f"✓ msix: dropped {tree.as_posix()} (holds a package-reserved name, never read at runtime)")
-        archive_path = out / UV_CACHE_ARCHIVE_NAME
-        packed = pack_uv_cache_archive(payload_cache, archive_path)
-        shutil.rmtree(long_root(payload_cache))
-        print(f"✓ uv-cache: packed {packed} entries into {UV_CACHE_ARCHIVE_NAME} (ZIP_STORED)", flush=True)
         git_fact = facts.get("git")
         if git_fact and git_fact.get("entry"):
             # record_tools() below hashes the trimmed tree into facts.json.
@@ -626,6 +631,13 @@ def _seal_prepared_site(*, out: Path, site: Path, payload_cache: Path, python_bi
     if macos:
         # Earlier links would dangle when packing removes loose modules and their metadata.
         _link_prepared_cache(payload_cache, site)
+    if windows:
+        # Last, so the archive lists each file where the finished venv holds it.
+        archive_path = out / UV_CACHE_ARCHIVE_NAME
+        served = pack_uv_cache_archive(payload_cache, archive_path, venv=out / "venv")
+        shutil.rmtree(long_root(payload_cache))
+        print(f"✓ uv-cache: {served} files served, {archive_path.stat().st_size >> 20} MiB of them packed in "
+              f"{UV_CACHE_ARCHIVE_NAME} and the rest read from the venv", flush=True)
 
 
 def finish_native(prepared: Path, frontends: dict[str, Path]) -> int:

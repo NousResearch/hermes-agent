@@ -24,6 +24,7 @@ from pm import paths
 from pm.filesystem import long_root
 from pm.package import InstallError
 from pm.plugin_declarations import (
+    SHARED_UV_KEYS,
     manifest_version_error,
     needs_workspace_member,
     read_python_declaration,
@@ -89,10 +90,9 @@ def members_stamp(plugin_dirs) -> str:
 
 
 # What uv reads from a metadata-only (virtual) member: it never builds one, so no other file of
-# the plugin reaches the lock. Any other [tool.uv] setting may name a path or steer resolution,
-# so a member carrying one stays bound to its own tree.
+# the plugin reaches the lock. A member with a [tool.uv] setting outside SHARED_UV_KEYS stays bound
+# to its own tree.
 _SHARED_PROJECT_KEYS = frozenset({"name", "version", "requires-python", "dependencies", "optional-dependencies"})
-_SHARED_UV_KEYS = frozenset({"package", "conflicts", "default-groups", "dev-dependencies", "dependency-groups"})
 
 
 def _shared_member_inputs(declaration) -> dict | None:
@@ -111,7 +111,7 @@ def _shared_member_inputs(declaration) -> dict | None:
     project = document["project"]
     uv = document.get("tool", {}).get("uv", {})
     if ("build-system" in document or uv.get("package") is True or project.get("dynamic")
-            or not uv.keys() <= _SHARED_UV_KEYS):
+            or not uv.keys() <= SHARED_UV_KEYS):
         return None
     inputs = {**_requirements_inputs(declaration),
               "project": {key: value for key, value in project.items() if key in _SHARED_PROJECT_KEYS}}

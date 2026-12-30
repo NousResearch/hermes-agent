@@ -28,10 +28,13 @@ class PendingConsent:
         return bool(self.python_dependencies) or self.packaging_only
 
 
-def pending_consent(target: Path, staged: Path, *, assume_deps_consent: bool = False) -> PendingConsent:
+def pending_consent(target: Path, staged: Path, *, assume_deps_consent: bool = False,
+                    review_packaging: bool = False) -> PendingConsent:
     """What replacing *target* with *staged* needs consent for, from the effective declaration PM installs.
-    *assume_deps_consent* answers the Python question only for a plugin that is already active."""
-    from pm.plugin_declarations import needs_workspace_member, read_python_declaration, unsatisfied_requirements
+    *assume_deps_consent* answers the Python question only for a plugin that is already active.
+    *review_packaging* also asks when only the inputs that decide what gets installed changed."""
+    from pm.plugin_declarations import (
+        needs_workspace_member, packaging_inputs, read_python_declaration, unsatisfied_requirements)
     from pm.workspace import staged_plugin_active
 
     if not staged_plugin_active(staged, target):
@@ -45,7 +48,9 @@ def pending_consent(target: Path, staged: Path, *, assume_deps_consent: bool = F
     admitted = before.install_requirements if was_active else ()
     added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and was_active and needs_workspace_member(before):
-        return PendingConsent()
+        installed = packaging_inputs(target, before) if review_packaging else None
+        if not review_packaging or (installed is not None and installed == packaging_inputs(staged, after)):
+            return PendingConsent()
     return PendingConsent(added, packaging_only=not added, activation_required=not was_active)
 
 
@@ -93,13 +98,15 @@ class UpdateReview:
 @dataclass(frozen=True)
 class ReviewGate:
     """Settles a non-interactive update against *approval*, what the user answered to an earlier review
-    (None: nothing was asked yet). *delta(manifest, staged)* is the widened surface that needs a yes."""
+    (None: nothing was asked yet). *delta(manifest, staged)* is the widened surface that needs a yes.
+    *review_packaging*: see :func:`pending_consent`."""
 
     name: str
     target: Path
     approval: UpdateReview | None = None
     delta: Callable[[dict, Path], dict[str, list[str]]] = lambda _manifest, _staged: {}
     assume_deps_consent: bool = False
+    review_packaging: bool = False
     on_approved: Callable[[], None] = lambda: None
 
     def covers(self, revision: str) -> bool:
@@ -112,7 +119,8 @@ class ReviewGate:
         from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
 
         delta = self.delta(manifest, staged)
-        pending = pending_consent(self.target, staged, assume_deps_consent=self.assume_deps_consent)
+        pending = pending_consent(self.target, staged, assume_deps_consent=self.assume_deps_consent,
+                                  review_packaging=self.review_packaging)
         if UpdateReview.of(revision, delta, pending) != (self.approval or UpdateReview(revision)):
             raise RepinConsentRequired(self.name, revision, delta, pending)
         self.on_approved()

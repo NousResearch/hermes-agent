@@ -210,6 +210,37 @@ def read_python_declaration(plugin_dir: Path) -> PythonDeclaration:
     return PythonDeclaration(tuple(files), None, tuple(dict.fromkeys(specs)), manifest)
 
 
+# The [tool.uv] settings that are complete in themselves. Any other may name a path or steer resolution.
+SHARED_UV_KEYS = frozenset({"package", "conflicts", "default-groups", "dev-dependencies", "dependency-groups"})
+
+
+def packaging_inputs(plugin_dir: Path, declaration: PythonDeclaration) -> dict | None:
+    """What besides its requirement strings decides which packages *declaration* installs, for comparing
+    two versions of a plugin. None when this metadata alone cannot say: a file cannot be read, the build
+    computes the dependencies or extras (``project.dynamic``), or ``[tool.uv]`` has a setting outside
+    ``SHARED_UV_KEYS`` (sources, indexes, overrides), which may depend on files not compared here."""
+    from pm.filesystem import read_bytes_or_none
+
+    try:
+        document = _load_toml(declaration.pyproject) if declaration.pyproject is not None else {}
+        lock = read_bytes_or_none(plugin_dir / "uv.lock")
+    except (OSError, ValueError):  # ValueError: not TOML, or not UTF-8
+        return None
+    project = document.get("project", {})
+    uv = document.get("tool", {}).get("uv", {})
+    dynamic = project.get("dynamic", [])
+    if "dependencies" in dynamic or "optional-dependencies" in dynamic or not uv.keys() <= SHARED_UV_KEYS:
+        return None
+    return {
+        "build-system": document.get("build-system"),
+        "optional-dependencies": project.get("optional-dependencies"),
+        "dynamic": dynamic,
+        "dependency-groups": document.get("dependency-groups"),
+        "tool.uv": uv,
+        "uv.lock": lock,
+    }
+
+
 def _normalize_extra(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 

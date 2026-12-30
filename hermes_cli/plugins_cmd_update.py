@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
@@ -86,11 +87,13 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     decision (*force* / *scan_decision_cb*), the same as the git-pull path. *allow_removed* is the
     install record's saved ``--allow-removed`` exemption; the core re-records it on publication.
     A re-clone that would turn the installed plugin on asks as a pull does (*interactive*, or *review*,
-    which also answers the install core's Python question at publication).
+    which also answers the install core's Python question at publication, and asks
+    about changed packaging).
     """
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, _carry_user_files
     from hermes_cli.plugins_transaction import (
         _refresh_declared_dependencies, consent_turning_on, refresh_recloned_dependencies)
+    review = None if review is None else replace(review, review_packaging=True)
     candidate = ""
 
     def _before_swap(manifest, tree):

@@ -132,7 +132,11 @@ def test_new_python_packages_are_reviewed_once_then_applied(plugin, monkeypatch)
     # Packages already admitted are not asked about again.
     code_only = plugin.publish("2.0.1", libraries=("shared-library", "second-library"),
                                extra="provides_hooks: [on_session_start]\npython_dependencies: [yaml-only-decoy==1]\n")
-    assert _update()["ok"] is True
+    again = _update()
+    if plugin.layout == "subdir":  # its [tool.uv.sources] name paths the review does not compare
+        assert again["update_review"]["packaging_only"] is True
+        again = _update(update_approval=_approval(again))
+    assert again["ok"] is True
     assert plugin.state()[0] == code_only
 
 
@@ -199,6 +203,165 @@ def test_a_packaging_only_change_says_so(plugin):
     assert plugin.state() == before
     assert _update(update_approval={**_approval(answer), "packaging_only": False})["consent_required"] is True
     assert _update(update_approval=_approval(answer))["ok"] is True
+
+
+_PYPROJECT = ('[project]\nname="transactional"\nversion="1"\nrequires-python=">=3.14"\n'
+              'dependencies=[]\n{project}[tool.uv]\npackage=false\n{uv}'
+              '[build-system]\nrequires=[{build}]\n{tables}')
+_PACKAGING_CHANGES = {
+    "uv.lock": {"uv.lock": "version = 1\nrevision = 2\n"},
+    "unreadable-lock": {"uv.lock": None},
+    "override-dependencies": {"uv": 'override-dependencies=["shared-library==1"]\n'},
+    "index": {"tables": '[[tool.uv.index]]\nname="other"\nurl="https://packages.invalid/simple"\n'},
+    "build-system": {"build": '"setuptools"'},
+    "extras": {"tables": '[project.optional-dependencies]\nmore=["second-library"]\n'},
+    "groups": {"tables": '[dependency-groups]\ndev=["second-library"]\n'},
+    "dynamic": {"project": 'dynamic=["readme"]\n'},
+}
+
+
+def _packaging(plugin, version: str, *, lock: str | None = "version = 1\n", **parts) -> str:
+    text = _PYPROJECT.format(**{"project": "", "uv": "", "build": "", "tables": "", **parts})
+    if lock is None:  # a directory cannot be read as a lock file
+        (plugin.repo / "uv.lock").unlink()
+        (plugin.repo / "uv.lock").mkdir()
+        (plugin.repo / "uv.lock" / "part").write_text("x", encoding="utf-8")
+    return plugin.publish(version, files={"pyproject.toml": text, **({} if lock is None else {"uv.lock": lock})})
+
+
+@pytest.mark.parametrize("plugin", ["subdir"], indirect=True)
+@pytest.mark.parametrize("change", _PACKAGING_CHANGES.values(), ids=_PACKAGING_CHANGES)
+def test_a_reclone_asks_when_only_its_packaging_changed(plugin, change):
+    """The requirement strings stay the same, but what PM would install for them may not."""
+    _packaging(plugin, "1.1.0")
+    assert _update()["ok"] is True
+    plugin.enable()
+    unchanged = _packaging(plugin, "1.2.0")
+    assert _update()["ok"] is True, "the same packaging needs no review"
+    before = plugin.state()
+    assert before[0] == unchanged
+    parts = {key: value for key, value in change.items() if key != "uv.lock"}
+    _packaging(plugin, "2.0.0", lock=change.get("uv.lock", "version = 1\n"), **parts)
+
+    answer = _update()
+
+    assert answer.get("consent_required") is True, answer
+    assert answer["update_review"]["packaging_only"] is True
+    assert answer["update_review"]["python_dependencies"] == []
+    assert plugin.state() == before
+
+
+_BACKEND = '''import pathlib, zipfile
+INFO = "transactional-1.dist-info"
+def _metadata():
+    needs = pathlib.Path("requirements.txt").read_text().splitlines()
+    return "Metadata-Version: 2.1\\nName: transactional\\nVersion: 1\\n" + "".join(f"Requires-Dist: {n}\\n" for n in needs)
+def _files():
+    return {"METADATA": _metadata(), "RECORD": "",
+            "WHEEL": "Wheel-Version: 1.0\\nGenerator: local\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n"}
+def get_requires_for_build_wheel(config_settings=None):
+    return []
+def prepare_metadata_for_build_wheel(directory, config_settings=None):
+    (pathlib.Path(directory) / INFO).mkdir()
+    for name, text in _files().items():
+        (pathlib.Path(directory) / INFO / name).write_text(text)
+    return INFO
+def build_wheel(directory, config_settings=None, metadata_directory=None):
+    wheel = "transactional-1-py3-none-any.whl"
+    with zipfile.ZipFile(pathlib.Path(directory) / wheel, "w") as archive:
+        for name, text in _files().items():
+            archive.writestr(f"{INFO}/{name}", text)
+    return wheel
+get_requires_for_build_editable = get_requires_for_build_wheel
+prepare_metadata_for_build_editable = prepare_metadata_for_build_wheel
+build_editable = build_wheel
+'''
+_BUILT = ('[project]\nname="transactional"\nversion="1"\nrequires-python=">=3.14"\n{dependencies}\n'
+          '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]\n')
+
+
+def _packaged(plugin, version: str, kind: str, libraries=()) -> str:
+    """Release a plugin whose pyproject.toml is the same whatever *libraries* it installs."""
+    if kind == "path-package":
+        part = plugin.repo / "part"
+        part.mkdir(exist_ok=True)
+        sources = "".join(f'{name}={{path="{(plugin.repo.parent / name).as_posix()}"}}\n' for name in libraries)
+        (part / "pyproject.toml").write_text(
+            f'[project]\nname="part"\nversion="1"\nrequires-python=">=3.14"\ndependencies={list(libraries)}\n'
+            f'[tool.uv]\npackage=false\n[tool.uv.sources]\n{sources}', encoding="utf-8")
+        return plugin.publish(version, files={"pyproject.toml": (
+            '[project]\nname="transactional"\nversion="1"\nrequires-python=">=3.14"\ndependencies=["part"]\n'
+            '[tool.uv]\npackage=false\n[tool.uv.sources]\npart={path="part"}\n')})
+    return plugin.publish(version, files={
+        "pyproject.toml": _BUILT.format(dependencies='dynamic=["dependencies"]' if kind == "dynamic" else "dependencies=[]"),
+        "backend.py": _BACKEND,
+        "requirements.txt": "".join(f"{name} @ {(plugin.repo.parent / name).as_uri()}\n" for name in libraries)})
+
+
+def _update_all(monkeypatch) -> str:
+    """Update all, told that the plugin has an update: the check itself does not offer this layout."""
+    from hermes_cli import plugins_updates
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    offered = plugins_updates.CheckResult(name=NAME, klass="git", update_available=True)
+    monkeypatch.setattr(plugins_updates, "run_checks", lambda *args, **kwargs: [offered])
+    (result,) = update_all_unattended()["results"]
+    return result["status"]
+
+
+@pytest.mark.parametrize("plugin", ["subdir"], indirect=True)
+@pytest.mark.parametrize("kind", ["dynamic", "path-package"])
+@pytest.mark.parametrize("route", ["dashboard", "update-all"])
+def test_a_reclone_reviews_packages_its_metadata_does_not_list(plugin, monkeypatch, kind, route):
+    from hermes_cli import plugins_cmd
+
+    _packaged(plugin, "1.1.0", kind, ["shared-library"])
+    assert _update()["ok"] is True
+    plugin.enable()
+    before = plugin.state()
+    released = _packaged(plugin, "2.0.0", kind, ["shared-library", "second-library"])
+
+    if route == "update-all":
+        assert _update_all(monkeypatch) == "needs_review"
+        assert plugin.state() == before
+    answer = plugins_cmd.dashboard_update_user_plugin(NAME)
+
+    assert answer.get("consent_required") is True, answer
+    assert answer["update_review"]["packaging_only"] is True
+    assert plugin.state() == before
+    assert _update(update_approval=_approval(answer))["ok"] is True
+    assert plugin.state()[0] == released and plugin.state()[2] != before[2]
+
+
+@pytest.mark.parametrize("plugin", ["subdir"], indirect=True)
+def test_a_reclone_applies_a_static_build_unasked(plugin, monkeypatch):
+    from hermes_cli import plugins_cmd
+
+    _packaged(plugin, "1.1.0", "static")
+    assert _update()["ok"] is True
+    plugin.enable()
+    released = _packaged(plugin, "2.0.0", "static")
+    assert plugins_cmd.dashboard_update_user_plugin(NAME).get("ok") is True
+    assert plugin.state()[0] == released
+    released = _packaged(plugin, "3.0.0", "static")
+    assert _update_all(monkeypatch) == "updated"
+    assert plugin.state()[0] == released
+
+
+@ALL_LAYOUTS
+def test_a_moved_lock_file_applies_unasked_except_on_a_reclone(plugin):
+    """Git pulls and catalog pins apply it; a re-clone applies it once approved."""
+    _packaging(plugin, "1.1.0")
+    assert _update()["ok"] is True
+    plugin.enable()
+    released = _packaging(plugin, "2.0.0", lock="version = 1\nrevision = 2\n")
+
+    answer = _update()
+
+    if plugin.layout == "subdir":
+        answer = _update(update_approval=_approval(answer))
+    assert answer["ok"] is True, answer
+    assert plugin.state()[0] == released
 
 
 @ALL_LAYOUTS

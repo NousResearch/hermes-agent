@@ -617,9 +617,7 @@ _nous_caps_warm_started = False
 _nous_caps_vision_refreshed = False
 
 
-from agent.reasoning_effort import (
-    CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model, is_gpt6_family,
-)
+from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model, is_gpt6_family
 
 
 def clamp_reasoning_effort_to_supported(

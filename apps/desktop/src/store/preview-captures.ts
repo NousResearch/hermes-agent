@@ -1,9 +1,19 @@
-import { atom } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import type { PreviewCapture } from '../../electron/preview-guest-permissions'
 
-import { previewTabInAnyProfile } from './preview'
-import { chatMachine } from './preview-ownership'
+import { $previewTabs, previewTabInAnyProfile } from './preview'
+import { $draftMachine, $pendingRuntimeByTab, $rotatedSessionIds, currentSessionId, sessionConnectionId } from './preview-ownership'
+import {
+  $connection,
+  $cronSessions,
+  $messagingSessions,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId
+} from './session'
 
 export type CaptureUse = 'both' | PreviewCapture
 
@@ -38,12 +48,60 @@ export function setPageCaptureSeen(capture: PageCapture, seen: boolean): void {
   $unseenCaptures.set(seen ? others : [...others, capture])
 }
 
-/** The machine of the agent that owns `tabId`; its chat decides once there is one (`onOtherMachine`). */
-export function previewTabMachine(tabId: string): string {
-  const tab = previewTabInAnyProfile(tabId)
+/** The machine this window is on; a remote one from before the connection list has only its address. */
+function windowMachine(): string | undefined {
+  const connection = $connection.get()
 
-  return (tab?.sessionId && chatMachine(tab.sessionId)) || tab?.connectionId?.trim() || 'local'
+  if (!connection) {
+    return undefined
+  }
+
+  return connection.connectionId?.trim() || (connection.mode === 'remote' ? `remote ${connection.baseUrl}` : 'local')
 }
+
+/** A chat's machine by its own row or owner note. A row that names none is this window's, unless the
+ *  window is on a listed remote: local rows are written without a name too, and that would be a guess. */
+function savedChatMachine(sessionId: string): string | undefined {
+  const row = ownerLookupSessionRows().find(item => sessionMatchesStoredId(item, sessionId))
+  const named = row?.connection_id?.trim() || sessionConnectionId(sessionId)
+  const connectionId = $connection.get()?.connectionId?.trim()
+
+  return named || (row && (!connectionId || connectionId === 'local') ? windowMachine() : undefined)
+}
+
+/** The machine of the agent that owns `tabId`; undefined while nothing says so for certain. A tab's own
+ *  stamp counts only until it has a chat: older versions stamped the window's machine (`onOtherMachine`). */
+export function previewTabMachine(tabId: string): string | undefined {
+  const tab = previewTabInAnyProfile(tabId)
+  const sessionId = currentSessionId(tab?.sessionId)
+
+  if (!tab || sessionId) {
+    return sessionId ? savedChatMachine(sessionId) : undefined
+  }
+
+  // A page of a chat that is still being created, maybe on another machine, is not the draft's on screen.
+  const draft = $pendingRuntimeByTab.get().has(tabId) ? undefined : ($draftMachine.get() ?? windowMachine())
+
+  return tab.connectionId?.trim() || draft || undefined
+}
+
+/** `previewTabMachine`, followed: after a restart the tab is there before the list its chat is in. */
+export const previewTabMachineStore = (tabId: string): ReadableAtom<string | undefined> =>
+  computed(
+    [
+      $previewTabs,
+      $sessions,
+      $cronSessions,
+      $messagingSessions,
+      $unlistedSessionOwnerRows,
+      $sessionOwnerHintsVersion,
+      $rotatedSessionIds,
+      $pendingRuntimeByTab,
+      $draftMachine,
+      $connection
+    ],
+    () => previewTabMachine(tabId)
+  )
 
 /** The page is in a call: letting it go to save memory would hang up. */
 export const pageCaptures = (tabId: string): boolean => $captures.get().some(item => item.tabId === tabId)

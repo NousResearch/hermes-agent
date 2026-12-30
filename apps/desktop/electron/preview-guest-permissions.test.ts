@@ -86,23 +86,34 @@ describe('installPreviewGuestPermissionPolicy', () => {
 const SITE = 'https://meet.test'
 let nextGuestId = 500
 
-function openTab({ jar = fakeSession(), page = `${SITE}/room`, shown = true, system = vi.fn(async () => true) } = {}) {
+function openTab({
+  jar = fakeSession(),
+  machine = 'local',
+  page = `${SITE}/room`,
+  shown = true,
+  system = vi.fn(async (_kind: string) => true)
+} = {}) {
+  const history = { getActiveIndex: () => 1, getEntryAtIndex: vi.fn(), goToIndex: vi.fn(), removeEntryAtIndex: vi.fn() }
   let read!: (event: unknown, name: string) => string
   const owner = { isDestroyed: () => false, send: vi.fn() }
   const sender = owner as unknown as WebContents
   const guest = Object.assign(new EventEmitter(), {
+    forcefullyCrashRenderer: vi.fn(),
     getType: () => 'webview',
     hostWebContents: owner,
     id: ++nextGuestId,
     ipc: { handle: (_channel: string, handler: typeof read) => (read = handler) },
     isDestroyed: () => false,
+    loadURL: vi.fn(async () => undefined),
     mainFrame: { url: page },
+    navigationHistory: history,
     reload: vi.fn(),
     session: jar.session
   }) as unknown as EventEmitter & WebContents
 
   installPreviewGuestPermissionPolicy(jar.session)
   watchPreviewGuestPermissions(guest, system)
+  notePreviewGuestMachine(sender, guest, machine, `tab-${guest.id}`)
 
   if (shown) {
     notePreviewGuestHidden(sender, guest, false)
@@ -127,9 +138,9 @@ function openTab({ jar = fakeSession(), page = `${SITE}/room`, shown = true, sys
     jar.check()(guest, 'media', `${from}/`, { mediaType, securityOrigin: `${from}/` })
 
   const navigate = (url = page) => {
-    guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url })
     Object.assign(guest.mainFrame, { url })
-    guest.emit('did-navigate')
+    guest.emit('did-navigate', {}, url)
   }
 
   /** A frame's own page, as its preload talks to main. */
@@ -279,20 +290,103 @@ describe('camera and microphone', () => {
     expect(callback).not.toHaveBeenCalled()
   })
 
-  it('stops by reloading past the page, which has to ask again', async () => {
-    const tab = openTab()
-    tab.ask(['video'])
-    await tab.answer(true)
-    stopPreviewCapture(tab.sender, tab.guest)
+  describe('Stop', () => {
+    const live = async () => {
+      const tab = openTab()
+      tab.ask(['video'])
+      await tab.answer(true)
+      stopPreviewCapture(tab.sender, tab.guest)
 
-    const preventDefault = vi.fn()
-    tab.guest.emit('will-prevent-unload', { preventDefault })
-    expect(preventDefault).toHaveBeenCalled()
-    expect(tab.guest.reload).toHaveBeenCalledOnce()
+      return tab
+    }
 
-    tab.navigate()
-    expect(tab.last()).toMatchObject({ inUse: [] })
+    it('puts a blank page in place of this one, past its guard, before it asks the server for anything', async () => {
+      const tab = await live()
+      const preventDefault = vi.fn()
+      tab.guest.emit('will-prevent-unload', { preventDefault })
+      expect(preventDefault).toHaveBeenCalled()
+      expect(tab.guest.loadURL).toHaveBeenCalledExactlyOnceWith('about:blank')
+      expect(tab.guest.reload).not.toHaveBeenCalled()
+      expect(tab.guest.navigationHistory.goToIndex).not.toHaveBeenCalled()
+
+      tab.navigate('about:blank')
+      expect(tab.last()).toMatchObject({ inUse: [] })
+      expect(tab.guest.navigationHistory.goToIndex).toHaveBeenCalledExactlyOnceWith(1)
+
+      tab.navigate(`${SITE}/room`)
+      expect(tab.ask(['video'])).not.toHaveBeenCalled()
+      expect(tab.last()?.request).not.toBeNull()
+    })
+
+    it("does not come back over the user's own navigation", async () => {
+      const tab = await live()
+      tab.navigate('https://other.test/')
+      expect(tab.guest.navigationHistory.goToIndex).not.toHaveBeenCalled()
+
+      const slow = await live()
+      slow.guest.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false, url: 'https://other.test/' })
+      slow.navigate('about:blank')
+      expect(slow.guest.navigationHistory.goToIndex).not.toHaveBeenCalled()
+    })
+
+    it('ends the process of a page that holds on in its own handlers, and only that', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      try {
+        const holding = await live()
+        const leaving = await live()
+        leaving.navigate('about:blank')
+        vi.advanceTimersByTime(1000)
+        expect(leaving.guest.forcefullyCrashRenderer).not.toHaveBeenCalled()
+        expect(holding.guest.forcefullyCrashRenderer).toHaveBeenCalledOnce()
+
+        holding.guest.emit('render-process-gone')
+        await new Promise(resolve => setImmediate(resolve))
+        expect(holding.guest.reload).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  it('gives nothing while the machine of the tab is unknown, and tells the page once it is known', async () => {
+    const jar = fakeSession()
+    const here = openTab({ jar })
+    here.ask(['video'])
+    await here.answer(true)
+
+    const tab = openTab({ jar, machine: ' ' })
+    const page = tab.frame()
+    expect(page.reads()).toBe('prompt')
+    expect(tab.check('video')).toBe(false)
+    expect(tab.ask(['video'])).toHaveBeenCalledExactlyOnceWith(false)
+
+    page.told.mockClear()
+    notePreviewGuestMachine(tab.sender, tab.guest, 'server', 'late')
+    expect(page.told).toHaveBeenCalled()
+    expect(tab.check('video')).toBe(false)
     expect(tab.ask(['video'])).not.toHaveBeenCalled()
+    expect(tab.last()?.request).toMatchObject({ wants: ['camera'] })
+
+    // The tab in its own window, which has no chat list to look the machine up in.
+    const popped = openTab({ jar, machine: '' })
+    notePreviewGuestMachine(popped.sender, popped.guest, undefined, 'late')
+    expect(popped.ask(['video'])).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['camera', 'audio', 'video'],
+    ['microphone', 'video', 'audio']
+  ])('still gives the other device when the operating system refuses the %s', async (refused, other, same) => {
+    const tab = openTab({ system: vi.fn(async (kind: string) => kind !== refused) })
+    const both = tab.ask(['audio', 'video'])
+    await tab.answer(true)
+    expect(both).toHaveBeenCalledExactlyOnceWith(false)
+    expect(tab.last()).toMatchObject({ inUse: [], systemRefused: true })
+
+    const alone = tab.ask([other])
+    await vi.waitFor(() => expect(alone).toHaveBeenCalledExactlyOnceWith(true))
+    expect(tab.ask([same])).toHaveBeenCalledExactlyOnceWith(false)
   })
 
   it('tells a page it could still ask, what the user answered, and when that changed', async () => {
@@ -340,10 +434,7 @@ describe('camera and microphone', () => {
 
   it('asks again for the same agent name on another machine, which shares the jar', async () => {
     const jar = fakeSession()
-    const [here, there, alsoHere] = [openTab({ jar }), openTab({ jar }), openTab({ jar })]
-    notePreviewGuestMachine(here.sender, here.guest, 'local')
-    notePreviewGuestMachine(there.sender, there.guest, 'server')
-    notePreviewGuestMachine(alsoHere.sender, alsoHere.guest, 'local')
+    const [here, there, alsoHere] = [openTab({ jar }), openTab({ jar, machine: 'server' }), openTab({ jar })]
     here.ask(['video'])
     await here.answer(true)
 

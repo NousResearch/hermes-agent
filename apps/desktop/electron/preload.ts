@@ -563,8 +563,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:preview-select-all', listener)
   },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
-  setPreviewGuestMachine: (webContentsId, machine) =>
-    ipcRenderer.send('hermes:preview-guest-machine', webContentsId, machine),
+  setPreviewGuestMachine: (webContentsId, machine, tabId) =>
+    ipcRenderer.send('hermes:preview-guest-machine', webContentsId, machine, tabId),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),
   beginPreviewGuestActivity: webContentsId => ipcRenderer.invoke('hermes:preview-guest-activity:begin', webContentsId),

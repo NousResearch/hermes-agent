@@ -15,11 +15,11 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type RefObject, useCallback, useEffect, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { $parkedTreePanes } from '@/components/pane-shell/tree/parked-panes'
-import { previewTabMachine } from '@/store/preview-captures'
+import { previewTabMachineStore } from '@/store/preview-captures'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 
 export interface OffscreenGuest {
@@ -66,6 +66,7 @@ export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenG
   const hidden = !usePaneVisible()
   const parkedPanes = useStore($parkedTreePanes)
   const parked = Boolean(tabId) && parkedPanes.has(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+  const machine = useStore(useMemo(() => previewTabMachineStore(tabId ?? ''), [tabId]))
   const [attachedId, setAttachedId] = useState<null | number>(null)
   const [ready, setReady] = useState(false)
 
@@ -80,11 +81,18 @@ export function usePreviewGuestOffscreen(webviewRef: RefObject<null | OffscreenG
   useEffect(() => {
     const id = guestId(webviewRef.current)
 
+    if (id !== null && tabId) {
+      window.hermesDesktop?.setPreviewGuestMachine?.(id, machine, tabId)
+    }
+  }, [attachedId, machine, tabId, webviewRef])
+
+  useEffect(() => {
+    const id = guestId(webviewRef.current)
+
     if (id !== null) {
-      window.hermesDesktop?.setPreviewGuestMachine?.(id, previewTabMachine(tabId ?? ''))
       window.hermesDesktop?.setPreviewGuestHidden?.(id, hidden)
     }
-  }, [attachedId, hidden, tabId, webviewRef])
+  }, [attachedId, hidden, webviewRef])
 
   useEffect(() => {
     const webview = webviewRef.current

@@ -88,8 +88,13 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     )
   )
 
-  ipcMain.on('hermes:preview-guest-machine', (event, webContentsId: unknown, machine: unknown) =>
-    notePreviewGuestMachine(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, machine)
+  ipcMain.on('hermes:preview-guest-machine', (event, webContentsId: unknown, machine: unknown, tabId: unknown) =>
+    notePreviewGuestMachine(
+      event.sender,
+      webContents.fromId(Number(webContentsId)) ?? undefined,
+      machine,
+      String(tabId)
+    )
   )
 
   ipcMain.handle('hermes:preview-permission:answer', (event, webContentsId: unknown, id: unknown, allow: unknown) =>

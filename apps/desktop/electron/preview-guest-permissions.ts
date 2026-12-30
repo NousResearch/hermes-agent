@@ -18,6 +18,7 @@
 import type { MediaAccessPermissionRequest, Session, WebContents, WebFrameMain } from 'electron'
 
 import { CAPTURE_CHANGED_CHANNEL, CAPTURE_STATE_CHANNEL, type CaptureState } from './preview-guest-capture-status'
+import { replaceAndReturn } from './preview-guest-leave'
 import { isPreviewGuestShown } from './preview-guest-offscreen'
 import { parseHttp, shownOrigin, watchGuestPage } from './preview-guest-page'
 
@@ -65,7 +66,7 @@ interface GuestPage {
   /** Refused by the user; the page does not ask for it again. */
   blocked: Set<PreviewCapture>
   inUse: Set<PreviewCapture>
-  /** The machine of the agent whose tab this is, told once, before the page can ask for anything. */
+  /** The machine of the agent whose tab this is. Unset until the window knows it: nothing is given then. */
   machine?: string
   /** The window that shows the page. Kept, because a destroyed guest throws when asked for it. */
   owner: WebContents
@@ -158,10 +159,12 @@ function settle(page: GuestPage, request: CaptureRequest, granted: boolean): voi
 /** The user allowed it: what is left is the operating system, which may take its own question's time. */
 async function grant(guest: WebContents, page: GuestPage, request: CaptureRequest): Promise<void> {
   request.granting = true
-  let granted = true
+  const refused: PreviewCapture[] = []
 
   for (const kind of request.kinds) {
-    granted = granted && (await page.askSystem(kind).catch(() => false))
+    if (!(await page.askSystem(kind).catch(() => false))) {
+      refused.push(kind)
+    }
   }
 
   // The page that asked is gone, and its request was refused then.
@@ -169,14 +172,19 @@ async function grant(guest: WebContents, page: GuestPage, request: CaptureReques
     return
   }
 
+  // Without one of two devices the page gets neither now, but may come back for the other alone.
+  const granted = !refused.length
+  const sites = allowed.get(guest.session) ?? new Map<string, Set<PreviewCapture>>()
+  const site = siteKey(guest, request.origin)
+  const approved = request.kinds.filter(kind => !refused.includes(kind))
+  allowed.set(guest.session, sites.set(site, new Set([...(sites.get(site) ?? []), ...approved])))
+  refused.forEach(kind => page.blocked.add(kind))
+
   if (granted) {
-    const sites = allowed.get(guest.session) ?? new Map<string, Set<PreviewCapture>>()
-    const site = siteKey(guest, request.origin)
-    allowed.set(guest.session, sites.set(site, new Set([...(sites.get(site) ?? []), ...request.kinds])))
+    page.site = request.origin
+    approved.forEach(kind => page.inUse.add(kind))
   }
 
-  page.site = request.origin
-  request.kinds.forEach(kind => (granted ? page.inUse : page.blocked).add(kind))
   settle(page, request, granted)
   settleWaiting(guest, page)
   announce(page, granted ? undefined : true)
@@ -204,7 +212,13 @@ function requestCapture(
   const kinds = requestedKinds(details)
   const origin = page && askingOrigin(guest, details.securityOrigin)
 
-  if (!page || !origin || !isPreviewGuestShown(guest) || !kinds.length || kinds.some(kind => page.blocked.has(kind))) {
+  if (
+    !page?.machine ||
+    !origin ||
+    !isPreviewGuestShown(guest) ||
+    !kinds.length ||
+    kinds.some(kind => page.blocked.has(kind))
+  ) {
     callback(false)
 
     return
@@ -309,11 +323,23 @@ export function watchPreviewGuestPermissions(guest: WebContents, askSystem: Syst
 const pageOf = (sender: WebContents, guest: undefined | WebContents) =>
   guest && guest.hostWebContents === sender ? pages.get(guest) : undefined
 
-export function notePreviewGuestMachine(sender: WebContents, guest: undefined | WebContents, machine: unknown): void {
-  const page = pageOf(sender, guest)
+/** A tab's machine, for its popped-out window: a chat list to look it up in is only in the main one. */
+const machineByTab = new Map<string, string>()
 
-  if (page && typeof machine === 'string') {
-    page.machine ??= machine
+/** The window says which machine's agent `guest`'s tab belongs to; `machine` is empty while it cannot know. */
+export function notePreviewGuestMachine(
+  sender: WebContents,
+  guest: undefined | WebContents,
+  machine: unknown,
+  tabId: string
+): void {
+  const page = pageOf(sender, guest)
+  const known = (typeof machine === 'string' && machine.trim()) || machineByTab.get(tabId)
+
+  if (page && known && !page.machine) {
+    page.machine = known
+    machineByTab.set(tabId, known)
+    tellWatching()
   }
 }
 
@@ -345,7 +371,7 @@ export function answerPreviewPermission(
   announce(page)
 }
 
-/** "Stop" in the browser bar. A reload ends the page's streams, and it has to ask again afterwards. */
+/** "Stop" in the browser bar. The page's streams end with its document, and it has to ask again afterwards. */
 export function stopPreviewCapture(sender: WebContents, guest: undefined | WebContents): void {
   const page = pageOf(sender, guest)
   const origin = guest && shownOrigin(guest)
@@ -357,9 +383,5 @@ export function stopPreviewCapture(sender: WebContents, guest: undefined | WebCo
   page.inUse.forEach(kind => allowedFor(guest, origin)?.delete(kind))
   tellWatching()
 
-  // A page must not be able to hold on to the camera by refusing to be left.
-  const leave = (event: Electron.Event) => event.preventDefault()
-  guest.on('will-prevent-unload', leave)
-  guest.once('did-stop-loading', () => guest.removeListener('will-prevent-unload', leave))
-  guest.reload()
+  replaceAndReturn(guest)
 }

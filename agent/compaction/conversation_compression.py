@@ -1510,6 +1510,13 @@ def _announce_compression_start(
     return CompactionLifecycle(agent, bool(status), deferred=deferred, emit_done=lambda: _emit_compaction_done(agent))
 
 
+def _forget_reads_if_adopted(agent: Any, task_id: Any, held: list, adopted: list) -> list:
+    """``adopted``; a history compacted elsewhere may have summarized earlier reads away, so a reread returns them."""
+    if adopted is not held:
+        _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=adopted)
+    return adopted
+
+
 def compress_context(
     agent: Any, messages: list, system_message: str, *, approx_tokens: Optional[int] = None,
     task_id: str = "default", focus_topic: Optional[str] = None, force: bool = False,
@@ -1616,15 +1623,14 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(
         agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
-        if _adopted[0] is not messages:  # the adopted chat was compacted elsewhere: earlier reads may be gone
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=_adopted[0])
+        _forget_reads_if_adopted(agent, task_id, messages, _adopted[0])
         return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
-        messages = release_to_committed_history(agent, lease, messages)
-        return messages, _existing_system_prompt(agent, system_message)
+        adopted = _forget_reads_if_adopted(agent, task_id, messages, release_to_committed_history(agent, lease, messages))
+        return adopted, _existing_system_prompt(agent, system_message)
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True
     # too but skips the automatic breaker gate: manual compression retries now.

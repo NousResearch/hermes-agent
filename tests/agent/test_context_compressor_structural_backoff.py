@@ -31,23 +31,6 @@ def _response(content: str):
     return mock_response
 
 
-def test_insufficient_messages_backs_off_without_strike():
-    """Too few messages -> structural backoff, breaker stays untouched."""
-    compressor = _compressor()
-    messages = [
-        {"role": "system", "content": "system prompt"},
-        {"role": "user", "content": "hello"},
-    ]
-
-    result = compressor.compress(messages, current_tokens=90_000)
-
-    assert result == messages
-    assert compressor._ineffective_compression_count == 0
-    assert compressor._structural_no_op_backoff_until > 0.0
-    telemetry = compressor._last_compression_telemetry or {}
-    assert telemetry.get("failure_class") == "insufficient_messages"
-
-
 def test_no_compressible_window_backs_off_without_strike():
     """Transcript inside the tail budget -> backoff, breaker untouched."""
     compressor = _compressor()

@@ -127,6 +127,16 @@ port.** When the installed copy is simply an older generation of upstream's
 own file, the fix is to update the local copy from upstream; porting the
 local copy upstream would REVERT upstream. Port the passage, not the file.
 
+**When upstream's generation is NEWER than the install's, the local lessons
+are re-applied one by one onto upstream's text — never copied across.**
+Copying the local file over upstream reverts the newer generation; the
+portable unit is the LESSON. Re-apply each lesson onto upstream's newer
+wording, in a home that EXISTS upstream, and resolve every path the lesson
+names against upstream's own tree: a lesson pointing at a file the estate
+holds but upstream does not ship is kept local or repointed at something
+upstream ships, because a ported pointer into a file that is not there is a
+dead instruction in the shipped tree.
+
 ### Not every candidate is a gap to port — exclude, and report
 
 Report each exclusion as a line rather than dropping it silently:
@@ -156,6 +166,44 @@ does its FULL job: the skills-index builder invoked with `--help` crawled
 the whole tree for minutes, then failed a gate on its own output while
 producing no diff at all. Read the script's argument parsing, or run it
 with no arguments, before adding a flag to a command you have not run.
+
+## Porting to MORE THAN ONE upstream target
+
+Two PRs against the same upstream repo are TWO targets, not one target with
+two names: each branch has its own base, its own copy of the file, and its
+own merge state. A port that resolves the upstream path once and merges once
+mixes them.
+
+- **Resolve the base ref PER TARGET.** Each branch sits on its own base, and
+  the file may exist on one branch and not on the other. Read the TARGET's
+  own copy at the TARGET's own base before deciding what the merge is; a
+  merge computed against the wrong base either conflicts spuriously or
+  silently lands on the other branch's text.
+- **A file that exists only on ONE branch is that branch's local content.**
+  Port it as such — never as a gap against `origin/main`, where it does not
+  exist.
+- **Settlement is per target AND per content too.** A file handled on one
+  branch is still owed on the other; keep the settlement record per target
+  and compute the pending set as the files unsettled on ANY target. One
+  global "done" flag drops the work on the branch that never received it.
+  Record the CONTENT HASH beside the settlement, because a settlement is
+  void the moment the writer edits that file again — a name-only record
+  leaves the second edit unported while the queue reports itself empty.
+  The queue side of this rule lives in `references/cross-profile-skill-sync.md`.
+- **Each target OWNS the packages that live on it.** A package that exists
+  in full only on one branch must not be merged against the other branch's
+  base: there it is a DIFFERENT generation, so the merge conflicts on
+  every tick and the cycle reports a conflict no retry can clear. Route
+  each file to the target whose tree holds that package and let the other
+  target skip it — ownership is what makes a per-target queue decidable.
+- **When BOTH sides rewrote the same line, the NEWER generation wins that
+  line and the target's deliberate content stays.** A conflict on a line
+  the writer changed and the target also changed is adjudicated by
+  generation, not by copying a whole file over: take the newer wording for
+  that line, leave the target's own deliberate content (a `related_skills`
+  variant, a branch-specific section) untouched, and never copy the profile
+  file over the target to end the conflict — that reverts upstream and
+  destroys the target's content.
 
 ## Gates that decide admissibility
 

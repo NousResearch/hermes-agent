@@ -476,6 +476,61 @@ A third axis sits beside the profile-to-profile sync and the adjudication: the i
 
 **Interleave the write with the evidence, item by item.** When a task covers many independent packages, each item's evidence → edit → ledger → verify sequence must COMPLETE before the next item's evidence begins. Batching all the evidence first and all the writes afterwards means a budget cutoff delivers nothing: an unwritten plan is worth nothing, and the verified items are only the ones already written. Persist the plan to disk (the target file set and, per edited file, the exact old and new text) so a cutoff leaves a resumable manifest rather than a transcript. This is the ORDERING companion to the "reach the write" rule above, which forbids re-deciding a settled decision.
 
+## Refreshing an installed package onto a NEWER upstream generation
+
+Refreshing a package to a newer upstream release is not a copy and not a
+merge — it is a UNION in which upstream wins the shared names, plus a
+routing step nothing else in this file covers.
+
+1. **Upstream's same-name files REPLACE the local copies.** They are the
+   newer generation.
+2. **Upstream's missing files are ADDED.** A reference upstream now ships
+   and the estate never had is part of the refresh.
+3. **The local-only files are KEPT.** A local-only reference is curated
+   knowledge, not a stale copy, and deleting it destroys content.
+4. **The local-only references are RE-ROUTED.** Adopting upstream's body
+   removes the pointers that made those files reachable, so every one of
+   them needs a route in the refreshed body — otherwise the file survives on
+   disk with nothing pointing at it.
+
+**Pick the refresh SOURCE deliberately: it is the newest upstream generation
+AVAILABLE, which may be a branch you have already pushed to rather than
+`origin/main`'s tip.** A branch carrying your own port sits on top of the
+upstream base you branched from, so it is a candidate source — but only if
+upstream has not moved that package since. Diff the package between the
+branch's base and `origin/main`'s tip first: if the package is unchanged
+there, the branch's copy IS the current upstream generation plus your port
+(the best available source, and it keeps the lessons you just landed); if
+upstream DID change the package, refresh from the tip and re-apply your
+port's lessons onto it. Taking the tip alone silently drops the port;
+taking the branch alone ships a stale upstream generation.
+
+**Route EVERY local-only reference, not only the ones the old body
+mentioned.** A pointer in the old body can itself be malformed — a stray
+pipe truncating the path — so a route table built from the old body's
+mentions silently drops a curated file. Enumerate the local-only
+`references/` files and route each one.
+
+**Take the route LABEL from the file's OWN first heading.** A label derived
+from the sentence that happened to mention the file is a sentence fragment,
+and a label containing a pipe breaks the markdown table it sits in. Read the
+file's first heading, strip any pipe from it, and assert the resulting row
+has the expected number of cells.
+
+**Re-derive the adopted frontmatter PER FIELD, and treat an ARCHIVED-ONLY
+name as dead.** The archive root is a DOT-DIRECTORY (`.archive/`), so a
+liveness filter written for `archive/` misses it and reports an archived
+skill as live — which is how an upstream `related_skills` entry that
+resolves in no profile survives the adoption. Filter the archive path
+exactly, and drop the entries that are archived-only everywhere.
+
+**A refresh is NOT writer output — re-base the watcher's baseline after
+it.** A deliberate estate-wide change moves every profile's bytes at once, so
+a watcher that diffs against its baseline sees the whole package as a
+writer contribution and re-propagates it. Re-base the baseline to the
+refreshed estate, and record the refresh as an ADJUDICATION with its reason
+rather than as a pending port.
+
 ## Applying and recording an estate-wide edit from ONE standalone script
 
 A sweep that touches many packages in several profiles runs best as a single script with a `plan` mode, an `apply` mode, and a separate ledger step — because the assertions that make the edit safe must run against the same bytes the write lands on. The mechanics of that script are durable, and each has a way of failing silently.
@@ -575,7 +630,47 @@ A curator pass, a post-turn hook or any other unattended writer keeps editing th
 
 **Scope a ref-scoped git query to the ref.** A remote with thousands of branches answers a bare `ls-remote --heads` with all of them, which buries the one branch you asked about; name the ref.
 
-**A schedule card needs a click; a background loop does not.** When the cycle should run on a cadence, run it from a persistent background process and treat the scheduled card as the optional, human-approved variant — a card nobody answers saves nothing.
+**A schedule card needs a click; a background loop does not.** When the cycle
+should run on a cadence, run it from a persistent background process and treat
+the scheduled card as the optional, human-approved variant — a card nobody
+answers saves nothing.
+
+**The change signal must be a STABLE SUMMARY LINE, not the whole report.** A
+watcher that compares the entire output fires on any change in the report's
+SHAPE — an edited note, a renamed branch, the transition from a first run to
+an idle one — and a watcher that cries wolf trains the human to ignore it.
+Have the cycle print one machine-stable summary line (counts of what
+propagated, what is queued, what was adjudicated) and compare only that;
+keep the prose for the report you print when the summary changes.
+
+**The queue settles PER TARGET and PER CONTENT, so the same file can be done
+on one branch, still owed on another, and owed AGAIN after the writer edits
+it.** Keep the settlement record per upstream target and compute the pending
+set as the files unsettled on ANY target; one global "done" flag drops the
+work on the branch that never received it. Store the content hash beside the
+settlement, because a settlement is void the moment the file's bytes change —
+a name-only record silently skips the writer's NEXT edit while the queue
+reports itself empty. The merge side of this rule is in
+`references/porting-changes-upstream.md`.
+
+**A hand adjudication must SURVIVE every rewrite of the queue file.** The
+queue is rewritten by the propagation step, the port step and the settlement
+step, and a rewrite that drops the adjudication map re-offers a file that was
+deliberately NOT ported — the cycle then reports a conflict about a
+generation you already decided about. An adjudication is a decision, not a
+queue entry: carry it through every write.
+
+**Two runners must not RUN the same cycle, and atomic state writes do not
+prevent it.** Atomic writes stop a half-written state file; they do not stop
+two cycles merging, gating and pushing over each other's worktree. Take an
+exclusive lock around the cycle and have the loser print the same summary and
+exit, so the summary stays the comparison baseline.
+
+**A notification naming a runner you already KILLED is a stale drain.**
+Killing a background process does not cancel a notification it already
+queued. Check the process id before acting on one: if the id is gone, the
+event it describes is history, and re-running the cycle tells you whether
+anything actually changed.
 
 ## Pitfalls
 

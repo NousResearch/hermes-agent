@@ -1191,14 +1191,24 @@ def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool)
         _keep()
 
 
+def drop_seeded_whisper(config: dict[str, Any]) -> bool:
+    """Unset the ``stt.local.model: base`` the installers seeded; True when it was there."""
+    stt = _dict_at(config, "stt")
+    local = _dict_at(stt, "local")
+    if local.get("model") != "base":
+        return False
+    del local["model"]
+    if not local:
+        del stt["local"]
+    return True
+
+
 def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 66 → 67: local speech-to-text defaults to TinyASR. The installers seeded stt.local.model "base", the old
     # default, into every config.yaml, so that value is dropped and the file follows the new default; any other
     # Whisper size, or another provider, is the user's.
-    local = _dict_at(_dict_at(config, "stt"), "local")
-    if local.get("model") != "base":
+    if not drop_seeded_whisper(config):
         return
-    del local["model"]
     _record(results, quiet, "stt.local.model unset (was base; now TinyASR)",
             "  ✓ Voice messages on this machine now use TinyASR instead of Whisper: smaller, faster and it detects "
             "the language. To go back: hermes config set stt.local.model base")
@@ -1407,7 +1417,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
 #: v60 resets LSP once even on unstamped installs with the previous defaults written out.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60})
+#: v67 is in: the installers wrote the old speech-to-text default into those same files.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 67})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

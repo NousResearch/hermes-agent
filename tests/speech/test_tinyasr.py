@@ -41,6 +41,24 @@ def test_an_update_moves_only_the_old_default(tmp_path, monkeypatch, stt, model_
     assert needs_whisper(after) is whisper
 
 
+@pytest.mark.parametrize("saved_first", [False, True])
+def test_a_file_the_installer_never_stamped_moves_too(tmp_path, monkeypatch, saved_first):
+    """Installers seeded "base" into files without a version; an unrelated save may stamp one before the update does."""
+    from hermes_cli.config import load_config, migrate_config, read_raw_config, save_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("stt:\n  enabled: true\n  local:\n    model: base\n", encoding="utf-8")
+    if saved_first:
+        config = load_config()
+        config["display"]["skin"] = "mono"
+        save_config(config)
+    migrate_config(interactive=False, quiet=True)
+    after = read_raw_config()
+    assert after["_config_version"] >= 67
+    assert (after["stt"].get("local") or {}).get("model") in (None, "tinyasr")
+    assert not needs_whisper(after)
+
+
 def test_whisper_picked_again_after_the_move_is_a_choice():
     assert needs_whisper({"_config_version": 67, "stt": {"local": {"model": "base"}}})
 

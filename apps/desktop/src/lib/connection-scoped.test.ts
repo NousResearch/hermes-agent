@@ -62,8 +62,14 @@ describe('connectionScopeSuffix for an SSH connection', () => {
   })
 
   it('moves when the configured SSH port changes, keeping the default-port key bare', () => {
-    const at = (sshPort?: number) => ({ ...ssh('pro-1', 57535, 'me@box'), ...(sshPort ? { ssh: { port: sshPort } } : {}) })
-    const keys = (sshPort?: number) => [connectionScopeSuffix(at(sshPort), false), sidebarSnapshotMachineKey(at(sshPort) as never)]
+    const at = (sshPort?: number) => ({
+      ...ssh('pro-1', 57535, 'me@box'),
+      ...(sshPort ? { ssh: { port: sshPort } } : {})
+    })
+    const keys = (sshPort?: number) => [
+      connectionScopeSuffix(at(sshPort), false),
+      sidebarSnapshotMachineKey(at(sshPort) as never)
+    ]
 
     expect(keys(2222)[0]).not.toBe(keys(2223)[0])
     expect(keys(2222)[1]).not.toBe(keys(2223)[1])

@@ -122,7 +122,10 @@ describe('createSshLineChannel', () => {
 
     expect(opened).toHaveLength(0)
     expect((await channel.hello()).protocol).toBe(1)
-    const [a, b] = await Promise.all([channel.request({ purpose: 'native-http' }), channel.request({ purpose: 'interactive' })])
+    const [a, b] = await Promise.all([
+      channel.request({ purpose: 'native-http' }),
+      channel.request({ purpose: 'interactive' })
+    ])
     expect([a.ticket, b.ticket]).toEqual(['native-http', 'interactive'])
     expect(opened).toHaveLength(1)
     expect(channel.generation).toBe(1)
@@ -135,7 +138,11 @@ describe('createSshLineChannel', () => {
 
     const channel = createSshLineChannel({
       open: () => {
-        const s = scriptedStream({ reply: req => { held.push(req) } })
+        const s = scriptedStream({
+          reply: req => {
+            held.push(req)
+          }
+        })
         child = s.child
 
         return s.stream
@@ -160,7 +167,9 @@ describe('createSshLineChannel', () => {
 
     const channel = createSshLineChannel({
       open: () => {
-        const s = scriptedStream({ reply: req => (children.length === 1 ? undefined : { id: req.id, ok: true, ticket: 'again' }) })
+        const s = scriptedStream({
+          reply: req => (children.length === 1 ? undefined : { id: req.id, ok: true, ticket: 'again' })
+        })
         children.push(s.child)
 
         return s.stream
@@ -173,7 +182,10 @@ describe('createSshLineChannel', () => {
     children[0].stderr.write('Connection to box closed by remote host.\n')
     await tick()
     children[0].exit(255)
-    await expect(pending).rejects.toMatchObject({ kind: 'line-channel-closed', message: expect.stringContaining('closed by remote host') })
+    await expect(pending).rejects.toMatchObject({
+      kind: 'line-channel-closed',
+      message: expect.stringContaining('closed by remote host')
+    })
 
     const reply = await channel.request({ purpose: 'native-http' })
     expect(reply.ticket).toBe('again')
@@ -285,9 +297,12 @@ describe('SshConnection.openLines', () => {
       return child
     })
 
-    const conn: any = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: true, controlDir: '/tmp/d', sshBinary: '/usr/bin/ssh' })
+    const conn: any = new SshConnection(
+      { host: 'box', user: 'me' },
+      { spawnFn, mux: true, controlDir: '/tmp/d', sshBinary: '/usr/bin/ssh' }
+    )
     conn._posixRemote = true
-    const stream: RemoteLineStream = conn.openLines("hermes gateway tickets --serve --json")
+    const stream: RemoteLineStream = conn.openLines('hermes gateway tickets --serve --json')
 
     expect(calls).toHaveLength(1)
     expect(calls[0].command).toBe('/usr/bin/ssh')

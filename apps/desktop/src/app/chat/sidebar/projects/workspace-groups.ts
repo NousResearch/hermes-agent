@@ -1441,10 +1441,7 @@ function repoSessionIds(repos: readonly SidebarWorkspaceTree[]): Set<string> {
  *  Resets cleanly to `freshHead` when the project shrank (possible external deletion on an older page)
  *  or when `freshHead` has zero overlap with previously loaded rows while `freshHead.hasMore` is true
  *  (a >=page-size burst where preserving the old tail cursor would permanently skip the gap). */
-export function mergePagedProjectHead(
-  existing: SidebarProjectTree,
-  freshHead: SidebarProjectTree
-): SidebarProjectTree {
+export function mergePagedProjectHead(existing: SidebarProjectTree, freshHead: SidebarProjectTree): SidebarProjectTree {
   const freshIds = repoSessionIds(freshHead.repos)
   const existingIds = repoSessionIds(existing.repos)
   const hadLoadedTail = existingIds.size > freshIds.size

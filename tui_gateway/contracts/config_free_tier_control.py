@@ -44,8 +44,8 @@ class ConfigGetResult(Result):
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
     ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
     ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).
-    ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when pinned by
-    administrator managed config."""
+    ``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write
+    here would be refused (an administrator pin, or a package-managed install)."""
 
     value: str | bool | None = None
     managed: bool | None = None

@@ -25,8 +25,9 @@ import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
-import { AlertTriangle, Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
+import { AlertTriangle, Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff, Zap } from '@/lib/icons'
 import { isSamePath } from '@/lib/path-compare'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import {
   $approvalModes,
@@ -53,7 +54,8 @@ import {
   scanAndRecordRepos,
   setActiveProject
 } from '@/store/projects'
-import { $currentCwd, $gatewayState } from '@/store/session'
+import { $currentCwd, $gatewayState, $yoloActive } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { useComposerScope } from './scope'
 
@@ -294,16 +296,29 @@ export function useComposerApprovalMode(profile?: null | string): {
   managed: boolean
   mode: ApprovalMode | null
   owner: ApprovalOwner
+  /** This composer's chat bypasses approvals although its agent's mode would ask. */
+  yolo: boolean
 } {
   const owner = useComposerApprovalOwner(profile)
   const modes = useStore($approvalModes)
   const managedModes = useStore($approvalModesManaged)
   const read = approvalModeRead(modes, owner)
+  const mode = read ? approvalModeIn(modes, owner) : null
+  const { $runtimeId, kind } = useSessionView()
+  const runtimeId = useStore($runtimeId)
+
+  // A draft has no session yet: `$yoloActive` is what its first message will run with.
+  const chatYolo = useStoresSelector([$sessionStates, $yoloActive], () => {
+    const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
+
+    return state?.yolo ?? (kind === 'primary' && $yoloActive.get())
+  })
 
   return {
     managed: read && approvalModeManagedIn(managedModes, owner),
-    mode: read ? approvalModeIn(modes, owner) : null,
-    owner
+    mode,
+    owner,
+    yolo: chatYolo && mode !== null && mode !== 'off'
   }
 }
 
@@ -321,7 +336,7 @@ export function ComposerApprovalPill({
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const gatewayState = useStore($gatewayState)
-  const { managed, mode, owner } = useComposerApprovalMode(profile)
+  const { managed, mode, owner, yolo } = useComposerApprovalMode(profile)
   const requestGateway = useApprovalOwnerRequester(owner)
   const [open, setOpen] = useState(false)
 
@@ -354,8 +369,9 @@ export function ComposerApprovalPill({
   }
 
   const label = mode ? labels[mode] : copy.unread
-  const title = managed ? `${copy.title}: ${label} — ${copy.managedDescription}` : `${copy.title}: ${label}`
-  const shownLabel = triggerLabel ?? label
+  const modeTitle = managed ? `${copy.title}: ${label} — ${copy.managedDescription}` : `${copy.title}: ${label}`
+  const title = yolo ? `${t.desktop.yoloSystem(true)} · ${modeTitle}` : modeTitle
+  const shownLabel = triggerLabel ?? (yolo ? 'YOLO' : label)
 
   return (
     <DropdownMenu onOpenChange={setMenuOpen} open={open}>
@@ -363,7 +379,12 @@ export function ComposerApprovalPill({
         <DropdownMenuTrigger asChild>
           <Button
             aria-label={warning ? (managed ? `${shownLabel} — ${copy.managedDescription}` : shownLabel) : title}
-            className={cn(PILL, 'shrink-0', mode === 'off' && 'text-foreground', warning && 'portal-approvals-off')}
+            className={cn(
+              PILL,
+              'shrink-0',
+              (mode === 'off' || yolo) && 'text-foreground',
+              warning && 'portal-approvals-off'
+            )}
             data-testid="composer-approval-pill"
             data-warning={warning ? '' : undefined}
             disabled={disabled || gatewayState !== 'open'}
@@ -372,6 +393,8 @@ export function ComposerApprovalPill({
           >
             {warning ? (
               <AlertTriangle className="size-3 shrink-0" />
+            ) : yolo ? (
+              <Zap className="size-3 shrink-0" />
             ) : mode === 'off' ? (
               <ShieldOff className="size-3 shrink-0" />
             ) : (
@@ -389,7 +412,12 @@ export function ComposerApprovalPill({
             {copy.unreadDescription}
           </DropdownMenuLabel>
         )}
-        {mode && managed && (
+        {yolo && (
+          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+            {copy.yoloDescription}
+          </DropdownMenuLabel>
+        )}
+        {managed && (
           <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
             {copy.managedDescription}
           </DropdownMenuLabel>
@@ -397,10 +425,6 @@ export function ComposerApprovalPill({
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            if (managed) {
-              return
-            }
-
             void selectApprovalModeForOwner(requestGateway, owner, value as ApprovalMode, labels, copy)
           }}
           value={mode ?? ''}

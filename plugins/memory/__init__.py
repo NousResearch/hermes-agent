@@ -622,7 +622,7 @@ def memory_provider_turned_off(name: str) -> bool:
 def parked_provider_notice(name: str) -> Optional[str]:
     """The user-facing reason a provider is not loading because ``plugins.disabled`` parks it, naming
     the update that did so when there was one; None when it is not parked. Only the selected provider
-    turns external memory off, and the enable command names the active home."""
+    turns external memory off, and the way back names the active home."""
     if not memory_provider_turned_off(name):
         return None
     from hermes_cli.config import load_config
@@ -635,7 +635,18 @@ def parked_provider_notice(name: str) -> Optional[str]:
     effect = (", so external memory is off (built-in memory still works)"
               if cfg_get(config, "memory", "provider") == name else "")
     return (f"⚠ Memory provider '{name}' is turned off: plugins.disabled lists it{effect}.{why} "
-            f"Turn it back on with {_loader.enable_command(name)}.")
+            f"Turn it back on {_way_back_on(name)}.")
+
+
+def _way_back_on(name: str) -> str:
+    """How to turn a parked provider back on in the active home. ``hermes plugins enable`` does not know a
+    provider pip installed only as a memory provider, so a pip one names the config entries to remove."""
+    provider_dir = find_provider_dir(name)
+    if provider_dir is not None and provider_dir.parent in _external_source_dirs():
+        return f"with {_loader.enable_command(name)}"
+    from hermes_constants import get_hermes_home
+    listed = " and ".join(f"'{entry}'" for entry in _loader.read_plugin_choice().disabled_entries(provider_dir, name))
+    return f"by removing {listed} from plugins.disabled in {get_hermes_home() / 'config.yaml'}"
 
 
 def missing_dependencies_notice(name: str) -> str:

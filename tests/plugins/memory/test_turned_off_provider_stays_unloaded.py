@@ -127,6 +127,33 @@ def test_loading_a_turned_off_provider_is_refused_with_the_reason(install, kind)
     assert not notes.was_loaded()
 
 
+@pytest.mark.parametrize(("kind", "listed"), [("package", "notes"), ("package", "notes_pkg"), ("module", "notes")])
+def test_the_config_edit_the_notice_names_turns_a_pip_provider_back_on(install, kind, listed):
+    """``hermes plugins enable`` does not know these, so the notice names the entry and the file."""
+    from hermes_constants import get_hermes_home
+    from plugins.memory import load_memory_provider, parked_provider_notice
+
+    install(kind)
+    _config(selected="notes", disabled=["other", listed])
+
+    notice = parked_provider_notice("notes")
+
+    assert notice.endswith(f"by removing '{listed}' from plugins.disabled in {get_hermes_home() / 'config.yaml'}.")
+    _config(selected="notes", disabled=["other"])
+    assert parked_provider_notice("notes") is None
+    assert load_memory_provider("notes").name == "notes"
+
+
+@pytest.mark.parametrize("kind", ["user", "project"])
+def test_the_notice_names_the_enable_command_for_a_provider_in_a_plugins_folder(install, kind):
+    from plugins.memory import parked_provider_notice
+
+    install(kind)
+    _config(selected="notes", disabled=["notes"])
+
+    assert "plugins enable notes`" in parked_provider_notice("notes")
+
+
 @pytest.mark.parametrize("kind", ALL_KINDS)
 def test_the_warm_up_import_skips_a_turned_off_provider(install, kind):
     from plugins.memory import import_memory_provider_module

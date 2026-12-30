@@ -708,3 +708,17 @@ def test_v4a_refusal_names_the_reason_and_changes_nothing(tmp_path, case):
     assert "no files were modified" in result.error and "not found" not in result.error
     assert src.exists() and not dst.exists()
     assert case == "directory" or src.read_bytes() == content
+
+
+def test_v4a_binary_delete_never_runs_ahead_of_a_step_that_cannot(tmp_path):
+    """A deleted binary cannot be put back from the patch's own diff, so what a later step would refuse is refused
+    first, and a Move into a new folder creates it as an Add does."""
+    old, src, dst = tmp_path / "old.bin", tmp_path / "cur.bin", tmp_path / "assets" / "cur.bin"
+    old.write_bytes(BLOB)
+    src.write_bytes(BLOB)
+    bad = _apply_v4a(tmp_path, f"*** Delete File: {old}\n*** Add File: {tmp_path / 'c.json'}\n+{{\"a\": ")
+    assert not bad.success and "no files were modified" in bad.error
+    assert old.read_bytes() == BLOB
+    result = _apply_v4a(tmp_path, f"*** Delete File: {old}\n*** Move File: {src} -> {dst}")
+    assert result.success, result.error
+    assert dst.read_bytes() == BLOB and not old.exists()

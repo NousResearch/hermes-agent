@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
+from tools.builtin.files.lint import syntax_refusal
 from tools.builtin.files.models import IMAGE_EXTENSIONS, PatchResult, _ending_of_line_at
 
 
@@ -350,6 +351,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                     f"{op.file_path}: hunk {hunk_index} {label} not found"
                     + (f" — {match_error}" if match_error else "")
                     + _no_match_hint(match_error, search_pattern, simulated))
+        if simulated is not None and (refused := syntax_refusal(op.file_path, simulated)):
+            errors.append(refused)
         pending_content[_overlay_key(op.file_path, file_ops)] = simulated
 
     def _remove(path: str) -> None:
@@ -400,8 +403,10 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 errors.append(f"{op.file_path}: {add_taken}")
             else:
                 removed_paths.discard(_overlay_key(op.file_path, file_ops))
-                pending_content[_overlay_key(op.file_path, file_ops)] = '\n'.join(
-                    line.content for hunk in op.hunks for line in hunk.lines if line.prefix == '+')
+                added = '\n'.join(line.content for hunk in op.hunks for line in hunk.lines if line.prefix == '+')
+                if refused := syntax_refusal(op.file_path, added):
+                    errors.append(refused)
+                pending_content[_overlay_key(op.file_path, file_ops)] = added
     if not errors and real_change_count == 0:
         errors.append("Patch contains no changes (only context lines were provided)")
     return errors

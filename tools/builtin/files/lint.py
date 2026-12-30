@@ -164,6 +164,19 @@ LINTERS_INPROC: dict[str, Callable[[str], tuple[bool, str]]] = {
 _FAIL_CLOSED_INPROC_EXTS = frozenset({'.json', '.yaml', '.yml', '.toml'})
 
 
+def syntax_refusal(path: str, content: str) -> Optional[str]:
+    """Fail-closed pre-write gate for ``_FAIL_CLOSED_INPROC_EXTS`` (JSON/YAML/TOML): a structured-format
+    write that doesn't parse is a corrupt write, so refuse before any bytes touch disk. Checked against
+    the RAW content, before the BOM/CRLF shims (post-shim linting would false-positive on a BOM-marked file)."""
+    ext = os.path.splitext(path)[1].lower()
+    linter = LINTERS_INPROC.get(ext) if ext in _FAIL_CLOSED_INPROC_EXTS else None
+    ok, err = linter(content) if linter else (True, "")
+    if ok or err == "__SKIP__":
+        return None
+    return (f"Refusing to write '{path}': candidate content fails {ext} syntax validation ({err}). The file was "
+            "NOT created or modified. Fix the content and retry.")
+
+
 class Linter:
     """Post-write syntax lint and LSP diagnostics collaborator backed by a ``Shell``."""
 

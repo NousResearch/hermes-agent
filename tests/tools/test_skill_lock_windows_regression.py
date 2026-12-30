@@ -156,6 +156,35 @@ def test_windows_write_verbs_refused(locked_home, command):
     'Move-Item outside -Destination:{target}',
     'Move-Item outside -dest:{target}',
     'powershell -Command "Move-Item outside -Destination:{target}"',
+    # a command that goes on in the next line
+    "powershell -Command 'Copy-Item outside `\n -Destination {target}'",
+    "powershell -Command 'Move-Item outside `\r\n -Destination {target}'",
+    "powershell -Command 'Set-Content `\n -Path {target} `\n -Value x'",
+    "powershell -Command 'Remove-Item `\r\n {target}'",
+    'cmd /c "copy outside ^\n {target}"',
+    'cmd /c "del ^\r\n {target}"',
+    'cmd /c "dir&del {target} ^"',
+    "powershell -Command '& {{Remove-Item {target}}} `'",
+    'rm -f \\\n {target}',
+    'cd outside && \\\n cp a {target} \\\n2>&1',
+    # an escaped quote opens no string, and an apostrophe opens none in cmd
+    "echo it\\'s done && cp outside {target} 2>&1",
+    'echo "a \\" b" && cp outside {target} 2>&1',
+    'echo "a \\" b" \\" && cp outside {target} 2>&1',
+    "powershell -Command 'Write-Host \"a `\" b\"; & {{ Remove-Item {target} }}'",
+    "powershell -Command 'Write-Host a`\" b; & {{ Remove-Item {target} }}'",
+    'cmd /c "echo it\'s && copy outside {target} 2>nul"',
+    'cmd /c "copy C:\\O\'Brien\\a {target} >nul 2>&1"',
+    'cmd /c "echo it\'s\ndel {target}"',
+    "cmd /c 'echo 5^\" && copy outside {target} 2>nul'",
+    "cmd /c 'echo \"a^\" && copy outside {target} 2>nul'",
+    "cmd /c 'echo 5\" wide\ndel {target}'",
+    "cmd /c 'rd /s /q {skill}&echo 5\"'",
+    # quotes in PowerShell comments and here-strings open no string either
+    'powershell -Command "# don\'t keep it\nRemove-Item {target}"',
+    'powershell -Command "<# don\'t\nkeep it #> Remove-Item {target}"',
+    'powershell -Command "@\'\nit\'s\n\'@|Set-Content {target}"',
+    'powershell -Command "Remove-Item a#b {target}"',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -186,6 +215,14 @@ def test_windows_write_forms_refused(locked_home, command):
     'cmd /c "if exist {target} type {target}"',
     'cmd /c "if exist {target} copy {target} outside"',
     'Move-Item outside -Destination:elsewhere',
+    "powershell -Command 'Get-Content `\n -Path {target}'",
+    "powershell -Command 'Copy-Item {target} `\r\n -Destination outside'",
+    'cmd /c "copy {target} ^\n outside"',
+    'cp {target} \\\n outside 2>&1',
+    "echo it\\'s && cp {target} outside 2>&1",
+    'cmd /c "echo it\'s && type {target} 2>nul"',
+    "powershell -Command 'Write-Host \"a `\" b\"; & {{ Get-Content {target} }}'",
+    'powershell -Command "Get-Content {target} # Remove-Item {target}"',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None

@@ -247,37 +247,53 @@ def _expand(word: str, cwd: str, env: dict[str, str] | None = None) -> list[str]
     return [path[: min(path.index(ch) for ch in "*?[" if ch in path)].rsplit(os.sep, 1)[0] or os.sep]
 
 
-# Unquoted text to rewrite before splitting into words, by the shell that reads it ("" is the bash
+# Unquoted text to rewrite before splitting into words, by the shell that reads it (`""` is the bash
 # command line). `fd`: the descriptor written against a redirection is not a word of the command, while
 # in `rm 2 > log` the 2 is a file, and the split words no longer show the difference; digits
 # after `<&` or `>&` are that operator's own operand and stay with it. `null`: that shell's null device; the same name is an
-# ordinary file in the others. `end`: ends a command.
+# ordinary file in the others. `end`: ends a command, unless that shell's escape character stands before
+# the line end (`join`, `gap`). Any other escaped character passes as it is, so an escaped quote opens no string.
 _OWN_OPERAND, _FD_START = r"[<>]&[ \t]*[0-9]+", r"(?<![^\s;&|()<>])"
 _REWRITES = {
-    "": re.compile(rf"{_OWN_OPERAND}|(?P<fd>{_FD_START}(?<!\\\s)[0-9]+(?=[<>]))|(?P<end>\n)"),
+    "": re.compile(rf"{_OWN_OPERAND}|(?P<join>\\\n)|\\.|(?P<fd>{_FD_START}(?<!\\[^\S\n])[0-9]+(?=[<>]))|(?P<end>\n)"),
     "cmd": re.compile(
-        rf"{_OWN_OPERAND}|(?P<fd>{_FD_START}[0-9](?=[<>]))|(?P<null>(?<=>)[ \t]*nul:?(?![^\s;&|()<>]))|(?P<end>\n)", re.IGNORECASE),
-    # `${name}` is a variable; any other brace opens or closes a block of commands.
+        rf"{_OWN_OPERAND}|(?P<join>\^\r?(?:\n|\Z))|\^."
+        rf"|(?P<fd>{_FD_START}[0-9](?=[<>]))|(?P<null>(?<=>)[ \t]*nul:?(?![^\s;&|()<>]))|(?P<end>\n)", re.IGNORECASE),
+    # `${name}` is a variable; any other brace opens or closes a block of commands. A quote in a comment
+    # opens no string, and a here-string (`text`) ends only at its own mark.
     "powershell": re.compile(
-        rf"{_OWN_OPERAND}|`."  # a backtick takes the meaning from the next character
+        rf"{_OWN_OPERAND}|(?P<gap>`\r?(?:\n|\Z)|<\#(?s:.*?)(?:\#>|\Z)|(?<![^\s;&|(){{}}])\#[^\n]*)|`."
+        r"|(?P<text>@(?P<mark>['\"])[ \t]*\r?\n(?s:.*?)(?:(?<=\n)(?P=mark)@|\Z))"
         r"|(?P<fd>(?<![^\s;&|()<>{])[1-6*](?=>))|(?P<null>(?<=>)[ \t]*\$null(?![^\s;&|()<>}]))|(?P<end>\n)"
         r"|\$\{[^{}]*\}|(?P<open>\{)|(?P<close>\})", re.IGNORECASE),
 }
 # Characters no command text carries, so a quoted brace is not taken for one of a block.
 _BLOCK_OPEN, _BLOCK_CLOSE = "\x02", "\x03"
-_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";", "open": f" {_BLOCK_OPEN} ", "close": f" {_BLOCK_CLOSE} "}
+_REWRITTEN = {"fd": " ", "null": "/dev/null", "end": ";", "join": "", "gap": " ", "text": "''",
+              "open": f" {_BLOCK_OPEN} ", "close": f" {_BLOCK_CLOSE} "}
+# Each shell's quotes, its escape character and the quotes that one also works in. A backslash in
+# PowerShell / cmd text separates path parts, it never escapes; an apostrophe is a plain character in cmd.
+_QUOTING = {"": ("'\"", "\\", '"'), "powershell": ("'\"", "`", '"'), "cmd": ('"', "^", "")}
 
 
 def _rewrite_unquoted(command: str, shell: str) -> str:
     """*command* with the ``_REWRITES`` of *shell* applied outside quotes, e.g. newlines separate
     commands like ``;`` does; shlex would read them as plain whitespace."""
+    quotes, escape, escaped_in = _QUOTING[shell]
     out: list[str] = []
-    quote, at = None, 0
+    quote, at = "", 0
     while at < len(command):
         ch = command[at]
+        if quote and ch == escape and quote in escaped_in:
+            out.append(command[at:at + 2])
+            at += 2
+            continue
+        if quote and shell == "cmd" and ch == "\n":  # cmd ends an open string with the line
+            out.append(quote)
+            quote = ""
         if quote:
-            quote = None if ch == quote else quote
-        elif ch in "'\"":
+            quote = "" if ch == quote else quote
+        elif ch in quotes:
             quote = ch
         elif m := _REWRITES[shell].match(command, at):
             out.append(_REWRITTEN[m.lastgroup] if m.lastgroup else m.group())
@@ -285,6 +301,8 @@ def _rewrite_unquoted(command: str, shell: str) -> str:
             continue
         out.append(ch)
         at += 1
+    if shell == "cmd":
+        out.append(quote)
     return "".join(out)
 
 
@@ -292,8 +310,7 @@ def _tokens(command: str, shell: str = "") -> list[str]:
     lexer = shlex.shlex(_rewrite_unquoted(command, shell), posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
-    if shell:  # PowerShell / cmd text: a backslash separates path parts, it never escapes
-        lexer.escape = ""
+    lexer.quotes, lexer.escape, lexer.escapedquotes = _QUOTING[shell]
     try:
         return list(lexer)
     except ValueError:  # unbalanced quotes: fall back to whitespace words

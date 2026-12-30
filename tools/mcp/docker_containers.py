@@ -1,62 +1,107 @@
-"""Container hygiene for stdio MCP servers started with ``docker run`` (#138312).
+"""Stops the container of a stdio MCP server that was started with ``docker run`` / ``podman run`` (#138312).
 
-The stdio child is only the ``docker run`` client: when Hermes dies hard, the client's death does not
-stop the container. Every container is labelled with its server and its owning process, and before a
-(re)connect the same server's containers whose owner is provably dead are removed. A container without
-an owner label (started by the user or by an older Hermes) is never touched.
+The stdio child is only the ``run`` client. PID 1 of many images (a shell script, a program without a SIGTERM
+handler) ignores SIGTERM, so the final SIGKILL ends that client alone and the container stays. Each connection's
+container carries a label of its own, and only a container with that label is ever signalled: never one of another
+Hermes, of another connection, or of the user. The runtime removes a ``--rm`` container once it has ended; one
+without ``--rm`` stays listed, as it does when a server exits by itself.
 """
+
+from __future__ import annotations
 
 import logging
 import os
-import re
-
-from hermes_cli.process_identity import _pid_alive_matches, _process_create_time
-from terminal_backends.docker import _docker_query, _sanitize_label_value
+import subprocess
+import threading
+import time
+import uuid
 
 logger = logging.getLogger("tools.mcp.client")
 
-_SERVER_LABEL = "hermes-mcp-server"
-_OWNER_LABEL = "hermes-mcp-owner"
-_USER_LABEL_RE = re.compile(rf"(?:--label=|-l=?)?(?:{_SERVER_LABEL}|{_OWNER_LABEL})=")
+_LABEL = "hermes-mcp-connection"
+# Global options that take their value as the next argument. One missing here makes the command
+# unrecognised, which leaves the server alone.
+_GLOBAL_VALUE_FLAGS = frozenset({
+    "--config", "--context", "-c", "--host", "-H", "--log-level", "-l", "--tlscacert", "--tlscert", "--tlskey",
+    "--connection", "--url", "--identity", "--root", "--runroot", "--storage-driver", "--cgroup-manager"})
+# What the MCP SDK gives any local server: this long to exit once stdin closes, then this long after SIGTERM.
+_EOF_GRACE = _TERM_GRACE = 2.0
+_CLI_TIMEOUT = 5.0
 
 
-def is_docker_run_command(command: str, args: list) -> bool:
-    """True for ``docker run ...`` argv (absolute path and ``docker.exe`` included)."""
-    return os.path.basename(command).lower().removesuffix(".exe") == "docker" and bool(args) and args[0] == "run"
+def _run_index(command: str, args: list) -> int | None:
+    """Index of ``run`` in a ``docker|podman [global options] [container] run ...`` command, else None."""
+    if os.path.basename(command).lower().removesuffix(".exe") not in ("docker", "podman"):
+        return None
+    i = 0
+    while i < len(args) and str(args[i]).startswith("-"):
+        i += 2 if args[i] in _GLOBAL_VALUE_FLAGS else 1
+    if args[i:i + 1] == ["container"]:
+        i += 1
+    return i if args[i:i + 1] == ["run"] else None
 
 
-def inject_docker_run_labels(server_name: str, command: str, args: list) -> list:
-    """*args* with the tracking labels right after ``run``; any other argv, and one whose user
-    already sets these labels, passes through untouched."""
-    if not is_docker_run_command(command, args) or any(_USER_LABEL_RE.match(str(a)) for a in args):
-        return args
-    owner = f"{os.getpid()}:{_process_create_time() or ''}"
-    return [args[0], "--label", f"{_SERVER_LABEL}={_sanitize_label_value(server_name)}",
-            "--label", f"{_OWNER_LABEL}={owner}", *args[1:]]
+class ConnectionContainer:
+    """The container one connection starts. Its stop runs on a thread of its own, so it finishes when a connect
+    times out or the MCP loop is torn down around it, and Python waits for it before the process exits."""
 
+    def __init__(self, server_name: str, command: str, args: list, run: int, env: dict | None, cwd: str | None):
+        self.label = f"{_LABEL}={uuid.uuid4().hex}"
+        self.args = [*args[:run + 1], "--label", self.label, *args[run + 1:]]
+        self._server_name, self._env, self._cwd = server_name, env, cwd
+        # The user's global options, environment and directory: the daemon the container was started on.
+        self._cli = [command, *(args[:run - 1] if args[run - 1:run] == ["container"] else args[:run])]
+        self._client_gone = threading.Event()
+        self._stopper = threading.Thread(target=self._stop, name="mcp-container-stop", daemon=False)
 
-def _owner_is_dead(owner: str) -> bool:
-    """Only positive proof counts: a malformed label or an unreadable process keeps the container."""
-    pid, _, create = owner.partition(":")
-    try:
-        return int(pid) > 0 and _pid_alive_matches(int(pid), float(create)) is False
-    except ValueError:
-        return False
+    @classmethod
+    def of(cls, server_name: str, command: str, args: list, env: dict | None, cwd: str | None) -> ConnectionContainer | None:
+        run = _run_index(command, args) if isinstance(args, list) else None
+        return None if run is None else cls(server_name, command, args, run, env, cwd)
 
+    def begin_stop(self) -> None:
+        """The session is over and the SDK is about to close stdin."""
+        if self._stopper.ident is None:
+            self._stopper.start()
 
-def reap_orphaned_docker_mcp_containers(server_name: str, docker_exe: str, *, timeout: float = 5.0) -> None:
-    """Remove this server's containers whose owning Hermes process is provably dead."""
-    fail = "MCP docker reaper: %s"
-    listing = _docker_query(
-        [docker_exe, "ps", "-a", "--filter", f"label={_SERVER_LABEL}={_sanitize_label_value(server_name)}",
-         "--format", "{{.ID}}"], timeout=timeout, fail=fail)
-    if listing is None or not listing.stdout.split():
-        return
-    owners = _docker_query(
-        [docker_exe, "inspect", "--format", f'{{{{.Id}}}} {{{{index .Config.Labels "{_OWNER_LABEL}"}}}}',
-         *listing.stdout.split()], timeout=timeout, fail=fail)
-    rows = [line.partition(" ") for line in owners.stdout.splitlines()] if owners else []
-    dead = [cid for cid, _, owner in rows if _owner_is_dead(owner)]
-    if dead:
-        _docker_query([docker_exe, "rm", "-f", "-v", *dead], timeout=timeout, fail=fail)
-        logger.info("MCP server '%s': removed %d container(s) of a dead Hermes process", server_name, len(dead))
+    def finish_stop(self) -> None:
+        """The ``run`` client is gone, or never started: wait until its container is too."""
+        self._client_gone.set()
+        self.begin_stop()
+        self._stopper.join()
+
+    def _stop(self) -> None:
+        self._client_gone.wait(_EOF_GRACE)
+        deadline = asked = None
+        while found := self._containers():
+            running = [cid for cid, state in found if state != "created"]  # created: the daemon may still start it
+            deadline = deadline or time.monotonic() + _TERM_GRACE
+            if time.monotonic() >= deadline:
+                if running:
+                    killed = self._run("kill", *running) is not None or not self._containers()
+                    logger.log(logging.INFO if killed else logging.WARNING, "MCP server '%s': container %s %s",
+                               self._server_name, ", ".join(running), "stopped" if killed else "could not be stopped")
+                return
+            if running and not asked:
+                asked = self._run("kill", "--signal", "TERM", *running) or True
+            time.sleep(0.2)
+
+    def _containers(self) -> list[tuple[str, str]]:
+        """``(id, state)`` of this connection's container unless it has ended."""
+        rows = (row.split() for row in (self._run(
+            "ps", "--all", "--filter", f"label={self.label}", "--format", "{{.ID}} {{.State}}") or "").splitlines())
+        return [(row[0], row[1].lower()) for row in rows
+                if len(row) > 1 and row[1].lower() not in ("exited", "dead", "removing", "stopped")]
+
+    def _run(self, *args: str) -> str | None:
+        """Output of one bounded CLI call; None when it failed. Cleanup never fails the connection."""
+        try:
+            done = subprocess.run([*self._cli, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL, timeout=_CLI_TIMEOUT, env=self._env, cwd=self._cwd)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("MCP server '%s': %s %s failed: %s", self._server_name, self._cli[0], args[0], exc)
+            return None
+        if done.returncode != 0:
+            logger.debug("MCP server '%s': %s %s: %s", self._server_name, self._cli[0], args[0], done.stderr.strip())
+            return None
+        return done.stdout

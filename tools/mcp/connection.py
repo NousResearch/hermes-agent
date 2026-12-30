@@ -30,15 +30,11 @@ from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
+from tools.mcp.docker_containers import ConnectionContainer
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.listing_guard import guard_session_streams
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
-from tools.mcp.docker_containers import (
-    inject_docker_run_labels,
-    is_docker_run_command,
-    reap_orphaned_docker_mcp_containers,
-)
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -1400,20 +1396,20 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
-        args = inject_docker_run_labels(self.name, command, args)
+        spawn_id = uuid4().hex
         server_params = StdioServerParameters(
             command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
             cwd=stdio_cwd, encoding_error_handler="replace",
         )
+        container = ConnectionContainer.of(self.name, command, args, safe_env, stdio_cwd)
+        if container is not None:
+            server_params.args = container.args
         try:
             from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
             attach_self_to_kill_on_close_job()
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        if is_docker_run_command(command, args):
-            await asyncio.to_thread(reap_orphaned_docker_mcp_containers, self.name, command)
-        pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
@@ -1427,9 +1423,13 @@ class MCPServerTask:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
                 read_stream, write_stream = self._guard_session_streams(read_stream, write_stream)
-                async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
-                    connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
-                    return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+                try:
+                    async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
+                        connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+                        return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+                finally:
+                    if container is not None:
+                        container.begin_stop()
         except Exception as exc:
             abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
             if abi_error is not None:
@@ -1439,6 +1439,8 @@ class MCPServerTask:
             stderr.close(timeout=0)
             if new_pids:
                 _release_spawned_children(self.name, new_pids)
+            if container is not None:
+                await asyncio.to_thread(container.finish_stop)
 
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():

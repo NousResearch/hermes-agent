@@ -1445,7 +1445,7 @@ class CheckpointManager:
                         )
                         if ok:
                             ok, selected, err = _run_git(
-                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", git_spec],
+                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", git_spec or file_path],
                                 store, abs_dir, index_file=inspect_index,
                             )
                         if not ok:

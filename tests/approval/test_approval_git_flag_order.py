@@ -25,6 +25,9 @@ from approval.gate import detect_dangerous_command
         "git clean -d --forc",
         "git clean -q -xf",
         "git clean -e '*.log' -fd",
+        "git clean -fe '*.log'",
+        "git clean -n -e -f -f",
+        "git clean --exclude build --force",
         "git -C /tmp/x clean -d -f",
         'git reset "$(git merge-base HEAD main)" --hard',
         "git reset `git rev-parse HEAD` --hard",
@@ -57,6 +60,11 @@ def test_destructive_flag_after_other_arguments_is_flagged(cmd):
         "git clean --dry-run",
         "git clean -d --dry-run",
         "git clean -n --exclude=build.pdf",
+        # The value of -e/--exclude is a pattern, also when it looks like an option.
+        "git clean -n -efoo",
+        "git clean -n -e*.pdf",
+        "git clean -n -e -f",
+        "git clean -n --exclude --force",
         "git clean -d && rm -f x",
         "git clean -d | grep -f patterns.txt",
         'git commit -m "reset with --hard and clean -f"',
@@ -79,7 +87,7 @@ def test_an_approval_stored_under_the_old_key_still_counts(cmd, stored_key):
 
 
 @pytest.mark.parametrize("unit", ["-q ", "HEAD ", "git reset ", "git clean ", "a/git -d ", "'a' ", "$(x) ", "$( ", ">&", "2>&1 ",
-                                  "&>x ", ">| "])
+                                  "&>x ", ">| ", "-e ", "-e -f "])
 def test_a_long_argument_run_is_scanned_linearly(unit):
     """The argument scan is atomic and stops at a `git` word, so neither a long run nor a repeated
     subcommand re-scans the rest. The detector's parser budget refuses huge commands before the

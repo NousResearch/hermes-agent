@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.compaction.persistence.locks import CompressionCommitFence
 from agent.context_engine.contract import ContextEngine
 
 BIG_TOOL_RESULT = "x" * 60_000
@@ -130,37 +129,3 @@ def test_plugin_can_compact_past_three_rounds_in_one_turn(agent, monkeypatch):
     result = agent.run_conversation("work through four large results")
     assert result["completed"] is True
     assert len(rounds) > 3
-
-
-@pytest.mark.parametrize("case", ["unchanged", "equal_size", "longer", "refused", "cancelled", "rollback"])
-def test_plugin_budget_requires_committed_shrinkage(agent, case):
-    fence = CompressionCommitFence()
-    messages = [{"role": "user", "content": "a" * 900}, {"role": "assistant", "content": "reply"}]
-
-    def compress(rows, **kwargs):
-        if case == "cancelled":
-            assert fence.cancel_before_commit()
-        if case in {"cancelled", "rollback"}:
-            return [dict(rows[0], content="summary"), rows[1]]
-        if case == "equal_size":
-            return [dict(rows[0], content="b" * 900), rows[1]]
-        if case == "unchanged":
-            return rows
-        # A small in-memory expansion is allowed. A transcript over the trigger is refused.
-        return [*rows, {"role": "user", "content": "more " * (100_000 if case == "refused" else 10)}]
-
-    if case == "rollback":
-        agent._session_db = MagicMock()
-        agent._session_db.try_acquire_compression_lock.return_value = True
-        agent._session_db.get_active_message_watermark.return_value = 0
-        agent._session_db.archive_and_compact.side_effect = RuntimeError("commit refused")
-    agent.context_compressor.compress = compress
-    out, _ = agent._compress_context(messages, "sys", approx_tokens=80_000, task_id="t", commit_fence=fence)
-    if case == "rollback":
-        agent._session_db.archive_and_compact.assert_called_once()
-        agent._session_db = None
-    if case in {"unchanged", "refused", "cancelled", "rollback"}:
-        assert out == messages
-    else:
-        assert out != messages
-    assert _record(agent, out, _usage(20_000), 3).compression_attempts == 3

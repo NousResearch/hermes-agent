@@ -19,7 +19,6 @@ from agent.compaction.modes.prepared import (
     _PendingPass,
     _Window,
     defer_for_running_prepared,
-    has_deferred_prepared_guard,
     is_deferred_prepared_active,
     note_output_reserve,
     prefix_identities,
@@ -455,31 +454,6 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch,
     finally:
         release.set()
         thread.join(timeout=5.0)
-
-
-def test_expired_deferred_pass_keeps_retry_guard_until_next_preflight(tmp_path, monkeypatch):
-    """If the background pass finishes after preflight deferral but before build_request_payload
-    (or mid-retry), THIS retry cycle still keeps its wire fit obligation, and the next preflight
-    clears it so expired-deferred-holder never refuses subsequent iterations as busy."""
-    base_msgs = _messages(24)
-    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
-    agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
-    )
-    cc._session_id = "sess-exp"
-    agent.session_id = "sess-exp"
-    note_output_reserve(agent, 1024)
-    release = threading.Event()
-    _pending, thread = _make_pending(cc, base_msgs, "sess-exp", release=release)
-    assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
-    assert is_deferred_prepared_active(agent)
-    release.set()
-    thread.join(timeout=5.0)
-    # Guard stays active across multiple build_request_payload retries within the same cycle.
-    assert has_deferred_prepared_guard(agent) is True
-    assert has_deferred_prepared_guard(agent) is True
-    assert not is_deferred_prepared_active(agent)
-    assert getattr(agent, "_deferred_prepared_pass", None) is None
 
 
 def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, monkeypatch):

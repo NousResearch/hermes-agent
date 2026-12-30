@@ -96,7 +96,6 @@ const installed = (...rel: string[]) => path.join(home, 'desktop-plugins', 'acce
 
 const register = (resolveGitBinary = async () => 'git', unpackGit?: () => Promise<boolean>) =>
   registerFsIpc({
-    directoryExists: value => fs.existsSync(value),
     expandUserPath: value => value,
     hermesHome: home,
     isLaunchedProfile: () => false,

@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 import type { ComposerAttachment } from '@/store/composer'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 export function AttachmentList({
   attachments,
@@ -182,6 +183,9 @@ function AttachmentPill({
       return
     }
 
+    // The chat clicked in: a slow path can answer after the reader moved to another one.
+    const owner = $focusedStoredSessionId.get()
+
     try {
       const preview = await normalizeOrLocalPreviewTarget(target, cwd || undefined)
 
@@ -189,7 +193,7 @@ function AttachmentPill({
         throw new Error(c.couldNotPreview(attachment.label))
       }
 
-      openPreview(preview)
+      openPreview(preview, owner)
     } catch (error) {
       notifyError(error, c.previewUnavailable)
     }

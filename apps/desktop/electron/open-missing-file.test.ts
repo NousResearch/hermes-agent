@@ -15,11 +15,11 @@ import { assertExistingPathForOpen } from './hardening'
 // asked, on all platforms — fs.statSync's ENOENT/ENOTDIR are uniform across
 // macOS/Windows/Linux.
 
-test('a missing path throws a missing-file error instead of reaching the OS', () => {
+test('a missing path throws a missing-file error instead of reaching the OS', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-missing-'))
   const ghost = path.join(dir, 'report.html')
 
-  assert.throws(
+  await assert.rejects(
     () => assertExistingPathForOpen(ghost, 'Open preview in browser'),
     (error: Error & { code?: string }) => {
       assert.equal(error.code, 'missing-file')
@@ -31,28 +31,28 @@ test('a missing path throws a missing-file error instead of reaching the OS', ()
   )
 })
 
-test('a path under a missing directory (ENOTDIR) also reads as missing', () => {
+test('a path under a missing directory (ENOTDIR) also reads as missing', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-missing-'))
   const underFile = path.join(path.join(dir, 'plain.txt'), 'nested.txt')
 
   fs.writeFileSync(path.join(dir, 'plain.txt'), 'not a directory')
 
-  assert.throws(
+  await assert.rejects(
     () => assertExistingPathForOpen(underFile),
     (error: Error & { code?: string }) => error.code === 'missing-file'
   )
 })
 
-test('an existing file passes the guard', () => {
+test('an existing file passes the guard', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-present-'))
   const real = path.join(dir, 'report.html')
 
   fs.writeFileSync(real, '<html></html>')
 
-  assert.doesNotThrow(() => assertExistingPathForOpen(real, 'Open preview in browser'))
+  await assert.doesNotReject(() => assertExistingPathForOpen(real, 'Open preview in browser'))
 })
 
-test('a non-ENOENT stat failure is not converted into a fabricated miss', () => {
+test('a non-ENOENT stat failure is not converted into a fabricated miss', async () => {
   // The stat itself is the seam under test: an EACCES-style failure on an
   // EXISTING file must propagate untouched so the OS still gets a chance
   // (root-owned trees are openable by their owner's other tooling, and the
@@ -63,10 +63,10 @@ test('a non-ENOENT stat failure is not converted into a fabricated miss', () => 
   fs.writeFileSync(real, 'x')
 
   const eacces = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
-  const original = fs.statSync
-  Object.defineProperty(fs, 'statSync', {
+  const original = fs.promises.stat
+  Object.defineProperty(fs.promises, 'stat', {
     configurable: true,
-    value: (p: fs.PathLike) => {
+    value: async (p: fs.PathLike) => {
       if (String(p) === real) {
         throw eacces
       }
@@ -76,19 +76,19 @@ test('a non-ENOENT stat failure is not converted into a fabricated miss', () => 
   })
 
   try {
-    assert.throws(
+    await assert.rejects(
       () => assertExistingPathForOpen(real),
       (error: Error & { code?: string }) => error.code === 'EACCES'
     )
   } finally {
-    Object.defineProperty(fs, 'statSync', { configurable: true, value: original })
+    Object.defineProperty(fs.promises, 'stat', { configurable: true, value: original })
   }
 })
 
-test('the purpose string reaches the user-facing message', () => {
+test('the purpose string reaches the user-facing message', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-purpose-'))
 
-  assert.throws(
+  await assert.rejects(
     () => assertExistingPathForOpen(path.join(dir, 'gone.pdf'), 'Open external file'),
     /Open external file failed/
   )

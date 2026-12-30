@@ -13,29 +13,54 @@ vi.mock('node:path', async importOriginal => {
 
 const share = String.raw`\\nas\share`
 
-test('automatic preview checks skip shares on initial resolution and retries, but clicks still probe', () => {
-  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
-    throw new Error('missing')
-  })
+test('automatic preview checks skip shares on initial resolution and retries, but clicks still probe', async () => {
+  const stat = vi.spyOn(fs.promises, 'stat').mockRejectedValue(new Error('missing'))
 
   try {
     const local = String.raw`C:\work`
+
     const probe = (raw: string, base: string, automatic = true) =>
       resolvePreviewFilePath(raw, raw, base, share, local, automatic)
 
-    expect(() => probe('notes.txt', share)).toThrow(/network share/i)
+    await expect(probe('notes.txt', share)).rejects.toThrow(/network share/i)
     expect(stat).not.toHaveBeenCalled()
-    probe('notes.txt', local)
+    await probe('notes.txt', local)
     expect(stat).toHaveBeenCalledWith(`${local}\\notes.txt`)
     expect(stat.mock.calls.every(([name]) => String(name).startsWith(local))).toBe(true)
     stat.mockClear()
-    probe('notes.txt', share, false)
+    await probe('notes.txt', share, false)
     expect(stat).toHaveBeenCalledWith(`${share}\\notes.txt`)
     stat.mockClear()
-    probe('notes.txt', String.raw`\\wsl.localhost\Ubuntu`)
+    await probe('notes.txt', String.raw`\\wsl.localhost\Ubuntu`)
     expect(stat).toHaveBeenCalledWith(String.raw`\\wsl.localhost\Ubuntu\notes.txt`)
   } finally {
     stat.mockRestore()
+  }
+})
+
+// Windows takes about 21 s to give up on a share that is gone.
+test('a path that answers late holds neither the main thread nor asks twice', async () => {
+  const statSync = vi.spyOn(fs, 'statSync')
+  let answer = () => {}
+
+  const stat = vi
+    .spyOn(fs.promises, 'stat')
+    .mockImplementation(() => new Promise((_resolve, reject) => (answer = () => reject(new Error('missing')))))
+
+  try {
+    const file = String.raw`\\wsl.localhost\Ubuntu\tmp\report.html`
+    const resolving = resolvePreviewFilePath(file, file, 'C:\\', 'C:\\Users\\me', 'C:\\hermes', true)
+
+    // The caller gets control back while the path is still silent.
+    await new Promise(resolve => setImmediate(resolve))
+    expect(stat).toHaveBeenCalledTimes(1)
+    answer()
+    expect(await resolving).toEqual({ kind: null, path: file })
+    expect(stat).toHaveBeenCalledTimes(1)
+    expect(statSync).not.toHaveBeenCalled()
+  } finally {
+    stat.mockRestore()
+    statSync.mockRestore()
   }
 })
 

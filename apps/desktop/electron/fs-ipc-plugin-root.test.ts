@@ -40,7 +40,6 @@ it('the plugin root takes nothing from a home the sandbox check names', async ()
   write(path.join(home, 'profiles', 'other', 'desktop-plugins', 'moved', 'plugin.js'), 'export default {}')
 
   registerFsIpc({
-    directoryExists: value => fs.existsSync(value),
     expandUserPath: value => value,
     hermesHome: home,
     isLaunchedProfile: profile => profile === 'work',

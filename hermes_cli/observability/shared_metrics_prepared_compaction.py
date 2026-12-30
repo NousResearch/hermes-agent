@@ -16,8 +16,8 @@ from typing import Any
 
 PREPARED_COMPACTION_MARK = PREPARED_COMPACTION_METRIC = "hermes.prepared_compaction.count"
 PREPARED_COMPACTION_EVENTS = frozenset({
-    "auto_disabled", "compaction_failed", "discarded", "internal_error", "left", "pass_cancelled", "pass_completed",
-    "pass_failed", "pass_started", "saved", "skipped_busy", "taken_over", "used",
+    "auto_disabled", "compaction_failed", "discarded", "internal_error", "pass_cancelled", "pass_completed",
+    "pass_failed", "pass_started", "saved", "skipped_busy", "used",
 })
 PREPARED_COMPACTION_ORIGINS = frozenset({"none", "restored", "tool_batch", "turn_end"})
 PREPARED_COMPACTION_REASONS = frozenset({

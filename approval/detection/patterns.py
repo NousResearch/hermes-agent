@@ -1951,13 +1951,13 @@ def detect_dangerous_command(command: str) -> tuple:
     return (True, description, description)
 
 
-def detect_content_rule_keys(command: str) -> list[str]:
-    """Pattern keys of every content-level rule (``_CONTENT_RULE_DESCRIPTIONS``) the command matches,
+def detect_content_rule_keys(command: str, rules: frozenset[str] = _CONTENT_RULE_DESCRIPTIONS) -> list[str]:
+    """Pattern keys of every content-level rule (or of the given *rules*) the command matches,
     wherever they fall in detection order. The approval gates require consent for these on top of
     the first match, so an approved pipe-to-shell cannot wave through a credential upload."""
     try:
         with _parser_budget.parser_budget(command):
-            return list(dict.fromkeys(_iter_dangerous_descriptions(command, only=_CONTENT_RULE_DESCRIPTIONS)))
+            return list(dict.fromkeys(_iter_dangerous_descriptions(command, only=rules)))
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
         # Safe only because the hardline scan walks every variant under an equal budget, so it ran
         # out too, and the gates then require a one-shot approval for the whole command (pinned).

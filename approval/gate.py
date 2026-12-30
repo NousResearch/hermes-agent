@@ -41,6 +41,7 @@ from approval.context import (
     _should_fall_through_to_cli_approval,
     get_current_session_key,
 )
+from approval.detection.git_discard import MIRROR_DESCRIPTION
 from approval.detection.patterns import (
     _SCAN_INCOMPLETE_DESCRIPTION, _approval_key_aliases, _check_sudo_stdin_guard, detect_content_rule_keys,
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
@@ -49,7 +50,7 @@ from approval.detection.remote_vcs import detect_remote_writes
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
-    _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
+    _matching_permanent_allowlist_entry, _match_user_deny_rule, _mirror_push_keys, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision, live_entries
 from approval.gate_cards import _kept_jobs, _kind_field
@@ -1068,8 +1069,9 @@ def _command_findings(command: str) -> list[tuple[str, str]]:
     is_dangerous, pattern_key, description = detect_dangerous_command(command)
     if not is_dangerous:
         return []
-    findings = [(pattern_key, description)] + [
-        (key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
+    first = [(pattern_key, description)] if pattern_key != MIRROR_DESCRIPTION else [
+        (key, key) for key in _mirror_push_keys(command, _is_permanently_approved)]
+    findings = first + [(key, key) for key in detect_content_rule_keys(command) if key != pattern_key]
     if pattern_key != _SCAN_INCOMPLETE_DESCRIPTION and hardline_scan_incomplete(command):
         findings.append((_SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION))
     return findings

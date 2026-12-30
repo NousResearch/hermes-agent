@@ -7,8 +7,27 @@ spellings next to them, rehearsals, and text that only mentions them never ask.
 
 import pytest
 
+from approval import gate
 from approval.detection.patterns import _approval_key_aliases
-from approval.gate import detect_dangerous_command
+from approval.gate import check_all_command_guards, detect_dangerous_command
+from hermes_cli.approvals_test import evaluate_command
+
+CHECKOUT = "git checkout --force (discards uncommitted changes)"
+MIRROR = "git push --mirror/--prune (deletes remote branches missing locally)"
+FORCE = "git force push (rewrites remote history)"
+SWITCH = "git switch --discard-changes (discards uncommitted changes)"
+PUSH_ALL = "git push --all/--mirror (includes the default branch)"
+
+
+@pytest.fixture
+def cron(monkeypatch):
+    """A cron job under the default ``cron_mode: deny``; saved approvals are dropped afterwards."""
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    gate._permanent_approved.clear()
+    yield
+    gate._permanent_approved.clear()
 
 
 @pytest.mark.parametrize("command", [
@@ -70,3 +89,85 @@ def test_an_approved_force_push_does_not_cover_deleting_branches():
         key = detect_dangerous_command(command)[1]
         assert "deletes remote branches" in key
         assert r"git\s+push" not in _approval_key_aliases(key)  # the key older versions stored for force pushes
+
+
+def test_a_saved_prune_approval_does_not_cover_the_force_in_the_same_push(cron):
+    command = "git push --force --prune origin topic"
+    gate.load_permanent({MIRROR})
+    refused = check_all_command_guards(command, "local")
+    assert refused["approved"] is False and FORCE in refused["message"] and MIRROR not in refused["message"]
+    assert check_all_command_guards("git push --prune origin", "local")["approved"] is True
+    gate.load_permanent({FORCE})
+    assert MIRROR in check_all_command_guards(command, "local")["message"]
+    gate.load_permanent({MIRROR, FORCE})
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
+@pytest.fixture
+def verdict(cron, monkeypatch):
+    """``verdict(command, context)`` -> True when it runs with nobody asked."""
+    monkeypatch.setattr(gate, "load_permanent_allowlist", lambda: None)
+
+    def run(command, context):
+        monkeypatch.delenv("HERMES_CRON_SESSION", raising=False)
+        monkeypatch.delenv("HERMES_SINGLE_QUERY_SESSION", raising=False)
+        monkeypatch.delenv("HERMES_INTERACTIVE", raising=False)
+        if context == "test":
+            return evaluate_command(command)["verdict"] == "allow"
+        monkeypatch.setenv(context, "1")
+        asked = []
+        result = check_all_command_guards(command, "local", approval_callback=lambda *a, **_k: asked.append(a) or "deny")
+        return result["approved"] and not asked
+    return run
+
+
+CONTEXTS = pytest.mark.parametrize(
+    "context", ["HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_INTERACTIVE", "test"])
+
+
+@CONTEXTS
+def test_the_documented_push_entry_keeps_a_mirror_job_running(context, verdict):
+    commands = ("git push --mirror backup", "git -C /srv/r push backup --mirror", "cd r && git push --mirror backup")
+    assert not any(verdict(command, context) for command in commands)
+    gate.load_permanent({PUSH_ALL})
+    assert all(verdict(command, context) for command in commands)
+
+
+@CONTEXTS
+@pytest.mark.parametrize("command", [
+    "git push --prune backup",
+    "git push --mirror --prune backup",
+    "git push --mirror a && git push --prune b",
+    "git push --force backup topic",
+    "git push --force --mirror backup",
+    "git push --mirror a; git push -f b topic",
+    "git push --mirror backup && git checkout -f main",
+    "git push --mirror backup && git switch -f main",
+    "git push --mirror backup && rm -rf build",
+])
+def test_the_push_entry_covers_nothing_beside_the_mirror(command, context, verdict):
+    gate.load_permanent({PUSH_ALL})
+    assert not verdict(command, context)
+
+
+@CONTEXTS
+def test_what_a_mirror_push_comes_with_needs_only_its_own_entry(context, verdict):
+    for entry, command in ((CHECKOUT, "git push --mirror backup && git checkout -f main"),
+                           (SWITCH, "git push --mirror backup && git switch -f main"),
+                           (FORCE, "git push --force --mirror backup")):
+        gate._permanent_approved.clear()
+        gate.load_permanent({MIRROR, PUSH_ALL})
+        assert not verdict(command, context)
+        gate._permanent_approved.clear()
+        gate.load_permanent({PUSH_ALL, entry})
+        assert verdict(command, context)
+
+
+def test_a_session_answer_for_the_push_entry_does_not_cover_a_mirror(verdict):
+    from approval.context import get_current_session_key
+    session = get_current_session_key()
+    gate.approve_session(session, PUSH_ALL)
+    try:
+        assert not verdict("git push --mirror backup", "HERMES_INTERACTIVE")
+    finally:
+        gate.clear_session(session)

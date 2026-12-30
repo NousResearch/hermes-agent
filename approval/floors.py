@@ -18,8 +18,11 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
+from approval.detection.git_discard import FORCE_PUSH_DESCRIPTIONS, MIRROR_DESCRIPTION, git_discard_findings
 from approval.detection.patterns import (
-    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants)
+    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants,
+    detect_content_rule_keys)
+from approval.detection.remote_vcs import GIT_PUSH_ALL_DESCRIPTION
 from hermes_cli.config_read_errors import FailedConfigRead
 
 logger = logging.getLogger("approval.gate")
@@ -127,6 +130,25 @@ _RECOVERY_STEPS = (
     "Split the work into smaller commands the guard can read, or ask the user to run it "
     "themselves. Do not run the payload from a file to get around this check, and do not retry inline."
 )
+
+
+def _discards(command: str) -> dict[str, bool]:
+    """:func:`git_discard_findings` of a *command* found to push by --mirror or --prune."""
+    try:
+        with _parser_budget.parser_budget(command):
+            return git_discard_findings(command) or {MIRROR_DESCRIPTION: False}
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        return {MIRROR_DESCRIPTION: False}
+
+
+def _mirror_push_keys(command: str, permanently_approved) -> list[str]:
+    """The approval keys of a *command* whose first finding is a mirror or prune push. A force push, checkout or
+    switch beside it needs its own. The ``command_allowlist`` entry for `git push --all/--mirror` already names
+    mirroring, so it covers a push by --mirror; only the permanent entry does, and never for --prune."""
+    discards = _discards(command)
+    if discards.get(MIRROR_DESCRIPTION) and permanently_approved(GIT_PUSH_ALL_DESCRIPTION):
+        del discards[MIRROR_DESCRIPTION]
+    return [*discards, *detect_content_rule_keys(command, FORCE_PUSH_DESCRIPTIONS)[:1]]
 
 
 def _hardline_block_result(description: str, command: str = "") -> dict:

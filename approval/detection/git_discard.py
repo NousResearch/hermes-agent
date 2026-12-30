@@ -6,9 +6,12 @@ Read from the argv git receives, so a commit message, a `# comment` or `$(cut -f
 from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
 from approval.detection.shell_commands import read_shell
 
-_MIRROR_DESCRIPTION = "git push --mirror/--prune (deletes remote branches missing locally)"
-_CHECKOUT_DESCRIPTION = "git checkout --force (discards uncommitted changes)"
-_SWITCH_DESCRIPTION = "git switch --discard-changes (discards uncommitted changes)"
+MIRROR_DESCRIPTION = "git push --mirror/--prune (deletes remote branches missing locally)"
+CHECKOUT_DESCRIPTION = "git checkout --force (discards uncommitted changes)"
+SWITCH_DESCRIPTION = "git switch --discard-changes (discards uncommitted changes)"
+# The force-push rules' keys: a push that forces and deletes branches needs consent for each.
+FORCE_PUSH_DESCRIPTIONS = frozenset({
+    "git force push (rewrites remote history)", "git force push short flag (rewrites remote history)"})
 
 # Per subcommand: options owning the next word, their short letters, and the shortest unambiguous
 # spelling of each long option judged here (git accepts any longer prefix).
@@ -49,7 +52,8 @@ def _options(subcommand: str, args: list[str]) -> set[str]:
     return active
 
 
-def _judge(argv: list[str]) -> str | None:
+def _judge(argv: list[str]) -> tuple[str, bool] | None:
+    """``(description, whether it is a mirror push without --prune)`` of one git command that discards work."""
     index = 1
     while index < len(argv) and argv[index].startswith("-"):
         index += 2 if argv[index] in GIT_GLOBAL_OPTIONS_WITH_VALUE else 1
@@ -61,26 +65,28 @@ def _judge(argv: list[str]) -> str | None:
         return None
     if subcommand == "push":
         rehearsal = active & {"-n", "--dry-run"}
-        return _MIRROR_DESCRIPTION if active & {"--mirror", "--prune"} and not rehearsal else None
+        return (MIRROR_DESCRIPTION, "--prune" not in active) if active & {"--mirror", "--prune"} and not rehearsal else None
     if active & {"--force", "--discard-changes"}:
-        return _CHECKOUT_DESCRIPTION if subcommand == "checkout" else _SWITCH_DESCRIPTION
+        return (CHECKOUT_DESCRIPTION if subcommand == "checkout" else SWITCH_DESCRIPTION), False
     return None
 
 
-def git_discard_finding(command: str) -> str | None:
-    """The description of the first such git command *command* runs, here or over ssh."""
+def git_discard_findings(command: str) -> dict[str, bool]:
+    """Every such finding of the git commands *command* runs, here or over ssh, mapped to whether all of its
+    commands are mirror pushes without --prune."""
     if "git" not in command or not any(word in command for word in ("checkout", "switch", "push")):
-        return None
-    found = {finding for _, commands in read_shell(command, remote=True) for launched in commands
-             if launched.name == "git" and (finding := _judge(launched.argv))}
+        return {}
+    judged = [finding for _, commands in read_shell(command, remote=True) for launched in commands
+              if launched.name == "git" and (finding := _judge(launched.argv))]
     # Losing remote branches is named first: those are other people's work.
-    return next((d for d in (_MIRROR_DESCRIPTION, _CHECKOUT_DESCRIPTION, _SWITCH_DESCRIPTION) if d in found), None)
+    return {d: all(mirror for found, mirror in judged if found == d)
+            for d in (MIRROR_DESCRIPTION, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION) if any(found == d for found, _ in judged)}
 
 
 def with_git_discard(command: str, found: str | None) -> str | None:
     """*found*, the first finding of the other rules, or this module's when there is none. A push that also
     deletes branches is named by that, so a saved force-push approval does not cover it."""
-    if found is not None and not found.startswith("git force push"):
+    if found is not None and found not in FORCE_PUSH_DESCRIPTIONS:
         return found
-    finding = git_discard_finding(command)
-    return finding if found is None or finding == _MIRROR_DESCRIPTION else found
+    finding = next(iter(git_discard_findings(command)), None)
+    return finding if found is None or finding == MIRROR_DESCRIPTION else found

@@ -1089,6 +1089,35 @@ def _is_recorded_browser(record: dict, home: Optional[str]) -> bool:
     return True
 
 
+def _outlived_signals(record: dict) -> bool:
+    """The signalled browser still runs (paused with escalation off, stuck in uninterruptible I/O)."""
+    from terminal_backends.process_registry import ProcessRegistry
+    pid, expected = record["pid"], record["start_time"]
+    return ProcessRegistry._outlived_kill(lambda: _pid_alive(pid) and _start_time(pid) in (None, expected))
+
+
+def _identity_unreadable(record: dict) -> bool:
+    """Return whether a live Chromium PID's recorded identity could not be checked.
+
+    Lightpanda keeps its existing behavior: a failed identity probe does not
+    retain the server record.
+    """
+    pid, expected = record.get("pid"), record.get("start_time")
+    if not isinstance(pid, int) or expected is None or not _pid_alive(pid):
+        return False
+    started = _start_time(pid)
+    if started != expected:
+        return started is None
+    import psutil
+    try:
+        psutil.Process(pid).cmdline()
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.Error, OSError):
+        return True
+    return False
+
+
 def _tracked_browser(record: dict) -> Optional[LaunchedBrowser]:
     with _lock:  # a browser another environment holds has a pid of THAT namespace: it tracks no record here
         return next((b for b in (*_browsers.values(), *_launching.values())
@@ -1142,6 +1171,12 @@ def _reap_record(path: Path, home: Optional[str]) -> bool:
     reaped = _is_recorded_browser(record, home)
     if reaped:
         _terminate(record["pid"], record.get("start_time"), None)
+    # The record is the only handle a later reaper has on this browser: keep it, and the profile, until it is proven gone.
+    if (_outlived_signals(record) if reaped else _identity_unreadable(record)):
+        logger.warning("browser: keeping the launch record of Chromium pid %s: it %s; the next reap retries", record["pid"],
+                       "outlived its signals" if reaped else "cannot be identified right now")
+        return False
+    if reaped:
         logger.info("browser: reaped orphaned Chromium pid %s (%s)", record["pid"], record["user_data_dir"])
     udd = record.get("user_data_dir")
     if (record.get("ephemeral") and isinstance(udd, str) and _inside_ephemeral_root(udd, home)
@@ -1204,12 +1239,29 @@ def _reclaim_throwaway_dirs(home: str) -> None:
     if not os.path.lexists(root) or not _is_private_dir(root):
         return
     from browser.launcher_holders import ns_tag, process_alive
+    records = _records_dir(home)
+    # Leave abandoned profiles in a non-private home until its permissions are fixed.
+    if os.path.lexists(records) and not _is_private_dir(records):
+        logger.debug("browser: not reclaiming throwaway profiles from %s: not a private directory of this user", records)
+        return
+    kept = set()
     try:
+        for path in records.iterdir() if records.exists() else ():
+            if path.suffix != ".json":
+                continue
+            try:
+                record = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (FileNotFoundError, ValueError):
+                continue
+            if isinstance(record, dict) and isinstance(record.get("user_data_dir"), str):
+                kept.add(record["user_data_dir"])
         entries = list(root.iterdir())
     except OSError as exc:
         logger.debug("browser: throwaway profiles unavailable in %s: %s", root, exc)
         return
     for entry in entries:
+        if str(entry) in kept:
+            continue
         match = _THROWAWAY_DIR.match(entry.name)
         if match is None or (match.group(3) or "") != ns_tag() or int(match.group(1)) == os.getpid():
             continue  # not a launcher dir, another PID namespace's (its owner cannot be checked here), or ours

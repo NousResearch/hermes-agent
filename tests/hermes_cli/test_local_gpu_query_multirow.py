@@ -12,6 +12,8 @@ from __future__ import annotations
 import subprocess
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli.local_runtime import hardware
 
 
@@ -97,3 +99,23 @@ def test_cuda_visible_devices_none_is_unknown(monkeypatch):
     zero-capacity card synthesised from hidden rows."""
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "none")
     assert _run_query(monkeypatch, _TWO_CARD) is None
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, None),
+        ("", (set(), set())),
+        ("-1", (set(), set())),
+        ("0,-1,1", ({0}, set())),
+        ("0,1", ({0, 1}, set())),
+    ],
+)
+def test_visible_gpu_filter_cuda_visibility_edges(monkeypatch, raw, expected):
+    """NVIDIA visibility semantics: unset exposes every device, explicitly empty
+    exposes none, and enumeration stops at the first invalid index."""
+    if raw is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", raw)
+    assert hardware._visible_gpu_filter() == expected

@@ -240,16 +240,25 @@ def _visible_gpu_filter() -> tuple[set[int], set[str]] | None:
 
     The server child inherits that variable untouched (see ``server_child_env``), so
     nvidia-smi rows for hidden cards must not budget memory the engine cannot allocate.
-    Returns ``(indices, uuids)`` of the exposed devices, or ``None`` for "all" (unset /
-    empty / ``all``). ``none`` exposes no card: an empty pair, which drops every row and
-    restores the RAM-backed path. Unrecognised tokens are ignored, and a value with no
-    recognisable token fails open to ``None`` — hiding a usable card would be worse
-    than over-budgeting one.
+    Returns ``(indices, uuids)`` of the exposed devices, or ``None`` for "all"
+    (unset, or the ``all`` alias). An explicitly empty value exposes no card:
+    an empty pair, which drops every row and restores the RAM-backed path.
+    Enumeration stops at the first token that is neither a non-negative index
+    nor a ``GPU-`` UUID, mirroring CUDA visibility parsing.
     """
-    raw = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
-    if not raw or raw.lower() == "all":
+    raw = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if raw is None:
         return None
-    if raw.lower() == "none":
+    if not raw.strip():
+        return set(), set()
+    # ``all``/``none`` are local aliases, not values NVIDIA accepts. Keep them
+    # as whole-value spellings for compatibility with existing configs: ``all``
+    # means unset (every device) and ``none`` means no devices, preserving
+    # the RAM-backed fallback established for ``none``. They are not
+    # recognised as list tokens below.
+    if raw.strip().lower() == "all":
+        return None
+    if raw.strip().lower() == "none":
         return set(), set()
     indices: set[int] = set()
     uuids: set[str] = set()
@@ -259,7 +268,9 @@ def _visible_gpu_filter() -> tuple[set[int], set[str]] | None:
             indices.add(int(token))
         elif token.startswith("GPU-"):
             uuids.add(token)
-    return (indices, uuids) if indices or uuids else None
+        else:
+            break
+    return indices, uuids
 
 
 def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:

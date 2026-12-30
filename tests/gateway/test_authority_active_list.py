@@ -16,7 +16,7 @@ from tests.fixtures.storage_seed import seed_session
 
 
 @pytest_asyncio.fixture
-async def owner(tmp_path, monkeypatch):
+async def owner(tmp_path, monkeypatch, request):
     from gateway.config import GatewayConfig, Platform
     from gateway.session import SessionSource, SessionStore
     from gateway.session_authority import LiveSession, initialize_session_authority
@@ -35,7 +35,8 @@ async def owner(tmp_path, monkeypatch):
     runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False,
                              _handle_message=answer, _adapter_for_source=lambda source: None)
     authority = await initialize_session_authority(runner, profile_id='live', instance_id='owner')
-    seed_session(store.persistence, 'chat', 'telegram')
+    source = getattr(request, 'param', 'telegram')
+    seed_session(store.persistence, 'chat', source)
     authority.sessions['chat'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='chat'), 'chat')
     connection = AuthorityConnection(authority, object(), {'user_id': 'viewer'})
 
@@ -54,8 +55,8 @@ async def owner(tmp_path, monkeypatch):
         assert 'result' in reply, reply
         return reply['result']
 
-    yield SimpleNamespace(authority=authority, active=active, submit=submit, release=release, started=started,
-                          call=call, store=store.persistence)
+    yield SimpleNamespace(authority=authority, connection=connection, active=active, submit=submit,
+                          release=release, started=started, call=call, store=store.persistence, source=source)
     release.set()
 
 
@@ -115,3 +116,30 @@ async def test_a_running_turn_reports_when_it_started(owner, monkeypatch):
     await owner.submit('again')
     [again] = await clocks()
     assert again > started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('owner', ['oneshot', 'tool', 'kanban'], indirect=True)
+async def test_only_the_attached_viewer_can_track_a_resumed_oneshot(owner):
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+
+    # The submitting client and another connection for the same viewer can't
+    # discover an internal turn just by polling. Only the open pane needs it.
+    await owner.submit('quiet foreground turn')
+    assert 'chat' not in await owner.active()
+
+    connection = owner.connection
+    ref = SessionRef('live', 'chat')
+    snapshot = await owner.authority.attach(connection.actor, ref, history=False)
+    connection.subscriptions[ref.session_id] = snapshot.subscription_id
+    observer = AuthorityConnection(owner.authority, object(), {'user_id': 'viewer'})
+    other = await observer.dispatch({'id': 2, 'method': 'session.active_list', 'params': {}})
+    assert other['result']['sessions'] == []
+    if owner.source == 'oneshot':
+        assert (await owner.active())['chat']['status'] == 'working'
+    else:
+        assert 'chat' not in await owner.active()
+    owner.release.set()
+    await owner.authority.sessions['chat'].task
+    assert 'chat' not in await owner.active()

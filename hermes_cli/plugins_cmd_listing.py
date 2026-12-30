@@ -77,11 +77,18 @@ def _json_value(value: Any, active: set[int] | None = None) -> Any:
     return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
+def live_plugin_names(entries: list) -> set[str]:
+    """Every config entry that names a plugin still here: *entries* (``_discover_all_plugins`` rows) and this
+    folder's project plugins, by the loader's rule, so older names count."""
+    from hermes_cli.plugin_identity import plugin_identity
+    return {name for entry in (*entries, *_pc()._project_plugins()) for name in plugin_identity(entry[5], entry[0])}
+
+
 def missing_installs(entries: list, records: dict) -> dict[str, dict]:
-    """The install *records* whose ``plugins/<name>/`` folder is gone. Not one whose name a plugin in *entries*
-    (``_discover_all_plugins`` rows) still answers to: a bundled copy its deleted override hid loads."""
+    """The install *records* whose ``plugins/<name>/`` folder is gone. Not one whose name another plugin still
+    answers to: a bundled copy its deleted override hid loads."""
     plugins_dir = _pc()._plugins_dir()
-    present = {name for entry in entries for name in (entry[0], entry[5])}
+    present = live_plugin_names(entries)
     return {name: record for name, record in sorted(records.items())
             if isinstance(record, dict) and record.get("source")
             and name not in present and not (plugins_dir / name).exists()}
@@ -103,8 +110,8 @@ def _missing_rows(missing: dict[str, dict]) -> list[tuple]:
 
 def reinstall_hint(name: str, record: dict) -> str:
     """Catalog installs by catalog name: a reinstall from the bare URL would drop their reviewed-catalog record."""
-    catalog = record.get("catalog")
-    source = (catalog.get("name") if isinstance(catalog, dict) else None) or record["source"]
+    from hermes_cli.plugins_cmd_catalog import _stored_catalog_name
+    source = _stored_catalog_name(record) or record["source"]
     return f"Reinstall it: hermes plugins install {source}  Or forget it: hermes plugins remove {name}"
 
 

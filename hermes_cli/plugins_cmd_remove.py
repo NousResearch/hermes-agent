@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from hermes_cli.plugins_cmd_listing import _literal, missing_installs
+from hermes_cli.plugins_cmd_listing import _literal, live_plugin_names, missing_installs
 
 logger = logging.getLogger(__name__)
 
@@ -269,13 +269,18 @@ def _forget_missing_plugin(name: str, *, force: bool = False) -> dict[str, Any] 
     """Remove an installed plugin whose folder is already gone: its grants, config entries and install record.
     ``None`` when *name* is no such plugin. The record goes last, so a failed removal can be run again."""
     entries = _pc()._discover_all_plugins(for_maintenance=True)
-    if name not in missing_installs(entries, _pc()._read_install_metadata()):
+    record = missing_installs(entries, _pc()._read_install_metadata()).get(name)
+    if record is None:
         return None
+    aliases = _pc()._plugin_aliases(name, entries)
     if not force:
-        _pc()._refuse_while_running_profiles(name, {name}, action="remove")
+        from hermes_cli.plugins_cmd_catalog import _stored_catalog_name
+        catalog_name = _stored_catalog_name(record)
+        _pc()._refuse_while_running_profiles(name, aliases | ({catalog_name} if catalog_name else set()), action="remove")
     from hermes_cli.plugin_oauth import forget_plugin_grants
     forget_plugin_grants(name)
-    result = {"ok": True, "name": name, **_pc()._forget_plugin_config(_pc()._plugin_aliases(name, entries))}
+    # An older name of this plugin can be another plugin's own: that entry stays.
+    result = {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases - live_plugin_names(entries))}
     _pc()._update_install_record(name, lambda _current: None)
     return result
 

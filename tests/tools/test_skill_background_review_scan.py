@@ -570,6 +570,30 @@ def test_a_new_skill_and_its_reference_queued_separately_both_apply(skills):
     assert [json.loads(apply_skill_pending(p))["success"] for p in queued] == [True, True]
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_approve_all_applies_rewrites_that_build_on_each_other_but_never_over_an_edit(skills, batch):
+    from approval import write_approval as wa
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_manager_guards import pin_staged_targets
+    _seed(skills)
+    ref = skills / "bg-skill" / "references" / "workflow.md"
+
+    def queue(*texts):
+        for text in texts:
+            op = {"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md", "file_content": text}
+            payload = {"action": "batch", "operations": [op]} if batch else op
+            assert pin_staged_targets(payload) is None
+            wa.stage_write(wa.SKILLS, payload, summary=text, origin="foreground")
+    queue("one\n", "one\ntwo\n", "one\ntwo\nthree\n")
+    assert "Approved 3" in handle_pending_subcommand(wa.SKILLS, ["approve", "all"])
+    assert ref.read_text(encoding="utf-8") == "one\ntwo\nthree\n"
+    queue("four\n", "four\nfive\n")
+    handle_pending_subcommand(wa.SKILLS, ["approve", wa.list_pending(wa.SKILLS)[0]["id"]])
+    ref.write_text("four, my way\n", encoding="utf-8")
+    assert "Approved 0" in handle_pending_subcommand(wa.SKILLS, ["approve", "all"])
+    assert ref.read_text(encoding="utf-8") == "four, my way\n" and wa.pending_count(wa.SKILLS) == 1
+
+
 def test_review_never_removes_a_memory_entry_it_was_not_shown(tmp_path, monkeypatch):
     from tools.memory_tool import MemoryStore, memory_tool
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

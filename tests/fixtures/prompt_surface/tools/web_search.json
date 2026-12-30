@@ -3,6 +3,14 @@
   "name": "web_search",
   "parameters": {
     "properties": {
+      "category": {
+        "description": "Exa Paid only. Target people profiles or company pages.",
+        "enum": [
+          "people",
+          "company"
+        ],
+        "type": "string"
+      },
       "limit": {
         "default": 5,
         "description": "Maximum number of results to return.",

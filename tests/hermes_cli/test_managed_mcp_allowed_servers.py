@@ -337,11 +337,13 @@ def test_a_running_server_taken_off_the_list_is_not_started_again(hermes_home, m
 
     with pytest.raises(PermissionError, match="mcp.allowed_servers"):  # not answered from the live connection
         probe_or_live_mcp_server("live", cfg)
+    failures = server._connect_failure_seq
     reconnect_mcp_server("live")
 
     wait_until(lambda: server._was_parked, timeout=15.0, what="the refused server parked")
     assert server.session is None and not server._stdio_child_pids
     assert server._registered_tool_names == []
+    assert server._connect_failure_seq == failures + 1  # parked at once, not after the retry ladder
 
     managed("mcp:\n  allowed_servers: [live]\n")  # listed again: the same connection recovers
     reconnect_mcp_server("live")

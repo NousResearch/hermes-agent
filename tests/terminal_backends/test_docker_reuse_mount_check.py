@@ -334,9 +334,33 @@ def test_container_mounts_keep_the_spelling_of_the_setting(docker, make_env, lay
     assert env._container_id == "own" and ("/mnt/c/share", "/data") in env.container_mounts()
 
 
-@pytest.mark.platforms("posix")
-def test_real_paths_are_the_containers_own_answers(docker, make_env, tmp_path, monkeypatch):
-    """The command is run by ``sh`` here in place of ``docker exec``: same script, same ``readlink``."""
+def test_real_paths_are_the_containers_own_answers(docker, make_env, monkeypatch):
+    env = make_env()
+    asked = ["/root/.netrc", "/root/loop", "/root/my docs"]
+    seen, answer = [], subprocess.CompletedProcess([], 0, "/data/ne trc\0\0/root/my docs\0", "")
+
+    def answered(cmd, **kwargs):
+        if any("\0" in arg or "\ud800" in arg for arg in cmd):
+            raise ValueError("no argument can spell it")
+        seen.append((cmd[:5], cmd[-len(asked):], kwargs["timeout"] <= 10))
+        return answer
+
+    monkeypatch.setattr(docker_env.subprocess, "run", answered)
+    assert env.real_paths(asked) == {asked[0]: "/data/ne trc", asked[2]: "/root/my docs"}  # "" is no answer
+    # in ``/``: an exec in the container's own start folder fails once that folder is gone
+    assert seen == [(["/usr/bin/docker", "exec", "-w", "/", env._container_id], asked, True)]
+    assert env.real_paths(["/a\0b"]) == {} and env.real_paths(["/a\ud800b"]) == {}
+    for answer in (subprocess.CompletedProcess([], 1, "/x\0/x\0/x\0", "gone"), subprocess.CompletedProcess([], 0, "/x\0", "")):
+        assert env.real_paths(asked) == {}  # it failed; not one answer per path
+    seen.clear()
+    env._container_id = None
+    assert env.real_paths(asked) == {} and not seen
+
+
+@pytest.mark.platforms("linux")
+def test_real_paths_script_follows_links(docker, make_env, tmp_path, monkeypatch):
+    """``sh`` here in place of ``docker exec``: a container is Linux, and macOS ``readlink`` answers a loop or a
+    missing folder in another way."""
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "ne trc").write_text("x", encoding="utf-8")
     (tmp_path / ".netrc").symlink_to(tmp_path / "data" / "ne trc")
@@ -344,24 +368,8 @@ def test_real_paths_are_the_containers_own_answers(docker, make_env, tmp_path, m
     (tmp_path / "loop").symlink_to("loop")
     env = make_env()
     asked = [str(tmp_path / name) for name in (".netrc", "report.pdf", ".ssh", "loop", "data", "my docs")]
-    seen = []
-
-    def exec_here(cmd, **kwargs):
-        seen.append((cmd[:5], kwargs["timeout"] <= 10))
-        return _real_run(cmd[5:], **kwargs)
-
-    monkeypatch.setattr(docker_env.subprocess, "run", exec_here)
+    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: _real_run(cmd[5:], **kwargs))
     real = str(tmp_path.resolve())
     assert env.real_paths(asked) == {
         asked[0]: f"{real}/data/ne trc", asked[1]: f"{real}/report.pdf", asked[4]: f"{real}/data",
         asked[5]: f"{real}/my docs"}
-    # in ``/``: an exec in the container's own start folder fails once that folder is gone
-    assert seen == [(["/usr/bin/docker", "exec", "-w", "/", env._container_id], True)]
-    assert env.real_paths(["/a\0b"]) == {} and env.real_paths(["/a\ud800b"]) == {}  # no argument can spell them
-    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", "gone"))
-    assert env.real_paths(asked) == {}
-    monkeypatch.setattr(docker_env.subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "/x\0", ""))
-    assert env.real_paths(asked) == {}  # not one answer per path
-    monkeypatch.setattr(docker_env.subprocess, "run", docker)
-    env._container_id = None
-    assert env.real_paths(asked) == {} and not docker.ran("exec")

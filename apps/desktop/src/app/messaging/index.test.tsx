@@ -146,7 +146,7 @@ describe('MessagingView profile scope', () => {
       { display_name: 'Default', is_default: true, name: 'default' },
       { display_name: 'Ops', is_default: false, name: 'ops' }
     ]
-    $shellChoice.set('classic')
+    $shellChoice.set(false)
     $settingsScopeOverride.set(null)
     $profiles.set(roster as never)
     getProfiles.mockResolvedValue({ profiles: roster })

@@ -243,11 +243,14 @@ _reserved_sockets: dict[int, socket.socket] = {}
 _MAX_RESERVED_SOCKETS = 8
 
 
-def _bind_reserved(port: int) -> int | None:
+def _bind_reserved(port: int, *, reuse: bool = False) -> int | None:
     """Bind ``127.0.0.1:port`` (0 = ephemeral) and park it until the waiter adopts it; None if taken.
     The cap evicts ephemeral parks only: losing a pinned CIMD port (the only ones the published
-    document declares) mid-flow would reopen the race."""
+    document declares) mid-flow would reopen the race. *reuse* is for a port that listens at once: a parked
+    one must refuse a sibling, but a repeat sign-in must get past the last one's TIME_WAIT."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    if reuse:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(("127.0.0.1", port))
     except OSError:
@@ -277,7 +280,7 @@ def _listen_before_redirect(port: int) -> None:
     """Accept connections on the callback port before the user sees the authorization URL. A provider that
     needs no click redirects at once, and the waiter only starts listening after the browser call returned.
     Early callbacks queue on the socket the waiter adopts. A port already taken is reported by the waiter."""
-    if port and (port in _reserved_sockets or _bind_reserved(port) is not None):
+    if port and (port in _reserved_sockets or _bind_reserved(port, reuse=True) is not None):
         _reserved_sockets[port].listen()
 
 

@@ -190,7 +190,7 @@ def test_oauth_callback_server_and_query_parsing() -> None:
 @pytest.mark.parametrize("parked", [True, False])
 def test_redirect_that_arrives_while_the_browser_opens_signs_in(monkeypatch, parked) -> None:
     """A provider that needs no click redirects before ``webbrowser.open`` has even returned. *parked*: the port
-    was reserved for this sign-in; otherwise it is the one saved from an earlier sign-in."""
+    was reserved for this sign-in; otherwise it is the one saved from an earlier sign-in, used twice in a row."""
     port = flows._reserve_callback_port()
     if not parked:
         flows._reserved_sockets.pop(port).close()
@@ -210,11 +210,15 @@ def test_redirect_that_arrives_while_the_browser_opens_signs_in(monkeypatch, par
         await flows._make_redirect_handler(port, state_sink=sink)("https://as.example/authorize?state=st-1")
         return await flows._make_callback_waiter(port, timeout=5.0, expected_state=sink)()
 
-    with force_interactive_oauth():
-        answer = asyncio.run(sign_in())
-    assert redirects, "the redirect was refused"
-    redirects[0].close()
-    assert (answer.code if hasattr(answer, "code") else answer[0]) == "early"
+    for _ in range(1 if parked else 2):
+        with force_interactive_oauth():
+            answer = asyncio.run(sign_in())
+        assert redirects, "the redirect was refused"
+        conn = redirects.pop()
+        while conn.recv(4096):  # the server closes first, which leaves its port in TIME_WAIT
+            pass
+        conn.close()
+        assert (answer.code if hasattr(answer, "code") else answer[0]) == "early"
 
 
 def _callback_status(port: int, query: str) -> int:

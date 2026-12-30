@@ -707,7 +707,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
       <ItemSourceDialog chats={chats} onOpen={openRelated} />
       <CollectionDialog />
-
+    </section>
   )
   return <LibraryKeepContext value={keep}>{surface}</LibraryKeepContext>
 }

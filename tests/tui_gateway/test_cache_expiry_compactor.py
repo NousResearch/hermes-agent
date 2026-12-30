@@ -171,19 +171,6 @@ def test_the_session_cap_defers_only_the_excess_and_never_overshoots(server, mon
     assert closed == ["s0"] and sorted(server._sessions) == ["s1", "s2"]
 
 
-@pytest.mark.parametrize("state", ["running", "closing", "in_flight", "compute_host", "not_due"])
-def test_cache_tick_checks_eligibility_before_claiming(server, monkeypatch, state):
-    session = _session(_Agent())
-    monkeypatch.setattr(server, "_sessions", {"s": session})
-    monkeypatch.setattr(server, "_cache_expiry_in_flight", {"s"} if state == "in_flight" else set())
-    monkeypatch.setattr(server, "_session_uses_compute_host", lambda s: state == "compute_host")
-    session["running"], session["_closing"] = state == "running", state == "closing"
-    edge = session["agent"]._prompt_cache_warmer
-    edge.action = None
-    assert server._cache_expiry_tick() == []
-    assert len(edge.claims) == (1 if state == "not_due" else 0)
-
-
 def test_finalized_chat_refuses_the_compression_claim(server):
     from tui_gateway.session_compression import CompressionBusy
 

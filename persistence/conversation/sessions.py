@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtim
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
 from ..core.identity import JsonValue, SessionId
+from .search import SenderScope
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -36,6 +37,7 @@ __all__ = [
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
+    "PROVIDER_OUTAGE_PREFIX",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -47,6 +49,7 @@ __all__ = [
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
     "ArchiveChange",
+    "BotChatHead",
     "CanonicalTitleLocked",
     "CronRunEntry",
     "CronRunIdentity",
@@ -84,6 +87,7 @@ __all__ = [
     "SessionRecencyEntry",
     "SessionRecord",
     "SessionRepository",
+    "SessionTitleRef",
     "SessionWindow",
     "SkillScaffoldedSession",
     "TitleConflict",
@@ -142,6 +146,10 @@ LOCAL_CHAT_PREFIX = "local-"
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
+
+#: State-meta key prefix of a chat's provider-outage records (``agent/provider_outage_budget.py``): prefix, session id,
+#: ``:``, then a colon-free route digest. A session delete drops the chat's records.
+PROVIDER_OUTAGE_PREFIX = "provider_outage:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
 
@@ -157,9 +165,10 @@ SESSION_ROW_COLUMNS: tuple[str, ...] = (
     "reasoning_tokens", "cwd", "git_branch", "git_repo_root", "git_metadata_generation", "billing_provider",
     "billing_base_url", "billing_mode", "estimated_cost_usd", "actual_cost_usd", "cost_status", "cost_source",
     "pricing_version", "title", "title_source", "last_activity_at", "last_activity_description",
-    "last_activity_provenance", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
+    "last_activity_provenance", "turn_started_at", "api_call_count", "handoff_state", "handoff_platform", "handoff_error",
     "compression_failure_cooldown_until", "compression_failure_error", "compression_fallback_streak",
-    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "profile_name",
+    "compression_ineffective_count", "compression_recovery_deadline", "compression_overload_streak", "compression_count",
+    "profile_name",
     "transport_profile", "rewind_count", "archived", "auto_archived", "pinned", "hidden", "last_read_at",
     "tool_names", "transcript_revision", "prompt_cache_clock", "project_id",
 )
@@ -450,6 +459,7 @@ class SessionRecord:
     compression_ineffective_count: int
     compression_recovery_deadline: Optional[float]
     compression_overload_streak: int
+    compression_count: int
     profile_name: Optional[str]
     transport_profile: Optional[str]
     rewind_count: int
@@ -474,6 +484,8 @@ class SessionRecord:
     project_id: Optional[str] = None
     #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
     fork_after_row_id: Optional[int] = None
+    #: Epoch seconds the running turn started; ``None`` while idle, on an ended row, and on a store without the column.
+    turn_started_at: Optional[float] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -536,7 +548,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Counts include children and hidden sessions by default, unlike listings."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -547,6 +559,7 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
+    include_hidden: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -602,13 +615,15 @@ class SessionListEntry:
 
 @dataclass(frozen=True, slots=True)
 class SessionListRow:
-    """The picker columns of one row."""
+    """The picker and identity columns of one row, read without waiting for queued usage (no token column)."""
 
     session_id: SessionId
     source: str
     title: Optional[str]
     started_at: float
     ended_at: Optional[float]
+    end_reason: Optional[str]
+    parent_session_id: Optional[SessionId]
     message_count: int
     model: Optional[str]
     hidden: bool
@@ -652,6 +667,14 @@ class DeclaredScopeIdentity:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionTitleRef:
+    """A session's id and its stored title (``None`` when untitled)."""
+
+    session_id: SessionId
+    title: Optional[str]
+
+
+@dataclass(frozen=True, slots=True)
 class DeleteManyOutcome:
     """``deleted`` counts the requested ids that existed and went; ``skipped_guarded`` the requested ids kept by a live lease (sorted); ``removed_ids`` every row removed."""
 
@@ -678,8 +701,34 @@ class SessionEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class BotChatHead:
+    """The FIFO that owns the turn and the physical transcript producers pin.
+
+    The title selects a member, not necessarily the owner. Only the receipt
+    proves membership. Readers inside a transaction supply its own lookups.
+    """
+
+    owner: SessionId
+    tip: SessionId
+
+    @classmethod
+    def resolve(cls, session_id, lineage_owner, current_segments) -> BotChatHead:
+        owner = lineage_owner(session_id)
+        return cls(owner, current_segments([owner]).get(owner, session_id))
+
+    def matches(self, other: BotChatHead) -> bool:
+        # Unbound legacy compression segments only share the tip.
+        return self.owner == other.owner or self.tip == other.tip
+
+    @staticmethod
+    def display_title(root_title, end_reason, tip_title) -> str:
+        # Legacy compression summaries expose the continuation's title.
+        return (tip_title if end_reason == END_REASON_COMPRESSION else root_title) or ""
+
+
+@dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (``resolved_id``), the tip's title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
 
     id: SessionId
     resolved_id: SessionId
@@ -689,6 +738,7 @@ class RosterSession:
     started_at: float
     last_active: float
     message_count: int
+    earlier_ids: tuple[SessionId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -738,6 +788,8 @@ class RecentBrowseQuery:
     timeout_seconds: float = 3.0
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
+    #: Only sessions this :class:`~persistence.conversation.search.SenderScope` admits; ``None`` = no limit.
+    sender_scope: Optional[SenderScope] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))
@@ -836,6 +888,8 @@ class PendingAdmissionRef:
     admission_id: str
     seq: int
     status: str
+    #: When the claim that started it committed; ``None`` while queued.
+    started_at: Optional[float] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -856,12 +910,14 @@ class PickerRoot:
 
 @dataclass(frozen=True, slots=True)
 class PickerSegment:
-    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin and ``last_active`` (the listing's recency)."""
+    """A current segment's picker columns: its shaped first-prompt ``preview`` (``""`` when none), branch, pin, ``last_active`` (the listing's recency) and read state (the listing's ``unread``, and its watermark)."""
 
     preview: str
     git_branch: Optional[str]
     pinned: bool
     last_active: Optional[float]
+    unread: bool
+    last_read_at: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,7 +955,7 @@ class SessionRepository(Protocol):
     # ── writes ──
 
     def create(self, spec: NewSession) -> SessionId:
-        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A retired absent id raises ``RetiredSessionError('not_found')``."""
+        """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A new branch child (``_branched_from`` naming its parent) also starts with the parent's ``ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY`` value under its own config keys: it replays the parent's copied transcript, so the signed thinking the parent retired stays retired. A retired absent id raises ``RetiredSessionError('not_found')``."""
         ...
 
     def create_exclusive(
@@ -946,7 +1002,7 @@ class SessionRepository(Protocol):
         ...
 
     def set_auto_title(self, session_id: SessionId, title: str, *, source: TitleSource) -> bool:
-        """Write a derived or llm title over an untitled row or a strictly lower provenance; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
+        """Write a derived or llm title over an untitled row or a strictly lower provenance, or a nonempty derived title over another derived one; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
         ...
 
     def set_title_source(self, session_id: SessionId, source: TitleSource) -> bool:
@@ -1052,7 +1108,8 @@ class SessionRepository(Protocol):
         ...
 
     def set_read(self, session_id: SessionId, read: bool = True) -> bool:
-        """Set the ``last_read_at`` watermark across the lineage: now when read, 0 when unread."""
+        """Set the lineage's read watermark to now, or zero for explicit unread. Only a newer
+        message makes a read entry unread again. Activity heartbeats still affect ordering."""
         ...
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:
@@ -1099,10 +1156,6 @@ class SessionRepository(Protocol):
         """Stamp an owner on rows whose owner is unset or blank; returns how many. ``stamp`` is the owner to write (stripped; blank stamps nothing); ``None`` stamps the store's own profile, so a store with no owner stamps nothing."""
         ...
 
-    def backfill_acp_session_cwds(self) -> int:
-        """Copy ``model_config.cwd`` into the cwd of ``acp`` rows that lack one; returns how many."""
-        ...
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         """Retag ``cli`` rows at or under the root as ``kanban`` once per root (state-meta gate); returns how many."""
         ...
@@ -1114,12 +1167,13 @@ class SessionRepository(Protocol):
         *,
         description: Optional[str] = None,
         provenance: Optional[str] = None,
+        turn_started_at: Optional[float] = None,
     ) -> None:
-        """Stamp ``last_activity_at`` (default now) with its labels when it is newer than the stored stamp. Waits at most the activity patience (``StoreContention``)."""
+        """Stamp ``last_activity_at`` (default now) with its labels when it is newer than the stored stamp. ``turn_started_at`` is the start of the turn that sends the stamp: it lands as the row's turn clock unless a started admission of the conversation times the turn already; ``None`` (a stamp outside a turn) and an ended row leave no new clock. Waits at most the activity patience (``StoreContention``)."""
         ...
 
     def clear_activity_labels(self, session_id: SessionId) -> None:
-        """Clear the activity labels and keep the stamp; skips the write when already clear."""
+        """Clear the activity labels and the turn clock and keep the stamp; the clock of a still-started admission stays. Skips the write when already clear."""
         ...
 
     # ── reads ──
@@ -1170,6 +1224,11 @@ class SessionRepository(Protocol):
 
     def title_holder(self, title: str, *, excluding: SessionId) -> Optional[SessionId]:
         """Another session holding exactly ``title``."""
+        ...
+
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        """The row with ``session_id`` (titled or not), else the row carrying ``session_key`` with the newest ``last_activity_at`` (``started_at`` when unstamped), ties in no set order; an empty argument is not looked up. ``None`` when neither matches."""
         ...
 
     def get_model_config_value(self, session_id: SessionId, key: str, default: JsonValue = None) -> JsonValue:
@@ -1237,11 +1296,21 @@ class SessionRepository(Protocol):
         ...
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
-        """The picker columns of one row."""
+        """The picker and identity columns of one row; never waits on the usage writer, so a turn reads it on its critical path."""
         ...
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:
         """One row with the listing facets, unprojected."""
+        ...
+
+    def summaries_by_ids(
+        self,
+        session_ids: Sequence[SessionId],
+        *,
+        compact_rows: bool = False,
+        include_preview: bool = True,
+    ) -> dict[SessionId, SessionListEntry]:
+        """Batch form of ``summary`` keyed by id; missing ids are omitted. ``include_preview=False`` skips message preview extraction and branch-first-message hydration."""
         ...
 
     def records_created_surface(self) -> bool:

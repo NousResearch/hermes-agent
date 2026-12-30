@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
-from tools.context import hosted_tool_refusal, run_async
+from home_retirement import per_home
+from tools.context import ToolNotStarted, bound_dispatched_call, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,8 @@ class ToolEntry:
     # restore path brings it back with the handler it was registered with.
     default_platforms: frozenset = frozenset()
     search_hint: str = ""
+    strict_args: bool = False
+    validate_args: Callable[[dict], None] | None = None
 
 
 class _PluginOverridePolicy:
@@ -216,11 +219,13 @@ _CHECK_FN_FAILURE_GRACE_SECONDS = 60.0
 # catalog read or tool_call, which a probe that fails by timing out would block for its full duration.
 _CHECK_FN_GRACE_REUSE_SECONDS = 5.0
 _CHECK_FN_CACHE_MAX = 512
-_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = {}
-_check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = {}
-_check_fn_ever_good: set[tuple[Callable, Optional[str]]] = set()  # probes that admitted tools this process
-_check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = set()  # once-per-process WARNING gate
 _check_fn_cache_lock = threading.Lock()
+_check_fn_cache: dict[tuple[Callable, Optional[str]], tuple[float, bool]] = per_home({}, _check_fn_cache_lock)
+_check_fn_last_good: dict[tuple[Callable, Optional[str]], float] = per_home({}, _check_fn_cache_lock)
+# probes that admitted tools this process
+_check_fn_ever_good: set[tuple[Callable, Optional[str]]] = per_home(set(), _check_fn_cache_lock)
+# once-per-process WARNING gate
+_check_fn_core_drop_warned: set[tuple[Callable, Optional[str]]] = per_home(set(), _check_fn_cache_lock)
 CHECK_FN_CACHE_BYPASS = ""
 _NO_CACHE_CHECK_FNS: set[Callable] = set()
 # Bumped by invalidate_check_fn_cache(): anything derived from the dropped verdicts is void.
@@ -516,6 +521,15 @@ def invalidate_check_fn_cache() -> None:
         _check_fn_core_drop_warned.clear()
 
 
+def forget_checks_of(package: str) -> None:
+    """*package* (a plugin's) was unloaded: its next load brings new check functions, so the verdicts on these are
+    never read again and would only keep every module they came from."""
+    with _check_fn_cache_lock:
+        for store in (_check_fn_cache, _check_fn_last_good, _check_fn_ever_good, _check_fn_core_drop_warned):
+            for key in [k for k in store if f"{getattr(k[0], '__module__', None)}.".startswith(f"{package}.")]:
+                store.pop(key) if isinstance(store, dict) else store.discard(key)
+
+
 def get_cached_check_fn_result(fn: Callable) -> Optional[bool]:
     """Cached verdict for *fn* if its TTL is still valid, else None. NEVER runs the probe:
     for read-only surfaces (dashboard panels) that must not do network/auth/SDK work."""
@@ -585,9 +599,9 @@ class ToolRegistry:
     def _toolset_entries(self, toolset: str, scope: Optional[str]) -> list[ToolEntry]:
         return self._grouped(list(self._merged_tools(scope).values())).get(toolset, [])
 
-    def _snapshot_entries(self) -> list[ToolEntry]:
+    def _snapshot_entries(self, scope: Optional[str] = None) -> list[ToolEntry]:
         with self._lock:
-            return list(self._merged_tools(None).values())
+            return list(self._merged_tools(scope).values())
 
     def _toolset_has_exposable_tools(self, toolset: str, entries: list[ToolEntry]) -> bool:
         """True when at least one tool in *toolset* would be exposed. Mirrors
@@ -624,8 +638,8 @@ class ToolRegistry:
     def get_registered_toolset_names(self) -> list[str]:
         return sorted(self._grouped(self._snapshot_entries()))
 
-    def get_all_entries(self) -> list[ToolEntry]:
-        return self._snapshot_entries()
+    def get_all_entries(self, *, scope: Optional[str] = None) -> list[ToolEntry]:
+        return self._snapshot_entries(scope)
 
     def get_tool_names_for_toolset(self, toolset: str) -> list[str]:
         return sorted(e.name for e in self._grouped(self._snapshot_entries()).get(toolset, []))
@@ -784,7 +798,7 @@ class ToolRegistry:
         scope: Optional[str] = None, execution_timeout: float | None = None,
         compat_args: Iterable[str] = (), self_checked_args: Iterable[str] = (),
         deadline_floor: Callable | None = None, default_platforms: Iterable[str] = (),
-        search_hint: str = ""):
+        search_hint: str = "", strict_args: bool = False, validate_args: Callable[[dict], None] | None = None):
         """Register a tool (called at import time by each tool file). ``override=True`` is an
         explicit opt-in for plugins replacing a built-in implementation (e.g. a headed-Chrome
         browser backend); without it, cross-toolset shadowing is rejected."""
@@ -799,6 +813,15 @@ class ToolRegistry:
             raise ValueError(
                 f"Tool {name!r}: schema['parameters'] must be an object (JSON Schema dict), "
                 f"got {type(params).__name__}")
+        # Every request serializes the whole tool list, so one value JSON can't encode (a Path or
+        # set default, NaN) fails every turn with "not JSON serializable" (kilocode#15921). Only this
+        # tool is left out, like a rejected shadow below: raising would drop the plugin's other tools.
+        try:
+            json.dumps(schema, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            logger.error("Tool registration REJECTED: '%s' (toolset '%s'): schema is not JSON-serializable: %s",
+                         name, toolset, exc)
+            return
         handler_owner = self._plugin_owner_of(handler)
         caller_owner = self._plugin_namespace_of_module(self._caller_module())
         owner = caller_owner or handler_owner
@@ -851,7 +874,8 @@ class ToolRegistry:
                 max_result_size_chars=max_result_size_chars, execution_timeout=execution_timeout,
                 dynamic_schema_overrides=dynamic_schema_overrides, compat_args=frozenset(compat_args),
                 self_checked_args=frozenset(self_checked_args),
-                search_hint=search_hint, deadline_floor=deadline_floor,
+                search_hint=search_hint, deadline_floor=deadline_floor, strict_args=strict_args,
+                validate_args=validate_args,
                 default_platforms=frozenset(map(str, default_platforms)))
             self._generation += 1
 
@@ -1015,7 +1039,8 @@ class ToolRegistry:
             error_type="tool_result_contract", tool=name, result_type=result_type)
 
     def dispatch(
-        self, name: str, args: dict, *, scope: Optional[str] = None, **kwargs) -> str | dict:
+        self, name: str, args: dict, *, scope: Optional[str] = None,
+        _before_handler: Optional[Callable[[], None]] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
@@ -1030,13 +1055,24 @@ class ToolRegistry:
         try:
             # Plugin contract (plugins/AGENTS.md): optional context kwargs (task_id, session_id, user_task,
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
-            # plugin handler is not broken by every field the dispatcher injects (#68318).
+            # plugin handler is not broken by every field the dispatcher injects.
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
-            if entry.is_async:
-                result = run_async(entry.handler(args, **kwargs))
-            else:
-                result = entry.handler(args, **kwargs)
+
+            def invoke():
+                if _before_handler is not None:
+                    _before_handler()
+                return entry.handler(args, **kwargs)
+
+            # The guard runs inside the coroutine: a Stop queued on the tool loop before it starts must win.
+            async def invoke_async():
+                return await invoke()
+
+            with bound_dispatched_call():
+                result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
+        except ToolNotStarted as e:
+            logger.info("Tool %s not started: %s", name, e)
+            return tool_error(str(e))
         except Exception as e:
             # exc_info already renders the exception, so keep the message copy bounded.
             logger.exception("Tool %s dispatch error: %s", name, _bound_error_text(str(e)))

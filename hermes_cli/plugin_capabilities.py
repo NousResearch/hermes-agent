@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from utils import is_truthy_value
+
 logger = logging.getLogger(__name__)
 
 
@@ -50,6 +52,11 @@ _CAPABILITY_ROWS = (
     ("llm.session_fork", (),
      "Run a background copy of your agent after a turn. It sees the whole session, including "
      "memory, can use the plugin's own tools, and spends your main model's tokens."),
+    ("skills.catalog", (),
+     "Show this plugin's skill catalog in Hermes. Catalog searches may contact its service. "
+     "When you confirm an install, update or uninstall, the plugin performs it in this profile "
+     "under its own policy. The provider decides whether its installed skills accept local edits, "
+     "even if disabled or unavailable. Removing the plugin makes them ordinary local skills."),
     ("conversation.cards", (),
      "Post display-only cards into your conversations (no model call; the model is told a card "
      "was posted, never its text; the card renders in Desktop or as a system line)."),
@@ -158,7 +165,7 @@ def _legacy_gate_set(entry: Mapping[str, Any], spec: CapabilitySpec) -> bool:
         if not isinstance(node, Mapping):
             return False
         node = node.get(part)
-    return bool(node)
+    return is_truthy_value(node)
 
 
 def plugin_capability_granted(plugin_id: str, capability: str, config: Optional[Mapping[str, Any]] = None) -> bool:

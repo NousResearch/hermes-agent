@@ -298,17 +298,17 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `SIGNAL_HOME_CHANNEL_NAME` | Signal 主频道的显示名称 |
 | `SIGNAL_IGNORE_STORIES` | 忽略 Signal 故事/状态更新 |
 | `SIGNAL_ALLOW_ALL_USERS` | 无需白名单允许所有 Signal 用户 |
-| `TWILIO_ACCOUNT_SID` | Twilio Account SID（与电话技能共享） |
-| `TWILIO_AUTH_TOKEN` | Twilio Auth Token（与电话技能共享；也用于 webhook 签名验证） |
-| `TWILIO_PHONE_NUMBER` | E.164 格式的 Twilio 手机号码（与电话技能共享） |
-| `SMS_WEBHOOK_URL` | Twilio 签名验证的公共 URL——必须与 Twilio Console 中的 webhook URL 一致（必填） |
-| `SMS_WEBHOOK_PORT` | 入站 SMS 的 webhook 监听端口（默认：`8080`） |
-| `SMS_WEBHOOK_HOST` | webhook 绑定地址（默认：`0.0.0.0`） |
-| `SMS_INSECURE_NO_SIGNATURE` | 设为 `true` 可禁用 Twilio 签名验证（仅用于本地开发——不适用于生产环境） |
-| `SMS_ALLOWED_USERS` | 允许聊天的逗号分隔 E.164 手机号码 |
-| `SMS_ALLOW_ALL_USERS` | 无需白名单允许所有 SMS 发送者 |
-| `SMS_HOME_CHANNEL` | cron 任务/通知投递的手机号码 |
-| `SMS_HOME_CHANNEL_NAME` | SMS 主频道的显示名称 |
+| `TWILIO_ACCOUNT_SID` | SMS 插件：Twilio Account SID（与电话技能共享） |
+| `TWILIO_AUTH_TOKEN` | SMS 插件：Twilio Auth Token（与电话技能共享；也用于 webhook 签名验证） |
+| `TWILIO_PHONE_NUMBER` | SMS 插件：E.164 格式的 Twilio 手机号码（与电话技能共享） |
+| `SMS_WEBHOOK_URL` | SMS 插件：Twilio 签名验证的公共 URL——必须与 Twilio Console 中的 webhook URL 一致（必填） |
+| `SMS_WEBHOOK_PORT` | SMS 插件：入站 SMS 的 webhook 监听端口（默认：`8080`） |
+| `SMS_WEBHOOK_HOST` | SMS 插件：webhook 绑定地址（默认：`0.0.0.0`） |
+| `SMS_INSECURE_NO_SIGNATURE` | SMS 插件：设为 `true` 可禁用 Twilio 签名验证（仅用于本地开发——不适用于生产环境） |
+| `SMS_ALLOWED_USERS` | SMS 插件：允许聊天的逗号分隔 E.164 手机号码 |
+| `SMS_ALLOW_ALL_USERS` | SMS 插件：无需白名单允许所有 SMS 发送者 |
+| `SMS_HOME_CHANNEL` | SMS 插件：cron 任务/通知投递的手机号码 |
+| `SMS_HOME_CHANNEL_NAME` | SMS 插件：SMS 主频道的显示名称 |
 | `EMAIL_ADDRESS` | Email gateway 适配器的邮箱地址 |
 | `EMAIL_PASSWORD` | 邮箱账户的密码或应用密码 |
 | `EMAIL_IMAP_HOST` | 邮件适配器的 IMAP 主机名 |
@@ -410,7 +410,7 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `API_SERVER_PORT` | API 服务器端口（默认：`8642`） |
 | `API_SERVER_HOST` | API 服务器主机/绑定地址（默认：`127.0.0.1`）。使用 `0.0.0.0` 开放网络访问——需要 `API_SERVER_KEY` 和严格的 `API_SERVER_CORS_ORIGINS` 白名单。 |
 | `API_SERVER_MODEL_NAME` | `/v1/models` 上公告的模型名称。默认为智能体名称（默认智能体为 `hermes-agent`）。适用于 Open WebUI 等前端需要每个连接使用不同模型名称的多用户场景。 |
-| `GATEWAY_PROXY_URL` | 将消息转发到的远程 Hermes API 服务器 URL（[代理模式](../user-guide/messaging/matrix.md#代理模式macos-上的-e2ee)）。设置后，gateway 仅处理平台 I/O——所有 agent 工作委托给远程服务器。也可通过 `config.yaml` 中的 `gateway.proxy_url` 配置。 |
+| `GATEWAY_PROXY_URL` | 将消息转发到的远程 Hermes API 服务器 URL（[代理模式](../user-guide/messaging/matrix.md#proxy-mode-matrix-adapter-in-a-separate-environment)）。设置后，gateway 仅处理平台 I/O——所有 agent 工作委托给远程服务器。也可通过 `config.yaml` 中的 `gateway.proxy_url` 配置。 |
 | `GATEWAY_PROXY_KEY` | 代理模式下与远程 API 服务器认证的 Bearer token。必须与远程主机上的 `API_SERVER_KEY` 一致。 |
 | `MESSAGING_CWD` | 消息模式下终端命令的工作目录（默认：`~`） |
 | `GATEWAY_ALLOWED_USERS` | 跨所有平台允许的逗号分隔用户 ID |
@@ -521,7 +521,6 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 | `HERMES_GATEWAY_BUSY_ACK_ENABLED` | gateway 是否在用户 agent 繁忙时发送确认消息（⚡/⏳/⏩）（默认：`true`）。设为 `false` 可完全抑制这些消息——输入仍会正常排队/引导/中断，只是聊天回复被静默。从 `config.yaml` 中的 `display.busy_ack_enabled` 桥接。 |
 | `HERMES_GATEWAY_NO_SUPERVISE` | 在 s6-overlay Docker 镜像内部运行 `hermes gateway run` 时跳过 s6 自动监管，退回到 pre-s6 前台语义（无自动重启，gateway 作为容器主进程）。真值：`1`、`true`、`yes`。等同于 `--no-supervise` CLI 标志。在 s6 镜像之外为空操作。 |
 | `HERMES_GATEWAY_BOOTSTRAP_STATE` | 在 s6-overlay Docker 镜像内部，为**全新卷**声明 gateway 的初始受监管状态。空白卷上不存在持久化的 `gateway_state.json`，因此启动协调器会注册 `gateway-default` 槽位但保持其**关闭**（只有记录的运行意图为 `running` 时才会自动启动）。将此变量设为 `running` 后，首次启动 hook 会在协调器运行前预写入 `gateway_state.json`，从而让 gateway 在第一次启动时就自动拉起。仅字面值 `running` 生效。仅影响首次启动：若已有 `gateway_state.json`，绝不会被覆盖，因此被刻意停止的 gateway 在重启后仍保持停止。在 s6 镜像之外为空操作。 |
-| `HERMES_FILE_MUTATION_VERIFIER` | 启用每轮文件变更验证器页脚（默认：`true`）。启用后，Hermes 附加一个建议列表，列出本轮中失败且未被成功写入覆盖的 `write_file`/`patch` 调用。设为 `0`、`false`、`no` 或 `off` 可抑制。镜像 `config.yaml` 中的 `display.file_mutation_verifier`；设置时环境变量优先。 |
 | `HERMES_CRON_TIMEOUT` | cron 任务 agent 运行的不活动超时（秒，默认：`600`）。agent 在主动调用工具或接收流 token 时可无限运行——仅在空闲时触发。设为 `0` 表示无限制。 |
 | `HERMES_CRON_SCRIPT_TIMEOUT` | cron 任务附加的预运行脚本超时（秒，默认：`120`）。对需要更长执行时间的脚本（例如随机延迟的反机器人计时）可增大此值。也可通过 `config.yaml` 中的 `cron.script_timeout_seconds` 配置。 |
 | `HERMES_CRON_MAX_PARALLEL` | 覆盖 `cron.max_parallel_jobs` 设置，设为 `1` 时串行执行。两处都未设置时由 Python 决定线程池大小。 |

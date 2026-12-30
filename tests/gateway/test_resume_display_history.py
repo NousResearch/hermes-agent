@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.context_compressor import SUMMARY_PREFIX
+from agent.compaction.context_compressor import SUMMARY_PREFIX
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_read import session_row, transcript_rows
@@ -138,6 +138,20 @@ async def test_an_undone_turn_stays_gone_after_a_rotated_compression(tmp_path, m
     rows = (await _resume(authority, actor, ref))['messages']
     assert [(r['content'], bool(r.get('archived'))) for r in rows] == [
         ('OLD_Q', True), ('OLD_A', True), (SUMMARY, False)]
+
+
+@pytest.mark.asyncio
+async def test_desktop_resume_carries_the_display_fields_of_its_history_page(tmp_path, monkeypatch):
+    """Desktop paints a resume's ``messages`` like a REST page; other clients keep the stored rows untouched."""
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    carrier = f'{SUMMARY}\n\n{_SUMMARY_END_MARKER}\n\n{_INFLIGHT_TASK_REPLAY_HEADER}\nmake the chart'
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': carrier, '_compressed_summary': True},
+                  {'role': 'assistant', 'content': 'done'})
+    [shown, reply] = (await _resume(authority, actor, ref, source='desktop'))['messages']
+    [stored, _] = (await _resume(authority, actor, ref))['messages']
+    assert stored['content'] == carrier and 'display_content' not in stored
+    assert shown == {**stored, 'display_content': 'make the chart'} and reply['content'] == 'done'
 
 
 @pytest.mark.asyncio

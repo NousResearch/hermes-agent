@@ -26,19 +26,24 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from session_rules.tool_call_entries import (
+    BRIDGE_TOOL_NAMES, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME, normalize_tool_call_entries,
+)
+from tools.arg_coercion import broken_json_arg_error
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
-    BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
+    CHARS_PER_TOKEN,
     CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
     _registry_toolset, build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog)
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
 from tools.connectors.search import (
     ConnectorGroup, connections_in_scope, search_connectors, connectors_unavailable, remote_schemas_for)
+from utils.json_schema import schema_validator_class
 
 logger = logging.getLogger("tools.deferral")
 
@@ -73,17 +78,47 @@ def _schema_for_local_validation(node: Any) -> Any:
     return {"anyOf": [normalized, {"type": "null"}]}
 
 
-def _schema_has_external_ref(node: Any) -> bool:
-    """True when *node* contains a non-local ``$ref`` — local validation must never turn a
-    tool call into an implicit network/file fetch (fail open)."""
+def _non_fragment_refs(node: Any, bases: tuple[Any, ...] = ()) -> Iterable[tuple[tuple[Any, ...], str]]:
+    """Every ``$ref``/``$dynamicRef`` below *node* that does not start with ``#``, with the enclosing
+    subschemas whose ``$id`` it is relative to, outermost first."""
     if isinstance(node, list):
-        return any(_schema_has_external_ref(item) for item in node)
+        for item in node:
+            yield from _non_fragment_refs(item, bases)
     if not isinstance(node, dict):
+        return
+    if isinstance(node.get("$id", node.get("id")), str):
+        bases = (*bases, node)
+    for ref in (node.get("$ref"), node.get("$dynamicRef")):
+        if isinstance(ref, str) and not ref.startswith("#"):
+            yield bases, ref
+    for key, value in node.items():
+        if key not in _SCHEMA_LITERAL_KEYS:
+            yield from _non_fragment_refs(value, bases)
+
+
+def _schema_has_external_ref(schema: dict[str, Any]) -> bool:
+    """True when *schema* has a reference that only a network/file fetch could resolve: neither inside
+    it (embedded ``$id``s included) nor one of the bundled JSON Schema meta-schemas. tool_call then
+    skips local validation (fail open); delegate_task rejects the output_schema."""
+    refs = list(_non_fragment_refs(schema))
+    if not refs:
         return False
-    ref = node.get("$ref")
-    return (isinstance(ref, str) and not ref.startswith("#")) or any(
-        _schema_has_external_ref(value) for key, value in node.items()
-        if key not in _SCHEMA_LITERAL_KEYS)
+    try:
+        from jsonschema_specifications import REGISTRY  # health: allow PLC0415 -- comes with jsonschema, an optional dep
+        from referencing.jsonschema import DRAFT202012, specification_with  # health: allow PLC0415 -- same
+        specification = specification_with(schema.get("$schema", ""), default=DRAFT202012)
+        root = specification.create_resource(schema)
+        root_uri = root.id() or ""
+        root_resolver = REGISTRY.with_resource(root_uri, root).crawl().resolver(root_uri)
+        for bases, ref in refs:
+            resolver = root_resolver
+            for base in bases:
+                if base is not schema:
+                    resolver = resolver.in_subresource(specification.create_resource(base))
+            resolver.lookup(ref)
+    except Exception:  # health: allow BLE001 -- whatever the lookup trips over, the reference is not usable offline
+        return True
+    return False
 
 
 _UPPER_NUMBER_LIMITS = frozenset({"maximum", "exclusiveMaximum"})
@@ -177,15 +212,19 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         except Exception:
             logger.debug("Deferred-argument coercion failed for %s", name, exc_info=True)
             candidate_args = dict(args)
+        if broken := broken_json_arg_error(params, candidate_args):
+            return _validation_error(f"tool_call to '{name}': {broken} The tool was NOT invoked.",
+                                     path="arguments", constraint="type", parameters=params)
         try:
             from jsonschema.exceptions import best_match
-            from jsonschema.validators import validator_for
+            from referencing import Registry  # health: allow PLC0415 -- comes with jsonschema, imported on use like it
+            validator_cls = schema_validator_class(validation_schema)
         except ImportError:
             logger.debug("jsonschema unavailable; keeping required-only validation for %s", name)
             return None
-        validator_cls = validator_for(validation_schema)
         validator_cls.check_schema(validation_schema)
-        errors = validator_cls(validation_schema).iter_errors(candidate_args)
+        # The empty registry keeps jsonschema from fetching a reference the check above did not see.
+        errors = validator_cls(validation_schema, registry=Registry()).iter_errors(candidate_args)
         entry = _registry.get_entry(name)
         if entry is not None and _registry.is_builtin(entry):
             own_parameters = entry.schema.get("parameters")
@@ -205,61 +244,6 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     except Exception:  # pragma: no cover — never block dispatch on validator bugs
         logger.debug("validate_deferred_call_args failed for %s", name, exc_info=True)
         return None
-
-
-def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
-    """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
-
-    Accepts the advertised batch shape ``{"calls": [{"name", "arguments"}, ...]}``
-    and, tolerantly, the legacy single shape ``{"name": ..., "arguments": ...}``
-    (a single call is a batch of one). Each entry's ``arguments`` is coerced to
-    a dict (JSON strings parsed, ``None`` → ``{}``). Returns ``(entries, None)``
-    or ``([], error_message)``.
-    """
-    raw_calls = args.get("calls")
-    if raw_calls is None:
-        # Legacy single shape.
-        if not str(args.get("name") or "").strip():
-            return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
-    if isinstance(raw_calls, str):
-        # Tolerate the model emitting the batch envelope as a JSON string —
-        # mirror the per-entry `arguments` handling below (#114484). strict=False at
-        # both sites: models leave literal newlines/tabs inside long string values.
-        try:
-            raw_calls = json.loads(raw_calls, strict=False)
-        except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
-    if isinstance(raw_calls, dict):
-        raw_calls = [raw_calls]
-    if not isinstance(raw_calls, list) or not raw_calls:
-        return [], "tool_call 'calls' must be a non-empty array of {name, arguments}"
-
-    entries: list[dict[str, Any]] = []
-    for position, raw in enumerate(raw_calls):
-        if not isinstance(raw, dict):
-            return [], f"tool_call calls[{position}] must be an object with 'name' and 'arguments'"
-        name = str(raw.get("name") or "").strip()
-        if not name:
-            return [], f"tool_call calls[{position}] requires a 'name'"
-        if name in BRIDGE_TOOL_NAMES:
-            return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
-        raw_args = raw.get("arguments")
-        if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
-            # "" / whitespace is how some OpenAI-compatible gateways spell "no arguments" for a
-            # parameterless tool (#83937); the loop already treats an empty outer arguments string
-            # as {} (turn_tool_validation), and a missing required param still surfaces below via
-            # validate_deferred_call_args instead of an opaque JSON parse error.
-            raw_args = {}
-        if isinstance(raw_args, str):
-            try:
-                raw_args = json.loads(raw_args, strict=False)
-            except json.JSONDecodeError as e:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
-        if not isinstance(raw_args, dict):
-            return [], f"tool_call calls[{position}].arguments must be an object"
-        entries.append({"name": name, "arguments": raw_args})
-    return entries, None
 
 
 _ECHO_ARGS_MAX_CHARS = 1500
@@ -790,9 +774,20 @@ def _search_group(query: str, result: Resolution, degraded: tuple[str, ...],
     return group
 
 
+def _note_down_servers(payload: dict[str, Any], down_servers: Optional[Callable[[], list[dict[str, str]]]]) -> None:
+    """Name the session's MCP servers that are configured but down, on a lookup that missed. Never in the
+    bridge tool's description: that sits in the cached prompt prefix, and a server's state changes."""
+    if down_servers is not None and (rows := down_servers()):
+        payload["unavailable_mcp_servers"] = {
+            "servers": rows,
+            "hint": "Configured, but their tools cannot be called right now. If the request needs one, "
+                    "tell the user which server is down and why."}
+
+
 def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                          config: Optional[ToolSearchConfig] = None,
-                         connector_search: Optional[Any] = None, call: Optional[Any] = None) -> str:
+                         connector_search: Optional[Any] = None, call: Optional[Any] = None,
+                         down_servers: Optional[Callable[[], list[dict[str, str]]]] = None) -> str:
     config = config or load_config()
     queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
                                     retry_hint="Retry with fewer, more targeted queries.")
@@ -833,8 +828,14 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
+    # A hosted app that matches is not the user's own server: "create ticket" finds Linear while `tickets` is down.
+    if any(not group.get("loaded") and (group["outcome"] in {"none", "partial"}
+                                        or all(map(is_connector_name, group["matches"]))) for group in results):
+        _note_down_servers(payload, down_servers)
+    unreadable = not tools_map and any("connectors" in record.get("degraded", ()) for record in results)
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
-                          outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")
+                          outcome="connector_unavailable" if hosted_failure or unreadable
+                          else "hits" if tools_map else "no_hits")
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -851,7 +852,8 @@ def _record_search_metric(current_tool_defs: list[dict[str, Any]], *, hits: int,
 
 def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                            config: Optional[ToolSearchConfig] = None,
-                           connector_describe: Optional[Any] = None, call: Optional[Any] = None) -> str:
+                           connector_describe: Optional[Any] = None, call: Optional[Any] = None,
+                           down_servers: Optional[Callable[[], list[dict[str, str]]]] = None) -> str:
     config = config or load_config_readonly()
     names, err = _string_list_arg(
         args, "names", dedupe=True, max_items=_MAX_DESCRIBE_NAMES_PER_CALL,
@@ -891,6 +893,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
     if not_found:
         result["not_found"] = not_found
         result["hint"] = "Names in not_found are not currently available. Re-run tool_search to refresh."
+        _note_down_servers(result, down_servers)
     if errors:
         result["errors"] = errors
     if hosted_failure:
@@ -994,7 +997,6 @@ __all__ = [
     "is_deferrable_tool_name",
     "listing_token_budget",
     "load_config",
-    "normalize_tool_call_entries",
     "out_of_scope_reason",
     "resolve_underlying_call",
     "scope_block_reason",

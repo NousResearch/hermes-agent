@@ -6,6 +6,7 @@ worker must never reload the profile), so the owner resolves them per turn, mode
 and they ride the hydrated request beside ``turn_v1``. The child validates the closed shape.
 """
 import json
+from typing import Any
 from pathlib import Path
 
 KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
@@ -24,10 +25,11 @@ def construct_inputs(authority, policy, chat_id, source=None):
 def _fallback_chain(authority, policy):
     """The chain ``_build_fresh_agent`` gives an in-process turn. Ordinary sessions keep the
     profile refresh semantics (re-read per turn, last-known-good per home); a config-only session
-    takes its frozen explicit snapshot (never the profile); safe mode carries none."""
+    takes its frozen explicit snapshot (never the profile); a following session takes the turn's one
+    profile read, whose ``providers`` its entries name; safe mode carries none."""
     if policy.safe_mode:
         return None
-    if policy.ignore_user_config:
+    if policy.ignore_user_config or policy.followed_sections:
         from hermes_cli.fallback_config import get_fallback_chain
         return get_fallback_chain(policy.config(authority)) or None
     refresh = getattr(authority.runner, '_refresh_fallback_model', None)
@@ -158,17 +160,28 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
     control asking which route the session itself runs). The one resolver an in-process turn
     (``_resolve_policy_agent_runtime``) and a managed worker (``worker_route``) share."""
     from hermes_cli.runtime_provider import (
-        frozen_runtime_config, resolve_runtime_provider, resolve_runtime_with_fallback,
+        frozen_runtime_config, resolve_named_at_url, resolve_runtime_provider, resolve_runtime_with_fallback,
     )
-    from hermes_cli.runtime_provider_custom import _resolve_named_custom_runtime
-    provider = (frozen.get('model') or {}).get('provider')
-    launch_url = json.loads(policy.request_json).get('base_url')
+    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _resolve_named_custom_runtime
+    from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+    from gateway.session_policy import KEYLESS, TYPED_ENDPOINT, typed_base_url
+    block = frozen.get('model') or {}
+    provider = block.get('provider')
+    request = json.loads(policy.request_json)
+    launch_url = request.get('base_url')
     if launch_url:
         # The creation request is immutable identity, not the current selection: once a canonical
         # model mutation moved the route off the launch endpoint, the policy's selection wins.
         from hermes_cli.route_identity import normalize_route_base_url
-        if normalize_route_base_url(launch_url) != normalize_route_base_url((frozen.get('model') or {}).get('base_url')):
+        if normalize_route_base_url(launch_url) != normalize_route_base_url(block.get('base_url')):
             launch_url = None
+    if launch_url and provider == 'custom' and frozen.get(TYPED_ENDPOINT) == KEYLESS:
+        # No saved key belongs to this URL, unless a later /model picked an alias that brings its own. As the launch
+        # key, the placeholder wins over every pool, environment and host-name lookup below and in the side calls.
+        key = block.get('api_key') or _model_cfg_key_env_for(block, launch_url) or NO_KEY_PLACEHOLDER
+    # The provider's own key goes to the URL: named together, or the URL is its own.
+    named = launch_url and provider not in (None, '', 'auto') and typed_base_url(request)
+    resolve = resolve_named_at_url if named else resolve_runtime_provider
     # Every rung reads the session's FROZEN config, never live config.yaml: a later
     # ``model.base_url`` edit must not carry this route's frozen credential to the new host
     # (R2-M2). The auth-store pool is not config, so refresh/rotation still applies.
@@ -188,10 +201,10 @@ def route_runtime(policy, frozen, model, key, *, fallback=True):
         # the provider chain, which keeps the credential pool an explicit URL would drop.
         if not fallback:
             # Takes no config argument: it reads `frozen` only through the frozen_runtime_config scope above, so it must stay inside that `with`.
-            return resolve_runtime_provider(requested=provider, target_model=model,
+            return resolve(requested=provider, target_model=model,
                 explicit_base_url=launch_url, explicit_api_key=key), None
         return resolve_runtime_with_fallback(frozen, requested=provider,
-            explicit_api_key=key, explicit_base_url=launch_url, target_model=model)
+            explicit_api_key=key, explicit_base_url=launch_url, target_model=model, resolve=resolve)
 
 
 def worker_route(policy, construct):
@@ -220,7 +233,8 @@ def worker_route(policy, construct):
     if (api_mode == 'chat_completions' and runtime.get('provider') != 'custom'
             and not (frozen.get('model') or {}).get('api_mode')):
         api_mode = None
-    return {'api_key': construct['api_key'] or runtime.get('api_key'), 'base_url': runtime.get('base_url'),
+    # The resolved key, not the launch key: a sign-in that keeps its own address does not take a key typed for another.
+    return {'api_key': runtime.get('api_key'), 'base_url': runtime.get('base_url'),
             'api_mode': api_mode}
 
 
@@ -240,6 +254,20 @@ def checkpoint_agent_kwargs(config):
         "checkpoint_max_snapshots": cp_cfg.get("max_snapshots", defaults["max_snapshots"]),
         "checkpoint_max_total_size_mb": cp_cfg.get("max_total_size_mb", defaults["max_total_size_mb"]),
         "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"])}
+
+
+def worker_disabled_toolsets(policy, config):
+    """``agent.disabled_toolsets`` of the frozen config, as the in-process turn passes it: a disabled
+    toolset's tools stay out even when another enabled toolset carries them. A card's worker always keeps
+    the tools it reports its result with, so an entry that would remove one is left out there."""
+    from agent.skill_utils import parse_config_string_list
+    from tools.toolsets import _select_tool_names, resolve_toolset
+    names = parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets"))
+    if policy.kanban_json is not None:
+        card_tools = set(resolve_toolset("kanban"))
+        # Asked of the real subtraction: a platform bundle lists the Kanban tools but does not remove them.
+        names = [name for name in names if card_tools <= _select_tool_names(["kanban"], [name], quiet_mode=True)]
+    return names or None
 
 
 def routing_agent_kwargs(config, model, provider, base_url):

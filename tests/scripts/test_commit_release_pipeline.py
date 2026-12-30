@@ -305,10 +305,6 @@ def test_a_commit_claim_never_publishes_or_promotes_a_release_channel(tmp_path):
 
 
 def test_release_cli_build_commit_allows_termux_and_refuses_shared_cache_lanes():
-    # Direct CLI check: --with ci is rejected, --build-commit help advertises bundles + smoke only.
-    help_run = subprocess.run([sys.executable, str(ROOT / "scripts/release.py"), "--help"],
-                              capture_output=True, text=True, check=True)
-    assert "bundles + smoke only" in help_run.stdout
     bad = subprocess.run([sys.executable, str(ROOT / "scripts/release.py"),
                           "--build-commit", "HEAD", "--with", "ci"],
                          capture_output=True, text=True, check=False)

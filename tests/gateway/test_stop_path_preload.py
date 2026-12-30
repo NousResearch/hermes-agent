@@ -18,7 +18,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 _CHILD = r'''
-import asyncio, json, os, signal, sys, threading, time
+import asyncio, importlib, json, os, signal, sys, threading, time
 from pathlib import Path
 repo, stop = Path(sys.argv[1]), sys.argv[2]
 sys.path.insert(0, str(repo))
@@ -60,6 +60,14 @@ async def serve_until_stop(runner):
 
     await async_wait_until(settled, timeout=60, interval=0.1, what="boot imports to settle")
     recorder.armed = True
+    # The first detached restart may arrive after the whole package disappeared: its preflight,
+    # its live-interpreter lookup, and its ACK must come from memory, never from the newer files.
+    launch = importlib.import_module("gateway.restart_launch")
+    ack = importlib.import_module("gateway.restart_ack")
+    assert await ack.send_restart_ack(runner, None, None, "restart") is False
+    missing = str(repo / "missing-package")
+    assert launch.windows_restart_plan([missing, "-m", "hermes_cli.main"], project_root=missing) is None
+    assert "hermes_platform.resolver.windows_package" in sys.modules  # the lookup's own last import
     await restart_when_idle.await_idle(runner)
     GatewayShutdownMixin._restart_watcher_env()  # a detached restart builds its helper's environment
     if stop == "planned_sigterm":  # the CLI's planned stop: the planned-stop marker, then SIGTERM

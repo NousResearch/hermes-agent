@@ -236,7 +236,7 @@ describe('GeminiLiveSession', () => {
     )
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working', scheduling: 'SILENT' } }]
+        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working' }, scheduling: 'SILENT' }]
       }
     })
 
@@ -252,7 +252,9 @@ describe('GeminiLiveSession', () => {
     })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-2', name: 'steer_hermes', response: { status: 'steered' }, scheduling: 'SILENT' }
+        ]
       }
     })
 
@@ -266,7 +268,9 @@ describe('GeminiLiveSession', () => {
     expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), { action: 'cancel' })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled' }, scheduling: 'SILENT' }
+        ]
       }
     })
 

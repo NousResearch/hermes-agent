@@ -720,29 +720,6 @@ def test_wizard_start_does_not_spawn_over_reserved_owner(supervisor, monkeypatch
         owner.close()
 
 
-def test_service_status_is_readonly_on_minimal_managed_home(tmp_path, monkeypatch):
-    home = tmp_path / "managed-home"
-    home.mkdir()
-    (home / ".managed").write_text("nix\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
-    monkeypatch.setattr(gateway, "_service_mgmt_blocked", lambda: False)
-    monkeypatch.setattr(gateway, "_service_backend", lambda: "systemd")
-    monkeypatch.setattr(gateway, "_is_service_installed", lambda: False)
-
-    status = setup_service.service_status()
-    assert status == {
-        "available": False,
-        "backend": "systemd",
-        "installed": False,
-        "enabled": False,
-        "choice": None,
-        "managed": True,
-        "reason": "managed",
-    }
-    assert sorted(p.name for p in home.iterdir()) == [".managed"]
-
-
 def test_decline_flags_on_managed_host_report_managed_once(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 

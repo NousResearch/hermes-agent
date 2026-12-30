@@ -9,8 +9,8 @@ Two data sources:
 
 2. The unified Hermes Skills Index at ``apps/docs/public/api/skills-index.json``,
    built twice daily by ``scripts/build_skills_index.py`` (workflow
-   ``.github/workflows/skills-index.yml``). Covers skills.sh, ClawHub, browse.sh,
-   LobeHub, well-known endpoints, and the GitHub taps
+   ``.github/workflows/skills-index.yml``). Covers browse.sh, LobeHub,
+   well-known endpoints, and the GitHub taps
    (openai/skills, anthropics/skills, huggingface/skills, VoltAgent, etc.).
 
 Legacy fallback: if the unified index is missing AND ``skills/index-cache/``
@@ -30,6 +30,7 @@ from pathlib import Path
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 sys.path.insert(0, REPO_ROOT)
 import hermes_yaml as yaml
+from scripts.ci.validate_deploy_index import is_retired
 
 LOCAL_SKILL_DIRS = [
     ("skills", "built-in"),
@@ -381,7 +382,7 @@ def extract_unified_index_skills(index_path=None):
         return None, None
 
     try:
-        with open(index_path, encoding="utf-8") as f:
+        with open(index_path, encoding="utf-8-sig") as f:
             data = json.load(f)
     except (json.JSONDecodeError, OSError) as e:
         print(f"[extract-skills] Failed to read unified index: {e}")
@@ -390,16 +391,24 @@ def extract_unified_index_skills(index_path=None):
     if not isinstance(data, dict) or "skills" not in data:
         return None, None
 
+    retained = []
+    dropped = False
+    for entry in data.get("skills", []):
+        if not isinstance(entry, dict):
+            continue
+        if is_retired(entry):
+            dropped = True
+            continue
+        retained.append(entry)
+
     meta = {
         "indexGeneratedAt": data.get("generated_at", ""),
-        "indexSkillCount": data.get("skill_count", 0),
+        "indexSkillCount": len(retained) if dropped else data.get("skill_count", 0),
         "indexVersion": data.get("version", 0),
     }
 
     out = []
-    for entry in data.get("skills", []):
-        if not isinstance(entry, dict):
-            continue
+    for entry in retained:
         source_id = (entry.get("source") or "").lower()
         identifier = entry.get("identifier", "") or ""
         name = entry.get("name") or identifier.split("/")[-1] or "unknown"

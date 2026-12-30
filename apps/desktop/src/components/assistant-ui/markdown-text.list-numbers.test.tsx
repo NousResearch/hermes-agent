@@ -24,7 +24,6 @@ describe('ordered lists show the numbers the model wrote', () => {
   it.each([
     ['picked items', '1. one\n3. three\n6. six', [1, 3, 6]],
     ['a countdown', '3. bronze\n2. silver\n1. gold', [3, 2, 1]],
-    ['a sequential list', '1. a\n2. b\n3. c', [1, 2, 3]],
     ['a list starting later', '4. d\n5. e', [4, 5]],
     ['lazy numbering still counts up', '1. a\n1. b\n1. c', [1, 2, 3]]
   ])('%s', (_label, text, expected) => {

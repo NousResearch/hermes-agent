@@ -51,6 +51,9 @@ class _LimitAgent:
         self._handle_max_iterations_called = True
         return "summary from extra call"
 
+    def _fire_turn_finishing(self):
+        pass
+
     def _emit_status(self, *_args, **_kwargs):
         pass
 
@@ -69,8 +72,6 @@ class _LimitAgent:
     def _persist_session(self, messages, conversation_history):
         self.persisted_messages = list(messages)
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return self._completion_explainer

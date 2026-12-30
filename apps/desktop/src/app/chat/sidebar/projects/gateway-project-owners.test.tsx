@@ -2,8 +2,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { SidebarProvider } from '@/components/ui/sidebar'
+import { $profiles, setShowAllProfiles } from '@/store/profile'
 import { makeSessionInfo } from '@/test/session-info'
-import type { SessionInfo } from '@/types/hermes'
+import type { ProfileInfo, SessionInfo } from '@/types/hermes'
 
 import { EnteredProjectContent } from './entered-content'
 import { enteredProjectLiveRows, withGatewayProjectRows } from './gateway-project-rows'
@@ -60,7 +61,11 @@ const localApp: SidebarProjectTree = {
   previewSessions: [localChat]
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  setShowAllProfiles(false)
+  $profiles.set([])
+})
 
 function renderEntered(project: SidebarProjectTree, tree: SidebarProjectTree[], live: SessionInfo[]) {
   const liveSessions = enteredProjectLiveRows(project, live, owners)
@@ -96,6 +101,31 @@ describe('projects another gateway owns', () => {
       ['/code/app', { connectionId: 'studio', profile: 'research' }],
       ['/code/app']
     ])
+  })
+
+  it('start on the profile last used in the folder when All profiles merges several (#168349)', () => {
+    setShowAllProfiles(true)
+    $profiles.set([{ name: 'default', is_default: true }, { name: 'writer' }] as ProfileInfo[])
+
+    const chat = (id: string, profile: string, last_active: number) =>
+      makeSessionInfo({ id, profile, last_active, cwd: '/code/app' })
+
+    const merged = { ...localApp, repos: [], previewSessions: [chat('a', 'default', 1), chat('b', 'writer', 2)] }
+    const onNewSession = vi.fn()
+
+    render(
+      <SidebarProvider>
+        <ProjectOverviewRow onNewSession={onNewSession} project={merged} />
+      </SidebarProvider>
+    )
+
+    const plus = screen.getByRole('button', { name: /new session in app$/i })
+    fireEvent.click(plus)
+    // One profile on screen: the live profile owns the tree, as before.
+    setShowAllProfiles(false)
+    fireEvent.click(plus)
+
+    expect(onNewSession.mock.calls).toEqual([['/code/app', { connectionId: null, profile: 'writer' }], ['/code/app']])
   })
 
   it('list only their own chats when entered, and the local project only its own', () => {

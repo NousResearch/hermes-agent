@@ -1,21 +1,24 @@
+import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+
+import { getComposerReasoningEffort, getOwnerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
   $newChatProfile,
   type AgentProfileRoute,
+  ambientNewChatProfile,
   ensureGatewayAgent,
   ensureGatewayProfile,
   normalizeProfileKey,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import {
-  $currentCwdExplicit,
-  $currentFastMode,
-  $currentReasoningEffort,
-  $currentServiceTier,
   composerScopeForOwner,
+  createFolderParams,
   getComposerModelSelection,
-  getComposerSelectionScope
+  getComposerSelectionScope,
+  getNewChatModelSelection
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -32,7 +35,16 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
  *  Delete a field once no supported backend predates it. */
 const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id'] as const
 
-export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number]
+export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number] | 'reasoning_effort'
+
+// The main pane's sticky effort may belong to another model. Let the gateway
+// decide eligibility (including the account catalog and profile default), and
+// only fall back on a definite pre-admission refusal of that override.
+function refusedPersistent(params: Record<string, unknown>, error: unknown): boolean {
+  const data = (error as { data?: { reason?: unknown; field?: unknown } } | null)?.data
+
+  return params.reasoning_effort === 'persistent' && data?.reason === 'invalid_params' && data.field === 'reasoning'
+}
 
 function rejectedField(params: Record<string, unknown>, error: unknown): DroppableCreateField | undefined {
   const message = error instanceof Error ? error.message : String(error)
@@ -111,7 +123,7 @@ export async function createGatewaySession(
     try {
       return await send(requestParams)
     } catch (error) {
-      const field = rejectedField(requestParams, error)
+      const field = refusedPersistent(requestParams, error) ? 'reasoning_effort' : rejectedField(requestParams, error)
 
       if (!field) {
         throw error
@@ -120,6 +132,13 @@ export async function createGatewaySession(
       options?.onFieldDropped?.(field)
       const { [field]: _dropped, ...compatible } = requestParams
 
+      if (field === 'reasoning_effort') {
+        // Omitting effort can inherit global Persistent, which clamps to Max
+        // on some routes. Older gateways don't report a per-model choice.
+        const choice = (error as { data?: { model_reasoning_effort?: unknown } }).data?.model_reasoning_effort
+        compatible.reasoning_effort = REASONING_EFFORT_VALUES.find(level => level !== 'persistent' && level === choice)
+          ?? DEFAULT_REASONING_EFFORT
+      }
       return create(compatible)
     }
   }
@@ -131,7 +150,7 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return { ...getNewChatModelSelection(), effort: getComposerReasoningEffort(), serviceTier: composerSpeed.get() }
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -142,7 +161,11 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return {
+    ...(activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)),
+    effort: getOwnerReasoningEffort(targetScope),
+    serviceTier: composerSpeed.getForOwner(targetScope)
+  }
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -154,7 +177,8 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // mode one backend serves every profile, so an omitted profile silently lands the
 // chat on the launch (default) profile — the "rubberbands back to default" bug.
 // A no-op for single-profile/local-pooled users (a backend resolves its own launch
-// profile to None). Effort/fast still ride as per-session overrides. Model and
+// profile to None). Effort and speed ride only when the user picked them:
+// without a pick the backend resolves the target profile's own. Model and
 // provider only ride when the composer source is 'manual' — a default-sourced
 // value is a mirror of Settings → Model and must not pin the new chat.
 export async function desktopSessionCreateParams(
@@ -176,9 +200,8 @@ export async function desktopSessionCreateParams(
   const isManualSelection = picked.source === 'manual'
 
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
-    fast: $currentFastMode.get(),
-    serviceTier: $currentServiceTier.get().trim(),
+    effort: picked.effort.trim(),
+    serviceTier: picked.serviceTier,
     model: isManualSelection ? picked.model.trim() : '',
     provider: isManualSelection ? picked.provider.trim() : ''
   }
@@ -187,7 +210,7 @@ export async function desktopSessionCreateParams(
     capturedRoute?.profile ||
     requestedProfile ||
     $newChatProfile.get() ||
-    normalizeProfileKey($activeGatewayProfile.get())
+    ambientNewChatProfile()
 
   if (capturedRoute) {
     await ensureGatewayAgent(capturedRoute.connectionId, profile)
@@ -200,10 +223,7 @@ export async function desktopSessionCreateParams(
   return {
     cols: 96,
     source: 'desktop',
-    ...(cwd && { cwd }),
-    // #52589: explicit provenance for the shipped cwd — an inherited app-global
-    // workspace must not override the target profile's configured terminal.cwd.
-    ...(cwd && { cwd_explicit: $currentCwdExplicit.get() }),
+    ...createFolderParams(cwd),
     ...(profile ? { profile: capturedRoute?.targetProfile || profile } : {}),
     ...(includeComposerSelection
       ? {
@@ -211,7 +231,8 @@ export async function desktopSessionCreateParams(
             ? { model: selection.model, ...(selection.provider ? { provider: selection.provider } : {}) }
             : {}),
           ...(selection.effort ? { reasoning_effort: selection.effort } : {}),
-          fast: selection.fast,
+          // No pick sends neither field: either one would pin a speed over the profile's own, Ultrafast included.
+          ...(selection.serviceTier ? { fast: selection.serviceTier !== 'normal' } : {}),
           // Only Ultrafast needs the tier: `fast` already pins Priority/normal, and a
           // pre-Ultrafast backend rejects the field (createGatewaySession drops it).
           ...(selection.serviceTier === 'ultrafast' ? { service_tier: 'ultrafast' } : {})

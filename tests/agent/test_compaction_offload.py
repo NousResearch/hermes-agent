@@ -17,11 +17,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import prepared_compaction as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.modes import prepared as pc
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from tools.results import ARCHIVE_POINTER_SEP
-from agent.prepared_compaction import PreparedCompaction
-from agent.conversation_compression_manual import CompressRequest, compress_now
+from agent.compaction.modes.prepared import PreparedCompaction
 
 _SUMMARY = "## Goal\nRead the files.\n## Progress\nRead them."
 
@@ -52,12 +51,12 @@ def summarizer():
     _call.archived_at_call = []
     prompts.archived_at_call = _call.archived_at_call
 
-    with patch("agent.context_compressor.call_llm", side_effect=_call):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=_call):
         yield prompts
 
 
 def _compressor(session_id="s1"):
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         c = ContextCompressor(model="test/model", quiet_mode=True, protect_first_n=2, protect_last_n=4)
     c._session_id = session_id
     return c
@@ -137,7 +136,7 @@ def test_an_aborted_summary_writes_no_archive(home):
     msgs = _transcript()
     c = _compressor()
     c.abort_on_summary_failure = True
-    with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summary model down")):
+    with patch("agent.compaction.context_compressor.call_llm", side_effect=RuntimeError("summary model down")):
         out = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
     assert not any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in out)
     assert not _archived(home)
@@ -156,7 +155,9 @@ def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
 
     c._generate_summary = _summary
     c.last_prompt_tokens = c.threshold_tokens - 1
-    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions")
+    # platform / _delegate_depth / _persist_disabled: init defaults the real AIAgent always carries.
+    agent = SimpleNamespace(context_compressor=c, compression_enabled=True, api_mode="chat_completions", tools=None,
+                            platform=None, _delegate_depth=0, _persist_disabled=False)
     thread = pc.maybe_prepare(agent, msgs, origin="tool-batch")
     assert thread is not None
     thread.join(5.0)
@@ -169,7 +170,7 @@ def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
 
 
 def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(home, summarizer):
-    from agent.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -196,23 +197,6 @@ def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(ho
         assert files and {f.read_bytes() for f in files} <= {b.encode("utf-8") for b in originals.values()}
     finally:
         db.close()
-
-
-@pytest.mark.parametrize("trigger", [None, "cache_expiry"])
-@pytest.mark.parametrize("flag", [None, "noop", "aborted", "refused_would_grow"])
-def test_manual_and_automatic_compression_preserve_commit_and_force_contracts(trigger, flag):
-    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": "row " * 20} for i in range(6)]
-    summary = {"headline": "Compressed", **({flag: True} if flag else {})}
-    compress = MagicMock(return_value=(history[-2:], None))
-    agent = SimpleNamespace(_compress_context=compress, compression_summary=summary,
-                            _compression_skipped_due_to_lock=False)
-
-    result = compress_now(agent, history, CompressRequest(), trigger=trigger)
-
-    assert result.status == "compressed"
-    assert result.committed is (flag is None)
-    assert compress.call_args.kwargs["force"] is (trigger is None)
-    assert compress.call_args.kwargs.get("trigger") == trigger
 
 
 def test_a_failed_archive_write_keeps_that_result_whole_and_compaction_still_commits(home, summarizer):
@@ -258,7 +242,7 @@ def test_a_large_result_the_prune_left_whole_is_archived_after_the_summary_repla
 
 
 def test_lean_tail_demotion_archives_the_demoted_originals(home):
-    from agent.context_compressor_tail import demote_stale_tail_tools
+    from agent.compaction.attempt import demote_stale_tail_tools
 
     msgs = _transcript(n=12, chars=3_000)
     originals = _originals(msgs)

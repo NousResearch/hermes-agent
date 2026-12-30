@@ -74,10 +74,12 @@ TextBlock: Any = None
 HttpMethod = str  # type: ignore[assignment,misc]
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.helpers import MessageDeduplicator
+from gateway.platforms.helpers import MessageDeduplicator, authorization_ready
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, SendResult, cache_image_from_url, cache_media_bytes_async,
     describe_proxy_error, env_proxy_for_redaction)
+from gateway.platforms.base import (
+    approval_expired_text, approval_kind, approval_kind_scope, code_fence, ea_header_text, is_prose_kind)
 from gateway.platforms.base_exec_approval import approval_timeout_seconds, format_approval_deadline_line
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
@@ -552,10 +554,13 @@ _APPROVAL_LABEL_KEYS = {
 def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
     """Adaptive Card body blocks for an approval prompt; unless ``always``, empty ``cmd``/``desc`` omit their blocks."""
     body = []
+    schedule = is_prose_kind()  # the job description is the body: nothing "flagged", no reason line
     if cmd or always:
-        body.append(TextBlock(text=f"⚠️ {t('gateway.exec_approval.header')}", wrap=True, weight="Bolder"))
-        body.append(TextBlock(text=f"```\n{cmd}\n```", wrap=True))
-    if desc or always:
+        # The model-written job sits in a fence it cannot close, so its markup shows as text, as on every surface.
+        fence = code_fence(cmd) if schedule else "```"
+        body.append(TextBlock(text=f"⚠️ {ea_header_text()}", wrap=True, weight="Bolder"))
+        body.append(TextBlock(text=f"{fence}\n{cmd}\n{fence}", wrap=True))
+    if (desc or always) and not schedule:
         body.append(TextBlock(text=f"{t('gateway.exec_approval.reason_label')}: {desc}", wrap=True, isSubtle=True))
     return body
 
@@ -588,9 +593,9 @@ class TeamsAdapter(BasePlatformAdapter):
         self._require_mention: bool = self._parse_require_mention(config)
         # Outbound activity ids (bounded) so require_mention can exempt replies to our own messages.
         self._sent_ids: deque = deque(maxlen=500)
-        # prompt id → (command preview, reason) for the resolved card; button data carries only the id,
-        # because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
-        self._approval_previews: dict[str, tuple[str, str]] = {}
+        # prompt id → (command preview, reason, card kind) for the resolved card; button data carries only the
+        # id, because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
+        self._approval_previews: dict[str, tuple[str, str, str]] = {}
 
     @staticmethod
     def _parse_require_mention(config) -> bool:
@@ -699,7 +704,7 @@ class TeamsAdapter(BasePlatformAdapter):
         redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
         from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
         headers = {"User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)"}
         if _is_botframework_attachment_url(url):
@@ -753,7 +758,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit True
         # permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = getattr(activity, "attachments", None) or []
-        if attachments and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
+        if attachments and await authorization_ready(self) and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
             attachments = []
         media: list = [m for m in [await self._cache_attachment(a) for a in attachments] if m]
         media_kinds = [kind for _, _, kind in media]  # media items are (path, media_type, kind)
@@ -833,17 +838,16 @@ class TeamsAdapter(BasePlatformAdapter):
         from microsoft_teams.api import MessageActivityInput
         if not self._app:
             return None
-        return await self._send_via_conv_ref(chat_id, MessageActivityInput().add_card(card), card)
+        return await self._send_via_conv_ref(chat_id, MessageActivityInput().add_card(card))
 
-    async def _send_via_conv_ref(self, chat_id: str, activity: Any, fallback: Any) -> Any:
-        """Send ``activity`` through the cached ConversationReference, else ``App.send(fallback)``."""
+    async def _send_via_conv_ref(self, chat_id: str, activity: Any) -> Any:
+        """``App.send`` to ``chat_id`` with the service URL of its cached conversation reference (else the
+        App's own). microsoft-teams-apps 2.1.1 removed ``App.activity_sender``; ``service_url=`` replaces it."""
         if self._app is None:
             raise RuntimeError("Teams app not initialized")
-        conv_ref = self._conv_refs.get(chat_id)
-        if conv_ref:
-            result = await self._app.activity_sender.send(activity, conv_ref)
-        else:
-            result = await self._app.send(chat_id, fallback)
+        # A thread of a channel shares the channel's service URL.
+        conv_ref = self._conv_refs.get(chat_id) or self._conv_refs.get(chat_id.partition(";messageid=")[0])
+        result = await self._app.send(chat_id, activity, service_url=getattr(conv_ref, "service_url", None))
         self._remember_sent(result)
         return result
 
@@ -884,13 +888,16 @@ class TeamsAdapter(BasePlatformAdapter):
                                          choice=choice):
             return self._invoke_message(refusal_text(requester))  # shown to the clicker; card keeps its buttons
         # Cards from an older build carry cmd/desc in the button data instead.
-        cmd, desc = self._approval_previews.get(data.get("prompt_id", ""), (data.get("cmd", ""), data.get("desc", "")))
-        if not has_blocking_approval(session_key) or not resolve_gateway_approval_card(
-                session_key, choice, data.get("request_id"), actor_id=clicker, extra=self.config.extra):
+        cmd, desc, kind = self._approval_previews.get(
+            data.get("prompt_id", ""), (data.get("cmd", ""), data.get("desc", ""), "command"))
+        resolved = has_blocking_approval(session_key) and resolve_gateway_approval_card(
+            session_key, choice, data.get("request_id"), actor_id=clicker, extra=self.config.extra)
+        with approval_kind_scope(kind):  # the click runs outside the send's binding
             body = _approval_body(cmd, desc)
-            return self._invoke_card([*body, TextBlock(text=t("platform.shared.approval_expired"), wrap=True)])
-        body = _approval_body(cmd, desc)
-        body.append(TextBlock(text=t(_APPROVAL_LABEL_KEYS[choice]), wrap=True, weight="Bolder"))
+            footer = t(_APPROVAL_LABEL_KEYS[choice]) if resolved else approval_expired_text("platform.shared.approval_expired")
+        if not resolved:
+            return self._invoke_card([*body, TextBlock(text=footer, wrap=True)])
+        body.append(TextBlock(text=footer, wrap=True, weight="Bolder"))
         return self._invoke_card(body)
 
     @staticmethod
@@ -926,7 +933,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # The resolved card shows the prompt's own command preview, looked up by id on click.
         cmd = self._truncate_preview(prompt.command, self._EA_CMD_BUDGET)
         prompt_id = uuid.uuid4().hex
-        self._approval_previews[prompt_id] = (cmd, prompt.description)
+        self._approval_previews[prompt_id] = (cmd, prompt.description, prompt.kind)
         if len(self._approval_previews) > self._EA_PREVIEWS_KEPT:
             self._approval_previews.pop(next(iter(self._approval_previews)))
         btn_data_base = {"session_key": prompt.session_key, "prompt_id": prompt_id}
@@ -1005,7 +1012,7 @@ class TeamsAdapter(BasePlatformAdapter):
             activity = MessageActivityInput().add_attachments(Attachment(content_type=mime_type, content_url=content_url))
             if caption:
                 activity = activity.add_text(caption)
-            result = await self._send_via_conv_ref(chat_id, activity, activity)
+            result = await self._send_via_conv_ref(chat_id, activity)
             return SendResult(success=True, message_id=getattr(result, "id", None))
         except Exception as e:
             logger.error("[teams] send_%s failed: %s", media_label, (shown := describe_proxy_error(e, env_proxy_for_redaction(*_TEAMS_SDK_URLS))) or e, exc_info=not shown)

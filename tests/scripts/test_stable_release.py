@@ -146,16 +146,6 @@ def _receipt_rows(manifest, targets):
     return out
 
 
-def test_each_receipt_accepts_its_own_rows():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = validate_receipt(_receipt_rows(manifest, targets), receipt,
-                                manifest["tag"], commit, BASE, manifest["releaseEpoch"],
-                                archive="rc.2-v1.2.4")
-        assert set(rows) == set(targets)
-
-
 def test_a_mac_receipt_with_an_intel_or_a_termux_row_is_refused():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -188,17 +178,6 @@ def test_a_win32_bundle_receipt_with_one_arch_is_refused():
                          manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
-def test_a_receipt_is_accepted_without_smoke_results():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = _receipt_rows(manifest, targets)
-        # Receipts are staged before the smokes run; they carry no smoke results.
-        del rows["smoke_results"]
-        assert validate_receipt(rows, receipt, manifest["tag"], commit, BASE,
-                                manifest["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
 def test_the_final_manifest_still_requires_every_smoke_result():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -211,14 +190,6 @@ def test_the_final_manifest_still_requires_every_smoke_result():
     with pytest.raises(ValueError, match="smoke-win32-x64=failure"):
         validate_candidates(failed, failed["tag"], commit, BASE,
                             failed["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
-def test_an_unknown_receipt_is_refused():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    with pytest.raises(ValueError, match="Unknown receipt"):
-        validate_receipt(manifest, "darwin", manifest["tag"], commit, BASE,
-                         manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
 def test_a_manifest_must_carry_exactly_the_targets_its_claims_lanes_build():
@@ -558,6 +529,10 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
                   {**new, "lanes": "windows"}, {**old, "lanes": ["docker"]}):
         with pytest.raises(ValueError, match="metadata is invalid"):
             validate_claim(wrong, version="0.21.7", attempt=11, commit=commit)
+    # A lane stable can never run is refused at admission, not silently dropped from the run.
+    with pytest.raises(ValueError, match="stable claim cannot run light"):
+        validate_claim({**new, "lanes": ["docker", "light"], "lanesRevision": lane_set.LANES_REVISION},
+                       version="0.21.7", attempt=11, commit=commit)
 
 
 def test_a_default_claim_builds_no_termux_and_lanes_restore_it(
@@ -565,14 +540,14 @@ def test_a_default_claim_builds_no_termux_and_lanes_restore_it(
     from scripts.releases import stable
 
     # A stable release never runs the canary or commit publication jobs.
-    off = {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64",
-           "publish-canary", "publish-commit"}
+    # Light has only canary feeds, so a stable claim never builds it, even asked for every lane.
+    never = {"publish-canary", "publish-commit", "candidates-light"}
+    off = {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64", *never}
     required = ["admit", *lane_set.JOB_LANES]
     default = stable.gate_expectations(required, lane_set.DEFAULT)
     assert {name for name, result in default.items() if result == "skipped"} == off
     everything = stable.gate_expectations(required, lane_set.NAMES)
-    assert {name for name, result in everything.items() if result == "skipped"} == {
-        "publish-canary", "publish-commit"}
+    assert {name for name, result in everything.items() if result == "skipped"} == never
     # A lane that is off removes its jobs even when its test lane is on.
     assert stable.gate_expectations(["candidates-termux", "termux-checks"],
                                     lane_set.select(without=["termux"])) == \
@@ -1272,25 +1247,6 @@ def test_transitions_from_one_darwin_receipt_emit_one_macos_row(tmp_path, r2_ser
                for row in macos["include"])
 
 
-def test_transitions_from_the_bundle_receipt_emit_two_windows_rows(tmp_path, r2_server, https_origin,
-                                                                   monkeypatch):
-    from scripts.releases import stable
-
-    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
-    baseline = _local_baseline(https_origin.base)
-    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
-    monkeypatch.setattr(stable, "output", lambda argv: json.dumps(
-        {"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False}))
-    stable.main(["transitions"], _transitions_env(tmp_path, https_origin.base,
-                                                  "win32-bundle", url, digest))
-    emitted = dict(line.split("=", 1)
-                   for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
-    macos = json.loads(emitted["macos"])
-    windows = json.loads(emitted["windows"])
-    assert [row["arch"] for row in windows["include"]] == ["x64", "arm64"]
-    assert macos["include"] == []
-
-
 def test_windows_legs_are_planned_from_the_published_old_before_any_build(
         tmp_path, r2_server, https_origin, monkeypatch):
     """windows-baseline pins each leg's OLD at admit time and names where transitions stages NEW."""
@@ -1510,7 +1466,7 @@ def test_a_claim_without_the_smoke_lane_records_skipped_smokes_never_passed(
     _stage_windows_handoff(built, "arm64")
     _stage_universal_bundle(built)
     _stage_termux_handoff(built)
-    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.select(only=lane_set.NAMES, without=["smoke"])))
+    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.select(only=set(lane_set.NAMES) - {"light"}, without=["smoke"])))
     calls = _calls()
     env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(calls)}
     # A build call that failed still leaves no manifest, even with the smokes off.

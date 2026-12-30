@@ -20,8 +20,9 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import EmptyPayload, MessageReaction, PlanGauge, PromptCacheMiss, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
+from .provider_auth import ProviderAuthChangedPayload
 from .registry import event
 
 
@@ -64,6 +65,12 @@ class GatewayReadyPayload(Payload):
     session_authority: bool | None = None
     # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
     reply_surface: bool | None = None
+    # Accepts ``prompt.submit`` ``hud_origin``; absent on a gateway that would refuse the key.
+    hud_origin: bool | None = None
+    # Local owner accepts an explicit first-turn desktop observation request.
+    observe_computer: bool | None = None
+    # Accepts ``prompt.submit`` ``automatic``; absent on a gateway that would refuse the key.
+    automatic_turns: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.
@@ -80,6 +87,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: This connection accepts ``client.hello`` ``replay_budget_bytes`` and ``session.events.since``
+    #: ``max_bytes``. Absent on an owner that would refuse those keys.
+    replay_paging: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -157,10 +167,10 @@ event("notice", NoticePayload, doc="Informational one-liner for the session (cap
 
 
 class MessageStartPayload(Payload):
-    """``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;
-    ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card
-    (``session_automation.admission_display``: a background-process completion) and its model
-    text, so a viewer that did not submit the turn paints the same header the submitter would."""
+    """``message.start``. Automation admissions carry their async-result card
+    (``session_automation.admission_display``); visible human admissions carry their public
+    prompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an
+    open session render messages sent from another client (e.g. Mobile → Desktop) live."""
 
     display_kind: str | None = None
     display_text: str | None = None
@@ -169,11 +179,22 @@ class MessageStartPayload(Payload):
     #: ``stream_segments.TurnSegments`` identity of the prompt turn; a client that sees the same id again is
     #: looking at a re-sent frame of the turn it already has, not a new turn.
     turn_id: str | None = None
+    #: Public human prompt text for peer viewers that did not submit this turn.
+    user_text: str | None = None
+    #: Local ``@image:`` / ``@file:`` attachment refs for peer viewers.
+    user_attachment_refs: list[str] | None = None
+    #: Originating client's submission id so the submitter skips duplicating its optimistic bubble.
+    user_submission_id: str | None = None
+    #: True when the stored prompt says more than ``user_text`` (a quote header, a queue batch) or it is
+    #: absent (over the inline cap): the client re-reads the stored row at settle.
+    user_prompt_deferred: bool | None = None
+    #: True when the deferred prompt is a compiled queue batch: its single stored row joins several
+    #: sends, so a client showing only some of them must hydrate at settle.
+    user_prompt_batch: bool | None = None
 
 
 event("message.start", MessageStartPayload,
-      doc="A turn began streaming; an automation turn carries its async-result card.")
-
+      doc="A turn began streaming; carries either an automation card or public human prompt fields for peer viewers.")
 
 class StreamDeltaPayload(Payload):
     """``prompt_turn._invoke_agent._stream`` (message.delta: ``text`` + optional ``rendered``),
@@ -201,6 +222,10 @@ class MessageDeltaPayload(StreamDeltaPayload):
 
 event("message.delta", MessageDeltaPayload, doc="One streamed chunk of the assistant reply (null text: segment boundary).")
 event("reasoning.delta", StreamDeltaPayload, doc="One streamed chunk of the model's reasoning.")
+event("reasoning.started", EmptyPayload,
+      doc="The model opened a thinking block; its text may come much later, in one piece, or never.")
+event("turn.finishing", EmptyPayload,
+      doc="The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
 event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
 
@@ -334,6 +359,12 @@ class MessageCompletePayload(Payload):
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
+    #: A background wake the agent chose not to answer: its stored rows are hidden, so a viewer drops the
+    #: thought it streamed.
+    silent: bool | None = None
+    #: ``display.runtime_footer`` of this reply. ``text`` ends with it (blank line before it); the reply's
+    #: stored row keeps it as ``display_metadata.runtime_footer``, so a viewer that draws it itself strips it.
+    runtime_footer: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -344,6 +375,10 @@ class StatusUpdatePayload(Payload):
 
     kind: str
     text: str
+    #: On a closing compaction edge (``kind == "compacted"``) only: what the attempt left behind
+    #: (``agent.compaction.facts.CompactionEvent.kind``), so a viewer styles a failed or skipped ``/compress``
+    #: as such. Absent from an older backend and from every other kind.
+    outcome: Literal["compacted", "deferred", "skipped", "failed"] | None = None
 
 
 event("status.update", StatusUpdatePayload, doc="Transient status line (kind: status, lifecycle, compacting, goal, loop, heartbeat, process, …).")
@@ -384,6 +419,7 @@ class SessionUsagePayload(Payload):
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
     prompt_cache_warm_until: float | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -989,6 +1025,8 @@ class GroupsChangedPayload(OpenPayload):
 
 event("groups.changed", GroupsChangedPayload,
       doc="A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state.")
+event("provider.auth.changed", ProviderAuthChangedPayload,
+      doc="An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).")
 
 
 __all__ = [
@@ -999,7 +1037,7 @@ __all__ = [
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
     "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
-    "ProjectsChangedPayload", "ReactionPayload", "ResumePhaseStatus",
+    "ProjectsChangedPayload", "ProviderAuthChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
     "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",
     "SessionUsagePayload", "SessionsChangedPayload",

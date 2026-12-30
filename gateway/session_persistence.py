@@ -12,7 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from utils import atomic_json_write
 
+from gateway.session_context import bound_session_env
 from gateway.session_routing_state import SessionStoreHost
+from hermes_constants import get_hermes_home_override
+from session_rules.route_entries import _session_key_namespace
 
 if TYPE_CHECKING:
     from gateway.session import SessionEntry, SessionSource
@@ -26,9 +29,10 @@ _DB_UNPINNED = object()
 
 # Turn state a delegate route drops when it is handed back to its chat session (``_owner_route_entry``),
 # and every field that hand-back rewrites.
+RESUME_RESET: dict[str, Any] = dict(
+    resume_pending=False, resume_reason=None, last_resume_marked_at=None, resume_turn_started_at=None)
 OWNER_HAND_BACK_RESET: dict[str, Any] = dict(
-    active_turn_token=None, active_turn_started_at=None, resume_pending=False, resume_reason=None,
-    last_resume_marked_at=None, suspended=False)
+    active_turn_token=None, active_turn_started_at=None, **RESUME_RESET, suspended=False)
 _HAND_BACK_FIELDS = ("session_id", *OWNER_HAND_BACK_RESET)
 
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.
@@ -233,7 +237,7 @@ class SessionPersistenceMixin(SessionStoreHost):
         """The non-default profile that owns *session_key*, or None (ambient store is authoritative:
         multiplexing off, or legacy ``agent:main``). Deliberately does NOT cover "that profile has
         no directory" — ownership and resolvability are separate questions for ``_persistence_for_key``."""
-        if not getattr(self.config, "multiplex_profiles", False):
+        if not getattr(getattr(self, "config", None), "multiplex_profiles", False):
             return None
         profile = self._profile_from_session_key(session_key)
         return None if not profile or profile == "default" else profile
@@ -299,16 +303,108 @@ class SessionPersistenceMixin(SessionStoreHost):
     def _owner_key_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
         """The routing key that owns *session_id*, or None. The published index is authoritative;
         ``_session_owner_hints`` covers the window where ownership is proven but routing not yet
-        published. Deliberately lock-free: several callers already hold ``_lock``."""
+        published. Profiles restored from one another can route the same id: the bound turn's own
+        key then wins over index order, and outside a turn (``/undo``) the profile whose scope is
+        bound. A turn still owns the id it was started for after its route moved on (``/new``).
+        Unsaved rows alone never make their profile the owner for another profile's scope.
+        Deliberately lock-free: several callers already hold ``_lock``."""
         if not session_id:
             return None
         try:
-            for entry in list(self._entries.values()):
-                if entry.session_id == session_id:
-                    return entry.session_key
+            routed, holding = self._route_keys_for_session_id(session_id)
+            keys = routed + holding
+            bound = bound_session_env("HERMES_SESSION_KEY")
+            if bound in keys:
+                return bound
+            multiplexed = getattr(getattr(self, "config", None), "multiplex_profiles", False)
+            if multiplexed and self._profile_from_session_key(bound) \
+                    and not self._home_unresolved(bound):  # unresolved: renamed or deleted under the turn
+                own = self._transcript_queue_id(session_id, bound)
+                if bound_session_env("HERMES_SESSION_ID") == session_id or any(
+                        self._transcript_queue_id(session_id, key) == own for key in keys):
+                    return bound
+            if holding or len(routed) > 1:
+                served = next((key for key in keys if self._scope_serves_key(key)), None)
+                if served or not routed:
+                    return served or (None if get_hermes_home_override() else holding[0])
+            if routed:
+                return routed[0]
         except Exception:
             pass  # bare stores / foreign entry objects in suites
         return self._state.session_owner_hints.get(session_id)
+
+    def _route_keys_for_session_id(self, session_id: str) -> tuple[list[str], list[str]]:
+        """``(routed, holding)``: every routing key that carries *session_id*, in index order, then the
+        recorded owner of a detached copy, then profiles with a compression reroute for it; and one key
+        per other profile that still holds unsaved rows for it: its route moved on, but a late write is
+        still that profile's, and the rows waiting there must go out first."""
+        try:
+            keys = [key for key, entry in list(self._entries.items()) if entry.session_id == session_id]
+            routed = {self._transcript_queue_id(session_id, key) for key in keys}
+            hint = self._state.session_owner_hints.get(session_id)
+            if hint and self._transcript_queue_id(session_id, hint) not in routed:
+                routed.add(self._transcript_queue_id(session_id, hint))
+                keys.append(hint)
+            holding: list[str] = []
+            for name, found in (("_transcript_reroutes", keys), ("_dirty_transcripts", holding),
+                                ("_spooled_drop_sessions", holding)):
+                for queue_id in list(getattr(self, name, None) or ()):
+                    profile, held_id = self._split_queue_id(queue_id)
+                    if held_id == session_id and queue_id not in routed:
+                        routed.add(queue_id)
+                        found.append(f"{_session_key_namespace(profile)}:")
+            return keys, holding
+        except (AttributeError, TypeError, RuntimeError):
+            return [], []  # bare stores / foreign entry objects in suites
+
+    def _scope_serves_key(self, session_key: str) -> bool:
+        """Whether the bound profile scope is the one *session_key* runs in; False with none bound."""
+        scope = get_hermes_home_override()
+        if not scope:
+            return False
+        home = self._home_for_key(session_key)
+        return home is not None and Path(scope) == home
+
+    def _home_for_key(self, session_key: Optional[str]) -> Optional[Path]:
+        """The home whose store ``_persistence_for_key`` opens under multiplexing; None when unresolvable."""
+        return (self._profile_home_for_key(session_key) if self._named_profile_for_key(session_key)
+                else getattr(self, "_routing_home", None))
+
+    def _home_unresolved(self, session_key: Optional[str]) -> bool:
+        """Whether *session_key* names a profile whose home cannot be found (yet)."""
+        return bool(self._named_profile_for_key(session_key)) and self._profile_home_for_key(session_key) is None
+
+    def _transcript_queue_id(self, session_id: str, owner_key: Optional[str]) -> str:
+        """Key of one transcript's retry state (queue, failure count, spool marker, compression reroute):
+        the session id, qualified by the profile *owner_key* names. Profiles restored from one another
+        hold the same id in separate stores, and one's failing store must not touch the other's rows."""
+        return self._profile_queue_id(session_id, self._named_profile_for_key(owner_key))
+
+    @staticmethod
+    def _profile_queue_id(session_id: str, profile: Optional[str]) -> str:
+        return session_id if profile in (None, "default") else f"{profile}\0{session_id}"
+
+    @staticmethod
+    def _split_queue_id(queue_id: str) -> tuple[str, str]:
+        """``(profile, session id)`` of a :meth:`_profile_queue_id`."""
+        profile, _, session_id = queue_id.rpartition("\0")
+        return profile or "default", session_id
+
+    @contextlib.contextmanager
+    def _owner_home_scope(self, owner_key: Optional[str]):
+        """Bind the home of the profile owning *owner_key* for the on-disk transcript fallbacks. Raises
+        when that home cannot be resolved: its rows must not be left in another profile's files."""
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from hermes_constants import get_hermes_home
+        multiplexed = getattr(getattr(self, "config", None), "multiplex_profiles", False)
+        home = self._home_for_key(owner_key) if multiplexed else None
+        if home is None and self._named_profile_for_key(owner_key):  # one lookup: the home may appear any time
+            raise RuntimeError(f"no resolvable home for {owner_key}")
+        if home is None or Path(get_hermes_home()) == home:
+            yield
+            return
+        with bind_state(scope_for_profile(home), secrets={}, terminal=False):  # only file paths are read
+            yield
 
     def _persistence_for_session_id(self, session_id: Optional[str]):
         """The storage interface handle on the store holding *session_id*'s row (owner from the index or a
@@ -1130,13 +1226,16 @@ class SessionPersistenceMixin(SessionStoreHost):
         prompt pins) without holding ``_lock`` across SQLite I/O.
 
         ``prepare_locked(entry)`` runs under ``_lock`` and returns:
-        - ``("abort", None, None)`` -> return False without writing
+        - ``("abort", None, None)`` -> return False without writing (if a prior iteration already
+          committed an unpublished candidate before a retry, reconcile SQLite to the current live
+          entry first so disk never retains an orphaned candidate)
         - ``("noop", None, None)`` -> already matches; return True without writing
         - ``("write", candidate_dict, token_state)`` -> persist candidate off-lock, then call
           ``publish_locked(current_entry, token_state)`` under ``_lock`` if the entry is unchanged.
         """
         with self._state.key_write_lock(session_key):
             self._ensure_loaded()
+            wrote_candidate = False
             while True:
                 with self._lock:
                     entry = self._entries.get(session_key)
@@ -1144,12 +1243,16 @@ class SessionPersistenceMixin(SessionStoreHost):
                         return False
                     action, candidate, state = prepare_locked(entry)
                     if action == "abort":
-                        return False
-                    if action == "noop":
+                        if not wrote_candidate:
+                            return False
+                        action, candidate, state = "reconcile", entry.to_dict(), None
+                    elif action == "noop":
                         return True
                     observed = entry
                     revision = self._state.bump_key_revision_locked(session_key)
                 saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
+                if saved:
+                    wrote_candidate = action == "write"
                 with self._lock:
                     current = self._entries.get(session_key)
                     if current is not observed:
@@ -1164,4 +1267,15 @@ class SessionPersistenceMixin(SessionStoreHost):
                         # A concurrent write on THIS key, or a whole-index snapshot taken since the
                         # revision (it may lack the candidate and land after it): retry above it.
                         continue
-                    return bool(publish_locked(current, state))
+                    if action == "reconcile":
+                        return False
+                    if publish_locked(current, state):
+                        return True
+                    if not wrote_candidate:
+                        return False
+                    # publish_locked rejected a candidate already committed to SQLite (e.g.
+                    # in-place session_id rotation before its own save): loop back to
+                    # prepare_locked with wrote_candidate=True so partial CAS (e.g. clearing a
+                    # still-owned token while keeping rotated resume_pending) re-evaluates, or
+                    # an abort reconciles SQLite to the live entry before returning False.
+                    continue

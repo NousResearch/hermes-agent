@@ -13,7 +13,6 @@ import os
 import shlex
 import shutil
 import sqlite3
-import stat
 import sys
 import tempfile
 import zipfile
@@ -33,13 +32,14 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.backup_members import restored_file_mode, sandbox_location
 from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
-from hermes_cli.config_backend import drop_other_access
+from hermes_cli.config_backend import drop_other_access, nixos_manages_config_mode
 from utils import (
     atomic_replace, mkstemp_beside, preserve_file_mode, preserve_file_owner, restore_file_mode,
     restore_file_owner,
@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 # The database files the storage backend owns, by the names they keep in backups and snapshots: each profile's
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
+
+# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
+SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 
 
 def _is_store_file(path: Path) -> bool:
@@ -271,7 +274,14 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
     from hermes_cli.sqlite_safe_read import connect_tracked
 
     dst_conn: Optional[sqlite3.Connection] = None
+    widest_mode = 0o700  # of the restored file: a new one is owner-only, an existing one keeps its group bits
     try:
+        if dst.exists():
+            widest_mode = dst.stat().st_mode & 0o770
+        else:
+            # SQLite would create it with the umask's mode, and an interrupted restore would leave it that way.
+            # The resolved path: O_EXCL refuses a link, and SQLite creates the file a dangling link names.
+            os.close(os.open(os.path.realpath(dst), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
         dst_conn = connect_tracked(str(dst), tracking_path=dst)
         try:
             # Force a WAL checkpoint so the backup starts from a clean
@@ -286,9 +296,10 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
         finally:
             src_conn.close()
         dst_conn.close()
-        # Restore original file permissions from the snapshot
+        # Restore original file permissions from the snapshot, never wider than the live file's: snapshots
+        # written by older releases are 0644 and would open up a live 0600 database.
         try:
-            mode = src.stat().st_mode
+            mode = src.stat().st_mode & widest_mode
             dst.chmod(mode)
         except OSError as exc:
             # The data is restored; only the snapshot's file mode could not be carried over.
@@ -359,7 +370,7 @@ def _restore_db_pages(src: Path, dst: Path) -> bool:
                     tmp.unlink(missing_ok=True)
                     logger.error("Refusing unlink+move restore of %s: no verified copy of %s", dst, src)
                     return False
-                tmp.chmod(src.stat().st_mode)
+                tmp.chmod(src.stat().st_mode & widest_mode)
                 dst.unlink(missing_ok=True)
                 # Drop the destination's sidecars before installing the
                 # snapshot. The snapshot is a checkpointed ``sqlite3.backup()``
@@ -408,6 +419,9 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
             if not _restore_auth_json(src, dst):
                 logger.error("Failed to restore %s safely", rel)
                 return False
+        elif nixos_manages_config_mode(dst) and dst.is_file():
+            # Activation owns the live mode; the snapshot may predate sharing.
+            shutil.copyfile(src, dst)
         else:
             shutil.copy2(src, dst)
             if dst.name == "config.yaml":  # the snapshot copy carries the mode it was taken with
@@ -524,6 +538,7 @@ class ExternalRestoreRoots:
     roots: frozenset[Path]  # resolved, under ``home``
     hermes_root: Path  # the Hermes home the import restores into; its installation's proxy tokens are never written
     installed: frozenset[str] = frozenset()  # the memory providers installed when the import started
+    turned_off: tuple[str, ...] = ()  # those of them in plugins.disabled: not loaded, so their paths are unknown
 
     def target(self, rel: str) -> Path:
         """The path ``_external/<rel>`` is written to, its folder resolved, so the folder judged is
@@ -545,6 +560,11 @@ class ExternalRestoreRoots:
         if protected_destination(target) and target.is_relative_to(self.hermes_root.resolve()):
             raise _LocalState("local import state is never restored")
         if not any(target.is_relative_to(root) for root in self.roots):
+            if self.turned_off:
+                names = ", ".join(f"'{display_text(name)}'" for name in self.turned_off)
+                raise _Undeclared(f"no memory provider that is turned on declares this path, and {names} "
+                                  f"{'are' if len(self.turned_off) > 1 else 'is'} turned off; "
+                                  "turn the provider it belongs to back on, then re-run the import")
             raise _Undeclared("no installed memory provider declares this path; "
                               "install the provider, then re-run the import")
         return target
@@ -602,6 +622,16 @@ class ExternalPlan:
         lines = {self.refusal(m, self.refused[m]): self.refusal(m, reason) for m in self.undeclared}
         return replace(self, rerun=self.undeclared, arrived=arrived), [lines.get(line, line) for line in errors]
 
+    def _turned_off_lines(self) -> list[str]:
+        """For left-out files a turned-off provider may own: how to turn each such provider back on. Read
+        after the restore, which may have replaced the ``plugins.disabled`` that listed it."""
+        if not self.undeclared:
+            return []
+        from plugins.memory import parked_provider_notice
+        return [parked_provider_notice(name) or f"Memory provider '{display_text(name)}' is no longer turned off "
+                "in the restored configuration; re-running the import may restore its files."
+                for name in self.roots.turned_off]
+
     def unless_rerun(self, step: Callable[..., None], *args: Any) -> None:
         """Run ``step`` unless the import has to run again; that run does it."""
         if not self.rerun:
@@ -613,7 +643,7 @@ class ExternalPlan:
         else failed."""
         head = f"Import incomplete: {skipped} file(s) were not restored (see Warnings above)."
         if not self.rerun:
-            return f"{head} Fix the cause and re-run the import."
+            return "\n".join([f"{head} Fix the cause and re-run the import.", *self._turned_off_lines()])
         others = skipped - len(self.rerun)
         plugins = ", ".join(f"'{display_text(name)}'" for name in self.arrived)
         # On an s6 host --keep-host starts the gateway again after each run and pauses it for the next.
@@ -669,18 +699,64 @@ def _declared_roots(declared: Any, home: Path) -> set[Path]:
 def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     """Collect the ``backup_paths()`` of every installed memory provider (not only the active one:
     a restore brings back the archive's provider choice, which may differ from this machine's).
-    Providers are loaded only when the archive carries ``_external/`` members."""
-    from plugins.memory import list_memory_provider_names, load_memory_provider
+    Providers are loaded only when the archive carries ``_external/`` members; one in
+    ``plugins.disabled`` stays unloaded and is recorded as turned off."""
+    from plugins.memory import list_memory_provider_names, load_memory_provider, memory_provider_turned_off
     home = Path.home().resolve()
     roots: set[Path] = set()
     names = list_memory_provider_names() if has_external else []
-    for name in names:
+    turned_off = tuple(name for name in names if memory_provider_turned_off(name))
+    for name in (name for name in names if name not in turned_off):
         try:
             provider = load_memory_provider(name, register_skills=False)
             roots |= _declared_roots(provider.backup_paths(), home) if provider else set()
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
-    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
+    return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names), turned_off)
+
+
+def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
+    start = 2 if parts and parts[0] == "profiles" else 0
+    home = parts[start:]
+    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
+        return parts[:start]
+    return None
+
+
+class ResultRestore:
+    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.restored: set[Path] = set()
+
+    def keep_existing(self, parts: tuple[str, ...]) -> bool:
+        home = result_home(parts)
+        if home is None:
+            return False
+        db = self.root.joinpath(*home, "state.db")
+        return db not in self.restored and db.exists()
+
+
+def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
+    """Why the member at *parts* may not be written below *root*, or None.
+
+    Every destination has to resolve inside the home. The host folders of a terminal sandbox
+    (``sandboxes/<backend>/<task>/workspace`` and ``home``) are also its container's ``/workspace``
+    and ``/root``: the container can replace any entry there with a link into the home, which still
+    resolves inside it, and a restore through that link would put the sandbox's files among Hermes'
+    own. So nothing below a task folder is restored through a link. The container cannot reach the
+    task folder or anything above it: a link there is the user's own layout and is followed, like
+    every other link that stays inside the home.
+    """
+    home, resolved = root.resolve(), root.joinpath(*parts).resolve()
+    if not resolved.is_relative_to(home):
+        return "path traversal blocked"
+    sandbox = sandbox_location(home.joinpath(*parts), parts)
+    if sandbox and resolved != sandbox.task.resolve().joinpath(*sandbox.below):
+        return "not restored, a link has replaced part of this sandbox path"
+    return None
 
 
 def _default_new_file_mode() -> Optional[int]:
@@ -715,6 +791,9 @@ def _extract_member_atomically(
     *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
+
+    Saved tool results are not flushed one by one: a home holds them by the hundred thousand, a flush
+    each turns their restore into most of an hour, and the archive still has them.
 
     ``open(target, "wb")`` truncates the user's existing file to zero *before*
     any replacement bytes exist.  A Ctrl-C, an ENOSPC, a corrupt member, or a
@@ -780,7 +859,8 @@ def _extract_member_atomically(
                 with zf.open(member) as src:
                     shutil.copyfileobj(src, dst)
             dst.flush()
-            os.fsync(dst.fileno())
+            if target.parent.name not in SAVED_TOOL_RESULTS or target.parent.parent.name != "cache":
+                os.fsync(dst.fileno())
         if before := _before_member_publish.get():
             before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))
@@ -802,26 +882,7 @@ def _restored_file_metadata(
     # ``preserve_file_mode`` returns None when the target does not exist (or
     # cannot be stat'd), in which case the umask-derived create-mode applies —
     # the same shape as ``atomic_yaml_write``'s ``create_mode`` fallback.
-    mode = preserve_file_mode(target)
-    owner = preserve_file_owner(target)
-    if mode is None:
-        if new_file_mode is None:
-            return owner, None
-        # A fresh home would otherwise lose +x on every script (systemd units
-        # then fail 203/EXEC).  Only the execute bits come from the archive,
-        # and only where the umask lets the matching read bit through; never
-        # setuid/setgid/sticky, for the reason below.
-        return owner, new_file_mode | (archive_mode & 0o111 & (new_file_mode >> 2))
-    # Deliberately NOT a faithful mode copy: setuid/setgid are dropped.
-    # ``preserve_file_mode`` returns ``stat.S_IMODE``, i.e. all twelve
-    # bits, and the content replacing this file comes from the archive.
-    # Carrying the elevated bits across would let archive-controlled bytes
-    # take over an existing setuid/setgid file, so ``hermes import`` would
-    # hand whoever produced the zip the identity that file runs as.  Nothing
-    # constrains that to Hermes' own state either: the ``_external/`` branch
-    # of ``run_import`` publishes members under ``$HOME`` (provider paths).  The
-    # sticky bit is kept — it is inert on a regular file.
-    return owner, mode & ~(stat.S_ISUID | stat.S_ISGID)
+    return preserve_file_owner(target), restored_file_mode(preserve_file_mode(target), new_file_mode, archive_mode)
 
 
 def _apply_restored_file_metadata(path: Path, owner: Optional[tuple[int, int]], mode: Optional[int]) -> None:
@@ -890,6 +951,16 @@ def _print_replaced_data_warnings(
         for rel, before, after in rows:
             print(f"    {rel}: {before[0]} {units[0]} / {before[1]} {units[1]} -> {after[0]} / {after[1]}")
         print(f"    Anything recorded after the backup was taken is not in it. {recovery_hint()}")
+
+
+def _secure_restored_file(target: Path) -> None:
+    """Tighten a restored secret file to 0600. The sent-message index gets the mode and owner the gateway's own
+    writes give it; a file of that name outside a ``state`` folder is not the index."""
+    from gateway.rich_sent_store import INDEX_FILENAME, claim_index_mode
+    if target.name != INDEX_FILENAME:
+        os.chmod(target, 0o600)
+    elif target.parent.name == "state":
+        os.chmod(target, claim_index_mode(str(target)))
 
 
 def _import_db_member(

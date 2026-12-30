@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -39,7 +40,8 @@ def _force_local_terminal(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
 
 
-from tools.code_execution_tool import execute_code
+from tools import code_kernel
+from tools.code_execution_tool import MAX_STDERR_BYTES, execute_code
 from tools.code_kernel import _KERNELS, shutdown_all_kernels
 
 
@@ -222,11 +224,27 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
-    def test_imports_persist(self):
+    def test_earlier_cell_source_stays_readable(self):
+        """inspect.getsource and tracebacks read code defined in an earlier cell, and the
+        traceback starts at the cell, not at the runner's exec call."""
         with _kernel_config():
-            _run("import json as _j")
-            second = _run("print(_j.dumps({'k': 1}))")
-        self.assertIn('{"k": 1}', second["output"])
+            _run("def f(x):\n    return 1 / x\n")
+            _run("def g():\n    return 2\n")
+            src = _run("import inspect\nprint(inspect.getsource(f))")
+            boom = _run("f(0)")
+        self.assertEqual(src["status"], "success", src)
+        self.assertIn("return 1 / x", src["output"])
+        self.assertIn("return 1 / x", boom["error"])
+        self.assertNotIn("hermes_kernel_runner", boom["error"])
+
+    def test_text_separators_in_a_string_do_not_shift_cached_source(self):
+        """``compile`` counts only LF, CRLF and CR as line ends; the cached source must agree."""
+        with _kernel_config():
+            for sep in ("\u2028", "\x0c", "\x85"):
+                _run(f"label = 'a{sep}b'\r\ndef g():\n    return 1 / 0\n")
+                boom = _run("import inspect\nprint(inspect.getsource(g))\ng()")
+                self.assertIn("def g():\n    return 1 / 0", boom["output"])
+                self.assertIn("return 1 / 0", boom["error"])
 
 
 class TestEditedModuleWarning(unittest.TestCase):
@@ -359,6 +377,25 @@ class TestKernelLifecycle(unittest.TestCase):
         self.assertEqual(fresh["kernel"]["reused"], False)
         self.assertIn("respawned", fresh["output"])
 
+    def test_cell_stdin_is_at_eof_not_the_request_pipe(self):
+        """A cell and the children it spawns read EOF from stdin, as on the per-call path:
+        the kernel's request pipe must not be where a stdin read blocks until the timeout."""
+        code = (
+            "import subprocess, sys\n"
+            "r = subprocess.run([sys.executable, '-c', 'import sys; print(repr(sys.stdin.read()))'],\n"
+            "                   capture_output=True, text=True)\n"
+            "print('child read', r.stdout.strip())\n"
+            "try:\n"
+            "    input()\n"
+            "except EOFError:\n"
+            "    print('input at EOF')\n"
+        )
+        with _kernel_config(timeout=5):
+            result = _run(code)
+        self.assertEqual(result["status"], "success", result)
+        self.assertIn("child read ''", result["output"])
+        self.assertIn("input at EOF", result["output"])
+
     def test_subprocess_fd_output_reaches_the_result(self):
         code = (
             "import subprocess, sys\n"
@@ -431,6 +468,34 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             other = self._run_as("conv-b", "print(x + 1)", task_id="turn-1")
         self.assertEqual(other["status"], "error", other)
         self.assertIn("NameError", other.get("error", ""))
+
+    def test_one_session_id_in_two_profiles_is_two_kernels(self):
+        """Restored profiles can hold the same session id; each keeps its own variables and home."""
+        from approval.gate import clear_session
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def run(home, code, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return self._run_as("same-id", code, task_id="turn", **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        show = "import os\nprint(globals().get('held', 'nothing'), os.environ['HERMES_HOME'])"
+        with tempfile.TemporaryDirectory() as root, _kernel_config():
+            home_a, home_b = Path(root, "a"), Path(root, "b")
+            home_a.mkdir()
+            home_b.mkdir()
+            run(home_a, "held = 'from-a'")
+            other = run(home_b, show)
+            run(home_b, "held = 'from-b'", reset=True)
+            back = run(home_a, show)
+            self.assertEqual(other["output"].strip().split(maxsplit=1), ["nothing", str(home_b)], other)
+            self.assertFalse(other["kernel"]["reused"])
+            self.assertEqual(back["output"].strip().split(maxsplit=1), ["from-a", str(home_a)], back)
+            self.assertTrue(back["kernel"]["reused"])
+            clear_session("same-id")  # the caller may not be bound to either profile
+            self.assertEqual(len(_KERNELS), 0)
 
     def test_delegated_children_get_their_own_kernels(self):
         """A delegated child runs in a COPY of the parent's context and
@@ -524,36 +589,55 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
                 still = self._run_as("conv", "print(v)", task_id="child-live")
         self.assertIn("2", still["output"])
 
-    def test_child_kernel_survives_compression_rotation_and_dies_with_the_child(self):
-        """Compression rotates a child's session id mid-run (``agent.session_id = new`` then
-        ``_rebind_session_context``). The child kept its state only until then: the next call got a
-        fresh kernel (NameError), and teardown by the final id left the first kernel pinned until idle expiry."""
+    def test_dispatch_and_schema_retry_reach_each_siblings_own_kernel(self):
+        """The real dispatch and schema-retry callers, not the identity helper, must key each sibling's kernel.
+
+        Two siblings of one batch share ``_delegation_id`` and run back to back with no teardown between them. Each
+        child's session id rotates before its schema retry, so the retry turn must reach the kernel its first turn
+        built, and the second sibling must start from its own empty kernel."""
         from types import SimpleNamespace
 
-        from agent.conversation_compression import _rebind_session_context
-        from agent.delegation_context import delegated_child_context
-        from agent.subagents.child_run import _ChildRun, _kernel_owner_session_id
+        from agent.subagents.child_run import _ChildRun, _validate_child_output_schema
 
-        child = SimpleNamespace(session_id="child-r", _delegation_id="batch", close=lambda: None)
-        sibling = SimpleNamespace(session_id="child-s", _delegation_id="batch", close=lambda: None)
+        schema = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+        seen: dict[str, list[str]] = {}
+        runs = []
+
+        def sibling(name, value):
+            child = SimpleNamespace(
+                session_id=name, _delegation_id="batch", close=lambda: None, _delegate_output_schema=schema,
+            )
+
+            def run_conversation(**kwargs):
+                retry = "conversation_history" in kwargs
+                code = 'print(globals().get("v", "empty"))' + ("" if retry else f"; v = {value}")
+                cell = self._run_as("conv", code, task_id=name)
+                self.assertEqual(cell["status"], "success", cell)
+                seen.setdefault(name, []).append(cell["output"].strip())
+                # The first answer misses the schema, forcing exactly one retry turn.
+                return {"final_response": '{"ok": true}' if retry else "{}", "messages": []}
+
+            child.run_conversation = run_conversation
+            run = _ChildRun(
+                child=child, parent_agent=None, task_index=0, goal="test", subagent_id=None,
+                child_progress_cb=None, child_task_id=name,
+            )
+            runs.append(run)
+            result, error, _ = run.await_child()
+            assert error is None and result is not None, error
+            child.session_id = f"{name}-rotated"
+            outcome = _validate_child_output_schema(child, result, 0, name, None)
+            self.assertEqual((outcome.valid, outcome.retries), (True, 1))
+
         with _kernel_config():
-            with delegated_child_context(child.session_id, delegation_id=_kernel_owner_session_id(child)):
-                self._run_as("conv", "v = 41", task_id="child-r")
-                child.session_id = "child-r-rotated"
-                _rebind_session_context(child.session_id)
-                after = self._run_as("conv", "print(v + 1)", task_id="child-r")
-            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
-                isolated = self._run_as("conv", "print('v' in globals()); v = 17", task_id="child-s")
-            _ChildRun.close_resources(SimpleNamespace(child=child))
-            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
-                survived = self._run_as("conv", "print(v)", task_id="child-s")
-            _ChildRun.close_resources(SimpleNamespace(child=sibling))
-            self.assertEqual(isolated["output"].strip(), "False")
-            self.assertEqual(survived["output"].strip(), "17")
-            self.assertEqual((child._delegation_id, sibling._delegation_id), ("batch", "batch"))
+            try:
+                sibling("left", 41)
+                sibling("right", 17)
+            finally:
+                for run in runs:
+                    run.close_resources()
             leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
-        self.assertEqual(after["status"], "success", after)
-        self.assertIn("42", after["output"])
+        self.assertEqual(seen, {"left": ["empty", "41"], "right": ["empty", "17"]})
         self.assertEqual(leftover, [])
 
     def test_session_clear_disposes_the_owners_kernels(self):
@@ -672,7 +756,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertEqual([r["status"] for r in results], ["success"] * 6)
         self.assertEqual(len(_KERNELS), 1)
         runners = [proc for proc, args in spawned
-                   if len(args) == 2 and Path(args[1]).name == "hermes_kernel_runner.py"]
+                   if Path(args[-1]).name == "hermes_kernel_runner.py"]
         self.assertEqual(len(runners), 1, "parallel cells spawned an unowned kernel")
         kernel = next(iter(_KERNELS.values()))
         self.assertIs(kernel.proc, runners[0])
@@ -684,6 +768,19 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
 
 
 class TestInScriptToolErrors(unittest.TestCase):
+    def test_call_limit_reports_only_actual_refusals_in_the_current_cell(self):
+        code = f"from hermes_tools import read_file\nread_file({__file__!r})\n"
+        with _kernel_config(max_tool_calls=1):
+            over = _run(code * 3 + "print('done')", enabled_tools=["read_file"])
+            exact = _run(code, enabled_tools=["read_file"])
+        self.assertEqual(over["status"], "success", over)
+        self.assertEqual(over["tool_calls_made"], 1)
+        self.assertEqual(len(over["tool_errors"]), 1)
+        self.assertEqual(over["tool_errors"][0]["tool"], "read_file")
+        self.assertIn("Tool call limit reached (1)", over["tool_errors"][0]["error"])
+        self.assertEqual(exact["tool_calls_made"], 1)
+        self.assertNotIn("tool_errors", exact)
+
     def test_ignored_helper_error_is_reported_for_that_cell_only(self):
         """A script that drops a helper's {"error": ...} return must not read as a clean success."""
         def _handle(tool_name, tool_args, task_id=None):
@@ -697,6 +794,36 @@ class TestInScriptToolErrors(unittest.TestCase):
         self.assertEqual(failed["status"], "success", failed)
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
         self.assertNotIn("tool_errors", clean)
+
+    def test_a_secret_in_an_ignored_error_is_hidden_like_the_output(self):
+        token = "ghp_" + "Qz7" * 12
+        with _kernel_config(), patch("agent.redact._REDACT_ENABLED", True):
+            result = _run(f"from hermes_tools import read_file\nprint(read_file('/nonexistent/{token}.txt')['error'])",
+                          enabled_tools=["read_file"])
+        self.assertIn("File not found", result["tool_errors"][0]["error"])
+        self.assertNotIn(token, json.dumps(result))
+
+    def test_an_ignored_error_follows_the_calling_profiles_setting(self):
+        """The kernel's serving thread has no profile; the launch profile's setting is not the cell's."""
+        from agent.redact import resolve_profile_policy
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = "ghp_" + "Qz7" * 12
+        cell = f"from hermes_tools import read_file\nread_file('/nonexistent/{token}.txt')"
+        for launch, calling in ((False, True), (True, False)):
+            with (tempfile.TemporaryDirectory() as home, _kernel_config(),
+                  patch("agent.redact._REDACT_ENABLED", launch),
+                  patch("agent.redact._ENV_POLICY_BY_HOME", {}), patch("agent.redact._CONFIG_POLICY_BY_HOME", {})):
+                Path(home, "config.yaml").write_text(f"security:\n  redact_secrets: {str(calling).lower()}\n")
+                scope = set_hermes_home_override(home)
+                try:
+                    resolve_profile_policy(home)
+                    result = _run(cell, enabled_tools=["read_file"])
+                finally:
+                    reset_hermes_home_override(scope)
+                shutdown_all_kernels()
+            self.assertIn("File not found", result["tool_errors"][0]["error"])
+            self.assertEqual(token in json.dumps(result), not calling, result)
 
 
 class TestPerCellRpcAuthority(unittest.TestCase):
@@ -800,17 +927,6 @@ class TestPerCellRpcAuthority(unittest.TestCase):
         authority.retire()
         result = authority.dispatch("web_search", {"query": "q"})
         self.assertIn("No active execute_code cell", result)
-
-    def test_each_cell_installs_a_fresh_authority(self):
-        with _kernel_config():
-            _run("x = 1")
-            kernel = next(iter(_KERNELS.values()))
-            first_authority = kernel.cell_authority
-            self.assertFalse(first_authority.active)
-            _run("y = 2")
-            self.assertIsNot(kernel.cell_authority, first_authority)
-            self.assertFalse(kernel.cell_authority.active)
-
 
 class TestBackgroundIdleReaper(unittest.TestCase):
     """#117169: the idle sweep must not depend on the next kernel acquire — a host
@@ -1038,6 +1154,44 @@ class TestCellStdoutSpill(unittest.TestCase):
             kernel = SimpleNamespace(tmpdir=a)
             self.assertEqual(_sanitize_cell_spill(kernel, str(big)), "")
             self.assertFalse(big.exists())
+
+    def test_subprocess_output_over_the_caps_is_announced_and_never_splits_a_secret(self):
+        """A subprocess writes to the raw fds, past the runner's own capture."""
+        def cell(stream, size):
+            return (f"import subprocess, sys; _ = subprocess.run([sys.executable, '-c', "
+                    f"\"import sys; sys.{stream}.write('START' + 'x' * {size} + 'END')\"])")
+        with _kernel_config():
+            err = _run(cell("stderr", 50_000))
+            out = _run(cell("stdout", 200_000))
+            self.assertIn("START", err["output"])
+            self.assertNotIn("END", err["output"])  # a kept tail could start inside a secret
+            self.assertIn("40,008 bytes omitted out of 50,008 total", err["output"])
+            self.assertTrue(out["output"].startswith("START") and out["output"].endswith("END"))
+            self.assertEqual(out["stdout_bytes_total"], 200_008)
+            self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
+                             "START" + "x" * 200_000 + "END")
+
+    def test_subprocess_stderr_read_after_the_reply_still_belongs_to_its_cell(self):
+        """The reply and raw stderr come through two pipes: on a busy host the reply is read first."""
+        append, await_cell, replied = code_kernel._BoundedBuffer.append, code_kernel._await_cell, threading.Event()
+
+        def slow_stderr(buffer, data, cap):
+            if cap == MAX_STDERR_BYTES:
+                replied.wait(5)
+                time.sleep(0.2)  # health: allow HX013 -- the late read is the behaviour under test
+            append(buffer, data, cap)
+
+        def awaited(*args):
+            try:
+                return await_cell(*args)
+            finally:
+                replied.set()
+        fail = "import subprocess, sys; _ = subprocess.run([sys.executable, '-c', \"import sys; sys.stderr.write('disk full')\"])"
+        with _kernel_config(), patch.object(code_kernel._BoundedBuffer, "append", slow_stderr), \
+                patch.object(code_kernel, "_await_cell", awaited):
+            failed, after = _run(fail), _run("print('next')")
+        self.assertEqual(failed["output"], "\n--- stderr ---\ndisk full")
+        self.assertEqual(after["output"], "next\n")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

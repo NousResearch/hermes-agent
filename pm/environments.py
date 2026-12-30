@@ -56,6 +56,21 @@ def install_state_dir(project_root: Path) -> Path:
     return named_install_state_dir() or installs_root() / install_key(project_root)
 
 
+# Present while a dependency generation is being built. A build a kill interrupts (SIGKILL, a
+# container stop) keeps it, and the collector reclaims that generation on its next run instead
+# of after the one-day grace a finished one gets (hermes_cli.runtime_state.collect_generations).
+INCOMPLETE_GENERATION_MARKER = ".build-incomplete"
+
+
+def mark_generation(generation: Path, *, complete: bool) -> None:
+    """Stamp a dependency generation lease-managed, as being built or as finished."""
+    (generation / ".lease-managed").touch()
+    if complete:
+        (generation / INCOMPLETE_GENERATION_MARKER).unlink(missing_ok=True)
+    else:
+        (generation / INCOMPLETE_GENERATION_MARKER).touch()
+
+
 def refuse_dependency_change() -> None:
     """Refuse to build a dependency environment from a process whose launcher named its state folder.
 
@@ -529,7 +544,7 @@ def site_packages(venv: Path) -> Path:
 def site_import_paths(site_dir: Path) -> list[str]:
     """*site_dir* plus the paths its ``.pth`` files add, read as ``site.addsitedir`` reads them.
 
-    A Windows payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
+    A Windows or macOS payload packs pure-Python SDKs into ``<pkg>.hpkg`` archives that ``_hermes_hpkg.pth``
     puts on ``sys.path``, so their metadata is found only there. ``import`` lines never run here.
     """
     paths = [str(site_dir)]
@@ -686,12 +701,15 @@ def _publication_may_expose_plugin_code(project_root: Path) -> bool:
         return True
 
 
-def activate_dependencies(project_root: Path) -> None:
+def activate_dependencies(project_root: Path, *, borrowed: bool = False) -> None:
     """Select the committed tree at process boot, before third-party imports.
 
     A process with no extension selection keeps its original launch contract.
     Already-running processes are never switched after a dependency install.
+    ``borrowed``: the install belongs to another account. Read its selection and take a lease, but
+    no install lock and no journal replay: files root creates for those lock the owner out.
     """
+    from contextlib import nullcontext
     import sys
 
     state = install_state_dir(project_root)
@@ -701,7 +719,7 @@ def activate_dependencies(project_root: Path) -> None:
         # The lock's holder may be another profile's backend running a full dependency rebuild;
         # this process only reads the committed selection, so it proceeds without waiting rather
         # than leaving the backend unbound (see runtime_lock).
-        with runtime_lock(project_root) as held:
+        with nullcontext(False) if borrowed else runtime_lock(project_root) as held:
             if held:
                 try:
                     recover_publication(project_root)
@@ -740,8 +758,10 @@ def activate_dependencies(project_root: Path) -> None:
         raise RuntimeError(f"dependency environment has no site-packages: {selected}")
     import site
 
+    outgoing = [entry for entry in sys.path if Path(entry).name in ("site-packages", "dist-packages")]
     sys.path[:] = [entry for entry in sys.path
-                   if Path(entry).name not in ("site-packages", "dist-packages")
+                   if entry not in outgoing
+                   and not (entry.endswith(".hpkg") and str(Path(entry).parent) in outgoing)  # its .pth added these
                    and Path(entry).resolve() != project_root.resolve()]
     # uv editable members are activated by .pth files, not by sys.path alone.
     site.addsitedir(str(selected))

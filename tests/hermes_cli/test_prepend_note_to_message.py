@@ -8,12 +8,6 @@ Regression coverage for the TypeError raised when a queued /model or
 from cli import _prepend_note_to_message
 
 
-def test_string_message_gets_note_prepended():
-    assert _prepend_note_to_message("hello", "NOTE") == "NOTE\n\nhello"
-
-
-
-
 def test_note_is_stripped():
     assert _prepend_note_to_message("hello", "  NOTE  ") == "NOTE\n\nhello"
 

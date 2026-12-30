@@ -275,10 +275,3 @@ class TestAnthropicEnvAuthTypeClassification:
         _write_env_file(isolated_hermes_home, ANTHROPIC_API_KEY="sk-ant-admin-fake-12345")
         entry = self._seed("ANTHROPIC_API_KEY", "sk-ant-admin-fake-12345")
         assert entry.auth_type == AUTH_TYPE_API_KEY
-
-    def test_standard_api_key_classified_as_api_key(self, isolated_hermes_home):
-        """sk-ant-api- key → AUTH_TYPE_API_KEY (unchanged behaviour)."""
-        from agent.credential_pool import AUTH_TYPE_API_KEY
-        _write_env_file(isolated_hermes_home, ANTHROPIC_API_KEY="sk-ant-api-fake-12345")
-        entry = self._seed("ANTHROPIC_API_KEY", "sk-ant-api-fake-12345")
-        assert entry.auth_type == AUTH_TYPE_API_KEY

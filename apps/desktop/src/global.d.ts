@@ -12,10 +12,12 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PreviewSignInCredentials, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
+import type { DialedGateway } from '../electron/user-device/target'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
 import type { DesktopSyncReceipt } from './lib/sync-receipt'
@@ -576,6 +578,16 @@ declare global {
       beginPreviewGuestActivity?: (webContentsId: number) => Promise<number>
       endPreviewGuestActivity?: (token: number) => Promise<void>
       executePreviewGuestScript?: (token: number, code: string) => Promise<unknown>
+      /** A page in this window's in-app Browser asks for an HTTP password (or stopped asking). */
+      onPreviewSignIn?: (callback: (event: PreviewSignInEvent) => void) => () => void
+      /** Null credentials cancel. The password goes to the site's server and nowhere else. */
+      answerPreviewSignIn?: (
+        webContentsId: number,
+        id: number,
+        credentials: null | PreviewSignInCredentials
+      ) => Promise<void>
+      /** "Open anyway": trust the certificate this guest's page just failed on, until the app quits. */
+      acceptPreviewCertificate?: (webContentsId: number) => Promise<boolean>
       openExternal: (url: string) => Promise<void>
       onExternalOpenFailed?: (callback: (payload: ExternalOpenFailedPayload) => void) => () => void
       /** The free tier's browser challenge (electron/challenge-window.ts): load
@@ -629,6 +641,12 @@ declare global {
         factor?: () => number
         setPercent: (percent: number) => void
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
+      }
+      /** Zoom of one Browser page (`webContentsId` of its `<webview>`), separate from the window's. */
+      pageZoom?: {
+        get: (webContentsId: number) => Promise<number>
+        change: (webContentsId: number, action: 'zoom-in' | 'zoom-out' | 'zoom-reset') => void
+        onChanged: (callback: (payload: { percent: number; webContentsId: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
       /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
@@ -808,6 +826,10 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
+      /** A page in the in-app Browser opened a new tab (electron/preview-guest-popups.ts). */
+      onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
+      /** A page opened a popup; answering true brings it to the front. */
+      onPreviewGuestPopup?: (inFront: (guestId: number) => boolean) => () => void
       onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
@@ -1336,6 +1358,7 @@ export interface HermesConnection {
   // secondaries carry it directly; legacy primary remotes preserve it from
   // their selected stored route before dialing.
   connectionId?: string
+  deviceTarget?: DialedGateway // Light only
   // A desktop plugin runs this profile's backend on this computer
   // (host.setProfileBackend). It lists this host's profiles, not its own.
   launcher?: { plugin: string }

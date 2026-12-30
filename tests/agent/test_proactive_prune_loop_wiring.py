@@ -191,7 +191,7 @@ class TestProactivePruneLoopWiring:
         with (
             patch.object(agent, "_compress_context", side_effect=_compress) as compress,
             patch(
-                "agent.compaction.conversation_compression.conversation_history_after_compression",
+                "agent.compaction.transcript_anchors.conversation_history_after_compression",
                 return_value=[],
             ),
         ):

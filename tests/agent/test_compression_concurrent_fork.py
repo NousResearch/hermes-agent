@@ -622,7 +622,7 @@ def test_restored_anchor_never_creates_consecutive_user_roles() -> None:
     turn, or a bare scaffolding-only transcript), producing user/user
     adjacency that strict chat templates reject.
     """
-    from agent.compaction.conversation_compression import _insert_real_user_anchor
+    from agent.compaction.transcript_anchors import _insert_real_user_anchor
 
     anchor = {"role": "user", "content": "REAL HUMAN ASK"}
 
@@ -780,9 +780,7 @@ def test_signature_introspection_exception_releases_lock_and_refresher(
     tmp_path: Path, monkeypatch
 ) -> None:
     """Capability inspection failures must not leak the acquired lock lease."""
-    from agent.compaction.conversation_compression import (
-        _CompressionLockLeaseRefresher as RealLeaseRefresher,
-    )
+    from agent.compaction.persistence.locks import _CompressionLockLeaseRefresher as RealLeaseRefresher
 
     refreshers = []
 
@@ -1281,7 +1279,7 @@ def test_lease_refresher_failure_window_is_bounded_by_ttl() -> None:
     never hold the lock past its TTL. We assert that relationship directly
     rather than freezing a literal cap (behavior contract over snapshot).
     """
-    from agent.compaction.conversation_compression import _CompressionLockLeaseRefresher
+    from agent.compaction.persistence.locks import _CompressionLockLeaseRefresher
 
     ttl, interval = 10.0, 2.0  # cap should be int(10/2) = 5
     db = _FlakyRefreshDB([False] * 50)  # never recovers (lost ownership)

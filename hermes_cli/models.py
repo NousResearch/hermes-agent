@@ -617,7 +617,7 @@ _nous_caps_warm_started = False
 _nous_caps_vision_refreshed = False
 
 
-from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model
+from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, GPT63_ASTRA_MODEL_IDS, clamp_effort as _clamp_effort, is_astra_model, is_gpt6_family
 
 
 def clamp_reasoning_effort_to_supported(
@@ -2156,9 +2156,9 @@ def _fetch_anthropic_models(
 
 def azure_foundry_model_api_mode(model_name: Optional[str]) -> Optional[str]:
     """``"codex_responses"`` for families that only accept the Responses API on Azure Foundry (GPT-5.x
-    incl. gpt-5-mini, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
+    incl. gpt-5-mini, GPT-6.x, codex, o1/o3/o4), else None. Any ``vendor/`` prefix is stripped first."""
     raw = str(model_name or "").strip().lower().rsplit("/", 1)[-1]
-    return "codex_responses" if raw and raw.startswith(tuple(_AZURE_FOUNDRY_RESPONSES_PREFIXES)) else None
+    return "codex_responses" if raw.startswith(_AZURE_FOUNDRY_RESPONSES_PREFIXES) or is_gpt6_family(raw) else None
 
 
 _OPENCODE_FAMILIES = ("opencode-go", "opencode-zen")

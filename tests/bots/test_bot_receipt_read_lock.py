@@ -1,4 +1,5 @@
 """Receipt polling joins the writer's short lock even when replacement rewrites in place."""
+import asyncio
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from functools import partial
 import json
@@ -7,7 +8,7 @@ import threading
 
 import pytest
 
-from bots.live_delivery import _locked, _write, await_delivery, read_delivery_result
+from bots.live_delivery import _locked, _write, await_delivery, await_delivery_async, read_delivery_result
 
 
 @pytest.mark.parametrize('read', [
@@ -41,6 +42,31 @@ def test_reader_never_observes_a_contended_partial_rewrite(tmp_path, read):
             finish.set()
             writer.result(timeout=5)
         assert reader.result(timeout=5) == completed
+
+
+@pytest.mark.asyncio
+async def test_async_wait_lets_another_coroutine_publish_the_complete_reply(tmp_path):
+    key = 'b' * 32
+    pending = dict(delivery_id=key, status='canonical', author={'id': 'bot:reader'})
+    complete = dict(pending, status='settled', reply='complete owner reply')
+    with _locked(tmp_path) as root:
+        _write(root / f'{key}.json', pending)
+
+    observed = asyncio.Event()
+
+    def keep_waiting():
+        observed.set()
+        return False
+
+    async def publish():
+        await asyncio.wait_for(observed.wait(), timeout=5)
+        with _locked(tmp_path, timeout=0) as root:
+            _write(root / f'{key}.json', complete)
+
+    reply, _ = await asyncio.gather(
+        await_delivery_async(tmp_path, key, timeout=5, should_stop=keep_waiting), publish(),
+    )
+    assert reply == complete
 
 
 def test_wait_can_expire_while_the_publisher_holds_the_lock(tmp_path):

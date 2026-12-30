@@ -88,6 +88,11 @@ from tools.mcp.transport import (
 )
 
 logger = logging.getLogger("tools.mcp.client")
+
+# Serializes the SDK's module-level DISCOVER_TIMEOUT_SECONDS cap while a probe runs: discovery connects
+# up to _DISCOVERY_CONNECT_CONCURRENCY servers at once, and one server's restore must not reset the cap
+# another server is still probing under (#180216).
+_DISCOVER_CAP_LOCK = asyncio.Lock()
 _store = get_runtime_store()
 
 
@@ -1152,6 +1157,28 @@ class MCPServerTask:
                 kwargs.update(handler.session_kwargs())
         return kwargs
 
+    async def _discover_bounded_by_connect_timeout(self, session, connect_timeout: float):
+        """Probe `server/discover` with the SDK's fixed 10 s cap replaced by `connect_timeout`.
+
+        The SDK's `send_discover` reads the module-level `DISCOVER_TIMEOUT_SECONDS`
+        (10 s) for the probe, ignoring `connect_timeout`. A child that takes
+        longer than 10 s to start then looks like a rejected probe, and the
+        fallback `initialize` runs on a child still starting. Raise the cap for
+        the duration of the probe so a slow child gets the same budget as a
+        legacy `initialize`.
+        """
+        from mcp.client import session as _sdk_session  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+        previous = getattr(_sdk_session, "DISCOVER_TIMEOUT_SECONDS", None)
+        if previous is None or connect_timeout <= previous:
+            return await asyncio.wait_for(session.discover(), timeout=connect_timeout)
+        async with _DISCOVER_CAP_LOCK:
+            _sdk_session.DISCOVER_TIMEOUT_SECONDS = connect_timeout
+            try:
+                return await asyncio.wait_for(session.discover(), timeout=connect_timeout)
+            finally:
+                _sdk_session.DISCOVER_TIMEOUT_SECONDS = previous
+
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
@@ -1164,7 +1191,7 @@ class MCPServerTask:
         if not hasattr(session, "discover"):
             return await call("initialize")
         try:
-            return await call("discover")
+            return await self._discover_bounded_by_connect_timeout(session, connect_timeout)
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded() or self._rate_limited():
                 raise

@@ -313,7 +313,9 @@ def _signal_reconnect_and_wait(
     op_description: str,
     timeout: float = 15.0,
     stop_on_failure: bool = False,
+    survive_failures: int = 0,
 ) -> bool:
+    """*stop_on_failure* ends the wait at the first failed attempt after *survive_failures* others."""
     loop = _store.loop
     if loop is None or not loop.is_running():
         return False
@@ -326,6 +328,8 @@ def _signal_reconnect_and_wait(
     start_failure_seq = _failure_seq(srv) if stop_on_failure else None
 
     def _request_reconnect() -> None:
+        if survive_failures and start_failure_seq is not None and _failure_seq(srv) > start_failure_seq:
+            return  # an attempt has just failed: its pause gives the next one a chance
         if getattr(srv, "_in_connect_attempt", False) is True:
             return
         cur_session = getattr(srv, "session", None)
@@ -344,7 +348,7 @@ def _signal_reconnect_and_wait(
         srv,
         old_session=old_session,
         timeout=timeout,
-        stop_on_failure_after=start_failure_seq,
+        stop_on_failure_after=None if start_failure_seq is None else start_failure_seq + survive_failures,
     )
 
 

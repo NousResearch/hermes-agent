@@ -331,8 +331,8 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     logger.info("MCP server '%s': %s failed with session-expired error (%s); signalling transport reconnect "
                 "and retrying once.", server_name, op_description, exc)
     if not _loop._signal_reconnect_and_wait(
-            server_name, srv, op_description=op_description, timeout=15):
-        logger.warning("MCP server '%s': reconnect failed or took over 15s after session-expired error; "
+            server_name, srv, op_description=op_description, timeout=15, stop_on_failure=True, survive_failures=1):
+        logger.warning("MCP server '%s': reconnect failed twice or took over 15s after session-expired error; "
                        "falling through to error response.", server_name)
         return None
     return _retry_once(server_name, retry_call, op_description, "session reconnect", tool_name=tool_name)

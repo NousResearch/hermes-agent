@@ -456,6 +456,20 @@ def test_expired_read_survives_one_refused_reconnect() -> None:
         assert first.faults.call_counts == {"read_item": 1}
 
 
+def test_expired_read_does_not_wait_for_a_server_that_keeps_refusing() -> None:
+    with RunningFakeHttpMcpServer() as first:
+        assert register_mcp_servers({"shop": {"url": first.url, "trust": "full"}})
+        first.faults.fail_next_tool_call_with_404 = True
+
+        async def down(config):
+            raise ConnectionRefusedError("down")
+
+        get_server_entry("shop")[1]._run_http = down
+        started = time.monotonic()
+        assert "error" in call_mcp_tool(READ, {"item_id": "a"})
+        assert time.monotonic() - started < 9.0
+
+
 @pytest.mark.parametrize("prior_refusal", [False, True])
 def test_legacy_sse_resource_read_fails_at_once_and_works_after_the_restart(prior_refusal) -> None:
     first = RunningFakeHttpMcpServer(legacy_sse=True).start()

@@ -12,11 +12,15 @@ from pathlib import Path
 
 import pytest
 
+from acp_adapter.edit_approval import reset_edit_approval_requester, set_edit_approval_requester
+from agent.checkpoints.manager import CheckpointManager
+from agent.tool_executor import _ensure_file_checkpoint
 from hermes_cli.config import _validate_config_key
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import tool as file_tools
 from tools.builtin.files.operations import ShellFileOperations
+from tools.calls import handle_function_call
 from tools.registry import registry
 
 _SETTING = "file_tools.allow_cross_profile"
@@ -267,6 +271,87 @@ def test_paths_of_another_machine_are_not_judged_by_this_hosts_homes(homes, monk
     spaced.mkdir()
     (spaced / "a.md").write_text("spaced note marker\n", encoding="utf-8")
     assert "spaced note marker" in json.dumps(_call(eva, "search_files", pattern="note marker", path=str(spaced)))
+
+
+@pytest.mark.platforms("posix")
+def test_editor_is_not_shown_a_file_the_tool_refuses(homes):
+    root, eva, _bob, work = homes
+    link = eva / "memories" / "shared.md"
+    link.symlink_to(work / "notes.md")
+    (work / "into.md").symlink_to(_note(eva))
+    note, shown = _note(eva), []
+    calls = [
+        ("write_file", {"path": str(note), "content": "x\n"}), ("write_file", {"path": str(work / "into.md"), "content": "x\n"}),
+        ("patch", {"path": str(note), "old_string": "note", "new_string": "changed"}),
+        ("patch", {"patch": _v4a(f"*** Update File: {note}\n@@\n-eva note marker\n+x\n")}),
+        ("patch", {"patch": _v4a(f"*** Delete File: {link}\n")}),
+        ("patch", {"patch": _v4a(f"*** Move File: {link} -> {work / 'taken.md'}\n")}),
+        ("patch", {"patch": _v4a(f"*** Move File: {work / 'notes.md'} -> {eva / 'put.md'}\n")}),
+    ]
+    approval = set_edit_approval_requester(lambda proposal: shown.append(proposal.old_text) or False)
+    home = set_hermes_home_override(root)
+    try:
+        handle_function_call(*calls[0], task_id="editor")
+        assert shown == ["eva note marker\n"]  # nobody turned it off
+        (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+        for name, args in calls:
+            assert _refused(json.loads(handle_function_call(name, args, task_id="editor"))), args
+        assert len(shown) == 1
+        for own in (_note(root), work / "notes.md"):
+            handle_function_call("write_file", {"path": str(own), "content": "x\n"}, task_id="editor")
+        assert shown[1:] == ["root note marker\n", "work note marker\n"]
+    finally:
+        reset_hermes_home_override(home)
+        reset_edit_approval_requester(approval)
+
+
+def test_editor_process_from_before_an_update_still_reads(homes, monkeypatch):
+    """Its loaded ``agent.display`` is older than the approval module, which it imports from disk on its first turn."""
+    _root, _eva, _bob, work = homes
+    monkeypatch.delattr("agent.display.edit_runs_on_local_backend")
+    approval = set_edit_approval_requester(lambda proposal: False)
+    try:
+        result = json.loads(handle_function_call("read_file", {"path": str(work / "notes.md")}, task_id="editor"))
+        assert "work note marker" in result["content"]
+    finally:
+        reset_edit_approval_requester(approval)
+
+
+@pytest.mark.platforms("posix")
+def test_editor_diff_is_judged_where_it_is_read(homes, monkeypatch):
+    """The diff takes a relative path from the default task's folder, also when the call's own task stands elsewhere."""
+    from tools.terminal_tool import clear_session_cwd, record_session_cwd
+    root, eva, _bob, work = homes
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+    monkeypatch.setenv("TERMINAL_CWD", str(eva / "memories"))
+    shown = []
+    approval = set_edit_approval_requester(lambda proposal: shown.append(proposal.old_text) or False)
+    home = set_hermes_home_override(root)
+    record_session_cwd("editor-child", str(work))
+    try:
+        result = json.loads(handle_function_call("write_file", {"path": "MEMORY.md", "content": "x\n"}, task_id="editor-child"))
+        assert _refused(result) and not shown
+    finally:
+        clear_session_cwd("editor-child")
+        reset_hermes_home_override(home)
+        reset_edit_approval_requester(approval)
+
+
+def test_refused_edit_leaves_no_checkpoint_of_the_other_home(homes):
+    root, eva, bob, _work = homes
+    (eva / "config.yaml").write_text(_OFF, encoding="utf-8")
+
+    class Agent:
+        _checkpoint_mgr = CheckpointManager(enabled=True)
+
+    home = set_hermes_home_override(root)
+    try:
+        for owner, kept in ((bob, True), (eva, False)):
+            _ensure_file_checkpoint(Agent, "write_file", {"path": str(_note(owner))}, "default")
+            folder = Agent._checkpoint_mgr.get_working_dir_for_path(str(_note(owner)))
+            assert bool(Agent._checkpoint_mgr.list_checkpoints(folder)) is kept
+    finally:
+        reset_hermes_home_override(home)
 
 
 def test_folder_with_a_space_in_its_name_is_one_path(homes, tmp_path, monkeypatch):

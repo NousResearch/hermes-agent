@@ -15,7 +15,7 @@ from typing import Any
 
 from agent.message_metadata import append_message
 from agent.turn_failure_copy import short_detail, site_copy
-from session_rules.turns import tool_call_name
+from session_rules.tool_call_names import tool_call_name
 
 logger = logging.getLogger("agent.conversation_loop")
 

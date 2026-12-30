@@ -12,7 +12,7 @@ import types
 import pytest
 
 from run_agent import AIAgent
-from session_rules.turns import tool_call_name
+from session_rules.tool_call_names import tool_call_name
 
 # Pin the concurrency limit instead of reading the runtime config.
 # _cap_delegate_task_calls() resolves _get_max_concurrent_children() at CALL

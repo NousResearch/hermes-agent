@@ -34,7 +34,8 @@ from agent.display import (
 from agent.interrupt_control import (
     _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, inherit_pending_stop, interrupt_skip_wording,
 )
-from session_rules.turns import coalesce_tool_call_id, tool_call_name
+from session_rules.tool_call_names import tool_call_name
+from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
 from agent import turn_tool_tally

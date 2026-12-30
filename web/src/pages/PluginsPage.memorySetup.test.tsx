@@ -103,6 +103,22 @@ it("asks for a credential only while the form shows its field", async () => {
   expect(text()).toContain(CREDENTIALS_HINT);
 });
 
+it.each([true, false])("goes by the opened settings of a turned-off provider (dependencies present: %s)", async (present) => {
+  const notes = held<MemoryProviderConfig>();
+  const hub = await api.getPluginsHub();
+  hub.providers.memory_options = [{ ...listed("notes"), status: "unavailable" }];
+  api.getMemoryProviderConfig.mockReturnValue(notes.promise);
+  await openPage();
+  await choose("mem-provider", "notes");
+  expect(text()).not.toContain(INSTALL);
+  expect(text()).not.toContain("install-notes");
+
+  await notes.release({ ...settings("notes", present), fields: [] });
+  expect(text().includes(INSTALL)).toBe(!present);
+  expect(text().includes("install-notes")).toBe(!present);
+  expect(text()).not.toContain(CREDENTIALS_HINT);
+});
+
 describe("switching between memory providers", () => {
   it("shows setup steps only once the selected provider's own settings arrive", async () => {
     const notes = held<MemoryProviderConfig>();

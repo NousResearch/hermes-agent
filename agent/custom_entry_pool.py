@@ -126,10 +126,11 @@ def _own_seeded_sources(entry: dict[str, Any]) -> set[str]:
 
 
 def _entry_ident(entry: dict[str, Any]) -> Any:
-    """What tells two entries apart: the config key, else (legacy list entries) name, address and model."""
-    from agent.credential_pool import _norm_url, _normalize_custom_pool_name as norm
-    return norm(str(entry.get("provider_key") or "")) or (
-        norm(str(entry.get("name") or "")), _norm_url(entry.get("base_url")), str(entry.get("model") or "").strip().lower())
+    """What tells two entries apart: the config key, else (legacy list entries) name, address and model. As written:
+    pool names spell a space as "-", so ``relay one`` and ``relay-one`` share a pool and are still two entries."""
+    from agent.credential_pool import _norm_url
+    key, name, model = (str(entry.get(k) or "").strip().lower() for k in ("provider_key", "name", "model"))
+    return key or (name, _norm_url(entry.get("base_url")), model)
 
 
 def _row_serves(row: Any, own_sources: set[str], target: str, pool_key: str, entry: dict[str, Any]) -> bool:

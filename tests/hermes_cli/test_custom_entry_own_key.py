@@ -347,6 +347,49 @@ def test_the_model_blocks_key_stays_off_another_path_of_its_host():
     assert _sent("two")[0] == other and _sent("two")[1] != MODEL_KEY
 
 
+@pytest.mark.parametrize("path, name", [("v1", "Shared"), ("two/v1", "Shared"), ("two/v1", "Sha red")],
+                         ids=["same-address", "other-address", "space-for-hyphen"])
+def test_a_delegated_child_shares_its_parents_pool_only_on_the_parents_own_entry(path, name):
+    """Legacy entries with one name have one pool key. A parent on the second (bare ``custom``, the block holds its
+    key) does not hand its pool to a child on the first; a child on the parent's entry still shares the pool object."""
+    from types import SimpleNamespace
+
+    from agent.subagents.config import _resolve_child_credential_pool
+    first, second = f"{HOST_A}/v1", f"{HOST_A}/{path}"
+    first_name = name.replace(" ", "-")
+    _legacy_config([{"name": first_name, "base_url": first, "model": "m1", "api_key": KEY_A},
+                    {"name": name, "base_url": second, "model": "m2", "api_key": KEY_B}],
+                   {"provider": "custom", "base_url": second, "api_key": KEY_B, "default": "m2"})
+    pool = _runtime("custom")["credential_pool"]
+    parent = SimpleNamespace(_credential_pool=pool, provider="custom", base_url=second, requested_provider="custom")
+
+    assert _keys(pool) == {KEY_B}
+    assert _keys(_resolve_child_credential_pool("custom", parent, first, f"custom:{first_name.lower()}")) == {KEY_A}
+    assert _resolve_child_credential_pool("custom", parent, second, "custom") is pool
+
+
+@pytest.mark.parametrize("providers", [True, False], ids=["config-keys", "legacy-names"])
+def test_a_child_on_an_entry_spelled_with_a_space_for_a_hyphen_gets_its_own_pool(providers):
+    from types import SimpleNamespace
+
+    from agent.subagents.config import _resolve_child_credential_pool
+    first, second = f"{HOST_A}/v1", f"{HOST_B}/v1" if providers else f"{HOST_A}/v1"
+    if providers:
+        _write([("relay one", {"name": "Alpha", "api": first, "api_key": KEY_A}),
+                ("relay-one", {"name": "Beta", "api": second, "api_key": KEY_B})])
+    else:
+        _legacy_config([{"name": "Shared Name", "base_url": first, "api_key": KEY_A},
+                        {"name": "Shared-Name", "base_url": second, "api_key": KEY_B}],
+                       {"provider": "custom", "base_url": second, "api_key": KEY_B, "default": "m"})
+    name = "alpha" if providers else "custom:shared-name"
+    pool = _runtime(name)["credential_pool"]
+    parent = SimpleNamespace(_credential_pool=pool, provider="custom", base_url=first, requested_provider=name)
+
+    assert _keys(pool) == {KEY_A}
+    child = _resolve_child_credential_pool("custom", parent, second, "beta" if providers else "custom")
+    assert child is not pool and _keys(child) <= {KEY_B}, _keys(child)
+
+
 def test_a_restored_session_leaves_the_pool_of_a_fallback_that_shares_its_name():
     """``one`` and ``two`` hold one key and share a pool; ``two`` also has an added key, which its requests use. Back
     from a fallback onto ``one``, the session on ``two`` reloads its own pool instead of keeping the shared one."""

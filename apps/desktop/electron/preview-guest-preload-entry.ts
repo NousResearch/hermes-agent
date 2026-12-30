@@ -15,13 +15,16 @@
 // them would mean reaching into the guest's JS world, and this preload exposes
 // nothing there.
 
+import { GUEST_FIND_CHANNEL, installGuestFind } from './preview-guest-find'
 import { installGuestExternalHandoff } from './preview-guest-preload'
 
 const electron = require('electron') as {
-  ipcRenderer: { sendToHost(channel: string, ...args: unknown[]): void }
+  ipcRenderer: { send(channel: string): void; sendToHost(channel: string, ...args: unknown[]): void }
 }
 
 installGuestExternalHandoff({
   addEventListener: (type, listener, capture) => document.addEventListener(type, listener, capture),
   sendToHost: (channel, ...args) => electron.ipcRenderer.sendToHost(channel, ...args)
 })
+
+installGuestFind(window, process.platform === 'darwin', () => electron.ipcRenderer.send(GUEST_FIND_CHANNEL))

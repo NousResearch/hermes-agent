@@ -8,8 +8,8 @@
  * choice: the choice is kept here, per cookie jar and per site, and put back
  * whenever the page or the embedding window may have changed it.
  *
- * Keys pressed inside a guest never reach the renderer, so the zoom and find
- * chords typed in a page are answered here too.
+ * Keys pressed inside a guest never reach the renderer, so the zoom chords
+ * typed in a page are answered here too, and its find chord is passed on.
  */
 
 import fs from 'node:fs'
@@ -17,7 +17,7 @@ import path from 'node:path'
 
 import { app, ipcMain, type Session, type WebContents, webContents } from 'electron'
 
-import { isLetterKey } from './preview-guest-escape'
+import { focusIsOutOfReach, GUEST_FIND_CHANNEL, isFindChord } from './preview-guest-find'
 import { isPreviewGuestSession } from './preview-guest-throttle'
 import { installZoomShortcuts, percentToZoomLevel, type ZoomAction } from './zoom'
 
@@ -177,12 +177,15 @@ function adoptGuest(guest: WebContents): void {
 
   // The host sees its `<webview>` element focused, which is what scopes the
   // find bar to this page (store/find-in-page.ts).
-  guest.on('before-input-event', (event, input) => {
-    const mod = isMac ? input.meta && !input.control : input.control && !input.meta
+  const openFindBar = () => guest.hostWebContents?.send('hermes:open-find-bar')
 
-    if (input.type === 'keyDown' && mod && !input.alt && !input.shift && isLetterKey(input, 'f')) {
+  // The page had first refusal (preview-guest-find.ts), except in a frame its
+  // preload cannot reach: there the key is claimed before the page sees it.
+  guest.ipc.on(GUEST_FIND_CHANNEL, openFindBar)
+  guest.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && isFindChord(input, isMac) && focusIsOutOfReach(guest.focusedFrame, guest.mainFrame)) {
       event.preventDefault()
-      guest.hostWebContents?.send('hermes:open-find-bar')
+      openFindBar()
     }
   })
 }

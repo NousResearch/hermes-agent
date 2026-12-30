@@ -14,6 +14,7 @@ vi.mock('electron', () => ({
   webContents: { fromId: () => null }
 }))
 
+import { GUEST_FIND_CHANNEL } from './preview-guest-find'
 import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } from './preview-guest-throttle'
 import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { percentToZoomLevel, zoomLevelToPercent } from './zoom'
@@ -32,7 +33,10 @@ function jar(): Session {
 class Guest extends EventEmitter {
   hostWebContents = { isDestroyed: () => false, send: vi.fn() }
   id = 7
+  ipc = new EventEmitter()
   level = 0
+  mainFrame = { origin: 'https://a.example', parent: null }
+  focusedFrame: { origin: string; parent: unknown } = this.mainFrame
   url = ''
 
   constructor(readonly session: Session) {
@@ -106,9 +110,23 @@ it('zooms the page the keys were typed in and remembers it per site', () => {
   expect(new Guest(jar()).load('https://a.example/').percent()).toBe(100)
 })
 
-it('asks the window to open its find bar for ⌘F / Ctrl+F typed in a page', () => {
+it('leaves ⌘F / Ctrl+F to the page and opens the find bar when its preload says so', () => {
   const guest = new Guest(jar()).load('https://a.example/')
 
+  expect(guest.press('f')).not.toHaveBeenCalled()
+  expect(guest.hostWebContents.send).not.toHaveBeenCalledWith('hermes:open-find-bar')
+
+  guest.ipc.emit(GUEST_FIND_CHANNEL)
+  expect(guest.hostWebContents.send).toHaveBeenCalledWith('hermes:open-find-bar')
+})
+
+it('claims the find chord only for a frame the preload cannot reach', () => {
+  const guest = new Guest(jar()).load('https://a.example/')
+
+  guest.focusedFrame = { origin: 'https://a.example', parent: guest.mainFrame }
+  expect(guest.press('f')).not.toHaveBeenCalled()
+
+  guest.focusedFrame = { origin: 'https://embed.example', parent: guest.mainFrame }
   expect(guest.press('f')).toHaveBeenCalledOnce()
   expect(guest.hostWebContents.send).toHaveBeenCalledWith('hermes:open-find-bar')
 })

@@ -20,6 +20,7 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.ansi_c import escape_bytes_as_text
 from approval.detection.env_split import _env_split_payload, _split_env_string
 from approval.detection.parser_budget import _scan_shell
+from approval.detection.shell_segments import _detection_reads
 from approval.detection.patterns import (
     _ENV_ASSIGNMENT_RE, _PARSER_LIMIT_DESCRIPTION, _command_parser_limit_exceeded, _deobfuscate_shell_word_for_detection,
     _iter_shell_command_starts, _iter_shell_command_word_spans, _normalize_command_for_detection,
@@ -183,7 +184,8 @@ def check_sudo_stdin_guard(command: str) -> tuple:
         return (False, None)
     try:
         with _parser_budget.parser_budget(command):
-            return _scan(command)
+            results = (_scan(read) for read in _detection_reads(command))
+            return next((result for result in results if result[0]), (False, None))
     except (RecursionError, _parser_budget.ParserBudgetExceeded):
         if _SUDO_STDIN_FALLBACK_RE.search(command):
             return (True, SUDO_STDIN_DESCRIPTION)

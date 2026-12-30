@@ -18,6 +18,7 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
+from approval.detection.shell_segments import _detection_reads
 from approval.detection.patterns import (
     _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants)
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -50,8 +51,9 @@ def _match_user_deny_rule(command: str) -> str | None:
     # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
     # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
     capped: list[str] = []
-    walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
-             lambda: _deny_projection_variants(command, capped))
+    walks = (lambda: (v for read in _detection_reads(command)
+                      for v in _command_detection_variants(read, floors=True, capped=capped)),
+             lambda: (v for read in _detection_reads(command) for v in _deny_projection_variants(read, capped)))
     try:
         for walk in walks:
             with _parser_budget.parser_budget(command):

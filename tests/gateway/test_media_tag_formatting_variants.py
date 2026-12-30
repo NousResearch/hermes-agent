@@ -68,3 +68,14 @@ class TestEmphasisAndDedupeIntegration:
         assert [p for p, _ in media] == [str(a), str(b)]
 
 
+@pytest.mark.parametrize("text, shown", [
+    ("Here is the deck: **[Open HTML](MEDIA:/tmp/deck.html)**", "Here is the deck: **Open HTML**"),
+    ('- [Archive](MEDIA:/tmp/a.zip "the zip")\n- ![Render](MEDIA:/tmp/r.png)\ndone', "- Archive\n- \ndone"),
+    ("[docs](https://example.com) MEDIA:/tmp/a.pdf", "[docs](https://example.com)"),
+])
+def test_tag_written_as_a_link_target_leaves_its_label_not_an_empty_link(text, shown):
+    """``[label](MEDIA:/path)`` delivers the file and never leaves ``[label]()`` in the message (#178787)."""
+    media, cleaned = BasePlatformAdapter.extract_media(text)
+    assert media
+    assert cleaned == shown
+    assert BasePlatformAdapter.strip_media_directives_for_display(text).strip() == shown

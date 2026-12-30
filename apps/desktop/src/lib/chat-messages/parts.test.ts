@@ -19,6 +19,16 @@ describe('MEDIA paths inside Markdown links', () => {
       '[Image: render.png](#media:%2Ftmp%2Frender.png)'
     )
   })
+
+  it.each([
+    ['/tmp/scene.blend', 'scene.blend'],
+    ['/tmp/Q3 report (final).pdf', 'Q3 report (final).pdf']
+  ])('reads the whole path of a wrapped %s once, for the card and for Artifacts', (path, name) => {
+    const text = `Here: **[Open it](MEDIA:${path})** and more`
+
+    expect(renderMediaTags(text)).toBe(`Here: **[File: ${name}](#media:${encodeURIComponent(path)})** and more`)
+    expect(mediaTagValues(text)).toEqual([`\`${path}\``])
+  })
 })
 
 describe('renderMediaTags with interior spaces', () => {

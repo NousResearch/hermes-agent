@@ -623,6 +623,15 @@ class HermesTokenStorage:
             logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
             return None
 
+    def sign_in_servers(self) -> list[str]:
+        """The names of the server that the sign-in with the declined document belongs to: the document's, unless
+        the token file names another one."""
+        if self.declined_metadata is None:
+            return []
+        declined, server = self.declined_metadata
+        names, recorded = [url for url in (server, str(declined.issuer)) if url], self.loaded_issuer
+        return names if not recorded or recorded.rstrip("/") in {url.rstrip("/") for url in names} else [recorded]
+
     def declined_login_flow(self) -> str:
         """The option for ``hermes mcp login`` that can replace the declined document: only device login saves a
         device endpoint, and the browser flow may not accept such a server."""

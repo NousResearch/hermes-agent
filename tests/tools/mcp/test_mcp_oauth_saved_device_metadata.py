@@ -203,7 +203,7 @@ def test_issuer_that_cannot_be_asked_right_now_is_called_temporary(hermes_home, 
 
 
 @TEMPORARY
-@pytest.mark.parametrize("advertised", [False], ids=["no_resource_metadata"])
+@pytest.mark.parametrize("advertised", [False, True], ids=["no_resource_metadata", "issuer_advertised"])
 def test_login_names_the_operator_only_after_a_definite_answer(hermes_home, monkeypatch, capsys, advertised, answer) -> None:
     srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
     if advertised:
@@ -288,6 +288,37 @@ def test_issuer_is_not_asked_when_the_mcp_host_names_another(hermes_home, monkey
     with pytest.raises(ConnectionError, match="stored sign-in is kept"):
         srv.connect(srv.provider(flow="device"))
     assert srv.token_posts == [] and {request.url.host for request in asked} == {"mcp.example.com"}
+
+
+@pytest.mark.parametrize("changes", [
+    {"device_authorization_endpoint": None}, {"grant_types_supported": ["authorization_code", "refresh_token"]}],
+    ids=["no_device_endpoint", "no_device_grant"])
+def test_login_the_issuer_does_not_offer_leaves_the_sign_in_refreshable(hermes_home, monkeypatch, capsys, changes) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
+    srv.issuer_answers = dict.fromkeys((OAUTH, OIDC), changes)
+    printed = _failed_login(srv, hermes_home, capsys)
+    assert "Server does not advertise" in printed and "Hermes refreshes it once the details of" in printed
+    assert "does not publish" not in printed and "To replace it" not in printed
+    srv.connect(srv.provider(flow="device"))
+    assert srv.grants == ["refresh_token"]
+
+
+@pytest.mark.parametrize("action", ["login", "reauth"])
+@pytest.mark.parametrize("advertised", [(NEW,), (NEW, ISSUER)], ids=["another_server", "both_servers"])
+def test_advice_is_about_the_server_of_the_saved_sign_in(hermes_home, monkeypatch, capsys, advertised, action) -> None:
+    srv = _signed_in_before(hermes_home, monkeypatch, ELSEWHERE)
+    _advertise(srv, monkeypatch, *advertised)
+    _answers(srv, monkeypatch, {"auth.new.example": 404, "auth.other.example": 404})
+    printed = " ".join(_failed_login(srv, hermes_home, capsys, flow="device", action=action).split())
+    with pytest.raises(ConnectionError) as refused:
+        srv.connect(srv.provider(flow="device"))
+    for text in (printed, str(refused.value)):
+        assert "mcp login srv --flow" not in text and f"The sign-in server {NEW}" not in text
+        if ISSUER in advertised:
+            assert f"The sign-in server {ISSUER} does not publish" in text and "A new sign-in" not in text
+        else:
+            assert f"once the details of {ISSUER} are confirmed. A new sign-in has to wait until {NEW} publishes its details." in text
+    assert srv.token_posts == []
 
 
 @pytest.mark.parametrize("tenant", [False, True], ids=["issuer", "tenant_whose_document_names_its_origin"])

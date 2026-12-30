@@ -1295,15 +1295,19 @@ def _declined_sign_in(name: str, config: dict, failure: BaseException | None) ->
     """What to do about a stored sign-in that is kept but not refreshed until its saved server details are
     confirmed; None when those details are in use. *failure* is why the new sign-in failed."""
     from hermes_cli.memory_provider_migration import _profile_command  # health: allow PLC0415 -- only a failed sign-in prints it
+    from mcp.client.auth.oauth2 import OAuthRegistrationError  # health: allow PLC0415 -- loads the MCP SDK
     from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- loads the MCP SDK
     from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- loads the MCP SDK
     storage = HermesTokenStorage(name, server_url=_resolve_mcp_server_config(config).get("url"))
     if storage.load_oauth_metadata() is not None or storage.declined_metadata is None:
         return None
     if isinstance(failure, SignInServerPublishesNothing):
-        return failure.consequence  # another login fails in the same way
-    command = _profile_command(f"mcp login {shlex.quote(name)}{storage.declined_login_flow()}", get_hermes_home())
-    return f"Hermes does not refresh it until its server's details are confirmed. To replace it, run `{command}`."
+        asyncio.run(storage.get_tokens())  # reads which server the token file names
+        return failure.advice(storage.sign_in_servers())  # another login fails in the same way
+    waits, flow = "Hermes does not refresh it until its server's details are confirmed.", storage.declined_login_flow()
+    if isinstance(failure, OAuthRegistrationError) and not flow:
+        return waits  # so does the same browser login
+    return f"{waits} To replace it, run `{_profile_command(f'mcp login {shlex.quote(name)}{flow}', get_hermes_home())}`."
 
 
 def stored_sign_in(name: str) -> bool:

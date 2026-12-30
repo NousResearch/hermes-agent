@@ -13,6 +13,7 @@
 - ``allowlist_file``: the ``command_allowlist`` config value: parse it, roll back an unverified write.
 - ``expired_rules``: save an expired prompt's proposal as a rule for next time.
 - ``yolo``: the session ``/yolo`` toggle, restore and carry contract.
+- ``launch_yolo``: which sessions' bypass came from a ``--yolo`` launch.
 - ``preapproved``: per-chat preapproved-only mode: refuse every prompt at once and list what was skipped.
 - ``clarify_gateway``: the gateway-side clarify queue; ``clarify_batch`` is a batch clarify's terminal result.
 - ``slash_confirm``: the gateway-side slash-command confirmation prompt.

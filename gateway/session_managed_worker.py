@@ -20,7 +20,7 @@ from agent.managed_worker import (
     encode_frame, read_frame,
 )
 from agent.redact_approval_display import ShellCommand
-from approval import preapproved
+from approval import launch_yolo, preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.vocabulary import admission_id_from_worker_execution_id, admission_worker_execution_id
@@ -107,6 +107,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'automation_kind': automation_kind} if automation_kind else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
+        # Armed by the line above: a launch bypass also covers the child's profile-routed subagents.
+        **({'launch_yolo': True} if live.route in launch_yolo.sessions else {}),
         # The chat's /approvals preapproved lives in this process: the child refuses as the owner would.
         **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
@@ -189,9 +191,9 @@ def worker_turn_scope(frame):
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
     if (flags is None
-            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved'}
+            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'launch_yolo', 'hermes_launched', 'preapproved'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
-            or flags.get('hermes_launched') is False or flags.get('preapproved') is False):
+            or any(flags.get(flag) is False for flag in ('launch_yolo', 'hermes_launched', 'preapproved'))):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -201,6 +203,8 @@ def worker_turn_scope(frame):
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
+        if turn.get('launch_yolo'):
+            launch_yolo.sessions.add(frame['route'])
     if turn.get('preapproved'):
         preapproved.enable(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \

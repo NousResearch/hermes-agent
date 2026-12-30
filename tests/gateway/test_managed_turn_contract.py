@@ -126,6 +126,27 @@ def test_current_yolo_revocation_overrides_frozen_launch(tmp_path, monkeypatch):
 
 
 
+@pytest.mark.parametrize('launch', [True, False])
+def test_a_launch_yolo_reaches_the_workers_profile_routed_subagents_and_a_chat_yolo_does_not(tmp_path, monkeypatch, launch):
+    from agent.subagents.routes import delegated_profile_scope
+    from approval.gate import clear_session, is_session_yolo_enabled
+    from approval.yolo import toggle_session_yolo
+    from gateway.session_managed_worker import _bootstrap, worker_turn_scope
+    (tmp_path / 'coder').mkdir()
+    try:
+        frame, args = assignment(tmp_path, monkeypatch, yolo=launch)
+        if not launch:
+            toggle_session_yolo('managed-contract', True)
+            frame = _bootstrap(*args)
+        clear_session('managed-contract')  # the child owns a fresh approval registry
+        with worker_turn_scope(frame):
+            assert is_session_yolo_enabled('managed-contract') is True
+            with delegated_profile_scope(tmp_path / 'coder'):
+                assert is_session_yolo_enabled('managed-contract') is launch
+    finally:
+        clear_session('managed-contract')
+
+
 def test_committed_surface_crosses_the_bootstrap_validated_and_one_turn_only(tmp_path, monkeypatch):
     from agent.managed_worker import validate_bootstrap
     from gateway.session_kanban import run_worker_turns

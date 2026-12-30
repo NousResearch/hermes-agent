@@ -528,11 +528,13 @@ def test_routed_childs_session_grant_stays_in_its_profile_and_ends_with_the_sess
         assert not approval.is_approved(session_key, pattern_key)
 
 
-@pytest.mark.parametrize("coder_mode, child_runs", [("manual", False), ("off", True)])
-def test_chat_yolo_does_not_cover_a_profile_routed_child(two_profiles, monkeypatch, coder_mode, child_runs):
+@pytest.mark.parametrize("armed_by, coder_mode, child_runs", [
+    ("chat", "manual", False), ("chat", "off", True), ("launch", "manual", True), ("launch, off, on", "manual", False)])
+def test_chat_yolo_does_not_cover_a_profile_routed_child(two_profiles, monkeypatch, armed_by, coder_mode, child_runs):
     """``/yolo`` in the parent chat stops approval prompts for that chat only: a child that runs as another
-    profile is gated by that profile's own ``approvals.mode`` (computer use included), and the chat keeps its bypass."""
-    from approval import gate as approval, context as approval_context
+    profile is gated by that profile's own ``approvals.mode`` (computer use included), and the chat keeps its bypass.
+    A ``hermes --yolo`` launch covers that child too, until ``/yolo`` off revokes it."""
+    from approval import gate as approval, context as approval_context, yolo
     from approval.context import reset_current_session_key, set_current_session_key
     from agent.subagents.child_run import _ChildRun
     from tools.computer_use.tool import _cua_permission_mode
@@ -573,7 +575,13 @@ def test_chat_yolo_does_not_cover_a_profile_routed_child(two_profiles, monkeypat
 
     session_token = set_current_session_key(session_key)
     try:
-        approval.enable_session_yolo(session_key)
+        if armed_by == "chat":
+            yolo.toggle_session_yolo(session_key, True)
+        else:
+            yolo.apply_launch_yolo(session_key)
+        if armed_by == "launch, off, on":
+            assert yolo.toggle_session_yolo(session_key) is False
+            assert yolo.toggle_session_yolo(session_key) is True
         assert approval.check_dangerous_command(command, "local")["approved"]
         run = _ChildRun(_Child(), _Parent(), 0, command, None, None)
         with patch("agent.subagents.child_run._create_isolated_worktree", return_value=None):

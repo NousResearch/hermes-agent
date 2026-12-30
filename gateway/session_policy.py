@@ -367,8 +367,9 @@ class LocalSessionPolicy:
 
     @property
     def yolo(self):
-        """`hermes chat --yolo`: this session's dangerous-command approvals are bypassed, exactly the
-        scope `/yolo` gives a messaging chat; never the process-wide HERMES_YOLO_MODE."""
+        """`hermes chat --yolo`: this session's dangerous-command approvals are bypassed, in the
+        scope `/yolo` gives a messaging chat plus its subagents routed to another profile
+        (``approval.launch_yolo``); never the process-wide HERMES_YOLO_MODE."""
         return json.loads(self.request_json).get('yolo', False)
 
     @property

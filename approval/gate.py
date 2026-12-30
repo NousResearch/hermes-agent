@@ -31,7 +31,7 @@ from hermes_cli.config_effective import _effective
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
-from approval import context as approval_context, preapproved
+from approval import context as approval_context, launch_yolo, preapproved
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
 from approval.boundary import card_boundary
 from approval.context import (
@@ -418,8 +418,8 @@ def clear_session(session_key: str) -> None:
         for key in list(_session_approved):
             if key == session_key or (isinstance(key, tuple) and key[0] == session_key):
                 _session_approved.pop(key, None)
-        _session_yolo.discard(session_key)
-        _launch_yolo_applied.discard(session_key)
+        for keys in (_session_yolo, _launch_yolo_applied, launch_yolo.sessions):
+            keys.discard(session_key)
         preapproved.disable(session_key)
         from approval.notify_lease import revoke_session_locked
         revoke_session_locked(session_key)
@@ -441,12 +441,12 @@ def clear_session(session_key: str) -> None:
 
 
 def is_session_yolo_enabled(session_key: str) -> bool:
-    """Return True when YOLO bypass is enabled for a specific session. Never inside a child routed to another
-    profile: like the parent's session grants, the chat's ``/yolo`` does not cover that profile's terminal."""
+    """Return True when YOLO bypass is enabled for a specific session. In a child routed to another profile only
+    a launch ``--yolo`` counts: like the parent's session grants, the chat's ``/yolo`` stays out of that profile."""
     if not session_key:
         return False
     with _lock:
-        return _session_grant_key(session_key) in _session_yolo
+        return (session_key if session_key in launch_yolo.sessions else _session_grant_key(session_key)) in _session_yolo
 
 
 def is_current_session_yolo_enabled() -> bool:

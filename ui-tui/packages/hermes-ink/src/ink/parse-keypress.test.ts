@@ -171,19 +171,23 @@ describe('parseMultipleKeypresses text control splitting', () => {
   })
 
   it('keeps the trailing CR of a paste whose reads keep arriving past the quiet window', () => {
-    // 'one\r', 'two', ' continued', ' again', ' end\r' 100 ms apart: the last break is older than
-    // BURST_END_QUIET_MS, but input never went quiet, so the trailing CR is still paste content.
+    // 'one\r', 'two', ' continued', ' again', ' end\r' delivered at relay
+    // speed (kernel/PTY chunking, <12 ms apart): the last break is older than
+    // BURST_END_QUIET_MS since the first, but input never went quiet, so the
+    // trailing CR is still paste content. Human-spaced trickle reads are not
+    // modeled: relay delivery is bursty, and reads at keystroke tempo are
+    // typed input (see the keystroke-sized block in the split-repro tests).
     let state = INITIAL_STATE
     const keys = []
 
     for (const [i, chunk] of ['one\r', 'two', ' continued', ' again', ' end\r'].entries()) {
-      const [parsed, next] = parseMultipleKeypresses(state, chunk, 1_000 + i * 100)
+      const [parsed, next] = parseMultipleKeypresses(state, chunk, 1_000 + i * 5)
 
       keys.push(...parsed)
       state = next
     }
 
-    const [flushed] = parseMultipleKeypresses(state, null, 1_400 + BURST_END_QUIET_MS)
+    const [flushed] = parseMultipleKeypresses(state, null, 1_020 + BURST_END_QUIET_MS)
 
     keys.push(...flushed)
     expect(keys.some(key => 'name' in key && key.name === 'return')).toBe(false)

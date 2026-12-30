@@ -17,5 +17,20 @@ export function resolveMainHermesHome(home: string): string {
 
   setSensitiveHermesHome(hermesHome)
 
+  // The resolved home must reach every child, not just this module. A GUI
+  // launch (Explorer, a shortcut) inherits Explorer's environment snapshot,
+  // which predates a HERMES_HOME set later in the user environment; the
+  // registry read above resolves the right home, but a child spawned with
+  // `{ ...process.env }` — notably the backend-resolution probes — would not
+  // see it. The store launcher then pins the platform default root
+  // (%LOCALAPPDATA%\hermes on Windows), finds no committed dependency
+  // environment there and exits 1, which the backend resolver reads as "no
+  // usable install" and answers with the first-run setup card instead of
+  // starting the healthy local install. An explicit HERMES_HOME already in the
+  // environment wins: never overwrite the launcher's own choice.
+  if (!process.env.HERMES_HOME) {
+    process.env.HERMES_HOME = hermesHome
+  }
+
   return hermesHome
 }

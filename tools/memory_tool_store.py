@@ -125,6 +125,7 @@ def _mask_credentials_once(text: str) -> str:
 
 
 _MASK_RE = re.compile(r"«redacted(?::\*{3}|[^»\s]*»)|\[REDACTED PRIVATE KEY\]|(?<!\*)\*{3}(?!\*)|[\w-]{6}\.\.\.[\w-]{4}")
+_WORD_RE = re.compile(r"(?:\[REDACTED PRIVATE KEY\]|\S)+")
 _MASK_LABEL_RE = re.compile(r"[\w.%-]*\W{0,3}$")
 
 
@@ -143,12 +144,13 @@ def _hidden_masks(entry: str) -> set[str]:
     return set() if shown == entry else set(_masks(shown) - _masks(entry))
 
 
-def _stars(text: str) -> int:
-    return sum(match[0] == "***" for match in _MASK_RE.finditer(text))
+def _masked_words(entries: set[str]) -> Counter[str]:
+    """Each mask-shaped piece in *entries* with the text around it up to a space, such as ``(***old***)``."""
+    return Counter(word for entry in entries for word in _WORD_RE.findall(entry) if _MASK_RE.search(word))
 
 
-def _starred_values(entries: set[str]) -> Counter[str]:
-    """The real values in *entries* that the model sees as ``***``, found by the text around each mask."""
+def _hidden_values(entries: set[str]) -> Counter[str]:
+    """The real values in *entries* that the model sees as a mask, found by the text around each mask."""
     values: Counter[str] = Counter()
     for entry in entries:
         shown = mask_credentials(entry)
@@ -158,22 +160,23 @@ def _starred_values(entries: set[str]) -> Counter[str]:
             text = shown[mask.end():following.start() if following else None]
             end = entry.find(text, at + 1) if following else len(entry) - len(text)
             value = entry[at:end if end > at else None]
-            if mask[0] == "***" != value:
+            if value != mask[0]:
                 values[value] += 1
             at += len(value) + len(text)
     return values
 
 
 def _lost_value(before: list[str], after: list[str]) -> bool:
-    """New stars appear and a value hidden as ``***`` is gone. While every such value is still there, stars are ordinary
-    text. Consolidation can move a value to a different label, in either operation order."""
+    """A hidden value is gone and the new text has a mask-shaped piece that the old text did not have, so it was copied
+    from what the model saw. While every value is still there, stars are ordinary text. Consolidation can move a value
+    to a different label, in either operation order."""
     removed, added = set(before) - set(after), set(after) - set(before)
-    if sum(map(_stars, added)) <= sum(map(_stars, removed)):
+    if not _masked_words(added) - _masked_words(removed):
         return False
-    old, new, still_hidden = "\n".join(before), "\n".join(after), _starred_values(added)
+    old, new, still_hidden = "\n".join(before), "\n".join(after), _hidden_values(added)
     # The count tells a dropped password from the same word elsewhere (``admin:admin@``).
     return any(still_hidden[value] < count and new.count(value) < old.count(value)
-               for value, count in _starred_values(removed).items())
+               for value, count in _hidden_values(removed).items())
 
 
 def _mask_error(new: str, old: str, hidden: set[str]) -> Optional[str]:

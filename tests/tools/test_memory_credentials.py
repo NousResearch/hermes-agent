@@ -301,6 +301,32 @@ def test_removing_one_of_two_saved_private_keys_leaves_no_change_note(store):
     assert not agent._memory_note
 
 
+LOGIN = f"https://user:{SECRET}@host.example/x"
+
+
+@pytest.mark.parametrize("entry,new", [
+    (f"Service {LOGIN} (***old***)", "Service host.example/x, password ***"),
+    (f"Rated *** hotel, login {LOGIN}", "Rated *** hotel, password ***"),
+    (f"Staging DB_PASSWORD={SECRET}, port 5432", "Staging DB password ***, port 5432"),
+    (f"Service {LOGIN}", "Service uses ***SSO***")])
+@pytest.mark.parametrize("route", ["patch", "remove and add"])
+def test_a_dropped_credential_leaves_no_new_mask_behind(store, entry, new, route):
+    for content in (entry, "Likes tea"):
+        assert store.add("memory", content)["success"]
+    shown = mask_credentials(entry)
+    operations = [{"action": "patch", "old_text": shown, "content": new}] if route == "patch" else [
+        {"action": "remove", "old_text": shown}, {"action": "add", "content": new}]
+    assert not _ask(store, *operations)["success"] and store._entries_for("memory") == [entry, "Likes tea"]
+
+
+def test_stars_the_note_already_had_stay_when_its_credential_is_dropped(store):
+    entry = f"Service {LOGIN} (***old***)"
+    assert store.add("memory", entry)["success"]
+    patch = {"action": "patch", "old_text": mask_credentials(entry), "content": "Service uses SSO (***old***)"}
+    assert _ask(store, patch)["success"]
+    assert store._entries_for("memory") == ["Service uses SSO (***old***)"]
+
+
 def _look_alikes(store, tmp_path, count, *others):
     """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
     entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]

@@ -1803,7 +1803,7 @@ def route_classified_error(
     (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
     still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
-    from agent.compaction.conversation_compression import conversation_history_after_compression
+    from agent.compaction.transcript_anchors import conversation_history_after_compression
     from agent.compaction.turn.admission import decision_session
     from agent.conversation_loop import _arm_fallback_restart
     from agent.model_metadata import estimate_request_tokens_rough

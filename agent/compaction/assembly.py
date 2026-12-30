@@ -422,9 +422,9 @@ class HandoffAndInflightMixin:
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
         from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
-        from agent.compaction.conversation_compression import _is_real_user_message
+        from agent.compaction.row_kinds import is_real_user_message
         for msg in reversed(messages):
-            if msg.get("role") != "user" or not _is_real_user_message(msg):
+            if msg.get("role") != "user" or not is_real_user_message(msg):
                 continue
             human_text = _turns.user_row_provenance(msg, for_task=True).human_text
             text = _redact_compaction_text(_typed_user_text(human_text).strip())
@@ -635,7 +635,7 @@ class HandoffAndInflightMixin:
         whose only user-role row is an inherited summary yields ``None`` and is
         never re-animated (#80622).
         """
-        from agent.compaction.conversation_compression import _is_real_user_message
+        from agent.compaction.row_kinds import is_real_user_message
 
         last_user_idx = -1
         # Find the newest user message that carries at least one image part. We anchor on image-bearing user
@@ -650,10 +650,10 @@ class HandoffAndInflightMixin:
         # the one the model is reasoning about, and drop every older one wherever it sits.
         for i in range(len(messages) - 1, -1, -1):
             msg = messages[i]
-            # _is_real_user_message also rejects metadata-flagged scaffolding
+            # is_real_user_message also rejects metadata-flagged scaffolding
             # (_todo_snapshot_synthetic, recovery nudges, ...) that
             # _is_actionable_user_turn cannot see.
-            if cls._is_actionable_user_turn(msg) and _is_real_user_message(msg):
+            if cls._is_actionable_user_turn(msg) and is_real_user_message(msg):
                 last_user_idx = i
                 break
             if cls._has_merged_inflight_replay(msg):
@@ -709,10 +709,8 @@ class HandoffAndInflightMixin:
             # No handoff was emitted — nothing reordered the instruction.
             return compressed
 
-        from agent.compaction.row_kinds import is_real_user_message
-
         for msg in compressed[carrier_idx + 1:]:
-            if self._is_real_user_turn(msg) and is_real_user_message(msg):
+            if self._is_real_user_turn(msg):
                 # A real request already follows the summary (a runtime nudge is not one).
                 return compressed
 
@@ -898,7 +896,7 @@ class HandoffAndInflightMixin:
             if role == "assistant":
                 if _closes_turn(msg):
                     return None
-            elif role == "user" and cls._is_real_user_turn(msg) and is_real_user_message(msg):
+            elif role == "user" and cls._is_real_user_turn(msg):
                 own = _request_units(cls._turn_request_text(msg))
                 units[:0] = own
                 sources.insert(0, msg)

@@ -39,14 +39,6 @@ try:
 except ImportError:
     TODO_INJECTION_FOOTER = "[End of preserved task list]"
 
-_SYNTHETIC_USER_PREFIXES = (
-    "[System: Your previous response was truncated", "[System: The previous response was cut off",
-    "[System: Your previous tool call",
-    "[IMPORTANT: Background process ",
-    HOOK_WAKE_PREFIX,
-)
-
-
 def _message_text(message: Any) -> str:
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):
@@ -70,22 +62,23 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 
 def is_user_role_scaffolding(message: dict) -> bool:
-    """A runtime row in the user role, delegating provenance and constituent projection to session_rules.turns."""
+    """A runtime row in the user role: its producer flag, a lone task-list snapshot, or what
+    ``session_rules.turns.user_row_provenance`` (the one owner of runtime text) calls synthetic."""
     if user_row_provenance is None:
+        # A cached pre-provenance ``session_rules.turns``: flags and the hook-wake marker it predates.
         if has_scaffolding_flag(message):
             return True
-        human_text = _message_text(message)
-    else:
-        verdict = user_row_provenance(message)
-        if verdict.is_synthetic and not verdict.is_summary:
-            return True
-        if verdict.has_merged_human or verdict.explicit_user:
-            return False
-        if has_scaffolding_flag(message):
-            return True
-        human_text = verdict.human_text
-    text = strip_leading_timestamp_prefixes(human_text.lstrip()).strip()
-    return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
+        text = strip_leading_timestamp_prefixes(_message_text(message).lstrip()).strip()
+        return text.startswith(HOOK_WAKE_PREFIX) or _TODO_HEADER_LINE.match(text) is not None
+    verdict = user_row_provenance(message)
+    if verdict.is_synthetic and not verdict.is_summary:
+        return True
+    if verdict.has_merged_human or verdict.explicit_user:
+        return False
+    if has_scaffolding_flag(message):
+        return True
+    text = strip_leading_timestamp_prefixes(verdict.human_text.lstrip()).strip()
+    return _TODO_HEADER_LINE.match(text) is not None
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such

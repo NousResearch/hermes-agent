@@ -242,6 +242,10 @@ _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB = (
 )
 # The dropped-tools variant interpolates tool names; matched by prefix.
 _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX = "[System: Your previous tool call "
+# Every other length-continuation nudge (the three above included) opens with one of these. Matched by
+# prefix, so a nudge carrying appended text or an older tail wording still reads as runtime scaffolding.
+_LENGTH_CONTINUATION_TRUNCATED_PREFIX = "[System: Your previous response was truncated"
+_LENGTH_CONTINUATION_CUT_OFF_PREFIX = "[System: The previous response was cut off"
 
 
 # Codex/Responses turns that returned only internal reasoning: a bare retry would be
@@ -584,11 +588,10 @@ def is_runtime_user_text(content: Any) -> bool:
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
         _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
-        _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
-        _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
-        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, _LENGTH_CONTINUATION_TRUNCATED_PREFIX,
+        _LENGTH_CONTINUATION_CUT_OFF_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
     ))
 
 
@@ -741,11 +744,10 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
 
 
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
-    """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
+    """Actionable user turn that is not synthetic scaffolding (runtime text or producer provenance).
 
-    Weaker than ``agent.compaction.conversation_compression._is_real_user_message``, which also rejects
-    metadata-flagged scaffolding this pair cannot see; use that one when the question is
-    "is this a genuine inbound user message".
+    Compaction asks ``agent.compaction.cut_plan.is_real_user_turn``, which also rejects the producer-flagged
+    rows (task-list snapshots, recovery nudges) whose flags live in ``agent.compaction._scaffolding``.
     """
     return _is_actionable_user_turn(message) and not _is_synthetic_compression_user_turn(message)
 

@@ -38,7 +38,8 @@ from agent.compaction.protocols import live_main_credential
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
-    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule,
+    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule, _caller_attempt_is_current,
+    _raise_if_stale_attempt,
 )
 from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
@@ -73,7 +74,7 @@ from agent.compaction.stubs import (
     tool_calls_by_result_index,
     unfinished_outcome,
 )
-from agent.compaction._scaffolding import is_user_role_scaffolding
+from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
@@ -589,8 +590,6 @@ def _looks_like_compaction_summary(msg: dict[str, Any], content: str) -> bool:
 
 def _salvage_reduce_todo_snapshot(out: list[dict[str, Any]]) -> None:
     """Last-resort shrink: drop the synthetic todo snapshot, keeping only a pruned-skill reload notice if present."""
-    from agent.compaction.conversation_compression import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
-
     for i in range(len(out) - 1, -1, -1):
         msg = out[i]
         if not isinstance(msg, dict) or not (msg.get("_todo_snapshot_synthetic") and msg.get("role") == "user"):
@@ -755,8 +754,6 @@ class SummaryDispatchMixin:
         if take_deterministic_summary_pin():
             # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
             # the fallback owns; unwind as a cancellation before any write lands.
-            from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
             _raise_if_stale_attempt(self)
             # Surfaces through the fallback summary's reason line and the host's one-shot user warning.
             self._last_summary_error = (
@@ -782,8 +779,6 @@ class SummaryDispatchMixin:
             # The caller's own generation rides a ContextVar because shared compressor attributes can
             # only name the current owner, never the caller's attempt. Working-attempt comparison (not
             # the entry generation) so a no-op claim does not suppress the owning attempt's rollback.
-            from agent.compaction.conversation_compression import _caller_attempt_is_current
-
             if _caller_attempt_is_current(self):
                 self._previous_summary = scan.previous_summary_before
                 self._summary_has_user_turn = scan.has_user_turn_before
@@ -1255,7 +1250,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         skill body are not the user's words, so they never fill the sample (``_typed_user_text``)."""
         for message in reversed(messages):
             # The summary input's own test: notices, background results, nudges and snapshots are not the user.
-            if not (self._is_real_user_turn(message) and not is_user_role_scaffolding(message)):
+            if not self._is_real_user_turn(message):
                 continue
             typed = typed_ask_text(message) or _typed_user_text(_turns._content_text_for_contains(message.get("content")))
             if typed.strip():
@@ -1310,7 +1305,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # Typed rows (async-delegation results, notices; not /steer) and flagged nudges are not user input.
             typed_turns = typed_summary_messages(
                 turns_to_summarize, records, slices,
-                lambda m: self._is_real_user_turn(m) and not is_user_role_scaffolding(m),
+                self._is_real_user_turn,
                 self._render_tool_args_for_summary, recovery_hint=searchable,
             )
             content_to_summarize = TYPED_TURNS_POINTER
@@ -1351,8 +1346,6 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # candidate itself is discarded downstream by the working-attempt check; bail here so the
             # attribute writes never land. Entry-generation claims (lock sit-outs) do not count; the
             # working marker is the ownership boundary for summary state.
-            from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
             _raise_if_stale_attempt(self)
             self._record_summary_success(summary)
             return self._with_summary_prefix(summary)
@@ -1544,8 +1537,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Classify a summary-call failure; retry once on the main model (returning its result) or arm a cooldown (None)."""
         # A detached stale attempt must not arm a failure cooldown or stamp error state the fallback
         # attempt owns; unwind as a cancellation so none of the shared-state writes below can land.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
         _raise_if_stale_attempt(self)
         # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
         self._last_summary_server_failure = False

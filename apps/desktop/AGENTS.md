@@ -93,11 +93,10 @@ percent-escapes (`electron/oauth-partition.ts`).
 
 ## Guest content never opens anything by itself
 
-Artifact iframes and the preview `<webview>` never drive the OS browser on their own
-(GHSA-9f4c-93c8-jc8g): `setWindowOpenHandler` denies everything, the webview has no `allowpopups`,
-and a guest `target="_blank"` link reaches `hermes:openExternal` only through the
-`persist:hermes-preview` guest preload's trusted-click bridge, `http:`/`https:` only. Widening the
-partition key, the trusted-click gate or the scheme set reopens the advisory.
+Untrusted content opens nothing without the user's own press (GHSA-9f4c-93c8-jc8g): app windows and
+artifact iframes deny every `window.open`; `electron/preview-guest-popups.ts` admits one `http(s)`
+opening per real press on an in-app Browser page, for the frame pressed (`preview-guest-gesture.ts`).
+Trusting anything a page can set, or widening the guest or scheme set, reopens the advisory.
 
 ## Compatibility without carrying the past forever
 

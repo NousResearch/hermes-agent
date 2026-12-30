@@ -808,6 +808,8 @@ declare global {
         } | null
       ) => void
       onClosePreviewRequested?: (callback: () => void) => () => void
+      /** A page in the in-app Browser opened a new tab (electron/preview-guest-popups.ts). */
+      onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
       onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void

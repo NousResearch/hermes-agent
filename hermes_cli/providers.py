@@ -668,25 +668,34 @@ def _llamacpp_pdef() -> Optional[ProviderDef]:
                        base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")
 
 
+def managed_local_identity(provider: str, base_url: str) -> str:
+    """*provider*, or ``llamacpp`` for a bare ``custom`` route on the managed server's own address. A chat on that
+    server reports the generic ``custom``; read by name, that is the user's ``providers.custom`` entry, so a
+    model typed in the chat went to that endpoint."""
+    if (provider or "").strip().lower() != "custom" or not base_url:
+        return provider
+    from hermes_cli.runtime_provider_custom import _endpoint_identity
+    return LLAMACPP_PROVIDER_ID if _endpoint_identity(base_url) == LLAMACPP_PROVIDER_ID else provider
+
+
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
-    """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
-    (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
-    managed llamacpp -> models.dev directly. User-defined ``providers.<name>`` is tried FIRST on
-    the raw (pre-alias) name: a configured ``providers.openai`` pointing at api.openai.com must not
-    be hijacked by the legacy "openai" -> "openrouter" alias."""
+    """Full resolution chain: user ``providers.<raw name>`` -> llamacpp aliases (a ``custom_providers``
+    entry of that name, else the managed server, and nothing after) -> lossy-alias registry id ->
+    built-in (models.dev + overlays) -> user providers (canonical, then raw) -> ``custom_providers`` ->
+    models.dev directly. User-defined ``providers.<name>`` is tried FIRST on the raw (pre-alias) name:
+    a configured ``providers.openai`` pointing at api.openai.com must not be hijacked by the legacy
+    "openai" -> "openrouter" alias."""
     canonical = normalize_provider(name)
     raw = name.strip().lower()
     if user_providers:
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
-    if raw in LLAMACPP_ALIASES and resolve_custom_provider(name, custom_providers) is None:
-        # "llamacpp" is lossily aliased to "custom" for legacy configs, but when the managed local runtime
-        # is available the alias must reach it rather than an unrelated ``providers.custom`` entry (#173185).
-        local_pdef = _llamacpp_pdef()
-        if local_pdef is not None:
-            return local_pdef
+    if raw in LLAMACPP_ALIASES:
+        # The alias table folds these into "custom" for legacy configs. They mean the local server Hermes runs, or
+        # an entry the user gave that very name: never ``providers.custom``, which would receive the chat (#173185).
+        return resolve_custom_provider(name, custom_providers) or _llamacpp_pdef()
     if canonical != raw:
         pdef = _lossy_alias_registry_pdef(raw, canonical)
         if pdef is not None:
@@ -706,10 +715,6 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
     custom_pdef = resolve_custom_provider(name, custom_providers)
     if custom_pdef is not None:
         return custom_pdef
-    if raw in LLAMACPP_ALIASES:
-        pdef = _llamacpp_pdef()
-        if pdef is not None:
-            return pdef
     try:
         mdev_info = _models_dev_info(canonical)
         if mdev_info is not None:

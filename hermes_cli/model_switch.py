@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
-    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
+    LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label, managed_local_identity,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
 from agent.models_dev import (
@@ -1805,10 +1805,10 @@ def switch_model(
     ``user_providers`` / ``custom_providers`` are config.yaml's ``providers:`` dict and list. A model
     they name needs no check with its endpoint, unless not ``trust_config`` (that endpoint is being saved)."""
     st = _Switch(
-        raw_input=raw_input, current_provider=current_provider, current_model=current_model,
-        current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
+        raw_input=raw_input, current_provider=(current := managed_local_identity(current_provider, current_base_url)),
+        current_model=current_model, current_base_url=current_base_url, current_api_key=current_api_key, is_global=is_global,
         explicit_provider=explicit_provider, user_providers=user_providers, custom_providers=custom_providers,
-        new_model=raw_input.strip(), target_provider=current_provider, trust_config=trust_config)
+        new_model=raw_input.strip(), target_provider=current, trust_config=trust_config)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
     for step in (route, _resolve_switch_credentials, _validate_switch):
         fail = step(st)

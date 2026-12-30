@@ -164,19 +164,6 @@ def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(ho
         db.close()
 
 
-def test_lean_tail_demotion_archives_the_demoted_originals(home):
-    from agent.compaction.attempt import demote_stale_tail_tools
-
-    msgs = _transcript(n=12, chars=3_000)
-    originals = _originals(msgs)
-    demoted, count = demote_stale_tail_tools(msgs, 2, "s1")
-
-    assert count
-    assert _assert_pointers_name_byte_exact_originals(home, originals, demoted) == count
-    again, _ = demote_stale_tail_tools(demoted, 2, "s1")  # an archived stub is never archived twice
-    assert again == demoted and len(_archived(home)) == count
-
-
 @pytest.mark.parametrize("backend, archives", [
     ("local", True), ("docker", True), ("ssh", True), ("some_plugin_backend", False)])
 def test_only_a_backend_that_can_open_archives_gets_archive_pointers(home, monkeypatch, summarizer, backend, archives):

@@ -1,0 +1,19 @@
+name: lightning-enable
+repo: https://github.com/refined-element/lightning-enable-skills
+sha: 7e5b5a40d28c96ef0100dd64cf9c7ec437bc1eda
+subdir: hermes-plugin
+title: Lightning Enable
+description: "Let your agent pay for L402 APIs and Lightning invoices from a wallet you connect, within a budget you set, and sell its own APIs over L402. Bundles the Lightning Enable MCP server (pinned lightning-enable-mcp==2.7.1 over uvx stdio) and 15 skills for wallet setup, paying and discovering L402 APIs, selling an API and agent-to-agent commerce on Nostr. Portable Agent Plugins v1 package (mcp.json + skills/); needs uv on PATH. Disclosure — published by Refined Element Consulting LLC, which runs the paid Lightning Enable service these skills use. It can spend real bitcoin from the wallet you connect. Hermes asks before each server tool unless you choose \"always\"; the bundled scripts follow Hermes's separate terminal approval rules. It downloads lightning-enable-mcp 2.7.1 from PyPI, contacts api.lightningenable.com, your wallet provider, the endpoints you pay and public price feeds, and keeps its budget, wallet settings, keys and receipts in ~/.lightning-enable/. If you agree to reuse your spending wallet for receiving, its connection credential is stored by Lightning Enable, which can then use that wallet outside the local budget."
+maintainer: refined-element
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/refined-element/lightning-enable-skills/tree/7e5b5a40d28c96ef0100dd64cf9c7ec437bc1eda/hermes-plugin
+version: "1.0.0"
+image: https://raw.githubusercontent.com/refined-element/lightning-enable-skills/7e5b5a40d28c96ef0100dd64cf9c7ec437bc1eda/assets/hermes-banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.session_context import set_session_vars
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 
 
 @pytest.fixture(autouse=True)
@@ -75,7 +75,7 @@ def _fake_parent():
 
 
 def _patch_delegate(monkeypatch):
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
 
     fake_child = MagicMock()
     fake_child._delegate_role = "leaf"
@@ -104,7 +104,7 @@ def _patch_delegate(monkeypatch):
 
     monkeypatch.setattr(dt, "_build_child_agent", clobbering_build_child)
     monkeypatch.setattr(dt, "_run_single_child", fast_child)
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *a, **k: creds)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: creds)
     return dt
 
 

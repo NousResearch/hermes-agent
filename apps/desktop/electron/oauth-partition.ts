@@ -25,8 +25,9 @@
  *   - The registry PRIMARY and the v1 single-connection remote stay on the
  *     LEGACY shared partition, so existing signed-in users are not signed out
  *     by the upgrade.
- *   - `cloud` entries stay on the legacy partition: the silent per-agent
- *     cascade deliberately shares one jar with the Nous Portal session.
+ *   - `cloud` entries stay on the legacy partition. Hermes Cloud agents
+ *     authenticate with exchanged bearer tokens (no portal cookies); the
+ *     legacy jar only matters for cookies an older build left behind.
  *   - Token-auth remotes, portal URLs, and anything unmatched or malformed
  *     fall back to the legacy partition (cookie-free flows are unaffected).
  *   - Login flows may name the connection explicitly (`connectionId`): the
@@ -126,6 +127,11 @@ function sanitizePartitionComponent(id: string): string {
   return encodeURIComponent(id).replace(/%/g, '_')
 }
 
+/** The private jar connection `id` rides while it is a non-primary cookie-auth remote. */
+export function connectionOauthPartition(id: string): string {
+  return `${CONNECTION_PARTITION_PREFIX}${sanitizePartitionComponent(id)}`
+}
+
 /** Read one property off an untrusted registry entry (parsed JSON) without a cast. */
 function entryField(entry: unknown, key: string): unknown {
   if (!entry || typeof entry !== 'object' || !(key in entry)) {
@@ -133,6 +139,131 @@ function entryField(entry: unknown, key: string): unknown {
   }
 
   return Object.getOwnPropertyDescriptor(entry, key)?.value
+}
+
+export interface OauthJarToClear {
+  partition: string
+  url: string
+  /** 'all': the jar is the connection's own; 'host': shared legacy jar, only cookies set for this host. */
+  scope: 'all' | 'host'
+}
+
+const hostOf = (raw: unknown): string => {
+  try {
+    return typeof raw === 'string' ? new URL(raw.trim()).hostname.toLowerCase() : ''
+  } catch {
+    return ''
+  }
+}
+
+/** True when `entry` keeps cookies in the legacy shared jar under `registry`. */
+function ridesLegacyJar(entry: unknown, registry: PartitionRegistrySnapshot, v1RemoteUrl: unknown): boolean {
+  const kind = entryField(entry, 'kind')
+
+  if (kind === 'cloud') {
+    return true
+  }
+
+  return (
+    kind === 'remote' &&
+    entryField(entry, 'authMode') === 'oauth' &&
+    resolveOauthPartition(entryField(entry, 'url'), { registry, v1RemoteUrl }) === LEGACY_OAUTH_PARTITION
+  )
+}
+
+/**
+ * True when something other than the gateway at `url` could own this host's
+ * cookies in the legacy shared jar. Chromium scopes cookies by host, not port,
+ * so a cookie there does not say which of them set it. The other owners:
+ *   - a saved connection on that host that rides the legacy jar (the primary
+ *     or v1 remote, with cookie auth) or a Cloud entry;
+ *   - a `sharedUrls` address on that host: the Portal, connection.json's routes.
+ * Removal names its own connection by `exceptId` and its exact URL. A request
+ * has no id: the saved address `url` is at or under is that gateway itself.
+ * When it is under two different saved addresses (one gateway under a path of
+ * another), no one address names it, and the host counts as shared.
+ */
+export function legacyJarHostShared(
+  url: unknown,
+  registry: PartitionRegistrySnapshot | null | undefined,
+  opts: { exceptId?: string; v1RemoteUrl?: unknown; sharedUrls?: unknown[] } = {}
+): boolean {
+  const host = hostOf(url)
+  const own = normalizeForMatch(url)
+  const byId = opts.exceptId !== undefined
+  const saved = registry && Array.isArray(registry.connections) ? registry : { connections: [] }
+
+  const under = (other: unknown) => {
+    const base = normalizeForMatch(other)
+
+    return !!own && !!base && matchesBase(own, base)
+  }
+
+  if (!byId) {
+    const legacyOwners = (saved.connections as unknown[])
+      .filter(c => ridesLegacyJar(c, saved, opts.v1RemoteUrl))
+      .map(c => entryField(c, 'url'))
+
+    const selves = new Set([...legacyOwners, ...(opts.sharedUrls ?? [])].filter(under).map(normalizeForMatch))
+
+    if (selves.size > 1) {
+      return true
+    }
+  }
+
+  return (
+    (saved.connections as unknown[]).some(
+      c =>
+        !(byId ? entryField(c, 'id') === opts.exceptId : under(entryField(c, 'url'))) &&
+        hostOf(entryField(c, 'url')) === host &&
+        ridesLegacyJar(c, saved, opts.v1RemoteUrl)
+    ) ||
+    (opts.sharedUrls ?? []).some(
+      other => hostOf(other) === host && !(byId ? normalizeForMatch(other) === own : under(other))
+    )
+  )
+}
+
+/**
+ * The cookie jars to clear when cookie-auth remote `id` is removed: `before` is
+ * the list holding it, `after` the list without it. A connection changes jars
+ * over its life (its own jar while secondary, the legacy shared jar while primary),
+ * so clearing only the jar it rides NOW leaves the other one signed in, and a
+ * re-add with the recycled id (or a later primary at that URL) inherits it (#98242).
+ *
+ * Its own jar holds nothing else and is cleared whole. The legacy jar is shared
+ * (Cloud, the Portal, the primary), and Chromium scopes cookies by host, not port:
+ * only this host's cookies go, and only when nothing that stays (a gateway on the
+ * same host riding the legacy jar, Cloud, the Portal, connection.json's route at
+ * another URL on that host) could own them. `sharedUrls` names those outside URLs.
+ */
+export function oauthJarsToClearOnRemoval(
+  id: string,
+  before: PartitionRegistrySnapshot | null | undefined,
+  after: PartitionRegistrySnapshot | null | undefined,
+  opts: { v1RemoteUrl?: unknown; sharedUrls?: unknown[] } = {}
+): OauthJarToClear[] {
+  const connections = before && Array.isArray(before.connections) ? before.connections : []
+  const entry = connections.find(c => c && typeof c === 'object' && entryField(c, 'id') === id)
+  const url = entryField(entry, 'url')
+
+  if (entryField(entry, 'kind') !== 'remote' || entryField(entry, 'authMode') !== 'oauth' || typeof url !== 'string') {
+    return []
+  }
+
+  const host = hostOf(url)
+
+  if (!host) {
+    return []
+  }
+
+  const jars: OauthJarToClear[] = [{ partition: connectionOauthPartition(id), url, scope: 'all' }]
+
+  if (!legacyJarHostShared(url, after, { ...opts, exceptId: id })) {
+    jars.push({ partition: LEGACY_OAUTH_PARTITION, url, scope: 'host' })
+  }
+
+  return jars
 }
 
 /**
@@ -182,7 +313,7 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
       const pendingAuthMode = typeof opts.pendingAuthMode === 'string' ? opts.pendingAuthMode : ''
 
       return pendingKind === 'remote' && pendingAuthMode === 'oauth' && !(v1Norm && requestNorm === v1Norm)
-        ? `${CONNECTION_PARTITION_PREFIX}${sanitizePartitionComponent(wantedId)}`
+        ? connectionOauthPartition(wantedId)
         : LEGACY_OAUTH_PARTITION
     }
 
@@ -195,7 +326,7 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
       ownBaseNorm &&
       !(v1Norm && ownBaseNorm === v1Norm)
     ) {
-      return `${CONNECTION_PARTITION_PREFIX}${sanitizePartitionComponent(wantedId)}`
+      return connectionOauthPartition(wantedId)
     }
 
     return LEGACY_OAUTH_PARTITION
@@ -244,5 +375,5 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
     return LEGACY_OAUTH_PARTITION
   }
 
-  return `${CONNECTION_PARTITION_PREFIX}${sanitizePartitionComponent(best.id)}`
+  return connectionOauthPartition(best.id)
 }

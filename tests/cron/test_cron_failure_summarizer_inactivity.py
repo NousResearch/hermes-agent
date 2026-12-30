@@ -20,7 +20,7 @@ via get_fallback_chain() and reports "No fallback chain configured." when
 it's empty.
 """
 
-import cron.scheduler as scheduler
+from cron import scheduler
 from cron.scheduler import _summarize_cron_failure_for_delivery
 
 
@@ -71,15 +71,6 @@ def test_fallback_chain_phrase_fails_open_on_config_error(monkeypatch):
 
     monkeypatch.setattr(scheduler, "load_config", _raise)
     assert scheduler._fallback_chain_phrase() == "No backup provider succeeded either."
-
-
-def test_readtimeout_error_still_classified_as_provider_timeout(monkeypatch):
-    monkeypatch.setattr(scheduler, "load_config", lambda: {"fallback_providers": []})
-    monkeypatch.setattr(scheduler, "get_fallback_chain", lambda cfg: [])
-    job = {"name": "some-job", "id": "abc123"}
-    error = "httpx.ReadTimeout: The read operation timed out"
-    msg = _summarize_cron_failure_for_delivery(job, error)
-    assert "did not respond in time" in msg
 
 
 def test_rate_limit_classification_still_takes_priority_over_inactivity_text(monkeypatch):

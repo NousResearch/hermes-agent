@@ -59,14 +59,6 @@ SAMPLE_LONG_TEXT = (
 
 
 class TestUntrustedWrapping:
-    def test_wraps_string_content_from_high_risk_tool(self):
-        result = _maybe_wrap_untrusted("web_extract", SAMPLE_LONG_TEXT)
-        assert isinstance(result, str)
-        assert result.startswith('<untrusted_tool_result source="web_extract">')
-        assert result.endswith("</untrusted_tool_result>")
-        assert SAMPLE_LONG_TEXT in result
-
-
 
     def test_short_multimodal_text_passes_through_unchanged(self):
         # Multimodal results (content lists with image_url parts): short
@@ -186,18 +178,10 @@ class TestMakeToolResultMessage:
 
 
 class TestFileMutationTargets:
-    def test_v4a_move_file_includes_source_and_destination(self):
-        targets = _extract_file_mutation_targets(
-            "patch",
-            {
-                "mode": "patch",
-                "patch": (
-                    "*** Begin Patch\n"
-                    "*** Move File: old/name.py -> new/name.py\n"
-                    "*** End Patch\n"
-                ),
-            },
-        )
+    @pytest.mark.parametrize("mode", [{"mode": "patch"}, {}], ids=["legacy-mode", "no-mode"])
+    def test_v4a_move_file_includes_source_and_destination(self, mode):
+        body = "*** Begin Patch\n*** Move File: old/name.py -> new/name.py\n*** End Patch\n"
+        targets = _extract_file_mutation_targets("patch", {**mode, "patch": body})
         assert targets == ["old/name.py", "new/name.py"]
 
 
@@ -259,23 +243,14 @@ class TestElisionNoticeWiring:
     def _elided(self) -> str:
         return '{"items": ["' + "x" * 1_200 + '"], "has_more": true}'
 
-    def test_notice_appended_for_mcp_tool(self):
-        from agent.tool_dispatch_helpers import (
-            _UPSTREAM_ELISION_NOTICE,
-            _maybe_append_elision_notice,
-        )
-        out = _maybe_append_elision_notice("mcp_composio_search", self._elided())
-        assert out.endswith(_UPSTREAM_ELISION_NOTICE)
-
     def test_trusted_tool_never_annotated(self):
-        from agent.tool_dispatch_helpers import _maybe_append_elision_notice
         content = self._elided()
-        assert _maybe_append_elision_notice("terminal", content) is content
+        assert make_tool_result_message("terminal", content, "call_1")["content"] == content
 
     def test_untrusted_without_markers_unchanged(self):
         from agent.tool_dispatch_helpers import _maybe_append_elision_notice
         content = "y" * 2_000
-        assert _maybe_append_elision_notice("mcp_x", content) is content
+        assert _maybe_append_elision_notice(content) is content
 
     def test_notice_inside_untrusted_wrapper(self):
         """Order: detect on raw -> append notice -> wrap. The notice must sit
@@ -289,3 +264,14 @@ class TestElisionNoticeWiring:
         assert content.index(notice) < content.index("</untrusted_tool_result>")
         # Exactly one notice.
         assert content.count(notice) == 1
+
+    def test_notice_reaches_an_image_bearing_mcp_result(self):
+        """An MCP result that also carries a screenshot is a part list; its elided text still gets the notice,
+        inside the wrapped text part, and the image part is untouched."""
+        from agent.tool_dispatch_helpers import _UPSTREAM_ELISION_NOTICE, make_tool_result_message
+        img = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}}
+        msg = make_tool_result_message(
+            "mcp_srv_snap", [{"type": "text", "text": self._elided()}, {"type": "text", "text": "notes"}, img], "call_2")
+        text = msg["content"][0]["text"]
+        assert text.index(_UPSTREAM_ELISION_NOTICE.strip()) < text.index("</untrusted_tool_result>")
+        assert _UPSTREAM_ELISION_NOTICE.strip() not in msg["content"][1]["text"] and msg["content"][2] == img

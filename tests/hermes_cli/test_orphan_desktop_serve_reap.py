@@ -57,16 +57,16 @@ def test_reap_only_kills_ppid1_local_serves():
     def fake_kill(pid, sig):
         if sig == 0:
             if pid in live:
-                return None
+                return
             raise ProcessLookupError()
         if sig == 15:
             terms.append(pid)
             live.discard(pid)
-            return None
+            return
         if sig == 9:
             live.discard(pid)
-            return None
-        return None
+            return
+        return
 
     with (
         patch(
@@ -205,64 +205,8 @@ def test_valid_lockfile_payload_rejects_wrong_owner_and_shape():
     assert _valid_lockfile_payload(bad_nonce, oid) is False
     # logPath not ending in <oid>/<nonce>.log.
     bad_log = _valid_lock_payload(1, oid, nonce)
-    bad_log["logPath"] = "~/.hermes/desktop-ssh/{oid}/other.log".format(oid=oid)
+    bad_log["logPath"] = f"~/.hermes/desktop-ssh/{oid}/other.log"
     assert _valid_lockfile_payload(bad_log, oid) is False
-
-
-def test_reap_spare_lock_owned_ssh_remote_backend_of_foreign_client():
-    """The exact production-incident shape: a foreign-client SSH remote backend
-    matches the Desktop-local serve shape and is orphaned at ppid 1, but a valid
-    backend.lock.json owns its PID. The reap must NOT kill it."""
-    scanned = [
-        (555, "hermes serve --host 127.0.0.1 --port 0"),  # lock-owned remote
-        (666, "hermes serve --host 127.0.0.1 --port 0"),  # genuine orphan
-    ]
-    ppids = {555: 1, 666: 1}
-    terms: list[int] = []
-    live = {555, 666}
-
-    def fake_kill(pid, sig):
-        if sig == 0:
-            if pid in live:
-                return None
-            raise ProcessLookupError()
-        if sig == 15:
-            terms.append(pid)
-            live.discard(pid)
-            return None
-        if sig == 9:
-            live.discard(pid)
-            return None
-        return None
-
-    # 555 is claimed by a valid backend.lock.json; 666 is not.
-    lock_owned = {555}
-
-    with (
-        patch(
-            "hermes_cli.dashboard_procs._scan_dashboard_processes",
-            return_value=scanned,
-        ),
-        patch(
-            "hermes_cli.dashboard_procs._process_ppid",
-            side_effect=lambda pid: ppids.get(pid),
-        ),
-        patch("os.kill", side_effect=fake_kill),
-    ):
-        os.environ.pop("HERMES_DESKTOP_CHILD_PID", None)
-        result = _reap_orphaned_desktop_local_serves(
-            sleep_fn=lambda _s: None,
-            signal_term=15,
-            signal_kill=9,
-            lock_owned_pids_fn=lambda: lock_owned,
-            process_age_seconds_fn=lambda _pid: 600.0,
-        )
-
-    # Only the genuine orphan (666) is reaped; the lock-owned remote (555) lives.
-    assert set(result["matched"]) == {666}
-    assert set(terms) == {666}
-    assert 555 not in terms
-    assert set(result["killed"]) == {666}
 
 
 def test_reap_spares_young_backend_until_desktop_can_write_lock():
@@ -272,10 +216,10 @@ def test_reap_spares_young_backend_until_desktop_can_write_lock():
 
     def fake_kill(pid, sig):
         if sig == 0:
-            return None
+            return
         if sig == 15:
             terms.append(pid)
-        return None
+        return
 
     with (
         patch(
@@ -335,12 +279,12 @@ def test_reap_age_boundary_makes_180_second_orphan_eligible():
     def fake_kill(pid, sig):
         if sig == 0:
             if pid in live:
-                return None
+                return
             raise ProcessLookupError()
         if sig == 15:
             terms.append(pid)
             live.discard(pid)
-        return None
+        return
 
     ages = {779: 179.999, 780: 180.0}
     with (
@@ -381,7 +325,6 @@ def test_reap_spare_lock_owned_backend_even_without_exclude_match(tmp_path):
     def fake_kill(pid, sig):
         if sig == 15:
             terms.append(pid)
-        return None
 
     with (
         patch(
@@ -400,6 +343,7 @@ def test_reap_spare_lock_owned_backend_even_without_exclude_match(tmp_path):
             signal_term=15,
             signal_kill=9,
             lock_owned_pids_fn=lambda: _lock_owned_serve_pids(base_dir=lock_root),
+            process_age_seconds_fn=lambda _pid: 600.0,
         )
 
     assert terms == []

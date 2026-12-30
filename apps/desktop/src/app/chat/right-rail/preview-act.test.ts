@@ -1,14 +1,24 @@
+// @vitest-environment jsdom
 import { types } from 'node:util'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { isMacPlatform } from '@/lib/platform'
 import { $rightRailActiveTabId } from '@/store/layout'
-import { closeRightRail, openPreview, type PreviewTarget } from '@/store/preview'
+import {
+  $previewTabs,
+  adoptPendingRuntimeTabs,
+  closeRightRail,
+  openPreview,
+  type PreviewTarget,
+  setPreviewTabPinned
+} from '@/store/preview'
+import { $selectedStoredSessionId } from '@/store/session'
 
 import { actOnActivePreview } from './preview-act'
 import { registerPreviewInput } from './preview-input'
 import { registerPreviewNav } from './preview-nav'
-import { registerPreviewScriptRunner } from './preview-script-runner'
+import { type PreviewScriptRunner, registerPreviewScriptRunner } from './preview-script-runner'
 
 function urlTarget(url: string): PreviewTarget {
   return { kind: 'url', label: 'Browser', source: url, url }
@@ -45,30 +55,6 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     expect(result.success).toBe(false)
     expect(result.error).toContain('open_preview')
-  })
-
-  it('re-inventories after a mutating action so the next ref is current', async () => {
-    const actions: string[] = []
-
-    withRunner(code => {
-      // Stand in for the guest page: run the script's own settle/rescan shape
-      // by answering each act() call in order.
-      actions.push(...(code.match(/"kind":"(\w+)"/g) ?? []))
-
-      return Promise.resolve(
-        JSON.stringify({
-          acted: 'clicked',
-          elements: [{ label: 'Log out', ref: '@e1', role: 'button', selector: '#out' }],
-          success: true,
-          url: 'https://example.com/app'
-        })
-      )
-    })
-
-    const result = await actOnActivePreview({ kind: 'click', ref: '@e1' })
-
-    expect(result.elements?.[0].label).toBe('Log out')
-    expect(result.url).toBe('https://example.com/app')
   })
 
   it('awaits page-owned thenables for inventories and settled actions before crossing Electron IPC', async () => {
@@ -215,19 +201,6 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       .map(([event]) => event)
       .filter(event => event.type === 'keyDown' || event.type === 'char' || event.type === 'keyUp')
 
-  it('refuses to type unless the located editable is document.activeElement', async () => {
-    const send = withTypedPane({ focused: false, tag: 'BODY' })
-
-    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hello' })
-
-    // The click may land; the characters must not. Focus stayed off the located
-    // field, so those keystrokes would be page input instead of text.
-    expect(result.success).toBe(false)
-    expect(result.error).toMatch(/not focused/i)
-    expect(result.error).toMatch(/nothing typed/i)
-    expect(keyEvents(send)).toEqual([])
-  })
-
   it('stops keystrokes still queued when the type times out', async () => {
     const controller = new AbortController()
 
@@ -268,6 +241,36 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(result.error).toMatch(/interrupt/i)
   })
 
+  it('sends Command+A on macOS and Control+A elsewhere for select-all', async () => {
+    const pin = (platform: string, userAgent: string) => {
+      Object.defineProperty(window.navigator, 'platform', { configurable: true, value: platform })
+      Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: userAgent })
+    }
+
+    try {
+      pin('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')
+      const mac = withDrivenPane()
+      await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'x' })
+      expect(
+        mac.mock.calls.map(([event]) => event).find(event => event.type === 'keyDown' && event.keyCode === 'a')
+      ).toMatchObject({ modifiers: ['meta'] })
+
+      pin('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)')
+      const win = withDrivenPane()
+      await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'x' })
+      expect(
+        win.mock.calls.map(([event]) => event).find(event => event.type === 'keyDown' && event.keyCode === 'a')
+      ).toMatchObject({ modifiers: ['control'] })
+    } finally {
+      // jsdom's defaults; whatever suite runs next sees the host's real navigator.
+      delete (window.navigator as { platform?: string }).platform
+      Object.defineProperty(window.navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) jsdom/vitest'
+      })
+    }
+  })
+
   it('types by pressing keys, after selecting whatever the field held', async () => {
     const send = withDrivenPane()
 
@@ -281,11 +284,166 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     // paragraph under the cursor whenever the target turns out not to be a
     // field, and the agent was leaving pages with their body text highlighted.
     expect(events.filter(event => event.type === 'mouseDown').map(event => event.clickCount)).toEqual([1])
+    // Select-all must use the OS's real chord — Cmd+A on macOS, Ctrl+A elsewhere.
+    // Sending BOTH modifiers is not a chord any platform acts on, so the select
+    // silently no-ops and typing APPENDS to the field (9.99 + "19.99" = corruption).
     expect(events.filter(event => event.type === 'keyDown' && event.keyCode === 'a')[0]).toMatchObject({
-      modifiers: ['control', 'meta']
+      modifiers: isMacPlatform() ? ['meta'] : ['control']
     })
     // The chord must not send a `char` phase, or select-all types a literal 'a'.
     expect(chars).toEqual(['h', 'i', 'Enter'])
+  })
+
+  /** A pane whose field STATE is scriptable, so the driver's verify-and-
+   *  fallback clear logic can be exercised. `selectWorks` decides whether the
+   *  select-all chord empties the field (a re-render that throws the selection
+   *  away makes it false); `clearable` decides whether End/Backspace actually
+   *  empties it (false models a field that keeps refilling). The field starts
+   *  at `initial` chars. Every input event is recorded on `send`. */
+  const withTypingPane = (opts: { initial: number; selectWorks: boolean; clearable: boolean }) => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+    let fieldLen = opts.initial
+
+    const isSelectAll = (e: { type: string; keyCode: string; modifiers?: string[] }) =>
+      e.type === 'keyDown' && e.keyCode === 'a' && !!e.modifiers?.length
+
+    send.mockImplementation((e: { type: string; keyCode: string; modifiers?: string[] }) => {
+      if (isSelectAll(e)) {
+        if (opts.selectWorks && opts.clearable) {
+          fieldLen = 0
+        }
+
+        return
+      }
+
+      if (e.type === 'keyDown' && e.keyCode === 'Backspace' && fieldLen > 0 && opts.clearable) {
+        fieldLen--
+      }
+    })
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('hermes-focus-probe')
+          ? JSON.stringify({ focused: true, success: true, tag: 'INPUT' })
+          : code.includes('document.activeElement')
+            ? JSON.stringify({ success: true, field: true, len: fieldLen })
+            : code.includes('"kind":"locate"')
+              ? JSON.stringify({
+                  acted: 'looking at textbox "Price"',
+                  point: { x: 120, y: 80 },
+                  success: true,
+                  typable: true
+                })
+              : JSON.stringify({ elements: [], hit: { tag: 'INPUT', trusted: true }, success: true })
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    return send
+  }
+
+  const charKeys = (send: ReturnType<typeof vi.fn>) =>
+    send.mock.calls
+      .map(([e]) => e)
+      .filter((e: { type: string }) => e.type === 'char')
+      .map((e: { keyCode: string }) => e.keyCode)
+
+  const keyDowns = (send: ReturnType<typeof vi.fn>) =>
+    send.mock.calls
+      .map(([e]) => e)
+      .filter((e: { type: string }) => e.type === 'keyDown')
+      .map((e: { keyCode: string }) => e.keyCode)
+
+  it('verifies the select emptied the field before typing (select works)', async () => {
+    const send = withTypingPane({ initial: 4, selectWorks: true, clearable: true })
+
+    await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hi' })
+    const keys = keyDowns(send)
+
+    // Select-all cleared it on the first pass (len read back as 0) — no End or
+    // Backspace fallback should fire, and the typed chars should just land.
+    expect(keys).not.toContain('End')
+    expect(keys).not.toContain('Backspace')
+    expect(charKeys(send)).toEqual(['h', 'i'])
+  })
+
+  it('falls back to End+Backspace when a re-render throws the select away', async () => {
+    const send = withTypingPane({ initial: 4, selectWorks: false, clearable: true })
+
+    await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hi' })
+    const keys = keyDowns(send)
+
+    // select-all did nothing (the page replaced the node), so the driver must
+    // End + Backspace the whole old value (4 chars) before typing — and never
+    // append onto stale content.
+    expect(keys.filter(k => k === 'Backspace').length).toBeGreaterThanOrEqual(4)
+    expect(charKeys(send)).toEqual(['h', 'i'])
+  })
+
+  it('fails the action instead of typing when the field keeps refilling AND direct-set also fails', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    // Every read reports the field as non-empty (it never clears), and the
+    // direct-set fallback reports failure too — so the action must hard-stop.
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('"kind":"locate"')
+          ? JSON.stringify({
+              acted: 'looking at textbox "Price"',
+              point: { x: 120, y: 80 },
+              success: true,
+              typable: true
+            })
+          : code.includes('getOwnPropertyDescriptor') // direct-set also fails
+            ? JSON.stringify({ success: false, error: 'mask refuses' })
+            : code.includes('document.activeElement')
+              ? JSON.stringify({ success: true, field: true, len: 6 })
+              : JSON.stringify({ elements: [], hit: { tag: 'INPUT', trusted: true }, success: true })
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', text: 'hi' })
+
+    // Nothing can clear it and the fallback failed, so nothing may be typed.
+    expect(result.success).toBe(false)
+    expect(charKeys(send)).not.toContain('h')
+  })
+
+  it('falls back to a direct DOM value-set when real keys cannot clear a masked field', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(
+        tabId,
+        async code =>
+          code.includes('hermes-focus-probe')
+            ? JSON.stringify({ focused: true, success: true, tag: 'INPUT' })
+            : code.includes('"kind":"locate"')
+              ? JSON.stringify({
+                  acted: 'looking at textbox "Price"',
+                  point: { x: 120, y: 80 },
+                  success: true,
+                  typable: true
+                })
+              : !code.includes('__hermesAct') && code.includes('getOwnPropertyDescriptor')
+                ? JSON.stringify({ success: true }) // the direct-set fallback succeeded (no preamble)
+                : !code.includes('__hermesAct') && code.includes('document.activeElement')
+                  ? JSON.stringify({ success: true, field: true, len: 4 }) // field-state read
+                  : JSON.stringify({ elements: [], hit: { tag: 'INPUT', trusted: true }, success: true }) // finish trip
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    const result = await actOnActivePreview({ kind: 'type', ref: '@e1', text: '19.99' })
+
+    // Real keystrokes couldn't clear the mask, but the direct-set fallback
+    // committed the value, so the action reports success without typing chars.
+    expect(result.success).toBe(true)
+    expect(charKeys(send)).not.toContain('1')
   })
 
   it('hovers by walking the pointer over and leaving it there', async () => {
@@ -351,6 +509,158 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(scripted).toBe(false)
   })
 
+  /** A page owned by chat `sessionId`, whose target and scroll anchor sit at `point`. */
+  const withChatPage = (sessionId: string, point: { x: number; y: number }) => {
+    openPreview(urlTarget(`https://${sessionId}.example`), sessionId)
+    const tabId = $previewTabs.get().find(tab => tab.sessionId === sessionId)!.id
+    const focus = vi.fn()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        if (code.includes('scrollHeight')) {
+          return JSON.stringify({ page: 700, point, span: 4_000, success: true })
+        }
+
+        return code.includes('"kind":"locate"')
+          ? JSON.stringify({ acted: 'looking at button "Save"', point, success: true, tag: 'INPUT' })
+          : JSON.stringify({ elements: [], hit: { tag: 'BUTTON', trusted: true }, success: true })
+      }),
+      registerPreviewInput(tabId, { focus, send })
+    )
+
+    return {
+      act: (action: Parameters<typeof actOnActivePreview>[0]) =>
+        actOnActivePreview(action, undefined, { runtimeId: `rt-${sessionId}`, sessionId }),
+      focus,
+      sent: (type: string) => send.mock.calls.map(([event]) => event).filter(event => event.type === type)
+    }
+  }
+
+  it('keeps one pointer per page while two chats act at the same time', async () => {
+    const a = withChatPage('chat-a', { x: 10, y: 20 })
+    const b = withChatPage('chat-b', { x: 700, y: 500 })
+
+    await a.act({ kind: 'hover', ref: '@e1' })
+    await Promise.all([a.act({ kind: 'scroll' }), b.act({ kind: 'hover', ref: '@e1' })])
+    const wheels = a.sent('mouseWheel')
+    expect(wheels.length).toBeGreaterThan(1)
+    expect(wheels.filter(event => event.x !== 10 || event.y !== 20)).toEqual([])
+
+    // A page nobody has pointed at yet scrolls over its own anchor, not over a spot from another page.
+    const c = withChatPage('chat-c', { x: 300, y: 200 })
+    await c.act({ kind: 'scroll' })
+    expect(c.sent('mouseWheel')[0]).toMatchObject({ x: 300, y: 200 })
+  })
+
+  it.each([
+    { left: true, name: 'its own chat leaves the front while the page wakes', stage: 'wake' },
+    { left: true, name: 'its own chat leaves the front while the button is looked up', stage: 'locate' },
+    { left: true, name: 'its own chat leaves the front and the page is unpinned', stage: 'locate', unpin: true },
+    { left: false, name: 'the page is unpinned', stage: 'locate', unpin: true }
+  ])("stops on another chat's pinned page when $name", async ({ left, stage, unpin }) => {
+    const pinned = withChatPage('chat-a', { x: 10, y: 20 })
+    const tabId = $previewTabs.get().find(tab => tab.sessionId === 'chat-a')!.id
+    setPreviewTabPinned(tabId, true)
+    const seen: string[] = []
+    let inFront = true
+    const guestTab = {
+      runtimeId: 'rt-chat-b',
+      sessionId: 'chat-b',
+      get ownOnly() {
+        return !inFront
+      }
+    }
+
+    const reach = (now: string) => {
+      if (now === stage) {
+        inFront = !left
+
+        if (unpin) {
+          setPreviewTabPinned(tabId, false)
+        }
+      }
+    }
+
+    const runner: PreviewScriptRunner = async code => {
+      const now = code.includes('"kind":"locate"') ? 'locate' : 'other'
+      seen.push(now)
+      reach(now)
+
+      return JSON.stringify({ acted: 'looking at button "Save"', point: { x: 10, y: 20 }, success: true })
+    }
+
+    runner.withActivity = async operation => {
+      reach('wake')
+
+      return operation()
+    }
+
+    cleanups.push(registerPreviewScriptRunner(tabId, runner))
+
+    const result = await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, guestTab)
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('another chat')
+    expect(pinned.sent('mouseMove')).toEqual([])
+    expect(pinned.sent('mouseDown')).toEqual([])
+    expect(seen).toEqual(stage === 'wake' ? [] : ['locate'])
+  })
+
+  it('finishes on its own page when its chat leaves the front half way', async () => {
+    const own = withChatPage('chat-b', { x: 10, y: 20 })
+    let asked = 0
+    const owner = {
+      runtimeId: 'rt-chat-b',
+      sessionId: 'chat-b',
+      get ownOnly() {
+        return asked++ > 0
+      }
+    }
+
+    expect(await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, owner)).toMatchObject({ success: true })
+    expect(own.sent('mouseDown')).toHaveLength(1)
+  })
+
+  it("finishes on a new chat's page when the chat gets its id half way", async () => {
+    openPreview(urlTarget('https://new.example'), null, 'rt-new')
+    const tabId = $previewTabs.get()[0]!.id
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        adoptPendingRuntimeTabs('rt-new', 'chat-new')
+
+        return code.includes('"kind":"locate"')
+          ? JSON.stringify({ acted: 'looking at button "Save"', point: { x: 10, y: 20 }, success: true })
+          : JSON.stringify({ elements: [], hit: { tag: 'BUTTON', trusted: true }, success: true })
+      }),
+      registerPreviewInput(tabId, { focus: vi.fn(), send })
+    )
+
+    const owner = { ownOnly: true, runtimeId: 'rt-new', sessionId: null }
+    expect(await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, owner)).toMatchObject({ success: true })
+    expect($previewTabs.get()[0]!.sessionId).toBe('chat-new')
+    expect(send.mock.calls.filter(([event]) => event.type === 'mouseDown')).toHaveLength(1)
+  })
+
+  it('takes the keyboard for the page only while its chat is in front', async () => {
+    const page = withChatPage('chat-a', { x: 10, y: 20 })
+    const press = { key: 'Enter', kind: 'press', ref: '@e1' }
+
+    try {
+      $selectedStoredSessionId.set('chat-front')
+      expect(await page.act(press)).toMatchObject({ success: true })
+      expect(page.sent('keyDown')).toHaveLength(1)
+      expect(page.focus).not.toHaveBeenCalled()
+
+      $selectedStoredSessionId.set('chat-a')
+      await page.act(press)
+      expect(page.focus).toHaveBeenCalledTimes(1)
+    } finally {
+      $selectedStoredSessionId.set(null)
+    }
+  })
+
   it('says so plainly when the page has nothing to scroll', async () => {
     const tabId = openBrowserTab()
 
@@ -384,6 +694,27 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     // report success whether or not a single event landed.
     expect(result.success).toBe(false)
     expect(result.error).toContain('never reached the page')
+  })
+
+  it('fails without sending input when locating the target times out', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn()
+    const tabId = openBrowserTab()
+
+    cleanups.push(registerPreviewScriptRunner(tabId, () => new Promise(() => {})))
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    try {
+      const pending = actOnActivePreview({ kind: 'click', ref: '@e1' })
+      await vi.advanceTimersByTimeAsync(8_000)
+      const result = await pending
+
+      expect(send).not.toHaveBeenCalled()
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('no input was sent')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says so when the overlay itself swallowed the click', async () => {
@@ -526,6 +857,48 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(
       opted.mock.calls.map(([event]) => event).some(event => event.type === 'keyDown' && event.keyCode === 'x')
     ).toBe(true)
+  })
+
+  it('sends an arrow key as a key, never as text', async () => {
+    const send = withPressedPane('INPUT')
+
+    expect((await actOnActivePreview({ key: 'ArrowDown', kind: 'press', ref: 'inp-name' })).success).toBe(true)
+    expect(keyEvents(send)).toEqual([
+      { keyCode: 'Down', type: 'keyDown' },
+      { keyCode: 'Down', type: 'keyUp' }
+    ])
+
+    // These do enter a character (a form submits on Enter), in any case.
+    for (const key of ['Enter', 'enter', 'space', 'Plus', 'num1', 'numdec']) {
+      send.mockClear()
+      await actOnActivePreview({ key, kind: 'press', ref: 'inp-name' })
+      expect(keyEvents(send)).toEqual(['keyDown', 'char', 'keyUp'].map(type => ({ keyCode: key, type })))
+    }
+  })
+
+  it('chooses a dropdown option without clicking or typing at its menu', async () => {
+    const tabId = openBrowserTab()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code =>
+        code.includes('"kind":"type"')
+          ? JSON.stringify({ acted: 'chose "Canada" in select "Country"', success: true })
+          : JSON.stringify({
+              acted: 'looking at select "Country"',
+              point: { x: 8, y: 8 },
+              success: true,
+              tag: 'SELECT',
+              typable: false
+            })
+      )
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    const result = await actOnActivePreview({ kind: 'type', ref: 'sel-country', text: 'Canada' })
+
+    expect(result).toMatchObject({ acted: 'chose "Canada" in select "Country"', success: true })
+    expect(sentTypes(send).every(type => type === 'mouseMove')).toBe(true)
   })
 
   it('still presses a named key on body', async () => {

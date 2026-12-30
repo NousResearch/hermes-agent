@@ -67,10 +67,7 @@ _STORE_OPENERS = (
     ("cron.incidents", "_connect"),
     ("cron.notepad", "_connect"),
     ("cron.delivery_queue", "_connect"),
-    ("gateway.delivery_ledger", "_connect"),
-    ("tools.async_delegation", "_connect"),
     ("hermes_cli.projects_db", "connect"),
-    ("gateway.hosted_rooms_common", "open_sqlite"),
 )
 
 
@@ -87,8 +84,6 @@ def test_every_store_opens_through_the_canonical_open_db(monkeypatch, tmp_path, 
         monkeypatch.setattr(module._executions, "EXECUTIONS_FILE", tmp_path / "executions.db")
     if module_name == "agent.verification_evidence":
         monkeypatch.setattr(module, "_db_path", lambda: tmp_path / "ve.db")
-    if module_name in ("gateway.delivery_ledger", "tools.async_delegation"):
-        monkeypatch.setattr(module, "_db_path", lambda: tmp_path / "state.db")
 
     calls = []
     real_open_db = sqlite_util.open_db
@@ -102,7 +97,7 @@ def test_every_store_opens_through_the_canonical_open_db(monkeypatch, tmp_path, 
     if getattr(module, "open_db", None) is real_open_db:
         monkeypatch.setattr(module, "open_db", spy)
     opener = getattr(module, attr)
-    args = (tmp_path / "opened.db",) if module_name == "gateway.hosted_rooms_common" else ()
+    args = ()
     if module_name == "hermes_cli.projects_db":
         args = (tmp_path / "projects.db",)
     conn = opener(*args)
@@ -117,20 +112,63 @@ def test_plugin_db_wal_goes_through_the_shared_fallback(monkeypatch, tmp_path):
     """A raw ``PRAGMA journal_mode=WAL`` bypasses the network-FS fallback and the WAL-reset-bug gate;
     plugin databases must obey the same rules as every core store."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    import hermes_state_wal
+    import sqlite_support
     from plugins import plugin_storage
 
     seen = []
-    real = hermes_state_wal.apply_wal_with_fallback
+    real = sqlite_support.apply_wal_with_fallback
 
     def spy(conn, **kwargs):
         seen.append(kwargs["db_label"])
         return real(conn, **kwargs)
 
-    monkeypatch.setattr(hermes_state_wal, "apply_wal_with_fallback", spy)
+    monkeypatch.setattr(sqlite_support, "apply_wal_with_fallback", spy)
     conn = plugin_storage.plugin_db("board")
     try:
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     finally:
         conn.close()
     assert seen == ["plugin-data/board/data.db"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.requires_wal
+def test_run_idempotency_store_tightens_remaining_sidecars_when_wal_chmod_fails(monkeypatch, tmp_path, request):
+    """Per-file best-effort chmod: an EPERM on -wal must not abort store setup or skip -shm."""
+    import os
+    import stat
+
+    import sqlite_support
+    from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
+
+    db = tmp_path / "runs_idempotency.db"
+    wal = tmp_path / "runs_idempotency.db-wal"
+    shm = tmp_path / "runs_idempotency.db-shm"
+    # Keep the sidecars live so reopening SQLite cannot reset their modes before chmod.
+    seed = RunIdempotencyStore(str(db))
+    request.addfinalizer(seed.close)
+    os.chmod(wal, 0o644)
+    os.chmod(shm, 0o644)
+
+    real_chmod = os.chmod
+
+    def deny_wal_chmod(path, mode, *args, **kwargs):
+        if str(path).endswith("-wal"):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", deny_wal_chmod)
+
+    # Default secure_db_files still raises on chmod failure.
+    with pytest.raises(PermissionError):
+        sqlite_support.secure_db_files(db)
+
+    store = RunIdempotencyStore(str(db))
+    try:
+        assert store.durable is True
+        outcome1, rec1 = store.reserve("scope", "k1", "fp1", "run-1", {"status": "running"})
+        outcome2, rec2 = store.reserve("scope", "k1", "fp1", "run-2", {"status": "running"})
+        assert outcome1 == "created" and outcome2 == "reused" and rec1["run_id"] == rec2["run_id"] == "run-1"
+        assert stat.S_IMODE(os.lstat(shm).st_mode) == 0o600
+    finally:
+        store.close()

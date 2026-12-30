@@ -13,6 +13,7 @@ import os
 import socket
 import struct
 import time
+from typing import Callable
 
 try:
     import fcntl
@@ -69,7 +70,7 @@ def diagnose_stdin_state() -> str:
     return ", ".join(parts) if parts else "unknown"
 
 
-def handle_spurious_eof(recovery_times: list[float], log_fn: object) -> bool:
+def handle_spurious_eof(recovery_times: list[float], log_fn: Callable[[str], object]) -> bool:
     """Check whether an empty ``readline()`` is spurious; recover if so.
 
     Returns True if the caller should ``continue`` the read loop (recovered), False if it
@@ -79,17 +80,17 @@ def handle_spurious_eof(recovery_times: list[float], log_fn: object) -> bool:
     # Without fcntl (Windows) we can't check the flag and the issue is POSIX-specific
     # anyway; a clear flag means a genuine peer-close.
     if fcntl is None or not _stdin_nonblock():
-        log_fn("stdin EOF (peer closed)")  # type: ignore[operator]
+        log_fn("stdin EOF (peer closed)")
         return False
     now = time.time()
     recovery_times.append(now)
     recovery_times[:] = [t for t in recovery_times if t > now - 60]
     if len(recovery_times) > MAX_RECOVERIES_PER_MINUTE:
-        log_fn(  # type: ignore[operator]
+        log_fn(
             f"stdin spurious-EOF recovery rate exceeded "
             f"({len(recovery_times)}/min, cap {MAX_RECOVERIES_PER_MINUTE})")
         return False
-    log_fn(f"stdin spurious EOF (subprocess O_NONBLOCK flip), recovering: {diagnose_stdin_state()}")  # type: ignore[operator]
+    log_fn(f"stdin spurious EOF (subprocess O_NONBLOCK flip), recovering: {diagnose_stdin_state()}")
     # Restore blocking mode on the shared description, and clear SO_RCVTIMEO too: a
     # non-zero timeout would make the next readline() return '' again until the limiter fires.
     os.set_blocking(0, True)

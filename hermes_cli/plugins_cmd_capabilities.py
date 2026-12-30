@@ -51,13 +51,15 @@ def _declared_capabilities_for_key(key: str) -> list:
     return _declared_capabilities_from_manifest(_pc()._read_manifest(Path(entry[4])), entry[0])
 
 
-def _run_capability_consent(console, plugin_id: str, declared: list, *, context: str = "install") -> bool:
+def _run_capability_consent(console, plugin_id: str, declared: list, *, context: str = "install",
+                            project: bool = False) -> bool:
     """Show the capability consent screen and record the decision; True when granted.
 
     On consent the pending capabilities are granted under
     ``plugins.entries.<id>.granted_capabilities`` with a hash of the declared set. On decline —
     or in ANY non-interactive context — they stay ungranted (fail closed) and the plugin must
     degrade via ``ctx.has_capability()``. Consent + audit, NOT a sandbox.
+    *project*: a project plugin, which `hermes plugins capabilities` refuses.
     """
     from hermes_cli.plugin_capabilities import CAPABILITY_REGISTRY, pending_capabilities, record_consent
     pending = pending_capabilities(plugin_id, declared)
@@ -78,11 +80,11 @@ def _run_capability_consent(console, plugin_id: str, declared: list, *, context:
         "in-process.[/dim]")
 
     if not _pc()._is_tty():
+        review = "" if project else f"`hermes plugins capabilities {plugin_id}` to review and "
         console.print(
             "  [yellow]Non-interactive session: capabilities NOT granted "
-            "(fail closed).[/yellow] Run "
-            f"`hermes plugins capabilities {plugin_id}` to review and "
-            f"`hermes plugins enable {plugin_id}` to grant interactively.")
+            f"(fail closed).[/yellow] Run {review}"
+            f"`hermes plugins enable {plugin_id}` {'in this folder ' if project else ''}to grant interactively.")
         return False
 
     if _pc()._ask_yes("  Grant these capabilities? [y/N] ", console.input):
@@ -107,6 +109,11 @@ def cmd_capabilities(name: Optional[str] = None) -> None:
         plugin_capability_granted,
     )
     console = _pc()._console()
+    if name is not None:
+        hit = _pc()._find_plugin_entry(name)
+        if hit is None:
+            _pc()._fail(console, _pc()._unknown_plugin_message(name))
+        name = hit[5] or hit[0]
     rows = []
     for entry in _pc()._discover_all_plugins():
         key = entry[5] or entry[0]

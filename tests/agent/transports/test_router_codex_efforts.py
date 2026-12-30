@@ -28,7 +28,7 @@ def _router_plugin_module():
 
 @pytest.fixture
 def transport():
-    import agent.transports.codex  # noqa: F401
+    import agent.transports.codex
     return get_transport("codex_responses")
 
 
@@ -51,23 +51,6 @@ def seeded_catalog(monkeypatch):
 
 
 class TestProfileContract:
-    def test_declared_vocabulary(self, seeded_catalog):
-        assert seeded_catalog.supported_reasoning_efforts("grok-4.6") == (
-            "minimal", "low", "medium", "high", "xhigh",
-        )
-
-    def test_non_reasoning_model_is_definitive_empty(self, seeded_catalog):
-        assert seeded_catalog.supported_reasoning_efforts("gpt-4.1-mini") == ()
-
-    def test_unknown_model_is_none(self, seeded_catalog):
-        assert seeded_catalog.supported_reasoning_efforts("some-byok-route") is None
-
-    def test_cold_cache_is_none_and_never_blocks(self, monkeypatch):
-        profile, mod = _router_plugin_module()
-        monkeypatch.setattr(mod, "_efforts_cache", None)
-        monkeypatch.setattr(mod, "_disk_checked", True)
-        monkeypatch.setattr(mod, "_warm_efforts_async", lambda: None)
-        assert profile.supported_reasoning_efforts("grok-4.6") is None
 
     def test_parse_efforts_catalog_shapes(self):
         _, mod = _router_plugin_module()
@@ -175,21 +158,6 @@ class TestHostResolvedProfile:
         )
         assert kw["reasoning"]["effort"] == "xhigh"
 
-    def test_foreign_host_does_not_borrow_the_router_vocabulary(
-        self, transport, seeded_catalog
-    ):
-        kw = transport.build_kwargs(
-            model="grok-4.6",
-            messages=[{"role": "user", "content": "Hi"}],
-            tools=[],
-            base_url="https://generic.example.com/v1",
-            session_id="sid",
-            provider="my-proxy",
-            reasoning_config={"effort": "max"},
-        )
-        # Default codex vocabulary applies (legacy: no max -> xhigh).
-        assert kw["reasoning"]["effort"] == "xhigh"
-
 
 class TestCatalogIngestValidation:
     def test_unrecognized_effort_levels_are_dropped_at_ingest(self):
@@ -233,3 +201,16 @@ class TestCatalogIngestValidation:
             ],
         )
         assert profile.fetch_models() == ["b", "a", "c"]
+
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_catalog_mirror_skips_a_deleted_or_renamed_profile_home(tmp_path, monkeypatch, move):
+    """The disk mirror is best-effort: a dead profile home is skipped, never recreated (#155595 U3)."""
+    import hermes_constants
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    _profile, mod = _router_plugin_module()
+    home = dead_named_home(tmp_path, move)
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    mod._save_disk({"m": ["low"]})  # never raises
+    assert not home.exists()

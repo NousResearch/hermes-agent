@@ -22,7 +22,7 @@ import sys
 _EXPORTS = {
     "pm.install": (
         "activate", "check", "drift", "enabled_extras", "env_for", "is_installed",
-        "installed_package", "lazy_installs_allowed",
+        "installed_package", "lazy_installs_allowed", "store_first_path", "uv_launcher",
     ),
     "pm.client": (
         "ensure", "sync_venv", "build_environment", "lock_project", "stage_manager_runtime",
@@ -31,7 +31,8 @@ _EXPORTS = {
         "prepare_tools",
     ),
     "pm.operations": ("environment_python", "python_tool"),
-    "pm.extras": ("available", "ensure_import", "install_hint"),
+    "pm.user_facing": ("npm_command",),
+    "pm.extras": ("available", "ensure_import", "extra_supported", "install_hint"),
     "pm.lock": ("Facts", "Lockfile"),
     "pm.package": ("InstallError", "Package", "Runner", "compose_env"),
     "pm.registry": ("all_packages", "get_package", "register", "walk"),

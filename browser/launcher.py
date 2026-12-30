@@ -338,15 +338,16 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         if sys.platform == "darwin":
             argv += _MACOS_PACKAGED_ONLY_FLAGS
     configured = _configured_chromium_args()
+    extra = [str(a) for a in extra_args]  # read once: a caller may pass an iterator
     if not headed:
         # Headless Chromium still plays to the speakers, from a page nobody can see, pause or close.
         # A visible window keeps its sound: the person can, and may have asked for it.
         argv += ["--headless=new", "--mute-audio"]
-        if not any(str(a).startswith("--window-size") for a in (*extra_args, *configured)):
+        if not any(a.startswith("--window-size") for a in (*extra, *configured)):
             argv.append(_HEADLESS_DEFAULT_WINDOW_SIZE)
     if sandbox_bypass and needs_chromium_sandbox_bypass():
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
-    argv += [str(a) for a in extra_args]
+    argv += extra
     argv += configured
     argv = _merge_disable_features(argv)
     argv.append("about:blank")

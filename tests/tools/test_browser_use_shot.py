@@ -344,13 +344,14 @@ def test_a_browser_not_known_to_be_on_the_bot_desktop_keeps_its_visible_tab(run_
     assert [c["method"] for c in calls] == ["Page.navigate", "Page.navigate"]
 
 
-def test_a_headless_browser_hermes_launched_shows_the_agents_tab(run_exec, local_session, monkeypatch):
+@pytest.mark.parametrize("helper", ["new_tab", "goto_url"])
+def test_a_headless_browser_hermes_launched_shows_the_agents_tab(run_exec, local_session, monkeypatch, helper):
     """#179230: nobody watches it, and in a background tab a smooth scroll never ends and hangs the page."""
     session, _ = local_session()
     browser = launcher.LaunchedBrowser(key="t", pid=1, start_time=None, cdp_url=_CDP, http_url="", user_data_dir="/p",
                                        owned=True, ephemeral=True, home_key="", headless=True)
     monkeypatch.setattr(launcher, "get_browser", lambda key: browser)
-    result, _, calls = run_exec(True, code="new_tab('https://example.com/')", session=session)
+    result, _, calls = run_exec(True, code=f"{helper}('https://example.com/')", session=session)
 
     assert result.get("success") is True, result.get("stderr") or result
     assert [c["method"] for c in calls] == ["Page.navigate", "Target.activateTarget"]

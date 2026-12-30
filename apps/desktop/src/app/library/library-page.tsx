@@ -552,9 +552,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             onRetry={() => void refreshItems()}
             shown={images.length + rows.length}
           />
-          {index.checkedAt !== null && !loading && (
-            <LibraryHistory history={index.history} onRetry={() => void refreshItems()} />
-          )}
+          <LibraryHistory
+            checkedAt={index.checkedAt}
+            history={index.history}
+            loading={loading}
+            onRetry={refreshItems}
+          />
         </div>
       )}
 

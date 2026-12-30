@@ -31,6 +31,7 @@
     "xai-grok-oauth",
     "oauth-over-ssh",
     "microsoft-graph-app-registration",
-    "operate-teams-meeting-pipeline"
+    "operate-teams-meeting-pipeline",
+    "designing-agent-context"
   ]
 }

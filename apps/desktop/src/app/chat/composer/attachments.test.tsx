@@ -241,4 +241,21 @@ describe('AttachmentList', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
     expect($previewTabs.get().map(tab => tab.target.path)).toEqual(['/tmp/notes.md'])
   })
+
+  it('the redesign chip shows filename + extension and only surfaces size/type on an upload error', async () => {
+    const file: ComposerAttachment = {
+      detail: '248 KB · application/pdf',
+      id: 'report',
+      kind: 'file',
+      label: 'quarterly/Q3 report.pdf'
+    }
+
+    await renderWithI18n(<AttachmentList attachments={[file]} portal />)
+    expect(screen.getByText('Q3 report.pdf')).toBeTruthy()
+    expect(screen.queryByText('248 KB · application/pdf')).toBeNull()
+
+    cleanup()
+    await renderWithI18n(<AttachmentList attachments={[{ ...file, uploadState: 'error' }]} portal />)
+    expect(screen.getByText('248 KB · application/pdf')).toBeTruthy()
+  })
 })

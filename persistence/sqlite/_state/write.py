@@ -14,6 +14,10 @@ _OWNER_LOG_INTERVAL_S = 30.0
 _owner_log_lock = threading.Lock()
 _owner_logged_at: dict[str, float] = {}
 
+# A waiter woken this long after its deadline did not wait: the whole machine stood still (memory
+# exhausted, laptop asleep) and the holder could not finish either.
+_STALL_S = 1.0
+
 
 class WriterMutexTimeout(sqlite3.OperationalError):
     """The local writer is busy, not a damaged database or a provider failure.
@@ -49,6 +53,27 @@ def write_site(fn):
     return caller, getattr(fn, "__code__", None)
 
 
+_READ_WRAPPER_NAMES = frozenset({"_read_ctx", "_read_ctx_gen", "_read_ctx_with_timeout", "__enter__", "_query_one", "_query_all", "_read_sql", "_read_one", "_read_all", "_read_retrying_ioerr"})
+
+
+def read_site():
+    """Where a writer-lock fallback read comes from, as a ``(caller, None)`` code-object tuple
+    (same shape as ``write_site``; no frames retained)."""
+    caller = None
+    frame = None
+    try:
+        frame = sys._getframe(1)
+        while frame is not None and frame.f_code.co_name in _READ_WRAPPER_NAMES:
+            frame = frame.f_back
+        if frame is not None:
+            caller = frame.f_code
+    except ValueError:
+        caller = None
+    finally:
+        frame = None
+    return caller, None
+
+
 def _describe_code(code) -> str:
     module = (getattr(code, "co_filename", "") or "?").rsplit("/", 1)[-1].removesuffix(".py")
     return f"{module}:{getattr(code, 'co_qualname', None) or getattr(code, 'co_name', '?')}"
@@ -63,6 +88,17 @@ def describe_site(site) -> str:
     return " -> ".join(parts) or "?"
 
 
+def _acquire_by(lock, deadline) -> bool:
+    """Take *lock* by *deadline*; time the machine stood still does not use up the patience.
+
+    One more wait, as long as the wake was late and never longer than the first."""
+    patience = max(0.0, deadline - time.monotonic())
+    if lock.acquire(timeout=patience):
+        return True
+    late = time.monotonic() - deadline
+    return late >= _STALL_S and lock.acquire(timeout=min(late, patience))
+
+
 @contextmanager
 def writer_mutex_until(lock, deadline, *, db=None, site=None):
     """Do not let an observation or lease renewal queue forever behind another writer.
@@ -70,7 +106,7 @@ def writer_mutex_until(lock, deadline, *, db=None, site=None):
     With ``db``, the holder (thread name, write callback, acquire time) is recorded on
     ``db._writer_owner`` while held, so a refused waiter can name it. Only code locations are
     recorded: no SQL, parameters or frame locals."""
-    if not lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+    if not _acquire_by(lock, deadline):
         if db is not None:
             _log_writer_owner(db, site)
         raise WriterMutexTimeout(

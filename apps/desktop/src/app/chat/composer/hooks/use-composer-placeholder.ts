@@ -12,6 +12,8 @@ import { $landingMoment, $starterIdeas } from '@/store/starter-ideas'
 
 import { pickPlaceholder } from '../composer-utils'
 
+import { useStartingText } from './use-starting-text'
+
 interface UseComposerPlaceholderOptions {
   disabled: boolean
   /** The composer's profile; the active gateway profile when absent. */
@@ -77,6 +79,7 @@ export function useComposerPlaceholder({
   sessionCreated: (scope: string) => void
 } {
   const { t } = useI18n()
+  const startingText = useStartingText()
   const redesign = usePortalShell()
   const activeProfile = useStore($activeGatewayProfile)
   const transition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)] ?? null
@@ -102,7 +105,7 @@ export function useComposerPlaceholder({
   const prevSessionIdRef = useRef(sessionId)
   const createdScopeRef = useRef<null | string>(null)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const prev = prevSessionIdRef.current
     prevSessionIdRef.current = sessionId
@@ -112,7 +115,7 @@ export function useComposerPlaceholder({
     }
   }, [sessionId])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const prev = prevIdentityRef.current
     prevIdentityRef.current = identity
@@ -140,7 +143,7 @@ export function useComposerPlaceholder({
     : disabled
       ? reconnecting
         ? t.composer.placeholderReconnecting
-        : t.composer.placeholderStarting
+        : startingText
       : (newcomerPlaceholder ?? restingPlaceholder)
 
   return { placeholder, sessionCreated: created => (createdScopeRef.current = created) }

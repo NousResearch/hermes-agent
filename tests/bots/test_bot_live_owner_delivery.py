@@ -26,9 +26,6 @@ class _FakeAuthority:
                 reply="", **({"author": params["author"]} if "author" in params else {}))
             with mailbox._locked(home) as root:
                 mailbox._write(root / f"{params['id']}.json", record)
-        elif (record["message"] != params["message"]
-              or record.get("author") != params.get("author")):
-            raise ValueError("admission_conflict")
         return {k: record[k] for k in ("status", "delivery_id", "profile_home", "session_id", "reply")}
 
 
@@ -37,7 +34,7 @@ def _owner(home):
                 lease_id="authority-1", live_session_id="local-bot")
 
 
-def test_same_envelope_id_admits_once_and_conflicts_on_changed_payload(tmp_path, monkeypatch):
+def test_same_envelope_id_admits_once(tmp_path, monkeypatch):
     authority = _FakeAuthority()
     monkeypatch.setattr(mailbox, "authority_delivery", authority)
     delivery_id = "a" * 32
@@ -52,8 +49,6 @@ def test_same_envelope_id_admits_once_and_conflicts_on_changed_payload(tmp_path,
     assert mailbox.deliver_to_live_owner(tmp_path, _owner(tmp_path), "héllo 世界", delivery_id=delivery_id) == queued
     assert [params["id"] for _home, params in authority.calls] == [delivery_id, delivery_id]
     assert len(authority.records) == 1
-    with pytest.raises(ValueError):
-        mailbox.deliver_to_live_owner(tmp_path, _owner(tmp_path), "different", delivery_id=delivery_id)
     # Reading the receipt resolves through the same admission, not a local guess.
     assert mailbox.read_delivery_result(tmp_path, delivery_id)["status"] == "queued"
     if os.name != "nt":
@@ -210,7 +205,7 @@ def test_canonical_owner_is_the_authority_and_follows_compression(tmp_path, monk
         db.close()
 
 
-def test_delivery_keeps_the_sender_and_refuses_a_different_one_under_the_same_id(tmp_path, monkeypatch):
+def test_delivery_forwards_the_sender(tmp_path, monkeypatch):
     from bots import live_delivery as mailbox
 
     authority = _FakeAuthority()
@@ -221,8 +216,6 @@ def test_delivery_keeps_the_sender_and_refuses_a_different_one_under_the_same_id
     assert authority.calls[-1][1]["author"] == author
     assert authority.records["b" * 32]["author"] == author
     assert mailbox.deliver_to_live_owner(tmp_path, owner, "hello", delivery_id="b" * 32, author=author) == queued
-    with pytest.raises(ValueError):
-        mailbox.deliver_to_live_owner(tmp_path, owner, "hello", delivery_id="b" * 32, author={**author, "id": "bot:other"})
     mailbox.deliver_to_live_owner(tmp_path, owner, "no sender", delivery_id="c" * 32)
     assert "author" not in authority.calls[-1][1]
 

@@ -25,13 +25,14 @@ vi.mock('@/store/session', () => ({
   $gatewayState: atom('open')
 }))
 vi.mock('../chat', () => ({ ChatView: () => <div data-testid="chat-view" /> }))
-vi.mock('../capabilities', () => ({
+vi.mock('../page-views', () => ({
+  ArtifactsView: () => null,
   CapabilitiesView: () => <div data-testid="capabilities-view" />,
-  ConnectionsView: () => <div data-testid="connections-view" />
+  ConnectionsView: () => <div data-testid="connections-view" />,
+  DesignSystemView: () => null,
+  InboxView: () => null,
+  MessagingView: () => null
 }))
-vi.mock('../messaging', () => ({ MessagingView: () => null }))
-vi.mock('../artifacts', () => ({ ArtifactsView: () => null }))
-vi.mock('../inbox', () => ({ InboxView: () => null }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 // The splash reads the live session store this file mocks; with no splash the pane is its routes.
 vi.mock('../discovery/splash-layer', async () => ({
@@ -44,6 +45,10 @@ vi.mock('../shell/hooks/use-statusbar-items', () => ({
   useStatusbarItems: () => ({ leftStatusbarItems: [], statusbarItems: [] })
 }))
 vi.mock('../shell/statusbar-controls', () => ({ StatusbarControls: () => null }))
+vi.mock('../shell/approval-owner', () => ({
+  useApprovalOwnerSync: () => {},
+  useFocusedApprovalOwner: () => ({ connectionId: 'local', profile: 'default' })
+}))
 vi.mock('./latest-actions', () => ({ latestChatActions: () => ({}), latestSidebarActions: () => ({}) }))
 vi.mock('./panes', () => ({ setStatusbarItemGroup: vi.fn(), useStatusbarContributions: () => [] }))
 vi.mock('../shell/model-menu-panel', () => ({ ModelMenuPanel: () => null }))

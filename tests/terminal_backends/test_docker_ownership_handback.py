@@ -56,9 +56,13 @@ def _fake_docker(monkeypatch, security_options: str, fail: str = ""):
         if "/usr/bin/xargs" in argv and fail == "chown":
             rc = 1  # e.g. a container without CAP_CHOWN
         out = {"run": "fake-cid\n", "info": security_options}.get(sub, "")
+        if sub == "stop" and fail == "stop":
+            rc = 1
+        if sub == "ps" and "label=hermes-workspace=0123456789abcdef" in argv:
+            out = "fake-cid\n"
         if sub == "ps" and "status=exited" in argv:  # the orphan sweep finds the detached container
             out = "fake-cid\n"
-        if sub == "inspect" and argv[-1] == "fake-cid":
+        if sub == "inspect" and argv[-1] == "fake-cid" and fail != "stop":
             out = _inspect() if len(argv) == 3 else "2020-01-01T00:00:00Z" if "FinishedAt" in argv[3] else json.dumps(
                 json.loads(_inspect())[0]["Mounts"])
         if "--mount" in argv and fail == "strip":
@@ -93,10 +97,38 @@ def _assert_strip(argv, sandbox, caps):
         f"type=bind,src={sandbox}/home,dst=/root", f"type=bind,src={sandbox}/workspace,dst=/workspace"], argv
     assert "--volumes-from" not in argv and "-v" not in argv and "--cap-drop" in argv, argv
     tail = argv[argv.index("sha256:img") + 1:]
+    # The live container's nested binds are ordinary sandbox paths in this helper.
+    assert "/root/.hermes/skills" not in tail and "/workspace/shared" not in tail, tail
     if caps:  # every regular file re-chowned to its own uid clears caps too; no owner changes
         assert tail[:2] == ["/bin/sh", "-c"] and "-perm" not in tail and 'chown -h "$u"' in tail[2], tail
     else:
         assert tail[0] == "find" and tail[-9:] == ["-type", "f", "-perm", "/6000", "-exec", "chmod", "ug-s", "{}", "+"], tail
+
+
+@pytest.mark.platforms("linux")
+def test_workspace_removal_strips_the_stopped_sandbox_before_removing_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(tmp_path))
+    calls = _fake_docker(monkeypatch, _PLAIN)
+    key = "0123456789abcdef"
+    env = docker_env.DockerEnvironment(
+        image="python:3.12-slim", cwd="/root", timeout=5, task_id=f"chat:ws:{key}",
+        persistent_filesystem=True, persist_across_processes=True)
+    start = len(calls)
+    assert docker_env.remove_workspace_containers(key) == 1
+    commands = [argv for argv, _ in calls[start:]]
+    assert [a[1] for a in commands if a[1] in ("stop", "rm") or "--mount" in a] == ["stop", "run", "rm"]
+    stop, remove = [a for a in commands if a[1] in ("stop", "rm")]
+    assert stop[-1] == remove[-1] == env._container_id
+    assert "-f" not in remove
+    strip, = [a for a in commands if "--mount" in a]
+    _assert_strip(strip, os.path.dirname(env._sandbox_mounts[0][0]), False)
+
+
+@pytest.mark.platforms("linux")
+def test_workspace_removal_keeps_container_when_stop_fails(monkeypatch):
+    calls = _fake_docker(monkeypatch, _PLAIN, fail="stop")
+    assert docker_env.remove_workspace_containers("0123456789abcdef") == 0
+    assert not any(argv[1] == "rm" for argv, _ in calls)
 
 
 def _to_root(calls):
@@ -210,7 +242,7 @@ def test_root_container_teardown_hands_every_sandbox_mount_back_before_removal(
     _assert_strip(strip, sandbox, caps)
     if scenario == "chown-timeout":  # the CLI is killed; the named throwaway must not run on
         name = chowns[0][0][chowns[0][0].index("--name") + 1]
-        assert name.startswith("hermes-handback-fake-cid-") and [docker_env.find_docker(), "rm", "-f", name] in [
+        assert name.startswith("hermes-handback-fake-cid-") and [docker_env.find_docker(), "rm", "-f", "-v", name] in [
             argv for argv, _ in calls], calls
         assert calls.index((chowns[0][0], chowns[0][1])) < calls.index((strip, b""))  # a timeout never skips it
         return

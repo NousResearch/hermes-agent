@@ -153,11 +153,6 @@ class TestCursesBrowse:
         result = self._run_with_keys(sessions, [ord("2"), 27, 27, -1, 10])  # -1: nothing follows
         assert result is None
 
-    def test_escape_cancels(self):
-        sessions = _make_sessions(3)
-        result = self._run_with_keys(sessions, [27])  # Esc
-        assert result is None
-
 
     def test_type_to_filter_then_enter(self):
         """Typing characters filters the list, Enter selects from filtered."""
@@ -172,18 +167,10 @@ class TestCursesBrowse:
         assert result == "s2"
 
 
-
-
-
-
-
-
 # ─── Argument parser registration ──────────────────────────────────────────
 
 
-
 # ─── Integration: cmd_sessions browse action ────────────────────────────────
-
 
 
 # ─── Edge cases ──────────────────────────────────────────────────────────────

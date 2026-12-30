@@ -2,8 +2,10 @@
 Split out of ``hermes_cli/doctor.py``."""
 
 from __future__ import annotations
+from typing import Any, Callable, Optional
 
 import os
+from utils import is_truthy_value
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
@@ -76,6 +78,11 @@ def report_deprecated_config_and_env(raw_config: dict | None = None, env_map: di
     """Emit non-failing doctor warnings for deprecated config keys and env vars; returns the findings reported.
     Does not mutate config/env and does not append to the blocking ``issues`` list."""
     deprecated = collect_deprecated_config_keys(raw_config) + collect_deprecated_env_vars(env_map)
+    # Unlike obsolete key names, the opt-in depends on expansion and managed overrides.
+    from hermes_cli.config import cfg_get, load_config_readonly
+    with warn_on_error("Could not check the effective micro-compaction setting"):
+        if is_truthy_value(cfg_get(load_config_readonly(), "compression", "micro_compact")):
+            deprecated.append(("compression.micro_compact", "compression.micro_compact: false"))
     relay_cutover = collect_relay_plugin_cutover_findings(raw_config, env_map)
     findings = deprecated + relay_cutover
     if not findings:
@@ -193,7 +200,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
             f.issues.append("Run 'hermes setup' to create .env")
 
 
-def _known_provider_ids(cfg: dict) -> tuple[set, list, object, object, object]:
+def _known_provider_ids(cfg: dict) -> tuple[set, list, Optional[Callable[..., Any]], Optional[Callable[..., Any]], Optional[Callable[..., Any]]]:
     """Return (known ids, custom providers, resolve_auth, normalize, resolve_full); any import failure leaves
     the matching resolver as None so validation degrades to "unavailable" rather than crashing doctor."""
     known: set = set()
@@ -406,11 +413,12 @@ def _validate_model_config(config_path, issues: list) -> None:
     known_providers, custom_providers, resolve_auth, normalize, resolve_full = _known_provider_ids(cfg)
     valid_provider_ids = set(known_providers)
     accept = {provider} if provider else set()
-    for known_provider in known_providers if normalize is not None else ():
-        try:
-            valid_provider_ids.add(normalize(known_provider))
-        except Exception:
-            continue
+    if normalize is not None:
+        for known_provider in known_providers:
+            try:
+                valid_provider_ids.add(normalize(known_provider))
+            except Exception:
+                continue
     runtime_provider = catalog_provider = provider
     if provider and provider not in {"auto", "custom"}:
         if resolve_auth is not None:
@@ -552,10 +560,13 @@ def _drift_config_version(f: Finding, should_fix: bool, config_path) -> None:
         check_warn(f"Config version v{current_ver} is newer than this build (v{latest_ver})", "(read as is)")
         f.manual_issues.append(newer_stamp_message(current_ver))
         return
+    from hermes_cli.config_migrations import migration_due
     failing = _failing_boot_migration()
-    outdated = (f"Config version outdated (v{current_ver} → v{latest_ver})",
-                f"(the last start's migration stopped: {failing})" if failing else "(new settings available)")
-    if check_bool(current_ver >= latest_ver, f"Config version up to date (v{current_ver})", outdated):
+    outdated = (f"Config version outdated (v{current_ver} → v{latest_ver})" if current_ver < latest_ver
+                else f"Config v{current_ver} still holds keys a migration step retires",
+                f"(the last start's migration stopped: {failing})" if failing
+                else "(new settings available)" if current_ver < latest_ver else "(a migration step is due)")
+    if check_bool(not migration_due(current_ver, latest_ver), f"Config version up to date (v{current_ver})", outdated):
         return
     if not should_fix:
         f.issues.append("Run 'hermes doctor --fix' or 'hermes setup' to migrate config")

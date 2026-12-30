@@ -11,7 +11,8 @@ Two rules, one per failure that took a production gateway down:
   ``refuse_foreign_launchd_plist``.
 * **Live sessions.** ``gateway stop``/``restart`` name the turns, cron jobs or background delegations the
   gateway is running and ask y/N before interrupting them; ``-y``/``--yes`` (alias ``--interrupt``)
-  skips the question, and with no terminal to ask on they refuse. The in-band restart
+  skips the question, and with no terminal to ask on they refuse. ``restart --when-idle`` leaves the
+  restart to the busy gateway instead, which takes it at its first idle moment. The in-band restart
   drains turns, but its stop still interrupts every async delegation (``interrupt_all``), and a stop
   ends the sessions outright.
 """
@@ -59,9 +60,13 @@ def _candidate_homes(system: bool = False) -> list[Path]:
     homes = [gw.get_hermes_home()]
     if (gw.supports_systemd_services() and gw._select_systemd_scope(system)
             and gateway_service_owner.foreign_systemd_unit_home(True) is None
-            and (unit_home := gateway_service_owner.service_home_for_unit(gw.get_systemd_unit_path(system=True), True))
-            not in homes):
-        homes.insert(0, unit_home)
+            and (unit_home := gateway_service_owner.service_home_for_unit(gw.get_systemd_unit_path(system=True), True))):
+        # Whose each home is, before any adoption: this candidate and the installed unit's pinned home (the
+        # one adoption takes; it can differ from the candidate, e.g. the caller's own default home).
+        for home in filter(None, (unit_home, gw._hermes_home_from_systemd_unit_file(system=True))):
+            gateway_service_owner.note_system_unit_home(home)
+        if unit_home not in homes:
+            homes.insert(0, unit_home)
     owner = gw._host_multiplexer_for_all_verb()
     if owner is not None and Path(owner.home) not in homes:
         homes.append(Path(owner.home))
@@ -94,6 +99,14 @@ def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> 
     return lines
 
 
+def _restart_once_idle(homes: list[Path]) -> bool:
+    """``restart --when-idle``: hand the restart to the one busy gateway among ``homes``; False when it was not taken."""
+    from hermes_cli.gateway_supervised_restart import request_restart_once_idle
+
+    busy = [home for home in homes if refusal_lines("restart", [home])]
+    return len(busy) == 1 and request_restart_once_idle(busy[0])
+
+
 def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = None, profile: Optional[str] = None) -> None:
     """Exit 1 naming the live work unless ``--interrupt`` was passed; with it, say what is interrupted.
     ``host_home``/``profile``: a served profile's stop/restart unserves only that profile in the host,
@@ -103,7 +116,8 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
         # No answer (control socket down) proceeds: the park marker path exists for exactly that host.
         lines = refusal_lines(verb, [Path(host_home)], profile=profile, flag_hint=hint)
     else:
-        lines = refusal_lines(verb, _candidate_homes(getattr(args, "system", False)))
+        homes = _candidate_homes(getattr(args, "system", False))
+        lines = refusal_lines(verb, homes)
     if not lines:
         return
     from hermes_cli.gateway import print_error, print_warning
@@ -113,6 +127,9 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
         for line in lines[1:-2]:
             print(line)
         return
+    if (verb == "restart" and not profile and getattr(args, "when_idle", False) and not getattr(args, "all", False)
+            and _restart_once_idle(homes)):
+        sys.exit(0)
     if sys.stdin.isatty() and sys.stdout.isatty():
         from hermes_cli.cli_output import prompt_yes_no
 

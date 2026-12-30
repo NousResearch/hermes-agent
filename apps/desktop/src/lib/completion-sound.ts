@@ -3,11 +3,14 @@
 // ("None") to turn the cue off. Default is variant 1.
 
 import { getAudioContext } from '@/lib/audio-context'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { ownsAmbientCue } from '@/store/ambient'
 import {
   $completionSoundVariantId,
+  $completionSoundVolume,
   NO_COMPLETION_SOUND_VARIANT_ID,
-  resolveCompletionSoundVariantId
+  resolveCompletionSoundVariantId,
+  resolveCompletionSoundVolume
 } from '@/store/completion-sound'
 import { $hapticsMuted } from '@/store/haptics'
 
@@ -392,9 +395,20 @@ export const COMPLETION_SOUND_VARIANTS: readonly CompletionSoundVariant[] = [
   }
 ] as const
 
+/** Maps 0..100 volume to master WebAudio gain (50% = 0.48 legacy level, 100% = 0.96 clean headroom). */
+export function completionSoundMasterGain(volume: number): number {
+  return (resolveCompletionSoundVolume(volume) / 100) * 0.96
+}
+
 function playVariant(variantId: number) {
-  // "None": bail before any WebAudio scheduling so silence costs nothing.
+  // "None" or 0% volume: bail before any WebAudio scheduling so silence costs nothing.
   if (variantId === NO_COMPLETION_SOUND_VARIANT_ID) {
+    return
+  }
+
+  const gain = completionSoundMasterGain($completionSoundVolume.get())
+
+  if (gain <= 0) {
     return
   }
 
@@ -416,9 +430,8 @@ function playVariant(variantId: number) {
   tone.type = 'lowpass'
   tone.frequency.setValueAtTime(3800, ac.currentTime)
   tone.Q.setValueAtTime(0.32, ac.currentTime)
-  master.gain.setValueAtTime(0.48, ac.currentTime)
+  master.gain.setValueAtTime(gain, ac.currentTime)
   master.connect(tone)
-
   const dry = ac.createGain()
   dry.gain.setValueAtTime(0.88, ac.currentTime)
   tone.connect(dry)
@@ -441,6 +454,50 @@ export function previewCompletionSound(variantId?: number) {
   playVariant(resolveCompletionSoundVariantId(variantId ?? $completionSoundVariantId.get()))
 }
 
+// Browser autoplay policy leaves a never-interacted tab's AudioContext suspended
+// (silent), so check WebAudio eligibility before competing for a cross-tab claim.
+function canPlayBrowserWebAudio(): boolean {
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined
+  const activation = nav?.userActivation
+
+  if (activation?.hasBeenActive) {
+    return true
+  }
+
+  const policy = (
+    nav as (Navigator & { getAutoplayPolicy?: (type: string) => string }) | undefined
+  )?.getAutoplayPolicy?.('audiocontext')
+
+  if (policy === 'allowed') {
+    return true
+  }
+
+  if (policy === 'disallowed') {
+    return false
+  }
+
+  if (typeof window === 'undefined') {
+    return !activation
+  }
+
+  const AudioCtx =
+    window.AudioContext || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+
+  if (typeof AudioCtx !== 'function') {
+    return !activation
+  }
+
+  try {
+    const probe = new AudioCtx()
+    const running = probe.state === 'running'
+    void probe.close?.().catch(() => undefined)
+
+    return running
+  } catch {
+    return false
+  }
+}
+
 // Plays the selected completion cue on any `message.complete`. Pass a dedupeKey
 // (the session id) so only one window beeps when several are open — the mute and
 // "None" checks run first, so a silent window never claims the cue out from under
@@ -452,14 +509,17 @@ export function playCompletionSound(dedupeKey?: string) {
 
   // "None" bails here — before the ownsAmbientCue claim — for the same reason
   // as the mute check above: a silent window must not steal the cue.
-  if ($completionSoundVariantId.get() === NO_COMPLETION_SOUND_VARIANT_ID) {
+  if ($completionSoundVariantId.get() === NO_COMPLETION_SOUND_VARIANT_ID || $completionSoundVolume.get() <= 0) {
     return
   }
-
   const play = () => playVariant($completionSoundVariantId.get())
 
   if (!dedupeKey) {
     return play()
+  }
+
+  if (isBrowserHostedDesktop() && !canPlayBrowserWebAudio()) {
+    return
   }
 
   // A user can mute this window while the ownership request is in flight.

@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantDesktopHalf } from './zh-hant_desktop_half'
 import { zhHantPluginPreviewAccess } from './zh-hant_plugin_preview_access'
 import { zhHantPluginUpdateAll } from './zh-hant_plugin_update_all'
 
@@ -14,9 +15,20 @@ export const zhHantCapabilities = {
     remotePluginHint: '在此設定檔所屬的閘道上開啟它以管理外掛。外掛安裝使用已連線的閘道。',
     showAllToolsets: (count: number) => `顯示全部 ${count} 項`,
     plugins: {
+      capabilitiesTitle: '主機能力',
+      pinInspectionFailed: (pin, reason) => `無法檢查提交 ${pin}：${reason}`,
+      pinInspectionMismatch: pin => `尚未檢查提交 ${pin}。請重新檢查後再安裝。`,
       ...zhHantPluginPreviewAccess,
       ...zhHantPluginUpdateAll,
+      ...zhHantDesktopHalf,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',
+      restartRequired: '需要重新啟動',
+      restartRequiredTip: '重新啟動 Hermes 後此外掛才會生效。',
+      restartRequiredToast: (name: string) => `${name} 已開啟。重新啟動 Hermes 後生效。`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} 需要重新啟動 Hermes 才能生效。`
+          : `${count} 個外掛需要重新啟動 Hermes 才能生效：${names}。`,
       folderAccess: {
         title: '資料夾存取',
         hint: (name: string) => `${name} 可以讀取和修改這些資料夾中的檔案。撤銷後立即生效。`,
@@ -29,6 +41,15 @@ export const zhHantCapabilities = {
         refusedProtected: (name: string) =>
           `${name} 不能使用該資料夾：其中包含 Hermes 的設定、金鑰或外掛資料。請選擇不包含它們的資料夾。`,
         loadFailed: (name: string) => `無法載入與 ${name} 共用的資料夾。`
+      },
+      leftoverAccess: {
+        title: '仍有已儲存的存取權限',
+        message: (name: string, ids: string) =>
+          `${name} 已移除，但仍儲存著以下外掛 ID 的資料夾或頁面存取權限：${ids}。沒有已知的已安裝外掛在使用它。`,
+        uncertain: '它可能屬於其他外掛。',
+        clear: '清除存取權限',
+        cleared: '已清除儲存的存取權限。',
+        clearFailed: '無法清除已儲存的存取權限'
       }
     },
     hub: {
@@ -138,6 +159,9 @@ export const zhHantCapabilities = {
     steerQueued: '已排隊，等待下一個檢查點',
     stopRequested: '已請求停止',
     requestRejected: '子代理未接受請求',
+    requestUnconfirmed: '無法確認是否送達。請先查看子代理的進度，再決定是否重新傳送。',
+    steerUnavailable: '執行此對話的 Hermes 無法引導子代理。請在此對話執行的位置更新它。',
+    stopUnavailable: '執行此對話的 Hermes 無法單獨停止子代理。請在此對話執行的位置更新它，或停止整個回合。',
     delegation: index => `派發 ${index}`,
     workers: count => `${count} 個工作單元`,
     workersActive: count => `${count} 個活躍`,

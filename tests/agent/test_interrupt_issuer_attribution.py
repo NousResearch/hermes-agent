@@ -107,11 +107,12 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
     from unittest.mock import patch
 
     import agent.tool_executor as te
+    from agent.tool_dispatch_helpers import _TerminalPostClaim
 
     agent = _bare_agent()
     agent._touch_activity = lambda *_: None
     batch = SimpleNamespace(authorization_gate=te._ConcurrentToolAuthorizationGate(), executor=None, close=lambda: None)
-    prepared = SimpleNamespace(batch=batch, tids=[], future=concurrent.futures.Future())
+    prepared = SimpleNamespace(batch=batch, tids=[], future=concurrent.futures.Future(), post_claim=_TerminalPostClaim())
     try:
         # Drive the REAL batch-timeout guard: a prepared terminal call whose worker never settles.
         with (
@@ -119,8 +120,10 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
             patch.object(te, "_resolve_sequential_tool_timeout", return_value=0.05),
             patch.object(te, "_emit_terminal_post_tool_call"),
         ):
+            # A background spawn declares no deadline floor, so the patched 0.05 s deadline is the one
+            # that fires; a foreground call raises it to terminal's own command timeout + grace (60-180 s).
             te._run_sequential_tool_execution_middleware(
-                agent, function_name="terminal", function_args={}, effective_task_id="t",
+                agent, function_name="terminal", function_args={"background": True}, effective_task_id="t",
                 tool_call_id="c1", execute=lambda *_a, **_k: None)
         assert agent._interrupt_requested is True
         assert interrupt_issuer(agent) == "terminal_batch_timeout"
@@ -224,7 +227,7 @@ def test_soft_interrupt_with_tool_reason_is_attributed_to_the_system():
         # A slot no worker filled after a system stop says so, in both the row and the hook.
         with patch.object(te, "_emit_terminal_post_tool_call") as emitted:
             result, _, _ = te._unfinished_tool_result(
-                agent, te._ToolCallRef("t3", {}, "t", "u1", []), timed_out=False, timeout_s=None)
+                agent, te._ToolCallRef("t3", {}, "t", "u1", []), timed_out=False, timeout_s=None, started=False)
         assert "Turn aborted — terminal batch timeout" in result
         assert emitted.call_args.kwargs["error_message"] == "Tool execution cancelled. Turn aborted — terminal batch timeout"
         # Rendered verbatim: consumers substitute ``{name}`` with str.replace, never str.format.

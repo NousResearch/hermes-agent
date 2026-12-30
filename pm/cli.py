@@ -493,7 +493,7 @@ def cmd_doctor(args) -> int:
         if fact is None and nix and not soft:
             print(f"- {name}: provided by the Nix package")
             continue
-        if not facts.installed(name, lockfile.version(name), store.root, identity):
+        if fact is None or not facts.installed(name, lockfile.version(name), store.root, identity):
             state = "not installed" if fact is None else "outdated"
             print(f"{'?' if soft else '✗'} {name}: {state}")
             bad += 0 if soft else 1
@@ -955,6 +955,17 @@ def cmd_repair(args) -> int:
     return 0
 
 
+#: Parsed `hermes pm` commands that sync the install's dependency environment (`pm.install.sync_venv`):
+#: an install of the venv (named, or the default closure), a repair, and an applied update (the
+#: re-pinned tools are followed by a venv sync).
+_CHANGES_DEPENDENCY_ENVIRONMENT = {
+    "install": lambda args: not args.target and (
+        "venv" in args.names or not args.tools_only and bool(args.extra or not args.names)),
+    "repair": lambda args: True,
+    "update": lambda args: not (args.check or args.termux),
+}
+
+
 def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     """The pinned requirements of declared extras, self-references expanded.
 
@@ -1028,14 +1039,19 @@ def cmd_bundle(args) -> int:
 
 
 def main(argv=None) -> int:
-    # Windows consoles default to cp1252; pm prints ✓/✗. Never let the
-    # status glyphs crash the command reporting them. line_buffering:
-    # pm output must stream live in a piped (CI) log, not sit in a block
-    # buffer and flush only at exit.
+    # Isolated (-I) PM runtime children ignore PYTHONUTF8/PYTHONIOENCODING, so
+    # redirected Windows pipes default to cp1252 (and bare C locales to ASCII).
+    # pm prints ✓/✗/⚠/→; pinning utf-8 keeps status glyphs intact instead of
+    # turning ✓ and ✗ into `?` (pm doctor's soft-warning marker).
+    # line_buffering: pm output must stream live in a piped (CI) log, not sit
+    # in a block buffer and flush only at exit.
     for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
         try:
-            stream.reconfigure(errors="replace", line_buffering=True)
-        except (AttributeError, OSError):
+            reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (OSError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="hermes pm")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1125,9 +1141,15 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "lock" and (args.name is None) != (args.version is None):
         lock_parser.error("--bump NAME and VERSION go together; run with neither to relock uv.lock")
+    from pm.environments import refuse_dependency_change
     from pm.runtime import is_runtime, run_cli
 
     try:
+        changes = _CHANGES_DEPENDENCY_ENVIRONMENT.get(args.cmd)
+        if changes is not None and changes(args):
+            # Before the PM runtime is prepared, a decline is recorded or a tool installed: the
+            # sync this command ends in is refused for a process whose launcher named its state.
+            refuse_dependency_change()
         if not is_runtime():
             return run_cli(list(sys.argv[1:] if argv is None else argv))
         return args.func(args)

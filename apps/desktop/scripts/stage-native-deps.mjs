@@ -29,6 +29,7 @@ import { spawnSync } from 'node:child_process'
 import { isMain } from './utils.mjs'
 import { recordNativeInputs } from './prepared-native-deps.mjs'
 import { buildCommandScreenshotMonitor } from './build-command-screenshot-monitor.mjs'
+import { buildDeviceExecHost, deviceExecHostPath } from './build-device-exec-host.mjs'
 import { buildHudModifierMonitor, hudModifierBinaryRelativePath } from './build-hud-modifier-monitor.mjs'
 import { parseArgs } from 'node:util'
 import { productOutput, withProduct, workspaceTool } from '../../../scripts/build/frontend-common.mjs'
@@ -480,7 +481,7 @@ export function openWindowsSync() {
 function resolveGetWindowsRoot(appRoot = projectRoot) {
   // get-windows is a regular dependency whose install script is not run
   // (pnpm-workspace.yaml allowBuilds); an interrupted install can still leave it
-  // unresolvable (#90829). Return null when it is absent; the caller degrades.
+  // unresolvable (#90829). Return null when it is absent; the caller decides.
   try {
     // get-windows' exports map doesn't expose ./package.json; resolve the entry
     // (index.js sits at the package root) and take its directory.
@@ -543,15 +544,12 @@ export function stageGetWindowsInto(
   if (platform === 'darwin') {
     const helper = join(srcRoot, 'main')
     if (!existsSync(helper)) {
-      // A half-extracted install (#90829) can keep the package but lose the
-      // helper; the runtime already fails soft on an unstaged module, so lose
-      // only window enumeration rather than the whole Desktop build.
+      // Every published tarball carries the helper, so a package without it is a broken install.
       removeDirSync(destRoot)
-      console.warn(
+      throw new Error(
         '[stage-native-deps] get-windows is missing its macOS helper binary (main); ' +
-          'not staged — read_window_below will be unavailable in this build'
+          'the dependency install is incomplete. Run `hermes desktop --force-build` to reinstall it.'
       )
-      return undefined
     }
     copyFileSync(helper, join(destRoot, 'main'))
     makeExecutable(join(destRoot, 'main'))
@@ -733,11 +731,13 @@ export function findHalfInstalledGetWindowsDir(startDir = projectRoot) {
   }
 }
 
-/** The warning printed when get-windows cannot be staged. */
-export function missingGetWindowsWarning({ platform, arch, halfInstalledDir }) {
+/** The message printed (win32) or thrown (elsewhere) when get-windows cannot be staged. */
+export function missingGetWindowsMessage({ platform, arch, halfInstalledDir }) {
   const lines = [
     `[stage-native-deps] get-windows not installed (for ${platform}-${arch}); ` +
-      'read_window_below will be unavailable in this build'
+      (platform === 'win32'
+        ? 'read_window_below will be unavailable in this build'
+        : 'the dependency install is incomplete. Run `hermes desktop --force-build` to reinstall it.')
   ]
   if (halfInstalledDir) {
     lines.push(
@@ -764,12 +764,12 @@ export function stageGetWindows(
   const destRoot = join(out, 'get-windows')
 
   if (!srcRoot) {
-    // An in-place update may fail to extract it due to file locks (#90829). The runtime import
-    // already fails soft, so we disable only window enumeration instead of failing
-    // the entire Desktop build (which would strand users on an old version).
-    console.warn(
-      missingGetWindowsWarning({ platform, arch, halfInstalledDir: findHalfInstalledDir() })
-    )
+    const message = missingGetWindowsMessage({ platform, arch, halfInstalledDir: findHalfInstalledDir() })
+    // A Windows in-place update may fail to extract it due to file locks (#90829). The runtime
+    // import fails soft, so lose only window enumeration rather than strand the user on an old
+    // build. Elsewhere it is a regular dependency nothing holds open: absent means a broken install.
+    if (platform !== 'win32') throw new Error(message)
+    console.warn(message)
     return undefined
   }
 
@@ -794,18 +794,21 @@ export function nativeTreeComplete(out, platform, arch) {
   const required = ['get-windows/lib/windows.js']
   if (platform === 'darwin') required.push('get-windows/main')
   if (platform === 'win32' && arch !== 'arm64') required.push('get-windows/lib/binding')
+  if (native && platform === 'win32') required.push(deviceExecHostPath(arch))
   if (native && ['darwin', 'linux', 'win32'].includes(platform)) {
     required.push(hudModifierBinaryRelativePath(platform, arch))
   }
   return required.every(relative => existsSync(join(out, relative))) && nodePtyComplete(join(out, 'node-pty'), platform)
 }
 
-// node-pty loads pty.node from the first of these that has one (lib/utils.js loadNativeModule), and
-// on macOS spawns through the spawn-helper beside it (lib/unixTerminal.js): a layout with the
-// binding but not the helper loads fine and fails on the first terminal.
+// node-pty loads its binding (conpty.node on Windows, pty.node elsewhere) from the first of these
+// that has one (lib/utils.js loadNativeModule), and on macOS spawns through the spawn-helper beside
+// it (lib/unixTerminal.js): a layout with the binding but not the helper loads fine and fails on the
+// first terminal.
 function nodePtyComplete(pty, platform) {
+  const binding = platform === 'win32' ? 'conpty.node' : 'pty.node'
   const layout = ['build/Release', 'build/Debug', ...readdirSafe(join(pty, 'prebuilds')).map(name => `prebuilds/${name}`)]
-    .find(dir => existsSync(join(pty, dir, 'pty.node')))
+    .find(dir => existsSync(join(pty, dir, binding)))
   return !!layout && (platform !== 'darwin' || existsSync(join(pty, layout, 'spawn-helper')))
 }
 
@@ -826,10 +829,12 @@ export async function prepareDesktopNativeDependencies({ source, out, platform =
     stageGetWindows({ source, out: product, platform, arch })
     buildCommandScreenshotMonitor({ source, distDir: product, platform })
     buildHudModifierMonitor({ source, distDir: product, platform, arch })
+    if (platform === 'win32') buildDeviceExecHost({ source, distDir: product, arch })
   }, { source })
-  // Each component fails soft (no get-windows or its win32 binding, no X11 toolchain). Judge the
-  // staged tree, not each builder's return shape: a tree missing a piece this host could produce
-  // is degraded, and build.mjs restages it on every build, so fixing the host repairs the next update.
+  // Components fail soft only where the host may lack them (a win32 get-windows or its binding,
+  // the X11 toolchain). Judge the staged tree, not each builder's return shape: a tree missing a
+  // piece this host could produce is degraded, and build.mjs restages it on every build, so fixing
+  // the host repairs the next update.
   recordNativeInputs({ source, out, platform, arch, nativeToolchain, degraded: !nativeTreeComplete(out, platform, arch) })
   return { out }
 }

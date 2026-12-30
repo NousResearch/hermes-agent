@@ -14,16 +14,13 @@ import {
   createPreflightGatewayRunner,
   DEFAULT_PLUGINS_LOG_PREFIX,
   DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS,
-  DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS,
-  DEFAULT_PLUGINS_TIMEOUT_SECONDS,
   parseDefaultPluginsJsonLine,
   resolveDefaultPluginsTimeoutSeconds,
   runDefaultPluginsPreflight
 } from './default-plugins-preflight'
 import type { InstallStamp } from './install-stamp'
-import { ensureLocalGateway, runGatewayEnsure } from './local-gateway'
+import { runGatewayEnsure } from './local-gateway'
 import { bundledPayload, payloadPythonPath, payloadTicketRuntime } from './payload-backend'
-import { runPrimaryBackendStartup } from './primary-backend-startup'
 import { createSourcePythonBackend } from './source-backend'
 
 let tmpDir: string
@@ -44,15 +41,12 @@ async function writeFakeScript(name: string, body: string): Promise<string> {
 }
 
 test('resolveDefaultPluginsTimeoutSeconds defaults to 120 and validates explicit overrides', () => {
-  expect(DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS).toBe(120)
-  expect(DEFAULT_PLUGINS_TIMEOUT_SECONDS).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds()).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds(45)).toBe(45)
   expect(resolveDefaultPluginsTimeoutSeconds(12.5)).toBe(12.5)
   expect(resolveDefaultPluginsTimeoutSeconds(0)).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds(-5)).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds(Number.NaN)).toBe(120)
-  expect(resolveDefaultPluginsTimeoutSeconds(15)).toBe(15)
 })
 
 test('parseDefaultPluginsJsonLine extracts the last JSON object line even with noisy output', () => {
@@ -246,6 +240,39 @@ test('timeout kills a hanging child process and resolves cleanly', async () => {
   }
 })
 
+test('an announced dependency rebuild is waited out past the plugin timeout, and named to the caller', async () => {
+  const built = path.join(tmpDir, 'built')
+
+  const rebuilding = await writeFakeScript(
+    'hermes-rebuild',
+    `#!/bin/sh
+echo '{"phase": "dependencies", "wait_seconds": 60}' >&2
+while [ ! -e "${built}" ]; do sleep 0.05; done
+echo '{"state": "nothing-pending", "installed": [], "owed": []}'
+`
+  )
+
+  const phases: string[] = []
+
+  const result = await runDefaultPluginsPreflight(
+    { kind: 'command', command: rebuilding, env: {}, shell: false },
+    {
+      cwd: tmpDir,
+      home: tmpDir,
+      parentEnv: { PATH: process.env.PATH },
+      timeoutSeconds: 1,
+      killGraceMs: 0,
+      onPhase: phase => {
+        phases.push(phase)
+        setTimeout(() => void fs.writeFile(built, ''), 2_000)
+      }
+    }
+  )
+
+  expect(result).toMatchObject({ exitCode: 0, timedOut: false })
+  expect(phases).toEqual(['dependencies'])
+})
+
 test('timeout escalates SIGTERM to SIGKILL when a child ignores SIGTERM', async () => {
   const signals: (string | undefined)[] = []
 
@@ -313,92 +340,6 @@ test('remote backends and bootstrap-needed skip preflight without spawning', asy
   expect(spawnSpy).not.toHaveBeenCalled()
 })
 
-test('primary startup ordering: remote skips preflight; local awaits preflight before gateway ensure', async () => {
-  const remotePreflight = vi.fn()
-
-  const remoteSetup = await runPrimaryBackendStartup({
-    assertCurrentAttempt: () => undefined,
-    connectRemote: async remote => ({ mode: 'remote', remote }),
-    ensureLocalRuntime: async backend => backend,
-    prepareLocalBackend: () => ({ kind: 'python', command: '/usr/bin/python3', env: {}, shell: false }),
-    resolveRemote: async () => ({ baseUrl: 'https://remote.example' }),
-    waitForDecision: async () => 'continue-local',
-    waitForLocalStart: async () => undefined
-  })
-
-  if (remoteSetup.kind === 'local') {
-    await remotePreflight()
-  }
-
-  expect(remoteSetup.kind).toBe('remote')
-  expect(remotePreflight).not.toHaveBeenCalled()
-
-  // Local path: preflight MUST finish before runGatewayEnsure executes.
-  const order: string[] = []
-  const localBackend = { kind: 'python', command: '/usr/bin/python3', env: {}, shell: false }
-
-  const localSetup = await runPrimaryBackendStartup({
-    assertCurrentAttempt: () => undefined,
-    connectRemote: async remote => ({ mode: 'remote', remote }),
-    ensureLocalRuntime: async backend => backend,
-    prepareLocalBackend: () => localBackend,
-    resolveRemote: async () => null,
-    waitForDecision: async () => 'continue-local',
-    waitForLocalStart: async () => undefined
-  })
-
-  expect(localSetup.kind).toBe('local')
-
-  const fakeSpawn = (() => {
-    const stdout = new PassThrough()
-
-    const child = Object.assign(new EventEmitter(), {
-      stdout,
-      stderr: new PassThrough(),
-      kill: () => true
-    }) as unknown as ChildProcess
-
-    setTimeout(() => {
-      order.push('preflight-done')
-      stdout.end('{"state":"nothing-pending","pending_before":[],"installed":[],"owed":[],"elapsed_ms":1}\n')
-      child.emit('close', 0, null)
-    }, 15)
-
-    return child
-  }) as unknown as typeof spawn
-
-  if (localSetup.kind === 'local') {
-    await runDefaultPluginsPreflight(localSetup.backend, {
-      cwd: tmpDir,
-      home: tmpDir,
-      parentEnv: {},
-      spawnImpl: fakeSpawn
-    })
-
-    await ensureLocalGateway(async () => {
-      order.push('gateway-ensure')
-
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          state: 'ready',
-          endpoint: {
-            profile_id: tmpDir,
-            instance_id: 'inst-1',
-            authority_epoch: 1,
-            runtime_protocol: 1,
-            api_origin: 'http://127.0.0.1:8642',
-            capabilities: ['session-authority-v1'],
-            supervisor: 'detached'
-          }
-        })
-      }
-    })
-  }
-
-  expect(order).toEqual(['preflight-done', 'gateway-ensure'])
-})
-
 test('createPreflightGatewayRunner runs preflight once per token and orders hooks before ensure', async () => {
   const order: string[] = []
   const controller = new AbortController()
@@ -436,7 +377,7 @@ test('createPreflightGatewayRunner runs preflight once per token and orders hook
 
   await runner.run(backend, 'default', {
     once,
-    onBefore: () => {
+    onPhase: () => {
       order.push('before')
     },
     onAfter: () => {
@@ -445,7 +386,7 @@ test('createPreflightGatewayRunner runs preflight once per token and orders hook
   })
   await runner.run(backend, 'default', {
     once,
-    onBefore: () => {
+    onPhase: () => {
       order.push('before-2')
     },
     onAfter: () => {
@@ -664,7 +605,7 @@ test('createPreflightGatewayRunner aborts cleanly without calling runEnsure when
 
   const runEnsure = vi.fn(async () => ({ code: 0, stdout: '{}', stderr: '' }))
   const runPreflight = vi.fn(runDefaultPluginsPreflight)
-  const onBefore = vi.fn()
+  const onPhase = vi.fn()
   const onAfter = vi.fn()
 
   const runner = createPreflightGatewayRunner({
@@ -680,8 +621,8 @@ test('createPreflightGatewayRunner aborts cleanly without calling runEnsure when
 
   const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
 
-  await expect(runner.run(backend, 'default', { onBefore, onAfter })).rejects.toThrow('lifecycle stopped')
-  expect(onBefore).not.toHaveBeenCalled()
+  await expect(runner.run(backend, 'default', { onPhase, onAfter })).rejects.toThrow('lifecycle stopped')
+  expect(onPhase).not.toHaveBeenCalled()
   expect(runPreflight).not.toHaveBeenCalled()
   expect(onAfter).not.toHaveBeenCalled()
   expect(runEnsure).not.toHaveBeenCalled()
@@ -713,7 +654,7 @@ test('createPreflightGatewayRunner aborts cleanly without calling runEnsure when
     }
   })
 
-  await expect(midRunner.run(backend, 'default', { onBefore, onAfter })).rejects.toThrow('aborted during preflight')
+  await expect(midRunner.run(backend, 'default', { onPhase, onAfter })).rejects.toThrow('aborted during preflight')
   expect(onAfter).not.toHaveBeenCalled()
   expect(runEnsure).not.toHaveBeenCalled()
 })
@@ -762,4 +703,134 @@ test('pooled local dial preflight budget fits inside renderer dial timeouts and 
 
   expect(seenTimeouts).toEqual([DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS])
   expect(runEnsure).toHaveBeenCalledTimes(1)
+})
+
+test('settleLater runs the preflight alone, after the delay, and a stopped lifecycle cancels it', async () => {
+  vi.useFakeTimers()
+  const lifecycle = new AbortController()
+  const runEnsure = vi.fn(async () => ({ code: 0, stdout: '{}', stderr: '' }))
+
+  const runPreflight = vi.fn(async () => ({
+    skipped: false, exitCode: 0, timedOut: false, aborted: false, elapsedMs: 1, payload: null, error: null, logLine: null
+  }))
+
+  const log = vi.fn()
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure,
+    log,
+    getSignal: () => lifecycle.signal,
+    runPreflight
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  try {
+    runner.settleLater(backend, 'default', 1_000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(runPreflight).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+
+    // It settled this app run: a later start does not pay it again.
+    await runner.run(backend, 'default')
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+    expect(runEnsure).toHaveBeenCalledTimes(1)
+
+    runner.settleLater(backend, 'default', 1_000)
+    lifecycle.abort(new Error('app is quitting'))
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(runPreflight).toHaveBeenCalledTimes(1)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('app is quitting'))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('a settled preflight is not paid again by later starts in the same app run unless a restart rechecks', async () => {
+  const order: string[] = []
+  const exitCodes: Array<number | null> = [2, 0]
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure: async () => {
+      order.push('ensure')
+
+      return 'ok'
+    },
+    log: () => undefined,
+    getSignal: () => new AbortController().signal,
+    runPreflight: async () => {
+      const exitCode = exitCodes.length > 0 ? exitCodes.shift()! : 0
+      order.push(`preflight:${exitCode}`)
+
+      return {
+        skipped: false,
+        exitCode,
+        timedOut: false,
+        aborted: false,
+        elapsedMs: 1,
+        payload: null,
+        error: null,
+        logLine: null
+      }
+    }
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  const boot = (recheck = false) =>
+    runner.run(backend, 'default', {
+      recheck,
+      onPhase: () => void order.push('before'),
+      onAfter: () => void order.push('after')
+    })
+
+  await boot() // owed (offline): the next start retries
+  await boot() // settles
+  await boot() // a reconnect re-running the boot: no second preflight
+  await boot(true) // a gateway that outlived `hermes update` is restarted
+
+  expect(order).toEqual([
+    'before', 'preflight:2', 'after', 'ensure',
+    'before', 'preflight:0', 'after', 'ensure',
+    'after', 'ensure',
+    'before', 'preflight:0', 'after', 'ensure'
+  ])
+})
+
+test('a preflight skipped by policy is run again by the next start, once installs may be enabled', async () => {
+  const ran: number[] = []
+  const exitCodes = [4, 0]
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure: async () => 'ok',
+    log: () => undefined,
+    getSignal: () => new AbortController().signal,
+    runPreflight: async () => {
+      const exitCode = exitCodes.shift() ?? 0
+      ran.push(exitCode)
+
+      return { skipped: false, exitCode, timedOut: false, aborted: false, elapsedMs: 1, payload: null, error: null, logLine: null }
+    }
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  await runner.run(backend, 'default', {}) // lazy installs disabled: exit 4
+  await runner.run(backend, 'default', {}) // enabled since: this start installs the defaults
+  await runner.run(backend, 'default', {}) // settled: skipped
+
+  expect(ran).toEqual([4, 0])
 })

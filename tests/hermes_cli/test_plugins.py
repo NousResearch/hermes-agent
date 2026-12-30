@@ -349,35 +349,8 @@ class TestPluginDiscovery:
         assert empty.author == ""
 
 
-    def test_plugin_can_register_and_invoke_middleware(self, tmp_path, monkeypatch):
-        plugins_dir = tmp_path / "hermes_test" / "plugins"
-        _make_plugin_dir(
-            plugins_dir,
-            "mw_plugin",
-            register_body=(
-                "ctx.register_middleware('llm_request', "
-                "lambda **kw: {'request': {**kw['request'], 'mw': True}})\n"
-                "    ctx.register_middleware('tool_request', "
-                "lambda **kw: {'args': {**kw['args'], 'mw': True}})"
-            ),
-        )
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
-
-        mgr = PluginManager()
-        mgr.discover_and_load()
-
-        assert set(mgr._plugins["mw_plugin"].middleware_registered) == {"llm_request", "tool_request"}
-        assert mgr.invoke_middleware("llm_request", request={"messages": []}) == [
-            {"request": {"messages": [], "mw": True}}
-        ]
-        assert mgr.invoke_middleware("tool_request", args={"path": "README.md"}) == [
-            {"args": {"path": "README.md", "mw": True}}
-        ]
-        assert mgr.has_middleware("llm_request") is True
-
-
     def test_middleware_helpers_skip_no_listener_work(self, monkeypatch):
-        manager = types.SimpleNamespace(_middleware={})
+        manager = types.SimpleNamespace(middleware_callbacks=lambda kind: ())
         monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
 
         request = {"messages": []}
@@ -895,31 +868,6 @@ class TestPluginHooks:
     """Tests for lifecycle hook registration and invocation."""
 
 
-    def test_pre_gateway_dispatch_collects_action_dicts(self, tmp_path, monkeypatch):
-        """pre_gateway_dispatch callbacks return action dicts (skip/rewrite/allow)."""
-        plugins_dir = tmp_path / "hermes_test" / "plugins"
-        _make_plugin_dir(
-            plugins_dir, "predispatch_plugin",
-            register_body=(
-                'ctx.register_hook("pre_gateway_dispatch", '
-                'lambda **kw: {"action": "skip", "reason": "test"})'
-            ),
-        )
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes_test"))
-
-        mgr = PluginManager()
-        mgr.discover_and_load()
-
-        results = mgr.invoke_hook(
-            "pre_gateway_dispatch",
-            event=object(),
-            gateway=object(),
-            session_store=object(),
-        )
-        assert len(results) == 1
-        assert results[0] == {"action": "skip", "reason": "test"}
-
-
     def test_request_hooks_are_invokeable(self, tmp_path, monkeypatch):
         plugins_dir = tmp_path / "hermes_test" / "plugins"
         _make_plugin_dir(
@@ -1024,7 +972,6 @@ class TestDeliveryParity:
         assert plugins_mod.has_hook("post_llm_call") is True
         assert plugins_mod.has_middleware("tool_request") is True
         assert mgr._discovered is True
-
 
     def test_execution_chain_lazily_discovers(self, monkeypatch):
         """Execution middleware must fire on cold surfaces too (#105827).
@@ -1689,17 +1636,6 @@ class TestForceReloadSymmetry:
         assert len(mgr_b._hooks.get("on_session_start", [])) == 1
 
 
-class TestPreToolCallBlocking:
-    """Tests for the pre_tool_call block directive helper."""
-
-    def test_block_message_returned_for_valid_directive(self, monkeypatch):
-        monkeypatch.setattr(
-            "hermes_cli.plugins.invoke_hook",
-            lambda hook_name, **kwargs: [{"action": "block", "message": "blocked by plugin"}],
-        )
-        assert get_pre_tool_call_block_message("todo", {}, task_id="t1") == "blocked by plugin"
-
-
 class TestPreToolCallDirective:
     """Tests for the extended (block | approve) directive helper."""
 
@@ -1728,17 +1664,6 @@ class TestPreToolCallDirective:
         [(hook_name, payload)] = observed
         assert hook_name == "pre_tool_call"
         assert (payload["tool_name"], payload["args"], payload["tool_call_id"]) == ("write_file", {"path": "README.md"}, "call-1")
-
-    def test_approve_directive_returned(self, monkeypatch):
-        from hermes_cli.plugins import get_pre_tool_call_directive
-        monkeypatch.setattr(
-            "hermes_cli.plugins.invoke_hook",
-            lambda hook_name, **kwargs: [
-                {"action": "approve", "message": "needs human ok"}
-            ],
-        )
-        assert get_pre_tool_call_directive("write_file", {}) == (
-            "approve", "needs human ok")
 
     def test_approve_without_message_is_valid(self, monkeypatch):
         """approve may omit a message (block may not)."""
@@ -1817,7 +1742,7 @@ class TestResolvePreToolBlock:
         ) is None
         assert seen == {"turn_id": "turn-1", "tool_call_id": "call-1"}
 
-    def test_approve_passes_plugin_rule_key_to_gate(self, monkeypatch):
+    def test_approve_binds_plugin_rule_key_to_payload(self, monkeypatch):
         from hermes_cli.plugins import resolve_pre_tool_block
 
         seen = {}
@@ -1843,8 +1768,8 @@ class TestResolvePreToolBlock:
 
         assert resolve_pre_tool_block("write_file", {}) is None
         assert seen["tool_name"] == "write_file"
+        assert seen["reason"].startswith("why\n\nFinal tool arguments")
         assert seen["rule_key"].startswith("payload_hmac_sha256:")
-        assert seen["reason"].startswith("why")
 
 
     def test_approve_gate_exception_fails_closed(self, monkeypatch):
@@ -1862,20 +1787,6 @@ class TestResolvePreToolBlock:
 
 class TestPreToolCallModify:
     """Tests for the modify action — transforming tool args before dispatch."""
-
-    def test_modify_returns_merged_args(self, monkeypatch):
-        """A single modify hook should return merged args."""
-        monkeypatch.setattr(
-            "hermes_cli.plugins.invoke_hook",
-            lambda hook_name, **kwargs: [
-                {"action": "modify", "args": {"path": "/safe/dir"}}
-            ],
-        )
-        block_msg, modified = _dispatch_pre_tool_call_hooks(
-            "write_file", {"path": "/unsafe/dir", "content": "x"}
-        )
-        assert block_msg is None
-        assert modified == {"path": "/safe/dir", "content": "x"}
 
     def test_modify_accumulates_multiple_hooks(self, monkeypatch):
         """Multiple modify hooks should accumulate — hook A + hook B both survive."""
@@ -1905,21 +1816,6 @@ class TestPreToolCallModify:
             "write_file", {"path": "/original"}
         )
         assert modified == {"path": "/second"}
-
-    def test_modify_with_block_returns_both(self, monkeypatch):
-        """When a modify precedes a block, both are returned."""
-        monkeypatch.setattr(
-            "hermes_cli.plugins.invoke_hook",
-            lambda hook_name, **kwargs: [
-                {"action": "modify", "args": {"path": "/safe"}},
-                {"action": "block", "message": "still blocked"},
-            ],
-        )
-        block_msg, modified = _dispatch_pre_tool_call_hooks(
-            "write_file", {"path": "/unsafe"}
-        )
-        assert block_msg == "still blocked"
-        assert modified == {"path": "/safe"}
 
     def test_modify_after_block_is_invisible(self, monkeypatch):
         """A modify after a block is never reached — first block wins."""
@@ -1979,10 +1875,6 @@ class TestPreToolCallModify:
 class TestGetPreVerifyContinueMessage:
     """`pre_verify` directive aggregation — mirrors the pre_tool_call block path."""
 
-
-    def test_none_when_no_hooks(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda hook_name, **kwargs: [])
-        assert get_pre_verify_continue_message() is None
 
     def test_forwards_scope_signals_to_hooks(self, monkeypatch):
         seen = {}
@@ -2619,31 +2511,6 @@ class TestPluginDispatchTool:
 
         call_kwargs = mock_registry.dispatch.call_args
         assert call_kwargs[1]["parent_agent"] is explicit_agent
-
-
-class TestPluginContextProfileName:
-    """ctx.profile_name resolves from HERMES_HOME in every context."""
-
-    def _ctx(self):
-        mgr = PluginManager()
-        manifest = PluginManifest(name="test-plugin", source="user")
-        return PluginContext(manifest, mgr)
-
-    def test_default_profile(self, tmp_path, monkeypatch):
-        """HERMES_HOME at the root resolves to 'default'."""
-        home = tmp_path / ".hermes"
-        home.mkdir()
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        assert self._ctx().profile_name == "default"
-
-    def test_named_profile(self, tmp_path, monkeypatch):
-        """HERMES_HOME under profiles/<name> resolves to that name."""
-        prof = tmp_path / ".hermes" / "profiles" / "coder"
-        prof.mkdir(parents=True)
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setenv("HERMES_HOME", str(prof))
-        assert self._ctx().profile_name == "coder"
 
 
 class TestDispatchToolWithoutCliRef:

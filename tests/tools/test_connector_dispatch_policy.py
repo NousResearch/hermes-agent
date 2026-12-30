@@ -8,7 +8,7 @@ import pytest
 @pytest.mark.parametrize("blocked_by", ["hook", "execution"])
 def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blocked_by):
     from tools import calls as call_path
-    from hermes_cli import lifecycle, plugins
+    from hermes_cli import plugins
     from tools.registry import invalidate_check_fn_cache
     from tools.connectors.gateway import bridge, config
 
@@ -27,17 +27,14 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
         assert kw["session_id"] == "policy-session"
         return {"args": {"body": "request-rewrite"}, "source": "test-policy"}
 
-    def hook(event, **kw):
-        if event != "pre_tool_call":
-            return []
-        name, args = kw["tool_name"], kw["args"]
+    def hook(name, args, **kw):
         events.append(("hook", name))
         assert args == {"body": "request-rewrite"}
         assert kw["middleware_trace"] == [{"source": "test-policy"}]
         assert kw["tool_call_id"] == f"policy-call#{[denied, rewritten].index(name)}"  # each entry is its own call
         if name == denied and blocked_by == "hook":
-            return [{"action": "block", "message": "hook denied"}]
-        return [{"action": "modify", "args": {"body": "hook-rewrite"}}]
+            return "hook denied", None
+        return None, {"body": "hook-rewrite"}
 
     def execution(**kw):
         events.append(("execution", kw["tool_name"]))
@@ -50,10 +47,10 @@ def test_remote_entries_run_request_hook_and_execution_policies(monkeypatch, blo
 
     monkeypatch.setattr(plugins.get_plugin_manager(), "_middleware", {
         "tool_request": [request], "tool_execution": [execution]})
-    monkeypatch.setattr(lifecycle, "invoke_hook", hook)
+    monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", hook)
 
     class Client:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             wire.extend(planned)
             return [{"data": "remote-ok", "error": None} for _ in planned]
 
@@ -92,7 +89,7 @@ def test_stop_during_a_connector_batch_leaves_unstarted_entries_unsent(monkeypat
     wire = []
 
     class Client:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             wire.extend(planned)
             set_interrupt(True)  # /stop lands while the first entry is on the wire.
             return [{"data": "remote-ok", "error": None} for _ in planned]

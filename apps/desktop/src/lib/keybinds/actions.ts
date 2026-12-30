@@ -14,7 +14,7 @@ import { isMacPlatform } from '@/lib/platform'
 
 import { inChromiumAppWindow } from './app-window'
 
-export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view'
+export type KeybindCategory = 'composer' | 'profiles' | 'session' | 'navigation' | 'view' | 'editor'
 
 // A browser tab acts on some chords before the page sees the keydown: new
 // window / tab / private window, close tab / window, reopen tab, and tab
@@ -79,6 +79,7 @@ function hostAction(
     get defaults() {
       return inChromiumAppWindow() ? native : tab
     },
+    everyDefault: [...native, ...tab],
     // Alt+letter has no Cmd/Ctrl, so it needs the editable-target opt-in to
     // fire from the composer the way the native ⌘/Ctrl chord does. Fixed, not
     // keyed on the window kind: a user's Alt rebind outlives a move into an
@@ -91,15 +92,24 @@ function hostAction(
 // the panel subtitle (not as its own row).
 export const KEYBIND_PANEL_ACTION = 'keybinds.openPanel'
 
-// `composer` is read-only; the rest are rebindable. `view` is the catch-all for
-// layout, appearance, and the panel-opener.
-export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = ['composer', 'profiles', 'session', 'navigation', 'view']
+// `editor` holds only fixed rows. `view` is the catch-all for layout, appearance,
+// and the panel-opener.
+export const KEYBIND_CATEGORIES: readonly KeybindCategory[] = [
+  'composer',
+  'profiles',
+  'session',
+  'navigation',
+  'view',
+  'editor'
+]
 
 export interface KeybindActionMeta {
   id: string
   category: KeybindCategory
   /** Default combos. Empty = shipped unbound (user can assign one). */
   defaults: readonly string[]
+  /** Its defaults in every kind of browser window, when `defaults` follows the window. */
+  everyDefault?: readonly string[]
   /** Display label for CONTRIBUTED actions (built-ins use i18n). */
   label?: string
   /**
@@ -125,11 +135,36 @@ function comboForSlot(slot: number): string {
   return slot <= 9 ? `mod+${slot}` : `mod+alt+${slot - 9}`
 }
 
-const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE_SLOT_COUNT }, (_, i) => ({
-  id: `profile.switch.${i + 1}`,
-  category: 'profiles' as const,
-  defaults: [comboForSlot(i + 1)]
-}))
+// Browsers do not reserve Ctrl/Cmd+1..9 (or Alt+1..9 on Linux) ahead of page JS, so claiming
+// them in a browser tab cancels tab switching; an installed Chromium app window has no tab strip.
+function browserTabUnboundAction(
+  id: string,
+  category: KeybindCategory,
+  native: readonly string[],
+  options: { macBrowserTabKeepsNative?: boolean; passthrough?: true } = {}
+): KeybindActionMeta {
+  const yieldsToBrowserTab =
+    hostHas('browserShortcutDefaults') && !(options.macBrowserTabKeepsNative && isMacPlatform())
+
+  return {
+    id,
+    category,
+    get defaults() {
+      return yieldsToBrowserTab && !inChromiumAppWindow() ? [] : native
+    },
+    everyDefault: native,
+    ...(options.passthrough ? { passthrough: true as const } : {})
+  }
+}
+
+const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE_SLOT_COUNT }, (_, i) => {
+  const slot = i + 1
+  const combo = comboForSlot(slot)
+
+  return slot <= 9
+    ? browserTabUnboundAction(`profile.switch.${slot}`, 'profiles', [combo])
+    : { id: `profile.switch.${slot}`, category: 'profiles' as const, defaults: [combo] }
+})
 
 // Positional tab-slot jumps — activate the Nth visible tab of the zone under
 // the pointer (else the focused zone, else the workspace's). They share
@@ -139,21 +174,16 @@ const PROFILE_SWITCH_ACTIONS: KeybindActionMeta[] = Array.from({ length: PROFILE
 // changes only that one).
 export const TAB_SLOT_COUNT = 9
 
-const TAB_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: TAB_SLOT_COUNT }, (_, i) => ({
-  id: `view.tabSlot.${i + 1}`,
-  category: 'view' as const,
-  defaults: [comboForSlot(i + 1)],
-  passthrough: true
-}))
+const TAB_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: TAB_SLOT_COUNT }, (_, i) =>
+  browserTabUnboundAction(`view.tabSlot.${i + 1}`, 'view', [comboForSlot(i + 1)], { passthrough: true })
+)
 
 // Positional jumps — ^1…^9, mirroring profiles' ⌘1…⌘9.
 export const SESSION_SLOT_COUNT = 9
 
-const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_SLOT_COUNT }, (_, i) => ({
-  id: `session.slot.${i + 1}`,
-  category: 'session' as const,
-  defaults: [`ctrl+${i + 1}`]
-}))
+const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_SLOT_COUNT }, (_, i) =>
+  browserTabUnboundAction(`session.slot.${i + 1}`, 'session', [`ctrl+${i + 1}`], { macBrowserTabKeepsNative: true })
+)
 
 export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────
@@ -168,11 +198,11 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // sidebar chord. Ship ⌃⌥V there ("v" for voice) instead of stealing mod+b
   // or leaving the action unbound.
   { id: 'composer.voice', category: 'composer', defaults: isMacPlatform() ? ['ctrl+b'] : ['mod+alt+v'] },
-  // Dictation is intentionally unbound: it is available for users who prefer
-  // a keyboard trigger without claiming a chord from text entry by default.
-  { id: 'composer.dictate', category: 'composer', defaults: [] },
+  // Dictation is one keystroke away (⌃⇧D / Ctrl+Shift+D): the mic's own shortcut, invoked from
+  // the composer where the user is already typing, so a modified chord may fire in the editor.
+  { id: 'composer.dictate', category: 'composer', defaults: ['ctrl+shift+d'], editableTargetPolicy: 'modified' },
   // Reasoning level up/down — one notch through off → minimal → … → xhigh,
-  // clamped at the ends (#71627). Unbound like dictate: the chords a user
+  // clamped at the ends (#71627). Unbound: the chords a user
   // picks (Alt+., Ctrl+Alt+↑, Numpad +/- …) are too personal to claim by
   // default. `editableTargetPolicy` lets a MODIFIED combo fire while the
   // composer has focus; bare/shift-only rebinds stay typing-safe.
@@ -218,6 +248,10 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // every user — surfaced in the panel for opt-in binding (the issue suggests
   // ⌘⇧⌫ / Ctrl+Shift+⌫).
   { id: 'session.archive', category: 'session', defaults: [] },
+  // ⌘Z / Ctrl+Z — undo the last archive, matching Mail and Finder. Never fires
+  // from an editable target, so the input keeps its own text undo. Ships bound
+  // (unlike `session.archive`) because undo is the safety net, not the action.
+  { id: 'session.undoArchive', category: 'session', defaults: ['mod+z'], editableTargetPolicy: 'never' },
   // ⌘⇧B — "b" for branch: spin up a new git worktree from the active repo.
   { id: 'workspace.newWorktree', category: 'session', defaults: ['mod+shift+b'] },
   // ⌘O — the editor-standard "open folder" chord (VS Code ⌘O, Zed's
@@ -308,6 +342,9 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // and a user who prefers a dedicated chord can bind one.
   { id: 'view.findNext', category: 'view', defaults: [] },
   { id: 'view.findPrevious', category: 'view', defaults: [] },
+  // ⌘E — "e" for edit: opens the editor on the file preview on screen. `passthrough` and `never`:
+  // Ctrl+E is end-of-line in a terminal, and the key belongs to any text field that has focus.
+  { id: 'view.editPreview', category: 'view', defaults: ['mod+e'], editableTargetPolicy: 'never', passthrough: true },
   { id: 'appearance.toggleMode', category: 'view', defaults: ['shift+x'] },
   { id: 'keybinds.openPanel', category: 'view', defaults: ['mod+/'] }
 ]
@@ -518,5 +555,15 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   { id: 'view.terminalCopy', category: 'view', keys: isMacPlatform() ? ['mod+c'] : ['mod+shift+c'] },
   { id: 'view.terminalPaste', category: 'view', keys: isMacPlatform() ? ['mod+v'] : ['mod+shift+v'] },
   // Global OS chord registered in main while HUD mode is up.
-  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] }
+  { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] },
+  // The file editor's own keymap (components/chat/code-editor.tsx), so these keys can be found.
+  { id: 'editor.save', category: 'editor', keys: ['mod+s', 'mod+enter'] },
+  { id: 'editor.comment', category: 'editor', keys: ['mod+/'] },
+  { id: 'editor.indent', category: 'editor', keys: ['tab', 'mod+]'] },
+  { id: 'editor.outdent', category: 'editor', keys: ['shift+tab', 'mod+['] },
+  { id: 'editor.moveLine', category: 'editor', keys: ['alt+up', 'alt+down'] },
+  { id: 'editor.deleteLine', category: 'editor', keys: ['mod+shift+k'] },
+  { id: 'editor.undo', category: 'editor', keys: ['mod+z'] },
+  { id: 'editor.redo', category: 'editor', keys: isMacPlatform() ? ['mod+shift+z'] : ['mod+y'] },
+  { id: 'editor.cancel', category: 'editor', keys: ['escape'] }
 ]

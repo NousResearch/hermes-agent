@@ -1,9 +1,10 @@
 import type { ComponentProps, ReactNode } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { ArrowUpRight } from '@/lib/icons'
 import { IS_MAC } from '@/lib/keybinds/combo'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { $alwaysExternalLinks } from '@/store/external-links'
 
 import { resolveBrandIcon } from './brand-icon'
@@ -255,13 +256,22 @@ export function hudForcesNativeLinks(search = typeof window === 'undefined' ? ''
  * where you go for anything needing your logged-in session or a password.
  * Webapp links open in a browser tab by default because sites often reject
  * embedded pages. Keep that handoff synchronous so it retains the click gesture.
+ * Shift-click (`newTab`) keeps the page already open and adds a tab beside it.
+ *
+ * The pane lives beside the chat, so a link clicked on any other page (Plugins,
+ * Connections, Settings) opens in the OS browser, where the user can see it. The
+ * page is the one the link was clicked in (`pane`), not the window's route: a
+ * page tile docked beside a chat is still a page.
  *
  * Everything that ISN'T a web page — `mailto:`, `file:`, a custom scheme — has
  * no business in the webview and always hands off to the OS. The HUD has no
  * browser pane, so it always takes the OS path. The "Always open links in
  * external browser" setting (`$alwaysExternalLinks`) sends every click there.
  */
-export function openLink(href: string, options: { native?: boolean } = {}): void {
+export function openLink(
+  href: string,
+  options: { native?: boolean; newTab?: boolean; pane?: LinkPane | null } = {}
+): void {
   const target = normalizeExternalUrl(href)
 
   if (!target) {
@@ -285,10 +295,36 @@ export function openLink(href: string, options: { native?: boolean } = {}): void
   // pulls the layout/session graph behind it. A static edge would make one
   // link helper drag that whole tree into anything that renders a link. The
   // tab lands a microtask later, which is invisible.
-  void import('@/store/preview').then(({ openPreview }) =>
-    openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
-  )
+  void Promise.all([import('@/store/preview'), import('@/app/routes')]).then(([{ openPreview, openUrlInNewBrowserTab }, { appViewForPath }]) => {
+    // The in-app browser is the chat's side pane. From any other page
+    // (Plugins, Connections, Settings) it would load out of sight, so the
+    // click looked dead: hand those links to the OS browser instead.
+    const pane =
+      options.pane ?? (appViewForPath(window.location.hash.replace(/^#/, '') || '/') === 'chat' ? 'chat' : 'page')
+
+    if (pane !== 'chat') {
+      openExternalLink(target)
+
+      return
+    }
+
+    noteUserOpen(target)
+
+    if (options.newTab) {
+      openUrlInNewBrowserTab(target, hostPathLabel(target))
+    } else {
+      openPreview({ kind: 'url', label: hostPathLabel(target), source: target, url: target })
+    }
+  })
 }
+
+/** What a link is rendered in: a chat (whose side pane is the in-app browser) or a page. */
+export type LinkPane = 'chat' | 'page'
+
+/** The pane a subtree's links belong to; null is the window's main pane, which
+ *  shows the window's route. Context, not DOM, so a dialog portaled out of a
+ *  page tile still belongs to that tile. */
+export const LinkPaneContext = createContext<LinkPane | null>(null)
 
 interface ExternalLinkProps extends Omit<ComponentProps<'a'>, 'href' | 'target'> {
   href: string
@@ -329,6 +365,7 @@ export function ExternalLink({
   ...rest
 }: ExternalLinkProps) {
   const target = normalizeExternalUrl(href)
+  const pane = useContext(LinkPaneContext)
 
   // No menu wiring here: the app context-menu coordinator resolves a
   // right-click on any `a[href]` to the link menu (open in-app / open
@@ -357,7 +394,7 @@ export function ExternalLink({
         }
 
         event.preventDefault()
-        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent) })
+        openLink(target, { native: native || wantsNativeBrowser(event.nativeEvent), newTab: event.shiftKey, pane })
       }}
       rel="noopener noreferrer"
       target="_blank"

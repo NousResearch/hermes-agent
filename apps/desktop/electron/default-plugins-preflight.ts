@@ -10,6 +10,11 @@
  * non-zero exit (2 = owed, 3 = timeout continuing in background, 4 = skipped by policy), timeout
  * kill, or interpreter crash is logged as one `[default-plugins]` line to desktop.log and startup
  * continues. Never runs for remote backends.
+ *
+ * After an app update the command may first rebuild the enabled plugins' Python dependencies, which
+ * takes minutes with many of them. It announces that wait and its length on stderr; a caller passing
+ * `onPhase` (the primary boot) waits it out, since a gateway started beside the rebuild competes with
+ * it and lacks those plugins. Any other caller keeps its own bound and the rebuild goes on detached.
  */
 
 import { spawn } from 'node:child_process'
@@ -24,9 +29,19 @@ export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 120
 // still-installing detached child finishes in the background.
 export const DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS = 5
 export const DEFAULT_PLUGINS_TIMEOUT_SECONDS = DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS
+/** Past the reads and first paints a window does while it loads. */
+export const DEFAULT_PLUGINS_SETTLE_DELAY_MS = 10_000
 export const DEFAULT_PLUGINS_LOG_PREFIX = '[default-plugins]'
 export const DEFAULT_PLUGINS_BOOT_PHASE = 'backend.default-plugins'
 export const DEFAULT_PLUGINS_BOOT_MESSAGE = 'Installing default plugins...'
+
+/** The boot step shown for a wait the preflight announced. The renderer names `backend.plugin-dependencies`
+ *  in the composer too, and pauses its boot timer for both (`isPluginPreflightPhase`, `src/store/boot.ts`). */
+export function defaultPluginsBootStep(phase: string): [phase: string, message: string, progress: number] {
+  return phase === 'dependencies'
+    ? ['backend.plugin-dependencies', 'Preparing plugins after an update (a few minutes)...', 45]
+    : [DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_BOOT_MESSAGE, 45]
+}
 
 const DEFAULT_PLUGINS_MODULE = 'hermes_cli.default_plugins'
 const DEFAULT_PLUGINS_MAX_STDOUT_BYTES = 65_536
@@ -75,6 +90,8 @@ export interface RunDefaultPluginsPreflightOptions {
   signal?: AbortSignal
   /** Explicit timeout in seconds; defaults to 120. */
   timeoutSeconds?: number
+  /** Told each wait the command announces; passing it also extends the deadline to that wait. */
+  onPhase?: (phase: string) => Promise<void> | void
   /** Extra grace beyond `--timeout` before Desktop sends SIGTERM so Python can emit exit-3 JSON. */
   killGraceMs?: number
   /** Wait after SIGTERM before escalating to SIGKILL and settling. */
@@ -187,6 +204,15 @@ export function parseDefaultPluginsJsonLine(stdout: string): { raw: string; payl
   }
 
   return null
+}
+
+/** A stderr line announcing a wait (`{"phase": NAME, "wait_seconds": SECONDS}`), or null for any other line. */
+function parsePhaseLine(line: string): { phase: string; waitSeconds: number } | null {
+  const { phase, wait_seconds: waitSeconds } = parseDefaultPluginsJsonLine(line)?.payload ?? {}
+
+  return typeof phase === 'string' && typeof waitSeconds === 'number' && Number.isFinite(waitSeconds) && waitSeconds > 0
+    ? { phase, waitSeconds }
+    : null
 }
 
 function sanitizeOneLine(text: string): string {
@@ -317,6 +343,8 @@ export async function runDefaultPluginsPreflight(
     let aborted = false
     let stdout = ''
     let stderr = ''
+    let stderrLine = ''
+    let boundSeconds = invocation.timeoutSeconds
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined
     let forceKillTimer: ReturnType<typeof setTimeout> | undefined
     let child: ReturnType<typeof spawn> | undefined
@@ -386,7 +414,7 @@ export async function runDefaultPluginsPreflight(
 
           const message =
             reason === 'timeout'
-              ? `timed out after ${invocation.timeoutSeconds}s (killed)`
+              ? `timed out after ${boundSeconds}s (killed)`
               : 'aborted while starting'
 
           finish({
@@ -401,6 +429,22 @@ export async function runDefaultPluginsPreflight(
     }
 
     const onAbort = (): void => terminateChild('aborted')
+
+    const readPhases = (text: string): void => {
+      const lines = (stderrLine + text).split('\n')
+      stderrLine = lines.pop()!.slice(-DEFAULT_PLUGINS_MAX_STDERR_BYTES)
+
+      for (const announced of lines.map(parsePhaseLine)) {
+        if (!announced || settled || timedOut || aborted) {
+          continue
+        }
+
+        boundSeconds = announced.waitSeconds
+        clearTimeout(timeoutTimer)
+        timeoutTimer = setTimeout(() => terminateChild('timeout'), Math.round(boundSeconds * 1000) + killGraceMs)
+        void options.onPhase?.(announced.phase)
+      }
+    }
 
     try {
       child = spawnImpl(
@@ -441,6 +485,10 @@ export async function runDefaultPluginsPreflight(
 
     child.stderr?.on('data', (chunk: Buffer | string) => {
       stderr = (stderr + chunk.toString()).slice(-DEFAULT_PLUGINS_MAX_STDERR_BYTES)
+
+      if (options.onPhase) {
+        readPhases(chunk.toString())
+      }
     })
 
     child.on('error', (err: Error) => {
@@ -460,8 +508,8 @@ export async function runDefaultPluginsPreflight(
         const stderrTail = lastNonEmptyLine(stderr)
 
         const error = stderrTail
-          ? `timed out after ${invocation.timeoutSeconds}s (killed): ${stderrTail}`
-          : `timed out after ${invocation.timeoutSeconds}s (killed)`
+          ? `timed out after ${boundSeconds}s (killed): ${stderrTail}`
+          : `timed out after ${boundSeconds}s (killed)`
 
         finish({
           exitCode: code,
@@ -536,8 +584,12 @@ export interface PreflightGatewayRunnerDeps<TResult> {
 
 export interface PreflightGatewayCallOptions {
   once?: { ran: boolean }
-  onBefore?: () => Promise<void> | void
+  /** Run the preflight even after one settled in this app run (a restarted gateway may have
+   * outlived `hermes update`, so its defaults may have changed). */
+  recheck?: boolean
   onAfter?: () => Promise<void> | void
+  /** `RunDefaultPluginsPreflightOptions.onPhase`, told `default-plugins` before the command starts too. */
+  onPhase?: (phase: string) => Promise<void> | void
   timeoutSeconds?: number
   ensureOptions?: { timeoutMs?: number; label?: string; execPath?: string }
 }
@@ -552,13 +604,23 @@ function throwIfPreflightAborted(signal: AbortSignal | undefined, aborted = fals
   }
 }
 
+/** Exit codes after which nothing a start waits for is left: 0 (settled, installed, or only platform
+ * defaults still installing in the background). Not 4 (skipped by policy): that answers "denied right
+ * now", and a start after installs are enabled must run the preflight (it costs no catalog read). */
+const SETTLED_PREFLIGHT_EXIT_CODES = new Set([0])
+
 /**
  * Bind Desktop's shared local-gateway spawn environment, preflight runner, and
  * `runGatewayEnsure` so every local start/pool/restart call site shares one
  * preflight-before-ensure sequence without duplicating env assembly.
+ *
+ * Once a preflight in this app run settles, later starts (a reconnect re-running the
+ * boot, each pooled profile dial) skip it: the defaults are installed for this Hermes,
+ * and a profile created later runs its own ensure. A gateway restart passes `recheck`.
  */
 export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunnerDeps<TResult>) {
   const preflight = deps.runPreflight ?? runDefaultPluginsPreflight
+  let settled = false
 
   async function prepare<TBackend extends PreflightBackend>(
     backend: TBackend,
@@ -577,18 +639,23 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
         options.once.ran = true
       }
 
-      await options.onBefore?.()
+      if (!settled || options.recheck) {
+        await options.onPhase?.('default-plugins')
 
-      const result = await preflight(spawnBackend, {
-        cwd,
-        home: deps.hermesHome,
-        parentEnv,
-        log: deps.log,
-        signal,
-        ...(options.timeoutSeconds !== undefined ? { timeoutSeconds: options.timeoutSeconds } : {})
-      })
+        const result = await preflight(spawnBackend, {
+          cwd,
+          home: deps.hermesHome,
+          parentEnv,
+          log: deps.log,
+          signal,
+          ...(options.onPhase ? { onPhase: options.onPhase } : {}),
+          ...(options.timeoutSeconds !== undefined ? { timeoutSeconds: options.timeoutSeconds } : {})
+        })
 
-      throwIfPreflightAborted(signal, result.aborted)
+        throwIfPreflightAborted(signal, result.aborted)
+        settled = !result.timedOut && result.exitCode !== null && SETTLED_PREFLIGHT_EXIT_CODES.has(result.exitCode)
+      }
+
       await options.onAfter?.()
     }
 
@@ -609,5 +676,13 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
     return invokeEnsure()
   }
 
-  return { prepare, run }
+  /** For a launch that attached to a gateway already running, whose start this preflight no longer
+   * precedes: install whatever defaults are still owed once the window has loaded. */
+  function settleLater(backend: PreflightBackend, profile: string, delayMs = DEFAULT_PLUGINS_SETTLE_DELAY_MS): void {
+    setTimeout(() => {
+      void prepare(backend, profile).catch(error => deps.log(`${DEFAULT_PLUGINS_LOG_PREFIX} ${sanitizeOneLine(String(error))}`))
+    }, delayMs).unref()
+  }
+
+  return { prepare, run, settleLater }
 }

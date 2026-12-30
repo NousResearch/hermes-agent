@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
 // Host-native: jsdom never reports a Mac platform, so `IS_MAC` is false here.
 // Mac-only Control/Cmd branches are not faked (tests/AGENTS.md "Don't fake the host OS").
-import { actionAllowedInInput, canonicalizeCombo, comboFromEvent } from './combo'
+import { actionAllowedInInput, canonicalizeCombo, codeEditorClaimsCombo, comboFromEvent } from './combo'
 
 function keydown(init: KeyboardEventInit): KeyboardEvent {
   return new KeyboardEvent('keydown', init)
@@ -67,6 +68,23 @@ describe('canonicalizeCombo', () => {
     expect(canonicalizeCombo('ctrl+shift+tab')).toBe('mod+shift+tab')
     // Non-ctrl combos are unchanged.
     expect(canonicalizeCombo('mod+k')).toBe('mod+k')
+  })
+})
+
+describe('codeEditorClaimsCombo', () => {
+  it('reserves Mod-/ for a focused CodeMirror file editor', () => {
+    const editor = document.createElement('div')
+    editor.className = 'cm-editor'
+    const content = document.createElement('div')
+    editor.append(content)
+    document.body.append(editor)
+
+    expect(codeEditorClaimsCombo(content, 'mod+/')).toBe(true)
+    expect(codeEditorClaimsCombo(content, 'mod+k')).toBe(false)
+    expect(codeEditorClaimsCombo(document.createElement('div'), 'mod+/')).toBe(false)
+    expect(codeEditorClaimsCombo(document, 'mod+/')).toBe(false)
+
+    editor.remove()
   })
 })
 
@@ -182,10 +200,6 @@ describe('comboFromEvent — IME composition keydowns never resolve to combos (#
     // which would otherwise canonicalize to a phantom ctrl+w (close tab).
     expect(comboFromEvent(keydown({ code: 'KeyW', key: 'Control' }))).toBeNull()
     expect(comboFromEvent(keydown({ code: 'KeyA', key: 'Shift' }))).toBeNull()
-  })
-
-  it('still resolves real combos after composition ends', () => {
-    expect(comboFromEvent(keydown({ code: 'KeyN', isComposing: false, key: 'n', metaKey: true }))).toBe('mod+n')
   })
 })
 

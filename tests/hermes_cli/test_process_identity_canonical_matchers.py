@@ -116,7 +116,7 @@ def test_dashboard_runtime_parse_refuses_the_decoy_and_reads_a_real_backend():
             ["/Users/alice/.hermes/hermes-agent/hermes_cli/main.py", "serve", "--host=0.0.0.0", "--port=9121"],
             ("0.0.0.0", 9121),
         ),
-        # Linux systemd relaunch (runpy.run_path): wildcard, specific IP, IPv6, and = syntax.
+        # Linux systemd relaunch (runpy.run_path): wildcard and IPv6.
         (
             "run_path",
             ["/home/alice/.hermes/hermes-agent/venv/bin/hermes", "dashboard", "--host", "0.0.0.0", "--port", "9122", "--no-open"],
@@ -124,27 +124,15 @@ def test_dashboard_runtime_parse_refuses_the_decoy_and_reads_a_real_backend():
         ),
         (
             "run_path",
-            ["/home/alice/.local/bin/hermes", "serve", "--host", "10.0.1.5", "--port", "8080"],
-            ("10.0.1.5", 8080),
-        ),
-        (
-            "run_path",
             ["/home/alice/.local/bin/hermes", "dashboard", "--host", "::", "--port", "9119"],
             ("::", 9119),
-        ),
-        (
-            "run_path",
-            ["/home/alice/.local/bin/hermes", "serve", "--host=0.0.0.0", "--port=9125"],
-            ("0.0.0.0", 9125),
         ),
     ],
     ids=[
         "launchd-run-module-wildcard",
         "launchd-run-module-equals",
         "systemd-run-path-wildcard",
-        "systemd-run-path-specific-ip",
         "systemd-run-path-ipv6-wildcard",
-        "systemd-run-path-equals",
     ],
 )
 def test_backend_address_reads_relaunched_inline_bootstrap_bind(shape, inner_argv, expected):

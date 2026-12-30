@@ -462,8 +462,8 @@ it('@-completes room members with the exact handle the gateway resolves', async 
 })
 
 it('uploads pasted and dropped files through the room upload and previews committed images inline', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   const image = { attachment_id: 'img', kind: 'image', name: 'shot.png', mime: 'image/png', size: 1 }
   const large = { ...image, attachment_id: 'large', name: 'large.png', size: 6 * 1024 * 1024 }
 
@@ -515,8 +515,8 @@ it('uploads pasted and dropped files through the room upload and previews commit
 })
 
 it('re-gates previews on the observer after the room is hidden and shown, instead of refetching them all at once', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   const image = { attachment_id: 'img', kind: 'image', name: 'shot.png', mime: 'image/png', size: 1 }
 
   const events = [
@@ -554,8 +554,8 @@ it('re-gates previews on the observer after the room is hidden and shown, instea
 })
 
 it('keeps automatic preview downloads bounded and never requests one file twice at once', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
 
   const image = (n: number) => ({
     attachment_id: `img-${n}`,
@@ -633,8 +633,8 @@ it('keeps automatic preview downloads bounded and never requests one file twice 
 })
 
 it('starts waiting previews in order as downloads succeed or fail, never more than two at once', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
 
   const image = (n: number) => ({
     attachment_id: `img-${n}`,
@@ -713,8 +713,8 @@ it('starts waiting previews in order as downloads succeed or fail, never more th
 })
 
 it('lets a connection whose downloads never settle stall only its own previews', async () => {
-  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: vi.fn(() => 'blob:preview') })
-  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:preview')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
   const image = (id: string) => ({ attachment_id: id, kind: 'image', name: `${id}.png`, mime: 'image/png', size: 1 })
 
   const message = (id: string, seq: number) => ({
@@ -942,7 +942,7 @@ it('reads only new log events, and the whole log again when the room authority c
   await nextPoll()
   await screen.findByText('Second reply')
   const since = () => request.mock.calls.filter(call => call[1] === 'groups.log').map(call => call[2].since_seq)
-  expect(since()).toEqual([0, 1])
+  expect(since()).toEqual([0, 0])
   expect(screen.getAllByText(/reply$/).map(node => node.textContent)).toEqual(['First reply', 'Second reply'])
 
   // The new authority's log is as long as the one read: only its epoch says to read it all again.

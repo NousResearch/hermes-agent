@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { OnboardingStartResult } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 

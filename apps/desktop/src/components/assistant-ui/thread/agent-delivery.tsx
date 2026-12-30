@@ -34,6 +34,50 @@ function agentKey(value: unknown): string {
     : ''
 }
 
+/** A `message_agent` target's routing keys: the whole target (a display name may hold a comma),
+ *  and each comma-separated name of a fan-out. */
+const targetKeys = (target: unknown): string[] =>
+  typeof target === 'string' ? [target, ...target.split(',')].map(agentKey).filter(Boolean) : []
+
+// A `message_agent` ack that queued nothing: the tool's refusal / failure statuses
+// (`bots/dm_coordination.py`, `bots/delivery_status.py`). `ambiguous` is left out on
+// purpose: the delivery may have landed, and a missed fold shows content.
+const UNSENT_STATUSES = new Set(['cancelled', 'failed'])
+
+type DeliveryAck = { error?: unknown; fan_out?: unknown; status?: unknown; to?: unknown }
+
+/** A tool result as an object: rehydrated rows carry it parsed, a live one may still be JSON text. */
+function ackOf(result: unknown): DeliveryAck | null {
+  if (typeof result === 'string') {
+    try {
+      return ackOf(JSON.parse(result))
+    } catch {
+      return null
+    }
+  }
+
+  return result && typeof result === 'object' && !Array.isArray(result) ? (result as DeliveryAck) : null
+}
+
+/** This ack definitely queued nothing: a failed status, or an error with no status (a refusal). */
+function ackUnsent({ error, status }: DeliveryAck): boolean {
+  return typeof status === 'string' ? UNSENT_STATUSES.has(status) : Boolean(error)
+}
+
+/**
+ * Did this `message_agent` call reach `keys`? Only a result that says it queued nothing counts as
+ * unsent (one fan-out entry per target; else the whole ack). A missing, still-running or unreadable
+ * result counts as sent, which errs towards "expanded".
+ */
+function reachedTarget(result: unknown, keys: Set<string>): boolean {
+  const ack = ackOf(result)
+  const entries = Array.isArray(ack?.fan_out) ? (ack.fan_out as unknown[]).map(ackOf) : []
+  const own = entries.filter((entry): entry is DeliveryAck => Boolean(entry && keys.has(agentKey(entry.to))))
+  const verdicts = own.length ? own : ack ? [ack] : []
+
+  return !verdicts.length || !verdicts.every(ackUnsent)
+}
+
 /**
  * Did THIS bot send a `message_agent` to `sender` in the CURRENT exchange of
  * `earlier` (the thread up to, not including, the inbound "Message from
@@ -44,6 +88,8 @@ function agentKey(value: unknown): string {
  * answer that follows it, never every later unsolicited delivery (#85884).
  * Matching the sender by handle OR display name (either may sign the inbound
  * row) errs towards "expanded": a missed fold shows content, a wrong fold hides it.
+ * A call whose result says it was refused or failed queued nothing, so it is no
+ * dispatch: the sender's next row is unsolicited and the reply to it folds.
  */
 export function dispatchedTo(
   earlier: readonly { content?: unknown; role?: string }[],
@@ -72,8 +118,18 @@ export function dispatchedTo(
       continue
     }
 
-    for (const part of row.content as { args?: { target?: unknown }; toolName?: string; type?: string }[]) {
-      if (part?.type === 'tool-call' && part.toolName === 'message_agent' && keys.has(agentKey(part.args?.target))) {
+    for (const part of row.content as {
+      args?: { target?: unknown }
+      result?: unknown
+      toolName?: string
+      type?: string
+    }[]) {
+      if (
+        part?.type === 'tool-call' &&
+        part.toolName === 'message_agent' &&
+        targetKeys(part.args?.target).some(key => keys.has(key)) &&
+        reachedTarget(part.result, keys)
+      ) {
         return true
       }
     }

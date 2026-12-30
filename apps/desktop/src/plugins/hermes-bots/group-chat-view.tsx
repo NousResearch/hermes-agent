@@ -125,7 +125,13 @@ import { groupReplyMentionTag, sendToGroupChat, stopGroupThread } from './group-
 import { clearGroupClarify, renameGroupClarify } from './group-turns'
 import { botsText, useBots } from './i18n'
 import { displayName, slugifyProfileName } from './labels'
-import { botRosterMeta, groupTranscriptSpeaker, groupTranscriptSpeakerMeta, setBotsWorkspaceOwner } from './routing'
+import {
+  botRosterMeta,
+  groupMessageOwner,
+  groupTranscriptSpeaker,
+  groupTranscriptSpeakerMeta,
+  setBotsWorkspaceOwner
+} from './routing'
 import { bumpBotOpenGeneration, ID } from './shared'
 import type { Attachment, BotMeta, GroupChat, GroupMember, GroupMessage, RosterRow } from './types'
 
@@ -244,7 +250,7 @@ export async function disbandGroupChat(group: string, members: RosterRow[]) {
   // ui_meta (the write-fence in mergeServerMeta keeps it from resurrecting
   // the membership, but a fresh snapshot is what makes every surface agree).
   if (typeof queryClient !== 'undefined' && queryClient?.invalidateQueries) {
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ROSTER_KEY
     })
   }
@@ -364,7 +370,7 @@ export async function renameGroupChat(oldName: string, newName: string, members:
   // Same convergence as disband: drop the pre-rename roster snapshot so the
   // old name can't linger anywhere the fence doesn't cover.
   if (typeof queryClient !== 'undefined' && queryClient?.invalidateQueries) {
-    queryClient.invalidateQueries({
+    void queryClient.invalidateQueries({
       queryKey: ROSTER_KEY
     })
   }
@@ -567,18 +573,39 @@ interface GroupChatWorkspaceProps {
   origin?: CanonicalGroupOrigin
   members: GroupMember[]
   onBack?: () => void
+  /** Mounted inside a closeable main-window tab: omit the redundant Back button. */
+  inMainTab?: boolean
+  /** Workspace pane id when mounted as a main tab, so Overview matches this exact tab. */
+  paneId?: string
   visible?: boolean
   owner?: Omit<GatewayGroupEngine, 'kind'>
+}
+
+/** While the room is on screen, New chat starts on the machine hosting it (its `binding`, or its known
+ *  `owner` until that is there): the window's agent there, or that machine's default agent while the
+ *  window works on another machine. */
+function usePublishedRoomAgent({ paneId, visible = true }: GroupChatWorkspaceProps, binding?: { connectionId: string }, owner?: { connectionId: string }) {
+  const machine = (binding ?? owner)?.connectionId
+  const windowMachine = useValue(host.state.connectionId) ?? 'local'
+  const windowProfile = useValue(host.state.gatewayProfile)
+  const profile = machine === windowMachine ? windowProfile : 'default'
+
+  useEffect(() => {
+    if (paneId && visible && machine && typeof host.publishWorkspaceAgent === 'function') {
+      return host.publishWorkspaceAgent(paneId, { connectionId: machine, profile })
+    }
+  }, [machine, paneId, profile, visible])
 }
 
 export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
   const b = useBots()
   const bindings = useValue($canonicalGroupBindings)
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const record: GroupChatRoom | undefined = useValue($groupChats)[props.group]
   const owner = canonicalGroupKeyRoute(props.group, props.origin ?? 'name') ?? gatewayGroupEngine(record).engine
   const binding = canonicalGroupBindingFor(bindings, owner ?? { connectionId: connectionId ?? '', profile }, props.group, props.origin ?? 'name')
+  usePublishedRoomAgent(props, binding, owner)
 
   // The in-panel fallback has no tab to close, so leaving deselects the room, as in the legacy view.
   if (binding && (!owner || (binding.connectionId === owner.connectionId && binding.profile === owner.profile && binding.roomId === owner.roomId))) {
@@ -589,7 +616,7 @@ export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
           <GateEarlierMessages labels={b.canonical} room={record} />
         </details>}
       <div className="min-h-0 flex-1">
-        <CanonicalGroupWorkspace binding={binding} onBack={props.onBack ?? (() => $groupChatWorkspace.set(null))} onReplaced={key => openGroupChat(key, 'key')} visible={props.visible} />
+        <CanonicalGroupWorkspace binding={binding} onBack={props.inMainTab ? undefined : (props.onBack ?? (() => $groupChatWorkspace.set(null)))} onReplaced={key => openGroupChat(key, 'key')} paneId={props.paneId} visible={props.visible} />
       </div>
     </div>
   }
@@ -599,7 +626,7 @@ export function GroupChatWorkspace(props: GroupChatWorkspaceProps) {
 
   // Desktop ownership survives subsequent membership edits.
   if (canonicalGroupKeyRoute(props.group, props.origin ?? 'name') === null && groupDrivenByDesktop(record, props.members, connectionId)) {
-    return <LegacyGroupChatWorkspace {...props} />
+    return <DesktopGroupChatWorkspace {...props} />
   }
 
   return <GroupExecutionGate {...props} />
@@ -703,7 +730,7 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
   const b = useBots()
   const { t } = useI18n()
   const foreground = useValue(host.state.connectionId)
-  const foregroundProfile = useValue(host.state.profile)
+  const foregroundProfile = useValue(host.state.gatewayProfile)
   const foregroundGateway = useValue(host.state.gateway)
   const connectionId = props.owner?.connectionId ?? foreground
   const profile = props.owner?.profile ?? foregroundProfile
@@ -777,7 +804,7 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
     canonical: b.canonical, open: t.gatewayGroupOpen, recorded: groupRoomRecorded(classicRoom),
     updateRequired: b.crossGateway.ownerUpdateRequired(place) })
 
-  if (plan.classic) {return <LegacyGroupChatWorkspace {...props} />}
+  if (plan.classic) {return <DesktopGroupChatWorkspace {...props} />}
   const { canCreate } = plan
 
   return <div className="grid gap-3 p-3">
@@ -809,6 +836,15 @@ function GroupExecutionGate(props: GroupChatWorkspaceProps) {
     }}>{b.canonical.startGatewayGroup}</Button>}
     {canonicalGroupKeyRoute(props.group, props.origin ?? 'name') === null && <GateEarlierMessages labels={b.canonical} room={classicRoom} />}
   </div>
+}
+
+const THIS_DEVICE = { connectionId: 'local' }
+
+/** A room Desktop itself runs, so its machine is this device. */
+function DesktopGroupChatWorkspace(props: GroupChatWorkspaceProps) {
+  usePublishedRoomAgent(props, THIS_DEVICE)
+
+  return <LegacyGroupChatWorkspace {...props} />
 }
 
 function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: GroupChatWorkspaceProps) {
@@ -1002,7 +1038,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
   const [mainComposerInput, threadReplyInput] = [useRef<HTMLTextAreaElement>(null), useRef<HTMLTextAreaElement>(null)]
   const stickToBottomRef = useRef(true)
-  // eslint-disable-next-line no-restricted-syntax -- tracks live scroll position from a DOM listener, not an atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks live scroll position from a DOM listener, not an atom
   useEffect(() => {
     const sentinel = bottomSentinelRef.current
 
@@ -1038,7 +1074,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   // hidden → visible edge — an explicit reopen, so it overrides a stale
   // read-position and mirrors what a fresh open does.
   const wasVisibleRef = useRef(visible)
-  // eslint-disable-next-line no-restricted-syntax -- previous-value tracker for the hidden → visible edge; lagging a render IS the contract
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-value tracker for the hidden → visible edge; lagging a render IS the contract
   useEffect(() => {
     if (visible && !wasVisibleRef.current) {
       stickToBottomRef.current = true
@@ -1512,6 +1548,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         avatar={isUser ? undefined : speakerFace(entry.from.name, meta)}
         isUser={isUser}
         key={entryKey}
+        text={entry.text}
         timestampMs={entry.at}
       >
           <div
@@ -1521,7 +1558,12 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           data-slot="group-chat-message-content"
         >
           {MessageTextContent ? (
-            <MessageTextContent decorateText={mentionText} media={!member?.remoteSource} text={entry.text} />
+            <MessageTextContent
+              decorateText={mentionText}
+              media={!member?.remoteSource}
+              owner={groupMessageOwner(entry, members, liveRoster)}
+              text={entry.text}
+            />
           ) : Streamdown ? (
             <Streamdown components={mentionComponents}>{entry.text}</Streamdown>
           ) : (
@@ -1778,20 +1820,19 @@ function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
   const roster = useValue($lastRoster)
   const members = groupChatMemberBots(group, roster, allMeta)
 
+  const paneId = `plugin-workspace:${ID}:group:${slugifyProfileName(group)}`
+
   // Older SDKs have no paneVisibility: fall back to an always-visible atom so
   // the hook order stays stable and behavior matches the previous build.
   const $visible = useMemo(
-    () =>
-      typeof host.paneVisibility === 'function'
-        ? host.paneVisibility(`plugin-workspace:${ID}:group:${slugifyProfileName(group)}`)
-        : atom(true),
-    [group]
+    () => (typeof host.paneVisibility === 'function' ? host.paneVisibility(paneId) : atom(true)),
+    [paneId]
   )
 
   const visible = useValue($visible)
 
   return (
-    <GroupChatWorkspace group={group} members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} visible={visible} />
+    <GroupChatWorkspace group={group} inMainTab members={members} onBack={() => closeGroupChatMainTab(group)} origin={origin} paneId={paneId} visible={visible} />
   )
 }
 
@@ -1824,11 +1865,12 @@ export function openGroupChat(group: string, origin: CanonicalGroupOrigin): void
 
   if (typeof host.openWorkspace === 'function') {
     try {
-      const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.profile.get() }
+      const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.gatewayProfile.get() }
       const title = canonicalGroupBindingFor($canonicalGroupBindings.get(), route, group, origin)?.roomName || group
 
       const close = host.openWorkspace(`${ID}:group:${slugifyProfileName(group)}`, {
         approvalScope: 'per-profile',
+        conversation: true,
         title,
         minWidth: '24rem',
         render: () => <GroupChatMainView group={group} origin={origin} />,

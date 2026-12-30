@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The tab verbs (⌘1…⌘9, ⌃Tab, ⌘W / ⌘T) target the zone under the POINTER when
@@ -15,7 +16,10 @@ describe('hovered zone retargets the tab verbs', () => {
   })
 
   async function setup() {
-    const tree = await import('@/components/pane-shell/tree/store')
+    const tree = {
+      ...(await import('@/components/pane-shell/tree/store')),
+      ...(await import('@/components/pane-shell/tree/tab-zone-target'))
+    }
     const model = await import('@/components/pane-shell/tree/model')
     const { registry } = await import('@/contrib/registry')
 
@@ -83,25 +87,56 @@ describe('hovered zone retargets the tab verbs', () => {
 
     expect(tree.focusedSessionTabAnchor()).toBe('session-tile:c')
 
-    expect(tree.closeFocusedSessionTab()).toBe(true)
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    expect(closeFocusedTreeTab()).toBe(true)
     expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:c')
     expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
   })
 
-  // Hovering chrome that is not a zone at all (the sidebar, the titlebar, the
-  // statusbar) reports no group. The keys must fall through to focus rather
-  // than dead-ending — pointing away from the panes is not a reason to stop
-  // switching tabs.
-  it('hovering non-pane chrome falls through to the focused zone', async () => {
-    const { activeOf, tree } = await setup()
+  // #163609: a ⌘W typed inside a focused <webview> guest reaches the host only
+  // via main's guest hook, so it must close THAT page's tab — not the zone the
+  // pointer happens to rest over.
+  it('⌘W from a focused <webview> guest closes its own zone, not the hovered one', async () => {
+    const { activeOf, model, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
 
-    tree.noteActiveTreeGroup('grp-side')
-    tree.noteHoveredTreeGroup(null)
+    registry.register({ area: 'panes', data: { placement: 'main' }, id: 'preview:x', render: () => null, title: 'x' })
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace', 'preview:x'], { active: 'preview:x', id: 'grp-main' }),
+        model.group(['session-tile:b', 'session-tile:c'], { active: 'session-tile:b', id: 'grp-side' })
+      ])
+    )
 
-    expect(tree.activateTreeTabSlot(2)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:c')
-    expect(tree.cycleTreeTabInFocusedZone(1)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:b')
+    const zone = document.createElement('div')
+    zone.dataset.treeGroup = 'grp-main'
+    const guest = document.createElement('webview')
+    guest.tabIndex = 0
+    zone.append(guest)
+    document.body.append(zone)
+
+    try {
+      tree.noteActiveTreeGroup('grp-main')
+      tree.noteHoveredTreeGroup('grp-side')
+
+      const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+
+      // Without guest focus the hovered zone still wins (unchanged ladder)…
+      guest.focus()
+      guest.blur()
+      expect(closeFocusedTreeTab()).toBe(true)
+      expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:b')
+
+      // …but with the guest focused, its own tab closes and the hovered zone is untouched.
+      guest.focus()
+      expect(document.activeElement).toBe(guest)
+      expect(closeFocusedTreeTab()).toBe(true)
+      expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('preview:x')
+      expect(activeOf('grp-side')).toBe('session-tile:c')
+      expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
+    } finally {
+      zone.remove()
+    }
   })
 
   // Nothing interacted with yet (fresh boot) or focus parked somewhere that

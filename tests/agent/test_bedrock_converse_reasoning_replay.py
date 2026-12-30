@@ -13,8 +13,14 @@ from __future__ import annotations
 import copy
 
 import pytest
+from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import strategies as st
 
+from agent.prompt_builder import steer_user_row
 from agent.transports.bedrock import BedrockTransport
+from session_rules.replay_blocks import compaction_handoff_id
+from session_rules.summary_markers import _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER
+from session_rules.turns import SUMMARY_PREFIX
 
 CLAUDE = "us.anthropic.claude-opus-4-8-v1:0"
 
@@ -135,10 +141,11 @@ GPT = "global.openai.gpt-6.1-sol"
 OPUS = "global.anthropic.claude-opus-5-5"
 
 
-def _bedrock_turn(model, tag, tool_id, *, reloaded):
-    """One tool turn as the agent stores it: produced by ``model`` through the real transport (which stamps it)."""
+def _bedrock_turn(model, tag, tool_id, *, reloaded, context=None):
+    """One tool turn as the agent stores it: produced by ``model`` through the real transport (which stamps it)
+    answering ``context`` (the history the request carried)."""
     transport = BedrockTransport()
-    transport.build_kwargs(model=model, messages=[{"role": "user", "content": "x"}])
+    transport.build_kwargs(model=model, messages=context or [{"role": "user", "content": "x"}])
     normalized = transport.normalize_response({"output": {"message": {"role": "assistant", "content": [
         {"reasoningContent": {"reasoningText": {"text": f"think {tag}"}}},
         {"reasoningContent": {"redactedContent": f"rsn_{tag}".encode()}},
@@ -207,6 +214,216 @@ def test_reasoning_gpt_own_reasoning_replays_exactly_across_user_turns(reloaded)
     later = transport.build_kwargs(model=GPT, messages=[*history, {"role": "user", "content": "next"}])
     assert later["messages"][1]["content"] == in_loop
     assert [b for b in in_loop if "reasoningContent" in b] == reasoning
+
+
+def _handoff(k):
+    return f"{SUMMARY_PREFIX} summary {k}\n\n{_SUMMARY_END_MARKER}"
+
+
+def _reload(history):
+    """A state.db round trip: the live-only sidecar and the summary metadata key are gone."""
+    return [{k: v for k, v in r.items() if k not in ("bedrock_content_blocks", "_compressed_summary")} for r in history]
+
+
+def _tool_turn_reasoning(wire):
+    """toolUseId -> reasoning kinds of the wire assistant message that carries it."""
+    return {b["toolUse"]["toolUseId"]: [next(iter(r["reasoningContent"])) for r in m["content"] if "reasoningContent" in r]
+            for m in wire["messages"] if m["role"] == "assistant" for b in m["content"] if "toolUse" in b}
+
+
+def _replay(model, history, *, reloaded):
+    history = _reload(history) if reloaded else history
+    before = copy.deepcopy(history)
+    reasoning = _tool_turn_reasoning(BedrockTransport().build_kwargs(model=model, messages=history))
+    assert history == before
+    return reasoning
+
+
+_KINDS = ["reasoningText", "redactedContent"]
+
+
+def _then(history, tool_id, *, model=GPT, tool=True):
+    """*history* plus one tool turn ``model`` mints answering it (and its result)."""
+    turn = _bedrock_turn(model, tool_id, tool_id, reloaded=False, context=copy.deepcopy(history))
+    return [*history, turn, *([{"role": "tool", "tool_call_id": tool_id, "content": "ok"}] if tool else [])]
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize("injected", [steer_user_row("check the tests first"), {"role": "user", "content": "continue"}])
+def test_compacted_gpt_keeps_post_handoff_reasoning_past_mid_turn_user_rows(injected, reloaded):
+    """A steer, restated request, todo snapshot or continuation nudge after a tool result does not open a turn,
+    and a turn minted after the handoff reasoned over the current prefix: GPT gets both blocks back for the
+    completed post-handoff turn and the open one, through the next user rows (#179285 review)."""
+    history = _then([{"role": "user", "content": _handoff(1), "_compressed_summary": True},
+                     {"role": "user", "content": "Q2"}], "call_a")
+    history = _then([*history, {"role": "assistant", "content": "A2"}, {"role": "user", "content": "Q3"}], "call_b")
+    assert _replay(GPT, [*history, injected], reloaded=reloaded) == {"call_a": _KINDS, "call_b": _KINDS}
+    assert _replay(GPT, [*history, injected, {"role": "assistant", "content": "A3"}, {"role": "user", "content": "Q4"}],
+                   reloaded=reloaded) == {"call_a": _KINDS, "call_b": _KINDS}
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+def test_mid_loop_compaction_drops_pre_handoff_reasoning_inside_the_open_loop(reloaded):
+    """Compaction inside a tool loop can leave the handoff, with the restated request merged in, as the last user
+    row: the surviving pre-handoff call sits after it but was sealed over the old prefix, so it replays without
+    reasoning; the call minted after the handoff keeps both blocks."""
+    pre = _then(_then([{"role": "user", "content": "Q1"}], "call_1"), "call_2")
+    carrier = {"role": "user", "content": _handoff(1) + "\n\nQ1", "_compressed_summary": True}
+    history = _then([carrier, *pre[-2:]], "call_3")
+    assert _replay(GPT, history, reloaded=reloaded) == {"call_2": [], "call_3": _KINDS}
+    assert _replay(GPT, pre, reloaded=reloaded) == {"call_1": _KINDS, "call_2": _KINDS}  # no handoff: unchanged
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+def test_second_compaction_drops_reasoning_minted_under_the_first(reloaded):
+    first = _then([{"role": "user", "content": _handoff(1)}, {"role": "user", "content": "Q2"}], "call_a")
+    assert _replay(GPT, first, reloaded=reloaded) == {"call_a": _KINDS}
+    second = _then([{"role": "user", "content": _handoff(2)}, *first[-2:], {"role": "user", "content": "Q3"}], "call_b")
+    assert _replay(GPT, second, reloaded=reloaded) == {"call_a": [], "call_b": _KINDS}
+    # a compaction that keeps the older carrier (protected head) still invalidates what was minted before it
+    kept = _then([*first, {"role": "user", "content": _handoff(2)}, {"role": "user", "content": "Q3"}], "call_b")
+    assert _replay(GPT, kept, reloaded=reloaded) == {"call_a": [], "call_b": _KINDS}
+
+
+@pytest.mark.parametrize("role", ["tool", "assistant"])
+def test_summary_merged_into_a_tool_or_assistant_row_is_a_handoff(role):
+    """Every carrier ``is_compaction_summary_message`` recognizes counts, a tool row included."""
+    pre = _then([{"role": "user", "content": "Q1"}], "call_1")
+    # the shape ``_merge_summary_into_tail_row`` writes when no standalone role alternates
+    carrier = {"role": role, "content": (_MERGED_PRIOR_CONTEXT_HEADER + "\nkept output\n\n" + _MERGED_SUMMARY_DELIMITER
+                                         + "\n\n" + _handoff(1))}
+    if role == "tool":
+        carrier["tool_call_id"] = "call_1"
+        pre = pre[:-1]
+    history = _then([*pre, carrier, {"role": "user", "content": "Q2"}], "call_2")
+    assert _replay(GPT, history, reloaded=False) == {"call_1": [], "call_2": _KINDS}
+
+
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize("model", [OPUS, "deepseek.r1-v1:0", "qwen.qwen3-235b-a22b-2507-v1:0"])
+def test_compaction_leaves_other_replay_policies_unchanged(model, reloaded):
+    """Control: only the issuer policy reacts to a handoff; signed, strip and unsigned replay is unchanged, and
+    their stamps carry no handoff."""
+    history = _session(model, reloaded=reloaded)
+    original = BedrockTransport().build_kwargs(model=model, messages=history)
+    history[0]["_compressed_summary"] = True
+    assert BedrockTransport().build_kwargs(model=model, messages=history) == original
+    history[0]["content"] = _handoff(1)
+    turn = _bedrock_turn(model, "t", "call_9", reloaded=reloaded, context=history)
+    assert all(set(d) <= {"type", "model"} for d in turn["reasoning_details"] if d.get("type") == "bedrock.native_assistant")
+    assert _tool_turn_reasoning(BedrockTransport().build_kwargs(model=model, messages=history)) == \
+        _tool_turn_reasoning(original)
+
+
+_text = st.text(st.characters(blacklist_categories=("Cs",)), max_size=40)
+
+
+@given(summary=_text, other=_text, live=_text, flagged=st.booleans())
+def test_handoff_id_digests_the_handoff_text_alone(summary, other, live, flagged):
+    """The identity ignores text merged after the handoff (restated request, steer) and the metadata key a reload
+    drops, survives a merge into an earlier row, and changes with the summary."""
+    text = f"{SUMMARY_PREFIX}{summary}\n\n{_SUMMARY_END_MARKER}"
+    plain = compaction_handoff_id([{"role": "user", "content": text}])
+    assert plain is not None
+    assert compaction_handoff_id([{"role": "user", "content": text + "\n\n" + live, "_compressed_summary": flagged},
+                                  {"role": "assistant", "content": "A"}]) == plain
+    assert compaction_handoff_id([{"role": "assistant", "content": "A\n\n" + _MERGED_SUMMARY_DELIMITER + "\n\n" + text}]) == plain
+    assert (compaction_handoff_id([{"role": "user", "content": f"{SUMMARY_PREFIX}{other}\n\n{_SUMMARY_END_MARKER}"}])
+            == plain) == (other == summary)
+    assert compaction_handoff_id([{"role": "user", "content": live}, {"role": "assistant", "content": "x"}]) is None
+    second = {"role": "user", "content": _handoff(2)}
+    assume(second["content"] != text)
+    both = compaction_handoff_id([{"role": "user", "content": text}, second])
+    assert both not in (plain, compaction_handoff_id([second]))
+    assert both != compaction_handoff_id([second, {"role": "user", "content": text}])
+
+
+_UNSIGNED = "qwen.qwen3-235b-a22b-2507-v1:0"
+_MODELS = (GPT, OPUS, "deepseek.r1-v1:0", _UNSIGNED)
+_STAMP = "bedrock.native_assistant"
+_MINTERS = (GPT, GPT, GPT, *_MODELS[1:])  # mostly GPT, the policy under test
+
+
+def _without_handoff_stamps(history):
+    return [{**r, "reasoning_details": [{k: v for k, v in d.items() if k != "handoff"} if d.get("type") == _STAMP else d
+                                        for d in r["reasoning_details"]]} if r.get("reasoning_details") else r
+            for r in history]
+
+
+def _without_reasoning_blocks(wire):
+    return [{**m, "content": [b for b in m["content"] if "reasoningContent" not in b]} for m in wire["messages"]]
+
+
+def _play_user(draw, state, step):
+    state["rows"].append({"role": "user", "content": f"Q{step}"})
+
+
+def _play_call(draw, state, step):
+    model, tool_id = draw(st.sampled_from(_MINTERS)), f"call_{step}"
+    state["rows"] = _then(state["rows"], tool_id, model=model)
+    state["minted"][tool_id] = (model, state["epoch"])
+
+
+def _play_answer(draw, state, step):
+    state["rows"].append({"role": "assistant", "content": f"A{step}"})
+
+
+def _play_inject(draw, state, step):
+    state["rows"].append(draw(st.sampled_from([steer_user_row("look again"), {"role": "user", "content": "continue"}])))
+
+
+def _play_compact(draw, state, step):
+    """Keep a tail (it may hold an older carrier) behind a handoff carried standalone, merged into the next
+    user row, or by an assistant row."""
+    rows, epoch = state["rows"], state["epoch"] + 1
+    tail = rows[len(rows) - draw(st.integers(0, len(rows))):]
+    carrier = {"role": "user", "content": _handoff(epoch), "_compressed_summary": draw(st.booleans())}
+    form = draw(st.sampled_from(["standalone", "merged", "assistant"]))
+    if form == "merged" and tail and tail[0]["role"] == "user" and isinstance(tail[0]["content"], str):
+        rows = [{**tail[0], "content": _handoff(epoch) + "\n\n" + tail[0]["content"]}, *tail[1:]]
+    else:
+        rows = [{**carrier, "role": "assistant"} if form == "assistant" else carrier, *tail]
+    kept = {r["tool_calls"][0]["id"] for r in rows if r.get("tool_calls")}
+    state.update(rows=rows, epoch=epoch, minted={k: v for k, v in state["minted"].items() if k in kept})
+
+
+_PLAY = {"user": _play_user, "call": _play_call, "answer": _play_answer, "inject": _play_inject, "compact": _play_compact}
+
+
+@st.composite
+def _sessions(draw) -> tuple[list[dict], dict[str, tuple[str, int]], int]:
+    """A session played through the real transport: user turns, tool calls minted by any model answering the
+    history so far, answers, mid-turn user rows (steer, nudge) and compactions. Returns the history, each
+    call's (minter, compaction epoch it was minted under) and the last epoch (0 = never compacted)."""
+    state = {"rows": [{"role": "user", "content": "Q0"}], "minted": {}, "epoch": 0}
+    for step in range(draw(st.integers(1, 12))):
+        _PLAY[draw(st.sampled_from(["user", "call", "call", "answer", "inject", "compact"]))](draw, state, step)
+    return state["rows"], state["minted"], state["epoch"]
+
+
+@settings(max_examples=80, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(case=_sessions(), target=st.sampled_from(_MINTERS), reloaded=st.booleans())
+def test_compaction_handoff_property(case, target, reloaded):
+    """Property over played sessions, minting and answering models, carrier forms and reloads:
+    - GPT gets reasoning back only for its own turns minted since the last compaction (any own turn when the
+      session never compacted), whatever user rows follow them and wherever they sit;
+    - a handoff changes nothing but reasoning, and nothing at all for signed, strip and unsigned models;
+    - stored history is never changed, and every tool call reaches the wire in order."""
+    rows, minted, epoch = case
+    history = _reload(rows) if reloaded else rows
+    before = copy.deepcopy(history)
+    transport = BedrockTransport()
+    wire = transport.build_kwargs(model=target, messages=history)
+    assert history == before
+    reasoning = _tool_turn_reasoning(wire)
+    assert list(reasoning) == list(minted)
+    blind = transport.build_kwargs(model=target, messages=_without_handoff_stamps(history))
+    if target == GPT:
+        assert reasoning == {i: _KINDS if m == GPT and (epoch == 0 or e == epoch) else []
+                             for i, (m, e) in minted.items()}
+        assert _without_reasoning_blocks(wire) == _without_reasoning_blocks(blind)
+    else:
+        assert wire == blind
 
 
 def test_claude_minted_reasoning_still_replays_to_claude():

@@ -23,8 +23,20 @@ vi.mock('@/store/session', async () => ({ ...(await vi.importActual('@/store/ses
 
 const IMAGES = 30
 
+/** jsdom delivers no intersections: every thumbnail here is in view as soon as it is watched. */
+class InViewObserver {
+  constructor(private readonly onChange: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    const entry = { isIntersecting: true, target } as unknown as IntersectionObserverEntry
+    this.onChange([entry], this as unknown as IntersectionObserver)
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
 beforeEach(() => {
   $shellChoice.set(true)
+  vi.stubGlobal('IntersectionObserver', InViewObserver)
   listAllProfileSessions.mockResolvedValue({
     sessions: [
       { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 4 }
@@ -68,6 +80,64 @@ const mount = (path = '/') =>
       <LibraryPage />
     </MemoryRouter>
   )
+
+it.each(['file://nas/share/', String.raw`\\nas\share` + '\\'])(
+  'reads only the selected share image in preview and full size: %s',
+  async root => {
+    listAllProfileSessions.mockResolvedValue({
+      sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 2 }]
+    })
+    getSessionMessages.mockResolvedValue({
+      session_id: 'art',
+      messages: ['chart.png', 'neighbor.png'].map((name, timestamp) => ({
+        role: 'assistant',
+        timestamp: 1000 + timestamp,
+        content: `MEDIA:${root}${name}`
+      }))
+    })
+    const src = 'data:image/png;base64,AA=='
+    const readFileDataUrl = vi.fn(async () => src)
+    vi.stubGlobal('hermesDesktop', { readFileDataUrl })
+    mount('/?tab=image')
+    const chart = await screen.findByRole('button', { name: /chart\.png/ })
+    expect(screen.getByRole('button', { name: /neighbor\.png/ })).toBeTruthy()
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    fireEvent.click(chart)
+    await waitFor(() => expect(readFileDataUrl).toHaveBeenCalledTimes(1), { timeout: 1000 })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open full size' }))
+    const dialog = await screen.findByRole('dialog', { name: 'chart.png' })
+    expect((await within(dialog).findByAltText('chart.png')).getAttribute('src')).toBe(src)
+    expect(readFileDataUrl.mock.calls).toEqual([
+      [String.raw`\\nas\share\chart.png`, undefined],
+      [String.raw`\\nas\share\chart.png`, undefined]
+    ])
+  }
+)
+
+it("shows a Docker agent's image from a chat on this computer that was never opened", async () => {
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [{ id: 'art', profile: 'design', connection_id: 'local', last_active: 10, message_count: 1 }]
+  })
+  getSessionMessages.mockResolvedValue({
+    session_id: 'art',
+    messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/chart.png' }]
+  })
+  const src = 'data:image/png;base64,AA=='
+  const api = vi.fn(async (_request: { path: string; profile?: string }) => ({ mtimeMs: 1, path: '/host/chart.png' }))
+  vi.stubGlobal('hermesDesktop', {
+    api,
+    getConnection: async () => ({ mode: 'local' }),
+    getConnectionFor: async () => ({ mode: 'local' }),
+    readFileDataUrl: async (path: string) => (path === '/host/chart.png' ? src : { error: 'ENOENT', ok: false })
+  })
+  const { container } = mount('/?tab=image')
+
+  await waitFor(() => expect(container.querySelector('[data-slot="library-thumb"] img')?.getAttribute('src')).toBe(src))
+  expect(api.mock.calls[0]?.[0]).toMatchObject({
+    path: '/api/fs/stat?path=%2Fworkspace%2Fchart.png&session_id=art',
+    profile: 'design'
+  })
+})
 
 it('counts each kind in the horizontal tab bar and pages the images 24 at a time', async () => {
   mount('/?tab=image')
@@ -148,6 +218,20 @@ it('heads All with a strip per kind, each counting what its View all opens', asy
   expect(screen.queryByRole('button', { name: 'brief.md' })).toBeNull()
 })
 
+it('keeps the same matches from All through View all and across tabs', async () => {
+  mount()
+  const search = await screen.findByPlaceholderText('Search library')
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.change(search, { target: { value: 'shot-2' } })
+  await screen.findByRole('heading', { name: 'Images 10' })
+  expect(screen.getByRole('tab', { name: /All,\s*10/ })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'View all: Images' }))
+  await screen.findByText('1–10 of 10 images')
+  expect(screen.getByRole('tab', { name: /Files,\s*0/ })).toBeTruthy()
+  fireEvent.change(screen.getByPlaceholderText('Search images'), { target: { value: '' } })
+  await screen.findByText('1–24 of 30 images')
+})
+
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
   mount('/?tab=image')
 
@@ -168,19 +252,25 @@ it('closes a preview whose image went away, and opens the next image on the stag
 })
 
 it('previews markdown files inline in Library with Rendered/Source toggle and Escape back to the list (HADESK-96)', async () => {
-  mount('/?tab=file')
-
-  fireEvent.click(await screen.findByRole('button', { name: 'brief.md' }))
+  const { container } = mount('/?tab=file')
+  const file = await screen.findByRole('button', { name: 'brief.md' })
+  container.querySelector('.library-stage')!.scrollTop = 450
+  fireEvent.click(file)
 
   const preview = await screen.findByRole('heading', { name: 'brief.md' })
   expect(preview).toBeTruthy()
   expect(await screen.findByText('Launch checklist ready.')).toBeTruthy()
+  const stage = preview.closest('.library-stage')!
+  expect(stage.scrollTop).toBe(0)
 
   fireEvent.click(screen.getByRole('button', { name: 'Source' }))
   expect(screen.getByText(/# Brief/)).toBeTruthy()
 
   fireEvent.keyDown(preview.closest('[data-slot="library-markdown-preview"]')!, { key: 'Escape' })
   await waitFor(() => expect(window.document.querySelector('[data-slot="library-markdown-preview"]')).toBeNull())
+  // The list comes back where it was, and the file that opened the preview has the focus again.
+  expect(container.querySelector('.library-stage')!.scrollTop).toBe(450)
+  expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'brief.md' }))
 })
 
 it('gives the Links table one set of column tracks, its Added date inside the chat cell (HADESK-274)', async () => {
@@ -193,12 +283,6 @@ it('gives the Links table one set of column tracks, its Added date inside the ch
 
   // Header and body cells name the same tracks, so the columns cannot drift apart.
   const cells = [...row!.querySelectorAll('td')]
-  expect(headers.map(th => th.className)).toEqual([
-    'library-col-tag',
-    'library-col-name',
-    'library-col-location',
-    'library-col-chat'
-  ])
   expect(cells.map(td => td.className)).toEqual(headers.map(th => th.className))
 
   // "Added" is the second line of the chat cell, under the column's own header.

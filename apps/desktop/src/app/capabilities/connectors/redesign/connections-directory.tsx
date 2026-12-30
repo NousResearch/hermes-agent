@@ -5,12 +5,14 @@ import { memo, type ReactNode, useDeferredValue, useMemo } from 'react'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ConnectorLogo } from '@/components/ui/connector-logo'
+import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import { cn } from '@/lib/utils'
 
 import { PageStickyControls } from '../../../page-search-shell'
+import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
-import type { ConnectorCardModel } from '../types'
+import type { ConnectorCardModel, ConnectorState } from '../types'
 
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
 import { ConnectionsToolbar } from './connections-filter'
@@ -20,12 +22,20 @@ import {
   EMPTY_CONNECTIONS_FILTER,
   groupCardsForMainPage
 } from './filter-logic'
-import {
-  cardCtaKind,
-  categoryOfCard,
-  type ConnectionCategoryId,
-  type ConnectionInterfaceMode
-} from './taxonomy'
+import { cardCtaKind, categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
+
+/** One status dot and label line per local MCP server, as the classic directory draws it. The tone
+ *  picks a Portal status token in CSS; the label comes from the connector vocabulary the app drawer
+ *  already uses, so both surfaces name a state the same way. */
+const STATUS_TONE = {
+  available: 'idle',
+  broken: 'error',
+  connected: 'online',
+  connecting: 'waiting',
+  expired: 'expired',
+  off: 'idle',
+  unknown: 'idle'
+} satisfies Record<ConnectorState, string>
 
 export interface ConnectorAppRowProps {
   busy: boolean
@@ -36,14 +46,27 @@ export interface ConnectorAppRowProps {
 }
 
 /** One app line: the 50px mark, a name and one clipped description, then its action. */
-export const ConnectorAppRow = memo(function ConnectorAppRow({ busy, card, onCta, onOpen, onPrefetch }: ConnectorAppRowProps) {
+export const ConnectorAppRow = memo(function ConnectorAppRow({
+  busy,
+  card,
+  onCta,
+  onOpen,
+  onPrefetch
+}: ConnectorAppRowProps) {
   const copy = useConnectionsCopy()
+  const { t } = useI18n()
   const kind = cardCtaKind(card)
   const category = categoryOfCard(card)
   const description =
-    card.description?.trim() ||
-    (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
+    card.description?.trim() || (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
   const label = busy ? copy.card.waiting : copy.card[kind]
+  // A local MCP server's live state, the one thing the classic card could tell at a glance. Hosted
+  // apps keep their account summary in the drawer: their row has no probe behind it.
+  const status = card.residency === 'local' ? t.connectorsPage.card.state[card.stateWord] : null
+  const reason =
+    card.residency === 'local' && card.reason
+      ? (card.reason.text ?? t.connectorsPage.card.reason[card.reason.key])
+      : undefined
 
   return (
     <div className="conn-app-row" onMouseEnter={() => onPrefetch?.(card)}>
@@ -64,8 +87,24 @@ export const ConnectorAppRow = memo(function ConnectorAppRow({ busy, card, onCta
           />
         </span>
         <span className="conn-app-text">
-          <span className="conn-app-name">{card.name}</span>
-          <span className="conn-app-desc">{description}</span>
+          <span className="conn-app-head">
+            <span className="conn-app-name">{card.name}</span>
+            {status === null ? null : (
+              <span
+                className="conn-app-status"
+                data-slot="connection-status"
+                data-state={card.state}
+                data-tone={STATUS_TONE[card.state]}
+                title={reason ?? status}
+              >
+                <span aria-hidden className="conn-app-status-dot" />
+                <span className="conn-app-status-text">{status}</span>
+              </span>
+            )}
+          </span>
+          <span className={cn('conn-app-desc', reason !== undefined && 'is-reason')} title={reason}>
+            {reason ?? description}
+          </span>
         </span>
       </button>
       <Button
@@ -98,11 +137,11 @@ function DirectorySkeleton() {
   return (
     <div aria-busy="true" className="conn-sections">
       {[0, 1].map(section => (
-        <section className="conn-section" key={section}>
-          <div className="conn-section-head">
+        <section className="portal-section conn-section" key={section}>
+          <div className="portal-section-head">
             <span className="conn-skeleton-heading" />
           </div>
-          <div className="conn-card-surface">
+          <PageCard>
             <div className="conn-grid">
               {[0, 1, 2, 3].map(row => (
                 <div className="conn-app-row conn-skeleton-row" key={row}>
@@ -115,25 +154,19 @@ function DirectorySkeleton() {
                 </div>
               ))}
             </div>
-          </div>
+          </PageCard>
         </section>
       ))}
     </div>
   )
 }
 
-function DirectoryEmpty({
-  filter,
-  onClear
-}: {
-  filter: ConnectionsFilterState
-  onClear: () => void
-}) {
+function DirectoryEmpty({ filter, onClear }: { filter: ConnectionsFilterState; onClear: () => void }) {
   const copy = useConnectionsCopy()
   const query = filter.query.trim()
 
   return (
-    <div className="conn-empty">
+    <PageCard className="conn-empty">
       <p className="conn-empty-title">{copy.filters.noResultsTitle}</p>
       <p className="conn-empty-body">
         {query.length > 0 ? copy.filters.noResultsQuery(query) : copy.filters.noResultsBody}
@@ -141,7 +174,7 @@ function DirectoryEmpty({
       <button className="conn-chips-clear" onClick={onClear} type="button">
         {copy.filters.clear}
       </button>
-    </div>
+    </PageCard>
   )
 }
 
@@ -190,19 +223,14 @@ export function ConnectionsDirectoryRedesign({
   const copy = useConnectionsCopy()
   const deferredQuery = useDeferredValue(filter.query)
   const sections = useMemo(
-    () => groupCardsForMainPage(cards, mode, deferredQuery === filter.query ? filter : { ...filter, query: deferredQuery }),
+    () =>
+      groupCardsForMainPage(cards, mode, deferredQuery === filter.query ? filter : { ...filter, query: deferredQuery }),
     [cards, mode, filter, deferredQuery]
   )
   const showSkeleton = loading && cards.length === 0
   const addAction =
     onAddServer === undefined ? undefined : (
-      <Button
-        className="conn-add-btn"
-        disabled={addDisabled}
-        onClick={onAddServer}
-        type="button"
-        variant="secondary"
-      >
+      <Button className="conn-add-btn" disabled={addDisabled} onClick={onAddServer} type="button" variant="secondary">
         <Codicon aria-hidden name="add" size="0.875rem" />
         <span>{copy.filters.addMcpServer}</span>
       </Button>
@@ -247,37 +275,33 @@ export function ConnectionsDirectoryRedesign({
       {showSkeleton ? (
         <DirectorySkeleton />
       ) : sections.length === 0 ? (
-        <DirectoryEmpty
-          filter={filter}
-          onClear={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)}
-        />
+        <DirectoryEmpty filter={filter} onClear={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)} />
       ) : (
         <div className="conn-sections">
           {sections.map(section => {
             const category =
-              section.id === 'connected' || section.id === 'suggested' || section.id === 'other'
-                ? null
-                : section.id
+              section.id === 'connected' || section.id === 'suggested' || section.id === 'other' ? null : section.id
 
             return (
-              <section className="conn-section" key={`${section.kind}:${section.id}`}>
-                <div className="conn-section-head">
-                  <h2 className="conn-section-title">{sectionTitle(section, copy)}</h2>
-                  {category !== null ? (
-                    <button
-                      className="conn-section-link"
-                      onClick={() => onSelectCategory(category)}
-                      type="button"
-                    >
+              <PageSection
+                action={
+                  category !== null ? (
+                    <button className="conn-section-link" onClick={() => onSelectCategory(category)} type="button">
                       {copy.sections.seeAll(section.totalCount)}
                     </button>
-                  ) : section.kind === 'category' ? (
-                    <span className="conn-section-count">{section.totalCount}</span>
-                  ) : null}
-                </div>
-
-                {section.cards.length === 0 ? null : (
-                  <div className="conn-card-surface">
+                  ) : undefined
+                }
+                className="conn-section"
+                key={`${section.kind}:${section.id}`}
+                meta={category === null && section.kind === 'category' ? section.totalCount : undefined}
+                title={sectionTitle(section, copy)}
+              >
+                {section.cards.length === 0 ? (
+                  // Every app in this category already sits in Connected or
+                  // Suggested above; say so instead of leaving a bare heading.
+                  <p className="conn-section-note">{copy.sections.shownAbove}</p>
+                ) : (
+                  <PageCard>
                     <div className="conn-grid">
                       {section.cards.map(card => (
                         <ConnectorAppRow
@@ -290,9 +314,9 @@ export function ConnectionsDirectoryRedesign({
                         />
                       ))}
                     </div>
-                  </div>
+                  </PageCard>
                 )}
-              </section>
+              </PageSection>
             )
           })}
         </div>

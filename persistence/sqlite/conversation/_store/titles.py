@@ -68,11 +68,12 @@ def _is_compression_ancestor(holder: StoreHolder, conn, *, ancestor_id: str, des
             """, (descendant_id, ancestor_id, descendant_id)).fetchone() is not None
 
 
-def _set_session_title(holder: StoreHolder, session_id: str, title: str, *, source: str) -> bool:
+def _set_session_title(holder: StoreHolder, session_id: str, title: Optional[str], *, source: str) -> bool:
     """Write a title, enforcing provenance precedence. A ``user`` write always lands;
     ``derived``/``llm`` land only when the row is untitled or holds strictly lower
     authority (derived upgrades to llm exactly once, nothing overwrites a user name,
-    re-running the titler on an llm row is a no-op). No writer may move a hidden
+    re-running the titler on an llm row is a no-op), except that a nonempty ``derived``
+    title replaces another ``derived`` one: both are placeholders. No writer may move a hidden
     canonical Bot Chat off its title. Read and write are one compare-and-swap
     transaction, so a manual ``/title`` racing an in-flight generation is not clobbered."""
     return bool(holder._execute_write(
@@ -80,7 +81,7 @@ def _set_session_title(holder: StoreHolder, session_id: str, title: str, *, sour
     ))
 
 
-def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str, title: str, *, source: str):
+def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str, title: Optional[str], *, source: str):
     """Reuse title rules within an authority-owned transaction; never commit here."""
     title = sanitize_title(title)
     is_user = source == TITLE_SOURCE_USER
@@ -103,8 +104,9 @@ def _set_session_title_in_transaction(holder: StoreHolder, conn, session_id: str
                              "identity, and renaming it would orphan the conversation. "
                              "To start fresh, create a new bot instead.")
         return []
-    if not is_user and current["title"] is not None and _title_rank(current["title_source"]) >= new_rank:
-        return []
+    if new_rank is not None and current["title"] is not None and _title_rank(current["title_source"]) >= new_rank:
+        if not (title and source == current["title_source"] == TITLE_SOURCE_DERIVED):
+            return []
     if title:
         cleared = _resolve_title_conflict(holder, conn, session_id, title)
         if cleared:
@@ -156,7 +158,7 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
     raise ValueError(f"Title '{title}' is already in use by session {conflict_id}")
 
 
-def set_session_title(holder: StoreHolder, session_id: str, title: str) -> bool:
+def set_session_title(holder: StoreHolder, session_id: str, title: Optional[str]) -> bool:
     """Set a title on the user's behalf (``user`` provenance). Empty clears it. Raises
     ValueError on conflict or validation failure."""
     return _set_session_title(holder, session_id, title, source=TITLE_SOURCE_USER)

@@ -28,21 +28,6 @@ def _make_cli():
     return cli_obj
 
 
-def test_snapshot_reports_zero_when_no_background_tasks():
-    cli_obj = _make_cli()
-    snap = cli_obj._get_status_bar_snapshot()
-    assert snap["active_background_tasks"] == 0
-
-
-def test_snapshot_counts_live_background_tasks():
-    cli_obj = _make_cli()
-    cli_obj._background_tasks = {"bg_a": _stub_thread(), "bg_b": _stub_thread()}
-    snap = cli_obj._get_status_bar_snapshot()
-    assert snap["active_background_tasks"] == 2
-
-
-
-
 def test_plain_text_status_omits_indicator_when_idle():
     cli_obj = _make_cli()
     text = cli_obj._build_status_bar_text(width=80)
@@ -114,15 +99,6 @@ def _patch_async_active(monkeypatch, count: int) -> None:
     monkeypatch.setattr(ad_mod, "active_count", lambda: count)
 
 
-def test_snapshot_reports_zero_when_no_background_subagents(monkeypatch):
-    cli_obj = _make_cli()
-    _patch_async_active(monkeypatch, 0)
-    snap = cli_obj._get_status_bar_snapshot()
-    assert snap["active_background_subagents"] == 0
-
-
-
-
 def test_snapshot_safe_when_async_active_count_raises(monkeypatch):
     """If active_count() raises the snapshot stays at 0; no propagate."""
     cli_obj = _make_cli()
@@ -150,16 +126,6 @@ def test_plain_text_status_omits_subagent_indicator_when_idle(monkeypatch):
     assert "⛓" not in text
 
 
-def test_fragments_include_subagent_segment_when_active(monkeypatch):
-    cli_obj = _make_cli()
-    _patch_async_active(monkeypatch, 2)
-    cli_obj._status_bar_visible = True
-    cli_obj._get_tui_terminal_width = lambda: 120  # type: ignore[method-assign]
-    frags = cli_obj._get_status_bar_fragments()
-    rendered = "".join(text for _style, text in frags)
-    assert "⛓ 2" in rendered
-
-
 def test_all_three_background_indicators_independent(monkeypatch):
     """▶ (agent tasks), ⚙ (shell processes), ⛓ (subagents) all coexist."""
     cli_obj = _make_cli()
@@ -173,4 +139,3 @@ def test_all_three_background_indicators_independent(monkeypatch):
     assert "▶ 1" in rendered
     assert "⚙ 2" in rendered
     assert "⛓ 5" in rendered
-

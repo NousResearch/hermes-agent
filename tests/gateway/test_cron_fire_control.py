@@ -147,15 +147,16 @@ def test_a_fire_being_claimed_counts_as_gateway_work_until_its_run_ends(monkeypa
 @pytest.mark.parametrize("case", ["builtin-effective", "secondary-profile"])
 def test_fire_uses_the_started_scheduler_and_the_target_profiles_bot(monkeypatch, tmp_path, case):
     """Bootstrap starts the built-in ticker on a multi-profile host even when an external provider is
-    configured: that ticker owns the jobs, so the verb must not admit an external fire. A fire for a
-    secondary profile delivers through that profile's own bot, never the launch profile's."""
+    configured: that ticker owns the jobs, so the verb never admits an external fire; it answers
+    ``gone`` so the caller stops redelivering it. A fire for a secondary profile delivers through
+    that profile's own bot, never the launch profile's."""
     from cron.scheduler_provider import InProcessCronScheduler
 
     provider = _Provider()
     if case == "builtin-effective":
         answer, _ = _forward_through_real_socket(
             monkeypatch, provider, "Bearer good", scheduler=InProcessCronScheduler())
-        assert answer == (401, {"error": "invalid fire token"})
+        assert answer == (200, {"status": "gone", "job_id": "job1"})
         assert provider.claimed == [] and not provider.fired.is_set()
         return
     worker_home = tmp_path / "profiles" / "worker"

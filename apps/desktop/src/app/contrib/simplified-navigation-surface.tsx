@@ -7,6 +7,7 @@ import { setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { usePortalShell } from '@/store/shell-variant'
 import { $signInFailed } from '@/store/visitor-access'
+import { isAuxiliaryWindow } from '@/store/windows'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
 import { $widthClass } from '../redesign/breakpoints'
@@ -18,7 +19,10 @@ import { useTitlebarHeight } from '../shell/use-touch-titlebar'
 type Props = ComponentProps<typeof SimplifiedGlobalNav>
 
 export function SimplifiedNavigationSurface(props: Props) {
-  const enabled = usePortalShell()
+  // Only the shell's own window gets the rail: a popped-out chat (`?win=secondary`) and a subagent
+  // watch window (`?win=secondary&watch=1`) are one conversation, not the app, and the full portal
+  // nav would strand them on a stage with no page to show.
+  const enabled = usePortalShell() && !isAuxiliaryWindow()
 
   return enabled ? <NavigationWithChatSidebar {...props} /> : null
 }

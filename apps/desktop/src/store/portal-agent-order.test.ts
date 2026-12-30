@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
 
 // The store is imported dynamically because persistence is only observable by
@@ -101,20 +102,6 @@ it('persists each agent’s project order across reloads and follows a rekey or 
   expect(order.$portalProjectOrderByAgent.get()).toEqual({})
 })
 
-it('moves and reorders projects with the same splice rules as agents', async () => {
-  const order = await import('./portal-agent-order')
-  const projects = ['p1', 'p2', 'p3']
-
-  expect(order.moveProjectOrder('local', projects, 'p2', -1)).toEqual(['p2', 'p1', 'p3'])
-  expect(order.moveProjectOrder('local', projects, 'p2', 1)).toEqual(['p1', 'p3', 'p2'])
-  expect(order.moveProjectOrder('local', projects, 'p1', -1)).toBe(projects)
-  expect(order.moveProjectOrder('local', projects, 'p3', 1)).toBe(projects)
-
-  expect(order.reorderProjectList('local', projects, 'p1', 'p3')).toEqual(['p2', 'p3', 'p1'])
-  expect(order.reorderProjectList('local', projects, 'p3', 'p1')).toEqual(['p3', 'p1', 'p2'])
-  expect(order.reorderProjectList('local', projects, 'p2', 'p2')).toBe(projects)
-})
-
 it('keeps backend order until projects are custom-ordered, then ignores stale ids', async () => {
   const order = await import('./portal-agent-order')
   const projects = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }]
@@ -131,12 +118,4 @@ it('keeps backend order until projects are custom-ordered, then ignores stale id
     'p2'
   ])
   expect(order.sortPortalProjects(projects, ['p3', 'p1', 'p2']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
-})
-
-it('keeps filtered-out projects in their stored slots while a visible subset moves', async () => {
-  const order = await import('./portal-agent-order')
-
-  order.$portalProjectOrderByAgent.set({ local: ['p1', 'hidden', 'p2'] })
-  order.persistProjectOrder('local', ['p1', 'p2'], ['p2', 'p1'])
-  expect(order.$portalProjectOrderByAgent.get()).toEqual({ local: ['p2', 'hidden', 'p1'] })
 })

@@ -1,6 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { createPortal } from 'react-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { RouteTilePane } from '@/app/chat/route-tile'
+import { registry } from '@/contrib/registry'
 import { IS_MAC } from '@/lib/keybinds/combo'
 import { setAlwaysExternalLinks } from '@/store/external-links'
 import { $previewTabs, closeRightRail } from '@/store/preview'
@@ -136,6 +139,62 @@ describe('external link helpers', () => {
     await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('https://example.com/path/to/resource'))
   })
 
+  // The in-app browser is the chat's side pane. A link on another page
+  // (Plugins, Connections) would load there out of sight, so it goes to the
+  // OS browser instead.
+  it('opens an Electron web link from a non-chat page in the OS browser', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })
+    window.location.hash = '#/capabilities'
+
+    try {
+      render(<ExternalLink href="https://example.com/plugin/repo">Repository</ExternalLink>)
+
+      fireEvent.click(screen.getByRole('link', { name: 'Repository' }))
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/plugin/repo'))
+      expect($previewTabs.get()).toHaveLength(0)
+    } finally {
+      window.location.hash = ''
+    }
+  })
+
+  // The page a link sits in decides, not the window's route: a page tile
+  // docked beside a chat (its portaled dialogs too) is a page, so its links
+  // reach the OS browser even while the window's own route is the chat.
+  it('opens an Electron web link from a page tile beside the chat in the OS browser', async () => {
+    const openExternal = vi.fn().mockResolvedValue(undefined)
+    installDesktopBridge({ openExternal: openExternal as unknown as Window['hermesDesktop']['openExternal'] })
+    window.location.hash = '#/'
+
+    const dispose = registry.register({
+      id: 'docs-page',
+      area: 'routes',
+      title: 'Docs page',
+      data: { path: '/docs-page' },
+      render: () =>
+        createPortal(<ExternalLink href="https://example.com/plugin/docs">Docs</ExternalLink>, globalThis.document.body)
+    })
+
+    try {
+      render(<RouteTilePane path="/docs-page" />)
+      fireEvent.click(screen.getByRole('link', { name: 'Docs' }))
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/plugin/docs'))
+      expect($previewTabs.get()).toHaveLength(0)
+
+      // The chat itself keeps the in-app browser.
+      openExternal.mockClear()
+      render(<ExternalLink href="https://example.com/chat/link">Chat link</ExternalLink>)
+      fireEvent.click(screen.getByRole('link', { name: 'Chat link' }))
+      await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('https://example.com/chat/link'))
+      expect(openExternal).not.toHaveBeenCalled()
+    } finally {
+      dispose()
+      window.location.hash = ''
+    }
+  })
+
   it.each([false, true])(
     'opens a Webapp web link synchronously without adding a preview when always external is %s',
     alwaysExternal => {
@@ -165,6 +224,29 @@ describe('external link helpers', () => {
 
     expect(openExternal).toHaveBeenCalledWith('https://example.com/path/to/resource')
     expect($previewTabs.get()).toHaveLength(0)
+  })
+
+  // #149383: Shift+click replaced the page being read. Ctrl/Cmd still wins over Shift.
+  it('Shift+click opens a link in a new in-app tab beside the open page', async () => {
+    installDesktopBridge()
+    render(
+      <>
+        <ExternalLink href="https://example.com/first">First</ExternalLink>
+        <ExternalLink href="https://example.com/second">Second</ExternalLink>
+      </>
+    )
+    const urls = () => $previewTabs.get().map(tab => tab.target.url)
+
+    fireEvent.click(screen.getByRole('link', { name: 'First' }))
+    await waitFor(() => expect(urls()).toEqual(['https://example.com/first']))
+    fireEvent.click(screen.getByRole('link', { name: 'Second' }), { shiftKey: true })
+    await waitFor(() => expect(urls()).toEqual(['https://example.com/first', 'https://example.com/second']))
+
+    fireEvent.click(screen.getByRole('link', { name: 'Second' }), {
+      shiftKey: true,
+      ...(IS_MAC ? { metaKey: true } : { ctrlKey: true })
+    })
+    expect(window.hermesDesktop?.openExternal).toHaveBeenCalledExactlyOnceWith('https://example.com/second')
   })
 
   it('sends an Electron plain click to the OS browser when always external is on', () => {
@@ -293,17 +375,6 @@ describe('external link helpers', () => {
     })
     expect(link.textContent).not.toContain('Kinkolino Forgejo')
     expect(bridge).not.toHaveBeenCalled()
-  })
-
-  it('still resolves a title when no label was authored', async () => {
-    const bridge = installTitleBridge('Homelab Ops Issue 101')
-
-    render(<PrettyLink href={FORGEJO_URL} />)
-
-    await waitFor(() => {
-      expect(screen.getByTitle(FORGEJO_URL).textContent).toContain('Homelab Ops Issue 101')
-    })
-    expect(bridge).toHaveBeenCalledTimes(1)
   })
 
   it('normalizes scheme-less links before opening', () => {

@@ -258,6 +258,10 @@ const EXEMPT_PATTERNS = [
   // at runtime. Same class as the fetch-* prune: dead weight, not a
   // binary. The audit must not fail a payload for shipping its own cache.
   /agent-payload[/\\]uv-cache[/\\]/i,
+  // Hermes Light's Git, still packed: Git for Windows builds the self-extractor
+  // around every architecture's files as an x86 PE, which ARM64 Windows runs too.
+  // electron/light-tools.ts unpacks it once; the Git inside is the target's own.
+  /(^|[/\\])resources[/\\]portable-git\.sfx$/i,
 ]
 
 export function isExemptPath(relPath) {

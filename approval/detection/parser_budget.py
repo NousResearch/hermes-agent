@@ -16,11 +16,13 @@ finders live here because they are where that work is charged.
 """
 
 from __future__ import annotations
+from typing import Any
 
 import contextlib
 import contextvars
 import hashlib
 import re
+from typing import Any
 import threading
 
 from approval.detection.ansi_c import _is_shell_comment_start
@@ -160,7 +162,7 @@ def substitution_depth(command: str) -> int:
     of the current depth (a ``-c`` payload runs it); its quote state never leaks out. A comment and
     the body of a quoted-delimiter heredoc (``<<'E'``, ``<<"E"``, ``<<\\E``) are data too; an
     unquoted-delimiter body expands ``$(`` and is counted."""
-    frames = [[None, 0, False]]  # per open `$(`: [quote state, unquoted `(` count, is `$((`]
+    frames: list[list[Any]] = [[None, 0, False]]  # per open `$(`: [quote state, unquoted `(` count, is `$((`]
     heredocs: list[tuple[str, bool, bool]] = []  # delimiter, strip-tabs flag, quoted flag
     skip_spans: list[tuple[int, int]] = []
     deepest, i, n = 0, 0, len(command)

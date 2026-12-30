@@ -18,12 +18,11 @@ from tools.connectors.mcp_oauth import (
     run_worker,
 )
 
-# session_id -> record wrapping the shared DashboardOAuthFlow bridge plus bookkeeping.
 _sessions: dict[str, dict[str, Any]] = {}
 _sessions_lock = threading.Lock()
 
-_SESSION_TTL_SECONDS = 900  # completed/abandoned session lingers this long before GC
-_MAX_PENDING = 12  # cap in-flight flows so a runaway client can't exhaust ports/threads
+_SESSION_TTL_SECONDS = 900
+_MAX_PENDING = 12
 
 
 def _shutdown_listener(rec: dict[str, Any]) -> None:
@@ -69,7 +68,7 @@ def start_flow(
     from tools.mcp.auth.flows import DashboardOAuthFlow
     if client_redirect_uri is not None:
         client_redirect_uri = _validate_client_redirect_uri(client_redirect_uri)
-    cutoff = time.time() - _SESSION_TTL_SECONDS  # opportunistic GC of expired sessions
+    cutoff = time.time() - _SESSION_TTL_SECONDS
     with _sessions_lock:
         for sid in [sid for sid, rec in _sessions.items() if rec["created_at"] < cutoff]:
             _shutdown_listener(_sessions.pop(sid))
@@ -92,7 +91,6 @@ def start_flow(
         daemon=True, name=f"mcp-oauth-{server_name}").start()
     try:
         auth_url = None
-        # wait_for_authorization_url is async; run its wait synchronously.
         deadline = time.time() + url_timeout
         while time.time() < deadline:
             snap = flow.snapshot()
@@ -106,10 +104,9 @@ def start_flow(
             raise TimeoutError("Timed out waiting for MCP authorization URL")
     except Exception as exc:
         from tools.mcp.auth.flows import exception_message
-        flow.mark_error(exception_message(exc))  # no-op when the worker already recorded the cause
+        flow.mark_error(exception_message(exc))
         _shutdown_listener(rec)
         raise
-    # ``flow`` mirrors the provider-OAuth discriminator: open a URL then poll (no user_code).
     return {"session_id": session_id, "auth_url": auth_url, "flow": "pkce"}
 
 

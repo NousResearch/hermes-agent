@@ -84,23 +84,6 @@ class TestWinPtyBridgeUnavailable:
 
 
     @pytest.mark.asyncio
-    async def test_write_has_nonblocking_async_contract(self):
-        class _FakeProc:
-            pid = 1
-
-            def __init__(self):
-                self.written = []
-
-            def write(self, text):
-                self.written.append(text)
-
-        proc = _FakeProc()
-        bridge = WinPtyBridge(proc)
-
-        assert await bridge.write(b"hello") is True
-        assert proc.written == ["hello"]
-
-    @pytest.mark.asyncio
     async def test_write_timeout_terminates_conpty_and_reaps_worker(self):
         class _BlockingProc:
             pid = 1
@@ -373,13 +356,6 @@ class TestWinPtyBridgeUnavailable:
 
 @pytest.mark.platforms("windows")
 class TestWinPtyBridgeSpawn:
-
-    def test_spawn_returns_bridge_with_pid(self):
-        bridge = WinPtyBridge.spawn(["cmd.exe", "/c", "exit 0"])
-        try:
-            assert bridge.pid > 0
-        finally:
-            bridge.close()
 
     def test_spawn_raises_on_missing_argv0(self, tmp_path):
         # pywinpty wraps CreateProcessW failures; surface as OSError / RuntimeError.

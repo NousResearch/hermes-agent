@@ -1,6 +1,18 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestProfile } from '@/api/client'
+
+import {
+  $agentPluginsPendingRestart,
+  agentPluginRestartTarget,
+  clearAgentPluginRestartAfterGatewayRestart,
+  clearAgentPluginRestartRequired,
+  clearAgentPluginRestartsForConnectionSwitch,
+  isAgentPluginRestartRequired,
+  pendingRestartKeysInScope
+} from './agent-plugin-restart'
 import {
   $agentPlugins,
   $agentPluginsOwnerKey,
@@ -12,9 +24,11 @@ import {
   isDesktopRelevantPlugin,
   loadAgentPlugins,
   normalizeAgentPluginRow,
+  removeAgentPlugin,
   saveAgentPluginSettings,
   toggleAgentPlugin
 } from './agent-plugins'
+import { $gatewayState } from './session'
 
 const row = (partial: Partial<AgentPluginRow>): AgentPluginRow =>
   ({ name: partial.key ?? 'x', status: 'enabled', ...partial }) as AgentPluginRow
@@ -23,6 +37,8 @@ afterEach(() => {
   vi.useRealTimers()
   $agentPluginsProfile.set(undefined)
   $agentPluginsOwnerKey.set(undefined)
+  clearAgentPluginRestartRequired()
+  $gatewayState.set('idle')
 })
 
 describe('installAgentPlugin', () => {
@@ -357,8 +373,276 @@ describe('explicit plugin gateway owners', () => {
     const pending = toggleAgentPlugin(first as GatewayRequest, 'demo', false, 'Failed', 'research')
     await loadAgentPlugins(second as GatewayRequest, 'research')
     a.resolve({ ok: true, plugin: row({ key: 'demo', status: 'disabled', description: 'gateway-a' }) })
-    expect(await pending).toBe(true)
+    expect(await pending).toMatchObject({ ok: true, restartRequired: false })
     expect($agentPlugins.get()[0]).toMatchObject({ status: 'enabled', description: 'gateway-b' })
     expect(first).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('toggleAgentPlugin restart-required outcome (HADESK-215)', () => {
+  it('reports restartRequired: true when enabling returns restart_required: true and preserves missingDependencies', async () => {
+    const request = Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'toggle'
+          ? {
+              ok: true,
+              unchanged: false,
+              restart_required: true,
+              gateway_reloaded: false,
+              activation: {
+                name: 'demo',
+                key: 'demo',
+                missing_dependencies: ['httpx'],
+                missing_in: ['gateway']
+              },
+              plugin: row({ key: 'demo', status: 'enabled' })
+            }
+          : { plugins: [row({ key: 'demo', status: 'disabled' })] }
+      ),
+      { ownerKey: 'local/workbot' }
+    )
+
+    await loadAgentPlugins(request as GatewayRequest, 'workbot')
+
+    const outcome = await toggleAgentPlugin(request as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+
+    expect(outcome).toMatchObject({
+      ok: true,
+      restartRequired: true,
+      gatewayReloaded: false,
+      unchanged: false,
+      missingDependencies: ['httpx'],
+      missingIn: ['gateway']
+    })
+  })
+
+  it('reports restartRequired: false when restart_required is false or omitted by an older backend', async () => {
+    for (const reply of [
+      { ok: true, unchanged: false, restart_required: false, gateway_reloaded: true, plugin: row({ key: 'demo' }) },
+      { ok: true, plugin: row({ key: 'demo' }) }
+    ]) {
+      const request = vi.fn(async (_method: string, params?: Record<string, unknown>) =>
+        params?.action === 'toggle' ? reply : { plugins: [row({ key: 'demo', status: 'disabled' })] }
+      )
+
+      await loadAgentPlugins(request as GatewayRequest, null)
+
+      const outcome = await toggleAgentPlugin(request as GatewayRequest, 'demo', true, 'Failed', null)
+
+      expect(outcome).toMatchObject({ ok: true, restartRequired: false })
+      expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', null, undefined)).toBe(false)
+    }
+  })
+
+  it('scopes pending-restart state by (ownerKey, profile, key) and clears it on toggle-off, remove, and reconnect', async () => {
+    $gatewayState.set('open')
+
+    const ownerA = Object.assign(
+      vi.fn(async (_method: string, params?: Record<string, unknown>) => {
+        if (params?.action === 'toggle') {
+          return {
+            ok: true,
+            unchanged: false,
+            restart_required: true,
+            gateway_reloaded: false,
+            plugin: row({ key: String(params.key), status: params.enable ? 'enabled' : 'disabled' })
+          }
+        }
+
+        if (params?.action === 'remove') {
+          return { ok: true }
+        }
+
+        return {
+          plugins: [row({ key: 'demo', status: 'disabled' }), row({ key: 'other', status: 'disabled' })]
+        }
+      }),
+      { ownerKey: JSON.stringify(['conn-a', 'workbot']) }
+    )
+
+    const ownerB = Object.assign(vi.fn(), { ownerKey: JSON.stringify(['conn-b', 'workbot']) })
+
+    await loadAgentPlugins(ownerA as GatewayRequest, 'workbot')
+    await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+    await toggleAgentPlugin(ownerA as GatewayRequest, 'other', true, 'Failed', 'workbot')
+
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(true)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'default', ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', null, ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(false)
+    expect(pendingRestartKeysInScope($agentPluginsPendingRestart.get(), 'workbot', ownerA.ownerKey)).toEqual([
+      'demo',
+      'other'
+    ])
+
+    // Toggling demo back OFF clears only demo even though backend returns restart_required: true on disable.
+    await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', false, 'Failed', 'workbot')
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'other', 'workbot', ownerA.ownerKey)).toBe(true)
+
+    // Uninstalling other clears its pending-restart entry.
+    await removeAgentPlugin(ownerA as GatewayRequest, 'other', 'Failed', 'workbot')
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'other', 'workbot', ownerA.ownerKey)).toBe(false)
+
+    // Re-enabling demo and loading a list where demo is still enabled preserves pending state,
+    // while a list where demo was externally disabled prunes it.
+    await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+    ownerA.mockResolvedValueOnce({ plugins: [row({ key: 'demo', status: 'enabled' })] })
+    await loadAgentPlugins(ownerA as GatewayRequest, 'workbot')
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(true)
+
+    ownerA.mockResolvedValueOnce({ plugins: [row({ key: 'demo', status: 'disabled' })] })
+    await loadAgentPlugins(ownerA as GatewayRequest, 'workbot')
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
+
+    // Connection-scoped clearing clears conn-a without touching conn-b, and gateway disconnect->open clears all.
+    await toggleAgentPlugin(ownerA as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+    ownerB.mockResolvedValueOnce({
+      ok: true,
+      restart_required: true,
+      plugin: row({ key: 'demo', status: 'enabled' })
+    })
+    await toggleAgentPlugin(ownerB as GatewayRequest, 'demo', true, 'Failed', 'workbot')
+
+    clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget({ connectionId: 'conn-a', profile: 'workbot' }))
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerA.ownerKey)).toBe(false)
+    expect(isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', 'workbot', ownerB.ownerKey)).toBe(true)
+
+    $gatewayState.set('closed')
+    $gatewayState.set('open')
+    expect($agentPluginsPendingRestart.get().size).toBe(0)
+  })
+})
+
+describe('a pending restart belongs to the gateway its toggle was sent to', () => {
+  const demo = row({ key: 'demo', status: 'enabled' })
+
+  // A toggle whose reply waits for `reply()`; lists answer at once with demo enabled.
+  const deferredToggle = () => {
+    let answer: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((_method: string, params?: Record<string, unknown>) =>
+      params?.action === 'toggle'
+        ? new Promise(resolve => {
+            answer = resolve
+          })
+        : Promise.resolve({ plugins: [demo] })
+    )
+
+    return {
+      request: request as unknown as GatewayRequest,
+      reply: () => answer({ ok: true, restart_required: true, plugin: demo })
+    }
+  }
+
+  const pending = () => isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'demo', null, undefined)
+
+  it('keeps the profile that was active when the toggle was sent', async () => {
+    const { request, reply } = deferredToggle()
+    const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+
+    setApiRequestProfile('research')
+
+    try {
+      reply()
+      await expect(toggled).resolves.toMatchObject({ ok: true, restartRequired: true })
+      clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget('research'))
+      expect(pending()).toBe(true)
+      clearAgentPluginRestartAfterGatewayRestart(agentPluginRestartTarget('default'))
+      expect(pending()).toBe(false)
+    } finally {
+      setApiRequestProfile(null)
+    }
+  })
+
+  it.each([true, false])(
+    'leaves a newer toggle’s pending restart alone when a reply from before the teardown lands (stale enable=%s)',
+    async staleEnable => {
+      let answerStale: (value: unknown) => void = () => undefined
+      let toggles = 0
+
+      const request = vi.fn((_method: string, params?: Record<string, unknown>) => {
+        if (params?.action !== 'toggle') {
+          return Promise.resolve({ plugins: [demo] })
+        }
+
+        toggles += 1
+
+        return toggles === 1
+          ? new Promise(resolve => {
+              answerStale = resolve
+            })
+          : Promise.resolve({ ok: true, restart_required: true, plugin: demo })
+      }) as unknown as GatewayRequest
+
+      const stale = toggleAgentPlugin(request, 'demo', staleEnable, 'Failed', null)
+
+      clearAgentPluginRestartsForConnectionSwitch()
+      await toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+      expect(pending()).toBe(true)
+
+      answerStale({ ok: true, restart_required: true, plugin: demo })
+      await stale
+      expect(pending()).toBe(true)
+    }
+  )
+
+  it('marks a toggle that requestGateway re-sent on the recovered socket after a reconnect', async () => {
+    const { request, reply } = deferredToggle()
+    const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+
+    // The socket dropped and came back on the same route; the reply below is the re-sent request's.
+    $gatewayState.set('closed')
+    $gatewayState.set('open')
+    reply()
+
+    await expect(toggled).resolves.toMatchObject({ restartPending: true })
+    expect(pending()).toBe(true)
+  })
+
+  it('records nothing for a reply that lands after the gateway connection was torn down', async () => {
+    const { request, reply } = deferredToggle()
+    const toggled = toggleAgentPlugin(request, 'demo', true, 'Failed', null)
+
+    clearAgentPluginRestartsForConnectionSwitch()
+    reply()
+    await toggled
+
+    expect(pending()).toBe(false)
+  })
+})
+
+describe('uninstall clears the restart of the row it removed', () => {
+  it('reads the canonical key before the remove RPC, not from the list loaded when it answers', async () => {
+    const fal = row({ key: 'image_gen/fal', name: 'fal', status: 'enabled' })
+    let answer: (value: unknown) => void = () => undefined
+
+    const request = vi.fn((_method: string, params?: Record<string, unknown>) => {
+      if (params?.action === 'remove') {
+        return new Promise(resolve => {
+          answer = resolve
+        })
+      }
+
+      return Promise.resolve(
+        params?.action === 'toggle' ? { ok: true, restart_required: true, plugin: fal } : { plugins: [fal] }
+      )
+    }) as unknown as GatewayRequest
+
+    const pending = () =>
+      isAgentPluginRestartRequired($agentPluginsPendingRestart.get(), 'image_gen/fal', 'workbot', undefined)
+
+    await loadAgentPlugins(request, 'workbot')
+    await toggleAgentPlugin(request, 'image_gen/fal', true, 'Failed', 'workbot')
+    expect(pending()).toBe(true)
+
+    const removed = removeAgentPlugin(request, 'fal', 'Failed', 'workbot')
+
+    // Another owner's inventory loads while the removal is in flight.
+    $agentPlugins.set([row({ key: 'other', name: 'other' })])
+    answer({ ok: true })
+
+    await expect(removed).resolves.toBe(true)
+    expect(pending()).toBe(false)
   })
 })

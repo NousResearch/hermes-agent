@@ -1,0 +1,247 @@
+/* The trial-ended notice, in the composer's own place (Figma 666:1406 §4.2/§4.2b/§4.2c):
+   the centered hard-stop card on an empty chat (666:1625) and the single-row read-only bar over an
+   existing transcript (753:1621, 754:1524). Both are drawn where a composer would sit, never inside
+   the transcript, so nothing the person already has is covered.
+
+   Every value below is a local name resolved to the shell's own roles: Classic reads --ui-*, the
+   redesign reads the Portal tokens in the gated block, so one rule set draws both shells. */
+:is(.free-tier-trial, .free-tier-paused) {
+  --trial-card-fill: var(--ui-bg-elevated);
+  --trial-card-stroke: var(--ui-stroke-tertiary);
+  --trial-card-radius: 12px;
+  --trial-card-ink: var(--ui-text-primary);
+  --trial-card-body-ink: var(--ui-text-secondary);
+  --trial-primary-fill: var(--dt-primary-solid);
+  --trial-primary-ink: var(--dt-primary-solid-foreground);
+  --trial-secondary-stroke: var(--ui-stroke-secondary);
+  --trial-secondary-hover: var(--ui-bg-quaternary);
+  --trial-control-radius: 8px;
+  /* Figma's 18px headline; no shared type role draws it. */
+  --trial-title-size: 1.125rem;
+}
+
+/* The hard-stop card an empty chat shows instead of its composer: Figma's 620-wide card, 24/22
+   padding, its 12px corners on the lifted surface. */
+.free-tier-trial {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.875rem;
+  width: min(100%, 38.75rem);
+  margin-inline: auto;
+  margin-block: 0 var(--portal-composer-dock-floor, 1.875rem);
+  padding: 1.375rem 1.5rem;
+  border: 1px solid var(--trial-card-stroke);
+  border-radius: var(--trial-card-radius);
+  background: var(--trial-card-fill);
+  color: var(--trial-card-ink);
+}
+
+.free-tier-trial-title {
+  margin: 0;
+  color: var(--trial-card-ink);
+  font-size: var(--trial-title-size);
+  font-weight: 600;
+  line-height: normal;
+}
+
+.free-tier-trial-body {
+  margin: 0;
+  color: var(--trial-card-body-ink);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+
+/* Figma 4.2 (666:1625) centres the hard-stop card where the landing composer
+   stands. Mirror stage.css: only a tall landing floats; a short pane keeps the
+   card in the dock's own flow so it never collides with the header. */
+@container chat-stage (min-height: 34rem) {
+  :root[data-shell='portal'] [data-chat-landing='true'] > .free-tier-trial {
+    position: absolute;
+    z-index: 1;
+    inset-inline: 0;
+    top: calc(50% - 0.9375rem);
+    translate: 0 -50%;
+    margin-block: 0;
+  }
+}
+
+/* The read-only bar an existing chat shows instead: one row — the paused status on the start, the
+   actions at the end (753:1621). */
+.free-tier-paused {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: min(100%, 48rem);
+  min-height: 4.25rem;
+  margin-inline: auto;
+  margin-block: 0 var(--portal-composer-dock-floor, 1.875rem);
+  padding: 0.625rem 1rem;
+  border: 1px solid var(--trial-card-stroke);
+  border-radius: 0.625rem;
+  background: var(--trial-card-fill);
+  color: var(--trial-card-ink);
+}
+
+.free-tier-paused-status {
+  display: flex;
+  flex: 1 1 14rem;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.free-tier-paused-glyph {
+  flex-shrink: 0;
+  margin-block-start: 0.125rem;
+  font-size: 1rem;
+  color: var(--trial-card-body-ink);
+}
+
+.free-tier-paused-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.free-tier-paused-title {
+  color: var(--trial-card-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: normal;
+}
+
+.free-tier-paused-body {
+  color: var(--trial-card-body-ink);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: normal;
+}
+
+/* One action row for both surfaces: the solid brand control first, the hairline-outlined second
+   action beside it (666:1631, 666:1633). */
+.free-tier-trial-actions,
+.free-tier-paused-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.free-tier-paused-actions {
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.5rem;
+}
+
+.free-tier-notice-primary,
+.free-tier-notice-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--trial-control-radius);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.free-tier-notice-primary {
+  border: 0;
+  background: var(--trial-primary-fill);
+  color: var(--trial-primary-ink);
+}
+
+.free-tier-notice-primary:hover {
+  filter: brightness(0.92);
+}
+
+.free-tier-notice-secondary {
+  border: 1px solid var(--trial-secondary-stroke);
+  background: transparent;
+  color: var(--trial-card-ink);
+}
+
+.free-tier-notice-secondary:hover {
+  background: var(--trial-secondary-hover);
+}
+
+/* The redesign's card language: the lifted surface under the ink-10 hairline, Figma's 12px corners
+   for the card and 10px for the bar, 14/20 body, and both controls 8/14 on the brand fill. */
+:root[data-shell='portal'] :is(.free-tier-trial, .free-tier-paused) {
+  --trial-card-fill: var(--portal-surface-card);
+  --trial-card-stroke: var(--portal-stroke-hairline);
+  --trial-card-ink: var(--portal-text-primary);
+  --trial-card-body-ink: var(--portal-text-secondary);
+  --trial-primary-fill: var(--portal-surface-brand);
+  --trial-primary-ink: var(--portal-text-on-brand);
+  --trial-secondary-stroke: var(--portal-stroke-control);
+  --trial-secondary-hover: var(--portal-surface-chrome-hover);
+
+  font-family: var(--portal-font-body);
+}
+
+:root[data-shell='portal'] .free-tier-trial {
+  --trial-card-radius: var(--portal-radius-tile);
+
+  /* Figma 666:1625 draws a 620-wide card on the conversation column, not one
+     stretched to the 960 transcript. */
+  width: min(38.75rem, 100cqw - 2 * var(--portal-conversation-gutter, 1rem));
+}
+
+:root[data-shell='portal'] .free-tier-trial-title {
+  font-size: var(--trial-title-size);
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .free-tier-trial-body {
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .free-tier-notice-primary,
+:root[data-shell='portal'] .free-tier-notice-secondary {
+  border-radius: var(--portal-radius-floating);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .free-tier-notice-primary:hover {
+  background: var(--portal-surface-brand-hover);
+  filter: none;
+}
+
+:root[data-shell='portal'] .free-tier-paused {
+  width: var(--portal-conversation-column);
+  padding: 0.625rem 1rem;
+  border-radius: var(--portal-radius-sheet-card);
+}
+
+:root[data-shell='portal'] .free-tier-paused-glyph {
+  font-size: var(--portal-icon-size);
+}
+
+:root[data-shell='portal'] .free-tier-paused-title {
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .free-tier-paused-body {
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] :is(.free-tier-trial, .free-tier-paused) :is(button):focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}

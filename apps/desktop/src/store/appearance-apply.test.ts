@@ -1,11 +1,11 @@
+// @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { registerLayoutPresets } from '@/app/contrib/layout-presets'
 import { group } from '@/components/pane-shell/tree/model'
 import { applyLayoutPreset, snapshotChatLayout } from '@/components/pane-shell/tree/presets'
 import { $activePresetId, $layoutTree, $userPlacedPanes } from '@/components/pane-shell/tree/store'
-import { $pendingSkinApply } from '@/themes/backend-sync'
-import { $pendingModeApply } from '@/themes/request'
+import { $pendingModeApply, $pendingThemePick } from '@/themes/request'
 
 import { applyAppearance } from './appearance-apply'
 import { $interfaceMode, setInterfaceMode } from './interface-mode'
@@ -18,7 +18,7 @@ describe('applyAppearance', () => {
   })
 
   afterEach(() => {
-    $pendingSkinApply.set(null)
+    $pendingThemePick.set(null)
     $pendingModeApply.set(null)
     $shellChoice.set(null)
   })
@@ -35,7 +35,7 @@ describe('applyAppearance', () => {
       applied: { accent: 'violet', layout: 'terminal-deck', mode: 'dark' },
       success: true
     })
-    expect($pendingSkinApply.get()).toBe(saved)
+    expect($pendingThemePick.get()).toBe(saved)
     expect($pendingModeApply.get()).toBe('dark')
     expect($activePresetId.get()).toBe('terminal-deck')
     expect($interfaceMode.get()).toBe('advanced')
@@ -46,7 +46,7 @@ describe('applyAppearance', () => {
 
     expect(answer.success).toBe(false)
     expect(!answer.success && answer.available).toEqual(expect.arrayContaining(['sidebar-left', 'terminal-deck']))
-    expect($pendingSkinApply.get()).toBeNull()
+    expect($pendingThemePick.get()).toBeNull()
   })
 
   it('restores the arrangement and pane preferences when a layout preview is cancelled', () => {

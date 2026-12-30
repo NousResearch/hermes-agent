@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -49,6 +50,14 @@ describe('local-setup offer eligibility', () => {
     const result = await eligibilityFor([row('qwen3.8-27b', false), row('qwen3.6-35b-a3b', true)])
 
     expect(result.fit?.model.id).toBe('qwen3.6-35b-a3b')
+  })
+
+  it('does not offer a different model when only the runtime is missing', async () => {
+    backend.status.mockResolvedValue({ ...NO_RUNTIME, models: [{ id: 'my-model' }] })
+    backend.catalog.mockResolvedValue({ models: [row('recommended', true)] })
+    const { refreshLocalSetupEligibility } = await connectLocal()
+
+    expect((await refreshLocalSetupEligibility()).fit).toBeNull()
   })
 
   it('stays quiet on a machine with no recommendation', async () => {

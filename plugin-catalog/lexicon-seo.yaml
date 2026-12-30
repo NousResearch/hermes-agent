@@ -1,0 +1,21 @@
+name: lexicon-seo
+title: Lexicon SEO
+repo: https://github.com/NK2-arch/lexicon-mcp
+sha: 8fff2910da4472d30e1c3de3590a17593c292e8b
+subdir: ""
+version: "1.0.0"
+description: "Hosted Lexicon SEO MCP (Streamable HTTP at https://lexiconseo.com/mcp) for technical SEO and AI-visibility audits: start audits, read reports, list issues, verify page fixes, monitoring diffs, citation questions, and content-refresh drafts. Agent Plugins v1 package (plugin.json + mcp.json + skills/). Configuration only — no local server binary. Disclosure — every tool call goes to lexiconseo.com and needs a paid Lexicon API key (Starter, Professional or Business; Free plans get an upgrade error); the key is read from LEXICON_API_KEY and sent only to lexiconseo.com. Hermes asks before each Lexicon tool runs, and spend-capable tools (start_audit after the monthly allowance, extra_citation, refresh_page after the allowance) quote a price and need confirm true. The live tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Lexicon SEO
+tier: community
+category: tools
+docs_url: https://lexiconseo.com/docs/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LEXICON_API_KEY
+

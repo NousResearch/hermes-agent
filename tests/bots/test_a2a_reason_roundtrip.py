@@ -3,13 +3,12 @@
 The sending agent must receive the machine-readable failure code, not just
 provider prose: bot_relay.deliver ships `reason` in JSON-RPC error.data
 (pinned in test_bot_retry_policy), the Desktop forwards it to bot_relay.reply,
-write_reply persists it, and the waiter script prints it. This file pins the
-persist + waiter surfaces.
+write_reply persists it, and the waiter script prints it. This file covers the
+waiter's output.
 """
 
 from __future__ import annotations
 
-import json
 import subprocess
 import os
 
@@ -25,23 +24,6 @@ def home(tmp_path, monkeypatch):
     h.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(h))
     return h
-
-
-def _reply_file(home, envelope_id):
-    return bot_relay.relay_root(home) / bot_relay.REPLIES_DIR / f"{envelope_id}.json"
-
-
-
-def test_write_reply_classifies_when_reason_omitted(home):
-    """Old senders that never forward a reason still get a classified code."""
-    envelope_id = "b" * 32
-    bot_relay.write_reply(
-        home,
-        envelope_id,
-        error="Error code: 401 - Your API key is invalid, blocked or out of funds",
-    )
-    data = json.loads(_reply_file(home, envelope_id).read_text(encoding="utf-8"))
-    assert data["reason"] == bfr.PROVIDER_AUTH_OR_ACCESS
 
 
 def _run_waiter(home, envelope):

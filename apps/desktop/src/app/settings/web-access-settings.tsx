@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ReactElement, useEffect, useState } from 'react'
+import { type ReactElement, type ReactNode, useEffect, useState } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import { formatElapsed, useElapsedSeconds } from '@/components/chat/activity-timer'
@@ -25,9 +25,11 @@ import { hostHas } from '@/lib/host-capabilities'
 import { AlertTriangle, Globe, Loader2, Network } from '@/lib/icons'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { CONTROL_TEXT } from './constants'
 import { ListRow, Pill, SectionHeading, SettingsContent, SettingsSection, SettingsSkeleton } from './primitives'
+import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
 
 const RESTART_POLL_MS = 1500
 const RESTART_TIMEOUT_MS = 90_000
@@ -318,50 +320,114 @@ function WebAccessForm({ queryKey, readAt, status, w }: FormProps): ReactElement
   // A saved change the gateway has not applied yet: restart it, and nothing else.
   const restart = () => void run('restart', restartWebAccess)
 
+  const statusPill = <Pill tone={phase === 'serving' ? 'success' : 'muted'}>{pillLabel(phase, busy, w)}</Pill>
+
+  const rows = (
+    <>
+      {/* A web app served on this computer only has no network address to choose until it stops. */}
+      {status.mode !== 'local' && (
+        <WhereRow
+          lanUrl={lanUrl}
+          locked={phase !== 'off' || busy !== null}
+          mode={mode}
+          onMode={setMode}
+          onPublicUrl={setPublicUrl}
+          port={status.port}
+          publicUrl={publicUrl}
+          w={w}
+        />
+      )}
+      <ListRow
+        action={
+          <Button
+            disabled={busy !== null || (phase === 'off' && !ready)}
+            onClick={phase === 'off' ? start : phase.startsWith('pending') ? restart : stop}
+            size="sm"
+            variant={phase === 'off' ? 'default' : 'outline'}
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            {phase === 'off' ? w.start : phase.startsWith('pending') ? w.restartGateway : w.stop}
+          </Button>
+        }
+        description={stage ? <StartProgress elapsed={elapsed} stage={stage} w={w} /> : describe(phase, status, w)}
+        title={phase === 'serving' ? <ExternalLink href={url} native showExternalIcon>{url}</ExternalLink> : url || w.title}
+      />
+      <LanMovedNotice status={status} w={w} />
+      <MultiAccountNotice status={status} w={w} />
+    </>
+  )
+
   return (
     <SettingsContent>
-      <SectionHeading icon={Network} page title={w.title} />
-      <p className="mb-4 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">{w.intro}</p>
-      <SettingsSection aside={<Pill tone={phase === 'serving' ? 'success' : 'muted'}>{pillLabel(phase, busy, w)}</Pill>} icon={Globe} title={w.title}>
-        {/* A web app served on this computer only has no network address to choose until it stops. */}
-        {status.mode !== 'local' && (
-          <WhereRow
-            lanUrl={lanUrl}
-            locked={phase !== 'off' || busy !== null}
-            mode={mode}
-            onMode={setMode}
-            onPublicUrl={setPublicUrl}
-            port={status.port}
-            publicUrl={publicUrl}
-            w={w}
-          />
-        )}
-        <ListRow
-          action={
-            <Button
-              disabled={busy !== null || (phase === 'off' && !ready)}
-              onClick={phase === 'off' ? start : phase.startsWith('pending') ? restart : stop}
-              size="sm"
-              variant={phase === 'off' ? 'default' : 'outline'}
-            >
-              {busy && <Loader2 className="animate-spin" />}
-              {phase === 'off' ? w.start : phase.startsWith('pending') ? w.restartGateway : w.stop}
-            </Button>
-          }
-          description={stage ? <StartProgress elapsed={elapsed} stage={stage} w={w} /> : describe(phase, status, w)}
-          title={phase === 'serving' ? <ExternalLink href={url} native showExternalIcon>{url}</ExternalLink> : url || w.title}
-        />
-        <MultiAccountNotice status={status} w={w} />
-      </SettingsSection>
+      <WebAccessSectionFrame intro={w.intro} statusPill={statusPill} title={w.title}>
+        {rows}
+      </WebAccessSectionFrame>
     </SettingsContent>
   )
 }
 
-type MultiAccountProps = { status: WebAccessStatus; w: WebAccessTranslations }
+function WebAccessSectionFrame({
+  children,
+  intro,
+  statusPill,
+  title
+}: {
+  children: ReactNode
+  intro: string
+  statusPill: ReactNode
+  title: string
+}) {
+  const redesign = usePortalShell()
+
+  if (redesign) {
+    return (
+      <>
+        <SettingsPageDescription>{intro}</SettingsPageDescription>
+        <SettingsOverview>
+          <SettingsGroup meta={statusPill} title={title}>
+            <SettingsCard>{children}</SettingsCard>
+          </SettingsGroup>
+        </SettingsOverview>
+      </>
+    )
+  }
+
+  return (
+    <>
+      <SectionHeading icon={Network} page title={title} />
+      <p className="mb-4 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">{intro}</p>
+      <SettingsSection aside={statusPill} icon={Globe} title={title}>
+        {children}
+      </SettingsSection>
+    </>
+  )
+}
+
+type NoticeProps = { status: WebAccessStatus; w: WebAccessTranslations }
+
+/** The router gave this computer another address since sign-in was registered: a phone that opens the
+ *  new one is refused by the account page, which cannot say why. Start registers the new address. */
+function LanMovedNotice({ status, w }: NoticeProps): ReactElement | null {
+  if (!status.lost_lan_origin) {
+    return null
+  }
+
+  return (
+    <ListRow
+      description={w.lanMoved(status.lost_lan_origin)}
+      title={
+        <Pill tone="warn">
+          <AlertTriangle />
+          {w.lanMovedTitle}
+        </Pill>
+      }
+    />
+  )
+}
 
 /** The served sign-in can let in more than one account, and every one of them acts as the owner. It
  *  follows what the gateway serves now, so a saved Stop a running chat held off keeps the warning. */
-function MultiAccountNotice({ status, w }: MultiAccountProps): ReactElement | null {
+function MultiAccountNotice({ status, w }: NoticeProps): ReactElement | null {
   const providers = status.gateway.multi_account_sign_in ?? []
 
   if (status.gateway.state !== 'serving' || providers.length === 0) {

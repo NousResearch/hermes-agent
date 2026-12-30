@@ -50,6 +50,20 @@ export interface McpServerToolsFilterPayload {
   include?: string[]
 }
 
+/** Persist enabled/disabled state for both config and plugin MCP servers. */
+export function saveMcpServerEnabled(
+  name: string,
+  enabled: boolean,
+  profile?: ProfileScope
+): Promise<{ enabled: boolean; name: string; ok: boolean }> {
+  return window.hermesDesktop.api<{ enabled: boolean; name: string; ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/enabled`,
+    method: 'PUT',
+    body: { enabled }
+  })
+}
+
 /** Persist per-server include/exclude tool filters for both config and plugin MCP servers. */
 export function saveMcpServerTools(
   name: string,
@@ -61,6 +75,37 @@ export function saveMcpServerTools(
     path: `/api/mcp/servers/${encodeURIComponent(name)}/tools`,
     method: 'PUT',
     body: filter
+  })
+}
+
+/** Whether the server has a stored sign-in. After a failed new one, that is the one still in use. A gateway
+ *  without this route deleted it before the new sign-in started, so its refusal means no. */
+export async function hasStoredMcpSignIn(name: string, profile?: ProfileScope): Promise<boolean> {
+  try {
+    const result = await window.hermesDesktop.api<{ stored?: boolean }>({
+      ...capabilityScoped(profile),
+      path: `/api/mcp/servers/${encodeURIComponent(name)}/auth`
+    })
+
+    return result.stored === true
+  } catch {
+    return false
+  }
+}
+
+export function signOutMcpServer(name: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/sign-out`,
+    method: 'POST'
+  })
+}
+
+export function deleteMcpServer(name: string, profile?: ProfileScope): Promise<{ ok: boolean }> {
+  return window.hermesDesktop.api<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}`,
+    method: 'DELETE'
   })
 }
 

@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import suppress
 
-from hermes_cli.gateway_client import GatewayClientError
+import acp
 
 logger = logging.getLogger(__name__)
 
@@ -70,12 +70,16 @@ async def stage_user_content(content, home=None):
             continue
         url = part['image_url']['url']
         if len(attachments) >= _ATTACHMENT_LIMIT:
-            raise GatewayClientError('acp_content_invalid')
+            # A named refusal, not an internal error: ACP's image capability is a boolean, so this
+            # error is the only place the client can learn the limit (#180265).
+            raise acp.RequestError(
+                -32602, f"A message can include up to {_ATTACHMENT_LIMIT} images.")
         if url.startswith('data:'):
             try:
                 raw = base64.b64decode(url.partition(',')[2], validate=True)
             except (binascii.Error, ValueError) as exc:
-                raise GatewayClientError('acp_content_invalid') from exc
+                raise acp.RequestError(
+                    -32602, "An attached image could not be decoded (invalid base64 data).") from exc
         else:
             raw = await _fetch_remote_image(url) if url.startswith(('http://', 'https://')) else None
             if raw is None:

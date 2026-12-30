@@ -61,6 +61,27 @@ these shortcuts preserve each destination's current agent and machine scope. The
 stays visible when sessions are hidden. Sessions appear only in Chats; other global pages
 use that space, and returning to Chats preserves your sidebar visibility preference.
 
+A file row's **Attach to draft** button adds that file to the chat you are drafting in (the one
+**Chats** takes you back to, split or tab included), next to whatever you already typed. Nothing is
+sent until you send it. Hermes uses the file from the source chat, even if the receiving chat has a
+file with the same name. Only a draft on the same machine and profile can take it. For files larger
+than 16 MiB on the gateway computer, Hermes attaches the file there rather than downloading it
+through the preview reader. Files in a separate SSH workspace still use the reader's size limit.
+If the file changed since the chat listed it, Hermes asks before attaching the current version.
+If it changes again before you send, Hermes stops and asks you to attach it again.
+
+Tick the box on Library files and images to select several; Shift+click selects a range, and the
+selection is kept while you search, change tabs or open a preview. **Download ZIP** saves them as one
+archive and names any item it could not include, such as one that is gone or too large. **Attach to
+draft** adds the selected files to the chat you are drafting in, **Ask in new chat** starts a new
+draft on the machine and profile that own them, and **Continue in chat** adds them to the draft of
+the chat they came from when they share one. Files are added all together or not at all, and nothing
+is sent for you. These buttons add files, not images; links are not selectable.
+
+You can also drag files and images from the Library onto a chat that is open beside it. Dragging a
+ticked item takes the whole selection. The items must belong to that chat's own machine and profile.
+Files keep the same check before sending, and pictures are attached like any picture you drop.
+
 Enabled plugins that contribute pages appear beneath Routines in the rail.
 Select a page to open it; when you return to Chats you land back in the conversation you left,
 on the same machine and agent. If you were working in a split or a stacked tab, Chats brings that

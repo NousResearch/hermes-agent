@@ -2502,6 +2502,7 @@ export const ruOverrides = {
     importProfile: 'Импортировать профиль…',
     exportProfile: 'Экспортировать профиль…',
     imported: 'Профиль импортирован',
+    importLeftOut: 'Не скопировано из общего config.yaml (при необходимости задайте сами)',
     exported: 'Профиль экспортирован',
     failedImport: 'Не удалось импортировать профиль',
     failedExport: 'Не удалось экспортировать профиль',

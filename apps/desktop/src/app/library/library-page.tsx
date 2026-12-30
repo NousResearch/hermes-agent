@@ -31,6 +31,7 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
+import { attachLibraryItemToDraft } from './library-attach'
 import {
   activeFilters,
   browseItems,
@@ -47,6 +48,7 @@ import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
 import { useLibraryPreviewCopy } from './library-preview-copy'
 import { usePreviewBeside } from './library-preview-parts'
+import { LibrarySelectionScope, useLibrarySelection } from './library-selection'
 import { useItemIndex } from './use-item-index'
 
 const IMAGE_PAGE = 24
@@ -125,6 +127,7 @@ interface LibraryBodyProps {
   onOpenImage: (item: ArtifactRecord) => void
   onOpenItem: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
+  onAttach: (item: ArtifactRecord) => void
 }
 
 /** The stage under the header: All's two strips, the Images grid, or the Files / Links table. */
@@ -133,6 +136,7 @@ function LibraryBody({
   results,
   chats,
   images,
+  onAttach,
   onOpenChat,
   onOpenImage,
   onOpenItem,
@@ -145,7 +149,14 @@ function LibraryBody({
   const copy = useLibraryCopy()
 
   const table = (items: ArtifactRecord[], onOpen = onOpenItem, filter: ArtifactFilter = tab) => (
-    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpen} onOpenChat={onOpenChat} />
+    <ItemTable
+      chats={chats}
+      filter={filter}
+      items={items}
+      onAttach={onAttach}
+      onOpen={onOpen}
+      onOpenChat={onOpenChat}
+    />
   )
 
   if (view === 'grouped' && tab === 'all') {
@@ -268,9 +279,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const returnTo = useRef<{ id: string; top: number } | null>(null)
   const { chats, items, refresh: checkIndex } = index
   const [browse, setBrowse] = useState(initialBrowse)
-  // A refresh can drop the agent, machine, or chat a filter named; stop applying it then.
+  // A refresh can drop the agent, machine, or chat a filter named; set it aside then.
   const filters = reconcileBrowse(chats, browse)
   const ordered = useMemo(() => browseItems(items, chats, filters), [items, chats, filters])
+  const selection = useLibrarySelection(items, chats)
 
   const refreshItems = useCallback(() => {
     forgetImageReads()
@@ -384,6 +396,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const download = useCallback((item: ArtifactRecord) => void downloadItem(item, chatOfItem(chats, item)), [chats])
 
+  const attach = useCallback(
+    (item: ArtifactRecord) => void attachLibraryItemToDraft(item, chatOfItem(chats, item)),
+    [chats]
+  )
+
   const openFileExternal = useCallback(
     (item: ArtifactRecord) => void openFileItem(item, chatOfItem(chats, item)),
     [chats]
@@ -438,20 +455,23 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     <CachedLinkTitlesOnly.Provider
       value={bulkBrowse(filters)}
     >
-      <LibraryBody
-        chats={chats}
-        images={images}
-        onOpenChat={openChat}
-        onOpenImage={openPreview}
-        onOpenItem={openItem}
-        onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-        onTab={selectTab}
-        page={page}
-        results={results}
-        rows={rows}
-        tab={tab}
-        view={filters.view}
-      />
+      <LibrarySelectionScope selection={selection}>
+        <LibraryBody
+          chats={chats}
+          images={images}
+          onAttach={attach}
+          onOpenChat={openChat}
+          onOpenImage={openPreview}
+          onOpenItem={openItem}
+          onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+          onTab={selectTab}
+          page={page}
+          results={results}
+          rows={rows}
+          tab={tab}
+          view={filters.view}
+        />
+      </LibrarySelectionScope>
     </CachedLinkTitlesOnly.Provider>
   )
 

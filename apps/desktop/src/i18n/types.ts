@@ -2728,6 +2728,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exportProfile: string
     exportMenu: string
     imported: string
+    /** Title over the config.yaml settings an import did not keep. */
+    importLeftOut: string
     exported: string
     failedImport: string
     failedExport: string

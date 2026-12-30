@@ -1000,6 +1000,11 @@ export const focusComposerInput = (el: HTMLElement | null) => {
   window.setTimeout(retry, 0)
 }
 
+/** *target* is a chat's message box. The editor of an earlier message shares its input slot, not its root. */
+export const isMessageBoxInput = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  Boolean(target.closest(`[data-slot="composer-root"] [data-slot="${RICH_INPUT_SLOT}"]`))
+
 /** Take focus off a composer editor on purpose (another surface takes the keyboard): retries queued by
  *  an earlier {@link focusComposerInput} must not hand it back. */
 export const yieldComposerFocus = (el: HTMLElement | null) => {

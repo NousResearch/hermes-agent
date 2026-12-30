@@ -202,8 +202,9 @@
   margin: 0;
 }
 
-.library-select[data-state='unchecked'] {
-  background: var(--portal-surface-card);
+/* Opaque over a picture; outranks the shell's translucent checkbox fill. */
+.library-page .library-card-slot > .library-select[data-state='unchecked'] {
+  background: var(--portal-surface-elevated);
 }
 
 .library-selection-bar {
@@ -220,8 +221,9 @@
   background: var(--portal-surface-elevated);
 }
 
+/* The actions follow the count from the start edge: notices open over the bar's end. */
 .library-selection-count {
-  margin-inline-end: auto;
+  margin-inline-end: 0.5rem;
   color: var(--portal-text-primary);
   font-size: var(--portal-type-body-size);
   font-variant-numeric: tabular-nums;

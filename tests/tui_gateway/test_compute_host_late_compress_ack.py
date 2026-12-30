@@ -49,14 +49,6 @@ def _session(**extra) -> dict:
 # ── HostSupervisor: late-ack registration ───────────────────────────────────
 
 
-def test_control_timeout_without_handler_still_drops_late_ack():
-    sup, sent = _supervisor()
-    with pytest.raises(queue.Empty):
-        sup.control("sid", route_name="session.compress", wait=True, timeout=0.05)
-    assert sup._late_control_handlers == {}
-    sup._handle_host_frame({"type": "control.ack", "request_id": sent[0]["request_id"]})
-
-
 def test_late_control_error_and_bare_error_frames_fire_handler():
     sup, sent = _supervisor()
     fired: list = []

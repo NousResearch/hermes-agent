@@ -20,11 +20,11 @@ import {
   $focusedRuntimeId,
   $sessionStates,
   $sessionTiles,
-  previewOwnerForRuntime,
   previewScopeForRuntime,
   runtimeSessionOwner,
   storedSessionIdForRuntimeId
 } from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 
 type EventHandler = (event: GatewayEvent) => void
 

@@ -48,9 +48,9 @@ import { $focusedSessionIsTile } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
   $sessionStates,
-  $sessionTiles,
-  previewOwnerForRuntime
+  $sessionTiles
 } from '@/store/session-states'
+import { previewOwnerForRuntime } from '@/store/session-states/preview-owner'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
 import { $toursEnabled } from '@/store/tours'

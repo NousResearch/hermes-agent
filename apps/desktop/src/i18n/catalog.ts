@@ -52,7 +52,7 @@ export function loadBundledCatalog(locale: BundledLocale): Promise<Translations 
   return catalogs.load(locale)
 }
 
-/** Forget failed imports so the next resolve tries the chunk again. */
-export function resetBundledCatalogs(): void {
-  catalogs.reset()
+/** Forget failed imports so the next resolve tries the chunk again; whether there were any. */
+export function resetBundledCatalogs(): boolean {
+  return catalogs.reset()
 }

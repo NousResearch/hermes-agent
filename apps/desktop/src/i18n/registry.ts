@@ -23,7 +23,7 @@
  * the version once it arrives, so subscribers repaint in the target locale.
  * An import that fails is retried once (`./lazy-store`); a locale whose retry
  * also failed keeps English until `resetLazyCatalogs` — an explicit locale
- * pick or a shell switch — lets it ask again.
+ * pick, a shell switch or a gateway reconnect — asks again.
  */
 
 import {
@@ -333,12 +333,26 @@ function ensureBundledCopy(locale: Locale, shell: ShellWording): void {
   )
 }
 
-/** Let the code-split chunks ask again. An explicit locale pick or a shell switch is the user
- *  saying "I want this wording now" — a chunk import that failed on a transient boot-time error
- *  must not keep the window in English for the life of the window. */
+/** Start `locale`'s missing copy; the promise settles once it landed or gave up, and is
+ *  `null` when there is nothing to wait for. A caller switching language waits on it so the
+ *  strings, the runtime locale and the document direction change together. */
+export function loadLocaleCopy(locale: Locale, shell: ShellWording = currentShellWording()): null | Promise<void> {
+  ensureBundledCopy(locale, shell)
+
+  return isBundledLocale(locale) ? (pendingRepaints.get(locale) ?? null) : null
+}
+
+/** Ask again for chunks whose imports gave up. An explicit locale pick or a shell switch is the user
+ *  saying "I want this wording now", and a gateway reconnect means the Webapp's chunk server is
+ *  back — a transient failure must not keep the window in English for the life of the window. The
+ *  bump is what makes subscribers resolve (and so request) again; nothing failed, nothing repaints. */
 export function resetLazyCatalogs(): void {
-  resetBundledCatalogs()
-  resetRedesignOverlays()
+  const catalogsFailed = resetBundledCatalogs()
+  const overlaysFailed = resetRedesignOverlays()
+
+  if (catalogsFailed || overlaysFailed) {
+    bump()
+  }
 }
 
 /** The merged catalog for `locale` in `shell`'s wording: bundled (or English),

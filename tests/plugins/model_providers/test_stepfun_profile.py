@@ -26,7 +26,7 @@ def stepfun_profile():
     """
     # ``model_tools`` triggers plugin discovery on import, which is what
     # registers the StepFun profile in the global provider registry.
-    import model_tools  # noqa: F401
+    import model_tools
     import providers
 
     profile = providers.get_provider_profile("stepfun")
@@ -166,7 +166,7 @@ class TestStepFunMainLoopDefault:
     """The agent fills an unset main-loop effort with the profile default."""
 
     def test_unset_main_loop_effort_defaults_to_medium(self, tmp_path, monkeypatch):
-        import model_tools  # noqa: F401 — provider discovery
+        import model_tools  # provider discovery
         from agent.reasoning_params import unset_reasoning_default
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -179,7 +179,7 @@ class TestStepFunMainLoopDefault:
         assert unset_reasoning_default(agent) == {"enabled": True, "effort": "medium"}
 
     def test_non_reasoning_model_gets_no_default(self, tmp_path, monkeypatch):
-        import model_tools  # noqa: F401 — provider discovery
+        import model_tools  # provider discovery
         from agent.reasoning_params import unset_reasoning_default
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))

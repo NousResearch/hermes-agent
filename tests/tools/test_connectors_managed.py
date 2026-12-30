@@ -219,7 +219,7 @@ def test_a_slow_read_past_the_deadline_does_not_stack_one_second_per_target():
 
     def slow_read(connection_id, *, timeout=None):
         reads.append(connection_id)
-        time.sleep(timeout or 0)
+        threading.Event().wait(timeout or 0)  # health: allow HX013 -- the stalled read consuming its full timeout IS the behaviour under test
         return {"status": "pending", "statusReason": ""}
 
     gw.account_status = slow_read
@@ -265,7 +265,7 @@ def test_a_stalled_gateway_read_cannot_retry_past_the_deadline():
                                  "connectionId": f"ca_{s}"} for s in names],
                     "summary": {"total": len(names), "initiated": len(names)}})
             read_timeouts.append(timeout)
-            time.sleep(timeout or 0)
+            threading.Event().wait(timeout or 0)  # health: allow HX013 -- the stalled read consuming its full timeout IS the behaviour under test
             raise TimeoutError("stalled")
 
     client = ConnectorClient(
@@ -513,7 +513,7 @@ def _stalling_client(calls):
     class StalledTransport:
         def request(self, method, url, *, headers=None, json=None, timeout=None):
             calls.append((url, timeout))
-            time.sleep(timeout or 0)
+            threading.Event().wait(timeout or 0)  # health: allow HX013 -- the stalled read consuming its full timeout IS the behaviour under test
             raise TimeoutError("stalled")
 
     return ConnectorClient(

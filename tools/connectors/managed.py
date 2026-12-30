@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Literal, Optional, Tuple
 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
@@ -97,7 +97,7 @@ def _note_connected(operation: ConnectionOperation, noted: set[str]) -> None:
         note_app_connected()
 
 
-def _status_by_slug(client: Any, operation: ConnectionOperation) -> Dict[str, Dict[str, Any]]:
+def _status_by_slug(client: Any, operation: ConnectionOperation) -> dict[str, dict[str, Any]]:
     """The toolkit list, by slug. Only the reconnect repair check reads it: it answers "is this app
     already connected" before any account exists for the watcher to read. The read is bounded by
     the operation's remaining deadline (capped) and never retried, like the account reads."""
@@ -288,7 +288,7 @@ def _prepare(client: Any, action: str, force: bool) -> Callable[[ConnectionOpera
             # prepare ran after the deadline (the clock settles the row on the next pass); a
             # repair check started now cannot fit inside it anyway, so every target goes to
             # repair without the list read.
-            status: Dict[str, Dict[str, Any]] = {}
+            status: dict[str, dict[str, Any]] = {}
         else:
             status = _status_by_slug(client, operation)
         repair = []

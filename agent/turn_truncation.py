@@ -777,9 +777,10 @@ def continue_codex_incomplete(
     agent._codex_incomplete_retries = 0
     agent._codex_reasoning_only_streak = 0
     agent._persist_session(messages, conversation_history)
-    return partial_result(
-        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts"
-    )
+    result = partial_result(
+        messages, api_call_count, "Codex response remained incomplete after 3 continuation attempts")
+    result["output_capped"] = _codex_finish_reason(response) == "incomplete"
+    return result
 
 
 @dataclass

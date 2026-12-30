@@ -108,3 +108,21 @@ def test_only_the_models_own_output_cap_counts_as_one():
     assert capped(id=PARTIAL_STREAM_STUB_ID) is False
     assert capped(id='r', _runaway_repetition=True) is False
     assert capped(id='r', window_filled=(100, 100)) is False
+
+
+def test_a_responses_reply_that_keeps_hitting_its_cap_counts_too():
+    """The Responses API continues a capped reply on its own path; the turn still ended on the output cap."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from agent.turn_truncation import continue_codex_incomplete
+
+    def ended(reason):
+        agent = MagicMock(_codex_incomplete_retries=2, _codex_reasoning_only_streak=0)
+        agent._build_assistant_message.return_value = {"role": "assistant", "content": "section 3"}
+        agent._interim_assistant_visible_text.side_effect = lambda row: row.get("content") or ""
+        response = SimpleNamespace(status="incomplete", incomplete_details={"reason": reason})
+        return continue_codex_incomplete(
+            agent, SimpleNamespace(content="section 3", tool_calls=None), "incomplete", messages=[],
+            conversation_history=[], api_call_count=3, response=response)
+    assert ended("max_output_tokens")["output_capped"] is True
+    assert ended("other")["output_capped"] is False

@@ -13,6 +13,17 @@ export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: '密码',
   siteSignInRetry: '网站未接受该用户名和密码。请重试。',
   siteSignInSubmit: '登录',
+  siteSignInPopup: '请求来自此页面打开的窗口。',
+  leaveTitle: '离开此页面？',
+  leaveAsk: {
+    back: '后退可能会丢失你在此页面上输入的内容。',
+    close: '关闭此标签页可能会丢失你在此页面上输入的内容。',
+    forward: '前进可能会丢失你在此页面上输入的内容。',
+    open: address => `打开 ${address} 可能会丢失你在此页面上输入的内容。`,
+    reload: '重新加载可能会丢失你在此页面上输入的内容。'
+  },
+  leaveConfirm: '离开',
+  leaveStay: '留下',
   certificateTitle: '此网站的证书不受信任',
   certificateBody: '这台计算机上没有任何证书能证明此网站的身份，因此未打开该页面。',
   certificateLocalBody: '这台计算机上没有任何证书能为此证书担保。对于你自己电脑或网络上的服务器，这很常见。仅在你了解该服务器时才打开；此许可在退出应用前有效。',

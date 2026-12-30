@@ -15,6 +15,17 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Contraseña',
   siteSignInRetry: 'El sitio no aceptó ese nombre de usuario y contraseña. Inténtalo de nuevo.',
   siteSignInSubmit: 'Iniciar sesión',
+  siteSignInPopup: 'Lo pide la ventana que abrió esta página.',
+  leaveTitle: '¿Salir de esta página?',
+  leaveAsk: {
+    back: 'Si vuelves atrás, puedes perder lo que escribiste en esta página.',
+    close: 'Si cierras esta pestaña, puedes perder lo que escribiste en esta página.',
+    forward: 'Si avanzas, puedes perder lo que escribiste en esta página.',
+    open: address => `Si abres ${address}, puedes perder lo que escribiste en esta página.`,
+    reload: 'Si recargas, puedes perder lo que escribiste en esta página.'
+  },
+  leaveConfirm: 'Salir',
+  leaveStay: 'Quedarse',
   certificateTitle: 'El certificado de este sitio no es de confianza',
   certificateBody: 'Nada en este equipo avala la identidad de este sitio, así que la página no se abrió.',
   certificateLocalBody:

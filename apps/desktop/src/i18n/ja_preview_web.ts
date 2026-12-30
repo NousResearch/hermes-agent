@@ -13,6 +13,17 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'パスワード',
   siteSignInRetry: 'サイトがこのユーザー名とパスワードを受け付けませんでした。もう一度お試しください。',
   siteSignInSubmit: 'サインイン',
+  siteSignInPopup: 'このページが開いたウィンドウからの要求です。',
+  leaveTitle: 'このページを離れますか？',
+  leaveAsk: {
+    back: '戻ると、このページに入力した内容が失われる可能性があります。',
+    close: 'このタブを閉じると、このページに入力した内容が失われる可能性があります。',
+    forward: '進むと、このページに入力した内容が失われる可能性があります。',
+    open: address => `${address} を開くと、このページに入力した内容が失われる可能性があります。`,
+    reload: '再読み込みすると、このページに入力した内容が失われる可能性があります。'
+  },
+  leaveConfirm: '離れる',
+  leaveStay: 'とどまる',
   certificateTitle: 'このサイトの証明書は信頼されていません',
   certificateBody: 'このサイトの身元を保証するものがこのコンピューターにないため、ページを開きませんでした。',
   certificateLocalBody:

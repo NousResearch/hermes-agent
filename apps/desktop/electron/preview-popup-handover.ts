@@ -1,48 +1,49 @@
 /**
- * A sign-in popup is a bare window: nothing in it can ask for an HTTP password or explain a refused
- * certificate. When the page itself needs either, it moves to a Browser tab, which can do both.
+ * What a sign-in popup, a bare window, cannot ask by itself: an HTTP password, or whether to trust a
+ * local site's certificate. The tab that opened it asks, while the popup's own request waits, so what a
+ * form posted and `window.opener` both survive the answer.
  */
 
 import type { WebContents } from 'electron'
 
 import { isCertificateError } from './preview-certificate-policy'
+import { watchPreviewGuestCertificates } from './preview-guest-certificates'
+import { watchPreviewGuestSignIn } from './preview-guest-sign-in'
 
-/** Call `move` with the page's address, once, when the popup cannot go on by itself. */
-export function watchPopupHandover(popup: WebContents, move: (url: string) => void): void {
-  let moved = false
-  let opening = ''
-
-  const handOver = (url: string) => {
-    if (!moved) {
-      moved = true
-      move(url)
-    }
-  }
-
-  const note = (details: { isMainFrame: boolean; isSameDocument: boolean; url: string }) => {
-    if (details.isMainFrame && !details.isSameDocument) {
-      opening = details.url
-    }
-  }
-
-  popup.on('did-start-navigation', note)
-  popup.on('did-redirect-navigation', note)
-  // A frame's own document counts as a navigation too, and must not move the page around it.
-  popup.on('login', (_event, details, { isProxy }) => {
-    if (!isProxy && details.isRequestForNavigation && sameAddress(details.url, opening)) {
-      handOver(opening)
-    }
-  })
-  popup.on('did-fail-load', (_event, _code, error, url, isMainFrame) => {
-    if (isMainFrame && isCertificateError(error)) {
-      handOver(url)
-    }
-  })
+interface PopupHost {
+  /** The popup has nothing left to show. */
+  close: () => void
+  /** Open this address in a Browser tab instead: only a tab can explain a certificate nobody may accept. */
+  move: (url: string) => void
+  /** The question lies in the window behind the popup, so the popup steps aside while it is open. */
+  whileAsking: (asking: boolean) => void
 }
 
-/** Chromium reports one request with and without its fragment and credentials. */
-function sameAddress(a: string, b: string): boolean {
-  const [left, right] = [a, b].map(url => URL.parse(url))
+export function askInOpener(popup: WebContents, opener: WebContents, { close, move, whileAsking }: PopupHost): void {
+  const ask = watchPreviewGuestSignIn(popup, opener, whileAsking)
+  let settled = false
 
-  return Boolean(left && right) && left!.origin + left!.pathname + left!.search === right!.origin + right!.pathname + right!.search
+  const once = (run: () => void) => {
+    if (!settled) {
+      settled = true
+      run()
+    }
+  }
+
+  // A certificate the user already accepted, and one the system store trusts, open here without a question.
+  watchPreviewGuestCertificates(popup, process.platform, (url, answer) =>
+    ask(url, trusted => {
+      answer(trusted)
+
+      if (!trusted) {
+        once(close)
+      }
+    })
+  )
+
+  popup.on('did-fail-load', (_event, _code, error, url, isMainFrame) => {
+    if (isMainFrame && isCertificateError(error)) {
+      once(() => move(url))
+    }
+  })
 }

@@ -12,6 +12,17 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   siteSignInPassword: 'Password',
   siteSignInRetry: 'The site did not accept that user name and password. Try again.',
   siteSignInSubmit: 'Sign in',
+  siteSignInPopup: 'The window this page opened is asking.',
+  leaveTitle: 'Leave this page?',
+  leaveAsk: {
+    back: 'Going back can lose what you entered on this page.',
+    close: 'Closing this tab can lose what you entered on this page.',
+    forward: 'Going forward can lose what you entered on this page.',
+    open: address => `Opening ${address} can lose what you entered on this page.`,
+    reload: 'Reloading can lose what you entered on this page.'
+  },
+  leaveConfirm: 'Leave',
+  leaveStay: 'Stay',
   certificateTitle: "This site's certificate is not trusted",
   certificateBody: "Nothing on this computer vouches for this site's identity, so the page was not opened.",
   certificateLocalBody:

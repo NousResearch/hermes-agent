@@ -15,6 +15,17 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Mot de passe',
   siteSignInRetry: 'Le site a refusé ce nom d’utilisateur et ce mot de passe. Réessayez.',
   siteSignInSubmit: 'Se connecter',
+  siteSignInPopup: 'La demande vient de la fenêtre ouverte par cette page.',
+  leaveTitle: 'Quitter cette page ?',
+  leaveAsk: {
+    back: 'Revenir en arrière peut faire perdre ce que vous avez saisi sur cette page.',
+    close: 'Fermer cet onglet peut faire perdre ce que vous avez saisi sur cette page.',
+    forward: 'Avancer peut faire perdre ce que vous avez saisi sur cette page.',
+    open: address => `Ouvrir ${address} peut faire perdre ce que vous avez saisi sur cette page.`,
+    reload: 'Recharger peut faire perdre ce que vous avez saisi sur cette page.'
+  },
+  leaveConfirm: 'Quitter',
+  leaveStay: 'Rester',
   certificateTitle: 'Le certificat de ce site n’est pas fiable',
   certificateBody: 'Rien sur cet ordinateur ne garantit l’identité de ce site ; la page n’a donc pas été ouverte.',
   certificateLocalBody:

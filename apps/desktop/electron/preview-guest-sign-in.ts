@@ -19,10 +19,14 @@ export const PREVIEW_SIGN_IN_CHANNEL = 'hermes:preview-sign-in'
 export interface PreviewSignInRequest {
   /** The address asking, when it is the page being opened and not a request of the page on screen. */
   address?: string
+  /** The question is whether to trust this site's certificate, not for a password. */
+  certificate?: boolean
   /** It belongs to another site than the page on screen, which must not show behind the prompt. */
   coversPage: boolean
   id: number
   origin: string
+  /** A window the page opened asks, not the page itself. */
+  popup?: boolean
   /** This site and area refused the answer the user just gave. */
   retry: boolean
 }
@@ -58,12 +62,16 @@ interface GuestRequests {
   topLevelUrl: string
   /** The first is on screen; the rest wait their turn. */
   prompts: Prompt[]
+  /** Set for a window the page opened: told whether a question of its own is waiting. */
+  whileAsking?: (asking: boolean) => void
 }
 
 const FOREIGN_LIMIT = 500
 
 const requestsByGuest = new WeakMap<WebContents, GuestRequests>()
 const watchedSessions = new WeakSet<Session>()
+/** Everyone whose questions a tab shows: its own page and the windows that page opened. */
+const askersByTab = new WeakMap<WebContents, Set<GuestRequests>>()
 let nextId = 0
 
 function parseHttp(url: string): null | URL {
@@ -119,17 +127,31 @@ function watchRequestOrigins(session: Session): void {
   })
 }
 
-function announce(owner: WebContents, webContentsId: number, prompt: Prompt | undefined): void {
+/** The question a tab shows: the one that has waited longest. */
+function currentAsker(tab: WebContents): GuestRequests | undefined {
+  return [...(askersByTab.get(tab) ?? [])]
+    .filter(({ prompts }) => prompts.length)
+    .sort((a, b) => a.prompts[0].id - b.prompts[0].id)[0]
+}
+
+function announce(owner: WebContents, tab: WebContents, webContentsId: number): void {
   if (owner.isDestroyed()) {
     return
   }
 
+  const asker = currentAsker(tab)
+  const prompt = asker?.prompts[0]
+  const popup = Boolean(asker?.whileAsking)
+
+  // A window the page opened is no part of the tab's own address or page.
   const request = prompt
     ? {
-        address: prompt.address,
-        coversPage: prompt.coversPage,
+        address: popup ? undefined : prompt.address,
+        certificate: prompt.certificate,
+        coversPage: prompt.coversPage && !popup,
         id: prompt.id,
         origin: prompt.origin,
+        popup,
         retry: prompt.retry
       }
     : null
@@ -140,29 +162,45 @@ function announce(owner: WebContents, webContentsId: number, prompt: Prompt | un
 /** Chromium remembers a password per site and area (realm), and asks per area. */
 const areaOf = (prompt: Pick<Prompt, 'origin' | 'realm'>) => `${prompt.origin} ${prompt.realm}`
 
-export function watchPreviewGuestSignIn(guest: WebContents): void {
-  const { hostWebContents: owner, id, session } = guest
+/** Asks in `guest`'s own tab, or for a window its page opened in `tab`, the one that opened it. Returns
+ *  the question whether to trust a certificate, which waits in the same queue; it answers false at once
+ *  where the user could not see it. */
+export function watchPreviewGuestSignIn(
+  guest: WebContents,
+  tab = guest,
+  whileAsking?: GuestRequests['whileAsking']
+): (url: string, answer: (trusted: boolean) => void) => boolean {
+  const { session } = guest
+  const { hostWebContents: owner, id } = tab
   const requests: GuestRequests = {
     answered: new Set(),
     declined: null,
     foreign: new Set(),
     opening: false,
     prompts: [],
-    topLevelUrl: ''
+    topLevelUrl: '',
+    whileAsking
   }
 
   if (!owner) {
-    return
+    return () => false
   }
 
   requestsByGuest.set(guest, requests)
+  const askers = askersByTab.get(tab) ?? new Set()
+  askersByTab.set(tab, askers.add(requests))
+
+  const changed = () => {
+    whileAsking?.(requests.prompts.length > 0)
+    announce(owner, tab, id)
+  }
   watchRequestOrigins(session)
 
   // The page the password was for has arrived, or never will.
   const settle = () => {
     if (requests.opening) {
       requests.opening = false
-      announce(owner, id, requests.prompts[0])
+      changed()
     }
   }
 
@@ -176,7 +214,7 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
 
     requests.prompts = requests.prompts.filter(prompt => !released.includes(prompt))
     released.forEach(prompt => prompt.answers.forEach(answer => answer()))
-    announce(owner, id, requests.prompts[0])
+    changed()
   }
 
   const drop = () => {
@@ -196,7 +234,7 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
     const ownRequest =
       !requests.declined && !leaving && origin === pageOrigin && !requests.foreign.has(address)
 
-    if (authInfo.isProxy || !origin || isPreviewGuestHidden(guest) || !(topLevel || ownRequest)) {
+    if (authInfo.isProxy || !origin || isPreviewGuestHidden(tab) || !(topLevel || ownRequest)) {
       return
     }
 
@@ -227,7 +265,7 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
 
     if (requests.prompts.length === 1) {
       requests.opening = false
-      announce(owner, id, requests.prompts[0])
+      changed()
     }
   })
 
@@ -263,7 +301,35 @@ export function watchPreviewGuestSignIn(guest: WebContents): void {
     }
   })
   guest.on('render-process-gone', drop)
-  guest.once('destroyed', drop)
+  guest.once('destroyed', () => {
+    askers.delete(requests)
+    drop()
+  })
+
+  return (url, answer) => {
+    const origin = parseHttp(url)?.origin
+
+    if (!origin || isPreviewGuestHidden(tab)) {
+      return false
+    }
+
+    requests.prompts.push({
+      address: addressOf(url),
+      answers: [username => answer(username !== undefined)],
+      certificate: true,
+      coversPage: false,
+      id: ++nextId,
+      origin,
+      realm: '',
+      retry: false
+    })
+
+    if (requests.prompts.length === 1) {
+      changed()
+    }
+
+    return true
+  }
 }
 
 /** The answer from the window that shows `guest`; null credentials mean Cancel. */
@@ -273,26 +339,31 @@ export function answerPreviewSignIn(
   id: unknown,
   credentials: null | PreviewSignInCredentials
 ): void {
-  const requests = guest && guest.hostWebContents === sender ? requestsByGuest.get(guest) : undefined
+  const requests = guest && guest.hostWebContents === sender ? currentAsker(guest) : undefined
 
   if (!guest || !requests || requests.prompts[0]?.id !== id) {
     return
   }
 
   const prompt = requests.prompts.shift()!
+  // No to one is no to every question this page load has waiting.
+  const answered = credentials ? [prompt] : [prompt, ...requests.prompts.splice(0)]
 
-  if (credentials) {
+  if (credentials && !prompt.certificate) {
     requests.answered.add(areaOf(prompt))
-  } else {
+  } else if (!credentials) {
     requests.declined = prompt.address ? 'next' : 'shown'
   }
 
-  prompt.answers.forEach(answer => (credentials ? answer(credentials.username, credentials.password) : answer()))
+  answered
+    .flatMap(({ answers }) => answers)
+    .forEach(answer => (credentials ? answer(credentials.username, credentials.password) : answer()))
 
   // The window keeps the new address up until the page behind the password arrives.
-  requests.opening = Boolean(credentials && prompt.address && !requests.prompts.length)
+  requests.opening = Boolean(credentials && prompt.address && !requests.prompts.length && !requests.whileAsking)
 
   if (!requests.opening) {
-    announce(sender, guest.id, requests.prompts[0])
+    requests.whileAsking?.(requests.prompts.length > 0)
+    announce(sender, guest, guest.id)
   }
 }

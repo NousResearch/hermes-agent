@@ -130,6 +130,17 @@ export const zhHantArtifacts = {
       siteSignInPassword: '密碼',
       siteSignInRetry: '網站未接受該使用者名稱和密碼。請再試一次。',
       siteSignInSubmit: '登入',
+      siteSignInPopup: '請求來自此頁面開啟的視窗。',
+      leaveTitle: '離開此頁面？',
+      leaveAsk: {
+        back: '返回可能會遺失你在此頁面上輸入的內容。',
+        close: '關閉此分頁可能會遺失你在此頁面上輸入的內容。',
+        forward: '前進可能會遺失你在此頁面上輸入的內容。',
+        open: address => `開啟 ${address} 可能會遺失你在此頁面上輸入的內容。`,
+        reload: '重新載入可能會遺失你在此頁面上輸入的內容。'
+      },
+      leaveConfirm: '離開',
+      leaveStay: '留下',
       certificateTitle: '此網站的憑證不受信任',
       certificateBody: '這台電腦上沒有任何憑證能證明此網站的身分，因此未開啟該頁面。',
       certificateLocalBody: '這台電腦上沒有任何憑證能為此憑證擔保。對於你自己電腦或網路上的伺服器，這很常見。僅在你了解該伺服器時才開啟；此許可在結束應用程式前有效。',

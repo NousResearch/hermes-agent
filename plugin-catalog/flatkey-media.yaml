@@ -1,9 +1,9 @@
 name: flatkey-media
 title: Flatkey pictures and videos
 repo: https://github.com/flatkey-ai/hermes-flatkey
-sha: "41a33b4097d7097c894b44654eb383e48959957e"
+sha: "5958694039aae86ee612bedf142dc10e3586212a"
 subdir: media
-version: "1.0.1"
+version: "1.0.2"
 description: "Make and change pictures and make short videos from a Hermes chat with one account at Flatkey, an AI infrastructure platform: Nano Banana 3, GPT Image and Seedream for pictures, Seedance, Kling, Wan, HappyWan and MiniMax H3 for videos. The skill looks up the price before anything is made. Portable package with Flatkey's hosted MCP server, a sign-in in the browser and one skill; settings and text only, no code. Submitted by Flatkey, the operator of the service. Disclosure: Prompts, settings and the links you pass go to console.flatkey.ai and from there to the service that runs the model. Every picture and clip spends the account's prepaid balance; Hermes asks before each tool call unless you remember the approval or bypass approvals. The hosted tools can change outside this commit. Hermes stores the browser sign-in. This package adds no telemetry."
 maintainer: Flatkey (flatkey-ai)
 tier: community

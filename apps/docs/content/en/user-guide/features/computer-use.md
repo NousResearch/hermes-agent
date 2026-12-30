@@ -821,7 +821,7 @@ next `capture`. Re-capture after any state-changing action. The
 wrapper carries opaque `element_token`s for stale detection — you'll
 see an explicit error rather than a wrong click.
 
-**"blocked pattern in type text"** — The text you tried to `type`
+**"blocked pattern in type text"** (or `clipboard_write text`) — The text you tried to `type` or put on the clipboard
 matches the dangerous-shell-pattern list. Break the command up or
 reconsider.
 

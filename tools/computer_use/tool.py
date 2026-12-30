@@ -71,9 +71,10 @@ def _canon_key_combo(keys: str) -> frozenset:
 
 def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     """JSON error for hard-blocked input, else None. Runs BEFORE the approval prompt."""
-    if action == "type" and (pat := next((p.pattern for p in _BLOCKED_TYPE_PATTERNS if p.search(args.get("text", ""))), None)):
-        return json.dumps({"error": f"blocked pattern in type text: {pat!r}",
-                           "hint": "Dangerous shell patterns cannot be typed via computer_use."})
+    text = str(args.get("text") or "") if action in ("type", "clipboard_write") else ""
+    if pat := next((p.pattern for p in _BLOCKED_TYPE_PATTERNS if p.search(text)), None):
+        return json.dumps({"error": f"blocked pattern in {action} text: {pat!r}",
+                           "hint": "Dangerous shell patterns cannot be typed or pasted via computer_use."})
     if action == "key" and (blocked := next((b for b in _BLOCKED_KEY_COMBOS
                                              if b.issubset(_canon_key_combo(args.get("keys", "")))), None)) is not None:
         return json.dumps({"error": f"blocked key combo: {sorted(blocked)}", "hint": "Destructive system shortcuts are hard-blocked."})

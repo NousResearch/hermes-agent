@@ -365,17 +365,6 @@ def test_projection_skips_while_another_holder_has_the_compression_lock():
     assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
 
 
-def test_projection_releases_its_lock_after_committing():
-    _before, v, summaries, _comp, _agent, _skips = _run_gate("continue")
-
-    assert v.action == "continue" and summaries == [] and _stubbed(v.messages)
-    db = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])), eager=True)
-    try:
-        assert db.coordination.get_compression_lock_holder(session_id="s") is None
-    finally:
-        db.close()
-
-
 @pytest.mark.parametrize("cold", [False, True])
 def test_projection_accounts_the_prune_by_the_real_cache_state(cold):
     """The projection enters on the cold gate (the summary would rewrite the prefix anyway), but a

@@ -50,12 +50,13 @@ from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_e
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path, keyed_identity)
 from hermes_cli.web_server_surface import private_launch, surface
+from hermes_cli.webapp_page_policy import FRAME_POLICY
 
 _log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_NO_STORE = {"Cache-Control": "no-store, no-cache, must-revalidate"}
+_PAGE_HEADERS = {"Cache-Control": "no-store, no-cache, must-revalidate", **FRAME_POLICY}
 _NATIVE_EXPIRED_DETAIL = "Native login expired or unknown; restart sign-in."
 _PRIVATE_LAUNCH_LOGIN_DETAIL = (
     "This local loopback Webapp opens through a private launch link, not browser login cookies. "
@@ -301,11 +302,11 @@ def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool
 @router.get("/login", name="login_page")
 async def login_page(request: Request) -> HTMLResponse:
     if private_launch(request.app.state) and not _has_active_native_broker(request):
-        return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_NO_STORE)
+        return HTMLResponse(render_private_launch_html(surface(request.app.state)), headers=_PAGE_HEADERS)
     # ``next=`` is set by the gate's redirect but /login is reachable directly.
     next_path = _validate_post_login_target(request.query_params.get("next", ""))
     return HTMLResponse(
-        render_login_html(next_path=next_path, prefix=_prefix(request)), headers=_NO_STORE)
+        render_login_html(next_path=next_path, prefix=_prefix(request)), headers=_PAGE_HEADERS)
 
 
 @router.get("/api/auth/providers", name="auth_providers")
@@ -437,7 +438,7 @@ async def auth_native_authorize(
                     code_challenge_method=code_challenge_method,
                     redirect_uri=redirect_uri, state=state,
                     prefix=_prefix(request)),
-                headers=_NO_STORE)
+                headers=_PAGE_HEADERS)
     if selected is None:
         raise _http(404, f"Unknown provider: {provider!r}")
     name, p = selected
@@ -474,7 +475,7 @@ def _repeated_callback(request: Request, state: str):
         return None
     _log.info("dashboard-auth: repeated /auth/callback for a completed sign-in; not redeemed again")
     if done.native:
-        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_NO_STORE)
+        resp = HTMLResponse(render_native_sign_in_done_html(), headers=_PAGE_HEADERS)
     else:
         resp = RedirectResponse(url=done.landing, status_code=302)
     # Clear only this sign-in's PKCE cookie: one holding another state is a newer sign-in in progress.

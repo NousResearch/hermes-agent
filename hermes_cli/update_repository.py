@@ -325,27 +325,82 @@ def announce_update_origin(origin_url: Optional[str], *, assume_yes: bool, is_fo
 def history_fetch_remote_args() -> list[str]:
     """Remote arguments for the shallow-history and tag refresh fetch.
 
-    Unset key: ``["origin"]``, the command used today. Set key: protocol flags,
-    ``--``, and the configured URL. Origin's stored URL is not changed.
+    Always ``["origin"]``. When the key is set, the process environment redirects
+    that name to the configured repository, so ``.git/config`` is not rewritten.
     """
-    url = configured_repository_url()
-    if url is None:
-        return ["origin"]
-    # Protocol flags are added by run_git, before the fetch subcommand.
-    return ["--", url]
+    return ["origin"]
+
+
+def stored_remote_url(git_cmd, cwd: Path, remote: str = "origin") -> Optional[str]:
+    """The URL stored in config, not the insteadOf rewrite ``remote get-url`` returns."""
+    result = subprocess.run(
+        [*git_cmd, "config", "--get", f"remote.{remote}.url"], cwd=cwd, capture_output=True,
+        text=True, encoding="utf-8", errors="replace", check=False, timeout=30,
+    )
+    text = (result.stdout or "").strip()
+    return text or None
+
+
+def _config_lines(git_cmd, cwd: Path, key: str) -> list[str]:
+    result = subprocess.run(
+        [*git_cmd, "config", "--get-all", key], cwd=cwd, capture_output=True,
+        text=True, encoding="utf-8", errors="replace", check=False, timeout=30,
+    )
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _stored_urls(git_cmd, cwd: Path) -> list[str]:
+    """Origin URLs, plus upstream URLs when upstream is a promisor remote."""
+    urls = _config_lines(git_cmd, cwd, "remote.origin.url")
+    promisor = _config_lines(git_cmd, cwd, "remote.upstream.promisor")
+    if promisor and promisor[-1].lower() == "true":
+        urls.extend(_config_lines(git_cmd, cwd, "remote.upstream.url"))
+    return list(dict.fromkeys(urls))
+
+
+def redirect_git_env(base, cwd) -> dict:
+    """Environment that sends origin and promisor fetches to the configured repository.
+
+    ``url.<mirror>.insteadOf=<stored URL>`` replaces the destination for this process.
+    The stored URL, which may contain credentials, stays in the environment and is
+    not placed in argv. Unset key: ``base`` is returned unchanged.
+    """
+    env = dict(base)
+    try:
+        url = configured_repository_url()
+    except RepositoryUrlError:
+        return env
+    if url is None or cwd is None:
+        return env
+    stored = _stored_urls(["git"], Path(cwd))
+    if not stored:
+        return env
+    pairs = [
+        ("protocol.allow", "never"),
+        ("protocol.https.allow", "always"),
+        ("protocol.ssh.allow", "always"),
+        ("protocol.http.allow", "never"),
+        ("protocol.git.allow", "never"),
+        ("protocol.file.allow", "never"),
+        ("protocol.ext.allow", "never"),
+        ("http.followRedirects", "false"),
+        ("fetch.recurseSubmodules", "false"),
+    ]
+    pairs.extend((f"url.{url}.insteadOf", item) for item in stored)
+    start = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for offset, (key, value) in enumerate(pairs):
+        env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    env["GIT_CONFIG_COUNT"] = str(start + len(pairs))
+    env["GIT_ALLOW_PROTOCOL"] = "https:ssh"
+    return env
 
 
 def promisor_origin_override() -> tuple[str, ...]:
-    """Command-scope origin URL for lazy partial-clone fetches while the key is set.
-
-    Git's promisor remote is ``origin``. Overriding ``remote.origin.url`` for one
-    process keeps a later blob fetch on the configured repository without writing
-    ``.git/config``. Empty when the key is unset, so today's commands stay the same.
-    """
-    url = configured_repository_url()
-    if url is None:
-        return ()
-    return (*GIT_PROTOCOL_ARGS, "-c", f"remote.origin.url={url}")
+    """Kept empty: ``-c remote.origin.url`` appends a URL and does not replace origin."""
+    return ()
 
 
 def mirror_runtime_verdict(git_cmd, root: Path, sha: str) -> Optional[bool]:
@@ -367,9 +422,9 @@ def mirror_runtime_verdict(git_cmd, root: Path, sha: str) -> Optional[bool]:
     )
     if present.returncode != 0:
         fetched = subprocess.run(
-            [*git_cmd, *GIT_PROTOCOL_ARGS, "fetch", "--no-tags", "--no-recurse-submodules", "--", url, sha],
+            [*git_cmd, "fetch", "--no-tags", "--no-recurse-submodules", "origin", sha],
             cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=mirror_git_env(), check=False, timeout=120,
+            env=redirect_git_env(mirror_git_env(), root), check=False, timeout=120,
         )
         if fetched.returncode != 0:
             return None
@@ -390,10 +445,9 @@ def configured_fetch_args(depth_args: list[str], refspec: str) -> Optional[list[
     The refspec writes the same tracking ref the default fetch writes. The URL
     is passed after ``--``. Origin's stored URL is left unchanged.
     """
-    url = configured_repository_url()
-    if url is None:
+    if configured_repository_url() is None:
         return None
-    return [*GIT_PROTOCOL_ARGS, "fetch", "--no-recurse-submodules", *depth_args, "--", url, refspec]
+    return ["fetch", "--no-recurse-submodules", *depth_args, "origin", refspec]
 
 
 def apply_fetch_args(release_sha, target_is_head, target_ref, branch: str) -> Optional[list[str]]:
@@ -408,8 +462,10 @@ def apply_fetch_args(release_sha, target_is_head, target_ref, branch: str) -> Op
 
         refspec = tracking_refspec("origin", branch)
         default = ["fetch", "origin", refspec]
-    configured = configured_fetch_args(["--no-tags"] if release_sha else [], refspec)
-    return configured if configured is not None else default
+    if configured_repository_url() is None:
+        return default
+    # Same remote name as today. redirect_git_env sends origin to the configured repository.
+    return default
 
 
 def ls_remote(git_cmd, root: Path, url: str, *refs: str) -> subprocess.CompletedProcess:

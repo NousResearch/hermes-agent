@@ -174,7 +174,7 @@ def fetch_compare_branch(git_cmd: list[str], root: Path, branch: str, depth_args
         print(f"✗ {exc}")
         sys.exit(1)
     if mirror_fetch is not None:
-        # Configured mirror only. A failure is reported; GitHub and upstream are not tried.
+        # Configured mirror only. The origin name is redirected by the environment.
         print("→ Fetching from the configured update repository...")
         return _git(git_cmd, root, mirror_fetch, **_uc()._no_prompt_git_kwargs()), f"origin/{branch}"
     if branch == "main":

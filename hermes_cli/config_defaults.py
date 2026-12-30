@@ -1,7 +1,9 @@
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
-docs of config.yaml."""
+docs of config.yaml.
+"""
+
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
@@ -390,7 +392,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # ("mysite.dev" also covers "preview.mysite.dev"). localhost/private IPs always exempt.
         "cache_exempt_hosts": [],
     },
-
     "browser": {
         # REMOVAL NOTE: `backend` (built-in browser_* tools vs browser_exec), `snapshot_threshold`,
         # `record_sessions`, `allow_unsafe_evaluate` and `restrict_evaluate` left with the built-in
@@ -2242,7 +2243,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "endpoint": "https://telemetry.nousresearch.com/v1/telemetry",
         },
     },
-
     "doctor": {
         # Per-probe timeout (seconds) for `hermes doctor --live` real-call probes.
         "live_probe_timeout": 10,
@@ -2289,7 +2289,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.
     "lsp": {
-        "enabled": False,  # Opt in before starting language servers, even when already installed.
+        "enabled": False,  # Opt in before starting language servers.
         # document = wait up to wait_timeout seconds for the current file's diagnostics; full = also
         # request workspace-wide diagnostics (slower).
         "wait_mode": "document",

@@ -337,9 +337,11 @@ def run_git(git_cmd: Sequence[str], args: Sequence[str], **kwargs) -> subprocess
     for key in _GIT_LOCATION_ENV:
         env.pop(key, None)
     kwargs["env"] = env
-    from hermes_cli.update_repository import promisor_origin_override
+    from hermes_cli.update_repository import redirect_git_env
 
-    argv = git_argv(git_cmd, [*promisor_origin_override(), *args])
+    env = redirect_git_env(env, kwargs.get("cwd"))
+    kwargs["env"] = env
+    argv = git_argv(git_cmd, args)
     mutator = is_local_mutator(argv[1:])
     if mutator:
         _prefetch_for_move(list(git_cmd), list(args), kwargs)

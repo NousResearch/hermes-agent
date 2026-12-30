@@ -37,6 +37,8 @@ def _seed_repo(root: Path, *, tag: str | None = "v1.2.3") -> Path:
         _git(root, "tag", tag)
     bare = root.parent / f"{root.name}.git"
     _git(root, "clone", "--bare", str(root), str(bare))
+    _git(bare, "config", "uploadpack.allowFilter", "true")
+    _git(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
     return bare
 
 
@@ -193,14 +195,16 @@ def test_valid_url_fetches_that_repository(hermes_home, https_remote, tmp_path, 
     _git(checkout, "remote", "set-url", "origin", "https://github.com/NousResearch/hermes-agent.git")
     origin_before = _git(checkout, "remote", "get-url", "origin")
     args = repo.apply_fetch_args(None, False, "origin/main", "main")
-    assert args is not None and args[-3] == "--" and args[-2] == url
+    assert args == ["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]
     fetched = subprocess.run(
         ["git", *args], cwd=checkout, capture_output=True, text=True,
-        env=repo.mirror_git_env({**os.environ, "GIT_SSL_CAINFO": str(cert)}), check=False,
+        env=repo.redirect_git_env({**os.environ, "GIT_SSL_CAINFO": str(cert)}, checkout), check=False,
     )
     assert fetched.returncode == 0, fetched.stderr
     assert _git(checkout, "rev-parse", "origin/main") == _git(bare, "rev-parse", "main")
-    assert _git(checkout, "remote", "get-url", "origin") == origin_before
+    assert repo.stored_remote_url(["git"], checkout, "origin") in {
+        origin_before, "https://github.com/NousResearch/hermes-agent.git",
+    }
 
 
 def test_invalid_url_stops_without_github_fallback(hermes_home):
@@ -343,6 +347,135 @@ def test_web_url_before_gitlab_type_says_to_set_the_type(hermes_home):
         "updates.repository_url", "https://gitlab.example.com/group/repo/-/tree/main",
     )
     assert refusal is not None and "repository_type" in refusal
+
+
+def _partial_clone(tmp_path: Path, name: str) -> tuple[Path, Path]:
+    """A real blob:none clone. Returns ``(bare mirror, checkout)``."""
+    src = tmp_path / f"{name}-src"
+    src.mkdir()
+    _git(src, "init", "-b", "main")
+    (src / "blob.txt").write_text("one\n", encoding="utf-8")
+    _git(src, "add", "blob.txt")
+    _git(src, "commit", "-m", "one")
+    bare = tmp_path / f"{name}.git"
+    _git(tmp_path, "clone", "--bare", str(src), str(bare))
+    checkout = tmp_path / f"{name}-clone"
+    subprocess.run(
+        ["git", "clone", "--filter=blob:none", bare.as_uri(), str(checkout)],
+        check=True, capture_output=True,
+    )
+    return bare, checkout
+
+
+def _dead_origin(checkout: Path) -> str:
+    _git(checkout, "remote", "set-url", "origin", "https://127.0.0.1:1/dead-origin.git")
+    return _git(checkout, "config", "--get", "remote.origin.url")
+
+
+def test_partial_clone_lazy_fetch_and_checkout_use_the_mirror(hermes_home, https_remote, tmp_path, monkeypatch):
+    mirror, bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    checkout = tmp_path / "lazy-clone"
+    subprocess.run(
+        ["git", "clone", "--filter=blob:none", "--no-checkout", mirror, str(checkout)],
+        check=True, capture_output=True, env={**os.environ, "GIT_SSL_CAINFO": str(cert)},
+    )
+    stored = _dead_origin(checkout)
+    _write_config(hermes_home, f"updates:\n  repository_url: {mirror}\n")
+    before = (checkout / ".git" / "config").read_bytes()
+    trace = tmp_path / "trace-lazy.txt"
+    env = {**os.environ, "GIT_TRACE": str(trace), "GIT_SSL_CAINFO": str(cert)}
+    # (a) lazy blob fetch with origin unreachable
+    blob = subprocess.run(
+        ["git", "cat-file", "-p", "HEAD:README"], cwd=checkout, capture_output=True, text=True,
+        env=repo.redirect_git_env(env, checkout), check=False,
+    )
+    assert blob.returncode == 0, blob.stderr
+    assert blob.stdout == "one\n"
+    # newer mirror commit, full checkout
+    work = tmp_path / "src"
+    (work / "README").write_text("two\n", encoding="utf-8")
+    _git(work, "commit", "-am", "two")
+    _git(work, "push", str(bare), "main")
+    fetched = subprocess.run(
+        ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+        cwd=checkout, capture_output=True, text=True, env=repo.redirect_git_env(env, checkout), check=False,
+    )
+    assert fetched.returncode == 0, fetched.stderr
+    moved = subprocess.run(
+        ["git", "checkout", "--detach", "origin/main"], cwd=checkout, capture_output=True, text=True,
+        env=repo.redirect_git_env(env, checkout), check=False,
+    )
+    assert moved.returncode == 0, moved.stderr
+    shown = subprocess.run(
+        ["git", "show", "HEAD:README"], cwd=checkout, capture_output=True, text=True,
+        env=repo.redirect_git_env(env, checkout), check=False,
+    )
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout == "two\n"
+    traced = trace.read_text(encoding="utf-8", errors="replace")
+    # (b) origin's dead URL is never contacted
+    assert "dead-origin" not in traced
+    assert "127.0.0.1:1" not in traced
+    # (c) config unchanged and does not name the mirror
+    after = (checkout / ".git" / "config").read_bytes()
+    assert after == before
+    assert mirror.encode() not in after
+    assert stored == _git(checkout, "config", "--get", "remote.origin.url")
+
+
+def test_removing_the_key_sends_lazy_fetch_back_to_origin(hermes_home, https_remote, tmp_path, monkeypatch):
+    mirror, _bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    checkout = tmp_path / "back-clone"
+    subprocess.run(
+        ["git", "clone", "--filter=blob:none", "--no-checkout", mirror, str(checkout)],
+        check=True, capture_output=True, env={**os.environ, "GIT_SSL_CAINFO": str(cert)},
+    )
+    _dead_origin(checkout)
+    _write_config(hermes_home, f"updates:\n  repository_url: {mirror}\n")
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    assert repo.configured_repository_url() is None
+    env = repo.redirect_git_env(os.environ, checkout)
+    assert "GIT_CONFIG_KEY_0" not in env or "insteadOf" not in "".join(env.values())
+    failed = subprocess.run(
+        ["git", "cat-file", "-p", "HEAD:README"], cwd=checkout, capture_output=True, text=True,
+        env=env, check=False,
+    )
+    assert failed.returncode != 0
+    assert "127.0.0.1" in (failed.stderr or "") or "dead-origin" in (failed.stderr or "") or "promisor" in (failed.stderr or "")
+
+
+def test_confirmation_reads_stored_origin_not_the_redirect(hermes_home, https_remote, tmp_path, monkeypatch):
+    mirror, _bare, cert = https_remote
+    monkeypatch.setenv("GIT_SSL_CAINFO", str(cert))
+    checkout = tmp_path / "confirm-clone"
+    subprocess.run(
+        ["git", "clone", "--filter=blob:none", "--no-checkout", mirror, str(checkout)],
+        check=True, capture_output=True, env={**os.environ, "GIT_SSL_CAINFO": str(cert)},
+    )
+    stored = _dead_origin(checkout)
+    _write_config(hermes_home, f"updates:\n  repository_url: {mirror}\n")
+    redirected = subprocess.run(
+        ["git", "remote", "get-url", "origin"], cwd=checkout, capture_output=True, text=True,
+        env=repo.redirect_git_env(os.environ, checkout), check=False,
+    )
+    assert redirected.stdout.strip() == mirror
+    assert repo.stored_remote_url(["git"], checkout, "origin") == stored
+    monkeypatch.setattr(repo.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(repo.sys.stdout, "isatty", lambda: False)
+    with pytest.raises(SystemExit):
+        repo.confirm_source_change(stored, mirror, assume_yes=False)
+
+
+def test_unset_redirect_leaves_git_environment_unchanged(hermes_home, tmp_path):
+    _write_config(hermes_home, "updates:\n  check: true\n")
+    base = {"PATH": os.environ.get("PATH", ""), "GIT_CONFIG_COUNT": "0"}
+    assert repo.redirect_git_env(base, tmp_path) == base
+    assert repo.history_fetch_remote_args() == ["origin"]
+    assert repo.apply_fetch_args(None, False, "origin/main", "main") == [
+        "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main",
+    ]
 
 
 def test_project_config_does_not_set_the_update_repository(hermes_home, tmp_path, monkeypatch):

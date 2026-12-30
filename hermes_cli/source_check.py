@@ -311,6 +311,13 @@ def _read_checkout(root: Path, git: str, embedded: Optional[str]) -> _Checkout:
     head = embedded or _git_stdout(["rev-parse", "HEAD"], cwd=root, git=git)
     current_branch = None if embedded else _git_stdout(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, git=git)
     origin = "" if embedded else (_git_stdout(["remote", "get-url", "origin"], cwd=root, git=git) or "")
+    if not embedded:
+        from hermes_cli.update_repository import RepositoryUrlError, configured_repository_url, stored_remote_url
+        try:
+            if configured_repository_url() is not None:
+                origin = stored_remote_url([git], root, "origin") or origin
+        except RepositoryUrlError:
+            pass
     match = _GITHUB_ORIGIN.fullmatch(origin)
     repository = OFFICIAL_REPOSITORY if embedded else (match[1] if match else None)
     dirty = False if embedded else bool(_git_stdout(["status", "--porcelain"], cwd=root, git=git))

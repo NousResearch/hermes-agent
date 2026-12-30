@@ -244,11 +244,7 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 
   const maxAgeMs = options?.maxAgeMs ?? 0
 
-  if (
-    maxAgeMs > 0 &&
-    lastProfilesFetchedEpoch === profileListEpoch &&
-    Date.now() - lastProfilesFetchedAt < maxAgeMs
-  ) {
+  if (maxAgeMs > 0 && lastProfilesFetchedEpoch === profileListEpoch && Date.now() - lastProfilesFetchedAt < maxAgeMs) {
     return Promise.resolve($profiles.get())
   }
 
@@ -645,9 +641,7 @@ function unsettledPrimaryRoute(): AgentProfileRoute | null {
 
   const primary = String($connectionsRegistry.get()?.primary ?? '').trim()
 
-  return primary && primary !== LOCAL_CONNECTION_ID
-    ? { connectionId: primary, profile: ambientNewChatProfile() }
-    : null
+  return primary && primary !== LOCAL_CONNECTION_ID ? { connectionId: primary, profile: ambientNewChatProfile() } : null
 }
 
 function unsettledPrimaryConnectionId(): null | string {
@@ -681,8 +675,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   // The unsettled window's saved default names BOTH halves of its startup
   // route; pairing its connection with the ambient profile would create the
   // chat on office::default instead of office::work.
-  const unsettled =
-    !intentProfile && !switchingTo && ambientConnectionId === null ? unsettledPrimaryRoute() : null
+  const unsettled = !intentProfile && !switchingTo && ambientConnectionId === null ? unsettledPrimaryRoute() : null
   const connectionId = (
     (intentProfile
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))

@@ -90,6 +90,27 @@ class TestContinuationRepetitionGuard:
         # Exactly one API call — no continuation was attempted.
         assert loop_agent.client.chat.completions.create.call_count == 1
 
+    def test_varying_media_directive_burst_truncation_aborts(self, loop_agent):
+        # Regression for #167167: repeated bursts of changing MEDIA: directives
+        # on finish_reason=length must abort before continuation and stay out of history.
+        sample = "\n".join(
+            f"Day {i:03d}: Example update {i:03d}\n"
+            + f"MEDIA:/tmp/hermes-test/clip-{i:03d}.ogg\n" * 5
+            for i in range(132)
+        )
+        loop_agent.client.chat.completions.create.side_effect = [_response(sample)]
+
+        result = _run(loop_agent, "send me the audio updates")
+
+        assert result["completed"] is False
+        assert result["partial"] is True
+        assert sample not in (result["final_response"] or "")
+        assert not any(
+            isinstance(m, dict) and m.get("_length_continuation_fragment")
+            for m in result["messages"]
+        )
+        assert loop_agent.client.chat.completions.create.call_count == 1
+
     @pytest.mark.parametrize("requested_repeat", [False, True], ids=["loop", "repeat-on-request"])
     def test_repetition_dominated_stop_response_aborts(self, loop_agent, requested_repeat):
         if requested_repeat:

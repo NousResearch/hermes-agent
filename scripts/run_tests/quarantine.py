@@ -76,8 +76,10 @@ def apply_quarantine_selection(
 
 
 def unfinished_files(failures: list[tuple[Path, str, dict[str, int]]]) -> int:
-    """How many failed files ended before pytest could report all their tests: killed, timed out or not importable."""
-    return sum(any(s.get(k) for k in ("crashed", "timed_out", "collect_error")) for _file, _output, s in failures)
+    """How many failed files ended before pytest could report all their tests: killed, timed out, not importable,
+    or gone without writing their JUnit report."""
+    unfinished = ("crashed", "timed_out", "collect_error", "no_report")
+    return sum(any(s.get(k) for k in unfinished) for _file, _output, s in failures)
 
 
 def create_junit_collector(args: argparse.Namespace) -> JUnitCollector | None:

@@ -36,12 +36,16 @@ def test_source_handle_closed(tmp_path, monkeypatch, read_error):
         return handle
 
     module.open = tracked_open
-    spec.loader.exec_module(module)
+    previous_limit = sys.getrecursionlimit()
+    try:
+        spec.loader.exec_module(module)
 
-    assert handles
-    assert all(handle.closed for handle in handles)
-    if not read_error:
-        metrics = module.analyse([str(tree / "sample.py")])
-        assert metrics["lines"] == 5
-        assert metrics["code"] == 3
+        assert handles
         assert all(handle.closed for handle in handles)
+        if not read_error:
+            metrics = module.analyse([str(tree / "sample.py")])
+            assert metrics["lines"] == 5
+            assert metrics["code"] == 3
+            assert all(handle.closed for handle in handles)
+    finally:
+        sys.setrecursionlimit(previous_limit)

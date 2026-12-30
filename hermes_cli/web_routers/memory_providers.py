@@ -28,7 +28,7 @@ from hermes_cli.web_routers._common import (
 )
 from hermes_cli.web_routers.save_gate import SAVE_GATE
 from plugins.memory.config_schema import (
-    STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, get_provider_config_schema,
+    STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, ProviderTurnedOffError, get_provider_config_schema,
 )
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -139,16 +139,12 @@ def _provider_instance(provider: ProviderConfigSchema):
 
 
 def _declared_schema(name: str) -> Optional[ProviderConfigSchema]:
-    """The provider's ``CONFIG_SCHEMA``, None when it declares no panel. 503 naming the way back when it
-    ships one that stays unloaded because ``plugins.disabled`` lists the provider."""
-    declared = get_provider_config_schema(name)
-    if declared is None:
-        from plugins.memory import find_provider_dir, parked_provider_notice
-        provider_dir = find_provider_dir(name)
-        if provider_dir is not None and (provider_dir / "config_schema.py").is_file() and (
-                notice := parked_provider_notice(name)):
-            raise HTTPException(status_code=503, detail=notice)
-    return declared
+    """The provider's ``CONFIG_SCHEMA``, None when it declares no panel; 503 with the way back on when the
+    provider is turned off."""
+    try:
+        return get_provider_config_schema(name)
+    except ProviderTurnedOffError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -> list:

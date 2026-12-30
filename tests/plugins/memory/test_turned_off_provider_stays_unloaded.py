@@ -157,7 +157,7 @@ def test_the_notice_names_the_enable_command_for_a_provider_in_a_plugins_folder(
 @pytest.mark.parametrize("read_before", [False, True])
 @pytest.mark.parametrize("kind", WITH_FOLDER)
 def test_the_settings_schema_of_a_turned_off_provider_stays_unloaded(install, tmp_path, kind, read_before):
-    from plugins.memory.config_schema import get_provider_config_schema
+    from plugins.memory.config_schema import ProviderTurnedOffError, get_provider_config_schema
 
     notes = install(kind)
     marker = tmp_path / "schema.loaded"
@@ -171,8 +171,11 @@ def test_the_settings_schema_of_a_turned_off_provider_stays_unloaded(install, tm
         marker.unlink()
     _config(selected="notes", disabled=["notes"])
 
-    assert get_provider_config_schema("notes") is None
+    with pytest.raises(ProviderTurnedOffError, match="plugins.disabled lists it"):
+        get_provider_config_schema("notes")
     assert not marker.exists()
+    (notes.folder / "config_schema.py").unlink()
+    assert get_provider_config_schema("notes") is None  # no panel to turn on
 
 
 @pytest.mark.parametrize("kind", ALL_KINDS)

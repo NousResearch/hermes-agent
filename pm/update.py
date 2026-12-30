@@ -189,12 +189,27 @@ def resolve_package(package, targets: list[str], locked: Optional[str], *, artif
 _UA = {"User-Agent": "hermes-pm"}
 
 
+def _home_github_token() -> str | None:
+    # PM dispatch precedes app setup by design. Read only the active home's
+    # file, without publishing its contents or resolving other secret sources.
+    from hermes_cli.profile_env import load_env_file
+    from hermes_constants import get_hermes_home
+
+    values = load_env_file(get_hermes_home() / ".env")
+    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        value = values.get(name, "").strip()
+        # The tokenizer leaves templates literal. Never forward one as a token.
+        if value and value.isascii() and value.isprintable() and "${" not in value and " " not in value:
+            return value
+    return None
+
+
 def _github_headers() -> dict:
     """Headers for GitHub API calls. A GH_TOKEN / GITHUB_TOKEN env var lifts
     the unauthenticated 60 req/hr cap to 5000 — a full `pm update --check`
     across every github-sourced package burns the anonymous budget fast."""
     headers = dict(_UA)
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or _home_github_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return headers

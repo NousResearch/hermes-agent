@@ -66,12 +66,15 @@ it("carries an agent's Show more position through a rename and drops it with the
   const position = { extra: 20, window: 100 }
   prefs.setAgentChatExpansion(prefs.agentSidebarKey(owner), 20, 100)
   prefs.setAgentChatExpansion(remote, 20, 100)
+  prefs.$agentChatDepths.set({ [prefs.agentSidebarKey(owner)]: 105, [remote]: 55 })
 
   prefs.migrateAgentSidebarPreferences(owner, 'renamed')
   expect(prefs.$portalAgentChatExpansion.get()).toEqual({ [renamed]: position, [remote]: position })
+  expect(prefs.$agentChatDepths.get()).toEqual({ [renamed]: 105, [remote]: 55 })
 
   prefs.dropAgentSidebarPreferences({ connectionId: null, profile: 'renamed' })
   expect(prefs.$portalAgentChatExpansion.get()).toEqual({ [remote]: position })
+  expect(prefs.$agentChatDepths.get()).toEqual({ [remote]: 55 })
 })
 
 it('reopens an expanded list as deep as it was loaded after a relaunch or machine switch, until Show less', async () => {

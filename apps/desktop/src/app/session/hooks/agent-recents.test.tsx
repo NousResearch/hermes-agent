@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as apiClient from '@/api/client'
 import { resetSidebarBatchCapability } from '@/api/sessions'
 import { $agentChatPages, agentChatPage, resetAgentChatPages } from '@/store/agent-chat-pages'
-import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
+import { $sessionsLimit, $sidebarHideMessaging, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { $profiles, ALL_PROFILES } from '@/store/profile'
 import { $messagingSessions, $selectedStoredSessionId, $sessionProfilesTruncated, $sessions, setSessions } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
@@ -34,6 +34,7 @@ describe('paging one agent of the all-agents list', () => {
   // Rows of another connected machine, spliced into the shared list only.
   let elsewhere: SessionInfo[] = []
   let withCounts = true
+  let messagingPart: { profile_totals?: Record<string, number>; sessions: SessionInfo[] } = { sessions: [] }
   let agentTotals: Record<string, Record<string, number>> | undefined
   let otherMachine: SessionInfo[] = []
   let uncovered: string[] = []
@@ -69,6 +70,7 @@ describe('paging one agent of the all-agents list', () => {
     stored = []
     elsewhere = []
     withCounts = true
+    messagingPart = { sessions: [] }
     agentTotals = undefined
     otherMachine = []
     uncovered = []
@@ -96,7 +98,7 @@ describe('paging one agent of the all-agents list', () => {
 
         return {
           cron: { sessions: [] },
-          messaging: { sessions: [] },
+          messaging: messagingPart,
           recents: {
             ...(agentTotals ? { agent_totals: agentTotals } : {}),
             uncovered_connections: uncovered,
@@ -290,6 +292,21 @@ describe('paging one agent of the all-agents list', () => {
     expect(idsOf('quiet')).toHaveLength(70)
     expect(hasMore('quiet')).toBe(false)
     expect($sessions.get().filter(row => row.connection_id === 'studio')).toHaveLength(1)
+  })
+
+  it('still offers the older messaging chats after paging with them hidden', async () => {
+    stored = [...chats('busy', 60, 10_000), ...chats('quiet', 20, 1_000)]
+    messagingPart = { profile_totals: { quiet: 150 }, sessions: chats('quiet', 100, 900, { source: 'telegram' }).map(row => ({ ...row, id: `tg-${row.id}` })) }
+    const list = await mount()
+    $sidebarHideMessaging.set(true)
+    await list.loadMore('quiet')
+    $sidebarHideMessaging.set(false)
+
+    expect(agentChatPage($agentChatPages.get(), { connectionId: null, profile: 'quiet' }, null)).toMatchObject({
+      messaging: true,
+      recents: false,
+      total: 170
+    })
   })
 
   it('reports a failed read and leaves the agent pageable', async () => {

@@ -412,12 +412,12 @@ def _file_content_hash(path: Path) -> str:
 
 
 def _bridge_source_hash(bridge_path: Path) -> str:
-    """``scriptHash`` as bridge.js computes it: bridge.js + bridge_auth.js (name-delimited), 16 hex chars; "" if unreadable.
-    The auth helper is in the hash so a long-lived bridge with stale auth code is restarted, not adopted."""
+    """``scriptHash`` as bridge.js computes it: bridge.js + bridge_auth.js + bridge_helpers.js (name-delimited), 16 hex chars; "" if
+    unreadable. The helpers are in the hash so a long-lived bridge with stale auth or message code is restarted, not adopted."""
     import hashlib
     digest = hashlib.sha256()
     try:
-        for path in (bridge_path, bridge_path.with_name("bridge_auth.js")):
+        for path in (bridge_path, *(bridge_path.with_name(name) for name in ("bridge_auth.js", "bridge_helpers.js"))):
             digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     except OSError:
         return ""
@@ -1602,8 +1602,6 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             body = data.get("body", "")
             if data.get("isGroup"):
                 body = self._clean_bot_mention_text(body, data)
-            if data.get("mediaType") in _THIRD_PARTY_TEXT_TYPES:
-                body = inert_references(body)
             if msg_type == MessageType.VOICE and cached_urls and str(body).strip().lower() == "[ptt received]":
                 body = ""  # Bridge placeholder for captionless voice notes; the audio is the payload.
             # Quoted message stays in structured fields only — GatewayRunner renders the "[Replying to: ...]" pointer.
@@ -1615,6 +1613,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             media_text_inlined: list[bool] = []
             if msg_type == MessageType.DOCUMENT and cached_urls and not caption_is_command(body):
                 body, media_text_inlined = self._inject_document_text(cached_urls, body, len(cached_urls) - len(quoted_media))
+            if data.get("mediaType") in _THIRD_PARTY_TEXT_TYPES or data.get("isForwarded"):  # a forward's file text too
+                body = inert_references(body)
             native_metadata = data.get("nativeMetadata")
             metadata: dict[str, Any] = {k: v for k, v in (
                 ("whatsapp_native_type", str(data.get("nativeType") or "").strip()),

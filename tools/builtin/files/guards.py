@@ -182,7 +182,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
 
 # ── Protected agent-instruction files (always-ask approval gate) ─────────
 # Files that steer FUTURE agent behavior are a prompt-injection persistence
-# vector (AGENTS.md / CLAUDE.md / SOUL.md / .cursorrules / project .hermes tree).
+# vector (AGENTS.md / AGENTS.override.md / CLAUDE.md / SOUL.md / .hermes.md /
+# HERMES.md / .cursorrules / .cursor/rules/*.mdc / project .hermes config).
 # Writes ALWAYS require human approval — even under --yolo — and fail closed
 # without a human channel. Basenames match in ANY directory, case-insensitively.
 # Ported from: RooCodeInc/Roo-Code RooProtectedController (Apache-2.0). Companion: the terminal-tool vector
@@ -193,13 +194,22 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
 # case-insensitive filesystems (macOS/Windows) cannot slip past; on case-sensitive filesystems most loaders
 # probe common case variants too, so the stricter behavior is kept uniform.
 _PROTECTED_INSTRUCTION_BASENAMES = frozenset({
-    "agents.md", "claude.md", "soul.md", ".cursorrules"})
+    "agents.md", "claude.md", "soul.md", ".cursorrules",
+    ".hermes.md", "hermes.md", "agents.override.md"})
 
 
 def _name_key(name: str) -> str:
     """``name`` as APFS compares it: NFC, then full Unicode case folding. ``.lower()`` keeps ``ſ`` and
     ``ß``, which APFS folds to ``s``/``ss``, so ``AGENTſ.md`` opens ``AGENTS.md`` (CERT/CC VU#604762)."""
     return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
+
+
+def _cursor_rule_name(path: str) -> str | None:
+    """The file name of a ``.cursor/rules/*.mdc`` path, else None: only Cursor's instruction directory
+    makes .mdc files protected."""
+    parts = path.replace("\\", "/").rstrip("/").split("/")[-3:]
+    keys = [_name_key(part) for part in parts]
+    return parts[-1] if keys[:-1] == [".cursor", "rules"] and keys[-1].endswith(".mdc") else None
 
 
 def _protected_instruction_config() -> tuple[bool, list[str]]:
@@ -262,6 +272,8 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
                 fnmatch.fnmatch(key, norm(pattern)) for pattern in extra_patterns
                 for key, norm in zip(keys, (str.lower, _name_key))):
             return base
+        if rule := _cursor_rule_name(candidate):
+            return f".cursor/rules/{rule}"
 
     # The ``.hermes`` component rule below targets PROJECT-LOCAL config, and the home
     # itself is usually named ``.hermes``; without this every state/cache/session write

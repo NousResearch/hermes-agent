@@ -631,7 +631,8 @@ export const en: Translations = {
       profiles: 'Profiles',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'View'
+      view: 'View',
+      editor: 'File editor (fixed keys)'
     },
     actions: {
       'keybinds.openPanel': 'Open keyboard shortcuts',
@@ -743,7 +744,16 @@ export const en: Translations = {
       'composer.slash': 'Slash command palette',
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
-      'composer.cancel': 'Close popover · cancel run'
+      'composer.cancel': 'Close popover · cancel run',
+      'editor.save': 'Save file',
+      'editor.comment': 'Comment or uncomment lines',
+      'editor.indent': 'Indent lines',
+      'editor.outdent': 'Outdent lines',
+      'editor.moveLine': 'Move line up / down',
+      'editor.deleteLine': 'Delete line',
+      'editor.undo': 'Undo',
+      'editor.redo': 'Redo',
+      'editor.cancel': 'Cancel editing'
     }
   },
 
@@ -3783,7 +3793,7 @@ export const en: Translations = {
       '/hatch': 'Generate a new pet (opens the pet generator)',
       '/learn': 'Learn a reusable skill from anything you describe (dirs, URLs, this chat, notes)',
       '/init': 'Generate or update AGENTS.md project instructions from a repo scan',
-      '/suggestions': 'Review suggested automations (accept/dismiss)',
+      '/suggestions': 'Review suggested automations',
       '/blueprint': 'Set up an automation from a blueprint template',
       '/browser': 'Manage the agent browser [connect|disconnect|status]',
       '/palette': 'Open the fuzzy command palette (also Ctrl+P)',
@@ -4959,6 +4969,7 @@ export const en: Translations = {
       stillThinking: 'Still thinking',
       reviewingToolOutput: 'Reviewing tool output',
       continuingWithModel: model => `Continuing with ${model}`,
+      finishingUp: 'Finishing up',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Will resume when the background task finishes'
@@ -5148,6 +5159,16 @@ export const en: Translations = {
       copyPath: 'Copy path',
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
       notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
+      drafting: {
+        browser: 'Preparing browser action…',
+        command: 'Writing command…',
+        delegate: 'Preparing task…',
+        edit: 'Preparing edit…',
+        lookup: 'Preparing file lookup…',
+        other: 'Preparing tool call…',
+        page: 'Preparing to open page…',
+        search: 'Preparing search…'
+      },
       skillActivity: {
         loading: 'Loading skill',
         loaded: 'Loaded skill',

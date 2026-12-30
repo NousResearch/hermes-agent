@@ -283,7 +283,7 @@ async def test_passthrough_read_before_stop_but_decoded_after_is_fenced(tmp_path
                 await task
 
         transport.set_passthrough_handler(delayed)
-        handling = asyncio.create_task(transport._on_passthrough_forward({"forward": {}}))
+        handling = asyncio.create_task(transport._on_passthrough_forward({"forward": {"platform": "telegram"}}))
         await asyncio.wait_for(read.wait(), 5)
         authority.fence_route(authority.runner._session_key_for_source(_event_from_wire(wire).source))
         decode.set()

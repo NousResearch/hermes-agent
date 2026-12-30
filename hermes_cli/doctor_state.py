@@ -631,9 +631,9 @@ def _check_memory_provider(should_fix: bool, f: Finding) -> None:
         check_ok("Built-in memory active", "(no external provider configured — this is fine)")
         return
     from plugins.memory import parked_provider_notice
-    if parked_provider_notice(name):
+    if notice := parked_provider_notice(name):
         check_warn(f"{name} is turned off", "(plugins.disabled lists it, so built-in memory is used)")
-        f.manual_issues.append(f"Memory provider '{name}' is turned off — run: hermes plugins enable {name}")
+        f.manual_issues.append(notice.removeprefix("⚠ "))
         return
     checker, missing_row, missing_issue, label = _MEMORY_PROVIDER_CHECKS.get(name, (None, None, None, name))
     try:

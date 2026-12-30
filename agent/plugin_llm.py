@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Union
 
+from utils import is_truthy_value
 from utils.json_schema import schema_validator_class
 
 logger = logging.getLogger(__name__)
@@ -139,7 +140,7 @@ def _resolve_trust_policy(plugin_id: str) -> _TrustPolicy:
     return _TrustPolicy(
         plugin_id=plugin_id, allowed_providers=allowed_providers, allow_any_provider=allow_any_provider,
         allowed_models=allowed_models, allow_any_model=allow_any_model,
-        **{name: bool(llm_cfg.get(name, False)) for name in _OVERRIDE_FLAGS},
+        **{name: is_truthy_value(llm_cfg.get(name)) for name in _OVERRIDE_FLAGS},
     )
 
 

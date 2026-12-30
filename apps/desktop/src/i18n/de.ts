@@ -667,7 +667,8 @@ export const deOverrides = {
       profiles: 'Profile',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Ansicht'
+      view: 'Ansicht',
+      editor: 'Dateieditor (feste Tasten)'
     },
     actions: {
       'keybinds.openPanel': 'Tastaturkürzel öffnen',
@@ -777,7 +778,16 @@ export const deOverrides = {
       'composer.slash': 'Slash-Befehlspalette',
       'composer.help': 'Schnellhilfe',
       'composer.history': 'Popover / Verlauf durchblättern',
-      'composer.cancel': 'Popover schließen · Lauf abbrechen'
+      'composer.cancel': 'Popover schließen · Lauf abbrechen',
+      'editor.save': 'Datei speichern',
+      'editor.comment': 'Zeilen ein-/auskommentieren',
+      'editor.indent': 'Zeilen einrücken',
+      'editor.outdent': 'Zeilen ausrücken',
+      'editor.moveLine': 'Zeile nach oben / unten verschieben',
+      'editor.deleteLine': 'Zeile löschen',
+      'editor.undo': 'Rückgängig',
+      'editor.redo': 'Wiederholen',
+      'editor.cancel': 'Bearbeitung abbrechen'
     }
   },
   findInPage: {
@@ -1540,7 +1550,9 @@ export const deOverrides = {
       },
       memory: {
         memoryEnabled: 'Dauerhafte Erinnerungen speichern, die zukünftigen Sessions helfen können.',
-        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.'
+        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.',
+        memoryCharLimit: 'Was Hermes sich über seine Arbeit und Ihre Umgebung notiert. In Zeichen gezählt.',
+        userCharLimit: 'Was Hermes über Sie weiß. In Zeichen gezählt.'
       },
       context: {
         engine: 'Strategie zur Verwaltung langer Gespräche nahe der Kontextgrenze.'
@@ -4325,7 +4337,7 @@ export const deOverrides = {
       '/learn':
         'Einen wiederverwendbaren Skill aus allem lernen, was Sie beschreiben (Ordner, URLs, dieser Chat, Notizen)',
       '/init': 'AGENTS.md-Projektanweisungen aus einem Repo-Scan erzeugen oder aktualisieren',
-      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen',
       '/blueprint': 'Eine Automatisierung aus einer Blueprint-Vorlage einrichten',
       '/browser': 'Browser des Agenten verwalten [connect|disconnect|status]',
       '/palette': 'Die unscharfe Befehlspalette öffnen (auch Strg+P)',
@@ -5462,6 +5474,7 @@ export const deOverrides = {
       stillThinking: 'Denkt weiter nach',
       reviewingToolOutput: 'Tool-Ausgabe wird geprüft',
       continuingWithModel: model => `Weiter mit ${model}`,
+      finishingUp: 'Wird abgeschlossen',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Wird fortgesetzt, wenn die Hintergrundaufgabe endet'
@@ -5815,6 +5828,16 @@ export const deOverrides = {
       copyPath: 'Pfad kopieren',
       failedCalls: count => `${count} Tool-Aufruf${count === 1 ? '' : 'e'} fehlgeschlagen`,
       notRecordedCalls: (count: number) => `${count} weitere${count === 1 ? 'r' : ''} Tool-Aufruf${count === 1 ? '' : 'e'} nicht aufgezeichnet`,
+      drafting: {
+        browser: 'Browseraktion wird vorbereitet…',
+        command: 'Befehl wird geschrieben…',
+        delegate: 'Aufgabe wird vorbereitet…',
+        edit: 'Bearbeitung wird vorbereitet…',
+        lookup: 'Dateisuche wird vorbereitet…',
+        other: 'Tool-Aufruf wird vorbereitet…',
+        page: 'Öffnen der Seite wird vorbereitet…',
+        search: 'Suche wird vorbereitet…'
+      },
       skillActivity: {
         loading: 'Skill wird geladen',
         loaded: 'Skill geladen',

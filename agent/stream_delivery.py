@@ -526,6 +526,12 @@ class StreamDeliveryMixin:
             return
         self._call_quietly(self.reasoning_started_callback)
 
+    turn_finishing_callback: Callable[[], object] | None = None
+
+    def _fire_turn_finishing(self) -> None:
+        """The model loop is over and its answer is final; hooks and saving may still take seconds."""
+        self._call_quietly(self.turn_finishing_callback)
+
     def _note_reasoning_start(self, chunk) -> None:
         """Announce the thinking block ``chunk`` opens: a Messages API event, or a chat chunk carrying a process
         provider's ``reasoning_started`` mark (the chat wire has no block events of its own)."""

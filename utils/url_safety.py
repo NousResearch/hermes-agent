@@ -286,8 +286,11 @@ def _url_hostname(url: str, *, percent_decode: bool = False) -> str:
     """The host of *url* in the form a WHATWG client dials it: IDNA-encoded (so ``169.254.169.254。``
     is ``169.254.169.254``), lowercased, trailing dot dropped, optionally percent-decoded first."""
     host = urlsplit(url.strip(_URL_EDGE_WHITESPACE)).hostname or ""
-    if percent_decode:
-        host = unquote(host)
+    return _dialed_hostname(unquote(host) if percent_decode else host)
+
+
+def _dialed_hostname(host: str) -> str:
+    """*host* IDNA-encoded, lowercased, trailing dot dropped."""
     try:
         host = host.encode("idna").decode("ascii")
     except UnicodeError:
@@ -443,6 +446,23 @@ def _is_always_blocked_ip(ip: _IPAddress) -> bool:
         addr in _ALWAYS_BLOCKED_IPS or any(addr in net for net in _ALWAYS_BLOCKED_NETWORKS)
         for addr in _floor_ipv4_readings(ip)
     )
+
+
+def is_cloud_metadata_host(host: str) -> bool:
+    """True when *host* is a known cloud metadata name or address. No DNS lookup. Narrower than
+    :func:`is_always_blocked_url`: the rest of link-local passes, because local model servers live
+    there (``host.containers.internal`` on Podman is ``169.254.1.2``). Percent-encoded hosts and
+    short, hex or whole-number IPv4 forms count too: a proxy may read them as the address."""
+    host = _dialed_hostname(host.partition("%")[0] if ":" in host else unquote(host))  # IPv6: drop the zone
+    if host in _BLOCKED_HOSTNAMES:
+        return True
+    ip = _parse_ip(host)
+    if ip is None:
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(host))
+        except (OSError, ValueError):  # a name; ValueError: a NUL or an unencodable character
+            return False
+    return any(addr in _ALWAYS_BLOCKED_IPS for addr in _floor_ipv4_readings(ip))
 
 
 def _is_declared_fake_ip(ip: _IPAddress) -> bool:

@@ -658,13 +658,14 @@ def _validate_child_output_schema(
     _output_schema = getattr(child, "_delegate_output_schema", None)
     if not isinstance(_output_schema, dict):
         return _SchemaOutcome(_output_schema, None, [], 0)
-    from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
+    from agent.subagents.output_schema import append_output_contract, build_retry_message, check_output, validate_output
     _first_text = result.get("final_response") or ""
-    _schema_valid, _schema_errors = validate_output(_first_text, _output_schema)
+    _schema_valid, _schema_errors, _correctable = check_output(_first_text, _output_schema)
     # A summary written at the iteration limit is still an answer to correct. Auto-resume requires a literal
     # BLOCKED: report when the last tool effect is unknown.
     _answered = _has_schema_answer(result) or (is_max_iteration_handoff(result) and not result.get("error"))
-    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
+    _settled = _schema_valid or not _correctable
+    if _settled or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 
     # Exactly one retry turn, continuing the child's conversation. The contract is pasted again:
@@ -1139,6 +1140,8 @@ class _ChildRun:
             self.child_progress_cb, "subagent.complete", preview=with_missed_steer_note(redact_child_text(preview, force=False), steer),
             status=status or entry["status"], duration_seconds=entry["duration_seconds"],
             summary=with_missed_steer_note(redact_child_text(summary, force=False), steer) if summary is not None else None,
+            # Typed beside the note-carrying text so line renderers show the reason and the note from the field.
+            **({"missed_steer": steer} if steer else {}),
         )
         _append_missed_steer(entry, late_steer)
         return self.attach_worktree(entry)
@@ -1413,6 +1416,8 @@ class _ChildRun:
             "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
+        if steer:  # typed beside the note-carrying text (see ``finish_failed``)
+            complete_kwargs["missed_steer"] = steer
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]

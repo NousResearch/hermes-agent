@@ -54,6 +54,7 @@ export const arAssistant = {
       stillThinking: 'ما زال يفكّر',
       reviewingToolOutput: 'مراجعة مخرجات الأداة',
       continuingWithModel: model => `المتابعة مع ${model}`,
+      finishingUp: 'جارٍ الإنهاء',
       resumeWhenBackgroundDone: count =>
         count === 1 ? 'سيُستأنف عند انتهاء المهمة الخلفية' : `سيُستأنف عند انتهاء ${count} مهام خلفية`,
       thinking: 'يفكر...',
@@ -471,6 +472,16 @@ export const arAssistant = {
       copyPath: 'نسخ المسار',
       failedCalls: (count: number) => `عدد استدعاءات الأدوات الفاشلة: ${count}`,
       notRecordedCalls: (count: number) => `عدد استدعاءات الأدوات الإضافية غير المسجلة: ${count}`,
+      drafting: {
+        browser: 'جارٍ تحضير إجراء المتصفح…',
+        command: 'جارٍ كتابة الأمر…',
+        delegate: 'جارٍ تحضير المهمة…',
+        edit: 'جارٍ تحضير التعديل…',
+        lookup: 'جارٍ تحضير الاطلاع على الملفات…',
+        other: 'جارٍ تحضير استدعاء الأداة…',
+        page: 'جارٍ التحضير لفتح الصفحة…',
+        search: 'جارٍ تحضير البحث…'
+      },
       skillActivity: {
         loading: 'جارٍ تحميل المهارة',
         loaded: 'تم تحميل المهارة',

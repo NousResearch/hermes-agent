@@ -29,7 +29,7 @@ from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforc
 from tools.context import CallIds
 from tools.registry import registry, tool_error
 from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
-from tools.toolsets import _select_tool_names
+from tools.toolsets import CLIENT_SURFACE_TOOLSETS, _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
 
@@ -215,7 +215,7 @@ def _down_mcp_servers(enabled_toolsets: Optional[list[str]],
 
 def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                           enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
-                          ids: Optional[CallIds] = None):
+                          ids: Optional[CallIds] = None, direct: Optional[list[str]] = None):
     """Handle a Tool Search bridge call (tool_search / tool_describe / tool_call).
 
     None when *function_name* is not a bridge tool; ``(result, None)`` for a
@@ -235,6 +235,10 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
                                             quiet_mode=True, skip_tool_search_assembly=True) or []
     except Exception:
         current_defs = []
+    if direct is not None:
+        # A Desktop tool waiting for compaction (agent.tool_snapshot.joined_surface_names) is not loaded.
+        waiting = _select_tool_names([*CLIENT_SURFACE_TOOLSETS], None, True) - {*direct, *ts.scoped_deferrable_names(current_defs)}
+        current_defs = [td for td in current_defs if td["function"]["name"] not in waiting]
     args = function_args or {}
     from tools.managed_gateway_identity import CallRef
     call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
@@ -588,7 +592,8 @@ def handle_function_call(
     if function_name in {"tool_search", "tool_describe"}:
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
                                  middleware_trace=trace)
-    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
+    bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids,
+                                    enabled_tools)
     if bridged is not None:
         result, underlying = bridged
         if underlying is None:

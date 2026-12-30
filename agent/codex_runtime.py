@@ -15,6 +15,7 @@ from contextlib import suppress
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
+from agent import turn_tool_tally
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
@@ -828,6 +829,8 @@ def _persist_projected_messages(agent, turn, messages: list[dict[str, Any]]) -> 
     for projected_message in projected_messages:
         _redact_projected_assistant_row(projected_message)
         append_message(messages, projected_message)
+        if projected_message.get("role") == "assistant":
+            turn_tool_tally.count_issued(agent, projected_message)
     if getattr(agent, "_session_db", None) is None:
         return False
     flush_ok = False
@@ -928,10 +931,12 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
+        # A failed thread start lands here, not in the session's own error formatter: same masking as there.
+        detail = redact_sensitive_text(str(exc), force=True, redact_url_credentials=True)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
-            error=str(exc) or type(exc).__name__,
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
+            error=detail or type(exc).__name__,
+            final_response=f"Codex app-server turn failed: {detail}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool

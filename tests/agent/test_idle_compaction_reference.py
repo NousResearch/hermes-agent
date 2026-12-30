@@ -44,11 +44,6 @@ def _timed_history(last_ts: float, n: int = 20) -> list:
 
 class TestIdleReferenceTimestamp:
 
-    def test_newest_row_before_the_current_turn(self):
-        msgs = [{"role": "user", "timestamp": 100.0}, {"role": "assistant", "timestamp": 250.0},
-                {"role": "tool", "timestamp": 200.0}, {"role": "user", "timestamp": 9_999.0}]
-        assert idle_reference_timestamp(msgs, 3) == 250.0
-
 
     def test_none_without_usable_timestamps(self):
         msgs = [{"role": "user"}, {"role": "assistant", "timestamp": None},

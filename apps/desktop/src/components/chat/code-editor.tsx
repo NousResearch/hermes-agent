@@ -195,7 +195,7 @@ export function CodeEditor({
   onSave,
   wrap = false
 }: CodeEditorProps) {
-  const { resolvedMode } = useTheme()
+  const { renderedMode } = useTheme()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const languageConf = useRef(new Compartment())
@@ -224,7 +224,10 @@ export function CodeEditor({
       return
     }
 
-    const isDark = resolvedMode === 'dark'
+    // The surface the theme actually painted, not the stored light/dark pref: a
+    // palette can render dark while the mode says light (renderedModeFor in
+    // themes/context), and the editor's token colours must match the surface.
+    const isDark = renderedMode === 'dark'
 
     const save = () => {
       onSaveRef.current?.()
@@ -362,9 +365,9 @@ export function CodeEditor({
 
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: themeConf.current.reconfigure(githubEditorTheme(resolvedMode === 'dark'))
+      effects: themeConf.current.reconfigure(githubEditorTheme(renderedMode === 'dark'))
     })
-  }, [resolvedMode])
+  }, [renderedMode])
 
   // A rename in place (notes.txt → notes.ts) changes `wrap` under a mounted editor.
   useEffect(() => {

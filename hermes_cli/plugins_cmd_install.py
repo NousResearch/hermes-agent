@@ -992,6 +992,8 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
         if entry is None:
             return None, identifier, warnings, {"ok": False, "error": f"'{catalog_name}' is not in the Hermes plugin catalog."}
         warnings.extend(_known_issue_warnings(entry))
+        if note := catalog.shipped_name_note(entry):
+            warnings.append(note)
         identifier = entry.install_identifier
     else:
         warnings.append("Custom (unreviewed) source — not from the Hermes catalog.")

@@ -138,7 +138,7 @@ def _report_compression_timeout(
 ) -> None:
     """Host-side timeout bookkeeping: log, activity stamp, cooldown ladder, user warning."""
     from agent.session_activity import ActivityProvenance
-    from agent.compaction.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.persistence.locks import mark_context_compression_timed_out
     mark_context_compression_timed_out(agent)
     if total_exhausted:
         logger.warning(
@@ -203,7 +203,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
     stamped. Imported UNCONDITIONALLY: a silent fallback literal would split the stamping key from the flush's
     and resurrect the duplicate-row bug."""
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    from agent.compaction.conversation_compression import _stamp_scoped_twins
+    from agent.compaction.transcript_anchors import _stamp_scoped_twins
     if not isinstance(target_messages, list) or not isinstance(source_messages, list):
         return
     for source_message in source_messages:

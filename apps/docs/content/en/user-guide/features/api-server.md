@@ -854,7 +854,7 @@ This means you can customize behavior per-frontend without losing capabilities:
 
 ### Requests without tools
 
-Send `"tool_choice": "none"` on `/v1/chat/completions` or `/v1/responses` and the agent runs no tool for that request: every tool call the model makes is refused with "Tools are disabled for this request", and the model answers in text. The model still sees its tool list, so the session's prompt cache is kept; a request can take one extra model call when the model tries a tool first. The next request of the same session has its tools again.
+Send `"tool_choice": "none"` on `/v1/chat/completions` or `/v1/responses` and the agent runs no tool for that request: every tool call the model makes is refused with "Tools are disabled for this request", and the model answers in text. The model still sees its tool list, so the session's prompt cache is kept; a request can take one extra model call when the model tries a tool first. A model that keeps calling tools is stopped after three such replies, and the answer says so. A gateway with a [proxy URL](../messaging/matrix.md#proxy-mode-matrix-adapter-in-a-separate-environment) passes the setting on to the remote server, which must be a version that knows it. The next request of the same session has its tools again.
 
 Any other `tool_choice` value, or none at all, changes nothing: the agent decides which tools to use. Memory, session storage and what the server does after a turn work as usual, so this is not a read-only mode. A model runtime that runs its own tools outside Hermes is not covered.
 

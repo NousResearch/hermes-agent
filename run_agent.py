@@ -1347,6 +1347,12 @@ class AIAgent(
 
     def _toolguard_controlled_halt_response(self, decision: ToolGuardrailDecision) -> str:
         # Shown to the user as the reply, so no decision codes; the code stays in result["guardrail"].
+        if decision.code == "tools_disabled":
+            return (
+                f"I stopped without an answer: tools are turned off for this request, and I kept calling "
+                f"{decision.tool_name or 'one'} anyway. No tool ran. Send the request again with tools "
+                "allowed, or ask for an answer that needs none."
+            )
         return (
             f"I stopped retrying because I kept running {decision.tool_name or 'the same tool'} "
             f"{decision.count} times without making progress. The last result above shows what "

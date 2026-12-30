@@ -497,6 +497,7 @@ import { registerPreviewGuestIpc } from './preview-guest-ipc'
 import { commandFocusedGuest } from './preview-guest-offscreen'
 import { focusedAppWindow, installPreviewGuestPopups } from './preview-guest-popups'
 import { applyPreviewGuestAttachPrefs } from './preview-guest-throttle'
+import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
 import { PreviewReachRegistry } from './preview-reach'
 import { registerPreviewSignins, runSigninExport } from './preview-signins'
 import { previewHttpUrlTarget } from './preview-url-target'
@@ -6057,9 +6058,11 @@ import {
   DEFAULT_ZOOM_LEVEL,
   installZoomReassertOnNavigation,
   installZoomReassertOnWindowEvents,
+  installZoomShortcuts,
   percentToZoomLevel,
   ZOOM_STEP,
   ZOOM_STORAGE_KEY,
+  type ZoomAction,
   zoomLevelToPercent,
   zoomWiringForWindowKind
 } from './zoom'
@@ -6136,45 +6139,15 @@ function restorePersistedZoomLevel(window) {
 }
 
 function syncZoomChrome(window) {
+  reassertPageZooms()
   sendWindowStateChanged(undefined, window)
 }
 
-function installZoomShortcuts(window) {
-  // Override Ctrl/Cmd + +/-/0 with half Chromium's default zoom step (ZOOM_STEP
-  // is 0.1 vs Chromium's 0.2). The menu items handle this on macOS (where the
-  // menu is always present), but on Linux/Windows the menu is null and
-  // Chromium's default handler would use the full 0.2 step, so we intercept
-  // here for consistency. Ctrl/Cmd+0 resets to DEFAULT_ZOOM_LEVEL, not Chromium 0.
-  window.webContents.on('before-input-event', (event, input) => {
-    const action = windowAcceleratorAction(input, IS_MAC)
-
-    if (action === 'zoom-reset') {
-      event.preventDefault()
-      setAndPersistZoomLevel(window, DEFAULT_ZOOM_LEVEL)
-    } else if (action === 'zoom-in') {
-      // Zoom-in must accept the shift modifier: on US layouts Plus is
-      // physically Shift+=, so Cmd+Plus arrives as Cmd+Shift+'+' (or '='
-      // depending on platform). The old blanket shift guard silently
-      // dropped keyboard zoom-in on macOS (#43517).
-      event.preventDefault()
-      setAndPersistZoomLevel(window, window.webContents.getZoomLevel() + ZOOM_STEP)
-    } else if (action === 'zoom-out') {
-      event.preventDefault()
-      setAndPersistZoomLevel(window, window.webContents.getZoomLevel() - ZOOM_STEP)
-    }
-  })
-
-  // Ctrl/Cmd + mouse wheel — the standard desktop/browser zoom gesture
-  // (#40295). Chromium surfaces it as the main-process 'zoom-changed' event
-  // (wheel events are DOM-side, so before-input-event never sees them).
-  // Route through the same persist+notify funnel as the keyboard shortcuts
-  // so wheel zoom survives restarts and the settings Scale control stays in
-  // sync, and use the same half step for consistency.
-  window.webContents.on('zoom-changed', (event, zoomDirection) => {
-    event.preventDefault()
-    const delta = zoomDirection === 'in' ? ZOOM_STEP : -ZOOM_STEP
-    setAndPersistZoomLevel(window, window.webContents.getZoomLevel() + delta)
-  })
+// Chords and wheel step by ZOOM_STEP, half Chromium's own; reset goes to
+// DEFAULT_ZOOM_LEVEL. Same persist+notify funnel as the menu and Settings.
+function changeWindowZoom(window: BrowserWindow, action: ZoomAction) {
+  const step = action === 'zoom-in' ? ZOOM_STEP : -ZOOM_STEP
+  setAndPersistZoomLevel(window, action === 'zoom-reset' ? DEFAULT_ZOOM_LEVEL : window.webContents.getZoomLevel() + step)
 }
 
 /**
@@ -10834,13 +10807,16 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   if (zoom) {
     // Lock trackpad visual pinch-zoom (unobserved by webContents zoom-changed) so traffic lights never collide.
     void win.webContents.setVisualZoomLevelLimits?.(1, 1).catch(() => undefined)
-    installZoomShortcuts(win)
+    installZoomShortcuts(win.webContents, IS_MAC, action => changeWindowZoom(win, action))
     // (Chromium can drop webContents zoom after these window transitions), on
     // EVERY full load — not once, since crash recovery reloads and would
     // outlive a spent `once` listener (#46429) — and after in-page navigation,
     // where Chromium applies the target hash route's own per-URL zoom record
     // (see installZoomReassertOnNavigation; #48658, #38854, #79863).
-    const reassertZoom = () => restorePersistedZoomLevel(win)
+    const reassertZoom = () => {
+      restorePersistedZoomLevel(win)
+      reassertPageZooms()
+    }
 
     installZoomReassertOnWindowEvents(win, reassertZoom)
     installZoomReassertOnNavigation(win.webContents, reassertZoom)
@@ -16494,6 +16470,7 @@ app.whenReady().then(async () => {
 
   installPreviewGuestEscapeHatch()
   installPreviewGuestPreload()
+  installPreviewPageZoom()
 
   ensureWslWindowsFonts()
   configureSpellChecker()

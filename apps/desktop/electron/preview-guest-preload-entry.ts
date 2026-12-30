@@ -1,7 +1,8 @@
 // Preload for the preview pane's `<webview>` guests. main.ts installs this
 // file via `will-attach-webview` on the preview partition family only
 // (see `installPreviewGuestPreload`), so no other webview inherits it. It runs
-// in every frame of the page (`applyPreviewGuestAttachPrefs`).
+// in the page's frames too (`applyPreviewGuestAttachPrefs`), except blank ones the page fills
+// itself and ones where scripts are off.
 //
 // The guest runs with contextIsolation, so this preload shares the guest's
 // DOM but never its JavaScript world, and exposes nothing to it. What a page
@@ -10,6 +11,7 @@
 // Ctrl/Cmd+Shift-clicked link, whose URL the host admits and routes through
 // the audited `hermes:openExternal` channel.
 
+import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, installGuestFind } from './preview-guest-find'
 import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
 import { installGuestExternalHandoff, installGuestPressReport } from './preview-guest-preload'
 import { installGuestUserInput } from './preview-guest-user-input'
@@ -40,3 +42,6 @@ installGuestUserInput({
   addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
   sendToHost: channel => ipcRenderer.sendToHost(channel)
 })
+
+installGuestFind(window, process.platform === 'darwin', () => ipcRenderer.send(GUEST_FIND_CHANNEL))
+ipcRenderer.send(GUEST_FIND_READY_CHANNEL)

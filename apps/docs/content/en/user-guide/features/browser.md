@@ -97,11 +97,23 @@ be in the sandbox or in the cloud, the Python is not.
 
 To close this path, add `browser` to
 [`agent.disabled_toolsets`](../configuration.mdx#global-toolset-disable) in the
-`config.yaml` of each profile, then start new chats. That covers every platform,
-scheduled jobs with their own toolset list, and `agent.coding_context: focus`.
-Turning `browser` off in `hermes tools` covers only the platforms you save it for,
-and turning it on there for any one platform removes it from
-`agent.disabled_toolsets`, which reopens the path on the others.
+`config.yaml` of each profile, then start new chats. That covers chats in the CLI,
+Desktop and messaging apps, scheduled jobs with their own toolset list, and
+`agent.coding_context: focus`. These do not read the setting and can still offer
+`browser_exec`:
+
+- The [API server](./api-server.md), when `platform_toolsets.api_server` names a
+  bundle that includes the browser, such as `coding`, `hermes-gateway` or `all`. Its
+  default selection is covered; otherwise list single toolsets instead of a bundle.
+- `/bg` in a CLI that is not connected to the gateway.
+- Subagents that `delegation.auto_resume` (off by default) continues, when they were
+  given such a bundle.
+- [Batch runs](./batch-processing.md), which take their toolsets from `--distribution`.
+
+Turning `browser` off in `hermes tools` covers only the platforms you save it for.
+Turning it on there for any one platform removes it from `agent.disabled_toolsets`,
+which can bring `browser_exec` back on other platforms whose saved selection or
+defaults include it. Platforms saved without `browser` keep it off.
 
 To keep everything the agent does off this machine, run all of Hermes in a
 container: MCP servers, plugins and hooks are not covered by a sandboxed terminal

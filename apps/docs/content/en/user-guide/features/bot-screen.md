@@ -274,10 +274,11 @@ these still run on the gateway host, as the user Hermes runs as:
 - **Your own browser profile**, when `browser.use_real_profile` is on.
 - **Lightpanda**, when `browser.engine: lightpanda` is set.
 
-To take all three away from the agent, add `browser` to
+To take all three away from the agent in chats and scheduled jobs, add `browser` to
 [`agent.disabled_toolsets`](../configuration.mdx#global-toolset-disable) in each
-profile's `config.yaml`; `hermes tools` turns it off only for the platforms you save
-([details](./browser.md#how-browser_exec-works)). Hermes Desktop can still start the
+profile's `config.yaml`. A few paths do not read that setting, such as an API server
+set to a toolset bundle, and `hermes tools` turns `browser` off only for the platforms
+you save ([details](./browser.md#how-browser_exec-works)). Hermes Desktop can still start the
 browser on your own profile, to sync sign-ins (local gateway only) or fill a saved
 password, until you turn `browser.use_real_profile` off.
 

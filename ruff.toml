@@ -517,6 +517,9 @@ select = [
 "skills/**" = ["PLW1514"]
 "optional-skills/**" = ["PLW1514"]
 "plugins/**" = ["PLW1514"]
+# The CodeQL canaries are deliberately insecure (each EXPECT ALERT case must keep the flaw CodeQL should
+# report) and are never imported or run.
+".github/codeql/canaries/**" = ["S"]
 
 [lint.mccabe]
 max-complexity = 20

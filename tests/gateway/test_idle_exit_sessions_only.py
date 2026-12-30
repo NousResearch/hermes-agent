@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -270,11 +271,12 @@ def test_a_full_gateway_caller_starts_the_installed_service_after_the_upgrade(ho
                           GatewayDiscovery("absent"), _ready(home)])
     spawned = _spawns(monkeypatch)
     started = []
-    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: "unit")
+    unit = service.ExistingService("systemd", ("true",))
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: unit)
     monkeypatch.setattr(service, "start_existing_gateway_service", lambda s, deadline: started.append(s))
     monkeypatch.setattr(replace, "replace_incompatible_owner", lambda h, *, deadline: None)
     assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
-    assert started == ["unit"] and spawned == []
+    assert started == [unit] and spawned == []
 
 
 def test_a_refused_upgrade_attaches_to_the_sessions_only_gateway(home, monkeypatch):
@@ -325,8 +327,10 @@ def _idle_runner(home: Path):
         "id": "job-1", "name": "daily", "prompt": "ping", "state": "active", "enabled": True,
         "schedule": {"kind": "interval", "minutes": 60, "display": "every 1h"}, "schedule_display": "every 1h",
         "next_run_at": "2099-01-01T00:00:00+00:00"}]}), encoding="utf-8")
+    # The last client left an hour ago on the current clock: a literal 0.0 reads as recent activity
+    # on a host whose monotonic clock is younger than the window (a freshly booted CI VM).
     return SimpleNamespace(
-        _running=True, _draining=False, _idle_exit_clients=0, _idle_exit_last_activity=0.0,
+        _running=True, _draining=False, _idle_exit_clients=0, _idle_exit_last_activity=time.monotonic() - 3600.0,
         _active_work_count=lambda: 0, _scale_to_zero_has_live_background_work=lambda: False,
         adapters={}, _profile_adapters={}, _failed_platforms={}, _profile_failed_platforms={},
         config=SimpleNamespace(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)}, multiplex_profiles=False),

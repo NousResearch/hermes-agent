@@ -66,12 +66,10 @@ def _gateway_fixture(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from hermes_cli.cloud_agents import accounts, machines, passes
+    from hermes_cli.cloud_agents import state
     from hermes_cli.web_routers import cloud
 
-    for cache in (machines._listings, machines._relisting, machines._landed, machines.no_exchange, machines.no_scope,
-                  machines.no_pass, accounts._install_orgs, passes._passes):
-        cache.clear()
+    state.reset()
     home = tmp_path / "hermes"
     home.mkdir()
     for name in ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "HERMES_DASHBOARD_PUBLIC_URL", "HERMES_HOSTING"):
@@ -91,7 +89,6 @@ def _gateway_fixture(tmp_path, monkeypatch, portal):
 
 def test_disconnecting_one_cloud_machine_suppresses_auto_discovery_and_keeps_others(gateway, portal):
     from hermes_cli import gateway_connections as store
-    from hermes_cli.cloud_agents import passes
     from hermes_cli.web_routers import gateway_connections as connections_router
 
     (http, home), (server, _url) = gateway, portal
@@ -104,13 +101,17 @@ def test_disconnecting_one_cloud_machine_suppresses_auto_discovery_and_keeps_oth
     by_machine = {r["cloudMachineId"]: r for r in _rows(home).values()}
     assert set(by_machine) == {"m1", "m2"}
 
+    exchanges = lambda: [s for s in server.seen if s["form"].get("audience") == "agent:m1"]
     assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
-    assert ("user-1:o1", "m1") in passes._passes
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
+    assert len(exchanges()) == 1  # cached before disconnect
 
     removed = http.delete(f"/api/gateway-connections/{by_machine['m1']['id']}")
     assert removed.status_code == 200, removed.text
-    assert ("user-1:o1", "m1") not in passes._passes
     assert set(_rows(home)) == {by_machine["m2"]["id"]}
+    # Re-minting after disconnect must hit Portal again (cached pass was evicted on delete).
+    assert http.post("/api/cloud/agents/m1/token?account=user-1:o1").status_code == 200
+    assert len(exchanges()) == 2
 
     snap = _refresh(http).json()
     assert snap["canDisconnect"] is True
@@ -184,7 +185,7 @@ def test_disconnecting_an_adopted_hand_saved_cloud_machine_suppresses_auto_disco
 
 def test_connect_route_relists_when_cache_is_cold_and_refuses_unknown_account(gateway, portal):
     from hermes_cli import gateway_connections as store
-    from hermes_cli.cloud_agents import machines
+    from hermes_cli.cloud_agents import state
 
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
@@ -192,8 +193,7 @@ def test_connect_route_relists_when_cache_is_cold_and_refuses_unknown_account(ga
     row_id = next(iter(_rows(home)))
     store.remove_connection(row_id)
 
-    machines._listings.clear()
-    machines._landed.clear()
+    state.store.clear_listings()
     reconnected = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
     assert reconnected.status_code == 200, reconnected.text
     assert reconnected.json()["accounts"][0]["machines"][0]["connectionId"] is not None
@@ -267,8 +267,9 @@ def test_reconnect_preserves_suppression_when_machine_is_not_connectable_or_reli
     assert http.get("/api/cloud/machines").json()["accounts"][0]["machines"][0]["disconnected"] is True
 
     # Cold cache + failing Portal relist must also keep suppression intact.
-    machines._listings.clear()
-    machines._landed.clear()
+    from hermes_cli.cloud_agents import state
+
+    state.store.clear_listings()
     server.listings[INSTALL] = (502, {"error": "upstream_down"})
     failed = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
     assert failed.status_code >= 500
@@ -300,18 +301,20 @@ def test_reconnect_retries_cached_listing_error_and_returns_busy_when_overtaken(
     assert recovered.status_code == 200, recovered.text
     assert [r["cloudMachineId"] for r in _rows(home).values()] == ["m1"]
 
-    # When a concurrent refresh advances _landed ahead of the cached entry.seq without publishing yet,
+    # When a concurrent refresh advances landed_seq ahead of the cached entry.seq without publishing yet,
     # reconnect must return 409 busy rather than 200 with the machine still disconnected.
+    from hermes_cli.cloud_agents import state
+
     m1_id = next(iter(_rows(home)))
     store.remove_connection(m1_id)
-    machines._landed["user-1:o1"] = machines.listing("user-1:o1").seq + 10
+    state.store.claim_seq("user-1:o1", machines.listing("user-1:o1").seq + 10)
     busy = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
     assert busy.status_code == 409
     assert busy.json()["detail"]["code"] == "busy"
     assert store.read_registry().get("disconnectedCloudMachines") == [{"accountId": "user-1:o1", "machineId": "m1"}]
 
     # Missing machine returns 404 agent_not_found without dropping suppression.
-    machines._landed["user-1:o1"] = machines.listing("user-1:o1").seq
+    state.store.clear_listings()
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
     _refresh(http)
     missing = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")

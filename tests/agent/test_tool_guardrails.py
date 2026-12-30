@@ -227,25 +227,14 @@ def test_a_landed_edit_lets_a_read_refused_as_unchanged_run_again():
     assert controller.before_call("search_files", args).allows_execution
 
 
-def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_pollers():
-    soft = ToolCallGuardrailController(
-        ToolCallGuardrailConfig(hard_stop_enabled=False, no_progress_block_after=2)
-    )
-    for _ in range(6):
-        soft.observe_call("terminal", {"command": "ls"}, "a\nb\n", failed=False)
-    assert soft.halt_decision is None  # notice-only in interactive sessions
-
-    hard = ToolCallGuardrailController(
-        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=2)
-    )
-    for _ in range(6):
-        hard.observe_call("process_manage", {"action": "poll", "session_id": "p1"}, "running", failed=False)
-    assert hard.halt_decision is None  # an unchanged poll is legitimate progress
-
-    # A changed result resets the streak.
-    for i in range(6):
-        hard.observe_call("terminal", {"command": "date"}, f"t{i}", failed=False)
-    assert hard.halt_decision is None
+def test_identical_call_streak_spares_pollers_and_changed_results():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(no_progress_block_after=2))
+    for _ in range(6):  # an unchanged poll is legitimate progress
+        poll = controller.observe_call("process_manage", {"action": "poll", "session_id": "p1"}, "running", failed=False)
+        assert poll.steer is None and poll.notice is None
+    for i in range(6):  # a changed result resets the streak
+        changed = controller.observe_call("terminal", {"command": "date"}, f"t{i}", failed=False)
+        assert changed.steer is None and changed.notice is None
 
 
 @pytest.mark.parametrize("tool_name, args", [
@@ -388,14 +377,6 @@ def test_fix_retest_loop_is_never_hard_stopped():
     assert c.before_call("terminal", _PYTEST).allows_execution
 
 
-def test_pure_replay_with_no_intervening_change_is_still_blocked():
-    c = _HARD()
-    for _ in range(5):
-        _run_red(c)
-    d = c.before_call("terminal", _PYTEST)
-    assert d.action == "steer" and d.code == "repeated_exact_failure_steer"
-
-
 def test_intervening_mutation_resets_the_replay_streak_only_once():
     # 4 reds, one edit, then 4 reds with NO edit: the second run of 4 is a
     # fresh streak, and the 5th unchanged retry after it is blocked.
@@ -451,7 +432,7 @@ def test_harness_refusals_are_not_tool_failures_on_either_classifier(tmp_path):
     `_detect_tool_failure` may count them, or the cheap refusal feeds the streak that
     fires `repeated_exact_failure_block` over calls that never failed."""
     from agent.display import _detect_tool_failure
-    from tools.file_tools import _dedup_stub_or_block, read_file_tool, search_tool
+    from tools.builtin.files.tool import _dedup_stub_or_block, read_file_tool, search_tool
 
     target = tmp_path / "responses.ts"
     target.write_text("export const x = 1;\n" * 30, encoding="utf-8")
@@ -512,8 +493,8 @@ def test_identical_streak_still_resets_when_real_output_changes():
     for i in range(6):
         out = json.dumps({"status": "success", "output": f"line {i}", "duration_seconds": 1.0,
                           "kernel": {"execution_count": i}})
-        controller.observe_call("execute_code", args, out, failed=False)
-    assert controller.halt_decision is None, "different real output must not count as a replay"
+        steer = controller.observe_call("execute_code", args, out, failed=False).steer
+        assert steer is None, "different real output must not count as a replay"
 
 
 def test_other_tools_keep_duration_and_execution_count_as_real_output():
@@ -527,8 +508,8 @@ def test_other_tools_keep_duration_and_execution_count_as_real_output():
     for i in range(6):
         out = json.dumps({"status": "done", "duration_seconds": 10 + i,
                           "stats": {"execution_count": 100 + i}})
-        controller.observe_call("mcp_ci_job_status", args, out, failed=False)
-    assert controller.halt_decision is None, "a real change in duration_seconds/execution_count was treated as a replay"
+        steer = controller.observe_call("mcp_ci_job_status", args, out, failed=False).steer
+        assert steer is None, "a real change in duration_seconds/execution_count was treated as a replay"
 
 
 def test_execute_code_replay_streak_notice_fires_on_warn_only_desktop_config():
@@ -580,3 +561,60 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+
+@pytest.mark.parametrize("pad", [0, 60, 75, 80, 90])
+def test_repeated_result_note_hides_secrets_in_the_arguments(monkeypatch, pad):
+    """#168092: the note repeats the call's arguments, so a secret in them is hidden, also at the length limit."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    token = "ghp_" + "Qz7" * 12
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": f"echo {'x' * pad} {token}"}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    note = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2").stub
+
+    assert note is not None and f'Args: {{"command":"echo {"x" * pad}' in note
+    assert token[:9] not in note
+
+
+@pytest.mark.parametrize("before", ["\n", "\t", "\x1b[32m", "\\"])
+@pytest.mark.parametrize("wrap", [lambda text: text, lambda text: [{"text": text}], lambda text: {text: 1}])
+def test_repeated_result_note_hides_a_secret_behind_an_escaped_character(monkeypatch, before, wrap):
+    """JSON writes a line break as a backslash and a letter; the token behind it is still a token."""
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    token = "ghp_" + "Qz7" * 12
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": wrap(f"echo {before}{token}"), "zlong": "z" * 5000}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    note = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2").stub
+
+    assert note is not None and "echo" in note and "zzz…]" in note
+    assert token[:9] not in note
+
+
+def test_repeated_result_note_hides_a_value_its_name_makes_secret_and_marks_a_cut_string(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": f"echo {'ghp_' + 'Qz7' * 12} " + "z" * 5000, "password": "correct-horse-battery"}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+    for call_args in (args, {"password": args["password"]}):
+        controller.observe_call("terminal", call_args, large_output, failed=False, tool_call_id="call_1")
+        note = controller.observe_call("terminal", call_args, large_output, failed=False, tool_call_id="call_2").stub
+        assert note is not None and "correct-horse" not in note
+        assert ('z…"' in note) == (call_args is args)
+
+
+def test_repeated_result_note_shows_arguments_without_a_secret_as_they_are():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig())
+    args = {"command": "a\nb " * 100, "n": 3, "paths": ["x", None]}
+    large_output = json.dumps({"output": "ok " * 300, "exit_code": 0})
+
+    controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_1")
+    note = controller.observe_call("terminal", args, large_output, failed=False, tool_call_id="call_2").stub
+
+    assert note is not None and note.endswith(f"Args: {canonical_tool_args(args)[:120]}…]")

@@ -8,30 +8,16 @@
  * without the others importing a sibling surface.
  */
 
-import type { CSSProperties, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 /** New agent and Edit agent open at ONE width, and opening Advanced keeps it:
- *  the disclosure used to swap in a 95vw cap, so the dialog jumped to nearly
- *  the whole window. Advanced still gets the native resize handle, starting
- *  at the same width, for whoever wants more room. */
-const AGENT_DIALOG_WIDTH = '28rem'
-
-export const AGENT_DIALOG_CLASS = 'max-w-md'
-
-const ADVANCED_DIALOG_STYLE: CSSProperties = {
-  // overflow:auto is what lets CSS resize engage; the caps keep it on screen.
-  resize: 'both',
-  overflow: 'auto',
-  width: AGENT_DIALOG_WIDTH,
-  minWidth: 420,
-  minHeight: 360,
-  maxWidth: '95vw',
-  maxHeight: '90vh'
-}
-
-export function agentDialogStyle(advanced: boolean): CSSProperties | undefined {
-  return advanced ? ADVANCED_DIALOG_STYLE : undefined
-}
+ *  the added rows must never resize the dialog sideways under the pointer.
+ *  48rem gives the identity fields, the avatar picker and the embedded
+ *  Capabilities surface room to breathe without stretching into a page; the
+ *  viewport/UI-scale cap leaves a 2rem gutter on narrow or scaled displays.
+ *  This is a plain fixed width — there is no drag-to-resize handle (the native
+ *  corner grip was laggy and is gone). */
+export const AGENT_DIALOG_CLASS = 'max-w-[min(48rem,calc(100vw/var(--browser-ui-scale,1)-2rem))]'
 
 /** A one-line explanation under a dialog field. */
 export function FieldHint({ children }: { children: ReactNode }) {
@@ -52,15 +38,20 @@ const revealOnMount = (el: HTMLDivElement | null) => el?.scrollIntoView?.({ bloc
 
 /** The embedded Capabilities viewport: tall enough for the installed list AND
  *  the Skills Hub picker stacked under it (a fixed few hundred pixels left the
- *  list a sliver), with the native vertical resize handle. Scrolled into view
- *  on mount, since it opens below the dialog's identity fields. */
-export function ResizableFrame({ children }: { children: ReactNode }) {
+ *  list a sliver). Fixed height with its own scroll — no native resize handle.
+ *  Scrolled into view on mount, since it opens below the dialog's identity
+ *  fields. */
+export function CapabilitiesFrame({ children }: { children: ReactNode }) {
   return (
     <div
-      className="resize-y overflow-auto rounded-md border border-(--ui-stroke-secondary)"
+      className="capabilities-frame overflow-auto rounded-[var(--portal-radius-card,0.375rem)] border border-(--ui-stroke-secondary)"
+      data-slot="capabilities-frame"
       ref={revealOnMount}
       style={{
-        height: 'min(85vh, 960px)',
+        // Bounded by the dialog's own visible scroll area (85vh minus the
+        // shell's chrome), never the full viewport: at 720p or with the Webapp
+        // UI scale raised, the embedded pane must not force the dialog taller.
+        height: 'min(calc(var(--dialog-max-h, 85vh) - 10rem), 45rem)',
         minHeight: 360
       }}
     >

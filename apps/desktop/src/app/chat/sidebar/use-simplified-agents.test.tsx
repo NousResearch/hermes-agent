@@ -53,6 +53,7 @@ it('keeps a roster label that names the machine rather than its address', () => 
   act(() => $fleetRoster.set(roster([{ connectionId: 'local', label: 'Studio Mac' }])))
 
   expect(result.current.agents[0].gateway).toBe('Studio Mac')
+  expect(result.current.agents[0].label).toBe('Studio Mac')
 })
 
 it('shows the untouched default agent as Hermes without changing its id', () => {
@@ -70,14 +71,14 @@ it('keeps a custom display_name for the default agent', () => {
   expect(result.current.agents[0].label).toBe('Home')
 })
 
-it('shows a roster agent on the default profile as Hermes', () => {
+it('names a default agent after the real machine it lives on', () => {
   $fleetRoster.set({
-    ...roster([{ connectionId: 'remote-1', label: 'Homelab' }]),
+    ...roster([{ connectionId: 'remote-1', label: 'Spark' }]),
     agents: [
       {
         connectionId: 'remote-1',
         connectionKind: 'remote',
-        connectionLabel: 'Homelab',
+        connectionLabel: 'Spark',
         profile: 'default'
       }
     ]
@@ -85,6 +86,29 @@ it('shows a roster agent on the default profile as Hermes', () => {
 
   const { result } = renderHook(() => useSimplifiedAgents([]))
 
+  expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Spark')
+})
+
+it('keeps Hermes for a default agent on a generic or address machine label', () => {
+  $fleetRoster.set({
+    ...roster([
+      { connectionId: 'local', label: 'This device' },
+      { connectionId: 'remote-1', label: '10.0.0.5:9119' }
+    ]),
+    agents: [
+      { connectionId: 'local', connectionKind: 'local', connectionLabel: 'This device', profile: 'default' },
+      {
+        connectionId: 'remote-1',
+        connectionKind: 'remote',
+        connectionLabel: '10.0.0.5:9119',
+        profile: 'default'
+      }
+    ]
+  } as unknown as NonNullable<typeof $fleetRoster.value>)
+
+  const { result } = renderHook(() => useSimplifiedAgents([]))
+
+  expect(result.current.agents.find(agent => agent.connectionId === 'local')?.label).toBe('Hermes')
   expect(result.current.agents.find(agent => agent.connectionId === 'remote-1')?.label).toBe('Hermes')
 })
 
@@ -294,4 +318,48 @@ it('HADESK-439: preserves distinct listed rows when a roster alias targets the s
 
   expect(result.current.agents.map(a => a.profile)).toEqual(['default', 'research'])
   unmount()
+})
+
+it('does not synthesize foreign-connection agents from sessions in a pinned relayed secondary window', () => {
+  window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=default')
+
+  try {
+    $apiRequestScope.set({ connectionId: 'mini', profile: 'default' })
+    $fleetRoster.set({
+      primaryConnectionId: 'local',
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          handle: 'default',
+          profile: 'default'
+        },
+        {
+          connectionId: 'mini',
+          connectionKind: 'remote',
+          connectionLabel: 'Mini',
+          handle: 'default',
+          profile: 'default'
+        }
+      ],
+      sources: [
+        { connectionId: 'local', kind: 'local', label: 'This device', reachable: true },
+        { connectionId: 'mini', kind: 'remote', label: 'Mini', reachable: true }
+      ]
+    } as unknown as NonNullable<typeof $fleetRoster.value>)
+
+    const sessions = [
+      makeSessionInfo({ id: 'mini-s1', connection_id: 'mini', profile: 'default' }),
+      makeSessionInfo({ id: 'hub-s1', connection_id: 'local', profile: 'default' })
+    ]
+
+    const { result, unmount } = renderHook(() => useSimplifiedAgents(sessions))
+
+    expect(result.current.agents.map(a => a.connectionId)).toEqual(['mini'])
+    expect([...result.current.sessionsByAgent.values()].flat().map(s => s.id)).toEqual(['mini-s1'])
+    unmount()
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
 })

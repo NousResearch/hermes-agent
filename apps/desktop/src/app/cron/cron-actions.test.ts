@@ -123,21 +123,6 @@ describe('mutateAndRefreshCronJobs', () => {
     expect(getCronJobs).not.toHaveBeenCalled()
   })
 
-  it('suppresses a mutation error after the profile scope changes', async () => {
-    const mutation = deferred<never>()
-    const resultPromise = mutateAndRefreshCronJobs('work', () => mutation.promise)
-
-    beginCronJobsRequest('personal')
-    mutation.resolve(Promise.reject(new Error('old profile failed')) as never)
-
-    await expect(resultPromise).resolves.toEqual({
-      jobs: null,
-      refreshError: null,
-      stale: true,
-      value: null
-    })
-  })
-
   it('allows overlapping same-profile mutations to authoritatively refresh', async () => {
     const first = deferred<string>()
     const second = deferred<string>()

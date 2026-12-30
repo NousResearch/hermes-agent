@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { type RepoChangeKind, repoChangeKindForPath } from '@/store/coding-status'
 import { $renamingPath, beginInlineRename } from '@/store/file-actions'
 import { $revealInTreeRequest } from '@/store/layout'
+import { $portalDensity, type PortalDensity } from '@/store/portal-density'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -25,8 +26,9 @@ import { getFileTreeDndManager } from './dnd-manager'
 import type { TreeNode } from './use-project-tree'
 
 const ROW_HEIGHT = 22
-/** The redesign's list rhythm: 13px rows on a 28px pitch. */
+/** The redesign's list rhythm: 13px rows on a 28px pitch, 24px under Compact spacing. */
 const PORTAL_ROW_HEIGHT = 28
+const PORTAL_COMPACT_ROW_HEIGHT = 24
 const INDENT = 10
 /** Fixed base inset (`px-6.5`) layered on top of arborist's depth indent. */
 const TREE_ROW_INSET = '17px'
@@ -69,6 +71,7 @@ export function ProjectTree({
   markRightPanePerf('project-tree-render')
 
   const portal = usePortalShell()
+  const density = useStore($portalDensity)
   const connection = useStore($connection)
   const remoteCacheKey = desktopFsCacheKey(connection)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -234,7 +237,7 @@ export function ProjectTree({
           padding={0}
           ref={treeRef}
           renderRow={ProjectTreeRowContainer}
-          rowHeight={portal ? PORTAL_ROW_HEIGHT : ROW_HEIGHT}
+          rowHeight={projectTreeRowHeight(portal, density)}
           width={size.width}
         >
           {renderTreeNode}
@@ -244,6 +247,15 @@ export function ProjectTree({
       )}
     </div>
   )
+}
+
+/** The tree's row pitch: arborist virtualizes on a fixed number, so Compact spacing is read here. */
+export function projectTreeRowHeight(portal: boolean, density: PortalDensity): number {
+  if (!portal) {
+    return ROW_HEIGHT
+  }
+
+  return density === 'compact' ? PORTAL_COMPACT_ROW_HEIGHT : PORTAL_ROW_HEIGHT
 }
 
 export function projectTreeViewportSize(

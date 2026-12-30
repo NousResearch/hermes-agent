@@ -145,6 +145,29 @@ function replaceEditorText(editor: EditorView, text: string) {
 }
 
 describe('preview file rename and save coordination', () => {
+  it('only sends full=1 for the large file the user explicitly opted into (HADESK-884)', async () => {
+    const fullReads: string[] = []
+    installFakeFs({
+      files: { '/a.txt': 'first', '/b.txt': 'second' },
+      onReadText: request => {
+        if (request.path.includes('full=1')) {
+          fullReads.push(request.path)
+        }
+      }
+    })
+    openFileTab('/a.txt')
+    const a = { ...$previewTabs.get()[0]!.target, byteSize: 9_000_000, large: true }
+    const b = { ...a, label: 'b.txt', path: '/b.txt', source: '/b.txt', url: 'file:///b.txt' }
+
+    const view = render(<LocalFilePreview reloadKey={0} target={a} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview anyway' }))
+    await screen.findByText('first')
+    expect(fullReads[0]).toContain('full=1')
+
+    view.rerender(<LocalFilePreview reloadKey={1} target={b} />)
+    expect(fullReads.map(path => new URL(path, 'http://localhost').searchParams.get('path'))).toEqual(['/a.txt'])
+  })
+
   beforeEach(() => {
     Object.defineProperties(Range.prototype, {
       getClientRects: { configurable: true, value: () => [] },

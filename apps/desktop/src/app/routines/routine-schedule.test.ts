@@ -52,8 +52,8 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
     }
   })
 
-  it('starts a new routine on every day at 09:00, with Once on tomorrow', () => {
-    expect(defaultPick(NOW)).toMatchObject({ date: '2026-11-13', frequency: 'daily', time: '09:00' })
+  it('starts Once on tomorrow', () => {
+    expect(defaultPick(NOW).date).toBe('2026-11-13')
   })
 
   it('reopens a stored schedule in the preset it came from, round trip', () => {

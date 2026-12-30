@@ -1,3 +1,4 @@
+import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 
@@ -27,7 +28,19 @@ export function cloudMachineAsleep(connectionId: null | string): boolean {
 /** Refuse a background dial (a redial, a hover prewarm, a request poll) to a sleeping machine; a user
  *  action (or the window's own route) may wake it. Every secondary open in gateway.ts asks this. */
 export function assertCloudMachineAwake(connectionId: null | string, userAction: boolean): void {
-  if (!userAction && cloudMachineAsleep(connectionId)) {
+  if (userAction) {
+    return
+  }
+
+  // A machine whose user dial met a real failure (stopped) waits on the user too: no background
+  // dial (a focus nudge, a poll) asks it again; the next open or Reconnect does.
+  const failure = cloudDialFailure(connectionId)
+
+  if (failure) {
+    throw new Error(failure)
+  }
+
+  if (cloudMachineAsleep(connectionId)) {
     throw new Error(`The Hermes Cloud machine "${connectionId}" is asleep; open it to wake it.`)
   }
 }

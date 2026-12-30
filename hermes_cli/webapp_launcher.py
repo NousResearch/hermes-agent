@@ -4,7 +4,8 @@ The gateway serves the Webapp on its own listener when its home's config sets ``
 (``gateway.webapp_listener``). This command builds the bundle when it is stale, starts the gateway that
 serves the current profile, asks it for a one-use launch link over the control socket (same OS user
 only) and opens that link, so the credential appears in no argv, output or link. On Linux the gateway
-checks that the browser's connection is the user's; on Windows nothing checks it, and the link travels
+checks that the browser's connection is the user's, or that of the login this command runs in
+(``gateway_runtime_discovery.login_session_uid``); on Windows nothing checks it, and the link travels
 only in the browser launcher's command line, which other standard users cannot read. On macOS, the BSDs
 and illumos neither holds, so it writes the link into a page only the user can read and opens that page:
 the launcher's command line carries only the page's path. Where it cannot open a browser, and on WSL
@@ -241,6 +242,7 @@ def _status(target: Path) -> int:
     status = response["result"]
     if status["state"] == "serving":
         from gateway.webapp_listener import bind_origin, webapp_settings
+        from hermes_cli.webapp_access import lost_lan_note
         settings = webapp_settings(target)
         # A gateway bound to one specific address names it (it also listens on loopback, the url, for
         # this machine's own clients); the config on disk may name another until the next restart.
@@ -250,6 +252,8 @@ def _status(target: Path) -> int:
         else:
             print(f"Serving at {status['url']}")
         if note := _plain_http_note(settings.public_url or live or _browser_address(target, settings, status["url"])):
+            print(note)
+        if note := lost_lan_note(target, status.get("bind_host") or settings.host, settings.public_url):
             print(note)
         configured = bind_origin(settings.host, urlsplit(status["url"]).port) if settings.enabled else None
         if settings.enabled and configured != live:
@@ -470,11 +474,12 @@ def _restart_gateway(target: Path) -> str | None:
     from hermes_cli._launchers import runtime_command
     from hermes_cli.config import get_project_root
     from hermes_constants import profile_name_for_home
-    from terminal_backends.local import keep_deployment_stamps, served_profile_child_env
+    from terminal_backends.local import gateway_child_env
 
     name = profile_name_for_home(target)
-    # Pinned to the gateway's home with that home's own credentials: it may start the gateway again.
-    env = keep_deployment_stamps(served_profile_child_env(target_home=target, inherit_credentials=True))
+    # Pinned to the gateway's home with that home's own credentials and the env a gateway it starts
+    # needs (launch stamps, the launch dashboard login name): it may start the gateway again.
+    env = gateway_child_env(target)
     # --detach: a gateway started by hand is replaced the way `gateway ensure` starts one, instead of
     # running in this piped child until the timeout kills it; a service manager ignores it.
     command = runtime_command(get_project_root(),
@@ -587,9 +592,14 @@ def _launch(target: Path, home: Path, *, moved: bool, asked: bool = False) -> di
 def _restart_hint(target: Path) -> str:
     """The restart command for *target*'s gateway, naming its profile as the automatic restart does: a bare
     one follows the sticky profile, or an exported ``HERMES_HOME``, to another gateway."""
+    return _profile_command(target, "gateway restart")
+
+
+def _profile_command(target: Path, command: str) -> str:
+    """``hermes *command*`` for *target*'s profile."""
     from hermes_constants import profile_name_for_home
     name = profile_name_for_home(target)
-    return f"hermes -p {name} gateway restart" if name else RESTART_COMMAND
+    return f"hermes -p {name} {command}" if name else f"hermes {command}"
 
 
 def _gated_note(host: str) -> str | None:
@@ -598,8 +608,9 @@ def _gated_note(host: str) -> str | None:
     if not should_require_auth(host):
         return None
     return (f"webapp.host {host} reaches beyond this machine, so the gateway serves the Webapp only behind "
-            "sign-in, and keeps it off without a sign-in provider. Set a password with hermes dashboard "
-            "password, or keep 127.0.0.1 and use an SSH tunnel.")
+            "sign-in, and keeps it off without a sign-in provider. Register Nous Portal sign-in with "
+            "hermes webapp register, set a password with hermes webapp password, or keep 127.0.0.1 "
+            "and use an SSH tunnel.")
 
 
 def _save_and_launch(target: Path, home: Path, changes: dict, *, asked: bool) -> dict | None:
@@ -655,7 +666,7 @@ def cmd_webapp(args) -> int:
     link = response["result"]
     if note := _plain_http_note(link["url"]):
         print(note)
-    if link.get("note"):  # a specific-address Webapp whose Nous sign-in is registered for another address
+    if link.get("note"):  # Nous sign-in is registered for an address the Webapp cannot be signed in to at
         print(link["note"])
     if link.get("sign_in"):
         # The Webapp is behind the dashboard's sign-in: the page asks for it, so its address is no secret.

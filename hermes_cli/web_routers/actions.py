@@ -12,18 +12,21 @@ import secrets
 import subprocess
 import time
 import weakref
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
+from gateway.action_handoff import restart_successor_result
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build
 from hermes_cli.version_info import get_version_info
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _ACTION_LOG_FILES
-from hermes_cli.web_routers._common import http_failure
+from hermes_cli.web_routers import import_ops
+from hermes_cli.web_routers._common import config_scoped_to_thread, http_failure
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
@@ -80,8 +83,8 @@ _UPDATE_REFUSAL_ERROR_CODES = {
 
 
 def _finish_action(name: str, exit_code: Optional[int], pid: Optional[int]) -> None:
-    """Record a terminal result and drop the live-process registries for ``name``."""
-    _ACTION_RESULTS[name] = {"exit_code": exit_code, "pid": pid}
+    """Record a terminal result (with the action's id) and drop the live-process registries for ``name``."""
+    _ACTION_RESULTS[name] = {"exit_code": exit_code, "pid": pid, "action_id": _ACTION_IDS.get(name)}
     for registry in (_ACTION_PROCS, _ACTION_COMMANDS, _ACTION_IDS):
         registry.pop(name, None)
 
@@ -218,7 +221,7 @@ async def gateway_drain(request: Request):
     transition (the marker IS the control channel). Idempotent on both sides;
     ``POST /api/gateway/restart`` is the force-override that supersedes a drain.
     """
-    from gateway.drain_control import clear_drain_request, drain_requested, write_drain_request
+    from gateway.drain_control import cancel_drain, request_drain
 
     try:
         body = await request.json()
@@ -230,24 +233,21 @@ async def gateway_drain(request: Request):
     principal = getattr(getattr(request.state, "token_principal", None), "principal", None) or "dashboard"
 
     if action == "cancel":
-        existed = clear_drain_request()
-        _log.info("Gateway drain CANCEL requested by %s (existed=%s)", principal, existed)
-        return {"ok": True, "action": "cancel", "was_draining": existed}
+        result = cancel_drain()
+        _log.info("Gateway drain CANCEL requested by %s (existed=%s)", principal, result["was_draining"])
+        return result
     if action != "drain":
         raise HTTPException(status_code=400, detail=f"Unknown drain action {action!r}; expected 'drain' or 'cancel'")
 
-    payload = write_drain_request(
+    # Echo ``draining`` so a caller polling /api/status knows the marker is now set;
+    # the gateway watcher flips gateway_state -> draining within ~1s.
+    result = request_drain(
         principal=str(principal), suppress_notification=bool(body.get("suppress_notification", False)),
     )
     _log.info(
-        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, payload["suppress_notification"],
+        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, result["suppress_notification"],
     )
-    return {
-        "ok": True, "action": "drain", "requested_at": payload["requested_at"],
-        # Echo so a caller polling /api/status knows the marker is now set;
-        # the gateway watcher flips gateway_state -> draining within ~1s.
-        "draining": drain_requested(), "suppress_notification": payload["suppress_notification"],
-    }
+    return result
 
 
 def _update_refused(error: str, message: str, update_command: str) -> dict[str, Any]:
@@ -459,28 +459,50 @@ _NON_APPLYABLE_MESSAGES = {
 }
 
 
+_ALLOWED_UPDATE_CHANNELS = ("stable", "canary", "main")
+
+
 def _source_release_label(status: dict[str, Any]) -> str:
     version = status.get("sourceVersion")
     return f"{status.get('channel') or 'stable'} release" + (f" v{version}" if version else "")
 
 
-@router.get("/api/hermes/update/check")
-async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
-    """Report whether a Hermes update is available, without applying it.
+def _update_channel_config_locked(root: Path) -> bool:
+    """True when managed config locks ``update.installs.<sha16>`` against user writes."""
+    from hermes_cli import managed_scope
+    from hermes_cli.config import is_managed
+    from hermes_cli.update_channel import install_id
 
-    Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
-    current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
-    null = check could not run), update_available, can_apply (git only — the
-    dashboard button can apply in place), update_command, message (guidance for
-    non-applyable methods), channel/branch/source_version/ahead_of_release when
-    the check completed, and for git installs that are behind, commits
-    [{sha, summary, author, at}] (additive; existing consumers ignore them).
-    """
-    if is_commit_build(_server_path("PROJECT_ROOT")):
+    if is_managed():
+        return True
+    key = f"update.installs.{install_id(root)}"
+    pins = managed_scope.managed_config_keys()
+    return any(f"{key}.".startswith(f"{pin}.") or f"{pin}.".startswith(f"{key}.") for pin in pins)
+
+
+def _backend_channel_selectable(root: Path, install_method: str) -> bool:
+    """True when this host can persist a source update channel via ``POST /api/hermes/update/channel``."""
+    if install_method != "git":
+        return False
+    from hermes_cli.update_channel import _package_channel, _read_stamp
+    from hermes_cli.update_contract import evaluate_update_admission
+
+    if evaluate_update_admission(root) is not None:
+        return False
+    stamp = _read_stamp(root)
+    if _package_channel(stamp) or stamp.get("updateMechanism") == "external":
+        return False
+    return not _update_channel_config_locked(root)
+
+
+async def _build_update_check_payload(*, force: bool, profile: Optional[str]) -> dict[str, Any]:
+    root = _server_path("PROJECT_ROOT")
+    if is_commit_build(root):
         return {
             "install_method": "desktop-app",
             "current_version": get_version_info().derived_version,
             "behind": None, "update_available": False, "can_apply": False,
+            "channel_selectable": False,
             "update_command": "", "message": COMMIT_BUILD_UPDATE_MESSAGE,
         }
 
@@ -490,21 +512,39 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
             "current_version": get_version_info().derived_version,
             "behind": None,
             "update_available": False, "can_apply": False,
+            "channel_selectable": False,
             "update_command": "", "message": _MANAGED_EXTERNALLY_MESSAGE,
         }
 
-    install_method = detect_install_method(_server_path("PROJECT_ROOT"))
+    # The apply route refuses it (update_contract.evaluate_update_admission); offer no Update button.
+    from hermes_cli.update_contract import evaluate_update_admission
+
+    refusal = evaluate_update_admission(root)
+    if refusal is not None and refusal.code == "launcher-environment":
+        return {
+            "install_method": "launcher-environment",
+            "current_version": get_version_info().derived_version,
+            "behind": None,
+            "update_available": False, "can_apply": False,
+            "channel_selectable": False,
+            "update_command": "", "message": refusal.message,
+        }
+
+    install_method = detect_install_method(root)
     payload: dict[str, Any] = {
         "install_method": install_method,
         "current_version": get_version_info().derived_version,
         "behind": None,
         "update_available": False, "can_apply": install_method == "git",
+        "channel_selectable": False,
         "update_command": recommended_update_command_for_method(install_method), "message": None,
     }
     non_applyable = _NON_APPLYABLE_MESSAGES.get(install_method)
     if non_applyable is not None:
         payload["message"] = non_applyable()
         return payload
+
+    payload["channel_selectable"] = _backend_channel_selectable(root, install_method)
 
     # source_check.check_for_updates() handles git / nix-revision paths through the GitHub API and
     # caches the result for 24h. ``force`` busts the cache so "Check now" reflects reality.
@@ -521,6 +561,9 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
 
     payload["behind"] = behind
     if behind is None:
+        if status.get("channel") is not None or status.get("branch") is not None:
+            payload["channel"] = status.get("channel")
+            payload["branch"] = status.get("branch")
         payload["message"] = "Couldn't reach the update source — try again later."
     else:
         payload.update(
@@ -549,6 +592,96 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
     return payload
 
 
+@router.get("/api/hermes/update/check")
+async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
+    """Report whether a Hermes update is available, without applying it.
+
+    Returns install_method ('apt'|'git'|'docker'|'nix'|'nixos'|'unknown'),
+    current_version, behind (commits behind, 0 = up to date, -1 = unknown count,
+    null = check could not run), update_available, can_apply (git only — the
+    dashboard button can apply in place), channel_selectable (git source installs
+    that can persist a channel via POST /api/hermes/update/channel), update_command,
+    message (guidance for non-applyable methods), channel/branch/source_version/
+    ahead_of_release when resolved, and for git installs that are behind, commits
+    [{sha, summary, author, at}] (additive; existing consumers ignore them).
+    """
+    return await _build_update_check_payload(force=force, profile=profile)
+
+
+@router.post("/api/hermes/update/channel")
+async def set_hermes_update_channel(request: Request, profile: Optional[str] = None):
+    """Persist this source install's update channel (``stable`` | ``canary`` | ``main``)
+    in root ``config.yaml`` and return a fresh forced update check."""
+    body = await _read_json_dict(request)
+    raw_channel = body.get("channel")
+    channel = raw_channel.strip().lower() if isinstance(raw_channel, str) else ""
+    if channel not in _ALLOWED_UPDATE_CHANNELS:
+        raise HTTPException(status_code=400, detail="Update channel must be stable, canary, or main.")
+
+    root = _server_path("PROJECT_ROOT")
+    if is_commit_build(root):
+        raise HTTPException(status_code=409, detail=COMMIT_BUILD_UPDATE_MESSAGE)
+    if _dashboard_local_update_managed_externally():
+        raise HTTPException(status_code=409, detail=_MANAGED_EXTERNALLY_MESSAGE)
+
+    from hermes_cli.update_contract import evaluate_update_admission
+
+    refusal = evaluate_update_admission(root)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal.message)
+
+    install_method = detect_install_method(root)
+    if install_method != "git":
+        non_applyable = _NON_APPLYABLE_MESSAGES.get(install_method)
+        detail = non_applyable() if non_applyable is not None else "Update channels only apply to git source installs."
+        raise HTTPException(status_code=409, detail=detail)
+
+    if _update_channel_config_locked(root):
+        raise HTTPException(status_code=403, detail="Update channel is managed and cannot be changed.")
+
+    from hermes_cli.update_channel import set_install_channel
+    from hermes_cli.update_lock import UpdateLock
+
+    def _save_channel() -> bool:
+        lock = UpdateLock(install_root=root)
+        if not lock.acquire():
+            return False
+        try:
+            set_install_channel(channel, root)
+            return True
+        finally:
+            lock.release()
+
+    async with _update_start_lock():
+        existing = _ACTION_PROCS.get("hermes-update")
+        if existing is not None and existing.poll() is None:
+            raise HTTPException(status_code=409, detail="Cannot change the update channel while an update is running.")
+        try:
+            with http_failure("Failed to save update channel", 500, "Failed to save update channel"):
+                try:
+                    saved = await config_scoped_to_thread(profile, _save_channel)
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if not saved:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cannot change the update channel while an update is running.",
+                )
+        except HTTPException:
+            raise
+        except ConfigBackendUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Configuration storage is currently unavailable.") from exc
+
+    return await _build_update_check_payload(force=True, profile=profile)
+
+
+def _action_result(name: str, log_dir: Path) -> Optional[dict[str, Any]]:
+    result = _ACTION_RESULTS.get(name)
+    if result is None and name == "gateway-restart":
+        return restart_successor_result(log_dir)
+    return result
+
+
 def _completed_exit_code(
     result: Optional[dict[str, Any]], durable_action_id: Optional[str], receipt: Optional[dict[str, Any]],
 ) -> Optional[int]:
@@ -565,26 +698,52 @@ def _completed_exit_code(
     return None
 
 
-def _import_report(log_path: Path, pid: Optional[int]) -> dict[str, Any]:
+def _import_section_start(log_path: Path, pid: Optional[int], action_id: Optional[str]) -> Optional[int]:
+    """Where the import this dashboard spawned as *pid* starts in the action log, else (after a
+    restart) the one whose started-header carries *action_id*, within the bounded tail."""
+    from hermes_cli.web_server_gateway import _ACTION_LOG_STARTS
+    start = _ACTION_LOG_STARTS.get("import")
+    current_id = _ACTION_IDS.get("import") or (_ACTION_RESULTS.get("import") or {}).get("action_id")
+    if start is not None and start[0] == pid and (not action_id or action_id == current_id):
+        return start[1]
+    if not action_id:
+        return None
+    try:
+        with log_path.open("rb") as log:
+            size = log.seek(0, 2)
+            log.seek(max(size - _ACTION_LOG_TAIL_MAX_BYTES, 0))
+            window_start = log.tell()
+            window = log.read()
+    except OSError:
+        return None
+    header = re.search(rb"\n=== import started [^\n]* " + re.escape(action_id.encode()) + rb" ===\n", window)
+    return None if header is None else window_start + header.start()
+
+
+def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] = None, *,
+                   limit: int = 200) -> dict[str, Any]:
     """What a keep-host import reported in its own section of the action log (the one this dashboard
-    spawned as *pid*): its undo point as soon as it exists (also when the import fails), the
-    messaging platforms ``--messaging-off`` switched off, how many scheduled jobs ``--routines-paused``
-    paused, and a gateway that did not start again."""
+    spawned as *pid*, else the one *action_id* names): its undo point as soon as it exists (also when
+    the import fails), the messaging platforms ``--messaging-off`` switched off, how many scheduled
+    jobs ``--routines-paused`` paused, and a gateway that did not start again."""
     from hermes_cli.backup_keep_host import (
         GATEWAY_DOWN_LINE, MESSAGING_OFF_LINE, ROUTINES_PAUSED_LINE, UNDO_POINT_LINE,
     )
-    from hermes_cli.web_server_gateway import _ACTION_LOG_STARTS
     report: dict[str, Any] = {"undo_archive": None}
-    start = _ACTION_LOG_STARTS.get("import")
-    if start is None or start[0] != pid:
+    if action_id:
+        report["lines"] = []
+    start = _import_section_start(log_path, pid, action_id)
+    if start is None:
         return report
     try:
         with log_path.open("rb") as log:
-            log.seek(start[1])
+            log.seek(start)
             section = log.read(_ACTION_LOG_TAIL_MAX_BYTES).decode("utf-8", errors="replace")
     except OSError:
         return report
     lines = section.lstrip("\n").split("\n=== import started", 1)[0].splitlines()
+    if action_id:
+        report["lines"] = lines[-limit:]
     report["undo_archive"] = next((line[len(UNDO_POINT_LINE):].strip() for line in lines
                                    if line.startswith(UNDO_POINT_LINE)), None)
     off = next((line[len(MESSAGING_OFF_LINE):] for line in lines if line.startswith(MESSAGING_OFF_LINE)), None)
@@ -601,8 +760,10 @@ def _import_report(log_path: Path, pid: Optional[int]) -> dict[str, Any]:
 
 
 @status_router.get("/api/actions/{name}/status")
-async def get_action_status(name: str, lines: int = 200, action_id: Optional[str] = None):
-    """Tail an action log and report whether the process is still running."""
+async def get_action_status(name: str, lines: int = 200, action_id: Optional[str] = None,
+                            profile: Optional[str] = None):
+    """Tail an action log and report whether the process is still running. For ``import``,
+    *action_id* (with the *profile* it ran in) asks about that one import (``import_ops``)."""
     log_file_name = _ACTION_LOG_FILES.get(name)
     if log_file_name is None:
         raise HTTPException(status_code=404, detail=f"Unknown action: {name}")
@@ -645,8 +806,8 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     proc = _ACTION_PROCS.get(name)
     observed_exit_action_id = None
     if proc is None:
-        result = _ACTION_RESULTS.get(name)
-        running = False
+        result = _action_result(name, log_dir)
+        running = bool(result and result.get("running"))
         pid = result.get("pid") if result else None
         exit_code = _completed_exit_code(result, durable_update_action_id, action_receipt_summary)
     else:
@@ -661,6 +822,9 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
 
     response: dict[str, Any] = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail}
     if name == "import":
+        if action_id:
+            return import_ops.operation_status(
+                response, action_id, profile, partial(_import_report, log_dir / log_file_name, limit=requested_lines))
         response.update(_import_report(log_dir / log_file_name, pid))
     if name == "hermes-update":
         from hermes_cli.web_routers.update_wait import (

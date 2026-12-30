@@ -1,5 +1,6 @@
 import type {
   AppHandoffStatus,
+  CliLoginAccount,
   ConfigSchemaResponse,
   CustomEndpointsResponse,
   CustomEndpointUpdate,
@@ -181,6 +182,20 @@ export function getHermesConfigSchema(profile?: ProfileScope): Promise<ConfigSch
   })
 }
 
+export interface ConfigIssue {
+  severity: 'error' | 'warning'
+  message: string
+  hint: string
+}
+
+/** The config.yaml structure warnings the gateway prints to stderr at launch. */
+export function getConfigIssues(profile?: ProfileScope): Promise<{ issues: ConfigIssue[] }> {
+  return hermesApi<{ issues: ConfigIssue[] }>({
+    ...capabilityScoped(profile),
+    path: '/api/config/issues'
+  })
+}
+
 export function saveHermesConfig(
   config: HermesConfigRecord,
   profile?: ProfileScope,
@@ -358,12 +373,35 @@ export function disconnectOAuthProvider(
   })
 }
 
-export function startOAuthLogin(providerId: string, profile?: ProfileScope): Promise<OAuthStartResponse> {
+/** `account` is for an external CLI's sign-in only: `new` adds an account, a pool row id signs it in again. */
+export function startOAuthLogin(
+  providerId: string,
+  profile?: ProfileScope,
+  account?: string
+): Promise<OAuthStartResponse> {
   return window.hermesDesktop.api<OAuthStartResponse>({
     ...capabilityScoped(profile),
     path: `/api/providers/oauth/${encodeURIComponent(providerId)}/start`,
     method: 'POST',
-    body: {}
+    body: account ? { account } : {}
+  })
+}
+
+export function listCliLoginAccounts(
+  providerId: string,
+  profile?: ProfileScope
+): Promise<{ accounts: CliLoginAccount[]; provider: string }> {
+  return window.hermesDesktop.api<{ accounts: CliLoginAccount[]; provider: string }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/accounts`
+  })
+}
+
+export function removeCliLoginAccount(providerId: string, entryId: string, profile?: ProfileScope) {
+  return hermesApi<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(entryId)}`,
+    method: 'DELETE'
   })
 }
 

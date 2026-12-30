@@ -64,7 +64,7 @@ def probe(base, source):
 
     async def unviewed(desc, sid):
         # No viewer is left: the completion is committed behind the running turn and the human follower,
-        # in FIFO order. When it reaches the head a process exit resumes the parent as one automation turn
+        # in FIFO order. A process exit joins the waiting prompt in the same turn
         # (the work goes on while no client is connected); a watch match is written into the session as a
         # note (no model call, #134889 LC-7). Either way the next turn sees it.
         await wait(lambda: any(r['principal_id'].startswith('automation:') for r in rows()))
@@ -86,8 +86,11 @@ def probe(base, source):
         else:
             assert len(completion_turns()) == 1, 'the unviewed completion must resume the parent once'
             assert noted() == [], 'a resumed completion is not also a note'
-            assert len(found) == 1 and found[0][0] == 'process_complete', found
-            assert str(found[0][1]).startswith('Background Process Finished: '), found
+            # A result card would hide the human prompt in this mixed turn.
+            assert found == [(None, None)], found
+            latest = next(m for m in reversed(completion_turns()[0]['messages']) if m['role'] == 'user')
+            text = str(latest['content'])
+            assert text.index('HUMAN_FIFO_FOLLOWER') < text.index('[Internal notification, not user input]') < text.index('REAL_TERMINAL_COMPLETION'), text
         async with websocket(home, desc) as ws:
             assert 'result' in await rpc(ws, 'session.resume', session_id=sid)
             assert 'result' in await rpc(ws, 'prompt.submit', session_id=sid, input_id='after', text='AFTER_NOTE')
@@ -154,7 +157,11 @@ def probe(base, source):
                      for r in model.requests if r.get('messages')]
             # The committed completion outlived two owners; with no viewer it resumed the parent once.
             assert len(completion_turns()) == 1, texts
-            assert len(notes()) == 1 and noted() == [], notes()
+            # A standalone completion still renders as a result card, unlike a mixed turn.
+            found = notes()
+            assert len(found) == 1 and noted() == [], found
+            assert found[0][0] == 'process_complete', found
+            assert str(found[0][1]).startswith('Background Process Finished: '), found
             assert len(set(pids)) == 3 and epochs == sorted(set(epochs))
             print(json.dumps({'pids': pids, 'epochs': epochs, 'ledger': rows(),
                               'model_inputs': texts, 'lost_producer_ack': True}))

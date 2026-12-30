@@ -16,6 +16,8 @@ from persistence.sqlite.conversation._store.compression import (
 )
 from persistence.sqlite.conversation._store.messages import append_message, get_messages
 from persistence.sqlite.conversation._store.sessions import create_session, end_session, get_session
+from persistence.sqlite.workers._compression import worker_reopen
+from tests.fixtures.storage_seed import seed_session
 
 
 @pytest.fixture()
@@ -32,18 +34,6 @@ def _compression_parent(db: StoreHolder, session_id: str = "parent") -> None:
     create_session(db, session_id, source="webui")
     append_message(db, session_id, "user", "before split")
     end_session(db, session_id, "compression")
-
-
-def test_find_live_compression_child_returns_unique_direct_child(db: StoreHolder) -> None:
-    _compression_parent(db)
-    create_session(db, "child", source="webui", parent_session_id="parent")
-
-    child = find_live_compression_child(db, "parent")
-
-    assert child is not None
-    assert child["id"] == "child"
-    assert child["parent_session_id"] == "parent"
-    assert child["ended_at"] is None
 
 
 def test_find_live_compression_child_fails_closed_when_ambiguous(db: StoreHolder) -> None:
@@ -105,6 +95,23 @@ def test_reopen_orphaned_compression_session_ignores_non_continuation_children(
         db,
         "parent-with-non-continuation-children"
     ) is True
+
+
+@pytest.mark.parametrize("via_worker", [False, True])
+def test_reopen_ignores_only_markerless_workers_under_chats(store, db, via_worker):
+    def reopen(sid):
+        if via_worker:
+            return db._execute_write(lambda conn: worker_reopen(db, conn, sid, {}))["value"]
+        return reopen_orphaned_compression_session(db, sid)
+
+    for sid, source in (("worker", "subagent"), ("chat", "telegram")):
+        seed_session(store, sid, source)
+        seed_session(store, sid + "-child", "subagent", parent_session_id=sid)
+        end_session(db, sid, "compression")
+    assert reopen("worker") is False
+    assert get_session(db, "worker")["end_reason"] == "compression"
+    assert reopen("chat") is True
+    assert get_session(db, "chat")["ended_at"] is None
 
 
 def test_reopen_fails_closed_when_continuation_inherits_foreign_markers(

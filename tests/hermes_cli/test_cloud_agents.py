@@ -87,10 +87,10 @@ def client(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from hermes_cli.cloud_agents import passes
+    from hermes_cli.cloud_agents import state
     from hermes_cli.web_routers import cloud
 
-    passes._passes.clear()  # the process-lifetime pass cache: each test is a fresh gateway
+    state.reset()  # the process-lifetime Cloud store: each test is a fresh gateway
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))

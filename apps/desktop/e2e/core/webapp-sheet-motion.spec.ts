@@ -271,7 +271,7 @@ async function assertSheetEnterAndCloseFlows(
   // 5. Mid-open interruption reverses smoothly from current position (never jumps to 0).
   await openTrigger()
   await page.locator('[data-slot="sheet-content"], [data-slot="connection-sheet"]').waitFor({ state: 'attached' })
-  await page.waitForTimeout(90)
+  await page.waitForTimeout(75)
 
   const midCheck = await page.evaluate(async () => {
     const content = document.querySelector<HTMLElement>('[data-slot="sheet-content"], [data-slot="connection-sheet"]')
@@ -295,21 +295,30 @@ async function assertSheetEnterAndCloseFlows(
     const lineBefore = lineOpacity()
     content.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }))
 
-    // Wait one microtask/frame for React's layout effect to swap to the exit animation.
+    // Wait one frame for React's layout effect to swap to the exit animation and pause the reveal.
     await new Promise(resolve => requestAnimationFrame(resolve))
     const txRightAfter = readTx()
+    const lineAfter = lineOpacity()
+    const lastLinePaused = lastLine.getAnimations().some(animation => animation.playState === 'paused')
     const exitKeyframes = content
       .getAnimations()
       .map(a => (a.effect instanceof KeyframeEffect ? a.effect.getKeyframes() : []))
+    const wiping = content.querySelector<HTMLElement>('[data-sheet-scroll]')?.dataset.sheetWiping ?? null
+
+    // Wait two more frames to prove the held reveal stays frozen while the sheet leaves.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const lineWhileExiting = lineOpacity()
 
     return {
       exitKeyframes,
-      lineAfter: lineOpacity(),
+      lastLinePaused,
+      lineAfter,
       lineBefore,
+      lineWhileExiting,
       txBefore,
       txRightAfter,
       width: content.offsetWidth,
-      wiping: content.querySelector<HTMLElement>('[data-sheet-scroll]')?.dataset.sheetWiping ?? null
+      wiping
     }
   })
 
@@ -319,10 +328,15 @@ async function assertSheetEnterAndCloseFlows(
     midCheck!.txRightAfter,
     `${opts.label}: reversed from mid-enter without jumping to 0 (before=${midCheck!.txBefore}, after=${midCheck!.txRightAfter})`
   ).toBeGreaterThanOrEqual(midCheck!.txBefore - 25)
+  expect(midCheck!.lastLinePaused, `${opts.label}: interrupted reveal pauses instead of canceling`).toBe(true)
   expect(
     midCheck!.lineAfter,
-    `${opts.label}: a line still revealing keeps its progress instead of snapping fully shown (before=${midCheck!.lineBefore}, after=${midCheck!.lineAfter})`
-  ).toBeLessThanOrEqual(midCheck!.lineBefore + 0.05)
+    `${opts.label}: a line still revealing stays partial instead of snapping fully shown (before=${midCheck!.lineBefore}, after=${midCheck!.lineAfter})`
+  ).toBeLessThan(0.85)
+  expect(
+    Math.abs(midCheck!.lineWhileExiting - midCheck!.lineAfter),
+    `${opts.label}: paused reveal stays frozen while exiting (after=${midCheck!.lineAfter}, later=${midCheck!.lineWhileExiting})`
+  ).toBeLessThanOrEqual(0.01)
   expect(midCheck!.lineBefore, `${opts.label}: interrupted while the last line was still hidden`).toBeLessThan(0.5)
   expect(midCheck!.wiping, `${opts.label}: the fade sweep stays on while the sheet leaves`).toBe('true')
   await waitSheetClosed(page)
@@ -452,11 +466,16 @@ test('HADESK-408: Routine and Connections sheets slide+fade, reveal line by line
     await page.keyboard.press('Escape')
     await waitSheetClosed(page)
 
-    // Connections sheet (#/connections?tab=connectors)
+    // Connections sheet (#/connections?tab=connectors) — target a connector row rather than a
+    // Model providers row (ProviderSheet has 2 reveal lines; ConnectionSheet has 3+ staggered lines).
     await page.evaluate(() => {
       window.location.hash = '#/connections?tab=connectors'
     })
-    const firstConnectionRow = page.locator('.conn-app-row').first()
+    const firstConnectionRow = page
+      .locator('.conn-section')
+      .filter({ hasNotText: 'Model providers' })
+      .locator('.conn-app-row')
+      .first()
     await expect(firstConnectionRow).toBeVisible({ timeout: 20_000 })
 
     await assertSheetEnterAndCloseFlows(page, () => firstConnectionRow.click(), {

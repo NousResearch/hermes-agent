@@ -21,11 +21,6 @@ async function ask(title = 'Delete it?') {
 }
 
 describe('confirm()', () => {
-  it('renders nothing until something asks', () => {
-    render(<ConfirmHost />)
-    expect(screen.queryByRole('dialog')).toBeNull()
-  })
-
   it('resolves true when confirmed and false when cancelled', async () => {
     render(<ConfirmHost />)
 

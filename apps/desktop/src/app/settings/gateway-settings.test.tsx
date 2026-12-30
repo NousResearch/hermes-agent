@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -165,10 +166,10 @@ describe('GatewaySettings', () => {
     try {
       const { container } = render(<GatewaySettings />)
 
-      expect(await screen.findByText('Saved connections')).toBeTruthy()
+      expect(await screen.findByText('Saved gateway')).toBeTruthy()
       const overview = container.querySelector('.global-settings-overview')
       expect(overview).toBeTruthy()
-      expect(within(overview as HTMLElement).getByText('Saved connections')).toBeTruthy()
+      expect(within(overview as HTMLElement).getByText('Saved gateway')).toBeTruthy()
       expect(within(overview as HTMLElement).getByText('Advanced')).toBeTruthy()
       expect(within(overview as HTMLElement).getAllByText('Web access').length).toBeGreaterThan(0)
     } finally {
@@ -291,6 +292,26 @@ describe('GatewaySettings', () => {
         allowPlainTextToken: true
       })
     )
+  })
+
+  it('does not offer the previous gateway token for a gateway saved with a sign-in', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localConnection,
+      mode: 'remote',
+      remoteAuthMode: 'oauth',
+      remoteTokenPreview: 'previous-gateway',
+      remoteTokenSet: true,
+      remoteUrl: 'https://b.example'
+    })
+    Object.assign(window.hermesDesktop, {
+      probeConnectionConfig: vi
+        .fn()
+        .mockResolvedValue({ acceptsSessionToken: true, authMode: 'oauth', providers: [], reachable: true })
+    })
+    render(<GatewaySettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Use a session token instead' }))
+    expect(screen.getByPlaceholderText('Paste session token')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Test remote' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('discards an old token test while saving the current credential-ready payload', async () => {
@@ -420,6 +441,16 @@ describe('GatewaySettings', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Sign in with Nous Research' }))
 
       await waitFor(() => expect(oauthLoginConnectionConfig).toHaveBeenCalledWith(envUrl))
+    })
+
+    it('keeps sign-in, with no token to choose, when the gateway takes both', async () => {
+      getConnectionConfig.mockResolvedValue({ ...envRemote, remoteOauthConnected: false, remoteTokenSet: true })
+      Object.assign(window.hermesDesktop, {
+        probeConnectionConfig: vi.fn().mockResolvedValue({ ...oauthProbe, acceptsSessionToken: true })
+      })
+      render(<GatewaySettings embedded />)
+      expect(await screen.findByRole('button', { name: 'Sign in with Nous Research' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Use a session token instead' })).toBeNull()
     })
 
     it('a Deny in the browser is a quiet "not signed in", not a warning', async () => {
@@ -846,5 +877,32 @@ describe('GatewaySettings', () => {
     fireEvent.blur(input)
     expect(await within(hostRow).findByRole('combobox')).toBeTruthy()
     expect(within(hostRow).queryByRole('textbox')).toBeNull()
+  })
+
+  it('keeps the Classic startup toggle visible on a local connection even with envOverride (parity with Settings search)', async () => {
+    const prevConnection = $connection.get()
+    onTestFinished(() => $connection.set(prevConnection))
+    $shellChoice.set(false)
+    $connection.set({ mode: 'local', url: 'http://127.0.0.1:8642' } as any)
+    getConnectionConfig.mockResolvedValue({ ...localConnection, envOverride: true })
+    Object.assign(window.hermesDesktop, {
+      gatewayService: {
+        get: vi.fn().mockResolvedValue({
+          available: true,
+          backend: 'systemd',
+          choice: 'install',
+          enabled: true,
+          installed: true,
+          managed: false,
+          reason: null
+        }),
+        onChanged: vi.fn(() => () => {}),
+        set: vi.fn()
+      }
+    })
+
+    render(<GatewaySettings />)
+
+    expect(await screen.findByRole('switch', { name: en.gatewayAutostart.title })).toBeTruthy()
   })
 })

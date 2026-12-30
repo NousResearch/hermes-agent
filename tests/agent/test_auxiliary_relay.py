@@ -1,6 +1,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 pytest.importorskip("nemo_relay")
@@ -264,6 +265,7 @@ def test_auxiliary_provider_fallback_records_one_terminal_model_route(
         "model": "accepted/model",
         "outcome": "success",
         "provider": "openrouter",
+        "route_class": "unknown",  # the test clients expose no base_url, so no endpoint class
         "ttft_bucket": "unknown",
     }
     assert snapshot[0]["value"] == 1
@@ -708,3 +710,40 @@ def test_native_api_mode_request_is_decoded_as_chat(relay_turn, call):
 
     assert result.choices[0].message.content == "advice"
     assert [[m["content"] for m in kwargs["messages"]] for kwargs in sent] == [["advise", "hi"]]
+
+
+@pytest.mark.parametrize("endpoint, expected", [("https://inference-api.nousresearch.com/v1", "portal"),
+                                               ("http://127.0.0.1:9000/v1", "other")])
+def test_auxiliary_logical_route_class_is_the_final_attempts_endpoint(relay_turn, tmp_path, endpoint, expected):
+    """Welcome attempt fails, the Portal fallback answers: the logical row names the Portal class."""
+    relay, turn = relay_turn
+    store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
+    subscriber = SharedMetricsSubscriber(store, "test-version", runtime_id=turn.lease.host.runtime_id)
+    relay.subscribers.register("test.aux-route-class", subscriber)
+    turn.lease.host.retain_managed_execution("test.aux-route-class")
+    welcome = _aux_attempts(_ProviderStatusError(429, "Rate limit exceeded"))
+    welcome.base_url = "https://welcome-api.nousresearch.com/v1"
+    portal = _aux_attempts("ok")
+    portal.base_url = httpx.URL(endpoint)  # SDK clients do not expose a plain string.
+
+    @auxiliary_client._relay_auxiliary_call
+    def run(task):
+        for client in (welcome, portal):
+            auxiliary_client._set_relay_auxiliary_route("nous", "m", "chat_completions")
+            try:
+                return auxiliary_client._validate_llm_response(
+                    auxiliary_client._relay_sync_completion(client, {"model": "m", "messages": []}), task)
+            except _ProviderStatusError:
+                continue
+
+    try:
+        run("compression")
+        relay.subscribers.flush()
+    finally:
+        turn.lease.host.release_managed_execution("test.aux-route-class")
+        relay.subscribers.deregister("test.aux-route-class")
+    [row] = [r for r in store.counter_snapshot() if r["metric_name"] == MODEL_ROUTE_METRIC]
+    assert (row["dimensions"]["outcome"], row["dimensions"]["route_class"]) == ("success", expected)
+    if expected == "other":
+        assert row["dimensions"]["model"] == "custom"
+    assert "nousresearch" not in str(store.counter_snapshot())

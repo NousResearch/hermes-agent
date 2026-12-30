@@ -40,6 +40,7 @@ def _wire(user_config, **runner_attrs):
         tools_holder=[None],
         process_task_id=None,
         process_baseline=None,
+        process_home="",
         run_generation=0,
     )
     holder = types.SimpleNamespace(

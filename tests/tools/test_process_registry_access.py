@@ -636,15 +636,13 @@ def _close_after_a_rebuild(agent):
 
 @pytest.mark.parametrize("sweep", [_close, _close_after_a_rebuild, _client_disconnects, _chat_stops_the_turn])
 def test_ending_a_conversation_leaves_the_same_named_one_in_another_profile_running(
-        monkeypatch, two_profiles, both_named_main, sweep):
+        two_profiles, both_named_main, sweep):
     """The sweeps run on threads and handlers outside the turn's profile: they still stop the turn's own
     process, and only that one."""
     from types import SimpleNamespace
 
     from agent.turn_context import _bind_turn_identity
 
-    for name in ("cleanup_vm", "cleanup_browser"):
-        monkeypatch.setattr(f"run_agent.{name}", lambda task_id: None)
     agent = SimpleNamespace(session_id="main", _gateway_turn_process_task_id="main",
                             _gateway_turn_process_baseline=frozenset(), interrupt=lambda *a, **kw: None)
     with two_profiles("bob"):

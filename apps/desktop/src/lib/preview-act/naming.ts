@@ -53,6 +53,21 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
 
   const clamp = (text: string, max: number) => (text.length > max ? text.slice(0, max - 1) + '…' : text)
 
+  /** The element that names `el` with its text, when the page points at one. */
+  const namedBy = (el: Element): Element | null => {
+    // A click can remove `el` before it is named: a detached subtree has no
+    // `getElementById`, so ask the document then.
+    const root = el.getRootNode() as Document | Element | ShadowRoot
+    const id = el.getAttribute('aria-labelledby')
+    const labelled = id ? ('getElementById' in root ? root : doc).getElementById(id) : null
+
+    // In a component or a frame, a field goes by its own `<label>`. The page's
+    // own fields keep the names they always had, and with them their refs.
+    const field = root !== doc && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).labels : null
+
+    return labelled || (field && field[0]) || null
+  }
+
   const labelOf = (el: Element): string => {
     // The label becomes the element's name and the ref coined from it, so no
     // secret control's contents may reach it: not a secret control's own text
@@ -70,15 +85,7 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
       return clamp(aria, 80)
     }
 
-    const labelledBy = el.getAttribute('aria-labelledby')
-    // A click can remove `el` before it is named: a detached subtree has no
-    // `getElementById`, so ask the document then.
-    const root = el.getRootNode() as Document | Element | ShadowRoot
-    const labelled = labelledBy ? ('getElementById' in root ? root : doc).getElementById(labelledBy) : null
-    // In a component or a frame, a field goes by its own `<label>`. The page's
-    // own fields keep the names they always had, and with them their refs.
-    const field = root !== doc && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? (el as HTMLInputElement).labels : null
-    const source = labelled || (field && field[0]) || (secret ? null : el)
+    const source = namedBy(el) || (secret ? null : el)
     const read = source ? secrets.textOf(source) : { text: '', whole: true }
     const text = read.text.trim().replace(/\s+/g, ' ')
 

@@ -35,6 +35,8 @@ import { identityKit } from './identity'
 import type { IdentityKit } from './identity'
 import { namingKit } from './naming'
 import type { NamingKit } from './naming'
+import { targetsKit } from './targets'
+import type { TargetsKit } from './targets'
 import type {
   PreviewActAction,
   PreviewActBinding,
@@ -64,6 +66,7 @@ export interface ActKit {
   identity: IdentityKit
   naming: NamingKit
   secrets: SecretKit
+  targets: TargetsKit
   visibility: VisibilityKit
 }
 
@@ -80,6 +83,7 @@ export function buildActKit(doc: Document): ActKit {
     identity: identityKit(naming),
     naming,
     secrets,
+    targets: targetsKit(doc, secrets, visibility),
     visibility
   }
 }
@@ -99,17 +103,14 @@ export function actInPageCore(
 ): PreviewActResult {
   const { anchorOf, labelOf, selectorFor, stableOf, stateOf, valueOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
-  const { plant, search, siteOf } = kit.secrets
-  const { drawn, live, onScreen, place, visible } = kit.visibility
+  const { plant, search } = kit.secrets
+  const { live, onScreen, place, visible } = kit.visibility
 
   holder.place = place
 
   // Declared inside, not at module scope: this body is stringified and eval'd
   // in the guest page, where a module-level constant is simply not defined.
   const maxElements = 120
-  // How many of a bare selector's matches may be inspected for one that is
-  // actually visible before the first DOM match is taken as it stands.
-  const maxSelectorMatches = 200
   // How many nodes the OVERLAY may draw, as opposed to how many the agent gets
   // told about. Far higher, because an extra mark costs one rect read where an
   // extra inventory row costs tokens on every single call.
@@ -216,7 +217,7 @@ export function actInPageCore(
 
     // After the ordinary controls, and only for the room they left: a page that
     // puts a hand cursor on everything must not push out what is surely one.
-    for (const el of elements.length < max ? kit.clickOnly.find(tree, known) : []) {
+    for (const el of kit.clickOnly.find(tree, known, max - elements.length)) {
       take(el, true)
     }
 
@@ -423,24 +424,6 @@ export function actInPageCore(
     return { delta, success: true }
   }
 
-  /** Say which embedded pages of other sites are on show. The browser keeps
-   *  their controls from this one, so without this they are simply missing. */
-  const foreign = (): string => {
-    const sites: string[] = []
-
-    for (const frame of search(plant(doc), 'iframe, frame')) {
-      const site = siteOf(frame) || 'an isolated page'
-
-      if (!(frame as HTMLIFrameElement).contentDocument && sites.indexOf(site) === -1 && visible(frame, true)) {
-        sites.push(site)
-      }
-    }
-
-    return sites.length
-      ? 'Part of this page is embedded from ' + sites.join(', ') + '. Its controls are not listed and cannot be used.'
-      : ''
-  }
-
   /** Resolve the action's target: a handle from the book, else a selector. */
   const resolve = (): { el?: Element; error?: string } => {
     const ref = (action.ref || '').trim()
@@ -472,25 +455,7 @@ export function actInPageCore(
       return { error: 'Pass a ref from elements, or a CSS selector.' }
     }
 
-    let matches: Element[]
-
-    try {
-      matches = search(plant(doc), selector)
-    } catch {
-      return { error: 'Not a valid CSS selector: ' + selector }
-    }
-
-    if (!matches.length) {
-      return { error: ['No element matches ' + selector + '.', foreign()].filter(Boolean).join(' ') }
-    }
-
-    // The first match a person could see, not the first in the markup: pages
-    // keep hidden copies of a control (a collapsed sidebar, an unopened menu).
-    // Bounded, because `visible` forces layout. Failing that, one that is at
-    // least drawn: a see-through file input or checkbox still takes the click.
-    const el = matches.slice(0, maxSelectorMatches).find(match => visible(match, true)) || matches.find(drawn)
-
-    return el ? { el } : { error: 'Only hidden elements match ' + selector + ', so nothing was done.' }
+    return kit.targets.pick(selector)
   }
 
   const describe = (el: Element) => {
@@ -551,10 +516,7 @@ export function actInPageCore(
 
     return answer({
       ...looked,
-      note:
-        [empty ? 'No interactive elements found — the page may still be loading.' : '', foreign()]
-          .filter(Boolean)
-          .join(' ') || undefined
+      note: kit.targets.missing(empty)
     })
   }
 
@@ -787,6 +749,7 @@ export function actEngineSource(): string {
     naming: naming,
     identity: (${identityKit.toString()})(naming),
     secrets: secrets,
+    targets: (${targetsKit.toString()})(doc, secrets, visibility),
     visibility: visibility
   };
   return (${actInPageCore.toString()})(doc, holder, action, kit);

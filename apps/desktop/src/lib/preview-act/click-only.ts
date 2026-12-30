@@ -14,8 +14,9 @@ import type { NamingKit } from './naming'
 import type { VisibilityKit } from './visibility'
 
 export interface ClickOnlyKit {
-  /** The click-only controls of a page whose ordinary ones match `known`. */
-  find(tree: PageTree, known: string): Element[]
+  /** Up to `room` click-only controls of a page whose ordinary ones match
+   *  `known`. */
+  find(tree: PageTree, known: string, room: number): Element[]
 }
 
 export function clickOnlyKit(naming: NamingKit, secrets: SecretKit, visibility: VisibilityKit): ClickOnlyKit {
@@ -39,11 +40,11 @@ export function clickOnlyKit(naming: NamingKit, secrets: SecretKit, visibility: 
     return /[^\s…]/.test(left)
   }
 
-  const find = (tree: PageTree, known: string): Element[] => {
+  const find = (tree: PageTree, known: string, room: number): Element[] => {
     const found: Element[] = []
     const hands = new Set<Element>()
 
-    for (const el of secrets.search(tree, '*')) {
+    for (const el of room > 0 ? secrets.search(tree, '*') : []) {
       const view = el.ownerDocument.defaultView
 
       if (!view || view.getComputedStyle(el).cursor !== 'pointer') {
@@ -64,7 +65,7 @@ export function clickOnlyKit(naming: NamingKit, secrets: SecretKit, visibility: 
         found.push(el)
       }
 
-      if (found.length >= most) {
+      if (found.length >= Math.min(room, most)) {
         break
       }
     }

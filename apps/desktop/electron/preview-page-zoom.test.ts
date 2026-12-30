@@ -22,7 +22,7 @@ import { percentToZoomLevel, zoomLevelToPercent } from './zoom'
 let storagePath: string
 
 function jar(): Session {
-  const session = { setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), storagePath }
+  const session = { getUserAgent: () => '', setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), storagePath }
 
   applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/preload.js', () => session as never)
 

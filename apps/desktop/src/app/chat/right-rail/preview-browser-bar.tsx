@@ -52,8 +52,6 @@ interface PreviewBrowserBarProps {
   commentCount?: number
   consoleOpen: boolean
   devToolsOpen: boolean
-  /** The last load failed: `url` is not the page the user asked for. */
-  failed?: boolean
   loading: boolean
   onBack: () => void
   /** The pane's Close — the one visible way out of a full-width Browser. */
@@ -74,6 +72,10 @@ interface PreviewBrowserBarProps {
   pagesOwner?: string
   /** The Browser tab this bar drives; set = offer the saved-login key button. */
   tabId?: string
+  /** The load failed: its error page is on screen, and the field keeps the address it is about. */
+  loadFailed?: boolean
+  /** The site asking for a password before its page can open; the address field names it. */
+  signInUrl?: string
   /** The page's CURRENT address (it moves as the user navigates), not the
    *  target the tab was opened with. */
   url: string
@@ -100,7 +102,7 @@ export function PreviewBrowserBar({
   commentCount = 0,
   consoleOpen,
   devToolsOpen,
-  failed = false,
+  loadFailed = false,
   loading,
   nativeControls = true,
   onBack,
@@ -117,6 +119,7 @@ export function PreviewBrowserBar({
   onToggleConsole,
   onToggleDevTools,
   pagesOwner = 'default',
+  signInUrl,
   tabId,
   url,
   zoom
@@ -156,12 +159,13 @@ export function PreviewBrowserBar({
         portal={portal}
       />
       <PreviewAddressField
-        failed={failed}
+        loadFailed={loadFailed}
         loading={loading}
         nativeControls={nativeControls}
         onNavigate={onNavigate}
         onStop={stop}
         owner={pagesOwner}
+        signInUrl={signInUrl}
         stopped={stopped}
         url={url}
       />

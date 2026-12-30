@@ -53,6 +53,7 @@ import { $selectedStoredSessionId, knownSessionProfile, ownerLookupSessionRows }
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { isCertificateError, mayOpenUntrustedCertificate } from '../../../../electron/preview-certificate-policy'
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
 
 import { placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
@@ -81,7 +82,7 @@ import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
-import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
+import { guestId, usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
@@ -89,6 +90,7 @@ import { watchPreviewPageUse } from './preview-page-hold'
 import { pageRectInPane, usePageZoom } from './preview-page-zoom'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 import { PreviewStartPage } from './preview-start-page'
 import { useKeptTabLocation } from './preview-tab-location'
 import { visitRecorder, watchVisitedPages } from './preview-visits'
@@ -153,6 +155,27 @@ function steerPreview(
   }
 
   load()
+}
+
+/** A failed `loadURL` rejects with Electron's wrapper around the network error
+ *  `did-fail-load` reports, and lands after it. Unwrap it, so a typed address
+ *  and a clicked link that fail alike show the same page. */
+function steerError(error: unknown, url: string, fallback: string): PreviewLoadErrorState {
+  const message = error instanceof Error ? error.message : fallback
+  const network = /\b(ERR_[A-Z0-9_]+) \((-\d+)\) loading '([^']+)'/.exec(message)
+
+  return network
+    ? { code: Number(network[2]), description: network[1]!, url: network[3]! }
+    : { description: message, url }
+}
+
+/** "Open anyway": main trusts the certificate this guest just failed on, then the page loads again. */
+async function openAnyway(webview: PreviewWebview | null, reload: () => void) {
+  const id = guestId(webview)
+
+  if (id !== null && (await window.hermesDesktop?.acceptPreviewCertificate?.(id))) {
+    reload()
+  }
 }
 
 /** Escape only claims the key when the guest can actually go back. */
@@ -226,6 +249,10 @@ interface PreviewLoadErrorState {
 const SERVER_RESTART_TIMEOUT_MS = 45_000
 
 function loadErrorTitle(error: PreviewLoadErrorState, copy: Translations['preview']['web']): string {
+  if (isCertificateError(error.description)) {
+    return copy.certificateTitle
+  }
+
   const description = error.description.toLowerCase()
 
   if (description.includes('module script') || description.includes('mime type')) {
@@ -275,6 +302,7 @@ export function PreviewLoadError({
   consoleOpen,
   consoleState,
   error,
+  onOpenAnyway,
   onRestartServer,
   onRetry,
   restarting
@@ -282,6 +310,8 @@ export function PreviewLoadError({
   consoleOpen: boolean
   consoleState: PreviewConsoleState
   error: PreviewLoadErrorState
+  /** Trusts the certificate this page failed on; offered for local addresses only. */
+  onOpenAnyway?: () => void
   onRestartServer?: () => void
   onRetry: () => void
   restarting?: boolean
@@ -293,6 +323,20 @@ export function PreviewLoadError({
   // frame while dragging the console splitter. This state is only needed by the
   // error layout.
   const consoleHeight = useStore(consoleState.$height)
+  const certificate = isCertificateError(error.description)
+  const canOpenAnyway = Boolean(onOpenAnyway) && mayOpenUntrustedCertificate(error.url, error.description)
+
+  const restartAction = onRestartServer && {
+    disabled: restarting,
+    label: restarting ? copy.restarting : copy.askRestart,
+    onClick: onRestartServer
+  }
+
+  const openAnywayAction =
+    canOpenAnyway && onOpenAnyway ? { label: copy.certificateOpenAnyway, onClick: onOpenAnyway } : undefined
+
+  // Restarting the server does not change what certificate it has.
+  const secondaryAction = certificate ? openAnywayAction : restartAction
 
   return (
     <PreviewEmptyState
@@ -310,6 +354,9 @@ export function PreviewLoadError({
             {error.code ? ` (${error.code})` : ''}
           </a>
           <div className="mt-1 text-[0.6875rem] text-muted-foreground/70">{error.description}</div>
+          {certificate && (
+            <div className="mt-2">{canOpenAnyway ? copy.certificateLocalBody : copy.certificateBody}</div>
+          )}
           {isRemoteLoopbackUrl(error.url) && (
             <div className="mt-2 text-[0.6875rem] leading-relaxed text-muted-foreground/70">{copy.remoteLoopback}</div>
           )}
@@ -317,15 +364,7 @@ export function PreviewLoadError({
       }
       consoleHeight={consoleOpen ? consoleHeight : 0}
       primaryAction={{ label: copy.tryAgain, onClick: onRetry }}
-      secondaryAction={
-        onRestartServer
-          ? {
-              disabled: restarting,
-              label: restarting ? copy.restarting : copy.askRestart,
-              onClick: onRestartServer
-            }
-          : undefined
-      }
+      secondaryAction={secondaryAction}
       title={loadErrorTitle(error, copy)}
     />
   )
@@ -350,6 +389,7 @@ function RemoteHtmlBody({ html, title }: { html: ReturnType<typeof useRemoteHtml
   )
 }
 
+/** The tab's own name, or the address when the name only repeats it. */
 const labelFor = ({ label }: PreviewTarget, address: string) =>
   label && label.replace(/\/$/, '') !== address.replace(/\/$/, '') ? label : address
 
@@ -455,6 +495,7 @@ export function PreviewPane({
   const steerRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
+  const signIn = usePreviewSignIn(webviewRef)
   usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
@@ -817,12 +858,15 @@ export function PreviewPane({
       // Show progress during the reach probe, before `did-start-loading` can fire.
       setLoading(true)
       const onError = (error: unknown) => {
-        // Superseded, or stopped by the user: the load that replaced it, or Stop, owns the state now.
-        if (steer.signal.aborted) {
+        const failure = steerError(error, url, copyRef.current.unreachableDescription)
+
+        // Replaced by another load, or stopped (-3, or a generic -2): `did-stop-loading` ends it. A
+        // real -2 failure has its own `did-fail-load`.
+        if (steer.signal.aborted || navigationRef.current !== navigation || failure.code === -3 || failure.code === -2) {
           return
         }
 
-        setLoadError({ description: error instanceof Error ? error.message : copyRef.current.unreachableDescription, url })
+        setLoadError(failure)
         setLoading(false)
       }
 
@@ -1478,7 +1522,7 @@ export function PreviewPane({
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
-            failed={Boolean(loadError)}
+            loadFailed={Boolean(loadError)}
             loading={loading}
             onBack={goBack}
             onClose={onClose}
@@ -1498,6 +1542,7 @@ export function PreviewPane({
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
             pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
+            signInUrl={signIn.open?.request.address}
             tabId={tabId}
             url={currentUrl}
             zoom={pageZoom}
@@ -1538,12 +1583,13 @@ export function PreviewPane({
               consoleOpen={consoleOpen}
               consoleState={consoleState}
               error={loadError}
+              onOpenAnyway={() => void openAnyway(webviewRef.current, reloadPreview)}
               onRestartServer={target.kind === 'url' && onRestartServer ? () => void restartServer() : undefined}
               onRetry={reloadPreview}
               restarting={restartingServer}
             />
           )}
-
+          <PreviewSignIn {...signIn} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}
             annotate={annotate}

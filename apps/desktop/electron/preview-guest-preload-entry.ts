@@ -15,8 +15,10 @@ import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, installGuestFind } from '
 import { GUEST_PRESS_CHANNEL, GUEST_SPEND_CHANNEL } from './preview-guest-gesture'
 import { installGuestExternalHandoff, installGuestPressReport } from './preview-guest-preload'
 import { installGuestUserInput } from './preview-guest-user-input'
+import { correctUserAgent } from './preview-user-agent'
 
-const { ipcRenderer } = require('electron') as {
+const { contextBridge, ipcRenderer } = require('electron') as {
+  contextBridge: Parameters<typeof correctUserAgent>[0]
   ipcRenderer: {
     send(channel: string, ...args: unknown[]): void
     sendSync(channel: string): unknown
@@ -24,24 +26,33 @@ const { ipcRenderer } = require('electron') as {
   }
 }
 
-installGuestPressReport({
-  addEventListener: (type, listener, capture) =>
-    window.addEventListener(type, listener as unknown as EventListener, capture),
-  report: (kind, at, link) => ipcRenderer.send(GUEST_PRESS_CHANNEL, kind, at, link)
-})
+function installInFrame(): void {
+  installGuestPressReport({
+    addEventListener: (type, listener, capture) =>
+      window.addEventListener(type, listener as unknown as EventListener, capture),
+    report: (kind, at, link) => ipcRenderer.send(GUEST_PRESS_CHANNEL, kind, at, link)
+  })
 
-installGuestExternalHandoff({
-  addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
-  sendToHost: (channel, ...args) => ipcRenderer.sendToHost(channel, ...args),
-  spendPress: () => ipcRenderer.sendSync(GUEST_SPEND_CHANNEL) === true
-})
+  installGuestExternalHandoff({
+    addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
+    sendToHost: (channel, ...args) => ipcRenderer.sendToHost(channel, ...args),
+    spendPress: () => ipcRenderer.sendSync(GUEST_SPEND_CHANNEL) === true
+  })
 
-// An event fires in the one frame it happened in, so a click in an embedded frame is the user
-// using this page too, and is reported once.
-installGuestUserInput({
-  addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
-  sendToHost: channel => ipcRenderer.sendToHost(channel)
-})
+  // An event fires in the one frame it happened in, so a click in an embedded frame is the user
+  // using this page too, and is reported once.
+  installGuestUserInput({
+    addEventListener: (type, listener, capture) => window.addEventListener(type, listener, capture),
+    sendToHost: channel => ipcRenderer.sendToHost(channel)
+  })
 
-installGuestFind(window, process.platform === 'darwin', () => ipcRenderer.send(GUEST_FIND_CHANNEL))
-ipcRenderer.send(GUEST_FIND_READY_CHANNEL)
+  installGuestFind(window, process.platform === 'darwin', () => ipcRenderer.send(GUEST_FIND_CHANNEL))
+  ipcRenderer.send(GUEST_FIND_READY_CHANNEL)
+}
+
+// The same file is the preload of the partition's service workers, which have no document.
+if (typeof document === 'undefined') {
+  correctUserAgent(contextBridge)
+} else {
+  installInFrame()
+}

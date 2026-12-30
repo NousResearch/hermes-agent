@@ -715,6 +715,20 @@ def _run_submit_turn_thread(rid, sid, session, *args) -> None:
         raise
 
 
+def _start_submit_turn_thread(session, run_thread) -> None:
+    """Publish and start prompt.submit's turn thread. The handle lets session.interrupt tell a live turn from a
+    stuck ``running`` flag; a thread that never starts releases its submit's claim here (no one else will)."""
+    claim, previous_thread = session.get("_turn_claim"), session.get("_run_thread")
+    session["_run_thread"] = run_thread
+    try:
+        run_thread.start()
+    except BaseException:
+        if session.get("_run_thread") is run_thread:
+            session["_run_thread"] = previous_thread
+        _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+        raise
+
+
 def _run_after_agent_ready(
     rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author=None,
     hosted_images=None,
@@ -1052,9 +1066,7 @@ def _(rid, params: dict) -> dict:
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
             hosted_images),
         daemon=True, name=f"prompt-submit-{sid}")
-    # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
-    session["_run_thread"] = run_thread
-    run_thread.start()
+    _start_submit_turn_thread(session, run_thread)
     return _ok(rid, {"status": "streaming", **survivor_fields})
 
 

@@ -1491,21 +1491,38 @@ def _run_prompt_submit(
             finally:
                 _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup
+    def release_unstarted() -> None:
+        """No body ran (so its ``finally`` never settles): free this turn's claim and wire identity, never a
+        newer turn's."""
+        _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+        with session["history_lock"]:
+            if claim is None:
+                session["running"] = False
+            if session.get(SESSION_KEY) is segments:
+                session.pop(SESSION_KEY)
     def run():
         from agent.notification_presentation import notification_turn
         # _prepare_turn_input owns profile binding for the worker. The context
         # here only gates presentation; do not introduce a second runtime scope.
         from agent.notification_presentation import notification_policy_snapshot
-        # A Stop for this claim that lands after the gate still reaches the body: track() re-applies it.
-        from contextlib import nullcontext
-        tracked = claim.track(agent) if claim is not None else nullcontext()
-        with (notification_policy_snapshot(agent, "tui", notification_config),
-              notification_turn(agent, muted=muted, session_id=sid), tracked):
-            followup = run_body()
+        body_entered = False
+        try:
+            # A Stop for this claim that lands after the gate still reaches the body: track() re-applies it.
+            from contextlib import nullcontext
+            tracked = claim.track(agent) if claim is not None else nullcontext()
+            with (notification_policy_snapshot(agent, "tui", notification_config),
+                  notification_turn(agent, muted=muted, session_id=sid), tracked):
+                body_entered = True
+                followup = run_body()
+        except BaseException:
+            if not body_entered:
+                release_unstarted()
+            raise
         if followup is not None:
             _run_post_turn_followups(rid, sid, session, *followup)
     # The handle is resolved BEFORE _sessions_lock: a profile session opens its own SessionDB through the
     # state registry, and _sessions_lock gates every create/close/prompt on this backend.
+    start_error: BaseException | None = None
     with _routing_provenance_db(session) as routing_db, _persistence_for(routing_db) as routing, _sessions_lock:
         registered = _sessions.get(sid)
         can_start = not session.get("_closing") and (registered is None or registered is session)
@@ -1514,12 +1531,14 @@ def _run_prompt_submit(
             # still run its turn, but its stamp stays (#106459).
             if registered is session:
                 _reopen_routed_session_row(routing, sid, session)
-            can_start = _start_session_work(run, name=f"prompt-turn-{sid}", session=session) is not None
+            try:
+                can_start = _start_session_work(run, name=f"prompt-turn-{sid}", session=session) is not None
+            except BaseException as exc:  # health: allow BLE001 -- re-raised below once the claim is released outside _sessions_lock
+                can_start, start_error = False, exc
     if not can_start:
-        with session["history_lock"]:
-            session["running"] = False
-            if session.get(SESSION_KEY) is segments:
-                session.pop(SESSION_KEY)
+        release_unstarted()  # after _sessions_lock: it takes history_lock
+        if start_error is not None:
+            raise start_error
     return can_start
 
 

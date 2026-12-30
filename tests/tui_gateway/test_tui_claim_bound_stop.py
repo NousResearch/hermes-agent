@@ -13,7 +13,10 @@ import time
 
 import pytest
 
+from agent import memory_provider
+from agent import notification_presentation as presentation
 from tui_gateway import server
+from tui_gateway.stream_segments import SESSION_KEY
 from tests.tui_gateway import test_tui_gateway_server as _base
 
 _WAIT_S = 10.0
@@ -164,3 +167,76 @@ def test_turn_without_stop_still_clears_a_stale_interrupt(stop_window):
     _wait_for(lambda: agent.ran.is_set(), "the turn to run")
     _wait_for(lambda: _idle(session), "the turn to finish")
     assert agent.runs == [("fresh", False)]
+
+
+class _UnstartableThread(threading.Thread):
+    def start(self):
+        raise RuntimeError("can't start new thread")
+
+
+def _assert_released(session) -> None:
+    assert session["running"] is False
+    assert session.get("_turn_claim") is None
+    assert session.get(SESSION_KEY) is None
+
+
+def test_turn_worker_start_failure_releases_the_claim_and_restores_run_thread(stop_window, monkeypatch):
+    _agent, session, _emitted, pause = stop_window
+    pause.release.set()
+    previous = threading.Thread(target=lambda: None)
+    previous.start()
+    previous.join()
+    session["_run_thread"] = previous
+    monkeypatch.setattr(memory_provider, "spawn_context_thread",
+                        lambda target, name=None: _UnstartableThread(target=target, name=name, daemon=True))
+    assert server._notif_claim_turn(session)
+    with pytest.raises(RuntimeError, match="can't start"):
+        server._notif_submit("r-wake", "sid", session, "wake", "test wake")
+    _assert_released(session)
+    assert session["_run_thread"] is previous
+
+
+def test_prompt_submit_thread_start_failure_releases_the_claim(stop_window, monkeypatch):
+    agent, session, _emitted, pause = stop_window
+    pause.release.set()
+    real_thread = threading.Thread
+
+    class _Thread(real_thread):
+        def start(self):
+            if self.name.startswith("prompt-submit-"):
+                raise RuntimeError("can't start new thread")
+            super().start()
+
+    class _Threading:
+        Thread = _Thread
+
+        def __getattr__(self, name):
+            return getattr(threading, name)
+
+    server.threading = _Threading()
+    try:
+        with contextlib.suppress(RuntimeError):
+            server.handle_request(
+                {"id": "1", "method": "prompt.submit", "params": {"session_id": "sid", "text": "never"}})
+    finally:
+        server.threading = threading
+    _assert_released(session)
+    assert session.get("_run_thread") is None
+    assert agent.runs == []
+
+
+def test_turn_worker_setup_failure_releases_the_claim(stop_window, monkeypatch):
+    agent, session, _emitted, pause = stop_window
+    pause.release.set()
+
+    def broken_turn(*_args, **_kwargs):
+        raise RuntimeError("notification setup failed")
+
+    monkeypatch.setattr(presentation, "notification_turn", broken_turn)
+    monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+    assert server._notif_claim_turn(session)
+    assert server._notif_submit("r-wake", "sid", session, "wake", "test wake") is True
+    _wait_for(lambda: not session["running"], "failed worker setup to release the session")
+    _assert_released(session)
+    assert agent.runs == []
+

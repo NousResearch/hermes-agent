@@ -1625,9 +1625,8 @@ def _run_approval_gate(
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
     # An automated answerer (``delegation.subagent_auto_approve``'s callback) is no human either.
-    if require_human and (getattr(approval_callback, "_is_auto_approve", False)
-                          or not (is_cli or is_gateway or is_ask)):
-        return _blocked(no_human_block_message, pattern_key=pattern_key, description=description)
+    if require_human and getattr(approval_callback, "_is_auto_approve", False):
+        is_cli = is_gateway = is_ask = False
     if not is_cli and not is_gateway and not is_ask:
         log_args = (autoapprove_log_prefix, pattern_key, description)
         # Every unattended context resolves instantly — never a pending approval nobody can answer.
@@ -1637,7 +1636,8 @@ def _run_approval_gate(
             "unattended": unattended_deny_message,
         }
         contexts, denial = _unattended_scan()
-        if denial is not None:
+        # A ``require_human`` caller with no text for this context keeps its own refusal, outside the breaker.
+        if denial is not None and (not require_human or deny_messages[denial.name]):
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":
                 # Platform contexts keep the generic wording (historical shape).
@@ -1647,6 +1647,8 @@ def _run_approval_gate(
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
             return _blocked(**policy_denial(message), pattern_key=pattern_key, description=description)
+        if require_human:
+            return _blocked(no_human_block_message, pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.

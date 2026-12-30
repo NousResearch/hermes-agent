@@ -5,10 +5,12 @@ Yolo, ``approvals.mode: off``, the unattended ``approve`` modes and an automated
 """
 
 import json
+from contextvars import ContextVar
 
 import pytest
 
 import hermes_cli.plugins as plugins_mod
+from agent import message_metadata
 from approval.gate import approve_session
 from tools.calls import handle_function_call
 from tools.registry import registry
@@ -156,3 +158,26 @@ def test_one_refused_rule_blocks_the_call_whatever_the_next_rule_got(wire, answe
     prompts = answer("deny")
     ran, _ = wire(_rule("a", True), _rule("b", True), approvals={}, env={"HERMES_INTERACTIVE": "1"})
     assert prompts == ["Rule a"] and not ran
+
+
+def test_a_plugins_own_question_nobody_can_answer_stays_out_of_the_circuit_breaker(wire, monkeypatch):
+    """``ctx.request_approval`` is for something the plugin can go on without: its refusal must not stop the run."""
+    from approval import gate
+    from hermes_cli.plugin_choices import request_approval
+
+    monkeypatch.setattr(message_metadata, "_CURRENT_TURN_TOKEN", ContextVar("turn", default="turn-1"))
+    monkeypatch.setattr(gate, "_denial_tally", {})
+    wire(approvals={"cron_mode": "deny"}, env={"HERMES_CRON_SESSION": "1"})
+    assert request_approval("guard", "write", "a folder") is False and gate._denial_tally == {}
+
+
+@pytest.mark.parametrize("automated", [False, True])
+def test_refusals_under_an_unattended_deny_reach_the_circuit_breaker(wire, answer, monkeypatch, automated):
+    """The model retries a refused call: the third refusal of the turn tells it to stop, as for a plain ``approve``."""
+    if automated:
+        answer("once", automated=True)
+    monkeypatch.setattr(message_metadata, "_CURRENT_TURN_TOKEN", ContextVar("turn", default="turn-1"))
+    ran, first = wire(_NATIVE % _HUMAN, approvals={"cron_mode": "deny"}, env={"HERMES_CRON_SESSION": "1"})
+    third = [handle_function_call("wire_probe", {}) for _ in range(2)][-1]
+    assert not ran and "cron jobs run without a user present" in first and "CIRCUIT BREAKER" not in first
+    assert "CIRCUIT BREAKER" in third

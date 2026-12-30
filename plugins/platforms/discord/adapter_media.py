@@ -35,6 +35,18 @@ def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, r
     return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
 
 
+async def collect_media_by_origin(collect: Any, message: Any, forwarded: list, quoted: list, others: list) -> tuple:
+    """*collect* (``_collect_attachment_media``) over the sender's own files, then a forward's, then the
+    replied-to message's: its four results joined, plus ``MessageEvent.media_origin``."""
+    urls, types, inlined, injections, origins = [], [], [], [], {}
+    for files, origin in ((list(message.attachments), ""), (forwarded, "forwarded"), (quoted, "quoted")):
+        got_urls, got_types, got_inlined, injection = await collect(files, others)
+        urls, types, inlined = urls + got_urls, types + got_types, inlined + got_inlined
+        injections += [injection] if injection else []
+        origins.update(dict.fromkeys(got_urls, origin) if origin else {})
+    return urls, types, inlined, "\n\n".join(injections) or None, origins
+
+
 def snapshot_text(parts: list[str]) -> str:
     """A forward's text, which stands in for the sender's empty message. The original's author wrote it
     (a snapshot names none), so its ``@`` references stay literal."""

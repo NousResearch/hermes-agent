@@ -646,7 +646,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn, snapshot_text
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, collect_media_by_origin, files_not_the_senders, replied_files_for_turn, snapshot_text
 from plugins.platforms.discord.mention_policy import allow_mentions_flags, allowed_mentions_payload
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
@@ -5560,8 +5560,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else None,
         )
-        media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments, others_files)
+        media_urls, media_types, media_text_inlined, pending_text_injection, media_origin = await collect_media_by_origin(
+            self._collect_attachment_media, message, snapshot_attachments, referenced_attachments, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -5606,7 +5606,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         event = MessageEvent(
             text=event_text, message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.id), media_urls=media_urls, media_types=media_types,
-            media_text_inlined=media_text_inlined,
+            media_text_inlined=media_text_inlined, media_origin=media_origin, typed_text=normalized_content,
             reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
             reply_to_is_own_message=replied_to_self,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,

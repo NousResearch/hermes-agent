@@ -426,7 +426,7 @@ export const $mountedPreviewTabs = createMountedPreviewTabs($previewTabs, $visib
 // fronts what it was showing instead of its first tab. Memory-only.
 const activeTabBySession = new Map<string, RightRailTabId>()
 
-function rememberActiveTab(sessionId: null | string, tabId: RightRailTabId | null): void {
+export function rememberActiveTab(sessionId: null | string, tabId: RightRailTabId | null): void {
   const key = currentSessionId(sessionId)
 
   if (key && tabId) {
@@ -922,7 +922,7 @@ const isBrowserTab = (tab: PreviewTab): boolean => tab.target.kind === 'url'
  *  derive one from. Random rather than the lowest free slot: an id is never
  *  handed out twice, so per-tab state keyed by it (`$browserPages`, the console
  *  buffer) cannot resurface under a later tab if a close ever fails to wipe it. */
-function mintBrowserTabId(): RightRailTabId {
+export function mintBrowserTabId(): RightRailTabId {
   const unique = randomUuid()
 
   return `url:browser-${unique}`
@@ -1056,7 +1056,7 @@ export function isSilentPreviewTabUpdate(): boolean {
 }
 
 /** Run a tab write, `silent` when it is not about the chat on screen. */
-function updateTabs(silent: boolean, write: () => void) {
+export function updateTabs(silent: boolean, write: () => void) {
   silentPreviewTabUpdate = silent
 
   try {

@@ -1,7 +1,7 @@
 name: activity-sidebar
 title: Activity Sidebar
 repo: https://github.com/Zacaria/hermes-activity
-sha: 399c20ca0894d6aa42d065b29ab352a680692760
+sha: 80530c98b9ba6bdce861d4e982e8b073c1b9a4bc
 version: "0.4.2"
 description: "A pane under the Hermes Desktop chat list: conversations of the last 24 hours grouped by status (waiting for you, working, recently finished), with their subagents and linked Kanban cards underneath and model, turn and token counts. Disclosure — reads the active profile's state.db read-only (session titles and metadata, message timestamps), every profile's only after you turn on Include all profiles, plus all Kanban boards and projects.db read-only. From Desktop it reads live status, pending approvals, profile and project names, creates a chat on New chat, opens chats on click and writes a conversation ID to the clipboard on Copy ID. Stores view preferences in plugin storage. No hooks, tools, credentials, telemetry or third-party network calls."
 maintainer: Zacaria
@@ -9,7 +9,7 @@ tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/Zacaria/hermes-activity#readme
-image: https://raw.githubusercontent.com/Zacaria/hermes-activity/399c20ca0894d6aa42d065b29ab352a680692760/docs/banner.png
+image: https://raw.githubusercontent.com/Zacaria/hermes-activity/80530c98b9ba6bdce861d4e982e8b073c1b9a4bc/docs/banner.png
 platforms: [linux, macos]
 capabilities:
   provides_tools: []

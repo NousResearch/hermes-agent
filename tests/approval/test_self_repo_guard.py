@@ -46,11 +46,13 @@ class TestBlocksMutationsInSourceRepo:
             "apply --index patch.diff",
             "apply --stat --apply patch.diff",
             "apply --apply --check patch.diff",
+            "apply --check --app patch.diff",
             "apply -- --stat",
             "am mbox.patch",
             "am --abort",
             "am --skip",
             "am --continue",
+            "am -- --quit",
         ],
     )
     def test_cwd_inside_repo(self, repo, sub):
@@ -110,6 +112,7 @@ class TestBlocksMutationsInSourceRepo:
             "gh repo sync --force",
             "gh repo sync --branch main",
             "gh repo sync -b main --source upstream/repo --force",
+            "gh repo sync -s upstream/repo",
         ],
     )
     def test_github_clients(self, repo, command):
@@ -237,10 +240,13 @@ class TestAllowsSafeCommands:
             "git push fork feature-branch",
             "git apply --check patch.diff",
             "git apply --stat patch.diff",
-            "git apply --numstat --summary patch.diff",
+            "git apply --numstat patch.diff",
+            "git apply --summary patch.diff",
             "git apply --cached patch.diff",
             "git am --show-current-patch",
             "git am --show-current-patch=diff",
+            "git am --show-current-patch=raw",
+            "git am --quit",
             "gh repo sync owner/fork",
             "gh repo sync owner/fork --force --branch main",
             "gh repo sync --source upstream/repo owner/fork",

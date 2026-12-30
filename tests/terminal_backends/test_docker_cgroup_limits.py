@@ -216,3 +216,44 @@ def test_missing_image_under_never_pull_is_asked_again(monkeypatch):
     limits = [[flag in next(c for c in calls if c[1:3] == ["run", "-d"]) for flag in ("--memory", "--storage-opt")]
               for calls in (first, second)]
     assert limits == [[False, False], [True, True]]
+
+
+@pytest.mark.parametrize("pull_notice", ["", "Unable to find image 'acme/cgroup-tools:1' locally\n"])
+def test_image_whose_entrypoint_supplies_sleep_keeps_its_limits(monkeypatch, pull_notice):
+    """The probe bypasses the image's entrypoint. When only that entrypoint puts ``sleep`` on PATH, the
+    probe asks ``bash`` instead, under the same flags, and the sandbox still gets its limits."""
+    def no_sleep(cmd):
+        if "--entrypoint" in cmd and cmd[cmd.index("--entrypoint") + 1] == "sleep":
+            return 127, pull_notice + 'exec: "sleep": executable file not found in $PATH'
+        return 0, ""
+
+    calls = _spawn_with_fake_docker(monkeypatch, no_sleep, extra_args=["--pull=never"])
+
+    first, second = [c for c in calls if c[1:3] == ["run", "--rm"]]
+    at = first.index("--entrypoint") + 1
+    assert second[:at] == first[:at]
+    assert second[at:] == ["bash", "sandbox-img:1", "-p", "-c", ":"]
+    sandbox = next(c for c in calls if c[1:3] == ["run", "-d"])
+    assert {"--cpus", "--memory", "--pids-limit"} <= set(sandbox)
+    assert docker_env._cgroup_limits_ok is True
+
+
+@pytest.mark.platforms("not macos")
+@pytest.mark.parametrize("pull_done, quota_timeout", [(False, 15), (True, 60)])
+def test_quota_probe_does_not_wait_out_a_slow_pull_twice(monkeypatch, pull_done, quota_timeout):
+    """A cgroup probe that timed out on the pull has already held the start up for 60 s."""
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    timeouts = {}
+
+    def _run(cmd, *a, timeout=None, **k):
+        if cmd[1:3] == ["run", "--rm"] or cmd[1] == "create":
+            timeouts[cmd[1]] = timeout
+            if not pull_done:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 0, stdout="overlay2\n" if cmd[1] == "info" else "cid\n", stderr="")
+
+    monkeypatch.setattr(docker_env.subprocess, "run", _run)
+    docker_env.DockerEnvironment(image="img", cpu=1.0, memory=512, disk=1024, task_id="t")
+
+    assert timeouts == {"run": 60, "create": quota_timeout}
+    assert docker_env._storage_opt_ok is (True if pull_done else None)  # a timeout is asked again

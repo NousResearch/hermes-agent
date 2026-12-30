@@ -516,10 +516,13 @@ def _cgroup_limits_available(image: str, *, extra_args: list | None = None, snap
 
     try:
         # ``--entrypoint``: an init image (s6 ``/init``) cannot boot without its capabilities.
-        result = run_capture(
-            [docker_exe, "run", "--rm", *_probe_args(extra_args, snap_compat),
-             "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32", "--entrypoint", "sleep", image, "0"],
-            timeout=60)
+        probe = [docker_exe, "run", "--rm", *_probe_args(extra_args, snap_compat),
+                 "--cpus", "0.5", "--memory", "64m", "--pids-limit", "32", "--entrypoint"]
+        result = run_capture([*probe, "sleep", image, "0"], timeout=60)
+        if result.returncode == 127:  # not found
+            # ``sleep`` may be on PATH only through the image's own entrypoint. ``bash`` is not: every
+            # command runs through ``docker exec ... bash``, which bypasses that entrypoint too.
+            result = run_capture([*probe, "bash", image, "-p", "-c", ":"], timeout=60)
     except Exception as e:
         logger.warning("Cgroup limit probe failed; containers run without "
                        "CPU/memory/PID limits until a probe succeeds: %s", e)
@@ -1332,10 +1335,11 @@ class DockerEnvironment(BaseEnvironment):
                 _storage_opt_ok = False  # storage driver is a host property
                 return False
             # Probe with a real create — the fastest reliable check. From the sandbox image, so nothing else is
-            # pulled; the timeout is the cgroup probe's, for a pull that probe did not finish. The command is for
-            # an image that declares none, which ``create`` refuses.
+            # pulled. An inconclusive cgroup probe may have spent its 60 s on that pull already: do not hold the
+            # start up for as long again. The command is for an image that declares none, which ``create`` refuses.
             probe = run_capture(
-                [docker, "create", *probe_args, "--storage-opt", "size=1m", image, "sleep", "0"], timeout=60)
+                [docker, "create", *probe_args, "--storage-opt", "size=1m", image, "sleep", "0"],
+                timeout=15 if _cgroup_limits_ok is None else 60)
             if probe.returncode == 0:
                 _storage_opt_ok = True
                 if probe.stdout.strip():

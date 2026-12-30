@@ -7,7 +7,6 @@ would arrive nowhere.
 """
 
 import json
-import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -30,7 +29,7 @@ from tui_gateway import server
 SID = operation_rpc.SID
 card_client = operation_rpc.owned  # the fixture: a client that owns the chat, and one that does not
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="loopback HTTP fixtures; Linux lane")
+pytestmark = pytest.mark.platforms("linux")  # loopback HTTP fixtures
 
 
 @pytest.fixture(autouse=True)

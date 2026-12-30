@@ -1,5 +1,5 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -481,6 +481,23 @@ describe('the MCP setup card', () => {
       expect(openExternal).not.toHaveBeenCalled()
       expect(mcpOauth.cancel).toHaveBeenCalledWith('l1')
       expect(screen.getByRole('button', { name: en.connectors.openInBrowser }).hasAttribute('disabled')).toBe(false)
+    })
+
+    it('says why inside the setup form when the server also needs details', async () => {
+      remote(() => {
+        throw Object.assign(new Error('unknown method: connection.sign_in'), { code: -32601 })
+      })
+      const requiredEnv = [{ default: 'workspace', name: 'LINEAR_TEAM', prompt: 'Team', required: true, secret: false }]
+      setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, requiredEnv }] })
+
+      renderTool()
+      fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+      await act(async () => setConnectionRequest({ ...REQUEST, seq: 2, targets: [{ ...row, requiredEnv: [] }] }))
+
+      const form = within(screen.getByRole('dialog'))
+      fireEvent.click(form.getByRole('button', { name: en.connectors.openInBrowser }))
+
+      expect(await form.findByText(en.assistant.mcpSetup.signInGatewayOld)).toBeTruthy()
     })
 
     it('opens the link as it is for a gateway on this device', async () => {

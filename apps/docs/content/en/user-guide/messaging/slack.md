@@ -288,8 +288,8 @@ channel's history.
 
 The Agent manifest also subscribes to `agent_session_stopped`, which makes
 Slack show its native **Stop** button while Hermes is working. Clicking it acts
-like typing `/stop` in that thread: the running turn is interrupted and the
-thread's working status clears. Apps on an older manifest can add the
+like typing `/stop`, for that thread only: the turn running there is interrupted
+and the thread's working status clears. Apps on an older manifest can add the
 `agent_session_stopped` bot event by hand under **Event Subscriptions**.
 
 ### Refreshing slash commands after updates

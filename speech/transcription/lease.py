@@ -60,10 +60,7 @@ def warm_stt_provider(
     # Same name transcription itself resolves (config > default, cloud-only
     # names normalized) so warm-up fills the slot the next request reads.
     model_name = _normalize_local_model(local_cfg.get("model"))
-    hot_before = (
-        transcription_tools._local_model is not None
-        and transcription_tools._local_model_name == model_name
-    )
+    cached_before = transcription_tools._local_model
     started = time.monotonic()
     try:
         model = transcription_tools._get_or_load_local_model(model_name, local_cfg)
@@ -87,7 +84,7 @@ def warm_stt_provider(
         result.update(action="error", error=str(exc))
         return result
     elapsed_ms = int((time.monotonic() - started) * 1000)
-    result.update(warmed=True, action="cached" if hot_before else "loaded", elapsed_ms=elapsed_ms)
+    result.update(warmed=True, action="cached" if model is cached_before else "loaded", elapsed_ms=elapsed_ms)
     logger.info("[STT] warm-up local model '%s': %s in %dms", model_name, result["action"], elapsed_ms)
     return result
 

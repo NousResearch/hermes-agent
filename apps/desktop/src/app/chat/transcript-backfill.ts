@@ -32,6 +32,7 @@ import {
   concatPartsByToolCall,
   heldSubmissionIds,
   isLocalSystemNotice,
+  isPluginNotice,
   toChatMessages
 } from '@/lib/chat-messages'
 import {
@@ -53,8 +54,8 @@ import { durableRowIds, joinBoundaryToolResults } from './transcript-backfill-ov
  * opening user turn, clear the hidden stamp (keeping the content as the
  * display projection) so `toChatMessages` keeps it on screen. Only the
  * FIRST user row with content is unhidden — later hidden rows stay hidden
- * (model scaffolding, muted turns), and an opening row with no content
- * was never a greeting.
+ * (model scaffolding, muted turns), and an opening row with no content or
+ * a plugin's notice was never a greeting.
  */
 export function unhideOpeningUserRows(messages: SessionMessage[]): SessionMessage[] {
   const openingIndex = messages.findIndex(message => message.role === 'user')
@@ -65,7 +66,7 @@ export function unhideOpeningUserRows(messages: SessionMessage[]): SessionMessag
 
   const opening = messages[openingIndex]
 
-  if (opening.display_kind !== 'hidden') {
+  if (opening.display_kind !== 'hidden' || isPluginNotice(opening)) {
     return messages
   }
 

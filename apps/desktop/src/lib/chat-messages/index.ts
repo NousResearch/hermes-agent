@@ -1,7 +1,7 @@
 export { sameAttachmentTurn } from './attachment-turn'
 export { retireSupersededErrorCards } from './error-cards'
 export { hiddenTurnMark, opensHiddenTurn } from './hidden-turn'
-export { isNoticeRow, toChatMessages, userTurnAttachmentRefs } from './hydration'
+export { isNoticeRow, isPluginNotice, toChatMessages, userTurnAttachmentRefs } from './hydration'
 export {
   appendAssistantTextPart,
   appendReasoningPart,

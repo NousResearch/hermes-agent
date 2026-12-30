@@ -829,6 +829,8 @@ export type TimelineDisplayMetadata =
   // backends/clients simply carry no quote.
   | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
   | { reactions: MessageReaction[] }
+  // A plugin's hidden notice (session_rules/machinery_kind.py::PLUGIN_NOTICE_METADATA_KEY).
+  | { plugin_notice: true }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }
 

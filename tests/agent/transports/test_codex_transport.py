@@ -1096,6 +1096,47 @@ class TestCodexBuildKwargs:
             assert "reasoning" not in kw, f"{model} must not receive reasoning"
 
 
+class TestCallerSetToolChoiceSurvives:
+    """A caller (request middleware) may forbid tool calls by setting ``tool_choice``
+    itself. The transport must not overwrite that choice: its own ``"auto"`` default is
+    applied while BUILDING the request, before middleware runs, and the preflight — which
+    rebuilds the payload — must carry the caller's choice to the wire.
+
+    Without this, a middleware that forbids tools would be silently ignored on the
+    Responses transport and the model would keep a working toolset.
+    """
+
+    TOOLS = [{
+        "type": "function",
+        "function": {
+            "name": "terminal",
+            "description": "Run a command",
+            "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
+        },
+    }]
+
+    def test_the_transport_default_does_not_outrank_a_caller_set_tool_choice(self, transport):
+        kw = transport.build_kwargs(
+            model="gpt-5.5", messages=[{"role": "user", "content": "Hi"}], tools=self.TOOLS,
+        )
+        assert kw["tool_choice"] == "auto"  # the transport's own default, applied at build time
+
+        kw["tool_choice"] = "none"  # what request middleware sets
+        wire = transport.preflight_kwargs(kw)
+        assert wire["tool_choice"] == "none"
+
+    def test_the_forbidden_toolset_stays_declared_but_unreachable(self, transport):
+        """The tools stay in the request (the Responses API needs them defined), but the
+        provider is told not to call them — the caller's stop is what reaches the wire."""
+        kw = transport.build_kwargs(
+            model="gpt-5.5", messages=[{"role": "user", "content": "Hi"}], tools=self.TOOLS,
+        )
+        kw["tool_choice"] = "none"
+        wire = transport.preflight_kwargs(kw)
+        assert [tool["name"] for tool in wire["tools"]] == ["terminal"]
+        assert wire["tool_choice"] == "none"
+
+
 class TestResponsesReservedToolAliases:
     """Responses providers may reserve web_search / search_files as function
     names. The transport aliases them on the wire and maps them back."""

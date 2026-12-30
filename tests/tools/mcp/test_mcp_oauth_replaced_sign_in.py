@@ -38,6 +38,7 @@ class _ReplacedSignInServer(_MetadataElsewhereServer):
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.replace, self.host, self.late_answer = None, "mcp.example.com", False
+        self.replace_error: BaseException | None = None
         self.new_refresh_token: str | None = "rt-new"
         self.refreshes: list[tuple[str, str]] = []  # (origin, refresh token) of each refresh
         self.thread = threading.get_ident()
@@ -48,11 +49,24 @@ class _ReplacedSignInServer(_MetadataElsewhereServer):
                     and "/.well-known/" in request.url.path):
                 replace, self.replace = self.replace, None
                 answer = self._handle(request)
-                await asyncio.to_thread(replace)
+                try:
+                    await asyncio.to_thread(replace)
+                except BaseException as exc:
+                    self.replace_error = exc
+                    raise
                 return answer if self.late_answer else self._handle(request)
             return self._handle(request)
 
         return self.httpx2.MockTransport(handle)
+
+    def connect(self, provider=None) -> None:
+        """A provider treats an error in ``replace`` as a failed discovery; the test fails on it here."""
+        try:
+            super().connect(provider)
+        finally:
+            if self.replace_error:
+                raise self.replace_error
+            assert self.replace is None, "no discovery request reached the host"
 
     def _handle(self, request):
         path = request.url.path
@@ -196,7 +210,6 @@ def test_no_file_of_the_new_login_is_written_for_the_old_one(srv, monkeypatch, f
     srv.replace = replace
     with contextlib.suppress(OAuthNonInteractiveError):
         srv.connect(held)
-    assert srv.replace is None  # the new login did take place
     assert [data for name, data in written if name == file] == []
 
 

@@ -473,7 +473,8 @@ def test_cancelled_discovery_starts_over_with_the_next_request(hermes_home, monk
                 return False
             request.cancel()
             await asyncio.wait((request,))
-            return request.cancelled()
+            assert request.cancelled()
+            return True
 
     steps = 1
     while asyncio.run(cancelled_at(steps)):

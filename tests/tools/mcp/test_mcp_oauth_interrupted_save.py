@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
+import traceback
 from itertools import count
 from urllib.parse import urlsplit
 
@@ -63,6 +65,8 @@ def _connect_with_a_stop(srv, provider, monkeypatch, at: int, stop, *, fails: bo
             assert reached
         except OSError:  # metadata that cannot be saved is still used
             assert fails and reached != ["srv.meta.json"]
+        else:
+            assert fails or not reached  # a stop ends the request
     return bool(reached)
 
 
@@ -111,7 +115,9 @@ def test_every_stop_leaves_a_sign_in_the_next_start_can_judge(
         srv.connect(held if same_provider else srv.provider())
         # An older client file that could not be updated still does not say where its client belongs.
         _assert_used_only_at_its_own_server(srv, now, client=not same_provider)
-    assert at > 1  # there was a save to stop at
+    elsewhere = now.rstrip("/") != AS1
+    client = elsewhere and not configured_client and issuer_recorded != "both"
+    assert at - 1 == client + (elsewhere or issuer_recorded == "none") + 1  # the client, the tokens, the metadata
 
 
 @pytest.mark.platforms("posix")  # os.fork
@@ -121,15 +127,22 @@ def test_killed_process_leaves_a_sign_in_the_next_start_can_judge(srv, monkeypat
     for at in count(1):
         srv.storage.restore(before)
         pid = os.fork()
-        if pid == 0:
+        if pid == 0:  # killed at the save, 0 when there is no such save, 1 for anything else
+            code = 1
             try:
-                _connect_with_a_stop(srv, srv.provider(), monkeypatch, at, lambda: os.kill(os.getpid(), signal.SIGKILL))
+                assert not _connect_with_a_stop(
+                    srv, srv.provider(), monkeypatch, at, lambda: os.kill(os.getpid(), signal.SIGKILL))
+                code = 0
+            except BaseException:
+                traceback.print_exc()
+                sys.stderr.flush()
             finally:
-                os._exit(0)
-        status = os.waitpid(pid, 0)[1]
-        if not os.WIFSIGNALED(status):
+                os._exit(code)
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        if code == 0:
             break
+        assert code == -signal.SIGKILL, f"the process failed before save {at}; its traceback is in the captured stderr"
         srv.refreshes, srv.grants, srv.token_posts = [], [], []
         srv.connect(srv.provider())
         _assert_used_only_at_its_own_server(srv, now)
-    assert at > 1
+    assert at - 1 == 3  # the client, the tokens, the metadata

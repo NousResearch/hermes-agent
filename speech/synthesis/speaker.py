@@ -140,13 +140,13 @@ class _SyncSentencePipeline:
         self._stop = stop_event
         self._failed = failed
         self._queue: queue.Queue[Optional[tuple[str, Future]]] = queue.Queue(maxsize=max(1, lookahead))
+        self._consecutive_failures = 0
+        self._gave_up = threading.Event()
+        self._fail_lock = threading.Lock()  # defensive: only the single synth worker touches the streak today
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-sync-synth")
         # Context-bound so playback reads the session profile's voice.output_device.
         self._player = spawn_context_thread(self._drain, name="tts-sync-play")
         self._player.start()
-        self._consecutive_failures = 0
-        self._gave_up = threading.Event()
-        self._fail_lock = threading.Lock()
 
     def speak(self, cleaned: str) -> None:
         """Queue one sentence. Blocks only when the lookahead bound is full."""

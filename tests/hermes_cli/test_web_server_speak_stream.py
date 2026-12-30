@@ -312,15 +312,15 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
 
 
 class _FailNthSentenceStreamer(_FakeStreamer):
-    """Fails like an Edge TTS 1006 drop on the nth request, then speaks the rest."""
+    """Fails like an Edge TTS 1006 drop on the given request number(s), then speaks the rest."""
 
-    def __init__(self, chunks, fail_on: int):
+    def __init__(self, chunks, fail_on):
         super().__init__(chunks)
-        self.fail_on = fail_on
+        self.fail_on = {fail_on} if isinstance(fail_on, int) else set(fail_on)
 
     def stream(self, text):
         self.requests.append(text)
-        if len(self.requests) == self.fail_on:
+        if len(self.requests) in self.fail_on:
             raise RuntimeError("ConnectionClosedBeforeAudio: server closed the connection (1006)")
         yield from self.chunks
 
@@ -377,6 +377,34 @@ def test_one_failed_later_sentence_does_not_silence_the_rest(stream_client, monk
     assert frames[0]["type"] == "start"
     assert frames[-1] == {"type": "end"}
     assert frames.count(b"\x01\x02") == 2
+
+
+def test_failed_sentences_do_not_accumulate_when_they_are_not_consecutive(stream_client, monkeypatch):
+    """A spoken sentence resets the consecutive-failure streak: two occasional 1006 drops in
+    one reply must not stop it the way two in a row would."""
+    streamer = _FailNthSentenceStreamer([b"\x01\x02"], fail_on={2, 4})
+    _patch_provider(monkeypatch, streamer)
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({
+            "text": ("One sentence speaks loudly here. Two sentence dies on the wire. "
+                     "Three sentence speaks loudly here. Four sentence dies on the wire. "
+                     "Five sentence still speaks loudly."),
+            "done": True,
+        }))
+        frames = []
+        while True:
+            message = conn.receive()
+            if message.get("bytes") is not None:
+                frames.append(message["bytes"])
+                continue
+            frames.append(json.loads(message["text"]))
+            if frames[-1].get("type") in {"end", "fallback"}:
+                break
+
+    assert len(streamer.requests) == 5
+    assert frames[-1] == {"type": "end"}
+    assert frames.count(b"\x01\x02") == 3
 
 
 def test_two_consecutive_failures_stop_trying_after_audio_started(stream_client, monkeypatch):

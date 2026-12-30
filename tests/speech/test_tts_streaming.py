@@ -792,7 +792,7 @@ def test_hybrid_done_event_waits_for_prefetch(monkeypatch):
 
 
 def _timed_sync_run(monkeypatch, sentences, *, synth_s=0.12, play_s=0.12,
-                    synth_fail_on=None, stop_after_plays=None):
+                    synth_fail_on=None, synth_envelope_fail_on=None, stop_after_plays=None):
     """Drive stream_tts_to_speaker over the sync path with timed fakes.
 
     Returns (events, stop, done): events is [(kind, sentence, t_start, t_end)]
@@ -806,12 +806,16 @@ def _timed_sync_run(monkeypatch, sentences, *, synth_s=0.12, play_s=0.12,
     lock = threading.Lock()
     stop, done = threading.Event(), threading.Event()
 
+    def _hit(patterns, text):
+        tokens = ([patterns] if isinstance(patterns, str) else list(patterns or ()))
+        return any(token in text for token in tokens)
+
     def fake_synth(text, output_path):
         t0 = time.monotonic() - origin
-        fail_on = ([synth_fail_on] if isinstance(synth_fail_on, str)
-                   else list(synth_fail_on or ()))
-        if any(token in text for token in fail_on):
+        if _hit(synth_fail_on, text):
             raise RuntimeError("synth exploded")
+        if _hit(synth_envelope_fail_on, text):
+            return json.dumps({"success": False, "error": "bad key"})
         time.sleep(synth_s)
         with open(output_path, "wb") as fh:
             fh.write(b"x" * 100)
@@ -881,6 +885,36 @@ def test_sync_pipeline_gives_up_after_two_failures_in_a_row(monkeypatch):
                  "Echo sentence never tried either. "]
     events, _stop, done = _timed_sync_run(monkeypatch, sentences,
                                           synth_fail_on=("Bravo", "Charlie"))
+
+    synths = [e[1].split()[0] for e in events if e[0] == "synth"]
+    plays = [e for e in events if e[0] == "play"]
+    assert synths == ["Alpha"]
+    assert len(plays) == 1
+    assert done.is_set()
+
+
+def test_sync_pipeline_failure_streak_resets_on_success(monkeypatch):
+    """Failures that are not consecutive must not add up to the give-up: a spoken sentence in
+    between resets the streak, so an occasional hiccup does not mute the rest of the reply."""
+    sentences = ["Alpha sentence spoken first. ", "Bravo sentence explodes here. ",
+                 "Charlie sentence spoken next. ", "Delta sentence explodes too. ",
+                 "Echo sentence still plays. "]
+    events, _stop, done = _timed_sync_run(monkeypatch, sentences,
+                                          synth_fail_on=("Bravo", "Delta"))
+
+    synths = [e[1].split()[0] for e in events if e[0] == "synth"]
+    assert synths == ["Alpha", "Charlie", "Echo"]
+    assert done.is_set()
+
+
+def test_sync_pipeline_envelope_failures_count_toward_give_up(monkeypatch):
+    """A failure envelope with no audio (bad key, provider error) counts like an exception:
+    two in a row stop the pipeline instead of grinding through the remaining sentences."""
+    sentences = ["Alpha sentence spoken first. ", "Bravo sentence returns an error. ",
+                 "Charlie sentence returns an error too. ", "Delta sentence never tried. ",
+                 "Echo sentence never tried either. "]
+    events, _stop, done = _timed_sync_run(monkeypatch, sentences,
+                                          synth_envelope_fail_on=("Bravo", "Charlie"))
 
     synths = [e[1].split()[0] for e in events if e[0] == "synth"]
     plays = [e for e in events if e[0] == "play"]

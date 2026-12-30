@@ -565,6 +565,24 @@
       }
     },
     {
+      "name": "connection.sign_in",
+      "summary": "Re-mint an open MCP row's sign-in link so its redirect reaches the asking client.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ConnectionSignInParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ConnectionSignInResult"
+        }
+      }
+    },
+    {
       "name": "connectors.accounts",
       "summary": "The scoped member's hosted connector accounts, optionally filtered by connector slug.",
       "params": [
@@ -16772,6 +16790,100 @@
         ],
         "title": "ConnectionSettleReason",
         "type": "string"
+      },
+      "ConnectionSignInParams": {
+        "additionalProperties": false,
+        "description": "``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and\nrelays the redirect through ``mcp.servers.oauth.callback``; without it the gateway's configured public\naddress receives the redirect.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "owner": {
+            "discriminator": {
+              "mapping": {
+                "account": "#/components/schemas/AccountOwner",
+                "session": "#/components/schemas/SessionOwner"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SessionOwner"
+              },
+              {
+                "$ref": "#/components/schemas/AccountOwner"
+              }
+            ],
+            "title": "Owner"
+          },
+          "op_id": {
+            "title": "Op Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "client_redirect_uri": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Client Redirect Uri"
+          }
+        },
+        "required": [
+          "owner",
+          "op_id",
+          "name"
+        ],
+        "title": "ConnectionSignInParams",
+        "type": "object"
+      },
+      "ConnectionSignInResult": {
+        "additionalProperties": false,
+        "properties": {
+          "connect_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connect Url"
+          },
+          "flow_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Flow Id"
+          }
+        },
+        "title": "ConnectionSignInResult",
+        "type": "object"
       },
       "ConnectionTargetAction": {
         "enum": [
@@ -58247,7 +58359,8 @@
           "ORG_REQUIRED",
           "ORG_ACCESS_DENIED",
           "INVALID_POLICY",
-          "ALIAS_TAKEN"
+          "ALIAS_TAKEN",
+          "NO_PUBLIC_ADDRESS"
         ]
       }
     }

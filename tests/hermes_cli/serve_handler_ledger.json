@@ -7,7 +7,7 @@
   "rpc": {
    "authority": 135,
    "keep-host-wide": 1,
-   "undecided": 184
+   "undecided": 185
   },
   "websocket": {
    "undecided": 10
@@ -468,6 +468,7 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "config.set", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "config.show", "kind": "rpc", "ref": "D3"},
   {"current_path": "authority (session-owned); account-owned: legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connection.respond", "kind": "rpc", "ref": "D3"},
+  {"current_path": "authority (session-owned); account-owned: legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connection.sign_in", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.accounts", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.accounts.remove", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "connectors.accounts.rename", "kind": "rpc", "ref": "D3"},

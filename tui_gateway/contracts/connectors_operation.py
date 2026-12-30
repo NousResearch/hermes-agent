@@ -271,6 +271,26 @@ method("connectors.operation.wake", params=ConnectionOperationParams, result=Con
        doc="The browser leg came back (hermes://connections/done): read the accounts now, not at the next tick.")
 
 
+class ConnectionSignInParams(ConnectionOperationParams):
+    """``name`` is the card's MCP row. With ``client_redirect_uri`` the client listens on its own loopback and
+    relays the redirect through ``mcp.servers.oauth.callback``; without it the gateway's configured public
+    address receives the redirect."""
+
+    name: str
+    client_redirect_uri: str | None = None
+
+
+class ConnectionSignInResult(Result):
+    # Both null when the row moved on without a sign-in; ``connection.update`` carries what happened.
+    connect_url: str | None = None
+    # The OAuth flow id for ``mcp.servers.oauth.poll`` / ``callback``; only the asking client gets it.
+    flow_id: str | None = None
+
+
+method("connection.sign_in", params=ConnectionSignInParams, result=ConnectionSignInResult,
+       doc="Re-mint an open MCP row's sign-in link so its redirect reaches the asking client.")
+
+
 class ConnectionAnswerStatus(WireEnum):
     """What the card says about one row: ``tools/connectors/mcp.py::apply_answer``."""
 

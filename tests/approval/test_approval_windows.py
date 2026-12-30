@@ -669,3 +669,10 @@ class TestWindowsSystemFolderWrites:
         monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: "deny")
         assert approval.check_dangerous_command("cp C:/ProgramData/app/a.log ./a.log", "local")["approved"]
         assert not approval.check_dangerous_command("cp a.log C:/ProgramData/app/a.log", "local")["approved"]
+
+    def test_stored_legacy_tee_key_does_not_approve_the_folder_rule(self):
+        # Entries saved before approvals were keyed by description hold the bare word `tee`.
+        approval.load_permanent({"tee"})
+        assert not approval.is_approved("s", _WIN_TEE)
+        assert approval.is_approved("s", "overwrite system file via tee")
+        assert approval.is_approved("s", "overwrite project env/config via tee")

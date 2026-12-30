@@ -897,6 +897,16 @@ describe('truncateRewoundMessages', () => {
 
     expect(truncateRewoundMessages(messages as never, 13, 1).map(message => message.id)).toEqual(['m0', 'm1'])
   })
+
+  it("leaves a prompt that never reached the owner when the owner's event has already cut the chat", () => {
+    const messages = [
+      ...boundMessages(['first question', 'first answer']),
+      live('unsent question', 'user'),
+      { ...live('', 'assistant'), error: 'offline' }
+    ]
+
+    expect(truncateRewoundMessages(messages as never, 13, 1)).toEqual(messages)
+  })
 })
 
 describe('/steer', () => {

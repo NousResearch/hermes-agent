@@ -265,6 +265,62 @@ def test_revert_surfaces_ls_files_lookup_failure_instead_of_skipping_checkout(cl
     assert (Path(repo) / "a.txt").read_text(encoding="utf-8") == "one\ntwo\nthree\n"
 
 
+def test_revert_from_subdirectory_uses_the_listed_root_path(client, repo):
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / "new.py").write_text("keep", encoding="utf-8")
+    _git(repo, "add", "new.py", "sub/new.py")
+    rows = client.get("/api/git/review/list", params={"path": str(sub), "scope": "uncommitted"}).json()["files"]
+    assert {row["path"] for row in rows} >= {"new.py", "sub/new.py"}
+
+    client.post("/api/git/review/revert", json={"path": str(sub), "file": "new.py"}).raise_for_status()
+
+    assert _staged_names(repo) == ["sub/new.py"]
+    assert not (repo / "new.py").exists()
+    assert (sub / "new.py").read_text(encoding="utf-8") == "keep"
+
+
+def test_revert_restores_both_ends_of_a_staged_rename_and_preserves_recreated_source(client, repo):
+    _git(repo, "checkout", "HEAD", "--", "a.txt")
+    (repo / "new.py").unlink()
+    _git(repo, "mv", "a.txt", "moved.txt")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "one\ntwo\n"
+    assert _staged_names(repo) == []
+
+    # Recreated source keeps its working-tree content.
+    _git(repo, "mv", "a.txt", "moved.txt")
+    (repo / "a.txt").write_text("recreated\n", encoding="utf-8")
+
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": "moved.txt"}).raise_for_status()
+
+    assert not (repo / "moved.txt").exists()
+    assert (repo / "a.txt").read_text(encoding="utf-8") == "recreated\n"
+    assert _staged_names(repo) == []
+
+
+def test_revert_all_refuses_while_merge_or_sequencer_is_in_progress(client, repo):
+    (repo / "incoming.txt").write_text("theirs\n", encoding="utf-8")
+    _git(repo, "add", "incoming.txt")
+    (repo / ".git" / "MERGE_HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+
+    refused = client.post("/api/git/review/revert", json={"path": str(repo), "file": None})
+    assert refused.status_code == 400
+    assert "in progress" in refused.json()["detail"]
+    assert (repo / "incoming.txt").exists()
+
+    (repo / ".git" / "MERGE_HEAD").unlink()
+    (repo / ".git" / "sequencer").mkdir()
+
+    refused_seq = client.post("/api/git/review/revert", json={"path": str(repo), "file": None})
+    assert refused_seq.status_code == 400
+    assert "in progress" in refused_seq.json()["detail"]
+    assert (repo / "incoming.txt").exists()
+
+
 def test_revert_reports_a_git_failure_instead_of_succeeding(client, repo):
     (Path(repo) / ".git" / "index.lock").write_text("", encoding="utf-8")
 

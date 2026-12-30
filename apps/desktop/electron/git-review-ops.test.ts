@@ -1177,6 +1177,60 @@ test('revert removes force-added ignored files while keeping unrelated ignored f
   assert.ok(fs.existsSync(path.join(dir, 'keep.ignored')))
 })
 
+test('revert from a subdirectory uses the listed root path', async () => {
+  const dir = makeRepo()
+  const sub = path.join(dir, 'sub')
+
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(dir, 'new.py'), 'discard')
+  fs.writeFileSync(path.join(sub, 'new.py'), 'keep')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  const { files } = await reviewList(sub, 'uncommitted', null, 'git')
+
+  assert.deepEqual(files.map(file => file.path), ['new.py', 'sub/new.py'])
+  await reviewRevert(sub, 'new.py', 'git')
+  assert.deepEqual(revertStatus(dir), ['A  sub/new.py'])
+  assert.ok(!fs.existsSync(path.join(dir, 'new.py')))
+  assert.equal(fs.readFileSync(path.join(sub, 'new.py'), 'utf8'), 'keep')
+})
+
+test('revert restores both ends of a staged rename without overwriting a recreated source', async () => {
+  const dir = makeRepo()
+
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  await reviewRevert(dir, 'renamed.txt', 'git')
+
+  assert.deepEqual(revertStatus(dir), [])
+  assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'tracked\n')
+
+  // Recreated source: unstage the deletion and remove the destination, but keep the new source content.
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'recreated\n')
+  await reviewRevert(dir, 'renamed.txt', 'git')
+
+  assert.ok(!fs.existsSync(path.join(dir, 'renamed.txt')))
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'recreated\n')
+  assert.deepEqual(revertStatus(dir), [' M tracked.txt'])
+})
+
+test('revert all refuses when a merge or sequencer operation is in progress', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'incoming.txt'), 'theirs\n')
+  execFileSync('git', ['add', 'incoming.txt'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.git', 'MERGE_HEAD'), '0000000000000000000000000000000000000000\n')
+
+  await assert.rejects(reviewRevert(dir, null, 'git'), /in progress/)
+  assert.ok(fs.existsSync(path.join(dir, 'incoming.txt')))
+
+  fs.unlinkSync(path.join(dir, '.git', 'MERGE_HEAD'))
+  fs.mkdirSync(path.join(dir, '.git', 'sequencer'))
+
+  await assert.rejects(reviewRevert(dir, null, 'git'), /in progress/)
+  assert.ok(fs.existsSync(path.join(dir, 'incoming.txt')))
+})
+
 test('revert rejects instead of reporting success when git cannot write the index', async () => {
   const dir = makeRepo()
 

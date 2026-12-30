@@ -9,7 +9,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { isGitEnvKey } from '@simple-git/argv-parser'
-import { simpleGit } from 'simple-git'
+import { type SimpleGit, simpleGit } from 'simple-git'
 
 import {
   NO_DRIVER_DIFF_FLAGS,
@@ -587,14 +587,106 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
   return { ok: true }
 }
 
+const GIT_IN_PROGRESS_MARKERS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']
+
+const topLiteralPathspec = (filePath: string) => `:(top,literal)${filePath}`
+
+async function assertNoGitOperationInProgress(cwd: string, git: SimpleGit): Promise<void> {
+  for (const marker of GIT_IN_PROGRESS_MARKERS) {
+    const raw = (await git.raw(['rev-parse', '--git-path', marker])).trim()
+
+    if (!raw) {
+      continue
+    }
+
+    const full = path.isAbsolute(raw) ? raw : path.resolve(cwd, raw)
+
+    try {
+      await fs.access(full)
+      throw new Error('Cannot revert all changes while a git merge, rebase, cherry-pick, or revert is in progress')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        throw error
+      }
+    }
+  }
+}
+
+function parseStagedRenames(porcelainV2Z: string): Array<{ dest: string; src: string }> {
+  const records = porcelainV2Z.split('\0')
+  const pairs: Array<{ dest: string; src: string }> = []
+
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i]
+
+    if (!rec.startsWith('2 ')) {
+      continue
+    }
+
+    const parts = rec.split(' ')
+    const xy = parts[1] ?? ''
+    const dest = parts.slice(9).join(' ')
+    const src = records[i + 1] ?? ''
+
+    i += 1
+
+    if (xy[0] === 'R' && dest && src) {
+      pairs.push({ dest, src })
+    }
+  }
+
+  return pairs
+}
+
+async function resolveStagedRenamesForRevert(
+  cwd: string,
+  git: SimpleGit,
+  filePath: null | string,
+  stagedBeforeSet: ReadonlySet<string>
+): Promise<Array<{ recreateProtected: boolean; src: string }>> {
+  const raw = await git.raw(['status', '--porcelain=v2', '-z', '--untracked-files=no'])
+  const matched = parseStagedRenames(raw).filter(({ dest }) =>
+    filePath ? dest === filePath : stagedBeforeSet.has(dest)
+  )
+
+  if (matched.length === 0) {
+    return []
+  }
+
+  const top = (await git.raw(['rev-parse', '--show-toplevel'])).trim() || cwd
+  const out: Array<{ recreateProtected: boolean; src: string }> = []
+
+  for (const { dest, src } of matched) {
+    let recreateProtected = false
+
+    if (src.toLowerCase() !== dest.toLowerCase()) {
+      try {
+        await fs.access(path.join(top, src))
+        recreateProtected = true
+      } catch {
+        recreateProtected = false
+      }
+    }
+
+    out.push({ recreateProtected, src })
+  }
+
+  return out
+}
+
 // Discard changes back to the committed state. Destructive — the renderer
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
   const git = gitFor(cwd, requireGit(gitBin))
-  const target = ['--', filePath ? literalPathspec(filePath) : '.']
 
-  const stagedBefore = (await git.raw(['ls-files', '-z', ...target])).split('\0').filter(Boolean)
+  if (!filePath) {
+    await assertNoGitOperationInProgress(cwd, git)
+  }
+
+  const target = ['--', filePath ? topLiteralPathspec(filePath) : '.']
+  const stagedBefore = (await git.raw(['ls-files', '--full-name', '-z', ...target])).split('\0').filter(Boolean)
+  const renames = await resolveStagedRenamesForRevert(cwd, git, filePath, new Set(stagedBefore))
 
   // Unstage first: `checkout` cannot restore a staged new file (it is not in
   // HEAD) and `clean` skips whatever the index holds, so reverting one did
@@ -603,7 +695,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
 
   // Only paths the index now holds (i.e. HEAD has) can be restored; a new file
   // is left for `clean` to remove. Every failure rejects so the pane can toast.
-  const trackedAfter = (await git.raw(['ls-files', '-z', ...target])).split('\0').filter(Boolean)
+  const trackedAfter = (await git.raw(['ls-files', '--full-name', '-z', ...target])).split('\0').filter(Boolean)
 
   if (trackedAfter.length > 0) {
     await git.raw(['checkout', 'HEAD', ...target])
@@ -618,7 +710,20 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   const stagedAdditions = stagedBefore.filter(entry => !trackedSet.has(entry))
 
   if (stagedAdditions.length > 0) {
-    await git.raw(['clean', '-fdx', '--', ...stagedAdditions.map(literalPathspec)])
+    await git.raw(['clean', '-fdx', '--', ...stagedAdditions.map(topLiteralPathspec)])
+  }
+
+  // Restore the source end of any staged rename pair so reverting the renamed
+  // destination never leaves the original staged as deleted. Keep any source
+  // file the user already recreated on disk untouched in the working tree.
+  for (const { recreateProtected, src } of renames) {
+    const srcSpec = topLiteralPathspec(src)
+
+    await git.raw(['reset', '-q', 'HEAD', '--', srcSpec])
+
+    if (!recreateProtected) {
+      await git.raw(['checkout', 'HEAD', '--', srcSpec])
+    }
   }
 
   return { ok: true }

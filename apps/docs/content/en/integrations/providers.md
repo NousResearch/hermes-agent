@@ -1504,7 +1504,7 @@ providers:
 
 To use one tier for every request instead, set `extra_body: {service_tier: ...}` on the provider. That value wins on every request, so `/fast` is not offered there even if you also declare `service_tiers`.
 
-The declaration covers that model on that endpoint only. If two entries share a URL and Hermes cannot tell which one a chat uses, it offers only the tiers both declare. Endpoints that use the Anthropic Messages format cannot carry the field, so a declaration there has no effect. The legacy `custom_providers` form works the same way.
+The declaration covers that model on that endpoint only. If two entries share a URL and Hermes cannot tell which one a chat uses, it offers only the tiers both declare; an entry that does not declare any for the model counts as offering none. Endpoints that use the Anthropic Messages format cannot carry the field, so a declaration there has no effect. The legacy `custom_providers` form works the same way.
 
 A `model_overrides` entry that only corrects metadata (for example `context_window`) for a model the catalog does not know leaves vision and reasoning capability and the output-token limit **unknown** — `vision_analyze`, `video_analyze` and the reasoning-effort picker stay available. Only an explicit `supports_vision: false` / `supports_reasoning: false` in the override marks the model as text-only or non-reasoning.
 

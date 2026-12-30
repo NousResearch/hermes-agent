@@ -88,20 +88,49 @@ def test_a_tier_fixed_in_extra_body_leaves_no_choice_to_offer():
     assert _resolve("ultrafast") == ULTRAFAST
 
 
-def test_two_accounts_on_one_endpoint_keep_their_own_tiers():
-    _config(
-        "providers:\n"
-        f"  paid:\n    base_url: {HUB}\n    models:\n      {MODEL}:\n        service_tiers: [fast]\n"
-        f"  basic:\n    base_url: {HUB}\n    models:\n      {MODEL}: {{}}\n")
-    assert _resolve(provider="custom:paid") == FAST
-    assert _resolve(provider="custom:basic") is None
-    # The runtime name does not say which account answers, so the paid tier is not assumed.
-    assert _resolve(provider="custom") is None
+# Every way the second account can leave the model undeclared; it can still serve the model in each.
+@pytest.mark.parametrize("basic", [
+    f"    models:\n      {MODEL}: {{}}\n", f"    models:\n      {MODEL}:\n", f"    models:\n      {MODEL}: null\n",
+    f"    models:\n      {MODEL}: true\n", f"    models: [{MODEL}]\n", f"    model: {MODEL}\n",
+    "    models:\n      house-model: {}\n", "",
+], ids=["empty", "blank", "null", "scalar", "list", "default-only", "other-model", "no-models"])
+def test_two_accounts_on_one_endpoint_keep_their_own_tiers(basic):
+    paid = f"  paid:\n    base_url: {HUB}\n    models:\n      {MODEL}:\n        service_tiers: [fast, ultrafast]\n"
+    other = f"  basic:\n    base_url: {HUB}\n{basic}"
+    for blocks in (paid + other, other + paid):
+        _config("providers:\n" + blocks)
+        assert _resolve(provider="custom:paid") == FAST
+        # The runtime name does not say which account answers, so the paid tier is not assumed.
+        for provider in ("custom:basic", "custom"):
+            assert _resolve("priority", provider=provider) is None
+            assert _resolve("ultrafast", provider=provider) is None
+
+
+def test_an_unnamed_route_gets_only_the_tiers_both_accounts_declare():
+    _config("providers:\n" + "".join(
+        f"  {name}:\n    base_url: {HUB}\n    models:\n      {MODEL}:\n        service_tiers: {tiers}\n"
+        for name, tiers in (("paid", "[fast, ultrafast]"), ("basic", "[fast]"))))
+    assert _resolve("priority") == FAST
+    assert _resolve("ultrafast") is None
+    assert _resolve("ultrafast", provider="custom:paid") == ULTRAFAST
 
 
 def test_the_legacy_list_form_declares_tiers_too():
     _config(f"custom_providers:\n- name: hub\n  base_url: {HUB}\n  models:\n    {MODEL}:\n      service_tiers: [fast]\n")
     assert _resolve() == FAST
+
+
+def test_legacy_rows_that_split_one_account_by_model_are_one_account():
+    row = f"- name: hub\n  base_url: {HUB}\n  api_key: synthetic-a\n"
+    declaring = row + f"  model: {MODEL}\n  models:\n    {MODEL}:\n      service_tiers: [fast]\n"
+    _config("custom_providers:\n" + row + "  model: house-model\n" + declaring)
+    assert _resolve() == _resolve(provider="custom:hub") == FAST
+    # A row that lists the model without declaring a tier still counts, even within one account.
+    _config("custom_providers:\n" + row + f"  model: {MODEL}\n  models:\n    {MODEL}:\n" + declaring.replace(f"  model: {MODEL}\n", "  model: house-model\n"))
+    assert _resolve() is None
+    # The same name with another key is another account.
+    _config("custom_providers:\n" + row.replace("synthetic-a", "synthetic-b") + "  model: house-model\n" + declaring)
+    assert _resolve() is None
 
 
 def test_built_in_routes_are_unchanged_by_someone_elses_declaration():

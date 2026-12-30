@@ -2,7 +2,13 @@ import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { $composerDraftOwner, draftChatKey, draftProjectSettled, mainDraftOwnerKey } from '@/store/portal-project-draft'
 import { $pendingPortalProjectForNewChat, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { resolveNewSessionCwd } from '@/store/projects'
-import { $freshDraftKey, setCurrentCwd, setCurrentCwdExplicit, setCurrentCwdTransient, setNewChatWorkspaceTarget } from '@/store/session'
+import {
+  $freshDraftKey,
+  setCurrentCwd,
+  setCurrentCwdExplicit,
+  setCurrentCwdTransient,
+  setNewChatWorkspaceTarget
+} from '@/store/session'
 
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
 

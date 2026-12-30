@@ -205,3 +205,19 @@ it('drops an older chat the moment it is deleted here', async () => {
   $removedSessionIds.set(new Set(['c35']))
   expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
 })
+
+it('reaches the chat an archived one moved into the recent window when it looks further', async () => {
+  const served = gateway(31)
+
+  await refreshAllItems()
+  expect(files(recent())).not.toContain('/work/c30-v1.md')
+
+  // Archived in the sidebar: the gateway's list closes up, so chat 31 is now the last of the first page.
+  served.chats.splice(3, 1)
+  $removedSessionIds.set(new Set(['c3']))
+  await loadOlderItems()
+
+  const reached = [...recent(), ...Object.values(history()!.chats)]
+  expect(new Set(files(reached))).toEqual(new Set(served.chats.map(chat => `/work/${chat.id}-v1.md`)))
+  expect(history()!.complete).toBe(true)
+})

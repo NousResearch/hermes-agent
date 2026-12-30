@@ -38,7 +38,8 @@ export interface ItemHistoryView {
 }
 
 /** The active owner's item index, painted from what is kept and checked again on open and on focus
- *  when it is older than {@link STALE_AFTER_MS}. */
+ *  when it is older than {@link STALE_AFTER_MS}, or when this window has not listed the chats yet: what is kept
+ *  does not say how many there are. */
 export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } = {}): ItemIndexView {
   const owner = ownerKeyOf(useStore($activeConnectionId))
   const index = useStore($itemIndex)[owner] ?? peekOwnerIndex(owner)
@@ -52,9 +53,10 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
     }
 
     const refreshIfStale = () => {
-      const checkedAt = ownerIndex(owner).snapshot.checkedAt
+      const { listed, snapshot } = ownerIndex(owner)
+      const { checkedAt } = snapshot
 
-      if (checkedAt === null || Date.now() - checkedAt > STALE_AFTER_MS) {
+      if (listed === undefined || checkedAt === null || Date.now() - checkedAt > STALE_AFTER_MS) {
         void refreshAllItems()
       }
     }
@@ -71,6 +73,12 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
     [index.snapshot, older.chats]
   )
 
+  // Until this window has listed the chats, a full recent window is taken to have older ones behind it.
+  const olderExist =
+    index.listed === undefined
+      ? Object.keys(index.snapshot.chats).length >= INDEXED_CHAT_WINDOW
+      : (index.listed ?? 0) > INDEXED_CHAT_WINDOW
+
   const items = useMemo(() => ownerItems(snapshot), [snapshot])
   const refresh = useCallback(() => refreshAllItems(), [])
   const loadOlder = useCallback(() => loadOlderItems(), [])
@@ -84,7 +92,7 @@ export function useItemIndex({ autoRefresh = true }: { autoRefresh?: boolean } =
     refresh,
     history: {
       chats: Object.keys(snapshot.chats).length,
-      more: older.pages > 0 ? !older.complete : (index.listed ?? 0) > INDEXED_CHAT_WINDOW,
+      more: older.pages > 0 ? !older.complete : olderExist,
       loading: older.loading,
       progress: older.progress,
       failed: Boolean(older.error),

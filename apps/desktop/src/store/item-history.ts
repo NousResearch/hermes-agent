@@ -182,6 +182,21 @@ async function run(owner: string, pages: number, further: boolean): Promise<void
   patch(owner, { error: null, failures: [], loading: true, progress: null })
 
   try {
+    if (further) {
+      // The recent window closes up when a chat is archived or deleted, and the chat that moved into it is on no
+      // older page: bring the window up to date first, or stop here when it cannot be.
+      await refreshItemIndex()
+      const { error } = ownerIndex(owner)
+
+      if (activeItemIndexOwner() !== owner) {
+        return
+      }
+
+      if (error) {
+        throw error
+      }
+    }
+
     const listed = await listOlder(owner, pages, further)
 
     if (activeItemIndexOwner() !== owner) {
@@ -223,7 +238,7 @@ function start(owner: string, pages: number, further = false): Promise<void> {
   return next
 }
 
-/** Look through the next page of older chats. A page that failed is asked for again, not skipped. */
+/** Check the recent chats again, then look through the next page of older ones. A page that failed is asked for again, not skipped. */
 export function loadOlderItems(): Promise<void> {
   const owner = activeItemIndexOwner()
 

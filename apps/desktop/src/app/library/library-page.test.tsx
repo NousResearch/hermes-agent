@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { _resetItemHistoryForTests } from '@/store/item-history'
-import { _resetItemIndexForTests } from '@/store/item-index'
+import { _resetItemIndexForTests, persistOwner } from '@/store/item-index'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -436,4 +436,31 @@ it('finds an item of an older chat once Search older chats has looked there', as
   expect(await screen.findByRole('button', { name: 'attic.pdf' })).toBeTruthy()
   expect(await screen.findByText('Showing items from all 31 chats')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Search older chats' })).toBeNull()
+})
+
+it('still offers older chats after a reload that paints a list checked moments ago', async () => {
+  listAllProfileSessions.mockResolvedValue({
+    sessions: Array.from({ length: 30 }, (_, index) => ({
+      id: `recent${index}`,
+      title: `recent${index}`,
+      profile: 'design',
+      last_active: 1000 - index,
+      message_count: 2
+    })),
+    total: 31
+  })
+  mount()
+  await screen.findByText('Showing items from 30 chats')
+
+  persistOwner('local')
+  cleanup()
+  _resetItemIndexForTests()
+  _resetItemHistoryForTests()
+  listAllProfileSessions.mockClear()
+  mount()
+
+  expect(await screen.findByRole('button', { name: 'Search older chats' })).toBeTruthy()
+  // The kept list has no total, so the reload asks for one however fresh the list is.
+  await waitFor(() => expect(listAllProfileSessions).toHaveBeenCalled())
+  expect(await screen.findByText('Showing items from 30 chats')).toBeTruthy()
 })

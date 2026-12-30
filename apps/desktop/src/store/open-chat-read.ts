@@ -9,6 +9,7 @@ import { computed } from 'nanostores'
 
 import { $routeOverlayOpen, $workspaceIsPage, routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { isPaneVisible } from '@/components/pane-shell/tree/store'
+import type { SessionInfo } from '@/types/hermes'
 
 import { mainChatShowing, visibleChatStores } from './presence-view'
 import {
@@ -23,7 +24,7 @@ import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { $resumeVisit } from './session-resume-visit'
 import { $workingSessionIds } from './session-states'
 import { isFocusedChat, isOwnedByOpenedChat } from './session-unread'
-import { $hiddenChatRows, $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
+import { $hiddenChatRows, $listedRows, clearUnreadOnOpen, hasUnreadRow, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
 import { isBrowserWindow, isHudWindow, isSecondaryWindow } from './windows'
 
 /** Chats opened while something covered them or the window was away: read once their transcript shows. */
@@ -94,12 +95,21 @@ function readChatsInView(): void {
     const showing = transcriptShowing(id)
 
     // Left before it was ever shown: never read here.
-    if (showing || (id !== focused && id !== $selectedStoredSessionId.get())) {
+    if (id !== focused && id !== $selectedStoredSessionId.get()) {
       opened.delete(id)
     }
 
-    if (showing) {
-      void clearUnreadOnOpen(id, row => isOwnedByOpenedChat(row, id, openedRoute(id)))
+    if (!showing) {
+      continue
+    }
+
+    const owned = (row: SessionInfo) => isOwnedByOpenedChat(row, id, openedRoute(id))
+
+    // A restored chat can show before its roster or list row arrives: keep it pending so that first
+    // row still records the read (deleting it now left only the zero-watermark-blind path).
+    if (hasUnreadRow(id, owned)) {
+      opened.delete(id)
+      void clearUnreadOnOpen(id, owned)
     }
   }
 

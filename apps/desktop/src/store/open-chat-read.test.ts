@@ -318,6 +318,40 @@ describe('the chat on screen stays read for the other devices', () => {
     expect(patch.mock.calls).toEqual([[id, false, ops]])
   })
 
+  it("records a bot chat's read when its roster row arrives after the chat opened", () => {
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(writes()).toEqual([])
+
+    setHiddenChatReadRows('bots', [botChat({ lastReadAt: 0, unread: true })])
+    expect(patch.mock.calls).toEqual([[id, false, ops]])
+  })
+
+  it("reads a bot chat only on the gateway it was opened on when two share its id and profile", () => {
+    const twin = { connectionId: 'remote-b', profile: 'ops' }
+    setHiddenChatReadRows('bots', [
+      botChat({ connectionId: twin.connectionId, lastReadAt: 0, unread: true }),
+      botChat({ lastReadAt: 0, unread: true })
+    ])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(patch.mock.calls).toEqual([[id, false, ops]])
+  })
+
+  it("keeps a focused bot chat's reply read on its own gateway when a copied install shares the id", () => {
+    const twin = { connectionId: 'remote-b', profile: 'ops' }
+    setHiddenChatReadRows('bots', [botChat({ connectionId: twin.connectionId }), botChat()])
+    requestSessionResume(id, ops)
+    setSelectedStoredSessionId(id)
+    expect(writes()).toEqual([])
+
+    setHiddenChatReadRows('bots', [
+      botChat({ connectionId: twin.connectionId, messageCount: 4, unread: true }),
+      botChat({ messageCount: 4, unread: true })
+    ])
+    expect(patch.mock.calls).toEqual([[id, false, ops]])
+  })
+
   it("moves a bot chat's watermark once per reply while it is on screen", () => {
     setHiddenChatReadRows('bots', [botChat()])
     requestSessionResume(id, ops)

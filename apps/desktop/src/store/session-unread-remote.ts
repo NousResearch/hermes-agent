@@ -199,6 +199,12 @@ export async function markSessionUnread(target: string | SessionInfo, unread: bo
   }
 }
 
+/** Whether a row exists for *storedId* (and *owned*): an open that arrives before the first roster page
+ *  waits for one instead of dropping its read. */
+export function hasUnreadRow(storedId: string, owned?: (row: SessionInfo) => boolean): boolean {
+  return rowFor(storedId, owned) !== undefined
+}
+
 /** A chat no device has opened yet has no watermark, so the gateway cannot tell the others it was read
  *  (#171466). Messaging chats stay untracked: they are read on their own platform. */
 const neverTracked = (row: SessionInfo) => row.last_read_at === null && !isMessagingSource(row.source)

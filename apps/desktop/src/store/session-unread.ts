@@ -9,6 +9,7 @@ import { readKey } from '@/lib/storage'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import type { SessionInfo } from '@/types/hermes'
 
+import { $focusedAgentOwner } from './focused-agent'
 import { $projectTree } from './project-tree'
 import {
   $cronSessions,
@@ -184,17 +185,47 @@ const onScreenIds = (): string[] =>
 
 const isOnScreen = (row: SessionInfo, ids: readonly string[]): boolean => ids.some(id => isSelected(row, id))
 
-/** The focused tab's own owner profile, when *id* is that tab and it names one: a same-id
- *  session in another profile must not be acked in its place. */
-function focusedTileOwner(id: string): null | string {
+/** The focused tab's own owner route (connection and profile), when *id* is that tab and it names one: a
+ *  same-id session in another profile or on another gateway must not be acked in its place. */
+function focusedTileOwnerRoute(id: string): null | { connectionId?: string; profile: string } {
   if (!$focusedSessionIsTile.get() || $focusedStoredSessionId.get() !== id) {
     return null
   }
 
   const tile = $sessionTiles.get().find(t => t.storedSessionId === id)
-  const owner = (tile?.ownerRoute?.targetProfile || tile?.ownerRoute?.profile || tile?.ownerProfile || '').trim()
+  const profile = (tile?.ownerRoute?.targetProfile || tile?.ownerRoute?.profile || tile?.ownerProfile || '').trim()
 
-  return owner ? normalizeProfileKey(owner) : null
+  if (!profile) {
+    return null
+  }
+
+  const connectionId = (tile?.ownerRoute?.connectionId ?? '').trim()
+
+  return connectionId ? { connectionId, profile } : { profile }
+}
+
+/** The focused tab's own owner profile, when *id* is that tab and it names one: a same-id
+ *  session in another profile must not be acked in its place. */
+function focusedTileOwner(id: string): null | string {
+  const owner = focusedTileOwnerRoute(id)
+
+  return owner ? normalizeProfileKey(owner.profile) : null
+}
+
+/** Whether *row* belongs to *owner*: the profile matches, and when the owner and the row both name a
+ *  connection (a copied install shares ids and profiles across gateways) they are the same gateway. */
+function rowHasOwner(
+  row: SessionInfo,
+  owner: { connectionId?: string; profile: string; targetProfile?: string }
+): boolean {
+  if (normalizeProfileKey(owner.targetProfile || owner.profile) !== profileKeyForRow(row)) {
+    return false
+  }
+
+  const wanted = (owner.connectionId ?? '').trim()
+  const actual = (row.connection_id ?? '').trim()
+
+  return !wanted || !actual || wanted === actual
 }
 
 /** The persistence bucket a row belongs to — its OWN profile, never the live
@@ -1178,22 +1209,35 @@ function rehydrateFromDiskOnce(): void {
  *  tab names its own owner. Main's is *route*, else its recorded routes: when those disagree, nothing says
  *  whose chat it is and none is read. With no route at all, any row of that id may be the opened one. */
 export function isOwnedByOpenedChat(row: SessionInfo, id: string, route?: null | SessionOwnerRoute): boolean {
-  const tile = focusedTileOwner(id)
+  const tile = focusedTileOwnerRoute(id)
   const routes = route ? [route] : getSessionOwnerHints(id)
-  const owners = tile ? [tile] : routes.map(owner => normalizeProfileKey(owner.targetProfile || owner.profile))
+  const owners = tile ? [tile] : routes
 
-  return owners.every(owner => owner === profileKeyForRow(row))
+  return owners.every(owner => rowHasOwner(row, owner))
 }
 
-/** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */
+/** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile and
+ *  gateway. */
 export function isFocusedChat(row: SessionInfo): boolean {
   const id = $focusedStoredSessionId.get()
 
-  return (
-    Boolean(id) &&
-    isSelected(row, id) &&
-    profileKeyForRow(row) === (focusedTileOwner(id!) ?? resolveSelectedOwnerProfile(id!))
-  )
+  if (!id || !isSelected(row, id)) {
+    return false
+  }
+
+  const tile = focusedTileOwnerRoute(id)
+
+  if (tile) {
+    return rowHasOwner(row, tile)
+  }
+
+  const owner = $focusedAgentOwner.get()
+
+  if (owner) {
+    return rowHasOwner(row, owner)
+  }
+
+  return profileKeyForRow(row) === resolveSelectedOwnerProfile(id)
 }
 
 function onListChange(): void {

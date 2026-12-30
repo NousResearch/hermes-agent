@@ -1522,10 +1522,10 @@ export function PreviewPane({
 
         {webSurface && (
           <PreviewBrowserToolbar
+            {...pagePrompts.bar}
             annotateMode={annotate.mode}
             canGoBack={history.back}
             canGoForward={history.forward}
-            capture={pagePrompts.permission}
             commentCount={annotate.stack.pins.length}
             consoleOpen={consoleOpen}
             devToolsOpen={devtoolsOpen}
@@ -1549,7 +1549,6 @@ export function PreviewPane({
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
             pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
-            signInUrl={pagePrompts.signIn.open?.request.address}
             tabId={tabId}
             url={currentUrl}
             zoom={pageZoom}

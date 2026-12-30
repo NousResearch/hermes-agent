@@ -6,7 +6,11 @@ import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 
 /** Everything the page in `webviewRef` can ask the user for. */
 export function usePreviewPagePrompts(webviewRef: RefObject<null | OffscreenGuest>, tabId?: string) {
-  return { permission: usePreviewPermission(webviewRef, tabId), signIn: usePreviewSignIn(webviewRef) }
+  const permission = usePreviewPermission(webviewRef, tabId)
+  const signIn = usePreviewSignIn(webviewRef)
+
+  // `bar` is what the browser bar shows of them.
+  return { bar: { capture: permission, signInUrl: signIn.open?.request.address }, permission, signIn }
 }
 
 /** The sign-in prompt lies on top: it may cover a page that is on its way out. */

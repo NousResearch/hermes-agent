@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { adoptPinnedSession, dropPinnedSession, pinSession, setPinnedSessionOrder, unpinSession } from './layout'
-import { $pinnedOrder, inPinnedOrder, inPinnedOrderIds, rememberPinnedOrder } from './pinned-order'
+import { $pinnedOrder, inPinnedOrder, inPinnedOrderIds, placePinnedChat, rememberPinnedOrder } from './pinned-order'
 import { $pinnedSessionIds } from './pinned-sessions'
 
 const KEY = 'hermes.desktop.pinnedOrder.v1'
@@ -48,6 +48,24 @@ describe('the order of pinned chats', () => {
     pinSession('a')
 
     expect(inPinnedOrderIds($pinnedSessionIds.get())).toEqual(['b', 'a'])
+  })
+
+  it('takes over the order saved for every gateway, not only the one on screen', () => {
+    localStorage.setItem('hermes.desktop.pinnedSessions.connection.vps', JSON.stringify(['vps-b', 'vps-a']))
+    $pinnedSessionIds.set(['here2', 'here1'])
+    // First sight after the update: this gateway's list, then the rows on screen by recent activity.
+    rememberPinnedOrder(['here2', 'here1', 'vps-a', 'vps-b'])
+    localStorage.removeItem('hermes.desktop.pinnedSessions.connection.vps')
+
+    expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual(['here2', 'here1', 'vps-b', 'vps-a'])
+  })
+
+  it('puts a compressed chat last when it is pinned again, whatever id its old slot is under', () => {
+    rememberPinnedOrder(['older-id', 'b', 'root'])
+    placePinnedChat('root', undefined, ['tip', 'older-id'])
+    const chat = { _lineage_ids: ['older-id', 'tip'], _lineage_root_id: 'root', id: 'tip' }
+
+    expect(inPinnedOrder([chat, { id: 'b' }], $pinnedOrder.get()).map(row => row.id)).toEqual(['b', 'tip'])
   })
 
   it('adds to the order another window saved instead of writing its own older copy back', () => {

@@ -383,8 +383,12 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 errors.append(f"{op.new_path}: {dst_taken}")
             elif not src_err:  # only a cleanly-validated move updates the overlay
                 src_key, new_key = _overlay_key(op.file_path, file_ops), _overlay_key(op.new_path, file_ops)
+                source = _host_path(op.file_path, file_ops)
+                if source and src_key not in pending_content and (reason := native.move_source_refusal(source)):
+                    errors.append(reason)
+                    continue
                 if src_key in moved_from or src_key not in pending_content:
-                    moved_from[new_key] = [*moved_from.pop(src_key, []), _host_path(op.file_path, file_ops)]
+                    moved_from[new_key] = [*moved_from.pop(src_key, []), source]
                 pending_content[new_key] = src_content if src_content is not None else ""
                 _remove(op.file_path, op.new_path)
         elif op.operation == OperationType.ADD:

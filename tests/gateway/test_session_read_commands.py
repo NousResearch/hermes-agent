@@ -48,7 +48,7 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
-    out = {}
+    out, hints = {}, {}
 
     async def probe(desc):
         async with websocket(home, desc) as ws:
@@ -73,7 +73,9 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
                 except TimeoutError:
                     # Name the command: an unnamed 20 s rpc timeout under load carried no evidence.
                     raise AssertionError(f'slash.exec {command!r} did not answer within the rpc bound') from None
-                out[command] = reply.get('result', {}).get('output') or reply.get('error', {}).get('message')
+                error = reply.get('error') or {}
+                out[command] = reply.get('result', {}).get('output') or error.get('message')
+                hints[command] = (error.get('data') or {}).get('detail')
             dispatched = await rpc(ws, 'command.dispatch', session_id=sid, name='profile', arg='')
             out['dispatch profile'] = dispatched['result']['output']
     try:
@@ -95,7 +97,13 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
     # Review queues and boards, read-only views.
     assert 'No pending memory writes' in out['memory'], out['memory']
     assert out['kanban list'] == '(no matching tasks)', out['kanban list']
+    # /suggestions runs only its bare read here: the answer names where the write forms run
+    # rather than recommending the forms this session refuses, and a write form says so.
     assert 'No suggested automations' in out['suggestions'], out['suggestions']
+    assert '/suggestions catalog' not in out['suggestions'], out['suggestions']
+    assert '/suggestions accept' not in out['suggestions'], out['suggestions']
+    assert 'messaging chat' in out['suggestions'], out['suggestions']
+    assert 'messaging chat' in (hints['suggestions catalog'] or ''), hints['suggestions catalog']
     assert str(home / 'skill-bundles') in out['bundles'], out['bundles']
     # Reports with no messaging handler: the classic CLI's text for this session's toolsets.
     assert '(*) todo ' in out['toolsets'] and '    web ' in out['toolsets'], out['toolsets']

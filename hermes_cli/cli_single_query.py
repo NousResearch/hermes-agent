@@ -19,6 +19,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from utils.text import terminal_text
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("cli")
 
@@ -69,7 +71,7 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
 
     from hermes_cli import kanban_db as _kb
     from hermes_cli import kanban_db_connect as _kbc
-    from hermes_cli.goals import DEFAULT_MAX_TURNS as _DEF_TURNS, run_kanban_goal_loop as _run_loop
+    from hermes_cli.goals import DEFAULT_MAX_TURNS as _DEF_TURNS, judge_on_agent_route, run_kanban_goal_loop as _run_loop
 
     # Goal text = title + body (the acceptance criteria the judge evaluates against).
     with _kbc.connect_closing() as conn:
@@ -92,7 +94,7 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
         report_undelivered_steers(_steers)
         resp = result.get("final_response", "") if isinstance(result, dict) else str(result)
         if resp:
-            print(resp)
+            print(terminal_text(resp))
         # Carry failed/failure_reason so run_kanban_goal_loop can stop on a failed
         # worker turn instead of grinding out empty continuation turns (#91264).
         return {
@@ -114,6 +116,7 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
         task_status_fn=_task_status, block_fn=_block,
         max_turns=task.goal_max_turns or _DEF_TURNS, first_response=first_response or "",
         log=log or (lambda m: logger.info("%s", m)),
+        judge_scope=lambda: judge_on_agent_route(cli.agent),  # the worker's route, re-read per verdict
     )
 
 
@@ -327,7 +330,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     ):
         print(t("gateway.model.error_prefix", error=result["error"]), file=sys.stderr)
     elif response:
-        print(response)
+        print(terminal_text(response))
 
     # ONE exit-code decision point for this driver, shared with the non-quiet one-shot
     # path via _single_query_exit_code: a quota/billing wall keeps the EX_TEMPFAIL
@@ -515,6 +518,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
             len(seeded_query or ""), len(seeded_images),
         )
         cli._seeded_first_message = _SeededQueryMessage(seeded_query, seeded_images)
+        from hermes_cli.cli_typeahead import keep_as_draft
+        keep_as_draft()  # that message's turn is running when the prompt appears
         return cli.run()
     cli._single_query_mode = True  # agent waits the full MCP cold-start before its only tool snapshot
     # No PluginManager._cli_ref (#67597): the turn's plugin tools run in the gateway, and this process

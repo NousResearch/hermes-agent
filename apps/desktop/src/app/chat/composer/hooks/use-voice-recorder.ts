@@ -17,6 +17,7 @@ import type { VoiceActivityState, VoiceStatus } from '../types'
 import { useMicRecorder } from './use-mic-recorder'
 
 interface VoiceRecorderOptions {
+  onDictationChange?: (active: boolean) => void
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   focusInput: () => void
   onTranscript: (text: string) => void
@@ -47,6 +48,7 @@ interface Dictation {
 }
 
 export function useVoiceRecorder({
+  onDictationChange,
   onTranscribeAudio,
   focusInput,
   onTranscript,
@@ -225,6 +227,7 @@ export function useVoiceRecorder({
   // shared model resident regardless.
   const finish = (dictation: Dictation) => {
     dictationRef.current = null
+    onDictationChange?.(false)
     setPartial('')
     void dictation.live?.().then(session => session?.cancel())
     void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
@@ -246,6 +249,7 @@ export function useVoiceRecorder({
     const stream = liveStream(owner, () => dictationRef.current === dictation)
     dictation = { live: stream.session, liveComplete: stream.complete, owner, warmup: Promise.resolve() }
     dictationRef.current = dictation
+    onDictationChange?.(true)
 
     try {
       const ownerCap = readOwnerCap(owner)
@@ -372,16 +376,13 @@ export function useVoiceRecorder({
   const cancel = () => {
     clearTimers()
     const dictation = dictationRef.current
-    dictationRef.current = null
-    setPartial('')
     setVoiceStatus('idle')
     // Synchronous teardown: the next dictation must not race the old MediaRecorder's onstop
     // ("Capture already started" AbortError on a quick re-click).
     handle.cancel()
 
     if (dictation) {
-      void dictation.live?.().then(session => session?.cancel())
-      void syncSttLease(VOICE_INPUT_LEASE, false, dictation.owner)
+      finish(dictation)
     }
   }
 
@@ -396,7 +397,18 @@ export function useVoiceRecorder({
 
   /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
    *  take's transcript is in the draft, or at once when nothing is being dictated. Never sends. */
-  const finishDictation = (): Promise<void> => stop(false, true)
+  const finishDictation = (superseded = false): Promise<void> => {
+    // A different composer already owns voice. Retire a pending open now, before
+    // it can publish `recording` and reclaim the mic. An open take still goes
+    // to its original draft, as does a same-composer handoff to Talk.
+    if (superseded && dictationRef.current?.opening) {
+      cancel()
+
+      return Promise.resolve()
+    }
+
+    return stop(false, true)
+  }
 
   const stopAndSend = () => {
     if (voiceStatus === 'recording') {

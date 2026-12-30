@@ -379,7 +379,8 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and copy is not None:
         disk_fresh = _is_fresh(cfg["url"], ttl_seconds, copy)
         cached = _in_process_catalog()
-        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime:
+        # The body too: two writes within one tick of the file clock carry the same mtime.
+        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime and copy.body == cached:
             return cached
         if not disk_fresh:
             # Stale-while-revalidate: serve the expired disk copy now and revalidate off-thread so the

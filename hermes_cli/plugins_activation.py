@@ -318,6 +318,7 @@ def notify_serve_backend(name: str, home: Path) -> Optional[dict[str, Any]]:
         import urllib.request
         from gateway import host_rendezvous as hr
         from hermes_cli.url_utils import format_url_host
+        from hermes_cli.urllib_security import NoRedirectHandler
         record = _serve_backend_record()
         if record is None:
             return None
@@ -327,7 +328,8 @@ def notify_serve_backend(name: str, home: Path) -> Optional[dict[str, Any]]:
             "/api/dashboard/agent-plugins/activate",
             data=json.dumps({"name": name, "home": str(home)}).encode("utf-8"), method="POST",
             headers={"Content-Type": "application/json", "X-Hermes-Session-Token": token})
-        with urllib.request.urlopen(request, timeout=60) as response:
+        # The backend answers the activation itself; following a redirect would repeat the token there.
+        with urllib.request.build_opener(NoRedirectHandler).open(request, timeout=60) as response:
             result = json.loads(response.read().decode("utf-8"))
             if not isinstance(result, dict):
                 raise ValueError("Invalid backend activation response")

@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 let server: ViteDevServer
@@ -41,7 +43,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   baseUrl = `${server.resolvedUrls!.local[0]}tool-group-grid-containment-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -62,8 +64,8 @@ const SUMMARIZED_CASES = ['expanded-search-and-table', 'settled-long-summary'] a
 const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; selector: string }[]> = {
   'delegate-live': [
     { minCount: 1, selector: '[data-delegate-card]' },
-    { minCount: 1, selector: '[data-tool-ticker]' },
-    { minCount: 1, selector: '.tool-ticker__row' }
+    { minCount: 1, selector: '[data-slot="aui_work-task-status"]' },
+    { minCount: 2, selector: '[data-slot="aui_work-task-activity"] > p' }
   ],
   'expanded-search-and-table': [
     { minCount: 1, selector: '[data-tool-summary]' },
@@ -82,6 +84,12 @@ const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; sele
     { minCount: 2, selector: '[data-tool-row]' }
   ],
   'settled-long-summary': [{ minCount: 1, selector: '[data-tool-summary]' }]
+}
+
+// A delegated child is a named task row whose activity is folded underneath (ff37ad399d08). Open it, so
+// the long live command it holds is measured against the card too.
+async function openDelegateActivity(page: Page) {
+  await page.locator('[data-case="delegate-live"] [data-slot="aui_work-task"] button[aria-expanded="false"]').click()
 }
 
 async function assertRequiredTargetsVisible(
@@ -159,7 +167,7 @@ async function auditContainment(page: Page): Promise<{
       // Every single-column grid inside the card must keep its computed track
       // within its own rendered box (no implicit `auto` blowout).
       for (const el of host.querySelectorAll(
-        '[data-tool-group], [data-tool-steps], [data-slot="tool-entry-body"], ol, ol > li, [data-delegate-card], [data-delegate-card] > div'
+        '[data-tool-group], [data-tool-steps], [data-slot="tool-entry-body"], ol, ol > li, [data-delegate-card], [data-delegate-card] > *, [data-slot="aui_work-task-activity"]'
       )) {
         const style = getComputedStyle(el)
 
@@ -185,8 +193,9 @@ async function auditContainment(page: Page): Promise<{
         '[data-tool-summary] [data-slot="disclosure-row-toggle"]',
         '[data-tool-summary] [data-slot="timeline-timestamp"]',
         '[data-tool-steps] [data-slot="tool-meta"]',
-        '[data-tool-ticker]',
-        '.tool-ticker__row',
+        '[data-slot="aui_work-task"]',
+        '[data-slot="aui_work-task-status"]',
+        '[data-slot="aui_work-task-activity"] > p',
         '[data-tool-row]',
         '[data-tool-row] [data-slot="tool-title"]',
         'ol a',
@@ -255,7 +264,7 @@ async function auditUnclippedCounts(page: Page): Promise<GridCheckFailure[]> {
   })
 }
 
-test('tool groups, tickers, search lists, and delegate cards stay within card bounds across viewports and themes', async () => {
+test('tool groups, search lists, and delegate cards stay within card bounds across viewports and themes', async () => {
   const groups = [
     {
       query: 'shell=portal&theme=dark&timestamps=0',
@@ -302,6 +311,7 @@ test('tool groups, tickers, search lists, and delegate cards stay within card bo
 
     try {
       await page.goto(`${baseUrl}?${group.query}`, { waitUntil: 'networkidle' })
+      await openDelegateActivity(page)
 
       for (const entry of group.viewports) {
         await page.setViewportSize({ height: 1400, width: entry.width })

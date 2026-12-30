@@ -19,7 +19,6 @@ from xml.parsers.expat import ExpatError
 
 from gateway.runtime_contract import RuntimeState
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_platform.resolver import system_tool
 
 
 class RuntimeStartError(RuntimeError):
@@ -283,15 +282,29 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
         from hermes_cli.gateway_runtime_service_identity import LogonOnlyTask, verify_windows_task
         unverified = "service_identity_unverified"
         definition = query(unverified, "schtasks.exe", "/Query", "/TN", name, "/XML")
+        try:
+            from hermes_platform.resolver.windows_system import system_tool
+            whoami = system_tool("whoami")
+        except ImportError:  # partly updated install without the resolver: run it by name
+            whoami = None
         # By path: Git for Windows' GNU whoami (rejects /USER) can come first by bare name (#157356).
         accounts = list(csv.reader(io.StringIO(query(unverified, "whoami.exe", "/USER", "/FO", "CSV", "/NH",
-                                                     executable=system_tool("whoami.exe")))))
+                                                     executable=whoami))))
         if len(accounts) != 1 or len(accounts[0]) != 2:
             raise RuntimeStartError("service_identity_unverified", detail=(
                 f"whoami.exe /USER printed {len(accounts)} row(s) of {[len(row) for row in accounts]} field(s), "
                 "expected one account and SID"))
         try:
             _verify_binding(verify_windows_task, definition, home, *accounts[0], task_name=name)
+        except RuntimeStartError as exc:
+            if exc.reason != "service_disabled":
+                raise
+            # A disabled task never starts this gateway, and the bare reason code told nobody why (#125437 M):
+            # name the task and the two ways back.
+            raise RuntimeStartError("service_disabled", detail=(
+                f'The Scheduled Task "{name}" that starts this gateway is disabled. Enable it in Task Scheduler '
+                f'or run: schtasks /Change /TN "{name}" /ENABLE  (or `hermes gateway install` to register it '
+                "again).")) from None
         except LogonOnlyTask:
             # The registration installers made before the wscript launcher still runs this home's .cmd
             # wrapper, with a logon trigger and no restart policy. Running it would open a console

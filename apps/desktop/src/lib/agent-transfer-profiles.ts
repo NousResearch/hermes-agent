@@ -78,6 +78,20 @@ export function suggestAgentName(agent: LocalAgent, taken: string[], host: strin
   return candidate
 }
 
+/** A name for each of `agents` on a machine that has `taken`, as the CLI plans them: a name the batch
+ *  already uses counts as taken (the other agents' own free names, then each suggestion made before),
+ *  so a default agent shown as "Work" beside an agent `work` is not offered `work` too. */
+export function planAgentNames(agents: LocalAgent[], taken: string[], host: string): string[] {
+  const used = new Set(taken.map(name => name.toLowerCase()))
+  const reserved = agents.map(agent => (agent.name !== 'default' && !used.has(agent.name) ? agent.name : ''))
+  const planned: string[] = []
+  agents.forEach((agent, index) => {
+    const others = reserved.filter((name, owner) => owner !== index && name)
+    planned.push(suggestAgentName(agent, [...taken, ...others, ...planned], host))
+  })
+  return planned
+}
+
 export type NameProblem = 'duplicate' | 'invalid' | 'taken' | null
 
 /** Why `choice`'s name cannot be used: the rules a profile name follows, free on the cloud

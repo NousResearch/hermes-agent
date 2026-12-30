@@ -26,20 +26,24 @@ def _record_selection(source: Path, extras: list[str]) -> None:
     Facts(facts_path()).record_state("venv", stamp, selected)
 
 
-def _all_extras_selection(source: Path) -> list[str]:
-    """The extras an --all-extras build asked the lock for: every declared extra but the opt-in
-    ones, recorded as given, like an --extra list (see ``_record_selection``).
+def _all_extras_selection(source: Path, python: Path | None = None) -> list[str]:
+    """Record supported, non-opt-in extras for --all-extras builds.
 
-    Not the anchor inventory a native bundle records. An image upgrade boots the image's own
-    environment only when a volume's recorded selection plus the baseline it restores is exactly
-    this selection (``pm.recovery``); volumes recorded by earlier images carry meta extras such as
-    ``all``, which an inventory leaves out, so every one of them would rebuild on its volume.
+    Keep meta extras like ``all`` so older volumes can reuse the image. Apply the same
+    gates as dependency refresh will: ``source``'s table on the ``python`` that installs it (default:
+    the managed one), never this builder's checkout, interpreter or installed anchors.
     """
+    from pm.extras import extra_supported
     from pm.features import declared_extras, opt_in_extras
+    from pm.workspace import _resolve_target_environment
 
     root = source.resolve()
+    target, _ = _resolve_target_environment(python)
+    environment = dict(target) if target is not None else None
     skipped = set(opt_in_extras(root))
-    return [extra for extra in declared_extras(root) if extra not in skipped]
+    return [extra for extra in declared_extras(root)
+            if extra not in skipped
+            and extra_supported(extra, environment=environment, importable=lambda _: False, root=root)]
 
 
 def _check_record_selection(parser: argparse.ArgumentParser, args: argparse.Namespace, *,
@@ -80,7 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--explicit", action="store_true", help="CLI builds are always explicit requests")
     parser.add_argument("--record-selection", action="store_true",
-                        help="record the built extras (the --extra list, or every non-opt-in extra for --all-extras) "
+                        help="record the built extras (the --extra list, or supported non-opt-in extras for --all-extras) "
                              "as this install's baseline dependency selection")
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--requirements", type=Path)
@@ -151,7 +155,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sealed=args.sealed, offline=args.offline, explicit=True,
             )
             if args.record_selection:
-                selected = _all_extras_selection(args.source) if args.all_extras else args.extras
+                selected = _all_extras_selection(args.source, args.python) if args.all_extras else args.extras
                 _record_selection(args.source, selected)
     except (pm.InstallError, OSError, ValueError) as exc:
         print(f"python environment: {exc}", file=sys.stderr)

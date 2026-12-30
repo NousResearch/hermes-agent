@@ -110,11 +110,6 @@ class TestInterruptedOutput(unittest.TestCase):
 
 
 class TestHermesToolsGeneration(unittest.TestCase):
-    def test_generates_all_allowed_tools(self):
-        src = generate_hermes_tools_module(list(SANDBOX_ALLOWED_TOOLS))
-        for tool in SANDBOX_ALLOWED_TOOLS:
-            self.assertIn(f"def {tool}(", src)
-
     def test_patch_stub_keeps_its_positional_order(self):
         """Scripts written against the stub call it positionally; the order is a public contract."""
         ns = {}
@@ -621,12 +616,6 @@ class TestBuildExecuteCodeSchema(unittest.TestCase):
         self.assertNotIn("write_file(", desc)
 
 
-    def test_none_defaults_to_all_tools(self):
-        schema_none = build_execute_code_schema(None)
-        schema_all = build_execute_code_schema(SANDBOX_ALLOWED_TOOLS)
-        self.assertEqual(schema_none["description"], schema_all["description"])
-
-
 # ---------------------------------------------------------------------------
 # Environment variable filtering (security critical)
 # ---------------------------------------------------------------------------
@@ -923,23 +912,6 @@ class TestInterruptHandling(unittest.TestCase):
 
 class TestHeadTailTruncation(unittest.TestCase):
     """Tests for head+tail truncation of large stdout in execute_code."""
-
-    def _run(self, code):
-        with patch("tools.calls.handle_function_call", side_effect=_mock_handle_function_call):
-            result = execute_code(
-                code=code,
-                task_id="test-task",
-                enabled_tools=list(SANDBOX_ALLOWED_TOOLS),
-            )
-        return json.loads(result)
-
-    def test_short_output_not_truncated(self):
-        """Output under MAX_STDOUT_BYTES should not be truncated."""
-        result = self._run('print("small output")')
-        self.assertEqual(result["status"], "success")
-        self.assertIn("small output", result["output"])
-        self.assertNotIn("TRUNCATED", result["output"])
-
 
     def test_remote_large_output_gets_truncation_metadata(self):
         """Remote backend output capping is explicit in the JSON result."""

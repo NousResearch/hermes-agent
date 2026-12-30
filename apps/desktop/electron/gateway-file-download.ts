@@ -415,6 +415,15 @@ export interface GatewaySaveDialogOptions {
   title: string
 }
 
+/** How a download is asked for; a plain GET when nothing is given. */
+export interface GatewayDownloadRequest {
+  /** A JSON body. */
+  body?: string
+  method?: 'GET' | 'POST'
+  /** How long the gateway may take to start answering. */
+  timeoutMs?: number
+}
+
 export interface GatewayFileSaveDeps {
   showSaveDialog: (options: GatewaySaveDialogOptions) => Promise<GatewaySaveDialogResult>
   pump?: PumpDeps

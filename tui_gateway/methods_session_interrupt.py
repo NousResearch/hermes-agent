@@ -62,11 +62,7 @@ def _recover_unreachable_compute_host_turn(sid: str, session: dict, inflight_at_
     except Exception as exc:  # health: allow BLE001 -- an unreadable supervisor is not proof the turn ended; fail closed
         logger.warning("session.interrupt: compute-host pending-turn probe failed for %s: %s", sid, exc)
         pending = True
-    with session["history_lock"]:
-        session["_turn_cancel_requested"] = True
-        session["queued_prompt"] = None
-        session.pop("queued_prompts", None)
-        session["_queued_prompt_generation"] = int(session.get("_queued_prompt_generation", 0)) + 1
+    with _turn_stop_latch(session):  # ty: ignore[unresolved-reference]  # server globals
         inflight_now = session.get("inflight_turn")
         if not pending and session.get("running") and inflight_now is not None and inflight_now is inflight_at_interrupt:
             session["running"] = False
@@ -158,8 +154,10 @@ def _queue_correction(rid, session: dict, text: str) -> dict:
     with session["history_lock"]:
         if not session.get("running"):
             return _ok(rid, {"status": "rejected", "text": text})
+        submitted_at = time.time()  # ty: ignore[unresolved-reference]  # server globals
         envelope = _enqueue_prompt(session, text, current_transport() or _stdio_transport)
         if envelope is not None:
+            envelope.setdefault("_goal_replies", []).append((submitted_at, text))
             _persist_queued_user_row(session, envelope, display_kind=None)
         session["last_active"] = time.time()
     return _ok(rid, {"status": "queued", "text": text})

@@ -5,14 +5,13 @@ import { useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { quickModelOptions } from '@/lib/chat-runtime'
-import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import { currentModelCapabilities, findCatalogProvider, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 
 import type { ChatBarState } from './composer/types'
 
 interface ChatBarStateOptions {
   activeGatewayProfile: string
   activeSessionId: null | string
-  contextSuggestions: ChatBarState['tools']['suggestions']
   currentModel: string
   currentProvider: string
   gateway: HermesGateway | null
@@ -29,7 +28,6 @@ interface ChatBarStateOptions {
 export function useChatBarState({
   activeGatewayProfile,
   activeSessionId,
-  contextSuggestions,
   currentModel,
   currentProvider,
   gateway,
@@ -67,6 +65,7 @@ export function useChatBarState({
   const supportsFast = caps ? Boolean(caps.fast) : undefined
   const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
   const contextWindow = caps?.context_window
+  const listedModels = findCatalogProvider(modelOptionsQuery.data?.providers ?? [], currentProvider)?.models
 
   return useMemo<ChatBarState>(
     () => ({
@@ -75,6 +74,7 @@ export function useChatBarState({
         provider: currentProvider,
         canSwitch: gatewayOpen,
         contextWindow,
+        listedModels,
         loading: !gatewayOpen || (!currentModel && !currentProvider),
         modelMenuContent,
         quickModels,
@@ -85,8 +85,7 @@ export function useChatBarState({
       },
       tools: {
         enabled: true,
-        label: 'Add context',
-        suggestions: contextSuggestions
+        label: 'Add context'
       },
       voice: {
         enabled: true,
@@ -94,11 +93,11 @@ export function useChatBarState({
       }
     }),
     [
-      contextSuggestions,
       contextWindow,
       currentModel,
       currentProvider,
       gatewayOpen,
+      listedModels,
       modelMenuContent,
       quickModels,
       reasoningMenuContent,

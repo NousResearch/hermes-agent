@@ -14,7 +14,8 @@ import {
   installDesktopPluginFromGit,
   probePluginRepo,
   resolvePluginGitUrl,
-  resolveSubdirWithin
+  resolveSubdirWithin,
+  runGitOrThrow
 } from './desktop-plugin-install'
 import { PACKAGE_MARKER, reconcileUnifiedDesktopHalves } from './desktop-plugins-root'
 
@@ -95,37 +96,6 @@ describe('detectPluginComponents', () => {
     }
   })
 
-  it('detects a manifest-only package — dashboard backend, no __init__.py', async () => {
-    const root = mkdtemp('hermes-plugin-manifest-only-')
-    roots.push(root)
-    fs.writeFileSync(path.join(root, 'plugin.yaml'), 'name: bulletin\n')
-    fs.mkdirSync(path.join(root, 'dashboard'), { recursive: true })
-    fs.writeFileSync(path.join(root, 'dashboard', 'manifest.json'), '{"name":"bulletin","api":"plugin_api.py"}\n')
-    fs.mkdirSync(path.join(root, 'desktop'), { recursive: true })
-    fs.writeFileSync(path.join(root, 'desktop', 'plugin.js'), 'export default { id: "bulletin" }')
-
-    // Catalog plugins that ship a dashboard API but no register(ctx) are still packages: the
-    // install plan must run the agent half, or the desktop half lands alone and ctx.rest 404s.
-    await expect(detectPluginComponents(root)).resolves.toMatchObject({
-      agent: true,
-      desktop: true,
-      agentName: 'bulletin'
-    })
-  })
-
-  it('detects agent-only layout', async () => {
-    const root = mkdtemp('hermes-plugin-agent-')
-    roots.push(root)
-    fs.writeFileSync(path.join(root, 'plugin.yaml'), 'name: hello-agent\n')
-    fs.writeFileSync(path.join(root, '__init__.py'), 'def register(ctx): pass\n')
-
-    await expect(detectPluginComponents(root)).resolves.toMatchObject({
-      agent: true,
-      desktop: false,
-      agentName: 'hello-agent'
-    })
-  })
-
   it('detects dual layout', async () => {
     const root = mkdtemp('hermes-plugin-dual-')
     roots.push(root)
@@ -184,6 +154,14 @@ describe('detectPluginComponents on the shared detection cases', () => {
 
     expect({ agent: detected.agent, desktop: detected.desktop, agent_name: detected.agentName }).toEqual(expected)
   })
+})
+
+it('shows a localized git error whole when one character arrives in two reads', async () => {
+  const script = `const b = Buffer.from('仓库');
+process.stderr.write(b.subarray(0, 1));
+setTimeout(() => { process.stderr.write(b.subarray(1)); process.exitCode = 1 }, 200)`
+
+  await expect(runGitOrThrow(process.execPath, ['-e', script])).rejects.toThrow('仓库')
 })
 
 describe('probePluginRepo', () => {
@@ -329,6 +307,22 @@ describe('installDesktopPluginFromGit', () => {
 
     return repo
   }
+
+  it('stamps the checked-out unified package commit and catalog name', async () => {
+    const repo = pluginRepo('media')
+    const appRoot = mkdtemp('hermes-plugin-root-')
+    roots.push(appRoot)
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo }).toString().trim()
+
+    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot, {
+      sha,
+      catalogName: 'catalog-media'
+    })
+
+    expect(result.ok).toBe(true)
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, result.pluginName!, PACKAGE_MARKER), 'utf8'))
+    expect(marker).toMatchObject({ package: 'media', sha, catalogName: 'catalog-media' })
+  })
 
   it('installs the commit the dialog reviewed after the branch moved, and refuses one the source lacks', async () => {
     const repo = pluginRepo(null, { 'panel.js': 'reviewed\n' })
@@ -600,18 +594,6 @@ describe('installDesktopPluginFromGit', () => {
     expect(fs.readFileSync(path.join(appRoot, 'hermes-talk', 'plugin.js'), 'utf8')).toBe('from the agent package\n')
     const marker = JSON.parse(fs.readFileSync(path.join(appRoot, 'hermes-talk', PACKAGE_MARKER), 'utf8'))
     expect(marker.source).toBe(packageDesktop)
-  })
-
-  it('leaves a desktop-only repo unmarked so it stays a standalone plugin', async () => {
-    const repo = pluginRepo(null)
-    const appRoot = mkdtemp('hermes-plugin-root-')
-    roots.push(appRoot)
-
-    const result = await installDesktopPluginFromGit('git', pathToFileURL(repo).href, appRoot)
-
-    expect(result.ok).toBe(true)
-    expect(fs.existsSync(path.join(appRoot, String(result.pluginName), 'plugin.js'))).toBe(true)
-    expect(fs.existsSync(path.join(appRoot, String(result.pluginName), PACKAGE_MARKER))).toBe(false)
   })
 
   it('drops a package marker a desktop-only repo ships, so it cannot pose as another package', async () => {

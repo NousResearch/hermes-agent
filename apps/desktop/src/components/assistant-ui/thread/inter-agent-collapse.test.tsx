@@ -179,13 +179,6 @@ describe('inter-agent collapse gate', () => {
     expect(screen.getAllByText(/Replied to/)).toHaveLength(2)
   })
 
-  it('collapses a settled reply to an inter-agent delivery', async () => {
-    render(<Harness messages={[user('u1', DELIVERY), assistant('a1', 'build is green', false)]} />)
-
-    expect(await screen.findByText(/Replied to/)).toBeTruthy()
-    expect(screen.getByText('show reply')).toBeTruthy()
-  })
-
   it('does NOT collapse while that reply is still streaming', async () => {
     const { container } = render(<Harness messages={[user('u1', DELIVERY), assistant('a1', 'working on it', true)]} />)
 

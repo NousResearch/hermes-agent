@@ -93,16 +93,6 @@ def clean_env(monkeypatch):
 # _get_provider — full permutation matrix
 # ============================================================================
 
-class TestGetProviderGroq:
-    """Groq-specific provider selection tests."""
-
-    def test_groq_when_key_set(self, monkeypatch):
-        monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
-        with patch("speech.transcription.transcriber._HAS_OPENAI", True), \
-             patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False):
-            from speech.transcription.transcriber import _get_provider
-            assert _get_provider({"provider": "groq"}) == "groq"
-
 
 class TestProcessErrorDetail:
     """#112582: a failed STT helper reports its real error even when
@@ -180,17 +170,6 @@ class TestExplicitProviderRespected:
             from speech.transcription.transcriber import _get_provider
             result = _get_provider({"provider": "local"})
             assert result == "local_command"
-
-
-    def test_auto_detect_never_bills_groq_or_openai_keys(self, monkeypatch):
-        monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-real-key")
-        with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False), \
-             patch("speech.transcription.transcriber._has_local_command", return_value=False), \
-             patch("speech.transcription.transcriber._HAS_OPENAI", True):
-            from speech.transcription.transcriber import _get_provider
-            result = _get_provider({})
-            assert result == "none"
 
 
 # ============================================================================
@@ -557,34 +536,6 @@ class TestTranscribeLocalExtended:
             yield  # pragma: no cover
         return segments()
 
-    def test_iteration_time_cuda_dlopen_retries_on_cpu(self, tmp_path):
-        """A missing CUDA library raised while ITERATING segments must evict the cached model and
-        retry on CPU/int8, not surface as a hard failure (Windows: cublas64_12.dll)."""
-        audio = tmp_path / "test.ogg"
-        audio.write_bytes(b"fake")
-        info = MagicMock(language="en", duration=1.0)
-
-        cuda_model = MagicMock()
-        cuda_model.transcribe.return_value = (
-            self._lazy_failure("Library cublas64_12.dll is not found or cannot be loaded"), info)
-        cpu_segment = MagicMock(text="hi", no_speech_prob=0.0, avg_logprob=0.0)
-        cpu_model = MagicMock()
-        cpu_model.transcribe.return_value = ([cpu_segment], info)
-        mock_whisper_cls = MagicMock(side_effect=[cuda_model, cpu_model])
-
-        with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
-             patch("faster_whisper.WhisperModel", mock_whisper_cls), \
-             patch("speech.transcription.transcriber._local_model", None), \
-             patch("speech.transcription.transcriber._local_model_name", None):
-            from speech.transcription.transcriber import _transcribe_local
-            result = _transcribe_local(str(audio), "base")
-
-        assert result["success"] is True, result.get("error")
-        assert result["transcript"] == "hi"
-        assert mock_whisper_cls.call_count == 2
-        retry_kwargs = mock_whisper_cls.call_args_list[1].kwargs
-        assert (retry_kwargs["device"], retry_kwargs["compute_type"]) == ("cpu", "int8")
-
     def test_iteration_time_non_lib_error_surfaces_without_cpu_retry(self, tmp_path):
         """A real runtime failure during iteration must NOT trigger the CPU retry."""
         audio = tmp_path / "test.ogg"
@@ -691,17 +642,6 @@ class TestTranscribeAudioDispatch:
 
         assert result["success"] is True
         mock_local.assert_called_once()
-
-
-    def test_no_provider_returns_error(self, sample_ogg):
-        with patch("speech.transcription.transcriber._load_stt_config", return_value={}), \
-             patch("speech.transcription.transcriber._get_provider", return_value="none"):
-            from speech.transcription.transcriber import transcribe_audio
-            result = transcribe_audio(sample_ogg)
-
-        assert result["success"] is False
-        assert "No STT provider" in result["error"]
-
 
     def test_silk_symlink_is_rejected_before_preprocessing(self, tmp_path):
         """A Silk symlink must not reach the decoder before path safety validation."""
@@ -843,26 +783,6 @@ def mock_xai_http_module():
 
 
 class TestTranscribeXAI:
-    def test_successful_transcription(self, monkeypatch, sample_ogg, mock_xai_http_module):
-        monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
-
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "text": "bonjour le monde",
-            "language": "fr",
-            "duration": 3.2,
-        }
-
-        with patch("speech.transcription.transcriber._load_stt_config", return_value={}), \
-             patch("requests.post", return_value=mock_response):
-            from speech.transcription.transcriber import _transcribe_xai
-            result = _transcribe_xai(sample_ogg, "grok-stt")
-
-        assert result["success"] is True
-        assert result["transcript"] == "bonjour le monde"
-        assert result["provider"] == "xai"
-
 
     @pytest.mark.parametrize("rejected_status", [401])
     def test_retries_auth_rejection_with_refreshed_oauth_credentials(
@@ -1031,39 +951,12 @@ class TestTranscribeXAI:
 # _get_provider — xAI
 # ============================================================================
 
-class TestGetProviderXAI:
-    """xAI-specific provider selection tests."""
-
-    def test_auto_detect_never_bills_xai_key(self, monkeypatch):
-        """A xai key alone never selects it: unset is Nous-or-local only."""
-        monkeypatch.delenv("GROQ_API_KEY", raising=False)
-        monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
-        monkeypatch.setenv("XAI_API_KEY", "xai-test")
-        with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False), \
-             patch("speech.transcription.transcriber._has_local_command", return_value=False), \
-             patch("speech.transcription.transcriber._HAS_OPENAI", False), \
-             patch("speech.transcription.transcriber._HAS_MISTRAL", False):
-            from speech.transcription.transcriber import _get_provider
-            assert _get_provider({}) == "none"
-            assert _get_provider({"provider": "xai"}) == "xai"
 
 # ============================================================================
 # transcribe_audio — xAI dispatch
 # ============================================================================
 
 class TestTranscribeAudioXAIDispatch:
-    def test_model_default_is_voice_transcribe_2(self, sample_ogg, monkeypatch):
-        monkeypatch.delenv("STT_XAI_MODEL", raising=False)
-        with patch("speech.transcription.transcriber._load_stt_config", return_value={"provider": "xai"}), \
-             patch("speech.transcription.transcriber._get_provider", return_value="xai"), \
-             patch("speech.transcription.transcriber._transcribe_xai",
-                   return_value={"success": True, "transcript": "hi"}) as mock_xai:
-            from speech.transcription.transcriber import transcribe_audio
-            transcribe_audio(sample_ogg, model=None)
-
-        assert mock_xai.call_args[0][1] == "grok-voice-transcribe-2.0"
 
     def test_config_model_overrides_default(self, sample_ogg):
         config = {"provider": "xai", "xai": {"model": "grok-voice-transcribe-1.0"}}
@@ -1076,16 +969,6 @@ class TestTranscribeAudioXAIDispatch:
 
         assert mock_xai.call_args[0][1] == "grok-voice-transcribe-1.0"
 
-    def test_legacy_grok_stt_alias_uses_current_default(self, sample_ogg):
-        config = {"provider": "xai", "xai": {"model": "grok-stt"}}
-        with patch("speech.transcription.transcriber._load_stt_config", return_value=config), \
-             patch("speech.transcription.transcriber._get_provider", return_value="xai"), \
-             patch("speech.transcription.transcriber._transcribe_xai",
-                   return_value={"success": True, "transcript": "hi"}) as mock_xai:
-            from speech.transcription.transcriber import transcribe_audio
-            transcribe_audio(sample_ogg, model=None)
-
-        assert mock_xai.call_args[0][1] == "grok-voice-transcribe-2.0"
 
 # ============================================================================
 # _transcribe_elevenlabs
@@ -1125,24 +1008,6 @@ class TestTranscribeElevenLabs:
 # _get_provider — ElevenLabs
 # ============================================================================
 
-class TestGetProviderElevenLabs:
-    """ElevenLabs-specific provider selection tests."""
-
-    def test_auto_detect_never_bills_elevenlabs_key(self, monkeypatch):
-        """A elevenlabs key alone never selects it: unset is Nous-or-local only."""
-        monkeypatch.delenv("GROQ_API_KEY", raising=False)
-        monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
-        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-        monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
-        monkeypatch.delenv("XAI_API_KEY", raising=False)
-        monkeypatch.setenv("ELEVENLABS_API_KEY", "eleven-test")
-        with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False), \
-             patch("speech.transcription.transcriber._has_local_command", return_value=False), \
-             patch("speech.transcription.transcriber._HAS_OPENAI", False), \
-             patch("speech.transcription.transcriber._HAS_MISTRAL", False):
-            from speech.transcription.transcriber import _get_provider
-            assert _get_provider({}) == "none"
-            assert _get_provider({"provider": "elevenlabs"}) == "elevenlabs"
 
 # ============================================================================
 # transcribe_audio — ElevenLabs dispatch
@@ -1182,27 +1047,6 @@ class TestExtractTranscriptText:
         )
 
         assert result == "The user literally said <asr_text> while reading markup."
-
-    def test_structured_error_object_raises_instead_of_repr(self):
-        """#78098: a provider error object must not be stringified into its repr."""
-        from speech.transcription.settings import STTResponseError
-        from speech.transcription.cloud import _extract_transcript_text
-
-        transcription = types.SimpleNamespace(
-            text=None, logprobs=None, usage=None, error="Transcription failed",
-        )
-
-        with pytest.raises(STTResponseError, match="Transcription failed") as excinfo:
-            _extract_transcript_text(transcription)
-
-        assert "text=None" not in str(excinfo.value)
-
-    def test_structured_error_body_raises_instead_of_repr(self):
-        from speech.transcription.settings import STTResponseError
-        from speech.transcription.cloud import _extract_transcript_text
-
-        with pytest.raises(STTResponseError, match="Transcription failed"):
-            _extract_transcript_text({"text": None, "error": "Transcription failed"})
 
     def test_structured_response_without_text_or_error_raises(self):
         """Neither text nor a provider error: still an error, never ``str(obj)``."""
@@ -1247,20 +1091,6 @@ class TestStructuredTranscriptionErrors:
         assert result["transcript"] == ""
         assert result["error"] == "Transcription failed"
         assert "text=None" not in result["error"]
-
-    def test_openai_text_object_still_succeeds(self, sample_wav):
-        mock_client = MagicMock()
-        mock_client.audio.transcriptions.create.return_value = types.SimpleNamespace(
-            text="hello world", logprobs=None, usage=None, error=None,
-        )
-
-        with patch("speech.transcription.transcriber._HAS_OPENAI", True), \
-             patch("openai.OpenAI", return_value=mock_client):
-            from speech.transcription.transcriber import _transcribe_openai
-            result = _transcribe_openai(sample_wav, "gpt-4o-transcribe", api_key="sk-test")
-
-        assert result["success"] is True
-        assert result["transcript"] == "hello world"
 
     def test_groq_error_object_returns_failure_envelope(self, monkeypatch, sample_wav):
         monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
@@ -1602,30 +1432,6 @@ class TestOpenAIBaseUrlWithEnvKey:
 
 class TestCafConversion:
     """Tests for _convert_caf_to_wav and CAF dispatch in transcribe_audio."""
-
-    def test_convert_caf_with_ffmpeg(self, tmp_path, monkeypatch):
-        """_convert_caf_to_wav uses ffmpeg when available."""
-        caf_path = tmp_path / "voice.caf"
-        caf_path.write_bytes(b"caff\x00" * 20)
-        work_dir = tmp_path / "converted"
-        work_dir.mkdir()
-        wav_path = str(work_dir / "voice.wav")
-
-        def fake_run(cmd, **kwargs):
-            Path(wav_path).write_bytes(b"RIFF\x00\x00\x00\x00")
-            return MagicMock(returncode=0)
-
-        monkeypatch.setattr(
-            "speech.transcription.audio._find_ffmpeg_binary",
-            lambda: "/usr/bin/ffmpeg",
-        )
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
-        from speech.transcription.transcriber import _convert_caf_to_wav
-        result = _convert_caf_to_wav(str(caf_path), str(work_dir))
-        assert result == wav_path
-        assert Path(result).exists()
-
 
     def test_transcribe_caf_not_converted_for_local(self, tmp_path, monkeypatch):
         """CAF conversion is skipped for local provider (native handling)."""

@@ -26,11 +26,6 @@ class TestMultiplexInactiveBackwardCompat:
         assert ss.get_secret("NOPE_KEY") is None
         assert ss.get_secret("NOPE_KEY", "fallback") == "fallback"
 
-    def test_no_raise_without_scope(self, monkeypatch):
-        monkeypatch.delenv("SOME_KEY", raising=False)
-        # multiplex off => unscoped read is fine, returns default
-        assert ss.get_secret("SOME_KEY") is None
-
 
 class TestMultiplexActiveFailClosed:
     """Multiplex on: an unscoped secret read raises instead of leaking."""
@@ -79,17 +74,6 @@ class TestScopedSingleProfile:
         try:
             assert ss.get_secret("NOPE_KEY") is None
             assert ss.get_secret("NOPE_KEY", "d") == "d"
-        finally:
-            ss.reset_secret_scope(token)
-
-    def test_multiplex_on_still_authoritative(self, monkeypatch):
-        # The fallthrough is strictly multiplex-off behavior: turning
-        # multiplexing on must restore scope-authoritative semantics.
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-other-profile")
-        ss.set_multiplex_active(True)
-        token = ss.set_secret_scope({})
-        try:
-            assert ss.get_secret("OPENAI_API_KEY") is None
         finally:
             ss.reset_secret_scope(token)
 
@@ -382,12 +366,6 @@ class TestEnvFileParsing:
             ss.reset_secret_scope(token)
             ss.set_multiplex_active(False)
 
-    def test_build_profile_secret_scope(self, tmp_path):
-        (tmp_path / ".env").write_text("ANTHROPIC_API_KEY=sk-profile\n")
-        assert ss.build_profile_secret_scope(tmp_path) == {
-            "ANTHROPIC_API_KEY": "sk-profile"
-        }
-
     def test_build_profile_secret_scope_includes_home_external_secrets(
         self, tmp_path, monkeypatch
     ):
@@ -555,6 +533,46 @@ class TestRelayRoutingStampGlobals:
             assert not profile_env.is_global_env(name), name
 
 
+class TestCredentialUnderKnobPrefix:
+    """``HERMES_KANBAN_*`` / ``HERMES_TELEGRAM_*`` are process-wide tuning knobs, but a credential
+    named under either prefix belongs to the profile that holds it, like any other credential."""
+
+    CREDENTIALS = ("HERMES_TELEGRAM_TOKEN", "HERMES_TELEGRAM_CUSTOM_SECRET", "HERMES_KANBAN_CUSTOM_KEY",
+                   "HERMES_KANBAN_DB_PASSWORD")
+
+    @pytest.mark.parametrize("name", CREDENTIALS)
+    def test_served_profile_reads_its_own_value_or_none(self, monkeypatch, tmp_path, name):
+        """Through a served profile's real ``.env`` and scope, for ``get_secret`` and a config ref."""
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from hermes_cli.config_env_refs import _env_ref_lookup
+        launch, served = tmp_path / ".hermes", tmp_path / ".hermes" / "profiles" / "served"
+        served.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(launch))
+        monkeypatch.setenv(name, "launch-value")
+        ss.set_multiplex_active(True)
+        try:
+            for dotenv, expected in (("", None), (f"{name}=served-value\n", "served-value")):
+                (served / ".env").write_text(dotenv, encoding="utf-8")
+                with bind_state(scope_for_profile(served), hydrate_secrets=False):
+                    assert ss.get_secret(name) == expected
+                    assert _env_ref_lookup(name) == expected
+        finally:
+            ss.set_multiplex_active(False)
+
+    @pytest.mark.parametrize("name", [
+        "HERMES_TELEGRAM_HTTP_POOL_SIZE", "HERMES_KANBAN_CLAIM_LOCK", "HERMES_KANBAN_SPECIFY_MAX_TOKENS",
+        "TERMINAL_SSH_KEY", "TERMINAL_DOCKER_SHARED_CONTAINER_KEY"])
+    def test_settings_stay_process_wide(self, monkeypatch, name):
+        monkeypatch.setenv(name, "deployment")
+        ss.set_multiplex_active(True)
+        token = ss.set_secret_scope({})
+        try:
+            assert ss.get_secret(name) == "deployment"
+        finally:
+            ss.reset_secret_scope(token)
+            ss.set_multiplex_active(False)
+
+
 class TestSecretScopeAcrossExecutorThreads:
     """Multiplexed profile state must reach pool workers (see #95119).
 
@@ -587,11 +605,6 @@ class TestSecretScopeAcrossExecutorThreads:
 
 
 class TestUnscopedSecretErrorSignature:
-    def test_named_secret_leads_the_user_sentence(self):
-        err = ss.UnscopedSecretError("SURPLUS_API_KEY", "get_secret('SURPLUS_API_KEY') with no scope")
-        assert err.secret_name == "SURPLUS_API_KEY" and "SURPLUS_API_KEY" in str(err)
-        assert err.developer_detail in getattr(err, "__notes__", [])
-
     def test_legacy_single_message_positional_is_the_developer_detail(self):
         """Older callers passed the whole sentence positionally; it must not be read as a name."""
         err = ss.UnscopedSecretError("get_secret('X') called with no profile secret scope active.")

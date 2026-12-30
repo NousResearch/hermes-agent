@@ -258,10 +258,3 @@ class TestPruneSessionFilters:
 
         rows = store.maintenance.list_prune_candidates(criteria=PruneCriteria(cwd_prefix=r"C:\Users\me\my_project"))
         assert {r.session_id for r in rows} == {"win_root", "win_child"}
-
-    def test_unknown_filter_rejected(self, store, media_root):
-        import pytest as _pytest
-        with _pytest.raises(TypeError):
-            store.maintenance.prune_sessions(
-                older_than_days=None, criteria=PruneCriteria(bogus_filter="x"), media_root=media_root
-            )

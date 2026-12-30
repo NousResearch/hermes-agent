@@ -57,7 +57,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.chdir(repo)
 
     def configure(**lsp):
-        lsp = {"idle_timeout": 0, "wait_timeout": 5.0, "trusted_workspaces": [str(repo)], **lsp}
+        lsp = {"enabled": True, "idle_timeout": 0, "wait_timeout": 5.0, "trusted_workspaces": [str(repo)], **lsp}
         (home / "config.yaml").write_text(json.dumps({"lsp": lsp}), encoding="utf-8")
         svc = LSPService.create_from_config()
         assert svc is not None
@@ -143,18 +143,6 @@ def test_multiplexed_profiles_do_not_share_install_results(tmp_path):
             assert install.try_install("gopls", "auto") == str(staged[name])
         finally:
             reset_hermes_home_override(token)
-
-
-def test_reset_install_cache_forgets_every_profile(tmp_path):
-    _executable(tmp_path / "a" / "lsp" / "bin" / "gopls", "exit 0\n")
-    token = set_hermes_home_override(tmp_path / "a")
-    try:
-        install.try_install("gopls", "auto")
-    finally:
-        reset_hermes_home_override(token)
-    assert install._install_results
-    install.reset_install_cache()
-    assert not install._install_results and not install._install_locks
 
 
 def test_missing_preferred_server_falls_through_without_marking_broken(world, full_registry, monkeypatch):

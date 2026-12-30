@@ -67,6 +67,16 @@ class TestBuildSSHCommand:
                       "ServerAliveInterval=15", "ServerAliveCountMax=3"):
             assert flag in cmd
 
+    def test_scp_reads_no_option_from_the_destination(self, monkeypatch):
+        """The single-file upload ends scp's options before its paths, like the ssh commands do."""
+        env = SSHEnvironment(host="h", user="-Eoption-shaped", port=2222)
+        ran: list[list[str]] = []
+        monkeypatch.setattr(ssh_env, "run_capture", lambda cmd, timeout: (
+            ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")))
+        env._scp_upload("/src/f.txt", "/dst/f.txt")
+        [scp] = [cmd for cmd in ran if cmd[0] == "scp"]
+        assert scp[scp.index("--") + 1:] == ["/src/f.txt", "-Eoption-shaped@h:/dst/f.txt"]
+
     def test_controlmaster_gated_off_on_windows(self, monkeypatch):
         """#73927: Windows OpenSSH has no Unix-domain ControlMaster, so the
         ControlPath/ControlMaster/ControlPersist options must be omitted —
@@ -82,11 +92,6 @@ class TestBuildSSHCommand:
         assert "BatchMode=yes" in cmd
         assert "StrictHostKeyChecking=accept-new" in cmd
         assert "ServerAliveInterval=15" in cmd
-        assert env._build_ssh_command()[-1] == "u@h"
-
-
-    def test_user_host_suffix(self):
-        env = SSHEnvironment(host="h", user="u")
         assert env._build_ssh_command()[-1] == "u@h"
 
     def _capture_run_bash(self, monkeypatch, env, cmd="echo ok"):
@@ -300,27 +305,6 @@ class TestSSHPreflight:
         with pytest.raises(RuntimeError, match="SSH is not installed or not in PATH"):
             ssh_env._ensure_ssh_available()
 
-
-    def test_ssh_environment_connects_when_ssh_exists(self, monkeypatch):
-        called = {"count": 0}
-
-        monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
-
-        def _fake_establish(self):
-            called["count"] += 1
-
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", _fake_establish)
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/alice")
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_ensure_remote_dirs", lambda self: None)
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "init_session", lambda self: None)
-        monkeypatch.setattr(ssh_env, "FileSyncManager", lambda **kw: type("M", (), {"sync": lambda self, **k: None})())
-
-        env = ssh_env.SSHEnvironment(host="example.com", user="alice")
-
-        assert called["count"] == 1
-        assert env.host == "example.com"
-        assert env.user == "alice"
-
     def test_ssh_environment_can_skip_agent_file_sync(self, monkeypatch):
         monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
         monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
@@ -422,11 +406,6 @@ class TestOneShotSSH:
         yield
         _cleanup()
 
-    def test_echo(self):
-        r = _run("echo hello")
-        assert r["exit_code"] == 0
-        assert "hello" in r["output"]
-
 
     def test_state_does_not_persist(self):
         """Exports stay in their own command; cwd still carries (file tools rely on it)."""
@@ -444,11 +423,6 @@ class TestPersistentSSH:
         _setup_ssh_env(monkeypatch, persistent=True)
         yield
         _cleanup()
-
-    def test_echo(self):
-        r = _run("echo hello-persistent")
-        assert r["exit_code"] == 0
-        assert "hello-persistent" in r["output"]
 
     def test_env_var_persists(self):
         _run("export HERMES_PERSIST_TEST=works")

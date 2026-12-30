@@ -45,7 +45,18 @@ export interface CanonicalSession {
   id?: string
   /** Compression-lineage tip — the live session a durable id currently maps to. */
   resolved_id?: string
+  /** Every other id the chat was stored under: before a reset, or before an older version's compaction
+   *  moved it to a new session. A tab opened back then still names it by one. Absent on older gateways. */
+  earlier_ids?: string[]
+  /** Backend read state of the tip, shared by every client of this profile
+   *  (`last_read_at` watermark vs its newest message). Lets one device's read clear the
+   *  dot on the others and a reply that landed while closed paint here. Absent on older
+   *  gateways; `last_read_at` null = never tracked, 0 = marked unread. */
+  unread?: boolean
+  last_read_at?: null | number
   last_active?: number
+  message_count?: number
+  live_message_count?: ProfileSessionPreview['live_message_count']
   preview?: string
   root_title?: string
   title?: string
@@ -118,9 +129,13 @@ export interface RosterRow {
   installId?: string
   last_session?: SessionPreview | null
   remoteSource?: boolean
+  /** Live owner signal for the canonical chat, absent from the active socket's poll. */
+  remoteTurn?: 'needs-input' | 'unknown' | 'working'
   /** Kept from an earlier paint because its source did not answer this
    *  fetch: shown, but never evidence of what the backend holds now. */
   retained?: boolean
+  /** Renderer-local ordering, independent of the gateway's last_active precision. */
+  rosterRevision?: number
   route?: ProfileRoute
   sourceError?: null | string
   sourceMissing?: boolean
@@ -293,8 +308,16 @@ interface GroupPromptBase {
 interface GroupApprovalPrompt extends GroupPromptBase {
   choices: string[]
   command?: string
+  /** A batched schedule card's jobs (1-based `index`): the room shows each and an allow keeps them all. */
+  jobs?: GroupApprovalJob[]
   kind: 'approval'
   question: string
+}
+
+export interface GroupApprovalJob {
+  index: number
+  name?: string
+  summary?: string
 }
 
 interface GroupClarifyPrompt extends GroupPromptBase {

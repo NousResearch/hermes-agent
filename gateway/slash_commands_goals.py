@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any, Optional
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.slash_access import admin_only_reply, policy_for_runner_source
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -68,7 +70,7 @@ class GatewayGoalCommandsMixin:
         if result.clear_pending:
             self._clear_goal_continuations(event, result.clear_pending)
         if result.prompt:
-            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff)
+            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff, state=mgr.state)
         return result.output
 
     def _clear_goal_continuations(self, event: MessageEvent, verb: str) -> None:
@@ -80,7 +82,7 @@ class GatewayGoalCommandsMixin:
             logger.debug("goal %s: pending continuation cleanup failed: %s", verb, exc)
 
     def _enqueue_goal_turn(
-        self, event: MessageEvent, text: str, *, label: str, kickoff: bool
+        self, event: MessageEvent, text: str, *, label: str, kickoff: bool, state=None
     ) -> None:
         """Enqueue *text* as the next turn through the adapter FIFO (the post-turn judge's path).
 
@@ -93,6 +95,8 @@ class GatewayGoalCommandsMixin:
         if (sink := active_sink()) is not None:
             sink.prompt = text
             if not kickoff:  # the resume as the user typed it (``/goal continue 30``)
+                from hermes_cli.goal_command import resume_token
+                sink.goal_resume = resume_token(state, text)
                 sink.display = f"/goal {(event.get_command_args() or '').strip() or 'resume'}"
             return
         try:
@@ -108,6 +112,7 @@ class GatewayGoalCommandsMixin:
                     edit_revision=event.edit_revision if kickoff else None,  # an edited /goal: own admission id
                     channel_prompt=event.channel_prompt if kickoff else None,
                     auto_skill=event.auto_skill if kickoff else None,
+                    attachment_note=event.attachment_note if kickoff else None,
                     inherit_channel_pin=not kickoff,
                     media_urls=list(event.media_urls) if media else [],
                     media_types=list(event.media_types) if media else [],
@@ -257,12 +262,14 @@ class GatewayGoalCommandsMixin:
         def _dispatch():
             from agent.review_engine import start_review
             from gateway.session_cold_review import cold_review_parent
+            # Whoever sent /review, never the cached agent's user: in a shared thread that is the last speaker.
+            sender = getattr(event.source, "user_id", None) or ""
             token = set_current_session_key(quick_key)
             try:
                 if cold_session_id is None:
-                    return start_review(agent, snapshot, instructions, images=images)
+                    return start_review(agent, snapshot, instructions, images=images, sender_id=sender)
                 with cold_review_parent(self, event.source, quick_key, cold_session_id) as parent:
-                    return start_review(parent, snapshot, instructions, images=images)
+                    return start_review(parent, snapshot, instructions, images=images, sender_id=sender)
             finally:
                 reset_current_session_key(token)
 
@@ -277,6 +284,22 @@ class GatewayGoalCommandsMixin:
         self._mark_attachments_used(carried)
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
+
+    def _loop_resume_denied(self, source: Any, state: Any) -> Optional[str]:
+        """The refusal of ``/loop resume`` over a slash command somebody else set, else None. Its skill runs
+        are judged by the member who set it (``_hm_skill_slash_denied``), so in a chat with an admin list only
+        that member or an admin brings it back. A loop without a route was set by the operator, in the CLI."""
+        if state is None or state.status == "cleared" or not state.prompt.lstrip().startswith("/"):
+            return None
+        policy = policy_for_runner_source(self, source)
+        caller, setter = str(getattr(source, "user_id", None) or ""), (state.route or {}).get("user_id")
+        if policy.bots_only or policy.is_admin(caller):
+            return None
+        # WhatsApp names one member by phone or by LID: ``same_principal`` knows both as the same account.
+        if caller and setter and (caller == setter or (
+                policy.same_principal is not None and policy.same_principal(caller, frozenset({setter})))):
+            return None
+        return admin_only_reply(policy, "loop resume")
 
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""
@@ -297,6 +320,9 @@ class GatewayGoalCommandsMixin:
         if not sid:
             return t("gateway.loop.no_session")
         mgr = LoopManager(session_id=sid)
+        args = (event.get_command_args() or "").strip()
+        if args.lower() == "resume" and (denied := self._loop_resume_denied(event.source, mgr.state)) is not None:
+            return denied
 
         # New loops capture the event's routing so the idle loop-wakeup watcher can inject ticks
         # here after a restart; best-effort, empty fields dropped. ``profile`` pins the wakeup to this
@@ -310,10 +336,12 @@ class GatewayGoalCommandsMixin:
                 for key in ("chat_id", "chat_type", "thread_id", "user_id", "user_name", "profile"):
                     route[key] = str(getattr(src, key, "") or "")
                 route = {k: v for k, v in route.items() if v}
+                if getattr(src, "is_bot", False) is True:
+                    route["is_bot"] = "true"  # a slash-command tick runs with its setter's permissions
         except Exception:
             route = {}
         from hermes_cli.heartbeat import HeartbeatManager
-        result = dispatch_loop_command(mgr, (event.get_command_args() or "").strip(), route=route,
+        result = dispatch_loop_command(mgr, args, route=route,
                                        heartbeat=HeartbeatManager(session_id=sid))
         quick_key = self._session_key_for_source(event.source) if event.source else None
         if quick_key and result.get("heartbeat") == "resume":

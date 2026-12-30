@@ -55,6 +55,10 @@ gateway:
 
 By default, only nicks listed in `allowed_users` (or `IRC_ALLOWED_USERS`) may talk to the bot. Leave the list empty **and** set `IRC_ALLOW_ALL_USERS=true` to let anyone in the channel chat with Hermes — useful for testing, but not recommended on public networks since IRC nicks are not authenticated unless the network enforces NickServ.
 
+The same applies to the lists. `allowed_users` and [`approvals.approvers`](../security.md#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers) compare the sender's nick and nothing else: not the user, the host or a services account. A listed nick identifies a person only on a network that enforces nick registration. On a network that does not, anyone can use a listed nick while its owner is offline, and Hermes treats them as that person. There, limit who can connect to the server, for example with a server password; an invite-only channel is not enough, because the bot also answers private messages.
+
+The admin lists `allow_admin_from` (private messages) and `group_allow_admin_from` (channels) have the same limit, and more depends on them: a sender with a listed admin nick can run every [slash command](../../reference/slash-commands.md#permissions-and-adminuser-split) and answer approvals, even when `approvals.approvers` is narrowed. Write nicks in the admin lists and in `approvals.approvers` with the exact capitalization the person uses; unlike `allowed_users`, these lists are case-sensitive.
+
 If your network registers nicks, set `IRC_NICKSERV_PASSWORD` (or `nickserv_password`) so the bot identifies to NickServ on connect and keeps its registered nick.
 
 ## Channels vs. DMs

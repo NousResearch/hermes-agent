@@ -4,7 +4,9 @@ under another admission must not unlink it), and the hourly sweep's orphan pass 
 main's media age passes and nothing names it, so it never leaks."""
 import asyncio
 import os
+import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +47,8 @@ def test_shared_path_survives_another_admissions_release_while_held(home):
     try:
         seed_session(db, 's', 'telegram')
         media = capture_native_media([_staged()])
+        alias = media_module.short_media_path(Path(media[0]['path']))
+        assert alias is not None and alias.samefile(media[0]['path'])
         row = _settle(db, media)
         # The same bytes under the same name, captured by a side verb: one retained path, no admission.
         with capture_lease():
@@ -58,6 +62,7 @@ def test_shared_path_survives_another_admissions_release_while_held(home):
         media_module._last_sweep.clear()
         release_admission_media(storage_handle(home), row.admission_id)
         assert not os.path.exists(side[0]['path'])
+        assert not alias.exists()
     finally:
         db.close()
 
@@ -89,6 +94,64 @@ def test_aged_unadmitted_capture_is_swept_unless_a_transcript_names_it(home):
         release_admission_media(storage_handle(home), row.admission_id)
         assert not os.path.exists(orphan[0]['path']), 'an unadmitted capture leaked past the media age'
         assert os.path.exists(named[0]['path']), 'a transcript still tells an agent to open it'
+    finally:
+        db.close()
+
+
+def test_the_sweep_collects_an_encode_whose_clip_is_gone(home):
+    """One finished after its clip was released, and one an earlier version left inside the clip's folder."""
+    db = storage_handle(home)
+    try:
+        seed_session(db, 's', 'telegram')
+        clip, gone = (Path(capture_native_media([_staged(data)])[0]['path']) for data in (b'clip', b'gone'))
+        seed_messages(db, 's', {'role': 'user', 'content': f'It is saved at: {clip}.'})
+        kept, late = media_module.kept_encode_path(clip), media_module.kept_encode_path(gone)
+        media_module.release_unheld_media(db, [{'path': str(gone), 'sha256': gone.parent.name}])
+        earlier = clip.with_name('.sent.mp4')
+        for encode in (kept, late, earlier):
+            encode.parent.mkdir(exist_ok=True)
+            encode.write_bytes(b'encode')
+        media_module._sweep_unadmitted_media(db, time.time() + 60, settled=set())
+        assert (clip.exists(), kept.exists(), late.exists(), earlier.exists()) == (True, True, False, False)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('collector', ['release', 'sweep'])
+def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeypatch, collector):
+    """The same clip arrives again just as the folder is found gone, and its agent keeps an encode."""
+    db = storage_handle(home)
+    try:
+        clip = Path(capture_native_media([_staged(b'clip')])[0]['path'])
+        encode, folder = media_module.kept_encode_path(clip), clip.parent
+        reference = {'path': str(clip), 'sha256': folder.name}
+        encode.write_bytes(b'old')
+
+        def attach_again():
+            capture_native_media([_staged(b'clip')])
+            encode.write_bytes(b'new')
+
+        arrival = threading.Thread(target=attach_again)
+
+        def arrive_after(real):
+            def call(path, *args, **kwargs):
+                result = real(path, *args, **kwargs)
+                if path == folder and arrival.ident is None:
+                    arrival.start()
+                    arrival.join(1)  # runs to the end unless the collector holds it off
+                return result
+            return call
+
+        if collector == 'release':
+            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
+            media_module.release_unheld_media(db, [reference])
+        else:
+            clip.unlink()
+            folder.rmdir()
+            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
+            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
+        arrival.join()
+        assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
     finally:
         db.close()
 

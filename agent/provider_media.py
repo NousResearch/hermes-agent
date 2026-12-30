@@ -42,16 +42,29 @@ def cache_path(kind: str, prefix: str, extension: str) -> Path:
     return cache_dir(kind) / f"{prefix}_{ts}_{short}.{extension}"
 
 
-def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str) -> Path:
-    """Write raw bytes to the cache and return the absolute path."""
+def _over_cap(label: str, max_bytes: int) -> ValueError:
+    return ValueError(f"{label} exceeds {max_bytes // (1024 * 1024)}MB cap; refusing to cache.")
+
+
+def save_bytes(kind: str, raw: bytes, *, prefix: str, extension: str, max_bytes: int, label: str) -> Path:
+    """Write raw bytes to the cache and return the absolute path; raises on an empty or oversize body."""
+    if not raw:
+        raise ValueError(f"{label} was empty (0 bytes); refusing to cache.")
+    if len(raw) > max_bytes:
+        raise _over_cap(label, max_bytes)
     path = cache_path(kind, prefix, extension)
     path.write_bytes(raw)
     return path
 
 
-def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str) -> Path:
-    """Decode base64 data into the cache and return the absolute path."""
-    return save_bytes(kind, base64.b64decode(b64_data), prefix=prefix, extension=extension)
+def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str, max_bytes: int, label: str) -> Path:
+    """Decode base64 data into the cache and return the absolute path; raises on an empty or oversize body.
+
+    The encoded length is checked first, so an oversize body is refused before the decoded copy exists."""
+    if len(b64_data) > (max_bytes + 2) // 3 * 4:
+        raise _over_cap(label, max_bytes)
+    return save_bytes(kind, base64.b64decode(b64_data), prefix=prefix, extension=extension,
+                      max_bytes=max_bytes, label=label)
 
 
 def save_url(

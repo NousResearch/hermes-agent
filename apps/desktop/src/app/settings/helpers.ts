@@ -113,7 +113,7 @@ export function getNested(obj: HermesConfigRecord, path: string): unknown {
   return cur
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
@@ -148,6 +148,24 @@ export function diffConfig(base: HermesConfigRecord, next: HermesConfigRecord): 
   }
 
   return patch
+}
+
+/** *patch* merged over *base* as `PUT /api/config` merges it onto the file: objects key by key,
+ *  every other value whole, and a null never blanks a section. */
+export function mergeConfig(base: HermesConfigRecord, patch: HermesConfigRecord): HermesConfigRecord {
+  const merged = { ...base }
+
+  for (const [key, value] of Object.entries(patch)) {
+    const current = Object.hasOwn(base, key) ? base[key] : undefined
+
+    if (!isPlainObject(current)) {
+      merged[key] = value
+    } else if (value !== null) {
+      merged[key] = isPlainObject(value) ? mergeConfig(current, value) : value
+    }
+  }
+
+  return merged
 }
 
 /**
@@ -441,6 +459,8 @@ export function commandProviderNames(config: HermesConfigRecord, section: 'tts' 
 // verse, marin, and cedar (13 total). Unknown/future models get the full
 // union (the field is free-input anyway — this only narrows suggestions).
 const OPENAI_TTS1_VOICES = new Set(['alloy', 'ash', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'])
+// The Speech API voices the Realtime API refuses.
+const OPENAI_SPEECH_ONLY_VOICES = new Set(['fable', 'nova', 'onyx'])
 
 // Plugin-registered providers reach Desktop only through the backend schema's
 // options; append them after the built-ins, unique case-insensitively as the
@@ -491,6 +511,8 @@ export function enumOptionsFor(
 
     if (model === 'tts-1' || model === 'tts-1-hd') {
       opts = opts.filter(voice => OPENAI_TTS1_VOICES.has(voice))
+    } else if (model.startsWith('gpt-realtime')) {
+      opts = opts.filter(voice => !OPENAI_SPEECH_ONLY_VOICES.has(voice))
     }
   }
 

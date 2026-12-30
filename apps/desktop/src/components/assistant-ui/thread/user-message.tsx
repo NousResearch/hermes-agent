@@ -1,25 +1,22 @@
 import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { type FC, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
-import {
-  messageAttachmentRefs,
-  messageContentText,
-  PROCESS_NOTIFICATION_RE
-} from '@/components/assistant-ui/thread/content'
+import { messageAttachmentRefs, messageContentText } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
+import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
-import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { renderUserMessageText, UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
 import {
   replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
   UserReplyActionButton, UserReplyHeader
@@ -29,6 +26,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import { legacyCronReport } from '@/lib/chat-messages/scheduled-report'
 import { triggerHaptic } from '@/lib/haptics'
 import { StopFilled } from '@/lib/icons'
 import { LruCache } from '@/lib/lru-cache'
@@ -273,6 +271,22 @@ const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
   return <BackgroundResult process report={detail} text={headline} />
 }
 
+// Media in the prompt (photos, players) lives BELOW the sticky bubble, in the
+// same row as the attachment refs. Inside the bubble it sits in the edit
+// button, so clicking a thumbnail opened the editor instead of the image.
+function UserMessageAttachments({ media, refs }: { media: readonly ReactNode[]; refs: readonly string[] }) {
+  if (!refs.length && !media.length) {
+    return null
+  }
+
+  return (
+    <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
+      {refs.length > 0 && <DirectiveContent text={refs.join(' ')} />}
+      {media}
+    </div>
+  )
+}
+
 function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): boolean {
   return (
     !hasBody &&
@@ -328,7 +342,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       {showStop ? (
         <button
           aria-label={copy.stop}
-          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
           onClick={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -358,7 +372,8 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
             }}
             type="button"
           >
-            <Codicon name="discard" size="0.875rem" />
+            {/* Not `discard`: beside Reply, its arrow reads as a second Reply. */}
+            <Codicon name="debug-restart" size="0.875rem" />
           </button>
         </Tip>
       ) : null}
@@ -591,6 +606,49 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
+/** Machine-authored user-role notices retain their stored role and raw edit source. */
+function userDeliveryNotice(
+  messageText: string,
+  readOnly: boolean,
+  attachmentRefs: readonly string[],
+  legacyProcessNotice: boolean
+) {
+  // A background-process notice stored before producers declared their presentation (hydration
+  // flags only such a row): rendered as it always was, after all hooks above have run.
+  if (legacyProcessNotice) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <ProcessNotificationNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
+  if (AGENT_MESSAGE_RE.test(messageText.trim())) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <AgentMessageNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  const report = legacyCronReport(messageText, attachmentRefs.length > 0)
+
+  if (report) {
+    return <ScheduledReport {...report} attachmentRefs={attachmentRefs} editable={!readOnly} />
+  }
+
+  return null
+}
+
 export const UserMessage: FC<{
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
@@ -651,31 +709,16 @@ export const UserMessage: FC<{
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
-  // Injected background-process notification, not a human prompt — render the
-  // compact system-style notice (after all hooks above have run).
-  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 flex-col items-stretch"
-        data-role="user"
-        data-slot="aui_user-message-root"
-      >
-        <ProcessNotificationNote text={messageText.trim()} />
-      </MessagePrimitive.Root>
-    )
-  }
+  const { body, media } = useMemo(
+    () => renderUserMessageText({ className: 'wrap-anywhere', separateMedia: true, text: messageText }),
+    [messageText]
+  )
 
-  // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
-  if (AGENT_MESSAGE_RE.test(messageText.trim())) {
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
-        data-role="user"
-        data-slot="aui_user-message-root"
-      >
-        <AgentMessageNote text={messageText.trim()} />
-      </MessagePrimitive.Root>
-    )
+  const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
+  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs, legacyProcessNotice)
+
+  if (notice) {
+    return notice
   }
 
   const hasBody = messageText.trim().length > 0
@@ -707,7 +750,7 @@ export const UserMessage: FC<{
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
           turn 1px. */}
       <div className="min-h-[1.25rem]" ref={clampInnerRef}>
-        <UserMessageText className="wrap-anywhere" text={messageText} />
+        {body}
       </div>
     </div>
   ) : (
@@ -730,11 +773,7 @@ export const UserMessage: FC<{
           // it. No negative margin: -mt-* pulls the row up into the sticky box,
           // where the sticky-prompt clip hides its top even at rest. Image refs
           // render as thumbnails, file refs as chips; no border.
-          attachmentRefs.length > 0 && !chipOnlyTurn ? (
-            <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
-              <DirectiveContent text={attachmentRefs.join(' ')} />
-            </div>
-          ) : null
+          chipOnlyTurn ? null : <UserMessageAttachments media={media} refs={attachmentRefs} />
         }
         messageId={messageId}
         replyEnabled={canReply}
@@ -827,6 +866,13 @@ export const UserMessage: FC<{
                           event.stopPropagation()
 
                           return
+                        }
+
+                        // A keyboard activation (Enter/Space: a click with no pointer
+                        // presses, detail 0) never had the pointerdown that takes the
+                        // edit hold, so take it here before the editor mounts.
+                        if (event.detail === 0) {
+                          notifyThreadEditOpen()
                         }
 
                         triggerHaptic('selection')

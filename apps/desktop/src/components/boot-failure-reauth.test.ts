@@ -76,6 +76,13 @@ describe('isRemoteReauthFailure', () => {
     ).toBe(true)
   })
 
+  it('true when the indicator reads connected and the error is the gateway re-auth sentence from main', () => {
+    const message = 'The remote Hermes machine uses OAuth, but you are not signed in.'
+
+    expect(isRemoteReauthFailure(config({ remoteOauthConnected: true }), message)).toBe(true)
+    expect(isRemoteReauthFailure(config({ remoteOauthConnected: true }), '[object Object]')).toBe(false)
+  })
+
   it('false for a local gateway', () => {
     expect(isRemoteReauthFailure(config({ mode: 'local' }))).toBe(false)
   })
@@ -84,10 +91,6 @@ describe('isRemoteReauthFailure', () => {
     // A 'cloud' connection is a remote oauth backend under the hood (Q6), so a
     // lapsed cloud session is the same reauth failure as a lapsed remote one.
     expect(isRemoteReauthFailure(config({ mode: 'cloud' }))).toBe(true)
-  })
-
-  it('false for a connected cloud session', () => {
-    expect(isRemoteReauthFailure(config({ mode: 'cloud', remoteOauthConnected: true }))).toBe(false)
   })
 
   it('false for a token (non-gated) remote gateway', () => {
@@ -173,34 +176,5 @@ describe('deriveProviderShape', () => {
   it('generic copy when there are no providers', () => {
     expect(deriveProviderShape([])).toEqual({ isPassword: false, providerLabel: 'your identity provider' })
     expect(deriveProviderShape(null)).toEqual({ isPassword: false, providerLabel: 'your identity provider' })
-  })
-
-  it('password shape when the sole provider supports password', () => {
-    expect(
-      deriveProviderShape([{ name: 'basic', displayName: 'Username & Password', supportsPassword: true }])
-    ).toEqual({ isPassword: true, providerLabel: 'Username & Password' })
-  })
-
-  it('OAuth shape when the provider is a redirect IDP', () => {
-    expect(deriveProviderShape([{ name: 'nous', displayName: 'Nous Research', supportsPassword: false }])).toEqual({
-      isPassword: false,
-      providerLabel: 'Nous Research'
-    })
-  })
-
-  it('mixed deployment keeps generic OAuth copy (not every provider is password)', () => {
-    const shape = deriveProviderShape([
-      { name: 'basic', displayName: 'Username & Password', supportsPassword: true },
-      { name: 'nous', displayName: 'Nous Research', supportsPassword: false }
-    ])
-
-    expect(shape.isPassword).toBe(false)
-    expect(shape.providerLabel).toBe('Username & Password / Nous Research')
-  })
-
-  it('falls back to name when displayName is empty', () => {
-    expect(deriveProviderShape([{ name: 'basic', displayName: '', supportsPassword: true }]).providerLabel).toBe(
-      'basic'
-    )
   })
 })

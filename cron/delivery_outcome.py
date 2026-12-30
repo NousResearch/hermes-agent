@@ -71,9 +71,9 @@ def _terminal(execution_id: str) -> Optional[tuple[str, Optional[str]]]:
     row = get_status(str(execution_id))
     if not row or row["status"] not in _LEDGER_OUTCOME:
         return None
-    from cron.bot_chat_legacy import parked_execution
-    if row["status"] == "delivered" and parked_execution(str(execution_id)):
-        return None  # a parked Bot Chat send reached nobody yet; its hand-off settles the run
+    from cron.bot_chat_legacy import parked_outcome
+    if row["status"] == "delivered" and (parked := parked_outcome(str(execution_id))):
+        return None if parked[0] == "queued" else parked
     delivery_error = None
     if row["status"] in ("failed", "unknown"):
         delivery_error = str(row.get("error") or f"delivery {row['status']}")
@@ -188,8 +188,11 @@ def record_delivery_result(
         return
     try:
         if not delivery_error:
+            from cron.bot_chat_legacy import parked_outcome
             from cron.incidents import resolve_delivery_incidents
 
+            if job.get("_bot_chat_delivery_receipts") and parked_outcome(execution_id):
+                return  # A queue hand-off is not a recovery while parked or refused.
             resolve_delivery_incidents(job["id"])
             return
         lane, built = _notice_lane(job)
@@ -209,7 +212,8 @@ def record_delivery_result(
             uncertain=uncertain)
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
-        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id)
+        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id,
+                          _delivery_failure_notice=True)
         if built:
             # Bare platforms this code put in the lane would each resolve as a mirror-eligible
             # "home" target the user never addressed, so that notice never mirrors into chat
@@ -335,3 +339,31 @@ def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:
         settle_queued_delivery(job_id, execution_id)
     except Exception:
         logger.warning("Cron delivery %s: outcome write-back failed", execution_id, exc_info=True)
+
+
+def settle_redelivered(obligation_id: str) -> None:
+    """A text the live adapter had refused arrived through the gateway's delivery ledger (#175701).
+
+    Its run is booked delivered. The job's status and its delivery incident follow only while that
+    run is the job's latest send, checked under the job lock every newer run's bookkeeping takes."""
+    from cron.delivery_queue import mark_redelivered
+    from cron.executions import latest_send_execution_id, settle_owed_redelivery
+    from cron.incidents import resolve_delivery_incidents
+    from cron.jobs import _with_job, save_jobs
+
+    run = settle_owed_redelivery(obligation_id)
+    if run is None:
+        return
+    mark_redelivered(run["id"])
+
+    def apply(jobs, _i, job):
+        if latest_send_execution_id(run["job_id"]) != run["id"]:
+            return
+        if job.get("last_status") == "delivery_failed":
+            job["last_status"] = "ok"
+        job["last_delivery_error"] = None
+        save_jobs(jobs)
+        if run["status"] == "completed":  # a failed run's text was its failure notice, not output
+            resolve_delivery_incidents(run["job_id"])
+
+    _with_job(run["job_id"], apply)

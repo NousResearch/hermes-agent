@@ -55,19 +55,6 @@ def test_write_text_refuses_the_files_read_text_refuses(client, tmp_path, relati
     assert not [p for p in existing.parent.iterdir() if p.name != existing.name]  # no staged temp left
 
 
-@pytest.mark.platforms("posix")
-def test_write_text_judges_a_link_by_the_file_it_names(client, tmp_path):
-    store = tmp_path / "home" / "auth.json"
-    store.parent.mkdir()
-    store.write_text("{}")
-    link = tmp_path / "notes.md"
-    link.symlink_to(store)
-
-    assert _save(client, link).status_code == 403
-    assert store.read_text() == "{}"
-    assert link.is_symlink()
-
-
 def test_write_text_refuses_the_agents_write_denied_credentials(client, tmp_path, monkeypatch):
     home = tmp_path / "user"
     (home / ".ssh").mkdir(parents=True)

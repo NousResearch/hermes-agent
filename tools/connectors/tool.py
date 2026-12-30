@@ -26,6 +26,7 @@ from tools.connectors.targets import (
     STATUS_STATES,
     normalize_targets,
     parse_status_filter,
+    status_query_matches,
     validate_action,
 )
 from tools.registry import registry, tool_error
@@ -42,7 +43,7 @@ def _filter_hosted_rows(rows: list[dict[str, Any]], *, state: Optional[str], que
             continue
         if state in ("disabled", "error"):
             continue
-        if query and query not in name.lower():
+        if query and not status_query_matches(query, name):
             continue
         out.append(row)
     return out
@@ -156,10 +157,19 @@ def manage_connections(
     )
 
 
+MANAGE_CONNECTIONS_GUIDANCE = (
+    "If the current agent already has this connector's tools, use them without offering setup. When a "
+    "task clearly needs one disconnected app (for example Gmail), call 'connect' directly so the Connect "
+    "card appears on the first request instead of an extra \"Want to connect?\" turn. Showing the card "
+    "is not consent: the user's click starts the existing authorization flow. For advice or comparisons, "
+    "explain the tradeoffs instead of showing a Connect card; use a built-in tool when one suffices. "
+    "Respect a skipped row and never reopen it without being asked."
+)
+
 MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
     "name": "manage_connections",
     "description": (
-        "Connect hosted app accounts and install or manage plain MCP servers. "
+        "Connect the user's app accounts and install MCP servers. " + MANAGE_CONNECTIONS_GUIDANCE + " "
         "Action 'status' inspects hosted connectors (Nous Portal) and plain MCP servers (every install; cached; "
         "supports kind/state/query). "
         "Hosted actions: display, connect, reconnect, rename (disconnecting is portal/desktop-only). "

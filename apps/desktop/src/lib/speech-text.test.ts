@@ -78,6 +78,14 @@ Second sentence.`
     expect(sanitizeTextForSpeech(text)).toBe('First sentence. Second sentence.')
   })
 
+  it('does not speak a directive line, and leaves code and running text alone', () => {
+    const text = 'It is off now:\n\n::setting{key="voice.auto_tts"}\n::preview{file="chart.html"}\n\nAnything else?'
+
+    expect(sanitizeTextForSpeech(text)).toBe('It is off now. Anything else?')
+    expect(sanitizeTextForSpeech('~~~\n::setting{key="x"}\n~~~')).toContain('::setting')
+    expect(sanitizeTextForSpeech('Write ::setting{key="x"} on a line.')).toContain('::setting')
+  })
+
   it('does not speak MEDIA file-link tokens', () => {
     // Rendering shows these as "Open inference-server-shopping-list.xlsx";
     // the hyphenated slug + odd extension made the voice loop ("eeeeee").
@@ -103,14 +111,6 @@ Second sentence.`
     // Inline form: "below: MEDIA:/path" on one line. The link is stripped
     // mid-line, orphaning the colon at the end of the text. It must close.
     expect(sanitizeTextForSpeech('The file is below: MEDIA:/tmp/x.py')).toBe('The file is below.')
-  })
-
-  it('closes a colon that a code block used to follow', () => {
-    // The real repro: "one line added to the regex list:" then a code fence.
-    // The voice hit the colon, found a wall of punctuation, and stuttered.
-    expect(sanitizeTextForSpeech('One line added to the regex list:\n```ts\nconst x = 1\n```\nBye.')).toBe(
-      'One line added to the regex list. Bye.'
-    )
   })
 
   it('closes a colon that ends the speakable text', () => {

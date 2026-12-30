@@ -1325,6 +1325,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           test -x ${hermes-agent}/bin/hermes-agent || (echo "FAIL: hermes-agent binary missing"; exit 1)
           echo "PASS: All binaries present"
 
+          ${hermesVenv}/bin/python3 -IB ${../scripts/ci/check_plugin_sdk_package.py} \
+            ${hermesVenv}/${pythonLock.interpreter.sitePackages}
+
           echo "=== Checking version ==="
           ${hermes-agent}/bin/hermes --version 2>&1 | grep -qi "hermes" || (echo "FAIL: version check"; exit 1)
           echo "PASS: Version check"

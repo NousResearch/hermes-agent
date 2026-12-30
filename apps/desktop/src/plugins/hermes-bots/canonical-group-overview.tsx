@@ -25,6 +25,7 @@ import { fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod } from './canonical-group-capabilities'
 import type { CanonicalGroupEvent } from './canonical-group-history'
 import { type CanonicalGroupLabels, useCanonicalGroupLabels } from './canonical-group-labels'
+import { isWholeLog } from './canonical-group-log'
 import { peerMemberStates } from './canonical-group-peers'
 import type {
   CanonicalGroupBinding,
@@ -41,6 +42,7 @@ export interface ActiveGroupOverview {
   key: string
   /** Main-tab workspace pane id when mounted as a main tab, omitted for in-panel fallback. */
   paneId?: string
+  workspace?: sdk.OverviewContribution['workspace']
   binding: CanonicalGroupBinding
   room: CanonicalRoom
   context?: CanonicalRoomContext | null
@@ -70,6 +72,7 @@ export function publishGroupOverview(entry: ActiveGroupOverview): void {
     sdk.publishOverviewContribution({
       key: entry.key,
       paneId: entry.paneId,
+      workspace: entry.workspace,
       render: () => <CanonicalGroupOverview group={entry} />
     })
   }
@@ -181,13 +184,19 @@ export function resolveGroupOverviewStatus(
     return { dot: 'needs-you', text: `${canonicalMemberName(rejoin.member)} ${labels.peerRejoinBadge}` }
   }
 
+  const attention = peerStates.find(entry => entry.status === 'needs_attention')
+
+  if (attention) {
+    return { dot: 'needs-you', text: `${canonicalMemberName(attention.member)} ${labels.peerAttentionBadge}` }
+  }
+
   const missing = peerStates.find(entry => entry.status === 'missing')
 
   if (missing) {
     return { dot: 'needs-you', text: `${canonicalMemberName(missing.member)} ${labels.peerNotJoinedBadge}` }
   }
 
-  const offlinePeer = peerStates.find(entry => entry.status === 'unavailable')
+  const offlinePeer = peerStates.find(entry => entry.status === 'unavailable' || entry.status === 'offline')
 
   if (offlinePeer) {
     return { dot: 'offline', text: `${canonicalMemberName(offlinePeer.member)} ${labels.peerOfflineBadge}` }
@@ -197,6 +206,11 @@ export function resolveGroupOverviewStatus(
 
   if (unavailable) {
     return { dot: 'offline', text: `${canonicalMemberName(unavailable)} ${labels.peerOfflineBadge}` }
+  }
+
+  // How the last turns ended is still loading: one of them may have found its agent offline.
+  if (members.some(member => group.statuses.get(member.member_id)?.kind === 'unknown')) {
+    return { dot: 'offline', text: '…' }
   }
 
   return { dot: 'ready', text: OVERVIEW_STATUS_LABELS.ready }
@@ -213,11 +227,15 @@ function resolveMemberRowMeta(
     return { label: capitalize(labels.peerRejoinBadge), tone: 'attention' }
   }
 
+  if (peerStatus === 'needs_attention') {
+    return { label: capitalize(labels.peerAttentionBadge), tone: 'attention' }
+  }
+
   if (peerStatus === 'missing') {
     return { label: capitalize(labels.peerNotJoinedBadge), tone: 'attention' }
   }
 
-  if (peerStatus === 'unavailable' || status.kind === 'unavailable') {
+  if (peerStatus === 'unavailable' || peerStatus === 'offline' || status.kind === 'unavailable') {
     return { label: capitalize(labels.peerOfflineBadge), tone: 'offline' }
   }
 
@@ -233,7 +251,7 @@ function resolveMemberRowMeta(
     return { label: capitalize(labels.statusFailed), tone: 'error' }
   }
 
-  return { label: capitalize(labels.statusIdle), tone: 'idle' }
+  return { label: status.kind === 'unknown' ? '…' : capitalize(labels.statusIdle), tone: 'idle' }
 }
 
 function pendingActionLabel(
@@ -417,7 +435,9 @@ function GroupOverviewAvatarStack({
   )
 }
 
-function GroupOverviewItemsSection({ itemRows }: { itemRows: readonly GroupItemRow[] }) {
+/** `loading`: the older part of the chat is on its way, so neither the list nor its count is complete. */
+function GroupOverviewItemsSection({ itemRows, loading }: { itemRows: readonly GroupItemRow[]; loading: boolean }) {
+  const { t } = sdk.useI18n()
   const copy = useChatItemsCopy()
   const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
   const artifactCount = itemRows.filter(row => row.kind === 'artifacts').length
@@ -437,9 +457,9 @@ function GroupOverviewItemsSection({ itemRows }: { itemRows: readonly GroupItemR
     <section className="portal-overview-section" data-section="items">
       <h3 className="portal-overview-section-label">
         <span className="portal-overview-section-title">{copy.pane}</span>
-        {itemRows.length > 0 && <span className="portal-overview-count">{itemRows.length}</span>}
+        {!loading && itemRows.length > 0 && <span className="portal-overview-count">{itemRows.length}</span>}
       </h3>
-      {itemKinds.length > 1 && (
+      {!loading && itemKinds.length > 1 && (
         <div aria-label={copy.tabsLabel} className="portal-overview-item-filters" role="group">
           <button
             aria-pressed={activeFilter === 'all'}
@@ -463,7 +483,9 @@ function GroupOverviewItemsSection({ itemRows }: { itemRows: readonly GroupItemR
         </div>
       )}
       <div className="portal-overview-card">
-        {visibleItems.length === 0 ? (
+        {loading ? (
+          <p className="portal-overview-empty" role="status">{t.common.loading}</p>
+        ) : visibleItems.length === 0 ? (
           <p className="portal-overview-empty">Files from this chat show up here</p>
         ) : (
           visibleItems.map(row => (
@@ -611,7 +633,7 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
           </div>
         </section>
 
-        <GroupOverviewItemsSection itemRows={itemRows} />
+        <GroupOverviewItemsSection itemRows={itemRows} loading={!isWholeLog(group.events)} />
       </div>
     </section>
   )

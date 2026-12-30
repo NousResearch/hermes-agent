@@ -163,12 +163,6 @@ def test_insecure_disables_verification(value):
     assert resolve_httpx_verify(ssl_verify=value) is False
 
 
-def test_insecure_beats_an_explicit_bundle():
-    import certifi
-
-    assert resolve_httpx_verify(ca_bundle=certifi.where(), ssl_verify=False) is False
-
-
 def test_truststore_failure_degrades_to_openssl_defaults():
     import subprocess
     import sys

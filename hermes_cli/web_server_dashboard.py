@@ -11,7 +11,6 @@ from contextlib import contextmanager, nullcontext
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from fastapi.staticfiles import StaticFiles
 from starlette import status
 from starlette._utils import get_route_path
 from starlette.requests import HTTPConnection
@@ -20,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from hermes_cli.config import cfg_get, get_process_hermes_home
 from utils import env_var_enabled
+from utils.files import read_regular_text
 
 # Serve assets with explicit MIME types: the host's map (on Windows the
 # registry can map .js -> text/plain) must not decide the Content-Type of
@@ -166,7 +166,7 @@ def mount_spa(application: FastAPI):
     from hermes_cli.web_deps import _server
     from hermes_cli.web_server_surface import policy
     from hermes_cli.web_server_static_assets import (
-        NO_STORE_STATIC_FILES, is_static_asset_path, public_font_file,
+        BundleAssetFiles, NO_STORE_STATIC_FILES, is_static_asset_path, precompressed_response, public_font_file,
     )
 
     # `hermes serve` is the headless backend: it must NEVER serve the browser SPA, even if a
@@ -254,6 +254,11 @@ def mount_spa(application: FastAPI):
             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
                          'href="/ds-assets/', 'src="/ds-assets/'):
                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
+        if surface == "webapp" and "/" in request.url.path.lstrip("/"):
+            # Desktop builds with Vite base './'. On a nested SPA fallback such as
+            # /webapp/ the browser would request /webapp/assets/* and get HTML.
+            # Anchor the entry links at the listener mount, not the client route.
+            html = html.replace('src="./', f'src="{prefix}/').replace('href="./', f'href="{prefix}/')
         theme_bootstrap = _render_active_theme_bootstrap_css()
         if theme_bootstrap:
             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)
@@ -277,6 +282,10 @@ def mount_spa(application: FastAPI):
         if not css_path.is_relative_to(dist.resolve()) or not css_path.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
         prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))
+        if not prefix:  # nothing to rewrite, so the copy built with the bundle is the answer
+            ready = precompressed_response(css_path, request.headers, {"Cache-Control": _IMMUTABLE_ASSET_CACHE_CONTROL})
+            if ready is not None:
+                return ready
         css = css_path.read_text(encoding="utf-8-sig")
         if prefix:
             for asset_dir in ("/fonts/", "/fonts-terminal/", "/ds-assets/", "/assets/"):
@@ -286,22 +295,14 @@ def mount_spa(application: FastAPI):
             content=css, media_type="text/css", headers={"Cache-Control": _IMMUTABLE_ASSET_CACHE_CONTROL}
         )
 
-    class _ImmutableAssetFiles(StaticFiles):
-        """StaticFiles that marks hashed bundle assets immutable so reloads skip revalidation."""
-
-        async def get_response(self, path: str, scope):
-            response = await super().get_response(path, scope)
-            if response.status_code == 200:
-                response.headers["Cache-Control"] = _IMMUTABLE_ASSET_CACHE_CONTROL
-            return response
-
-    asset_files: dict[Path, StaticFiles] = {}
+    asset_files: dict[Path, BundleAssetFiles] = {}
 
     async def serve_assets(scope, receive, send):
         # check_dir=False: the dist may not exist yet; StaticFiles 404s per-request until it does.
         directory = web_dist() / "assets"
         if directory not in asset_files:
-            asset_files[directory] = _ImmutableAssetFiles(directory=directory, check_dir=False)
+            asset_files[directory] = BundleAssetFiles(
+                directory=directory, check_dir=False, cache_control=_IMMUTABLE_ASSET_CACHE_CONTROL)
         await asset_files[directory](scope, receive, send)
 
     from hermes_cli.webapp_previews import mount_preview_assets
@@ -329,7 +330,7 @@ def mount_spa(application: FastAPI):
                 # No spelling of the entry document may bypass bootstrap or policy.
                 return _serve_index(request, prefix)
             headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
-            return FileResponse(file_path, headers=headers)
+            return precompressed_response(file_path, request.headers, headers) or FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):
             font = public_font_file(dist, WEB_DIST, full_path)
             if font is not None:
@@ -793,7 +794,7 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
             try:
                 if not child.is_dir() or not manifest_file.exists():
                     continue
-                data = json.loads(manifest_file.read_text(encoding="utf-8-sig"))
+                data = json.loads(read_regular_text(manifest_file))
                 name = data.get("name", child.name)
                 if name in seen_names:
                     continue
@@ -812,6 +813,14 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
                 _log.warning("Bad dashboard plugin manifest %s: %s", manifest_file, exc)
                 continue
     return plugins
+
+
+def _warn_if_override(plugin: dict[str, Any]) -> None:
+    """A user copy of a bundled dashboard plugin whose API failed: one extra line with its path and the remedy
+    (#125437 R), after the warning above. Hermes never switches copies; nothing is stored."""
+    from hermes_cli.plugins_overrides import warn_if_dashboard_override
+
+    warn_if_dashboard_override(plugin)
 
 
 def _strip_dashboard_manifest(p: dict[str, Any]) -> dict[str, Any]:
@@ -1125,9 +1134,9 @@ class PluginApiWebSocketGate:
     on its websocket routes until restart (#134889).
 
     It refuses before the route's own credential check, which is the disabled plugin's code, so it
-    cannot wait for auth. That is no plugin-name oracle: a close before accept reaches the client as
-    the same 403 handshake answer whether the plugin is disabled, unknown, or the credential was
-    refused.
+    cannot leave that to the route. That is no plugin-name oracle: the gate judges the credential
+    first, and a close before accept reaches the client as the same 403 handshake answer whether
+    the plugin is disabled, unknown, or the credential was refused.
 
     A Desktop's native grant is the exception: it names the profile the socket acts for, so it is
     redeemed here, once (:func:`_native_ws_scope`), and consent is checked in that profile. A
@@ -1135,11 +1144,11 @@ class PluginApiWebSocketGate:
 
     First it runs the core sockets' Host/Origin/peer gate (``_ws_request_is_allowed``, 4403), which
     HTTP middleware never applies to an upgrade. Here it covers every plugin socket, whatever form
-    declares it: a router dependency reaches ``@router.websocket`` routes only. Behind the sign-in
-    gate it checks the credential too (:meth:`_signed_in_scope`), so a plugin socket that checks
-    nothing itself opens only for a signed-in caller, as its HTTP routes do. A gated-mode ticket is
-    single-use, so it is redeemed there once and the route's own check reads the stamped principal,
-    as for a native grant.
+    declares it: a router dependency reaches ``@router.websocket`` routes only. It checks the
+    credential too (:meth:`_signed_in_scope`), with or without the sign-in gate, so a plugin socket
+    that checks nothing itself opens only for a caller its HTTP routes answer. A one-use ticket is
+    redeemed there once and the route's own check reads the stamped principal, as for a native
+    grant.
     """
 
     def __init__(self, app) -> None:
@@ -1168,10 +1177,9 @@ class PluginApiWebSocketGate:
                 # single-use subprotocol tickets; URL tokens and query/gateway tickets are forbidden.
                 await send({"type": "websocket.close", "code": 4401, "reason": "auth: plugin_ticket_required"})
                 return
-            if getattr(app_state, "auth_required", False):
-                scope = await self._signed_in_scope(scope, send, ws)
-                if scope is None:
-                    return
+            scope = await self._signed_in_scope(scope, send, ws)
+            if scope is None:
+                return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
             if admitted and not await _plugin_api_request_refused(name):
                 if not await refuse_secondary_plugin_socket(scope, receive, send, name):
@@ -1181,10 +1189,10 @@ class PluginApiWebSocketGate:
 
     @staticmethod
     async def _signed_in_scope(scope, send, ws: WebSocket):
-        """Behind the sign-in gate (HTTP middleware, blind to upgrades) the socket's credential is
-        checked here, before any plugin code runs, as the core sockets check theirs; the scope is
-        returned with the principal stamped, or None after closing 4401. A one-use ticket is
-        redeemed here only: the route's own ``_ws_auth_ok`` reads the stamp
+        """The HTTP auth middlewares (session token, sign-in gate) never see an upgrade, so the
+        socket's credential is checked here, before any plugin code runs, as the core sockets check
+        theirs; the scope is returned with the principal stamped, or None after closing 4401. A
+        one-use ticket is redeemed here only: the route's own ``_ws_auth_ok`` reads the stamp
         (``web_session_sockets.gate_admitted_plugin_ws``)."""
         from hermes_cli.web_server_chat import _ws_auth_reason, _ws_close_reason
         from hermes_cli.web_session_sockets import GATE_PRINCIPAL
@@ -1300,8 +1308,8 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
         if target is None:
             return JSONResponse({"detail": f"plugin {name!r} is not enabled in this profile"}, status_code=404)
         host, dashboard_dir, api_file = target
-        from hermes_cli.web_server_plugin_profiles import run_hosted_request
-        query, headers = request.url.query, [(k, v) for k, v in request.headers.items() if k.lower() != "host"]
+        from hermes_cli.web_server_plugin_profiles import run_hosted_request, without_gateway_credentials
+        query, headers = without_gateway_credentials(request)
         body = await request.body()
         from hermes_cli.plugin_host_http_auth import admitted_for_sensitive_route
         authenticated = admitted_for_sensitive_route(request)
@@ -1508,6 +1516,7 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return False
     if not api_path.exists():
         _log.warning("Plugin %s declares api=%s but file not found", plugin["name"], api_file_name)
+        _warn_if_override(plugin)
         return False
     try:
         from hermes_cli.plugin_isolation import import_user_code
@@ -1517,9 +1526,11 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         # string annotations (``from __future__ import annotations``) by module name.
         mod = import_user_code(api_path, f"hermes_dashboard_plugin_{plugin['name']}")
         if mod is None:
+            _warn_if_override(plugin)
             return False
         from hermes_cli.plugin_events import dashboard_router
-        router = dashboard_router(mod, plugin["name"])
+        from hermes_cli.plugin_sdk.dashboard import LocalDashboard
+        router = dashboard_router(mod, plugin["name"], LocalDashboard(plugin["name"], dashboard_dir))
         app.include_router(
             router,
             prefix=f"/api/plugins/{plugin['name']}",
@@ -1529,4 +1540,5 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
         return True
     except Exception as exc:  # health: allow BLE001 -- executes third-party plugin code; any failure must skip that plugin, not crash the server
         _log.warning("Failed to load plugin %s API routes: %s", plugin["name"], exc, exc_info=True)
+        _warn_if_override(plugin)
         return False

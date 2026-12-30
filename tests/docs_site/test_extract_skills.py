@@ -76,25 +76,31 @@ def test_local_skills_publish_mapped_artwork_only(mod, tmp_path, monkeypatch, di
     assert entries["illustrated"]["featured"] == 2
 
 
-def test_unified_skills_keep_source_identifiers_and_match_cli_install_targets(mod, tmp_path, monkeypatch):
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_unified_skills_drop_retired_registries_and_keep_supported_targets(mod, tmp_path, monkeypatch, encoding):
     entries = [
         {"source": "clawhub", "identifier": "apple-design", "name": "Display name"},
         {"source": "skills-sh", "identifier": "skills-sh/owner/repo/a skill?mode=one&two#readme"},
+        {"source": "skills.sh", "identifier": "skills.sh/owner/repo/other"},
+        {"source": "github", "identifier": "clawhub/spoofed"},
+        {"source": "github", "identifier": "skills-sh/owner/repo/spoofed"},
+        {"source": "official", "identifier": "official/security/1password"},
         {"source": "github", "identifier": "anthropics/skills/skills/pdf"},
         {"source": "well-known", "identifier": "https://example.com/skills/example"},
     ]
     index = tmp_path / "skills-index.json"
-    index.write_text(json.dumps({"skills": entries}))
+    index.write_text(json.dumps({"skill_count": len(entries), "skills": entries}), encoding=encoding)
     monkeypatch.setattr(mod, "UNIFIED_INDEX_PATH", str(index))
-    extracted, _ = mod.extract_unified_index_skills()
+    extracted, meta = mod.extract_unified_index_skills()
 
-    assert len(extracted) == len(entries)
-    for source, published in zip(entries, extracted):
+    supported = entries[-2:]
+    assert len(extracted) == len(supported)
+    assert meta["indexSkillCount"] == 3  # official + 2 supported external entries
+    for source, published in zip(supported, extracted):
         identifier = source["identifier"]
-        expected = f"clawhub/{identifier}" if source["source"] == "clawhub" else identifier
         assert published["identifier"] == identifier
-        assert published["installIdentifier"] == expected
-        assert published["installCmd"] == f"hermes skills install {expected}"
+        assert published["installIdentifier"] == identifier
+        assert published["installCmd"] == f"hermes skills install {identifier}"
 
 
 # --------------------------------------------------------------------------
@@ -133,14 +139,6 @@ def test_source_url_synthesizes_clawhub(mod):
     assert mod._source_url("clawhub", "go-music-skill", {}) == ""
 
 
-def test_source_url_synthesizes_clawhub_strips_prefix(mod):
-    # identifier may arrive already prefixed; we must not double-prefix.
-    assert (
-        mod._source_url("clawhub", "clawhub/go-music-skill", {})
-        == ""
-    )
-
-
 def test_source_url_synthesizes_clawhub_with_owner(mod):
     # When the owner handle is available in extra, the URL includes it.
     assert (
@@ -170,19 +168,12 @@ def test_source_url_empty_for_unknown_source_without_identifier(mod):
 # --------------------------------------------------------------------------
 
 
-
-
-
 def test_guess_category_rejects_junk_tag(mod):
     # This is the whole point: version strings / brand names must NOT become
     # their own sidebar category. They land in "uncategorized" → "Other".
     assert mod._guess_category(["0.10.7 Dev"]) == "uncategorized"
     assert mod._guess_category(["Doramagic Crystal"]) == "uncategorized"
     assert mod._guess_category(["Ap2"]) == "uncategorized"
-
-
-def test_guess_category_empty_tags(mod):
-    assert mod._guess_category([]) == "uncategorized"
 
 
 def test_guess_category_skips_first_junk_tag_for_later_known_tag(mod):

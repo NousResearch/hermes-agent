@@ -189,7 +189,7 @@ def _named_daemon_name(cache_key: str) -> Optional[str]:
     if not stem.startswith("bu-named-"):
         return None
     raw = stem[len("bu-named-"):]
-    return f"_local_{raw}"[:64] if sidecar else raw
+    return browser_harness_dirs.sidecar_daemon_name(raw) if sidecar else raw
 
 
 def _bu_cli():
@@ -223,9 +223,10 @@ def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
         return set()
     targets: set[str] = set()
     for daemon in daemons:
-        tid = browser_harness_dirs.harness_current_target(browser_harness_dirs.daemon_env({}, daemon), timeout=1.0)
-        if tid:
-            targets.add(tid)
+        for owner in _bu_cli().driven_daemon_owners(daemon):
+            env = browser_harness_dirs.daemon_env({"BH_OWNER": owner}, daemon)
+            if tid := browser_harness_dirs.harness_current_target(env, timeout=1.0):
+                targets.add(tid)
     return targets
 
 

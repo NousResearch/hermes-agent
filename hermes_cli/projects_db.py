@@ -893,20 +893,53 @@ def set_project_agents(
 
 # --- Shared-store profile lifecycle (rename/delete) ---------------------------
 
-def clone_profile_projects(source: Path, staging: Path) -> None:
-    """Stage independent project copies, not a snapshot of the entire host catalog."""
+def _read_agent_projects(source: Path, keep_ids: bool):
+    """``(projects, active id)`` of *source*'s agent. For a copy to another host (*keep_ids*) the
+    host's store is read through a private snapshot that the agent's own pre-shared-store file is
+    imported into, exactly as opening the store would: every project the agent has, and nothing on
+    this host written (no migration, backfill or journal change here)."""
     root, owner = shared_projects_root(source)
     shared = root / "projects.db"
-    if not shared.exists() and not (source / "projects.db").exists():
+    if not keep_ids:
+        with connect_closing(shared, profile=owner) as src:
+            return list_projects(src, include_archived=True, profile=owner), get_active_id(src, profile=owner)
+    import tempfile
+
+    from hermes_cli.backup import _snapshot_db
+
+    def snapshot_of(db: Path, target: Path) -> None:  # ``hermes backup``'s deadline-bounded copy
+        if not _snapshot_db(db, target):
+            raise OSError(f"Could not take a consistent copy of {db}")
+
+    legacy = source / "projects.db"
+    with tempfile.TemporaryDirectory() as scratch:
+        snapshot, legacy_copy = Path(scratch) / "projects.db", Path(scratch) / "legacy.db"
+        if shared.is_file():
+            snapshot_of(shared, snapshot)
+        signature = _migration_signature(legacy) if owner != "default" and legacy.is_file() else None
+        if signature:
+            snapshot_of(legacy, legacy_copy)
+        with connect_closing(snapshot, profile=owner, migrate=False) as conn:
+            if signature:
+                _import_legacy_profile(conn, legacy_copy, owner, signature)
+            return list_projects(conn, include_archived=True, profile=owner), get_active_id(conn, profile=owner)
+
+
+def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = False) -> None:
+    """Stage independent project copies, not a snapshot of the entire host catalog: the projects of
+    *source*'s agent, as a per-profile ``projects.db`` the receiving host imports on first use. New
+    ids for a clone on this host. *keep_ids* for a copy to another host, where the agent's chats
+    still name its projects by id (a project id names one project on every host, so a repeat copy
+    joins the project the first one brought); this host's store is left as it is."""
+    root, _owner = shared_projects_root(source)
+    if not (root / "projects.db").exists() and not (source / "projects.db").exists():
         return
-    with connect_closing(shared, profile=owner) as src:
-        projects = list_projects(src, include_archived=True, profile=owner)
-        active = get_active_id(src, profile=owner)
+    projects, active = _read_agent_projects(source, keep_ids)
     if not projects:
         return
     with connect_closing(staging / "projects.db", migrate=False) as dst, write_txn(dst):
         for project in projects:
-            pid = "p_" + secrets.token_hex(4)
+            pid = project.id if keep_ids else "p_" + secrets.token_hex(4)
             dst.execute(
                 "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
                 "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

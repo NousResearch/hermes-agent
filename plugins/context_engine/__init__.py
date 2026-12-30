@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
+from hermes_cli.plugin_sdk import declared_engine
 from plugins import plugin_loader as _loader
+
+if TYPE_CHECKING:
+    from agent.context_engine import ContextEngine
 
 logger = logging.getLogger(__name__)
 
@@ -117,10 +121,12 @@ def _load_engine_from_dir(engine_dir: Path) -> Optional[ContextEngine]:
     host = None if is_bundled else user_plugin_host()
     if host is not None:
         return host.load_instance(engine_dir, module_name=module_name, capture="register_context_engine",
-                                  base_ref="agent.context_engine:ContextEngine")
+                                  base_ref=f"{ContextEngine.__module__}:{ContextEngine.__qualname__}")
     mod = _loader.load_plugin_module(
-        module_name, engine_dir, parents=(__package__.rpartition(".")[0], __package__), logger=logger,
+        module_name, engine_dir, parents=(__name__.rpartition(".")[0], __name__), logger=logger,
         synthetic_namespace=namespace)
+    if mod is not None and (engine := declared_engine(mod)) is not None:
+        return engine
     return mod and _loader.instance_from_module(
         mod, collector=_EngineCollector(engine_name=name), collected_attr="engine",
         base_cls=ContextEngine, name=name, logger=logger)

@@ -27,6 +27,7 @@ from gateway.config import (
 )
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
+from gateway.platforms.plugin import letting_go
 from gateway.run_adapters_recovery import (
     GatewaySecondaryReconnectMixin,
     _SecondaryConnectBatch,
@@ -99,7 +100,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         after a failed connect() partial resources (ClientSession, poll tasks, subprocesses) leak."""
         timeout = self._adapter_disconnect_timeout_secs()
         label = platform.value if platform is not None else "adapter"
-        with _log_suppressed(logging.DEBUG, "Defensive %s disconnect after failed connect raised: %s", label):
+        with letting_go(adapter), _log_suppressed(
+            logging.DEBUG, "Defensive %s disconnect after failed connect raised: %s", label):
             if not await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout):
                 logger.warning(
                     "Timed out after %.1fs while disconnecting %s adapter; continuing shutdown",
@@ -125,7 +127,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 )
         except Exception as e:
             logger.debug("✗ %s background-task cancel error%s: %s", platform.value, suffix, e)
-        with _log_suppressed(
+        with letting_go(adapter), _log_suppressed(
             logging.ERROR, "✗ %s disconnect error after %.2fs%s: %s",
             platform.value, time.monotonic() - started_at, suffix,
         ):
@@ -225,10 +227,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         from gateway.systemd_notify import extend_start_timeout
         extend_start_timeout(timeout + _SYSTEMD_BOOT_STEP_MARGIN_SECS)
 
-    async def _connect_initial_adapter_with_timeout(self, adapter, platform) -> bool:
-        """Cold-start connect with replace intent visible ONLY during this await, so a later
-        network recovery can never evict a healthy token holder."""
-        adapter._platform_lock_takeover_allowed = bool(self._platform_lock_takeover_on_start) or (
+    async def _connect_initial_adapter_with_timeout(self, adapter, platform, takeover: Optional[bool] = None) -> bool:
+        """Cold-start connect with replace intent visible ONLY during this await, so a later network recovery
+        can never evict a healthy token holder. *takeover*: boot's ``--replace``, kept by a deferred start."""
+        adapter._platform_lock_takeover_allowed = bool(takeover or self._platform_lock_takeover_on_start) or (
             platform in (getattr(self, "_deferred_takeover_platforms", None) or ()))  # boot's, deferred
         try:
             return await self._connect_adapter_with_timeout(adapter, platform, initial=True)
@@ -555,7 +557,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         → running), re-bind the home channel to the CLI session_id, dispatch a synthetic event, mark
         ``completed``/``failed``."""
         from gateway.run import _async_profile_runtime_scope, _reclaim_stale, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import off_loop_gate, profile_has_pending_handoff
+        from gateway.run_idle_gates import profile_has_pending_handoff, scopes_with_work
         await asyncio.sleep(5)  # let platforms connect before dispatching through them
         # Does _process_handoff accept the profile argument? Test stand-ins bind a one-arg callable.
         try:
@@ -626,12 +628,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         try:
             while self._running:
                 try:
-                    for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
-                        # Idle gate (run_idle_gates): skip the scope entry when the profile's store
-                        # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
-                        if profile_home is not None and not await off_loop_gate(
-                                self, lambda home=profile_home: profile_has_pending_handoff(home)):
-                            continue
+                    # Idle gate (run_idle_gates): skip the scope entry when the profile's store
+                    # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
+                    for profile_name, profile_home in await scopes_with_work(
+                            self, await _resolve_handoff_watch_scopes(self), profile_has_pending_handoff):
                         async with _scope(profile_home):
                             await _tick(profile_name)
                 except asyncio.CancelledError:
@@ -1021,7 +1021,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         transient_failed: set[str], profile_serve_signature, config_error_cls,
     ) -> int:
         """Prepare all secondary profiles sequentially, then connect staged adapters in conflict-free waves."""
-        batch = _SecondaryConnectBatch()
+        batch = _SecondaryConnectBatch(defer_installs=True)  # boot's: the reconcile's builds stay inline
         try:
             for profile_name, profile_home in profile_homes:
                 if profile_name == active:
@@ -1124,7 +1124,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     self.pairing_stores[name] = (
                         self.pairing_store if name == active else PairingStore(profile=name)
                     )
-            publish_runtime_status(served_profiles=served)
+            from gateway.run_platform_reconcile import profile_route_rows
+            publish_runtime_status(served_profiles=served,
+                                   profile_routes=profile_route_rows(getattr(getattr(self, "config", None), "profile_routes", None)))
             # The host record is what a second `gateway run` reads to decide attach-vs-start; keep
             # its served set in step with the live one (it is republished, never re-claimed).
             from gateway.host_rendezvous import ROLE_GATEWAY, owns_host_lock, publish_record
@@ -1148,10 +1150,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Hydrate external secret sources off-loop ONCE: sync hydration would stall every heartbeat.
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         # A platform that left core for a catalog plugin is installed before discovery below.
-        from gateway.run_startup import recover_left_core_in
+        from gateway.run_catalog_recovery import recover_secondary
         from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
         installed = None if runner_sessions_only(self) else await asyncio.to_thread(
-            recover_left_core_in, profile_home, hydrate_secrets=False)
+            recover_secondary, profile_home, starting=not getattr(self, "_running", False))
         if installed:
             self._note_profile_installs(profile_name, installed)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
@@ -1343,9 +1345,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     async def _prepare_one_profile_platform(
         self, profile_name: str, profile_home: Path, platform: Platform, platform_config: Any,
-        multiplex: bool, profile_map: dict,
+        multiplex: bool, profile_map: dict, *, defer_install: bool = False,
     ) -> Optional[BasePlatformAdapter]:
-        """Validate and instantiate one eligible secondary platform adapter without connecting."""
+        """Validate and instantiate one eligible secondary platform adapter without connecting. *defer_install*
+        (boot's batch): a platform that must install its dependencies first does so in the background."""
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         from gateway.run_sessions_only import runner_sessions_only
         if not platform_config.enabled or runner_sessions_only(self):
@@ -1376,6 +1379,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             build_print = await self._run_in_executor_with_context(
                 self._secondary_build_print, profile_home, platform, platform_config)
+            if defer_install and await self._defer_secondary_install(profile_name, profile_home, platform,
+                                                                     platform_config, build_print):
+                return None
             try:  # an install waits behind a boot install still running in the background (one dependency lock)
                 async with self._install_turn(platform):  # ty: ignore[missing-attribute]
                     adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
@@ -1399,30 +1405,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     ) -> None:
         """Load config and stage/defer all eligible adapters for one profile without awaiting connect()."""
         profile_cfg = await self._load_secondary_profile_config(profile_name, profile_home)
-        configs = getattr(self, "_profile_configs", None)
-        if configs is None:
-            configs = self._profile_configs = {}
-        rescan = profile_name in configs
-        configs[profile_name] = profile_cfg
-        if rescan:  # retire what is no longer wanted or was built from inputs that changed since
-            await self._retire_stale_profile_platforms(profile_name, profile_home, profile_cfg, claimed)
-        multiplex = self._multiplex_on()
-        profile_map = self._profile_adapters.setdefault(profile_name, {})
-        checkpoint = batch.checkpoint()
-        try:
-            for platform, platform_config in profile_cfg.platforms.items():
-                if platform_config.enabled:
-                    self._renew_systemd_boot_during_prep(batch, platform)
-                adapter = await self._prepare_one_profile_platform(
-                    profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                )
-                if adapter is not None:
-                    self._stage_or_defer_adapter(
-                        _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch,
-                    )
-        except BaseException:
-            batch.rollback(self._release_secondary_claims, checkpoint)
-            raise
+        wanted = None
+        if profile_name in (getattr(self, "_profile_configs", None) or {}):  # a rescan retires what changed since
+            wanted = await self._secondary_wanted_prints(profile_home, profile_cfg.platforms)  # ty: ignore[missing-attribute]
+        await self._execute_secondary_plan(  # ty: ignore[missing-attribute]
+            profile_name, profile_home, profile_cfg, wanted, claimed, batch)
 
     async def _connect_prepared_profile_adapter(
         self, item: _StagedProfileAdapter, claimed: dict[tuple, str],

@@ -13995,6 +13995,50 @@
         "title": "ChangeSignalPayload",
         "type": "object"
       },
+      "ClarifyActivityParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id"
+        ],
+        "title": "ClarifyActivityParams",
+        "type": "object"
+      },
+      "ClarifyActivityResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ClarifyLockStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ClarifyActivityResult",
+        "type": "object"
+      },
       "ClarifyLockParams": {
         "additionalProperties": false,
         "properties": {
@@ -58260,6 +58304,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BotRelayDeliverResult"
+        }
+      }
+    },
+    {
+      "name": "clarify.activity",
+      "summary": "Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClarifyActivityParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClarifyActivityResult"
         }
       }
     },

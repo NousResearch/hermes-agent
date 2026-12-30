@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
-import { releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
+import type { ChatMessage } from '@/lib/chat-messages'
+import { isLiveTailReplyId, releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { ownsAmbientCue } from '@/store/ambient'
 import { notifyError } from '@/store/notifications'
@@ -132,6 +133,24 @@ export function useAutoSpeakReplies({
     latest.current.markSpoken()
 
     let attemptSeq = 0
+    let loaded = $messages.get().length > 0
+
+    // The chat's rows can land after this view arms (launch, a second window, a slow gateway). A
+    // stored reply in what it first loads is history, consumed like the reply above. A live one, or
+    // any reply that shows up later, is new.
+    const onTranscript = (messages: readonly ChatMessage[]) => {
+      if (!loaded && messages.length > 0) {
+        loaded = true
+
+        const last = messages.findLast(message => message.role === 'assistant' && !message.hidden)
+
+        if (last?.rowId !== undefined && !last.pending && !isLiveTailReplyId(last.id)) {
+          latest.current.markSpoken()
+        }
+      }
+
+      speakLatest()
+    }
 
     const speakLatest = () => {
       const { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile } = latest.current
@@ -197,7 +216,7 @@ export function useAutoSpeakReplies({
 
     // Re-check on a reply completing ($messages) and on the prior clip ending
     // ($voicePlayback → idle), which frees us to read the next held reply.
-    const stops = [$messages.subscribe(speakLatest), $voicePlayback.listen(speakLatest)]
+    const stops = [$messages.subscribe(onTranscript), $voicePlayback.listen(speakLatest)]
 
     return () => {
       attemptSeq += 1

@@ -8,7 +8,7 @@ Real owners throughout: ``AIAgent`` on a loopback ``FakeLLMServer``, its real ``
 ``PreparedCompaction`` (the pass runs on the real ``compaction-prepare`` thread), the real preflight, post-tool and
 pre-API gates, ``RequestDeferred`` and the real SQLite store (``open_persistence`` in a per-example temp dir).
 Configuration reaches production through the isolated ``$HERMES_HOME/config.yaml``. No ``unittest.mock``, no
-``patch``, no ``monkeypatch.setattr`` of production code, no source reading.
+``patch``, no source reading; the one ``monkeypatch.setattr`` of production code is listed with the stand-ins.
 
 Stand-ins, each at a boundary:
   * the summary model (network): the loopback aux responder answers session-title requests at once and holds every
@@ -18,7 +18,10 @@ Stand-ins, each at a boundary:
     learns that it waited);
   * ``defer_probe``, a real user plugin loaded by plugin discovery (plugin boundary): an ``llm_request`` middleware
     that rewrites the payload's output cap as a control file in ``$HERMES_HOME`` says, and a ``pre_api_request``
-    hook; both log to a file the test reads back.
+    hook; both log to a file the test reads back;
+  * ``agent.compaction.turn.deferral._MAX_WAITS`` is 0 for the full-wire guard property, so the refused turn returns
+    its deferral instead of waiting for the running pass and sending again (that wait is pinned in
+    ``tests/agent/compaction/test_prepared_and_fence_state_machine_properties.py``).
 
 Properties:
   1. A turn over the threshold whose request plus the next output cap fits the window is sent while the matching
@@ -322,7 +325,9 @@ def test_p1_fitting_turn_skips_the_wait_and_unfitting_turn_takes_the_running_sum
 @example(phase="retry", cap=_WINDOW)
 @example(phase="below", cap=_WINDOW)
 @given(phase=st.sampled_from(["first", "retry", "below"]), cap=st.sampled_from([_WINDOW, 3 * _WINDOW]))
-def test_p2_wire_guard_refuses_an_unfit_payload_before_any_send_effect(world: _World, phase: str, cap: int) -> None:
+def test_p2_wire_guard_refuses_an_unfit_payload_before_any_send_effect(world: _World, monkeypatch: pytest.MonkeyPatch,
+                                                                      phase: str, cap: int) -> None:
+    monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 0)  # the refusal itself, not the wait after it
     with _agent(world) as (agent, store):
         threshold = agent.context_compressor.threshold_tokens
         below = phase == "below"

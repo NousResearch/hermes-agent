@@ -23,6 +23,7 @@ import {
 } from '@/app/redesign/developer-tool-panel'
 import { DiscardChangesDialog } from '@/components/chat/discard-changes'
 import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
@@ -412,7 +413,13 @@ export function watchPreviewTiles(): void {
     }
 
     revealTreePane(paneId)
-    togglePaneReveal(paneId, 'open')
+
+    if (!togglePaneReveal(paneId, 'open')) {
+      // An agent's open: the page starts behind the closed sheet, for the agent's next call to act on.
+      $offscreenPreviewOpen.set({ id: request.id })
+
+      return
+    }
 
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
@@ -471,6 +478,16 @@ export function watchPreviewTiles(): void {
 
   $layoutTree.listen(follow)
   $activeTreeGroup.listen(follow)
+
+  // Below wide the page in the sheet is the one in view, however it got there: the shortcut and the
+  // agent act on the selected tab, so it is that one.
+  $narrowOverlayPaneIds.listen(([shown]) => {
+    const tabId = shown?.startsWith(`${PREVIEW_TILE_PREFIX}:`) ? shown.slice(PREVIEW_TILE_PREFIX.length + 1) : null
+
+    if (tabId && targetFor(tabId) && $rightRailActiveTabId.get() !== tabId) {
+      selectRightRailTab(tabId as RightRailTabId)
+    }
+  })
 }
 
 /** Hidden sessions' live pages kept mounted at once. WHY a cap: every kept
@@ -585,8 +602,8 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
 
   // A page opened into the side panel must leave a usable panel behind:
   // closing its last page fronts the pinned Overview rather than an empty
-  // strip (a visible sibling tool stays put).
-  if (wasInPanel && lastDocked && !$developerToolShown.get()) {
+  // strip (a visible sibling tool stays put). Below wide the sheet picks its next tab.
+  if (wasInPanel && lastDocked && !$narrowViewport.get() && !$developerToolShown.get()) {
     openOverviewPane()
     revealTreePane(OVERVIEW_PANE_ID)
   }

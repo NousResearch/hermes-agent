@@ -31,6 +31,7 @@ import { libraryCopy } from '@/app/library/library-copy'
 import { libraryHistoryCopy } from '@/app/library/library-history-copy'
 import { libraryPreviewCopy } from '@/app/library/library-preview-copy'
 import { librarySelectionCopy } from '@/app/library/library-selection-copy'
+import { librarySourceCopy } from '@/app/library/library-source-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
 import { designSystemCopy } from '@/app/redesign/design-system/design-system-copy'
 import { portalStatusBarCopy } from '@/app/redesign/portal-status-bar-copy'
@@ -73,6 +74,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   libraryHistoryCopy,
   libraryPreviewCopy,
   librarySelectionCopy,
+  librarySourceCopy,
   lightRipgrepCopy,
   lightSetupCopy,
   lightToolsCopy,

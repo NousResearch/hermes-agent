@@ -13,7 +13,8 @@ from hypothesis import strategies as st
 from agent.file_safety import get_read_block_error, is_blocked_device_path
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import tool as file_tools, tracking as file_tools_read_tracking
-from tools.builtin.files.operations import ShellFileOperations, describe_binary_file, identify_binary_bytes
+from tools.builtin.files.binary import describe_binary_file, identify_binary_bytes
+from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import count_conflict_blocks, normalize_read_pagination
 from tools.builtin.files.tool import read_file_tool, write_file_tool
 from tools.builtin.files.tracking import notify_other_tool_call

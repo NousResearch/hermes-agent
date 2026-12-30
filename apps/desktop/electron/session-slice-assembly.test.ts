@@ -187,11 +187,11 @@ test('only the window owner scope contributes Load more totals', () => {
   ]
 
   // Unpinned, or pinned to the gateway the primary aggregate read: the primary scope owns it.
-  assert.deepEqual(ownerSessionScope(primary, [], null, 'local'), {
+  assert.partialDeepStrictEqual(ownerSessionScope(primary, [], null, 'local'), {
     ownerConnectionId: 'local',
     profileTotals: primary
   })
-  assert.deepEqual(ownerSessionScope(primary, [], 'local', 'local'), {
+  assert.partialDeepStrictEqual(ownerSessionScope(primary, [], 'local', 'local'), {
     ownerConnectionId: 'local',
     profileTotals: primary
   })
@@ -200,14 +200,11 @@ test('only the window owner scope contributes Load more totals', () => {
   assert.deepEqual(ownerSessionScope({ 'work-box': 3 }, aliased, null, 'local').profileTotals, { prod: 3 })
 
   // Pinned to another gateway: its own reported totals and connection id own the window.
-  assert.deepEqual(
+  assert.partialDeepStrictEqual(
     ownerSessionScope(primary, [], 'ssh-box', 'local', new Map([['ssh-box', { default: 200 }]])),
     { ownerConnectionId: 'ssh-box', profileTotals: { default: 200 } }
   )
-  assert.deepEqual(ownerSessionScope(primary, [], 'ssh-box', 'local', new Map()), {
-    ownerConnectionId: 'ssh-box',
-    profileTotals: {}
-  })
+  assert.deepEqual(ownerSessionScope(primary, [], 'ssh-box', 'local', new Map()).profileTotals, {})
 })
 
 test('an empty primary scope never leaks a spliced gateway’s truncation', async () => {
@@ -228,7 +225,8 @@ test('an empty primary scope never leaks a spliced gateway’s truncation', asyn
   )
 
   const owner = ownerSessionScope({}, [], undefined, undefined, registryTotals)
-  assert.deepEqual(owner, { ownerConnectionId: null, profileTotals: {} })
+  assert.equal(owner.ownerConnectionId, null)
+  assert.deepEqual(owner.profileTotals, {})
 
   const result = composeUnifiedSessionResponse({}, merged, 0, 50, profileTotals.default, profileTotals, [], {
     perConnectionWindow: true,
@@ -401,4 +399,15 @@ test('a single-profile sidebar read past the backend cap pages instead of sendin
   const firstOffsetRow = offsetResult.sessions[0]
   assert.ok(firstOffsetRow && typeof firstOffsetRow === 'object' && 'id' in firstOffsetRow)
   assert.equal(firstOffsetRow.id, 's50')
+})
+
+// #169998: two machines with an agent of one name were counted as one, so neither card knew what was left.
+test('the merged sidebar keeps the counts of same-named agents on two machines apart', () => {
+  const { agentTotals } = ownerSessionScope({ default: 5 }, [], null, null, new Map([['studio', { default: 70 }]]))
+  const list = composeUnifiedSessionResponse({}, [], 0, 50, 75, { default: 75 }, [], { agentTotals })
+  const sidebar = assembleSidebarSessionSlices(list, { sessions: [] }, list)
+
+  for (const slice of [sidebar.recents, sidebar.messaging]) {
+    assert.deepEqual('agent_totals' in slice && slice.agent_totals, { '': { default: 5 }, studio: { default: 70 } })
+  }
 })

@@ -1,43 +1,139 @@
-import type { SidebarSessionsResponse } from '@/api/sessions'
+import type { SidebarSessionSlice, SidebarSessionsResponse } from '@/api/sessions'
 import { listAllProfileSessions, type SessionInfo } from '@/hermes'
-import { $agentSessionsLimits, SIDEBAR_SESSIONS_MAX_WINDOW, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
+import { allMessagingSessionSourceIds, AUTOMATION_SESSION_SOURCE_IDS, isMessagingSource } from '@/lib/session-source'
+import {
+  $agentChatDepths,
+  $agentChatPages,
+  type AgentChatPage,
+  agentChatPage,
+  agentChatPageKey,
+  isOwnAgent
+} from '@/store/agent-chat-pages'
+import {
+  $portalAgentChatExpansion,
+  agentSidebarKey,
+  type AgentSidebarOwner,
+  setAgentChatExpansion
+} from '@/store/agent-sidebar-preferences'
+import { SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
+import { $sidebarEffectiveHideMessaging } from '@/store/sidebar-messaging'
 
-import { ownerScopedProfileErrors } from './session-list-refresh-coverage'
+/** The most rows one list read returns (`hermes_cli/web_routers/profiles.py`). */
+const MAX_PAGE = 500
+
+type AgentPages = Record<string, AgentChatPage>
 
 const recency = (row: SessionInfo) => Math.max(row.last_active || 0, row.started_at || 0)
-const profileOf = (row: SessionInfo) => row.profile?.trim() || 'default'
-const connectionOf = (row: SessionInfo) => row.connection_id?.trim() || 'local'
-const identity = (row: SessionInfo) => JSON.stringify([connectionOf(row), profileOf(row), row.id])
+const pageKey = (row: SessionInfo) => agentChatPageKey(row.connection_id, row.profile)
+const identity = (row: SessionInfo) => JSON.stringify([pageKey(row), row.id])
 
-export interface AgentPagesRequest {
-  excludeSources: string[]
-  /** The connection the list was read from. */
-  owner: null | string
-  /** The profile the list was read for; only `'all'` shares one window between agents. */
-  scope: string
+/** Every agent's own chat count in one slice, by `agentChatPageKey`. */
+function sliceTotals(slice: SidebarSessionSlice, owner: null | string): Map<string, number> {
+  const totals = new Map<string, number>()
+
+  const add = (connectionId: null | string, counts: Record<string, number | undefined> = {}) => {
+    for (const [profile, count] of Object.entries(counts)) {
+      if (typeof count === 'number') {
+        totals.set(agentChatPageKey(connectionId, profile), count)
+      }
+    }
+  }
+
+  if (slice.agent_totals) {
+    for (const [connectionId, counts] of Object.entries(slice.agent_totals)) {
+      add(connectionId || owner, counts)
+    }
+
+    return totals
+  }
+
+  add(owner, slice.profile_totals)
+  add(owner, Object.fromEntries(Object.entries(slice.profiles_usage ?? {}).map(([name, use]) => [name, use.sessions])))
+
+  return totals
 }
 
-/** The chats the serving connection's `profile` has in `rows`. */
-function agentChatCount(rows: readonly SessionInfo[], profile: string, owner: null | string): number {
-  return rows.filter(row => connectionOf(row) === (owner?.trim() || 'local') && profileOf(row) === profile).length
+function countByAgent(rows: readonly SessionInfo[] = []): Map<string, number> {
+  const counts = new Map<string, number>()
+
+  for (const row of rows) {
+    counts.set(pageKey(row), (counts.get(pageKey(row)) ?? 0) + 1)
+  }
+
+  return counts
+}
+
+/** What one answer says about each agent's chats, before any agent is read on its own. */
+function agentPages({ messaging, recents }: SidebarSessionsResponse, owner: null | string): AgentPages {
+  const listed = countByAgent(recents.sessions)
+  const chats = countByAgent(messaging.sessions?.filter(row => isMessagingSource(row.source)))
+  const totals = sliceTotals(recents, owner)
+  const chatTotals = sliceTotals(messaging, owner)
+  const pages: AgentPages = {}
+
+  for (const key of new Set([...totals.keys(), ...listed.keys(), ...chats.keys()])) {
+    const total = totals.get(key)
+    const chatTotal = chatTotals.get(key)
+    const loadedChats = chats.get(key) ?? 0
+    const page: AgentChatPage = { loaded: (listed.get(key) ?? 0) + loadedChats }
+
+    if (total !== undefined) {
+      page.recents = (listed.get(key) ?? 0) < total
+      page.total = total + (chatTotal ?? loadedChats)
+    }
+
+    if (chatTotal !== undefined) {
+      page.messaging = loadedChats < chatTotal
+    }
+
+    pages[key] = page
+  }
+
+  return pages
 }
 
 /** Open one agent a page past the chats it lists now. */
-export function deepenAgent(profile: string, listed: readonly SessionInfo[], owner: null | string): void {
-  const limits = $agentSessionsLimits.get()
-  const reached = Math.max(limits[profile] ?? 0, agentChatCount(listed, profile, owner))
+export function deepenAgent(agent: AgentSidebarOwner, owner: null | string): void {
+  const key = agentSidebarKey(agent)
+  const loaded = agentChatPage($agentChatPages.get(), agent, owner)?.loaded ?? 0
+  const depths = $agentChatDepths.get()
 
-  $agentSessionsLimits.set({ ...limits, [profile]: reached + SIDEBAR_SESSIONS_PAGE_SIZE })
+  $agentChatDepths.set({ ...depths, [key]: Math.max(depths[key] ?? 0, loaded) + SIDEBAR_SESSIONS_PAGE_SIZE })
 }
 
-/** One agent's newest `depth` chats, plus the older pins the backend always adds. */
-async function readAgent(profile: string, depth: number, excludeSources: string[]) {
+export function forgetAgentDepth(agent: AgentSidebarOwner): void {
+  const key = agentSidebarKey(agent)
+  const { [key]: _dropped, ...rest } = $agentChatDepths.get()
+  const saved = $portalAgentChatExpansion.get()[key]
+  $agentChatDepths.set(rest)
+
+  if (saved) {
+    setAgentChatExpansion(key, saved.extra, saved.window)
+  }
+}
+
+interface AgentRead {
+  /** The saved machine to ask; absent for the window's own. */
+  connectionId?: string
+  depth: number
+  pageKey: string
+  profile: string
+}
+
+/** One agent's newest `depth` chats, local and messaging alike, plus the older pins the backend
+ *  always adds. */
+async function readAgent({ connectionId, depth, profile }: AgentRead) {
+  const excludeSources = [
+    ...AUTOMATION_SESSION_SOURCE_IDS,
+    ...($sidebarEffectiveHideMessaging.get() ? allMessagingSessionSourceIds() : [])
+  ]
+
   const rows = new Map<string, SessionInfo>()
   let read = 0
   let total = 0
 
   do {
-    const limit = Math.min(SIDEBAR_SESSIONS_MAX_WINDOW, depth - read)
+    const limit = Math.min(MAX_PAGE, depth - read)
 
     const page = await listAllProfileSessions(
       limit,
@@ -45,7 +141,7 @@ async function readAgent(profile: string, depth: number, excludeSources: string[
       'exclude',
       'recent',
       profile,
-      { excludeSources, perConnection: true },
+      { connectionId, excludeSources, perConnection: true },
       read
     )
 
@@ -58,71 +154,120 @@ async function readAgent(profile: string, depth: number, excludeSources: string[
     total = page.total
   } while (read < Math.min(depth, total))
 
-  return { more: read < total && rows.size < total, profile, rows: [...rows.values()] }
+  return { more: read < total && rows.size < total, rows: [...rows.values()], total }
+}
+
+type ScanErrors = NonNullable<SidebarSessionSlice['errors']>
+
+/** The agents the user opened past the shared page that this answer does not already complete. */
+function pendingReads(pages: AgentPages, errors: ScanErrors, uncovered: readonly string[], request: AgentPagesRequest) {
+  const { owner, scope } = request
+
+  return Object.entries($agentChatDepths.get()).flatMap(([key, depth]): AgentRead[] => {
+    const [machine, profile] = JSON.parse(key) as [null | string, string]
+    const own = isOwnAgent({ connectionId: machine, profile }, owner)
+    const connectionId = own ? undefined : (machine ?? 'local')
+    const at = own ? agentChatPageKey(owner, profile) : key
+    const page = pages[at]
+    // Another machine is asked only while this answer covers it: it is connected.
+    const reachable = own
+      ? scope === 'all' || scope === profile
+      : scope === 'all' && page && !uncovered.includes(connectionId!)
+    const failed = errors.some(
+      error => error.profile === profile && isOwnAgent({ connectionId: error.connection_id ?? owner, profile }, connectionId ?? owner)
+    )
+
+    return !reachable || failed || (page?.recents === false && page.messaging === false)
+      ? []
+      : [{ connectionId, depth, pageKey: at, profile }]
+  })
+}
+
+/** `slice` with the older rows its shared page cut off, and the reads that failed. */
+function completeSlice(slice: SidebarSessionSlice, rows: SessionInfo[], errors: ScanErrors): SidebarSessionSlice {
+  const listed = new Set(slice.sessions?.map(identity))
+  const older = rows.filter(row => !listed.has(identity(row)))
+
+  return {
+    ...slice,
+    ...(errors.length ? { errors } : {}),
+    ...(older.length
+      ? { sessions: [...(slice.sessions ?? []), ...older].sort((a, b) => recency(b) - recency(a)) }
+      : {})
+  }
+}
+
+export interface AgentPagesRequest {
+  /** The connection the list was read from. */
+  owner: null | string
+  /** The profile the list was read for, or `'all'`. */
+  scope: string
 }
 
 /**
- * Complete an all-agents answer with the chats its shared window cut off.
+ * Complete a sidebar answer with the chats its shared pages cut off, and say what is left of each
+ * agent's.
  *
- * One recency window is shared by every agent, so busy agents push a quiet one's chats out of it, and
- * past the backend's ceiling a larger window cannot bring them back (#169998). An agent the user paged
- * is therefore read on its own, as deep as they opened it. It is read again with every refresh instead
- * of carried over, so a chat archived, restored or unpinned anywhere needs no bookkeeping here.
+ * One page is shared by every agent, so busy agents push a quiet one's chats out of it, and past the
+ * backend's ceiling a larger page cannot bring them back (#169998). An agent the user paged is
+ * therefore read on its own, as deep as they opened it, on the machine it lives on. It is read again
+ * with every refresh instead of carried over, so a chat archived, restored or unpinned anywhere needs
+ * no bookkeeping here.
  */
 export async function withAgentPages(
   answer: SidebarSessionsResponse,
-  { excludeSources, owner, scope }: AgentPagesRequest
-): Promise<SidebarSessionsResponse> {
-  const { recents } = answer
+  request: AgentPagesRequest
+): Promise<{ answer: SidebarSessionsResponse; pages: AgentPages }> {
+  const { messaging, recents } = answer
+  const { owner } = request
+  const pages = agentPages(answer, owner)
 
-  if (scope !== 'all' || !recents.sessions) {
-    return answer
-  }
-
-  const truncated = { ...recents.profiles_truncated }
-
-  // The backend flags a profile by its own page, before the shared window cuts it.
-  for (const [profile, { sessions: total }] of Object.entries(recents.profiles_usage ?? {})) {
-    if (total !== undefined) {
-      truncated[profile] = agentChatCount(recents.sessions, profile, owner) < total
-    }
+  if (!recents.sessions) {
+    return { answer, pages }
   }
 
   const errors = recents.errors ?? answer.errors ?? []
-  const failed = new Set(ownerScopedProfileErrors(errors, owner)?.map(error => error.profile))
-
-  const paged = Object.entries($agentSessionsLimits.get()).filter(
-    ([profile]) => truncated[profile] && !failed.has(profile)
-  )
-
-  const listed = new Set(recents.sessions.map(identity))
+  const pending = pendingReads(pages, errors, recents.uncovered_connections ?? [], request)
+  const reads = await Promise.allSettled(pending.map(readAgent))
   const older: SessionInfo[] = []
-  const readErrors: typeof errors = []
-
-  const reads = await Promise.allSettled(paged.map(([profile, depth]) => readAgent(profile, depth, excludeSources)))
+  const readErrors: ScanErrors = []
 
   reads.forEach((read, index) => {
-    const [profile] = paged[index]
+    const { connectionId = owner, pageKey: at, profile } = pending[index]
 
-    if (read.status === 'rejected') {
+    if (read.status === 'fulfilled') {
+      const { more, rows, total } = read.value
+      older.push(...rows)
+      pages[at] = { loaded: rows.length, messaging: more, recents: more, total }
+    } else {
       // Reported like a failed scan of that profile, which keeps the rows it already had.
       const error = read.reason instanceof Error ? read.reason.message : String(read.reason)
-      readErrors.push({ ...(owner ? { connection_id: owner } : {}), error, profile })
-    } else {
-      truncated[profile] = read.value.more
-      older.push(...read.value.rows.filter(row => !listed.has(identity(row))))
+      readErrors.push({ ...(connectionId ? { connection_id: connectionId } : {}), error, profile })
+      pages[at] = { ...(pages[at] ?? { loaded: 0 }), error }
     }
   })
 
-  return {
-    ...answer,
-    recents: {
-      ...recents,
-      ...(readErrors.length ? { errors: [...errors, ...readErrors] } : {}),
-      profiles_truncated: truncated,
-      sessions: older.length
-        ? [...recents.sessions, ...older].sort((a, b) => recency(b) - recency(a))
-        : recents.sessions
+  // The backend's own flag can predate the shared page's cut; the counts cannot.
+  const truncated = { ...recents.profiles_truncated }
+
+  for (const [key, page] of Object.entries(pages)) {
+    const profile = (JSON.parse(key) as [null | string, string])[1]
+
+    if (page.recents !== undefined && key === agentChatPageKey(owner, profile)) {
+      truncated[profile] = page.recents
     }
+  }
+
+  const [chats, local] = [older.filter(row => isMessagingSource(row.source)), older.filter(row => !isMessagingSource(row.source))]
+  const failures = (slice: SidebarSessionSlice) =>
+    readErrors.length ? [...(slice.errors ?? answer.errors ?? []), ...readErrors] : []
+
+  return {
+    answer: {
+      ...answer,
+      messaging: completeSlice(messaging, chats, failures(messaging)),
+      recents: { ...completeSlice(recents, local, failures(recents)), profiles_truncated: truncated }
+    },
+    pages
   }
 }

@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { ambientOwnerConnectionId } from '@/api/client'
-import type { SidebarSessionSlice } from '@/api/sessions'
 import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, type SessionInfo } from '@/hermes'
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
+  allMessagingSessionSourceIds,
   chatExcludedSessionSourceIds,
   isMessagingSource,
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
 } from '@/lib/session-source'
+import { $agentChatPages, agentChatPage, isOwnAgent, setAgentChatPages } from '@/store/agent-chat-pages'
+import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { gatewayActivationEpoch } from '@/store/gateway'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
@@ -71,7 +73,7 @@ import { windowCloudMachineParked } from '@/store/window-machine-redial'
 
 import { refreshCronJobs as refreshCronJobsStore } from '../../cron/cron-actions'
 
-import { deepenAgent, withAgentPages } from './agent-recents'
+import { deepenAgent, forgetAgentDepth, withAgentPages } from './agent-recents'
 import {
   botModeFetchScope,
   sidebarFetchProfile,
@@ -87,9 +89,10 @@ import {
   recordListSliceRefreshCommit
 } from './session-list-refresh-coverage'
 
-// The messaging slice is the inverse: drop cron, tool integrations + every local
-// source so only external-platform conversations remain, then split per platform
-// in the UI. Never add `subagent`: with sessions.show_subagents on, the backend
+// The messaging slice asks for the platforms by name (`allMessagingSessionSourceIds`): any other
+// source, a custom `--source` included, is dropped on arrival and would only take a chat's place.
+// A backend older than that parameter goes by this exclusion of cron, tool integrations + every
+// local source. Never add `subagent`: with sessions.show_subagents on, the backend
 // answers that exclusion by listing delegate runs (subagent_listing_scope).
 const MESSAGING_EXCLUDED_SOURCES = ['cron', 'tool', ...LOCAL_SESSION_SOURCE_IDS]
 
@@ -330,7 +333,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
   const loadMoreMessagingRequestRef = useRef<Record<string, number>>({})
   const refreshMessagingSessionsRequestRef = useRef(0)
   const refreshSessionsRequestRef = useRef(0)
-  const recentsErrorsRef = useRef<SidebarSessionSlice['errors']>(undefined)
 
   useLayoutEffect(() => {
     profileScopeRef.current = profileScope
@@ -371,6 +373,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
+        sources: allMessagingSessionSourceIds(),
         excludeSources: MESSAGING_EXCLUDED_SOURCES,
         perConnection: true
       })
@@ -645,25 +648,22 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           listServer = messagingListServerForFetch(sessionProfile, fetchConn)
           membershipEpoch = captureMembershipWriteEpoch()
           const owner = fetchConn
-          const recentsExclude = chatExcludedSessionSourceIds()
 
           const answer = await listSidebarSessions({
             recentsProfile: sessionProfile,
             recentsLimit: limit,
-            recentsExclude,
+            recentsExclude: chatExcludedSessionSourceIds(),
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
+            messagingSources: allMessagingSessionSourceIds(),
             messagingExclude: MESSAGING_EXCLUDED_SOURCES
           })
 
-          const page = await withAgentPages(answer, { excludeSources: recentsExclude, owner, scope: sessionProfile })
-          recentsErrorsRef.current = ownerScopedProfileErrors(page.recents.errors, owner)
-
-          return page
+          return withAgentPages(answer, { owner, scope: sessionProfile })
         }
 
         let activationEpoch = gatewayActivationEpoch()
-        let result = await fetchPage()
+        let { answer: result, pages } = await fetchPage()
 
         // A gateway activation that landed mid-request voids this page: it may
         // describe the source the window just left. But every activation bumps
@@ -675,11 +675,12 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         // re-read under the current epoch instead.
         while (owns() && gatewayActivationEpoch() !== activationEpoch) {
           activationEpoch = gatewayActivationEpoch()
-          result = await fetchPage()
+          ;({ answer: result, pages } = await fetchPage())
         }
 
         if (owns()) {
           recordPinCounts(result)
+          setAgentChatPages(pages)
           const recents = result.recents
           const recentsErrors = recents.errors ?? result.errors
           const primaryRecentsErrors = ownerScopedProfileErrors(recentsErrors, fetchConn)
@@ -916,25 +917,36 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
     [profileScope, refreshCronJobs]
   )
 
-  /** Open `profile` a page deeper in the all-agents list; with no agent named, grow the shared window. */
+  /** Open one agent a page deeper in its own chats; with no agent named, grow the shared window. */
   const loadMoreSessions = useCallback(
-    async (profile?: string) => {
-      // A profile this backend does not list (an SSH agent's name on its own machine) cannot be read by name.
-      const readable = $profiles.get().some(({ name }) => name === profile)
-
-      if (!profile || !readable || sidebarFetchProfile(profileScopeRef.current) !== 'all') {
+    async (agent?: AgentSidebarOwner) => {
+      const growShared = () => {
         bumpSessionsLimit()
-        await refreshSessions()
 
-        return
+        return refreshSessions()
       }
 
-      deepenAgent(profile, $sessions.get(), getApiRequestConnection())
+      const own = agent && isOwnAgent(agent, getApiRequestConnection())
+
+      // A profile this backend does not list (an SSH agent's name on its own machine) cannot be read by name.
+      if (!agent || (own && !$profiles.get().some(({ name }) => name === agent.profile))) {
+        return growShared()
+      }
+
+      const owner = getApiRequestConnection()
+      deepenAgent(agent, owner)
       await refreshSessions()
-      const failure = recentsErrorsRef.current?.find(error => error.profile === profile)
+      const failure = agentChatPage($agentChatPages.get(), agent, owner)?.error
+
+      if (failure && !own) {
+        // The other machine cannot list one agent (an older Hermes): page it with everyone's, as before.
+        forgetAgentDepth(agent)
+
+        return growShared()
+      }
 
       if (failure) {
-        throw new Error(failure.error)
+        throw new Error(failure)
       }
     },
     [refreshSessions]

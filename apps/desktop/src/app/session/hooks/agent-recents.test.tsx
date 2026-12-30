@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as apiClient from '@/api/client'
 import { resetSidebarBatchCapability } from '@/api/sessions'
+import { $agentChatPages, agentChatPage, resetAgentChatPages } from '@/store/agent-chat-pages'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { $profiles, ALL_PROFILES } from '@/store/profile'
-import { $selectedStoredSessionId, $sessionProfilesTruncated, $sessions, setSessions } from '@/store/session'
+import { $messagingSessions, $selectedStoredSessionId, $sessionProfilesTruncated, $sessions, setSessions } from '@/store/session'
 import { makeSessionInfo } from '@/test/session-info'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -33,8 +34,11 @@ describe('paging one agent of the all-agents list', () => {
   // Rows of another connected machine, spliced into the shared list only.
   let elsewhere: SessionInfo[] = []
   let withCounts = true
+  let agentTotals: Record<string, Record<string, number>> | undefined
+  let otherMachine: SessionInfo[] = []
+  let uncovered: string[] = []
   let onTargetedRead: ((offset: number) => Promise<void> | void) | undefined
-  let reads: { limit: number; offset: number; profile: string }[] = []
+  let reads: { connectionId?: null | string; limit: number; offset: number; profile: string }[] = []
 
   const archive = (id: string) => (stored = stored.filter(row => row.id !== id))
   const pin = (id: string, pinned: boolean) => (stored = stored.map(row => (row.id === id ? { ...row, pinned } : row)))
@@ -54,7 +58,8 @@ describe('paging one agent of the all-agents list', () => {
     await act(async () => result.current.refreshSessions())
 
     return {
-      loadMore: (profile?: string) => act(async () => result.current.loadMoreSessions(profile)),
+      loadMore: (profile?: string, connectionId: null | string = null) =>
+        act(async () => result.current.loadMoreSessions(profile ? { connectionId, profile } : undefined)),
       refresh: () => act(async () => result.current.refreshSessions()),
       result
     }
@@ -64,13 +69,18 @@ describe('paging one agent of the all-agents list', () => {
     stored = []
     elsewhere = []
     withCounts = true
+    agentTotals = undefined
+    otherMachine = []
+    uncovered = []
     onTargetedRead = undefined
     reads = []
     resetSidebarBatchCapability()
     $sessions.set([])
+    $messagingSessions.set([])
     $sessionProfilesTruncated.set({})
     $selectedStoredSessionId.set(null)
     resetSessionsLimit()
+    resetAgentChatPages()
     $profiles.set([{ name: 'busy' }, { name: 'quiet' }] as typeof $profiles.value)
     vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => {
       const url = new URL(request.path, 'http://backend.test')
@@ -79,7 +89,7 @@ describe('paging one agent of the all-agents list', () => {
       if (url.pathname === '/api/profiles/sessions/sidebar') {
         const limit = Math.min(number('recents_limit'), CEILING)
         const scope = url.searchParams.get('recents_profile')
-        const listed = stored.filter(row => scope === 'all' || row.profile === scope)
+        const listed = stored.filter(row => row.source !== 'telegram' && (scope === 'all' || row.profile === scope))
         const profiles = [...new Set(listed.map(row => row.profile ?? 'default'))]
         const count = (profile: string) => listed.filter(row => row.profile === profile).length
         const page = pageOf(listed, 0, limit)
@@ -88,6 +98,8 @@ describe('paging one agent of the all-agents list', () => {
           cron: { sessions: [] },
           messaging: { sessions: [] },
           recents: {
+            ...(agentTotals ? { agent_totals: agentTotals } : {}),
+            uncovered_connections: uncovered,
             sessions: [...page, ...elsewhere],
             ...(withCounts
               ? {
@@ -110,8 +122,8 @@ describe('paging one agent of the all-agents list', () => {
       if (url.pathname === '/api/profiles/sessions') {
         const profile = url.searchParams.get('profile') ?? ''
         const offset = number('offset')
-        reads.push({ limit: number('limit'), offset, profile })
-        const own = stored.filter(row => row.profile === profile)
+        reads.push({ connectionId: request.connectionId, limit: number('limit'), offset, profile })
+        const own = (request.connectionId ? otherMachine : stored).filter(row => row.profile === profile)
         const answer = { sessions: pageOf(own, offset, number('limit')), total: own.length }
         await onTargetedRead?.(offset)
 
@@ -128,6 +140,7 @@ describe('paging one agent of the all-agents list', () => {
     $sessions.set([])
     $sessionProfilesTruncated.set({})
     resetSessionsLimit()
+    resetAgentChatPages()
     $profiles.set([])
   })
 
@@ -241,6 +254,7 @@ describe('paging one agent of the all-agents list', () => {
       $sessions.set([])
       $sessionProfilesTruncated.set({})
       resetSessionsLimit()
+    resetAgentChatPages()
     })
     await list.refresh()
     expect(idsOf('quiet')).toEqual([])
@@ -286,7 +300,7 @@ describe('paging one agent of the all-agents list', () => {
       throw new Error('store is locked')
     }
 
-    await expect(list.result.current.loadMoreSessions('quiet')).rejects.toThrow('store is locked')
+    await expect(list.result.current.loadMoreSessions({ connectionId: null, profile: 'quiet' })).rejects.toThrow('store is locked')
     expect(hasMore('quiet')).toBe(true)
     onTargetedRead = undefined
     await list.loadMore('quiet')
@@ -301,7 +315,7 @@ describe('paging one agent of the all-agents list', () => {
     expect(idsOf('quiet')).toHaveLength(5)
   })
 
-  it('grows the shared window for no agent, one this backend does not list, and a single-profile list', async () => {
+  it('grows the shared window for no agent and for one this backend does not list', async () => {
     stored = chats('busy', 120, 10_000)
     const all = await mount()
     await all.loadMore()
@@ -309,12 +323,56 @@ describe('paging one agent of the all-agents list', () => {
     // An SSH agent's chats carry the name its own machine gives it.
     await all.loadMore('name-on-the-other-machine')
     expect($sessionsLimit.get()).toBe(SIDEBAR_SESSIONS_PAGE_SIZE * 3)
-    cleanup()
-
-    const single = await mount('busy')
-    await single.loadMore('busy')
-    expect($sessionsLimit.get()).toBe(SIDEBAR_SESSIONS_PAGE_SIZE * 4)
     expect(reads).toEqual([])
-    expect(idsOf('busy')).toHaveLength(120)
+  })
+
+  it('pages the only agent of a single-profile list past the ceiling', async () => {
+    stored = chats('busy', 620, 10_000)
+    $sessionsLimit.set(CEILING)
+    const single = await mount('busy')
+
+    for (let clicks = 0; hasMore('busy'); clicks += 1) {
+      expect(clicks).toBeLessThan(4)
+      await single.loadMore('busy')
+    }
+
+    expect(idsOf('busy')).toHaveLength(620)
+  })
+
+  // A quiet agent's Telegram chats can sit behind another agent's page of them, too.
+  it('lists the agent’s own messaging chats, and counts them', async () => {
+    stored = [...chats('busy', 60, 10_000), ...chats('quiet', 2, 1_000), ...chats('quiet', 3, 500, { source: 'telegram' })]
+    stored = stored.map(row => (row.source === 'telegram' ? { ...row, id: `tg-${row.id}` } : row))
+    const list = await mount()
+    await list.loadMore('quiet')
+    expect(idsOf('quiet')).toHaveLength(2)
+    expect($messagingSessions.get().map(row => row.id)).toEqual(['tg-quiet-0', 'tg-quiet-1', 'tg-quiet-2'])
+    expect(agentChatPage($agentChatPages.get(), { connectionId: null, profile: 'quiet' }, null)).toMatchObject({ messaging: false, recents: false, total: 5 })
+  })
+
+  it('pages an agent of another machine on that machine, not the same name here', async () => {
+    withCounts = false
+    stored = [...chats('busy', 60, 10_000), ...chats('quiet', 5, 1_000)]
+    const there = chats('quiet', 70, 900, { connection_id: 'studio' }).map(row => ({ ...row, id: `studio-${row.id}` }))
+    elsewhere = there.slice(0, 1)
+    agentTotals = { '': { busy: 60, quiet: 5 }, studio: { quiet: 70 } }
+    const list = await mount()
+    const studio = { connectionId: 'studio', profile: 'quiet' }
+    const page = () => agentChatPage($agentChatPages.get(), studio, null)
+    expect(page()).toMatchObject({ loaded: 1, recents: true, total: 70 })
+    otherMachine = there
+    await list.loadMore('quiet', 'studio')
+    await list.loadMore('quiet', 'studio')
+    expect($sessions.get().filter(row => row.connection_id === 'studio')).toHaveLength(70)
+    expect(page()).toMatchObject({ recents: false, total: 70 })
+    expect(idsOf('quiet')).toEqual([])
+    expect(reads.every(read => read.connectionId === 'studio')).toBe(true)
+
+    // It went offline: its list stops asking, and the rest of the sidebar still answers.
+    uncovered = ['studio']
+    reads.length = 0
+    await list.refresh()
+    expect(reads).toEqual([])
+    expect($sessions.get().filter(row => row.connection_id === 'studio')).toHaveLength(70)
   })
 })

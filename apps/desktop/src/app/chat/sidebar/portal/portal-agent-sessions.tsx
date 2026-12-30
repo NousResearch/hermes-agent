@@ -1,6 +1,7 @@
 import { memo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
+import { $agentChatDepths } from '@/store/agent-chat-pages'
 import {
   $portalAgentChatExpansion,
   type AgentChatOrder,
@@ -9,12 +10,7 @@ import {
   setAgentChatExpansion,
   setAgentChatOrder
 } from '@/store/agent-sidebar-preferences'
-import {
-  $agentSessionsLimits,
-  $sessionsLimit,
-  $sidebarFiltersActive,
-  SIDEBAR_SESSIONS_PAGE_SIZE
-} from '@/store/layout'
+import { $sessionsLimit, $sidebarFiltersActive, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import {
   type AgentPortalProjects,
   mergePortalProjectView,
@@ -41,13 +37,13 @@ type Sidebar = ReturnType<typeof useAgentSidebar>
 
 /** Move one agent's Show more position, kept across restarts with the page window it needs. A filter
  *  deepens that window on its own and hands it back when cleared, so it is not recorded. */
-function expandAgentChats(key: string, profile: string, next: (extra: number) => number) {
+function expandAgentChats(key: string, next: (extra: number) => number) {
   const previous = $portalAgentChatExpansion.get()[key]
   const window = $sidebarFiltersActive.get()
     ? (previous?.window ?? SIDEBAR_SESSIONS_PAGE_SIZE)
     : $sessionsLimit.get()
 
-  setAgentChatExpansion(key, next(previous?.extra ?? 0), window, $agentSessionsLimits.get()[profile])
+  setAgentChatExpansion(key, next(previous?.extra ?? 0), window, $agentChatDepths.get()[key])
 }
 
 /** An expanded agent's own paging (HADESK-268), offered only while its profile has older chats on
@@ -177,7 +173,7 @@ export const AgentSessions = memo(function AgentSessions({
   const { searching } = list
   const owner = agentOwner(agent)
   const key = agentSidebarKey(owner)
-  const expand = (next: (extra: number) => number) => expandAgentChats(key, owner.profile, next)
+  const expand = (next: (extra: number) => number) => expandAgentChats(key, next)
   // A resting agent list leaves pinned chats to the Pinned section above it, so its
   // rows and its cap count unpinned chats only; a search still lists every match.
   const listedSessions = searching

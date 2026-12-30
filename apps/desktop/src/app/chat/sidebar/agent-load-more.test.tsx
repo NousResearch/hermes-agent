@@ -10,6 +10,7 @@ import { useSessionListActions } from '@/app/session/hooks/use-session-list-acti
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { resetAgentChatPages } from '@/store/agent-chat-pages'
 import { $portalAgentChatExpansion, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $sessionsLimit, resetSessionsLimit } from '@/store/layout'
 import { $profiles, ALL_PROFILES } from '@/store/profile'
@@ -48,6 +49,7 @@ afterEach(() => {
   $sessionProfilesTruncated.set({})
   $sessions.set([])
   resetSessionsLimit()
+  resetAgentChatPages()
 })
 
 // #169998: with the shared window full of newer chats, a quiet agent showed no Load more, or (once
@@ -124,6 +126,7 @@ it.each([false, true])('loads a quiet agent’s older chats from its own Load mo
   await act(async () => {
     $sessions.set([])
     resetSessionsLimit()
+    resetAgentChatPages()
     await result.current.refreshSessions()
   })
   expect(await research().findByText('Older research')).toBeTruthy()

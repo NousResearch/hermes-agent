@@ -647,8 +647,7 @@ describe('Portal sidebar', () => {
       within(screen.getByRole('group', { name: /^Research ·/ })).queryByRole('button', { name: 'Load more' })
     ).toBeNull()
     fireEvent.click(within(hermes()).getByRole('button', { name: 'Load more' }))
-    expect(loadMore).toHaveBeenCalledTimes(1)
-    expect(loadMore).toHaveBeenCalledWith('default')
+    expect(loadMore).toHaveBeenCalledExactlyOnceWith({ connectionId: null, profile: 'default' })
 
     // A collapsed agent offers its Expand toggle, never paging.
     fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
@@ -681,9 +680,7 @@ describe('Portal sidebar', () => {
     const lan = await screen.findByRole('group', { name: /· lan$/ })
 
     fireEvent.click(await within(lan).findByRole('button', { name: 'Load more' }))
-    expect(loadMore).toHaveBeenCalledTimes(1)
-    // Its profile name means nothing to the window's own backend: the shared window grows instead.
-    expect(loadMore).toHaveBeenCalledWith()
+    expect(loadMore).toHaveBeenCalledExactlyOnceWith({ connectionId: 'lan', profile: 'default' })
     // A machine whose chats all fit in the window has nothing older to page.
     expect(
       within(screen.getByRole('group', { name: /· studio$/ })).queryByRole('button', { name: 'Load more' })

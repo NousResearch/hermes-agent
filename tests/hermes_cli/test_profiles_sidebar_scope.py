@@ -338,6 +338,28 @@ class TestSidebarTruncation:
         assert {row["id"] for row in recents["sessions"]} == {"worker-0", "worker-1"}
         assert recents["profiles_truncated"] == {"worker": False}
 
+    def test_named_platforms_keep_their_places_and_every_profile_its_count(self, client, profiles_on_disk):
+        """#169776: a source nobody excluded (``tool``, a custom ``--source``) took the page's places."""
+        default, worker = profiles_on_disk["default"], profiles_on_disk["worker"]
+        _seed_session(worker, "older-discord", source="discord")
+        for index in range(3):
+            _seed_session(default, f"telegram-{index}", source="telegram")
+            _seed_session(default, f"tool-{index}", source="tool")
+            _seed_session(default, f"custom-{index}", source="nightly-report")
+
+        def messaging(**params):
+            return client.get("/api/profiles/sessions/sidebar", params={
+                "messaging_exclude": "cron,cli", "messaging_sources": "telegram,discord", **params}).json()["messaging"]
+
+        page = messaging(messaging_limit=4)
+        assert {row["id"] for row in page["sessions"]} == {
+            "older-discord", "telegram-0", "telegram-1", "telegram-2"}
+
+        # A page full of one profile's chats still says how many the other has.
+        page = messaging(messaging_limit=2)
+        assert {row["profile"] for row in page["sessions"]} == {"default"}
+        assert page["profile_totals"] == {"default": 3, "worker": 1}
+
 
 class TestSidebarShowSubagents:
     """``sessions.show_subagents`` is read from each profile's OWN config and only widens recents (#97202)."""

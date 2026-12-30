@@ -15,9 +15,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
+import idna
+
 from hermes_cli.managed_scope import apply_managed_overlay
 from hermes_constants import get_hermes_home
-from utils.url_safety import _normalize_hostname as _normalize_host
+from utils.url_safety import _IDNA_DOTS, _normalize_hostname as _normalize_host
 
 logger = logging.getLogger(__name__)
 
@@ -47,14 +49,29 @@ class WebsitePolicyError(Exception):
     """Raised when a website policy file is malformed."""
 
 
+def _ascii_host(host: str) -> str:
+    """*host* in the ASCII form clients dial (``bücher.example`` is ``xn--bcher-kva.example``), so a rule and
+    a URL that spell one name differently still match. Not ``str.encode("idna")``: that is IDNA2003, which
+    turns ``ß`` into ``ss``, while httpx and browsers keep it. Never raises: a name no client accepts is still
+    compared, label by label. A label over the DNS limit stays as it is (punycode time is quadratic)."""
+    if host.isascii():
+        return host
+    try:
+        host = idna.uts46_remap(host, std3_rules=False)
+    except idna.IDNAError:
+        host = host.translate(_IDNA_DOTS)
+    return ".".join(label if label.isascii() or len(label) > 63 else f"xn--{label.encode('punycode').decode('ascii')}"
+                    for label in host.split("."))
+
+
 def _normalize_rule(rule: Any) -> Optional[str]:
-    """Reduce a rule (bare host, URL, or ``host/path``) to a lowercase host; None for blanks/comments."""
+    """Reduce a rule (bare host, URL, or ``host/path``) to a lowercase ASCII host; None for blanks/comments."""
     if not isinstance(rule, str) or not (value := rule.strip().lower()) or value.startswith("#"):
         return None
     if "://" in value:
         parsed = urlparse(value)
         value = parsed.netloc or parsed.path
-    return value.split("/", 1)[0].strip().rstrip(".").removeprefix("www.") or None
+    return _ascii_host(value.split("/", 1)[0].strip()).rstrip(".").removeprefix("www.") or None
 
 
 def _iter_blocklist_file_rules(path: Path) -> list[str]:
@@ -152,13 +169,13 @@ def _match_host_against_rule(host: str, pattern: str) -> bool:
 
 
 def _extract_host_from_urlish(url: str) -> str:
-    """Host of ``url``; schemeless inputs (``example.com/x``) are retried as ``//url``."""
+    """ASCII host of ``url``; schemeless inputs (``example.com/x``) are retried as ``//url``."""
     parsed = urlparse(url)
     host = _normalize_host(parsed.hostname or parsed.netloc)
     if not host and "://" not in url:
         parsed = urlparse(f"//{url}")
         host = _normalize_host(parsed.hostname or parsed.netloc)
-    return host
+    return _normalize_host(_ascii_host(host))
 
 
 def check_website_access(url: str, config_path: Optional[Path] = None) -> Optional[dict[str, str]]:

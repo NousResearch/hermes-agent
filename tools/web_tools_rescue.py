@@ -9,6 +9,11 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 import logging
 from typing import Any
 
+from agent import web_search_provider
+from hermes_cli.config_effective import load_user_config_effective
+from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_web_capability_selection
+from utils import base_url_hostname, is_truthy_value
+
 logger = logging.getLogger("tools.web_tools")
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
@@ -48,6 +53,31 @@ def _ring_vendor_keyless(name: str) -> bool:
     return use_keyless(name, get_provider_env(key_var) if key_var else "")
 
 
+def _is_self_hosted(name: str, capability: str) -> bool:
+    """Did backend *name* serve this *capability* ("search" / "extract") from the user's own server?"""
+    if name != "firecrawl":
+        return name == "searxng"
+    api_url = web_search_provider.get_provider_env("FIRECRAWL_API_URL")
+    return (bool(api_url) and base_url_hostname(api_url) != "api.firecrawl.dev"
+            and read_web_capability_selection(capability) != NOUS_MANAGED_PROVIDER)
+
+
+def _kept_local_note(name: str, capability: str) -> str:
+    """Why a failed call must not go to the ring, or "" when it may.
+
+    Choosing a self-hosted backend says where queries and URLs may go, so the default-on rescue does not
+    apply to it: ``web.keyless_rescue: true`` has to be written in the config (the merged config can't tell
+    that from the default).
+    """
+    if not _is_self_hosted(name, capability):
+        return ""
+    web = load_user_config_effective(want_deepcopy=False).get("web")
+    if isinstance(web, dict) and is_truthy_value(web.get("keyless_rescue")):
+        return ""
+    return (f"not retried on a cloud service, because '{name}' is self-hosted; "
+            "the user can allow that with web.keyless_rescue: true in config.yaml")
+
+
 def _managed_search_fallback(provider, original_error: str, query: str, limit: int):
     """Try managed Firecrawl for this call only; None leaves the original error for keyless rescue.
     Managed Firecrawl is billed, so a caller on free fast search alone never reaches it."""
@@ -83,6 +113,8 @@ def _rescue_eligible(provider) -> bool:
     Eligible: any call that did NOT go through the keyless ring — a non-ring backend, a ring vendor
     in keyed mode, or a ring vendor routed through the managed gateway / a self-hosted instance. A
     ring vendor that walked the ring is NOT eligible: its failure means the ring already failed.
+    A self-hosted backend's call still stops in ``_rescue_search`` / ``_rescue_extract``, which add the
+    reason to its error (``_kept_local_note``).
     """
     if not _keyless_rescue_enabled() or provider is None:
         return False
@@ -98,6 +130,8 @@ def _rescue_eligible(provider) -> bool:
 def _rescue_search(provider_name: str, original_error: str, query: str, limit: int) -> dict:
     """Rescue a failed search via the ring; annotate the result with the original failure."""
     from plugins.web.keyless_mcp import search_with_failover
+    if note := _kept_local_note(provider_name, "search"):
+        return {"success": False, "error": f"{original_error or 'search failed'} ({note})"}
     logger.warning(
         "web_search backend '%s' failed (%s); one-shot keyless rescue",
         provider_name, (original_error or "")[:200],
@@ -142,6 +176,9 @@ def _rescue_extract(provider_name: str, urls: list, results: list) -> list:
     rescue_idx = [i for i, r in enumerate(results) if not parity or not _policy_blocked_result(r)]
     if not rescue_idx:
         return results  # every failure is an intentional policy block
+    if note := _kept_local_note(provider_name, "extract"):
+        return [r if _policy_blocked_result(r) else {**r, "error": f"{r.get('error') or 'extract failed'} ({note})"}
+                for r in results]
 
     rescue_urls = [urls[i] for i in rescue_idx] if parity else list(urls)
     errors = (results[i].get("error") for i in rescue_idx if results[i].get("error"))

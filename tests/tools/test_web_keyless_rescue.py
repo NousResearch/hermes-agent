@@ -11,6 +11,8 @@ Covers:
 - extract dispatcher: whole-batch failure rescues; partial failure passes
   through untouched
 - rescue failure: original backend error survives, rescue note appended
+- self-hosted SearXNG / Firecrawl: nothing goes to the ring unless
+  ``keyless_rescue: true`` is written in config.yaml
 """
 
 import json
@@ -109,10 +111,10 @@ class TestEligibility:
         assert web_tools_rescue._rescue_eligible(_GatewayFirecrawlBoomProvider()) is False
 
     def test_non_ring_backend_is_eligible(self):
-        class _SearxProvider(_KeyedBoomProvider):
-            name = "searxng"
+        class _BraveProvider(_KeyedBoomProvider):
+            name = "brave-free"
 
-        assert web_tools_rescue._rescue_eligible(_SearxProvider()) is True
+        assert web_tools_rescue._rescue_eligible(_BraveProvider()) is True
 
     def test_config_gate_disables(self, monkeypatch):
         monkeypatch.setattr(
@@ -287,3 +289,73 @@ class TestExtractRescue:
                 monkeypatch, _KeyedBoomProvider(), ["https://a", "https://b"]
             )
         assert all("HTTP 500" in r.get("error", "") for r in results)
+
+
+class _SearxngBoomProvider(_RaisingProvider):
+    name = "searxng"
+
+
+class TestSelfHostedBackendStaysLocal:
+    """The user's own server fails: the query and the URL reach a cloud vendor only by a written opt-in."""
+
+    @pytest.fixture(autouse=True)
+    def _real_config(self, monkeypatch, tmp_path):
+        """config.yaml on disk, merged with the shipped defaults: the default ``true`` is not an opt-in."""
+        from hermes_cli.config import load_config
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(web_tools, "_load_web_config", lambda: load_config()["web"])
+        self.env = {"FIRECRAWL_API_URL": "http://127.0.0.1:3002"}
+        monkeypatch.setattr("agent.web_search_provider.get_provider_env", lambda name: self.env.get(name, ""))
+        monkeypatch.setattr("plugins.web.firecrawl.provider._env", lambda name: self.env.get(name, ""))
+        self.config = tmp_path / "config.yaml"
+
+    async def _call(self, monkeypatch, provider, capability, web):
+        """Run the real tool with *web* as the ``web:`` section; returns (error or None, ring calls)."""
+        self.config.write_text(json.dumps({"web": web}), encoding="utf-8")
+        page = {"url": "https://a", "title": "A", "content": "x", "raw_content": "x", "metadata": {}}
+        with patch.object(keyless_mcp, "search_with_failover", return_value=_ring_ok()) as search, \
+             patch.object(keyless_mcp, "extract_with_failover", return_value=[page]) as extract:
+            if capability == "search":
+                out = TestSearchRescue()._dispatch(monkeypatch, provider)
+            else:
+                out = (await TestExtractRescue()._dispatch(monkeypatch, provider, ["https://a"]))[0]
+        return out.get("error"), search.call_count + extract.call_count
+
+    @pytest.mark.parametrize("provider, capability, reason", [
+        (_SearxngBoomProvider(), "search", "connection reset by peer"),
+        (_GatewayFirecrawlBoomProvider(), "search", "HTTP 500 upstream exploded"),
+        (_GatewayFirecrawlBoomProvider(), "extract", "HTTP 500 upstream exploded"),
+    ], ids=["searxng-search", "firecrawl-search", "firecrawl-extract"])
+    @pytest.mark.asyncio
+    async def test_only_a_written_opt_in_sends_the_call_out(self, monkeypatch, provider, capability, reason):
+        error, sent = await self._call(monkeypatch, provider, capability, {"backend": provider.name})
+        assert sent == 0
+        assert reason in error
+        assert "self-hosted" in error and "web.keyless_rescue: true" in error
+
+        error, sent = await self._call(
+            monkeypatch, provider, capability, {"backend": provider.name, "keyless_rescue": True})
+        assert (error, sent) == (None, 1)
+
+    @pytest.mark.asyncio
+    async def test_route_is_judged_per_capability(self, monkeypatch):
+        """Search on the managed gateway already goes to the cloud; extract on the own instance does not."""
+        web = {"search_backend": "nous", "extract_backend": "firecrawl"}
+        provider = _GatewayFirecrawlBoomProvider()
+        assert await self._call(monkeypatch, provider, "search", web) == (None, 1)
+        error, sent = await self._call(monkeypatch, provider, "extract", web)
+        assert sent == 0 and "self-hosted" in error
+
+    @pytest.mark.parametrize("url", ["", "https://api.firecrawl.dev/"])
+    @pytest.mark.asyncio
+    async def test_firecrawl_cloud_is_still_rescued(self, monkeypatch, url):
+        self.env = {"FIRECRAWL_API_URL": url, "FIRECRAWL_API_KEY": "fc-TEST"}
+        outcome = await self._call(monkeypatch, _GatewayFirecrawlBoomProvider(), "extract", {"backend": "firecrawl"})
+        assert outcome == (None, 1)
+
+    def test_policy_refusal_keeps_its_own_text(self):
+        blocked = {"url": "https://a", "error": "Blocked by website policy", "blocked_by_policy": {"host": "a"}}
+        failed = {"url": "https://b", "error": "HTTP 500"}
+        out = web_tools_rescue._rescue_extract("firecrawl", ["https://a", "https://b"], [blocked, failed])
+        assert out[0] == blocked
+        assert "self-hosted" in out[1]["error"]

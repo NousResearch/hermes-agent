@@ -136,7 +136,7 @@ Get a key at [firecrawl.dev](https://firecrawl.dev). The free tier includes 500 
 FIRECRAWL_API_URL=http://localhost:3002
 ```
 
-When `FIRECRAWL_API_URL` is set, the API key is optional (disable server auth with `USE_DB_AUTHENTICATION=false`).
+When `FIRECRAWL_API_URL` is set, the API key is optional (disable server auth with `USE_DB_AUTHENTICATION=false`). A failed call is [not sent to a cloud service](#self-hosted-backends-stay-local) unless you allow it.
 
 ---
 
@@ -144,7 +144,7 @@ When `FIRECRAWL_API_URL` is set, the API key is optional (disable server auth wi
 
 SearXNG is a privacy-respecting, open-source metasearch engine that aggregates results from 70+ search engines. **No API key required** — just point Hermes at a running SearXNG instance.
 
-SearXNG is **search-only** — `web_extract` requires a separate extract provider.
+SearXNG is **search-only** — `web_extract` requires a separate extract provider. A failed search is [not sent to a cloud service](#self-hosted-backends-stay-local) unless you allow it.
 
 #### Option A — Self-host with Docker (recommended)
 
@@ -450,9 +450,21 @@ If no shared backend has **ever** been selected (no `web.backend` written by you
 
 **Keyless free-tier ring:** when *no* credential above is present, requests rotate across the ring vendors' public free tiers (Exa, Parallel, Firecrawl, Keenable) so web tools work on a fresh install with zero setup — and a rate-limited request, or a search the vendor refuses, fails over to the next vendor in the ring automatically. Pin one vendor in `hermes tools` to stop the rotation (the ring is then only used as failover succession on throttles). All free tiers are vendor-rate-limited under burst load; sustained normal usage goes through fine. Set `web.keyless_fallback: false` to turn the tier off — with it off and no credentials, web tools are unavailable until a provider is configured. A Nous identity (guest included) is unaffected by that switch: managed `web_search` still applies, though `web_extract` needs a configured provider.
 
-**One-shot keyless rescue for keyed backends:** when your chosen/keyed backend — including the Nous Tool Gateway route (`web.backend: nous`) — fails a call (bad key, outage, unreachable gateway, upstream 5xx), that single call automatically retries on the keyless free-tier ring instead of erroring — the result notes which vendor served it and why (`rescued_from` / `backend_error`). The failover is never sticky: the very next `web_search`/`web_extract` call attempts your chosen backend again. Disable with `web.keyless_rescue: false` (also off whenever `keyless_fallback` is off).
+**One-shot keyless rescue for keyed backends:** when your chosen/keyed backend — including the Nous Tool Gateway route (`web.backend: nous`) — fails a call (bad key, outage, unreachable gateway, upstream 5xx), that single call automatically retries on the keyless free-tier ring instead of erroring — the result notes which vendor served it and why (`rescued_from` / `backend_error`). The failover is never sticky: the very next `web_search`/`web_extract` call attempts your chosen backend again. Disable with `web.keyless_rescue: false` (also off whenever `keyless_fallback` is off). [Self-hosted backends](#self-hosted-backends-stay-local) are excluded by default.
 
 xAI Web Search is **not** in the auto-detection chain — having `XAI_API_KEY` set (or being signed in via xAI Grok OAuth) does not automatically route web traffic through xAI, since those credentials are also used for inference / TTS / image gen and the user may want a different backend for web. Opt in explicitly with `web.backend: "xai"`.
+
+### Self-hosted backends stay local
+
+The keyless rescue does not cover self-hosted backends by default. When SearXNG, or Firecrawl with `FIRECRAWL_API_URL` pointing at your own instance, fails a call, the search text and page URLs are not sent to the cloud vendors of the ring. The call returns the backend's error, which says so. To get the rescue for these backends too, for example so that a cron job survives an outage of your instance, write the setting out in `config.yaml` (an administrator's managed config counts too):
+
+```yaml
+# ~/.hermes/config.yaml
+web:
+  keyless_rescue: true
+```
+
+Hermes can't tell that a backend from a plugin is self-hosted; with one of those, set `keyless_rescue: false` to keep failed calls local.
 
 ---
 

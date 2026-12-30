@@ -537,11 +537,11 @@ def foreign_state_db_holders(db_path: Path) -> list[tuple[int, str]]:
             holders.append((-1, f"open-file scan failed: {exc}"))
         return holders
 
-    holders.extend(_psutil_foreign_holders(watched))
+    holders.extend(_psutil_foreign_holders(watched, db_path))
     return holders
 
 
-def _psutil_foreign_holders(watched: set[str]) -> list[tuple[int, str]]:
+def _psutil_foreign_holders(watched: set[str], db_path: Path) -> list[tuple[int, str]]:
     """Interpret psutil's open-file scan without treating unavailable as empty."""
     if psutil is None:
         return [(-1, "open-file scan unavailable")]
@@ -559,12 +559,13 @@ def _psutil_foreign_holders(watched: set[str]) -> list[tuple[int, str]]:
                 if info.get("status") == "zombie":
                     continue
                 # Unavailable descriptors alone do not implicate unrelated system
-                # daemons. Use the same execution-target matcher as the Linux scan,
-                # never a Hermes substring in an argument or Python -c payload.
+                # daemons, nor a gateway serving another Hermes home (#92401). Use the
+                # same matchers as the Linux scan, never a Hermes substring in an
+                # argument or Python -c payload.
                 argv = info.get("cmdline")
                 name = info.get("name")
                 if argv:
-                    if not _looks_like_hermes(argv):
+                    if not _looks_like_hermes(argv) or _argv_scoped_to_other_home(argv, db_path):
                         continue
                 elif name and not (
                     _looks_like_hermes([name]) or _looks_like_python_executable(name)

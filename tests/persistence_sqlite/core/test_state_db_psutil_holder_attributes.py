@@ -61,14 +61,14 @@ def test_unavailable_open_files_uses_identity_without_losing_known_holders(
     monkeypatch.setattr(holders, "psutil", SimpleNamespace(process_iter=process_iter))
     monkeypatch.setattr(holders.os, "getpid", lambda: 9999)
 
-    found = holders._psutil_foreign_holders(watched)
+    found = holders._psutil_foreign_holders(watched, db_path)
 
     assert ((4242, str(db_path)) in found) is (known_position is not None)
     assert any(pid == 4343 and path.startswith("uninspectable holder:") for pid, path in found) is suspected
     # Feed the adapter output into real admission guards and a real SQLite probe;
     # this seam does not pretend Linux verification is a native macOS scan.
     monkeypatch.setattr(
-        holders, "foreign_state_db_holders", lambda _path: holders._psutil_foreign_holders(watched)
+        holders, "foreign_state_db_holders", lambda _path: holders._psutil_foreign_holders(watched, db_path)
     )
     probe = Mock(wraps=sqlite3.connect)
     blocked = suspected or known_position is not None
@@ -81,6 +81,35 @@ def test_unavailable_open_files_uses_identity_without_losing_known_holders(
         # The successful probe must have released its exclusive connection.
         with sqlite3.connect(db_path, timeout=0.0) as connection:
             connection.execute("CREATE TABLE probe_released (value)")
+
+
+@pytest.mark.parametrize(
+    ("argv", "suspected"),
+    [
+        (["hermes", "--hermes-home", "{root}/profiles/work", "gateway", "run"], False),
+        (["hermes", "--profile", "work", "gateway", "run"], False),
+        (["hermes", "--hermes-home", "{root}", "gateway", "run"], True),
+        (["hermes", "gateway", "run"], True),
+    ],
+    ids=["other-home", "other-profile", "our-home", "unscoped"],
+)
+def test_uninspectable_process_of_another_home_does_not_block_ours(
+    tmp_path, monkeypatch, argv, suspected
+):
+    """A gateway serving another home would otherwise defer this store's maintenance forever."""
+    root = tmp_path / ".hermes"
+    (root / "profiles" / "work").mkdir(parents=True)
+    db_path = root / "state.db"
+    process = SimpleNamespace(info={
+        "pid": 4343, "open_files": None, "name": "hermes",
+        "cmdline": [part.format(root=root) for part in argv],
+    })
+    monkeypatch.setattr(holders, "psutil", SimpleNamespace(process_iter=Mock(return_value=[process])))
+    monkeypatch.setattr(holders.os, "getpid", lambda: 9999)
+
+    found = holders._psutil_foreign_holders(_watched(db_path), db_path)
+
+    assert bool(found) is suspected
 
 
 @pytest.mark.parametrize(
@@ -113,11 +142,11 @@ def test_successful_open_files_preserves_paths_and_probe_policy(
     monkeypatch.setattr(holders, "psutil", SimpleNamespace(process_iter=process_iter))
     monkeypatch.setattr(holders.os, "getpid", lambda: 9999)
 
-    found = holders._psutil_foreign_holders(watched)
+    found = holders._psutil_foreign_holders(watched, db_path)
 
     assert found == ([(4242, path)] if expected_holder else [])
     monkeypatch.setattr(
-        holders, "foreign_state_db_holders", lambda _path: holders._psutil_foreign_holders(watched)
+        holders, "foreign_state_db_holders", lambda _path: holders._psutil_foreign_holders(watched, db_path)
     )
     probe = Mock()
     # Any foreign holder is authoritative (#103339); only a clean scan reaches the lock probe.

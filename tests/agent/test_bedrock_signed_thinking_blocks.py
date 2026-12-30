@@ -58,3 +58,15 @@ def test_signed_block_with_omitted_text_keeps_its_signature():
         {"role": "assistant", "content": "answer", "reasoning_details": msg.reasoning_details},
         {"role": "user", "content": "more"}], model="anthropic.claude-opus-4-7")
     assert converse[1]["content"][0] == {"reasoningContent": {"reasoningText": {"text": "", "signature": "SIG"}}}
+
+
+def test_signature_only_block_after_redacted_bytes_keeps_stream_order():
+    """Merged into one block, the signature replayed AHEAD of the redacted bytes it followed on the wire."""
+    msg = normalize_converse_stream_events(_stream(
+        _delta({"redactedContent": b"\x00ab"}), _delta({"signature": "SIG"}))).choices[0].message
+
+    assert _replay_ordered_blocks(msg.bedrock_content_blocks)[:2] == [
+        {"reasoningContent": {"redactedContent": b"\x00ab"}},
+        {"reasoningContent": {"reasoningText": {"text": "", "signature": "SIG"}}},
+    ]
+    assert [d["type"] for d in msg.reasoning_details] == ["redacted_thinking", "thinking"]

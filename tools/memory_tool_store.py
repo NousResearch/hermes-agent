@@ -68,7 +68,7 @@ def _scan_memory_content(content: str) -> Optional[str]:
     return _first_threat_message(content, scope="strict")
 
 
-_SSH_USER_RE = re.compile(r"((?:ssh|sftp)://)([^\s:@/\"]+)@", re.IGNORECASE)
+_SSH_USER_RE = re.compile(r"((?:ssh|sftp)://)(«redacted(?::\*{3}|[^»]*»)|[^\s:@/\"]+)@", re.IGNORECASE)
 _URL_PARAM_RE = re.compile(r"([?&]([\w.%-]+)=)([^\s&#\"'<>«*]+)(?=[&#\s\"'<>]|$)")
 _ENV_PAIR_RE = re.compile(r"(?<![\w$])([A-Z][A-Z0-9_]*)=([\"']?)(?![<{$%])([^\s\"']*[^\s\"',.;)])\2")
 
@@ -101,7 +101,8 @@ def _mask_credentials_once(text: str) -> str:
     if len(users) == len(_SSH_USER_RE.findall(masked)):
         names = iter(users)
         masked = _SSH_USER_RE.sub(
-            lambda m: m[0] if _looks_like_opaque_credential(user := next(names)) else f"{m[1]}{user}@", masked)
+            # A login name can look random (``svc_build_2025``, a hosting app id); only a known token shape is hidden.
+            lambda m: f"{m[1]}{redact_sensitive_text(next(names), file_read=True)}@", masked)
     return _ENV_PAIR_RE.sub(
         lambda m: f"{m[1]}={m[2]}{_mask_token_nonreusable(m[3])}{m[2]}"
         if not _SETTING_NAME_RE.fullmatch(m[1]) and _should_redact_assignment(m[1], m[3], check_keyword=True) else m[0], masked)

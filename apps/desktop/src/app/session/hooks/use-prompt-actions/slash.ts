@@ -3,7 +3,7 @@ import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from 
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
-import { $routeOverlayOpen, $workspaceIsPage } from '@/app/routes'
+import { $routePagePath } from '@/app/routes'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getPendingMemoryWrites, getProfiles } from '@/hermes'
@@ -1848,7 +1848,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
         if (!match) {
           // A page opened over the chat leaves the focused chat as it was.
-          const place = () => [$focusedStoredSessionId.get(), $workspaceIsPage.get(), $routeOverlayOpen.get()].join()
+          const place = () => [$focusedStoredSessionId.get(), $routePagePath.get()].join()
           const start = place()
 
           // Opening an id nobody has would trade the current chat for a blank one, so look it up first.

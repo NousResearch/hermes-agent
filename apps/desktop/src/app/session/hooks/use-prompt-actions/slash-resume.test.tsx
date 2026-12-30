@@ -2,7 +2,7 @@ import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { openSessionFromPicker } from '@/app/open-session'
-import { ARTIFACTS_ROUTE, NEW_CHAT_ROUTE, sessionRoute, SETTINGS_ROUTE, syncWorkspaceRoute } from '@/app/routes'
+import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, NEW_CHAT_ROUTE, sessionRoute, SETTINGS_ROUTE, syncWorkspaceRoute } from '@/app/routes'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { getSession } from '@/hermes'
@@ -140,6 +140,7 @@ describe('/resume with a name or an id', () => {
   it.each([
     ['stays on Settings opened meanwhile', sessionRoute('stored-a'), SETTINGS_ROUTE, false],
     ['stays on a full page opened meanwhile', sessionRoute('stored-a'), ARTIFACTS_ROUTE, false],
+    ['stays on another page opened from the first', ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, false],
     ['opens the chat when the page was already there', ARTIFACTS_ROUTE, ARTIFACTS_ROUTE, true]
   ])('while an unlisted id is looked up: %s', async (_case, before, during, opens) => {
     const navigate = vi.fn()

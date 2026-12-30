@@ -226,6 +226,46 @@ async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = No
         return check() if check is not None else runner._is_user_authorized_for_source(source)
 
 
+def _loaded_secret_scope(profile_home: Path) -> dict:
+    """``gateway.run._load_profile_secret_scope`` without the secret-source pull: what is loaded now."""
+    from hermes_scope import push_state
+    from tui_gateway.launch_profile_policy import owner_secret_scope
+    with push_state(home=profile_home):
+        return owner_secret_scope(profile_home)
+
+
+async def authorize_loaded(runner: Any, source: Any) -> Any:
+    """:func:`authorize_prepared` for an entry that must not wait for a secret-source pull (it holds a
+    platform's only reader). While one is pending: an allow from the newest loaded snapshot, else None
+    (unknown, never a refusal); the pull runs off the loop for the next event. Raises when the loaded
+    policy cannot be read."""
+    from gateway.run import _profile_runtime_scope
+    from gateway.run_profile_scope import prepare_profile_runtime_scope
+    from hermes_cli.env_loader import _generation
+    if (home := runner._authorization_home_for_source(source)) is None:
+        return runner._is_user_authorized_for_source(source)
+    home, prepared = Path(home), None
+
+    def loaded() -> Any:  # which policy is loaded, or False while a pull is pending
+        return authorization_scope_ready(home) and (scope_generation(), _generation(hermes_home_key(home)))
+
+    if before := loaded():
+        try:
+            prepared = prepared_for(home) or await asyncio.to_thread(
+                prepare_profile_runtime_scope, home, _loaded_secret_scope, _profile_runtime_scope)
+        except (Exception, ConfigBackendUnavailable):  # nor may an older policy answer for it later
+            _clear_last_prepared(home)
+            raise
+    if (now := loaded()) != before:  # a reload landed during the read
+        prepared = None
+    if not now:
+        _refresh_off_loop(home)
+        if _last_prepared(home) is None:
+            return None
+    with remember_prepared(home, prepared, scope_generation()), authorization_scope(home, hydrate_secrets=False):
+        return runner._is_user_authorized(source) or (False if now else None)
+
+
 @contextlib.asynccontextmanager
 async def prepared_profile_runtime_scope(profile_home: Path):
     """``gateway.run._async_profile_runtime_scope``: bind *profile_home*'s scope with its secrets and

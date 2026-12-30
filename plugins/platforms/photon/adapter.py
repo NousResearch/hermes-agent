@@ -753,8 +753,6 @@ class PhotonAdapter(BasePlatformAdapter):
         self._recent_richlinks_by_chat: dict[str, float] = {}  # coalesce preview-art attachments
         self._typing_last_sent: dict[str, float] = {}
         self._ordered_sizes: dict[asyncio.Task, int] = {}
-        self._held_sizes: dict[asyncio.Task, int] = {}  # file sender checks and what follows them in their chat
-        self._gate_chats: set[str] = set()  # chats whose queued work began with a gate transcription
         self._pending_fffc: dict[str, tuple[float, Any]] = {}  # chat_key → (timestamp, asyncio.Task)
         # Group-chat mention gating (parity with BlueBubbles); DMs are never gated.
         require_mention = extra.get("require_mention")
@@ -950,35 +948,17 @@ class PhotonAdapter(BasePlatformAdapter):
         content = _reply_inner(event.get("content") or {})  # a threaded /stop is still an escape hatch
         command = content.get("type") == "text" and bypasses_chat_order(
             self._clean_mention_text(content.get("text") or ""))
-        busy = bool(chat) and work.busy(chat)
-        if not busy:
-            self._gate_chats.discard(chat)
-        # A gate transcription and what follows it in its chat: newest dropped when that backlog is full.
-        ordered = transcribes or (busy and chat in self._gate_chats and not command)
-        # A file waits for the gateway's verdict on its sender (a cold policy load can be slow): off this
-        # reader too, so other chats are read meanwhile and a reconnect, which cancels the reader, loses nothing.
-        held = not ordered and not command and (busy or (
-            bool(chat) and content.get("type") in _BINARY_CONTENT_TYPES and _without_media_bytes(content) != content))
-        if ordered or held:
+        if transcribes or (chat and work.busy(chat) and not command):
             # Charge the original NDJSON (including inline attachments) before creating a task.
             size = len(line) if line.isascii() else len(line.encode("utf-8"))
-            sizes = self._ordered_sizes if ordered else self._held_sizes
-
-            def over(extra: int) -> bool:
-                return len(sizes) + bool(extra) > _MAX_ORDERED_EVENTS or sum(sizes.values()) + extra > _MAX_ORDERED_BYTES
-            if ordered and over(size):
+            if (len(self._ordered_sizes) >= _MAX_ORDERED_EVENTS
+                    or sum(self._ordered_sizes.values()) + size > _MAX_ORDERED_BYTES):
                 await self._report_backlog_drop(chat, event, content, transcribes)
                 return
-            if transcribes:
-                self._gate_chats.add(chat)
             task = work.submit(chat, lambda: self._dispatch_inbound(event), transcribes=transcribes)
-            sizes[task] = size
+            self._ordered_sizes[task] = size
             # A task cancelled before its first step never runs a coroutine's finally block.
-            task.add_done_callback(sizes.pop)
-            # Held work is never dropped: the reader waits for room instead. It waits AFTER queueing, so a
-            # reconnect during the wait cannot lose the message it has just read.
-            while held and len(sizes) > 1 and over(0):
-                await asyncio.wait(sizes, return_when=asyncio.FIRST_COMPLETED)
+            task.add_done_callback(self._ordered_sizes.pop)
             return
         try:
             await self._dispatch_inbound(event)

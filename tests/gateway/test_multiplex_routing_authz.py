@@ -434,6 +434,180 @@ def test_platform_event_on_a_cold_profile_waits_off_loop_and_is_delivered(mux, m
     assert pulls and loop_thread not in pulls
 
 
+def _photon_bot_on_a_held_vault(mux, monkeypatch):
+    """team_b's Photon bot, whose allowlist only its secret source supplies: ``(bot, what reached the
+    gateway as (id, saved its file), allow(user ids) for the next pull, gate, pulls)``. A pull waits while
+    *gate* is clear."""
+    from agent.secret_sources import registry
+    from plugins.platforms.photon.adapter import PhotonAdapter
+
+    photon = Platform("photon")
+    team_b, _source, pulls = _vault_allowlist(mux, monkeypatch)
+    gate, pull = threading.Event(), registry.apply_all
+    gate.set()
+
+    def held(*args, **kwargs):
+        pulls.append(threading.current_thread())
+        assert gate.wait(10)
+        return pull(*args, **kwargs)
+
+    monkeypatch.setattr(registry, "apply_all", held)
+    monkeypatch.setenv("PHOTON_PROJECT_ID", "p")
+    monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
+    mux.runner.config.profile_routes = []
+    bot = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={}))
+    seen = []
+
+    async def handle_message(event):
+        seen.append((event.message_id, bool(event.media_urls)))
+
+    async def stop_sidecar():
+        pass
+
+    bot.gateway_runner, bot.handle_message = mux.runner, handle_message
+    monkeypatch.setattr(bot, "_stop_sidecar", stop_sidecar)
+    bot.set_owner_profile("team_b")
+    bot.set_authorization_check(mux.runner._make_adapter_auth_check(photon, profile_name="team_b"))
+    mux.runner._profile_adapters["team_b"][photon] = bot
+
+    def allow(user_ids):
+        (team_b / "allow.txt").write_text(f"PHOTON_ALLOWED_USERS={user_ids}\n")
+
+    return bot, seen, allow, gate, pulls
+
+
+def _photon_line(message_id, content):
+    import json
+
+    user = "+15550001111"
+    return json.dumps({"messageId": message_id, "space": {"id": user, "type": "dm", "phone": user},
+                       "sender": {"id": user}, "content": content})
+
+
+_PHOTON_FILE = {"type": "attachment", "name": "notes.pdf", "mimeType": "application/pdf", "data": "aGVsZCBmaWxl"}
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+@pytest.mark.parametrize("before, after, saved_during, saved_after", [
+    (None, "+15550001111", False, True),
+    ("+15550001111", "+15550001111", True, True),
+    ("+15550009999", "+15550001111", False, True),
+    ("+15550001111", "+15550009999", True, False),
+], ids=["cold", "still-admitted", "added", "removed"])
+def test_photon_file_never_waits_for_a_secret_load(
+        mux, monkeypatch, caplog, before, after, saved_during, saved_after):
+    """While team_b's secrets load (*before*: the allowlist loaded earlier, *after*: the one being loaded)
+    a file, a /stop and a text reach the gateway at once and in order, so a teardown meanwhile finds
+    nothing to lose. Only the earlier policy can admit the file; the next one is judged on the new policy."""
+    from gateway import profile_scope_prefetch as prefetch
+    from hermes_cli import env_loader
+
+    bot, seen, allow, gate, pulls = _photon_bot_on_a_held_vault(mux, monkeypatch)
+    team_b = mux.home / "profiles" / "team_b"
+
+    async def _run():
+        if before is not None:
+            allow(before)
+            await prefetch.prepare_profile_scope(team_b)
+        allow(after)
+        env_loader.reset_secret_source_cache(team_b)
+        gate.clear()
+        try:
+            for message_id, content in [("file", _PHOTON_FILE), ("stop", {"type": "text", "text": "/stop"}),
+                                        ("text", {"type": "text", "text": "later"})]:
+                await asyncio.wait_for(bot._on_inbound_line(_photon_line(message_id, content)), 5)
+            assert seen == [("file", saved_during), ("stop", False), ("text", False)]
+            assert threading.current_thread() not in pulls
+            await mux.runner._bounded_adapter_teardown(bot, Platform("photon"))
+            assert not gate.is_set() and len(seen) == 3
+            (refresh,) = prefetch._REFRESHING.values()  # started by the file, for the next message
+        finally:
+            gate.set()
+        await refresh
+        await bot._on_inbound_line(_photon_line("next", _PHOTON_FILE))
+
+    asyncio.run(_run())
+    assert seen[3:] == [("next", saved_after)]
+    # An earlier policy that does not know the sender is no refusal: the log says it could not be checked.
+    unchecked = [r for r in caplog.records if "Cannot check a sender's access" in r.getMessage()]
+    assert len(unchecked) == int(not saved_during)
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+@pytest.mark.parametrize("lands", ["before-the-read", "after-the-read"])
+def test_photon_file_does_not_wait_for_a_reload_that_starts_during_its_check(mux, monkeypatch, lands):
+    """The policy was loaded when the check began, and a reload drops it before the verdict, while the read of
+    the profile's files still waits for a worker or after it: the file is not saved, and the message goes
+    on. Neither the reader nor the event loop waits for the source."""
+    from gateway import profile_scope_prefetch as prefetch, run_profile_scope
+    from hermes_cli import env_loader
+
+    bot, seen, allow, gate, pulls = _photon_bot_on_a_held_vault(mux, monkeypatch)
+    team_b = mux.home / "profiles" / "team_b"
+    prepare = run_profile_scope.prepare_profile_runtime_scope
+
+    def prepare_across_a_reload(home, *args):
+        monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare)
+        prepared = prepare(home, *args) if lands == "after-the-read" else None
+        gate.clear()
+        env_loader.reset_secret_source_cache(home)
+        prefetch._clear_last_prepared(home)
+        return prepared or prepare(home, *args)
+
+    async def _run():
+        allow("+15550001111")
+        await prefetch.prepare_profile_scope(team_b)
+        monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare_across_a_reload)
+        try:
+            await asyncio.wait_for(bot._on_inbound_line(_photon_line("file", _PHOTON_FILE)), 5)
+            assert not gate.is_set() and threading.current_thread() not in pulls
+        finally:
+            gate.set()
+        await asyncio.gather(*prefetch._REFRESHING.values())
+
+    asyncio.run(_run())
+    assert seen == [("file", False)]
+
+
+@pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
+@pytest.mark.parametrize("during_the_read", ["a-reload-completes", "the-read-fails"])
+def test_photon_file_is_not_judged_on_a_policy_that_was_replaced_or_failed(mux, monkeypatch, during_the_read):
+    """The sender was admitted when the check began. By its verdict a reload has removed them, or the profile
+    could not be read: neither this file nor one sent during the next load is saved on the old policy."""
+    from gateway import profile_scope_prefetch as prefetch, run_profile_scope
+    from hermes_cli import env_loader
+
+    bot, seen, allow, gate, _pulls = _photon_bot_on_a_held_vault(mux, monkeypatch)
+    team_b = mux.home / "profiles" / "team_b"
+    prepare = run_profile_scope.prepare_profile_runtime_scope
+
+    def overtaken(home, *args):
+        monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", prepare)
+        if during_the_read == "the-read-fails":
+            raise OSError("unreadable")
+        prepared = prepare(home, *args)
+        allow("+15550009999")
+        env_loader.reset_secret_source_cache(home)
+        env_loader.hydrate_profile_secret_sources(home)
+        return prepared
+
+    async def _run():
+        allow("+15550001111")
+        await prefetch.prepare_profile_scope(team_b)
+        monkeypatch.setattr(run_profile_scope, "prepare_profile_runtime_scope", overtaken)
+        await bot._on_inbound_line(_photon_line("file", _PHOTON_FILE))
+        env_loader.reset_secret_source_cache(team_b)
+        gate.clear()
+        try:
+            await asyncio.wait_for(bot._on_inbound_line(_photon_line("next", _PHOTON_FILE)), 5)
+        finally:
+            gate.set()
+        await asyncio.gather(*prefetch._REFRESHING.values())
+
+    asyncio.run(_run())
+    assert seen == [("file", False), ("next", False)]
+
+
 _SENDER_CHANGES = {"added": ("99", "99,77"), "removed": ("99,77", "99"), "unchanged": ("99,77", "99,77")}
 
 

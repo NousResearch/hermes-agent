@@ -758,7 +758,8 @@ async def sender_admitted(adapter: Any, source: Any) -> bool:
     profile route, the routed profile's pairings and the receiving bot's allowlist, as the message
     itself is judged. For an adapter step that must not run for a refused sender before the runner
     sees the message, such as saving its file. False for a rejected route, and when access cannot
-    be checked (no runner, a failed policy load, an error), which is logged: that is no refusal."""
+    be checked (no runner, a failed policy load, an error), which is logged: that is no refusal.
+    Never waits for a secret-source pull: while one is pending, only the last loaded policy can admit."""
     runner = getattr(adapter, "gateway_runner", None)
     verdict = None
     try:
@@ -767,12 +768,14 @@ async def sender_admitted(adapter: Any, source: Any) -> bool:
         identity = adapter._canonicalize(source)
         if getattr(source, "profile_route_rejected", False) is True:
             return False
-        # Multiplexed, the check prepares the receiving bot's profile itself, and still answers when a
-        # reload invalidates it meanwhile. Only a standalone gateway's check needs a scope (read off the loop).
-        async with contextlib.nullcontext() if identity is not None and identity.multiplexed \
-                else runner._async_profile_scope_for_source(source):
-            verdict = await runner._authorize_source_prepared(
-                source, lambda: runner._is_user_authorized_for_source(source))
+        if identity is not None and identity.multiplexed:
+            # Judged on the policy that is loaded: a caller holds its platform's reader, so a pull never runs here.
+            from gateway.profile_scope_prefetch import authorize_loaded
+            verdict = await authorize_loaded(runner, source)
+        else:  # a standalone gateway's check needs a scope (read off the loop)
+            async with runner._async_profile_scope_for_source(source):
+                verdict = await runner._authorize_source_prepared(
+                    source, lambda: runner._is_user_authorized_for_source(source))
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- fails closed; the runner still gets the message
         logger.debug("[%s] sender access check raised", adapter.name, exc_info=True)
     if verdict is None:

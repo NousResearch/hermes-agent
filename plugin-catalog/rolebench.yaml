@@ -1,0 +1,23 @@
+name: rolebench
+title: RoleBench
+repo: https://github.com/ShakhzodbekBabakulov/rolebench-hermes-plugin
+sha: "869e826b054efdba615a24ca4a682c81b81b1a26"
+version: "1.0.0"
+description: "Calibrated ATS CV scoring, batch screening, two-step résumé tailoring (locking contact, job headers, dates, education, and original skills), five-template A4 PDF/Word résumé building, and structured interviewing across 19 role families. RoleBench calls no outside AI; Hermes writes while RoleBench runs deterministic scoring, rubrics, and layout. New accounts start with 30 free welcome credits; optional credit top-ups ($0.05/credit) are sold only on rolebench.com. Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to RoleBench's MCP server at https://rolebench.com/mcp (Streamable HTTP, OAuth 2.1 with PKCE, Google sign-in). RoleBench keeps no CVs permanently: uploads, tailoring drafts, and generated PDF/Word download links are encrypted and expire after 15 minutes. RoleBench stores account identity (Google name and email), credit balance, hashed tokens, Kelviq payment records, legal acceptance records, and aggregate tool-call usage counts (never CV or interview text). Tool results enter the session and reach the user's model provider. The server uses Hermes's default trust, so tools run without per-call confirmation, including credit-spending calls (1 credit each, or 1 credit/CV up to 100 CVs in batch_screen_resumes); none delete accounts, and failed calls refund automatically. The tool set is served at run time and is not covered by the pinned sha. For adults, 18 and over."
+maintainer: ShakhzodbekBabakulov
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ShakhzodbekBabakulov/rolebench-hermes-plugin#readme
+image: https://raw.githubusercontent.com/ShakhzodbekBabakulov/rolebench-hermes-plugin/869e826b054efdba615a24ca4a682c81b81b1a26/assets/banner.jpg
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login rolebench"
+  - "Upload links and generated PDF/Word download links expire after 15 minutes; download files promptly."
+  - "Requires Hermes >=1.0.0 for Agent Plugins v1 MCP package support."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

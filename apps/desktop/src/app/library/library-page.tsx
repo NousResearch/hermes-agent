@@ -1,6 +1,15 @@
 import './library.css'
 
-import { type ComponentProps, type ReactNode, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -227,7 +236,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const navigate = useNavigate()
   const index = useItemIndex()
   const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
-  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
+  const [searchText, setSearchText] = useState('')
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
   const [preview, setPreview] = useState<null | string>(null)
   const [lightbox, setLightbox] = useState(false)
@@ -236,29 +245,33 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const stickyPinned = usePageStickyTitle(scrollNode, sentinelNode)
   const searchRef = useRef<HTMLInputElement>(null)
   const enlargeRef = useRef<HTMLButtonElement>(null)
-  // What opened the preview: its focus returns there when the preview closes.
-  const openerRef = useRef<HTMLElement | null>(null)
+  // Preview replaces the list, so its original button won't survive the round trip.
+  const returnTo = useRef<{ id: string; top: number } | null>(null)
   const { chats, items } = index
 
   useRefreshHotkey(() => void index.refresh())
 
-  const deferredQuery = useDeferredValue(queries[tab])
-  const query = normalize(deferredQuery)
+  const query = normalize(useDeferredValue(searchText))
+  const { images, rows, counts } = useMemo(() => {
+    const counts = { all: 0, image: 0, file: 0, link: 0 }
+    const images: ArtifactRecord[] = []
+    const rows: ArtifactRecord[] = []
 
-  const { images, rows } = useMemo(() => {
-    const kept = items.filter(
-      item => (tab === 'all' || item.kind === tab) && matches(item, chatOfItem(chats, item), query)
-    )
+    for (const item of items) {
+      if (!matches(item, chatOfItem(chats, item), query)) {
+        continue
+      }
 
-    return { images: kept.filter(item => item.kind === 'image'), rows: kept.filter(item => item.kind !== 'image') }
+      counts.all++
+      counts[item.kind]++
+      if (tab === 'all' || tab === item.kind) {
+        const list = item.kind === 'image' ? images : rows
+        list.push(item)
+      }
+    }
+
+    return { images, rows, counts }
   }, [chats, items, query, tab])
-
-  const counts = useMemo(() => {
-    const count = (kind: ArtifactFilter) =>
-      kind === 'all' ? items.length : items.filter(item => item.kind === kind).length
-
-    return Object.fromEntries(ARTIFACT_FILTERS.map(kind => [kind, count(kind)])) as Record<ArtifactFilter, number>
-  }, [items])
 
   const pageCount = Math.max(
     1,
@@ -272,40 +285,46 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const closePreview = useCallback(() => {
     setPreview(null)
     setLightbox(false)
-    const opener = openerRef.current
-    openerRef.current = null
+  }, [])
 
-    // The row that opened it is gone with the preview: the search field is the page's fallback.
-    requestAnimationFrame(() => {
-      if (opener?.isConnected) {
-        opener.focus()
+  const openPreview = useCallback(
+    (item: ArtifactRecord) => {
+      returnTo.current = { id: item.id, top: scrollNode?.scrollTop ?? 0 }
+      setPreview(item.id)
+    },
+    [scrollNode]
+  )
 
-        return
+  useLayoutEffect(() => {
+    if (!scrollNode) {
+      return
+    }
+    if (preview !== null) {
+      scrollNode.scrollTop = 0
+      return
+    }
+    const saved = returnTo.current
+    if (saved) {
+      returnTo.current = null
+      scrollNode.scrollTop = saved.top
+      const opener = Array.from(scrollNode.querySelectorAll<HTMLElement>('[data-library-id]')).find(
+        node => node.dataset.libraryId === saved.id
+      )
+      if (opener) {
+        opener.focus({ preventScroll: true })
+      } else {
+        searchRef.current?.focus()
       }
-
-      searchRef.current?.focus()
-    })
-  }, [])
-
-  const openPreview = useCallback((item: ArtifactRecord) => {
-    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setPreview(item.id)
-  }, [])
+    }
+  }, [preview, scrollNode])
 
   const previewMarkdown = findPreviewMarkdown(preview, previewIndex, rows)
 
-  // The previewed item left the list (a refresh dropped its chat): close it here, so neither view
-  // reopens by itself should the item come back.
-  if (isPreviewMissing(preview, previewIndex, previewMarkdown)) {
-    closePreview()
-  }
-  const selectTab = useCallback(
-    (next: ArtifactFilter) => {
+  useLayoutEffect(() => {
+    if (isPreviewMissing(preview, previewIndex, previewMarkdown)) {
       closePreview()
-      setTab(next)
-    },
-    [closePreview, setTab]
-  )
+    }
+  }, [closePreview, preview, previewIndex, previewMarkdown])
 
   const openChat = useCallback(
     (item: ArtifactRecord) => openItemChat(item, chatOfItem(chats, item), navigate),
@@ -355,11 +374,11 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       escapeClears
       inputRef={searchRef}
       onChange={value => {
-        setQueries(current => ({ ...current, [tab]: value }))
-        setPages(current => ({ ...current, [tab]: 1 }))
+        setSearchText(value)
+        setPages({ all: 1, image: 1, file: 1, link: 1 })
       }}
       placeholder={copy.search[tab]}
-      value={queries[tab]}
+      value={searchText}
       variant="box"
     />
   )
@@ -372,7 +391,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       onOpenImage={openPreview}
       onOpenItem={openItem}
       onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-      onTab={selectTab}
+      onTab={setTab}
       page={page}
       rows={rows}
       tab={tab}
@@ -424,7 +443,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               tabs={
                 <PageTabs
                   label={t.simplifiedAgents.library}
-                  onChange={id => selectTab(id as ArtifactFilter)}
+                  onChange={id => setTab(id as ArtifactFilter)}
                   tabs={tabItems}
                   value={tab}
                 />
@@ -438,7 +457,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               body={body}
               error={index.error}
               loading={loading}
-              noMatches={query ? queries[tab] : ''}
+              noMatches={query ? searchText : ''}
               onRetry={() => void index.refresh()}
               shown={images.length + rows.length}
             />

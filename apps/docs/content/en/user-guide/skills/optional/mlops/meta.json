@@ -11,6 +11,7 @@
     "mlops-lambda-labs",
     "mlops-inference-llama-cpp",
     "mlops-modal",
+    "mlops-model-lifecycle-operations",
     "mlops-nemo-curator",
     "mlops-obliteratus",
     "mlops-peft",

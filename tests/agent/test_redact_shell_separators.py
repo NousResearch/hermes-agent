@@ -117,3 +117,15 @@ def test_a_literal_echoed_into_a_masked_value_is_hidden(context, run, shown):
 @pytest.mark.parametrize("command", ["ls $(echo src tests | tr ' ' /)", "git commit -m \"$(printf '%s\\n' one two)\""])
 def test_an_echo_that_feeds_no_secret_is_unchanged(command):
     assert redact_approval_display(command, force=True, is_command=True) == command
+
+
+@pytest.mark.parametrize("command", ["DB_PASSWORD=" + "$(echo a)b" * 800, "echo " + "$(echo a) " * 2000, "$(" * 20000])
+def test_a_command_with_too_many_pieces_is_masked_whole(command, monkeypatch):
+    from agent import redact
+    masked = []
+    real = redact.redact_credential_shapes
+    monkeypatch.setattr(redact, "redact_credential_shapes", lambda text, **kw: masked.append(len(text)) or real(text, **kw))
+    shown = redact_approval_display(command, force=True, is_command=True)
+    # Counted, not timed: without a bound the first two mask over 10 million characters.
+    assert sum(masked) < 1_500_000
+    assert shown == redact_approval_display(command, force=True)

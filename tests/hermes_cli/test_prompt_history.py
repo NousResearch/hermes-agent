@@ -42,7 +42,7 @@ def test_draft_cleared_by_double_escape_comes_back_with_up_but_never_reaches_dis
     """The check also matches harmless text, and a cleared draft has no other copy: Up must return
     every one of them, in order, for as long as this process runs."""
     path = tmp_path / "history"
-    drafts = ["def login(user):\n    password: str", "set DB_PASSWORD=" + "hunter2-not-real-9931"]
+    drafts = ["open https://example.org/docs?key=chapter1", "set DB_PASSWORD=" + "hunter2-not-real-9931"]
     cli = HermesCLI.__new__(HermesCLI)
     cli._attached_images = []
 

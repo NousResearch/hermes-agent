@@ -36,9 +36,15 @@ def _history_file(connection, params) -> Path:
 def _carries_credential(text: str) -> bool:
     """A suggestion is painted beside the caret in every chat of the profile, on whatever screen is
     shared, so a prompt with a credential shape is never one. The shapes are the redactor's: no vault
-    value and no redaction setting decides, and a prompt that only looks like one is left out too."""
+    value and no redaction setting decides. A field that plainly holds none (``password: str``, ``API_KEY=``)
+    does not count; any other prompt that only looks like one is left out too."""
     from agent.redact import redact_credential_shapes
-    return redact_credential_shapes(text, force=True, redact_url_credentials=True, keep_phone_numbers=True) != text
+    from agent.redaction.plain_values import drop_plain_fields
+
+    def masked(value: str) -> bool:
+        return redact_credential_shapes(
+            value, force=True, redact_url_credentials=True, keep_phone_numbers=True) != value
+    return masked(text) and masked(drop_plain_fields(text))
 
 
 def _read(path: Path) -> list[str]:

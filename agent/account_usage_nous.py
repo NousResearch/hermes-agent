@@ -203,13 +203,13 @@ _portal_account_memo: dict[tuple[bool, str], tuple[int, float, Any]] = {}
 _portal_account_inflight: dict[tuple[bool, str], tuple[int, float, Any]] = {}
 
 
-def _account_identity() -> Optional[str]:
+def _account_identity(stored_token_only: bool) -> Optional[str]:
     """Who is signed in to Nous in the current profile scope (portal and token owner, as
     ``hermes_cli.nous_account`` names the account), or None when the login does not say. This is the account a
     caller asks for; the one a read returned is its ``read_identity``."""
     try:
         from hermes_cli.nous_account import _current_account_identity
-        return _current_account_identity() or None
+        return _current_account_identity(stored_token_only=stored_token_only) or None
     except Exception:
         logger.debug("Nous account identity unreadable; the account read is not shared", exc_info=True)
         return None
@@ -276,7 +276,7 @@ def _fetch_portal_account(timeout: float, *, stored_token_only: bool = False, ma
 
     global _portal_account_generation
     began = time.monotonic()
-    identity = _account_identity()
+    identity = _account_identity(stored_token_only)
     shared = (stored_token_only, identity) if identity else None
     pool = None
     joined = None

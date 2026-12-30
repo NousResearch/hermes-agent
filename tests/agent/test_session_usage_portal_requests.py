@@ -41,7 +41,7 @@ ROUTES = {"stored": {}, "account": {"provider": "nous", "base_url": ""}}
 def _sign_in(access: str) -> None:
     """The Nous login of the (sandboxed) home; a different value is a different account."""
     (get_hermes_home() / "auth.json").write_text(
-        json.dumps({"version": 1, "providers": {"nous": {"access_token": access}}}), encoding="utf-8")
+        json.dumps({"version": 1, "providers": {"nous": {"access_token": access, "expires_at": "2099-01-01T00:00:00Z"}}}), encoding="utf-8")
 
 
 def _account(source: str = "account_api", total: float = 30.34, logged_in: bool = True) -> NousPortalAccountInfo:
@@ -348,7 +348,7 @@ BALANCE = {"tok-a": 30.34, "tok-b": 77.77}
 
 def _write_login(home, access: str) -> None:
     (home / "auth.json").write_text(
-        json.dumps({"version": 1, "providers": {"nous": {"access_token": access}}}), encoding="utf-8")
+        json.dumps({"version": 1, "providers": {"nous": {"access_token": access, "expires_at": "2099-01-01T00:00:00Z"}}}), encoding="utf-8")
 
 
 @pytest.fixture
@@ -609,6 +609,25 @@ def wire(monkeypatch, tmp_path):
     monkeypatch.setattr(account_usage_nous, "_portal_account_inflight", {})
     nous_account.reset_nous_portal_account_info_cache()
     return stand_in
+
+
+def test_guest_disabled_profile_cannot_reuse_a_guest_balance(wire, two_profiles_same_account):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.anon_auth import ANON_AUTH_METHOD, WELCOME_CLAIM_FLAG
+
+    root, other = two_profiles_same_account
+    _persist_login(root, "a")
+    login = json.loads((root / "auth.json").read_text(encoding="utf-8"))
+    login["providers"]["nous"].update({"auth_method": ANON_AUTH_METHOD, WELCOME_CLAIM_FLAG: True})
+    for home in (root, other):
+        (home / "auth.json").write_text(json.dumps(login), encoding="utf-8")
+    (other / "config.yaml").write_text("nous:\n  guest: false\n", encoding="utf-8")
+    with bind_profile_scope(root):
+        assert _total(_fetch(5, stored_token_only=True, max_age=30)) == 30.34
+    with bind_profile_scope(other):
+        assert nous_account.stored_token_account_info() is None
+        assert _fetch(5, stored_token_only=True, max_age=30) is None
+    assert len(wire.requests) == 1
 
 
 def _total(account) -> float:

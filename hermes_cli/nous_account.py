@@ -499,13 +499,16 @@ def nous_token_account(access_token: str) -> Optional[str]:
     return f"{sub}:{org if _nonblank(org) else ''}" if _nonblank(sub) else None
 
 
-def _current_account_identity() -> Optional[str]:
+def _current_account_identity(*, stored_token_only: bool = False) -> Optional[str]:
     """``_account_identity`` for the persisted Nous login, without a refresh or network call. None
-    when logged out."""
+    when the profile cannot use the login for this read."""
+    from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
     from hermes_cli.auth import get_provider_auth_state
 
     state = get_provider_auth_state("nous") or {}
-    access_token = state.get("access_token")
+    if guest_without_free_tier(state):
+        return None
+    access_token = held_connectors_token(state, skew_seconds=60 if stored_token_only else None)
     if not _nonblank(access_token):
         return None
     return _account_identity(access_token, _portal_base_url(state))

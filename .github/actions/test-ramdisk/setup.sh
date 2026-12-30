@@ -52,6 +52,15 @@ SUMS
     grep -qi 'memory' devices.txt
     fsutil fsinfo volumeinfo R:
     mkdir -p /r/Temp
+    # The GitHub arm64 image keeps Defender's real-time scan on but excludes C:\ and D:\. Give R:\ the same
+    # treatment, or the comparison measures the virus scanner.
+    pwsh -NoProfile -Command '
+      try {
+        $s = Get-MpComputerStatus -ErrorAction Stop
+        "Defender real-time: $($s.RealTimeProtectionEnabled); excluded before: $((Get-MpPreference).ExclusionPath -join ", ")"
+        if ($s.RealTimeProtectionEnabled) { Add-MpPreference -ExclusionPath "R:\" -ErrorAction Stop }
+        "excluded after: $((Get-MpPreference).ExclusionPath -join ", ")"
+      } catch { "Defender: $_" }'
     # run_tests.sh forwards TEMP and TMP; the runner derives its root from them.
     printf 'TEMP=R:\\Temp\nTMP=R:\\Temp\n' >> "$GITHUB_ENV"
     ;;

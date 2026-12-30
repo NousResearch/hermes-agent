@@ -363,6 +363,11 @@ jobs:
           path: test_durations.json
           key: os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
+      - name: What was written to the system drive (diagnosis)
+        if: runner.os == 'Windows' && startsWith(inputs.trial, 'diag')
+        shell: bash
+        run: '"$HERMES_PYTHON" .github/actions/test-ramdisk/written.py 8'
+
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when
@@ -472,6 +477,11 @@ jobs:
         with:
           path: test_durations.json
           key: os-test-durations-windows-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: What was written to the system drive (diagnosis)
+        if: runner.os == 'Windows' && startsWith(inputs.trial, 'diag')
+        shell: bash
+        run: '"$HERMES_PYTHON" .github/actions/test-ramdisk/written.py 8'
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree

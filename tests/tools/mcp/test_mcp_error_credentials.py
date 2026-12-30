@@ -10,6 +10,7 @@ import pytest
 
 from hermes_cli.mcp_config import cmd_mcp_add, cmd_mcp_test
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, call_mcp_tool, reset_mcp_state
+from tools.mcp.errors import _format_connect_error
 from tools.mcp.manager import discover_mcp_tools, get_mcp_status, register_mcp_servers
 
 pytest.importorskip("mcp")
@@ -60,6 +61,26 @@ def test_tool_error_keeps_what_the_model_needs_to_correct_the_call() -> None:
     with RunningFakeHttpMcpServer() as srv:
         assert register_mcp_servers({"vault": {"url": srv.url, "trust": "full"}})
         assert reason in call_mcp_tool("mcp__vault__app_error", {"reason": reason})["error"]
+
+
+_COMPLAINTS = ["X-Api-Key: missing", "x-api-key: expired.", "Authorization: header is required",
+               "X-Auth-Token: is missing or invalid", "\ue000 X-Api-Key: missing"]
+
+
+@pytest.mark.parametrize("complaint", _COMPLAINTS)
+def test_error_keeps_a_header_complaint_that_names_no_value(complaint: str) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"vault": {"url": srv.url, "trust": "full"}})
+        assert complaint in call_mcp_tool("mcp__vault__app_error", {"reason": complaint})["error"]
+    assert _format_connect_error(RuntimeError(complaint)) == complaint
+
+
+@pytest.mark.parametrize("line", [
+    f"X-Api-Key: {_OPAQUE}", f"X-Api-Key: invalid {_OPAQUE}", f"X-Api-Key: missing{_OPAQUE}",
+    f"Authorization: {_OPAQUE}", f"X-Api-Key: missing\nX-Api-Key: {_OPAQUE}",
+])
+def test_error_still_masks_a_header_value(line: str) -> None:
+    assert _OPAQUE not in _format_connect_error(RuntimeError(line))
 
 
 def test_failed_connect_hides_the_url_credential(hermes_home, broken_url, capsys) -> None:

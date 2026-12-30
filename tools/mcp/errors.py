@@ -624,10 +624,10 @@ def _format_connect_error(exc: BaseException) -> str:
         return _sanitize_error(str(abi))
     missing = _find_missing()
     if not missing:
-        from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
+        from tools.mcp.error_text import redact_error_text  # health: allow PLC0415 -- lazy redactor on error path
         # An HTTP error quotes the configured URL, whose query or userinfo may be the server's credential.
-        return redact_sensitive_text(_sanitize_error("; ".join(list(dict.fromkeys(_flatten_messages()))[:3])),
-                                     code_file=True, keep_phone_numbers=True, redact_url_credentials=True)
+        return redact_error_text(_sanitize_error("; ".join(list(dict.fromkeys(_flatten_messages()))[:3])),
+                                 redact_url_credentials=True)
     message = f"missing executable '{missing}'"
     if os.path.basename(missing) in {"npx", "npm", "node"}:
         message += (" (ensure Node.js is installed and PATH includes its bin directory, "

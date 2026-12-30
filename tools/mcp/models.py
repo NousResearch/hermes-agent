@@ -246,13 +246,12 @@ def _env_ref_name(ref: str) -> str:
 
 def _sanitize_error(text: str) -> str:
     """Mask credentials in server text bound for the model: the patterns above whatever the settings, then every
-    key shape ``agent.redact`` knows. ``code_file`` leaves ``password: must be ...`` readable, and phone numbers
-    stay, because the model needs both to correct a call."""
-    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- lazy redactor on error path
+    key shape ``agent.redact`` knows."""
+    from tools.mcp.error_text import redact_error_text  # health: allow PLC0415 -- lazy redactor on error path
     from utils.text import strip_unicode_tags
 
     text = _CREDENTIAL_PATTERN.sub("[REDACTED]", text)
-    return strip_unicode_tags(redact_sensitive_text(text, code_file=True, keep_phone_numbers=True))
+    return strip_unicode_tags(redact_error_text(text))
 
 
 def exact_mcp_identifier(value, what: str):

@@ -1299,8 +1299,10 @@ function isMathFence(language: string): boolean {
   return MATH_FENCE_LANGUAGES.has(language.toLowerCase())
 }
 
-// A closed fence is always a code block, whatever its body says. The prose
-// heuristic only rescues an opener that never closed once the reply settled; a
+// A closed fence is a code block however much its text reads like prose. The
+// exceptions are not listings: an empty fence and a lone local preview address
+// are dropped, and a fence holding nothing but web addresses becomes links the
+// reader can open (#55152). The prose heuristic only rescues an opener that never closed once the reply settled; a
 // streaming opener is expected to get its closer.
 function normalizeFenceBlocks(text: string, streaming: boolean): string {
   const sourceLines = text.split('\n')

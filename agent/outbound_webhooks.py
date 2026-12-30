@@ -12,6 +12,7 @@ when a secret is configured;
 from __future__ import annotations
 
 import atexit
+import base64
 import hashlib
 import hmac
 import json
@@ -28,6 +29,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from agent.deadline import poll_until
+from agent.image_routing import _sniff_mime_from_bytes
 from agent.redact import redact_credential_shapes, redact_for_egress
 from agent.redact_secret_sources import REDACTED_SECRET_SOURCE_VALUE, secret_source_values
 from agent.redact_structured import distinct_keys
@@ -49,6 +51,11 @@ QUEUE_MAX_SIZE = 256
 
 _JSON_STRING_RE = re.compile(r'(?P<string>"(?:[^"\\]|\\.)*+")(?P<colon>\s*:\s*)?')
 _OPAQUE_SAMPLE = "9f3kd0alsq7xhw2mzv81ab34cd56"  # matches no credential shape of its own
+
+_MIN_MEDIA_CHARS = 64
+_BASE64_RUN_RE = re.compile(rf"[A-Za-z0-9+/]{{{_MIN_MEDIA_CHARS},}}+={{0,2}}")
+_MEDIA_MAGIC = (b"RIFF", b"OggS", b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2", b"fLaC", b"\x1aE\xdf\xa3", b"%PDF-")  # besides images
+_MEDIA_MARK_RE = re.compile("\ufdd0([0-9]+)\ufdd1")  # Unicode noncharacters: never in real text
 
 _Secrets = tuple[tuple[str, str], ...]  # (exact value, its mask)
 
@@ -373,7 +380,33 @@ def _mask_exact(text: str, secrets: _Secrets) -> str:
 def _scrub(text: str, secrets: _Secrets) -> str:
     # The receiver is another machine, so this holds even with ``security.redact_secrets: false``. Phone
     # numbers stay: they are the chat and sender ids of WhatsApp, Signal and SMS events, not credentials.
-    return redact_for_egress(_mask_exact(text, secrets) if secrets else text, urls=True, keep_phone_numbers=True)
+    text, media = _take_out_media(_mask_exact(text, secrets) if secrets else text)
+    text = redact_for_egress(text, urls=True, keep_phone_numbers=True)
+    return _MEDIA_MARK_RE.sub(lambda mark: media[int(mark[1])], text) if media else text
+
+
+def _take_out_media(text: str) -> tuple[str, list[str]]:
+    """*text* with a mark for each base64 image, audio clip, video or PDF, and what the marks stand for.
+    Token patterns match inside encoded bytes by chance, and one masked character ruins the file."""
+    media: list[str] = []
+
+    def take_out(run: re.Match) -> str:
+        if not _is_base64_media(run[0]):
+            return run[0]
+        media.append(run[0])
+        return f"\ufdd0{len(media) - 1}\ufdd1"
+
+    if len(text) < _MIN_MEDIA_CHARS or "\ufdd0" in text:
+        return text, media
+    return _BASE64_RUN_RE.sub(take_out, text), media
+
+
+def _is_base64_media(run: str) -> bool:
+    try:
+        raw = base64.b64decode(run, validate=True)
+    except ValueError:
+        return False
+    return raw.startswith(_MEDIA_MAGIC) or raw[4:8] == b"ftyp" or _sniff_mime_from_bytes(raw) is not None
 
 
 def _is_json_document(text: str) -> bool:

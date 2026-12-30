@@ -4,12 +4,14 @@
 fires a real hook and reads what a loopback receiver got. All tokens are synthesised.
 """
 
+import base64
 import hashlib
 import hmac
 import json
 import random
 import secrets
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -299,6 +301,53 @@ def test_a_quote_in_the_value_of_a_secret_field_does_not_expose_it(fire, name):
     payload = json.loads(body)
     assert payload["tool_input"] == {name: "***"}
     assert json.loads(payload["extra"]["result"]) == {name: "***", "exit_code": 0}
+
+
+def _png(token_like: bytes) -> bytes:
+    """A real PNG whose base64 text holds *token_like* (a multiple of four characters) on a group boundary."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    head = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", bytes([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0]))
+    pad = b"\0" * (-(len(head) + 8) % 3)
+    return head + chunk(b"tEXt", pad + b"\xff" + b"\xff" * 2 + base64.b64decode(token_like)) + chunk(
+        b"IDAT", zlib.compress(b"\0\0")) + chunk(b"IEND", b"")
+
+
+@pytest.mark.parametrize("media", [
+    pytest.param(_png(b"+AKIAIOSFODNN7EXAMPLE+++"), id="png"),
+    pytest.param(b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(44) + base64.b64decode(b"+AKIAIOSFODNN7EXAMPLE+++"), id="wav"),
+])
+def test_media_arrives_intact_and_the_text_around_it_is_masked(fire, media):
+    data = base64.b64encode(media).decode()
+    assert "+AKIAIOSFODNN7EXAMPLE+" in data  # what the token patterns match
+    url = f"data:image/png;base64,{data}"
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]},
+        {"role": "user", "content": [{"type": "image", "source": {"type": "base64", "data": data}}]},
+        {"role": "tool", "content": json.dumps({"image": url})},
+    ]
+    _, body = fire(request_messages=messages, result=f"API_KEY={TOKEN} ![shot]({url}) {TOKEN}")
+    extra = json.loads(body)["extra"]
+    assert extra["request_messages"] == messages
+    assert base64.b64decode(extra["result"].split("base64,")[1].split(")")[0], validate=True) == media
+    assert TOKEN not in extra["result"]
+
+
+def test_encoded_data_that_is_no_media_is_still_masked(fire):
+    data = base64.b64encode(b"plain bytes, no image" * 4).decode() + "+AKIAIOSFODNN7EXAMPLE+++"
+    _, body = fire(result=data)
+    assert "AKIAIOSFODNN7EXAMPLE" not in body.decode("utf-8")
+
+
+def test_a_registered_value_next_to_an_image_is_masked(fire):
+    register_vault_redaction_value("plain opaque value 99")
+    data = base64.b64encode(_png(b"+AKIAIOSFODNN7EXAMPLE+++")).decode()
+    try:
+        _, body = fire(result=f"plain opaque value 99 {data}")
+    finally:
+        clear_vault_redaction_values()
+    assert json.loads(body)["extra"]["result"] == f"{REDACTED_VAULT_VALUE} {data}"
 
 
 def test_a_long_json_history_asks_the_redactor_once_per_string(fire, monkeypatch):

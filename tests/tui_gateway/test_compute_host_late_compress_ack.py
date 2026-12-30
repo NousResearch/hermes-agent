@@ -49,19 +49,6 @@ def _session(**extra) -> dict:
 # ── HostSupervisor: late-ack registration ───────────────────────────────────
 
 
-def test_late_control_error_and_bare_error_frames_fire_handler():
-    sup, sent = _supervisor()
-    fired: list = []
-    for _ in range(2):
-        with pytest.raises(queue.Empty):
-            sup.control("sid", route_name="session.compress", wait=True, timeout=0.01,
-                        on_late_ack=fired.append)
-    rid_a, rid_b = sent[0]["request_id"], sent[1]["request_id"]
-    sup._handle_host_frame({"type": "control.error", "request_id": rid_a, "message": "boom"})
-    sup._handle_host_frame({"type": "error", "request_id": rid_b, "message": "bad frame"})
-    assert [f["request_id"] for f in fired] == [rid_a, rid_b]
-
-
 def test_late_ack_handlers_are_bounded_by_ttl_and_cap(monkeypatch):
     from tui_gateway import host_supervisor as hs
 

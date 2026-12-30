@@ -42,6 +42,23 @@ the `cronjob` tool, the `hermes cron` CLI (`list`, `add`, `edit`,
   job), `context_from` (chain job A's output into job B), `workdir`
   (run in a specific dir with its `AGENTS.md` / `CLAUDE.md` loaded),
   multi-platform delivery.
+- **A job's TOOLSETS are per job, and the platform default is read-only.**
+  A job created without `enabled_toolsets` inherits the cron platform's
+  configured set — `web`, `search`, `vision`, `session_search` on a default
+  install — so a prompt that says "run the gates and push" wakes an agent
+  that cannot run a command at all. Name the toolsets the prompt needs
+  (`terminal`, `file`, `browser`) on every job that must ACT, and read the
+  stored record back to confirm the field landed. `[]` is an explicit
+  zero-tool allowlist, not "unset".
+- **Three creation paths, and they differ in what they can set.** The
+  `cronjob` tool presents a schedule card that must be CLICKED — a card
+  nobody answers saves nothing and must not be retried; the `hermes cron
+  create` CLI writes the job directly; the job store's API can amend a
+  field the CLI exposes no flag for. Both creation paths resolve a
+  `script`/`monitor` path against the PROFILE's own `scripts/` directory, so
+  pass the bare filename. Verify with `hermes cron list`, `hermes cron
+  doctor` (it reports misconfigured jobs) and `hermes cron status` (the
+  scheduler's heartbeat and the next run).
 - **Invariants:** agent jobs stop after 600s of inactivity by default,
   a `.tick.lock` file prevents duplicate ticks across processes, memory
   is enabled, and eligible deliveries can mirror into the target

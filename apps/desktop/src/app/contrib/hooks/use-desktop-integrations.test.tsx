@@ -250,7 +250,12 @@ describe('useDesktopIntegrations', () => {
     afterEach(() => $launchRestore.set('settled'))
 
     it('stays pending from connecting until the chat is on screen', () => {
-      const props = { profileReady: true, resumeExhaustedSessionId: null, resumeLastSession: true, routedSessionId: null }
+      const props = {
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null
+      }
       const hook = render({ profileReady: false })
       hook.rerender({ ...props, activeProfile: 'default', locationPathname: '/', sessions: [] })
       expect($launchRestore.get()).toBe('pending')
@@ -323,8 +328,13 @@ describe('useDesktopIntegrations', () => {
       const hook = render({ locationPathname: '/last', routedSessionId: 'last', sessions: $sessions.get() })
       act(() => void window.dispatchEvent(new Event('pointerdown')))
       hook.rerender({
-        activeProfile: 'default', locationPathname: '/', profileReady: true, resumeExhaustedSessionId: null,
-        resumeLastSession: true, routedSessionId: null, sessions: last
+        activeProfile: 'default',
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: last
       })
       expect(navigate).not.toHaveBeenCalled()
     })

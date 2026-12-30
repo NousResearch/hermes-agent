@@ -53,7 +53,9 @@ test('identical plugin warnings keep one navigation action per backend until cle
     text: 'Plugin update for a needs your review; nothing was changed. Run `hermes plugins update a` in a terminal. (New hook)'
   }
   const owner = (connectionId: string) => ({
-    agent: { connectionId, profile: 'default' }, backend: connectionId, sessionId: 'one'
+    agent: { connectionId, profile: 'default' },
+    backend: connectionId,
+    sessionId: 'one'
   })
   for (const id of ['local', 'remote', 'local']) {
     showAgentNotice(notice, owner(id))
@@ -205,7 +207,12 @@ test('only credits.depleted and credits.restored map to a native notification', 
 
 test('the urgent pair maps to a global native input carrying the text as its body', () => {
   const depleted = nativeNoticeInput(
-    { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /billing topup to top up' },
+    {
+      key: 'credits.depleted',
+      kind: 'sticky',
+      level: 'error',
+      text: '✕ Credit access paused · run /billing topup to top up'
+    },
     'Credits'
   )
 

@@ -181,11 +181,13 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str, to
 def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
                                  swallowed_401: Callable[[], bool] = lambda: False,
                                  write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False,
+                                 unsent: Callable[[str], Optional[str]] = lambda _server: None,
                                  tool_name: Optional[str] = None):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. A sign-in
     failure returns the structured ``needs_reauth`` error so the model stops refreshing; a retry on
-    the fresh session that fails some other way, or any retry that was sent and never answered, reports that failure.
+    the fresh session that fails some other way, or any retry that was sent and never answered, reports that failure;
+    *unsent* answers for a retry that met a closed door.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
@@ -204,6 +206,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         try:
             return _retry_once(server_name, retry_call, op_description, "auth recovery", tool_name=tool_name)
         except _RetryFailed as failed:
+            if not get_manager().metadata_outage(server_name) and (refusal := unsent(server_name)) is not None:
+                return refusal
             if write_reply_lost(failed.exc) or (
                     reconnected and not _is_auth_error(failed.exc) and not swallowed_401()):
                 raise
@@ -621,6 +625,15 @@ def _session_to_send_on(server, server_name: str, statuses: dict):
     return session
 
 
+async def _watch_refused_request(server_name: str) -> None:
+    """Fail once this call's request was refused. The SDK's legacy SSE client drops that error, so the call would
+    wait out its whole timeout."""
+    statuses = _TOOL_CALL_STATUSES.get()
+    while statuses is None or not never_sent(statuses):
+        await asyncio.sleep(0.05)
+    raise ConnectionError(f"MCP server '{server_name}' refused the connection")
+
+
 async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
@@ -641,11 +654,13 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     if not inspect.iscoroutinefunction(_watch_children):
         return await _call_coro
     rpc_task = asyncio.ensure_future(_call_coro)
-    watch_task = asyncio.ensure_future(_watch_children())
+    sse = server._is_http() is True and (server._sse_fallback or server._config.get("transport") == "sse")
+    watch_task = asyncio.ensure_future(_watch_refused_request(server_name) if sse else _watch_children())
     try:
         done, _pending = await asyncio.wait({rpc_task, watch_task}, return_when=asyncio.FIRST_COMPLETED)
         if watch_task in done and not rpc_task.done():
             rpc_task.cancel()
+            watch_task.result()
             raise _StdioChildExited(
                 f"MCP stdio subprocess for '{server_name}' exited mid-call",
                 in_flight=True,
@@ -935,6 +950,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             tool_name=tool_name,
         )
         auth = partial(_handle_auth_error_and_retry, write_reply_lost=_write_reply_lost,
+                       unsent=partial(_unsent_refusal, statuses=statuses, request=request),
                        swallowed_401=partial(_claim_tool_call_401, statuses), tool_name=tool_name)
         try:
             text = _dispatch(
@@ -980,7 +996,8 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                     request["session"] = _session_to_send_on(server, server_name, statuses)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
-            auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
+            auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses),
+                           unsent=partial(_unsent_refusal, statuses=statuses, request=request))
             session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
 
             def _on_failure(exc):

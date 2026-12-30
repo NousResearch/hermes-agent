@@ -52,6 +52,17 @@ import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
 import { $activeConnectionId } from './connections'
 import {
+  clearLiveBaselines,
+  type ConfirmedChatBase,
+  countInterruptedLiveRead,
+  dropLiveBaseline,
+  forgetLiveBaselines,
+  liveBaselineFor,
+  pruneLiveBaselines,
+  retrackLiveBaseline,
+  saveLiveBaseline
+} from './item-index-live-baseline'
+import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
   tombstoneLifecycleChanged
@@ -216,7 +227,7 @@ export function persistOwner(owner: string): void {
 
   lastStored.set(owner, encoded)
   setOwner(owner, { snapshot: merged })
-  prunePreLiveBaselines(owner)
+  pruneLiveBaselines(owner, merged.chats)
   touchOwner(owner)
 }
 
@@ -250,15 +261,10 @@ export function forgetItemIndexOwner(connectionId: string): void {
   for (const key of chatWriteEpochs.keys()) {
     if (key.startsWith(prefix)) {
       chatWriteEpochs.set(key, (chatWriteEpochs.get(key) ?? 0) + 1)
-      preLiveConfirmed.delete(key)
       liveWriteEpochs.delete(key)
     }
   }
-  for (const key of preLiveConfirmed.keys()) {
-    if (key.startsWith(prefix)) {
-      preLiveConfirmed.delete(key)
-    }
-  }
+  forgetLiveBaselines(owner)
   for (const key of liveWriteEpochs.keys()) {
     if (key.startsWith(prefix)) {
       liveWriteEpochs.delete(key)
@@ -287,7 +293,7 @@ export function removeIndexedChats(sessionIds: Iterable<string>): void {
 
     for (const chat of doomed) {
       chatWriteEpochs.set(chat.key, (chatWriteEpochs.get(chat.key) ?? 0) + 1)
-      preLiveConfirmed.delete(chat.key)
+      dropLiveBaseline(chat.key)
       liveWriteEpochs.delete(chat.key)
     }
 
@@ -325,8 +331,10 @@ function installListeners(): void {
     }
 
     if (owner && held) {
-      setOwner(owner, { snapshot: mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()) })
-      prunePreLiveBaselines(owner)
+      const merged = mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now())
+
+      setOwner(owner, { snapshot: merged })
+      pruneLiveBaselines(owner, merged.chats)
     }
   })
 
@@ -351,41 +359,9 @@ const inFlight = new Map<string, Promise<void>>()
 // Match browser HTTP/1.1 per-origin connection concurrency so a cold Library
 // scan overlaps transcript reads across chats without saturating the gateway.
 const REFRESH_CONCURRENCY = 6
-interface ConfirmedChatBase {
-  incrementalReads: number
-  indexedCount: number
-  items: ArtifactRecord[]
-  lastRowId: number
-  /** The owning chat entry's `updatedAt` when this baseline was captured: another window's write
-   *  replaces the entry (with its own `updatedAt`), so the saved items no longer describe it. */
-  version: number
-}
-
 const chatReadsInFlight = new Map<string, Promise<SingleFlightOutcome>>()
 const chatWriteEpochs = new Map<string, number>()
 const liveWriteEpochs = new Map<string, number>()
-// Pre-live transcript-backed baseline per chat key so an in-session post-turn
-// `ensureChatIndexed` reconciles incrementally from `lastRowId` and still drops
-// any unconfirmed live items; cleared on cold reopen so persisted `needsFullRead`
-// still reconciles from offset 0 across restarts (#173596).
-const preLiveConfirmed = new Map<string, ConfirmedChatBase>()
-/** Drop saved baselines for chats another write replaced or dropped, so a stale one can never
- *  resurrect items a newer full read removed. */
-function prunePreLiveBaselines(owner: string): void {
-  const chats = $itemIndex.get()[owner]?.snapshot.chats
-
-  if (!chats) {
-    return
-  }
-
-  const prefix = `${owner}\u0000`
-
-  for (const [key, base] of preLiveConfirmed) {
-    if (key.startsWith(prefix) && chats[key]?.updatedAt !== base.version) {
-      preLiveConfirmed.delete(key)
-    }
-  }
-}
 
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
@@ -514,7 +490,7 @@ async function indexChatSingleFlight(
   const removalSnapshot = captureSessionTombstoneGenerations()
 
   const heldSnapshot = ownerIndex(owner).snapshot.chats[key]
-  const preLiveBase = preLiveBaseFor(key, heldSnapshot, reconcileFull)
+  const preLiveBase = liveBaselineFor(key, heldSnapshot, reconcileFull)
   const cursorBefore = preLiveBase
     ? { indexedCount: preLiveBase.indexedCount, lastRowId: preLiveBase.lastRowId }
     : incrementalCursorFor(heldSnapshot, reconcileFull)
@@ -548,22 +524,6 @@ async function indexChatSingleFlight(
   chatReadsInFlight.set(key, run)
 
   return run
-}
-
-function preLiveBaseFor(
-  key: string,
-  heldBefore: IndexedChat | undefined,
-  reconcileFull: boolean
-): ConfirmedChatBase | undefined {
-  if (reconcileFull || !heldBefore?.needsFullRead || heldBefore.items.length >= MAX_ITEMS_PER_CHAT) {
-    return undefined
-  }
-
-  const base = preLiveConfirmed.get(key)
-
-  return base && base.version === heldBefore.updatedAt && base.incrementalReads < MAX_CONSECUTIVE_INCREMENTAL_READS
-    ? base
-    : undefined
 }
 
 function incrementalCursorFor(
@@ -649,7 +609,7 @@ function buildCommittedChat(args: {
   const baseCursorInvalidated = result.incremental && Boolean(held) && (liveLandedDuringRead || missingHeldCursor)
 
   if (!baseCursorInvalidated) {
-    preLiveConfirmed.delete(key)
+    dropLiveBaseline(key)
   }
 
   const prevIncrementalReads = (baseApplies ? preLiveBase?.incrementalReads : held?.incrementalReads) ?? 0
@@ -663,14 +623,9 @@ function buildCommittedChat(args: {
   const chat = indexedFromRow(owner, row, items, marker, cursor)
 
   if (baseCursorInvalidated) {
-    const saved = preLiveConfirmed.get(key)
-
     // A live write keeps the saved anchor, but the tail read that landed still counts toward the
     // periodic full reconciliation so repeated interruptions cannot postpone it indefinitely.
-    if (saved) {
-      saved.incrementalReads += 1
-      saved.version = chat.updatedAt
-    }
+    countInterruptedLiveRead(key, chat.updatedAt)
   }
 
   return chat
@@ -773,17 +728,13 @@ async function runRefresh(owner: string): Promise<void> {
           chats[key] = carried
 
           // Carrying this window's own row title/activity is not another window's replacement.
-          const savedBase = preLiveConfirmed.get(key)
-
-          if (savedBase) {
-            savedBase.version = carried.updatedAt
-          }
+          retrackLiveBaseline(key, carried.updatedAt)
         }
       }
 
       return { ...current, chats, removed, checkedAt: now }
     })
-    prunePreLiveBaselines(owner)
+    pruneLiveBaselines(owner, ownerIndex(owner).snapshot.chats)
 
     const stale = rows.filter(row => {
       const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
@@ -908,7 +859,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
     const key = liveKey
     const base = current.chats[key]
     // Invalidate any persisted row position so a cold reopen still reconciles from offset 0 (#173596),
-    // while `preLiveConfirmed` lets an in-session post-turn read reconcile incrementally from `lastRowId`
+    // while the saved live baseline lets an in-session post-turn read reconcile incrementally from `lastRowId`
     // and drop any unconfirmed live items without rescanning from row 0.
     const next: IndexedChat = base
       ? {
@@ -933,26 +884,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
           items: capChatItems(items)
         }
 
-    const saved = preLiveConfirmed.get(key)
-
-    if (saved) {
-      // This window's own live writes only move the entry version; the saved anchor stays put.
-      saved.version = next.updatedAt
-    } else if (
-      base &&
-      base.marker !== null &&
-      base.indexedCount !== undefined &&
-      base.lastRowId !== undefined &&
-      !base.needsFullRead
-    ) {
-      preLiveConfirmed.set(key, {
-        incrementalReads: base.incrementalReads ?? 0,
-        indexedCount: base.indexedCount,
-        items: base.items,
-        lastRowId: base.lastRowId,
-        version: next.updatedAt
-      })
-    }
+    saveLiveBaseline(key, base, next.updatedAt)
 
     return { ...current, chats: { ...current.chats, [key]: next } }
   })
@@ -995,7 +927,7 @@ export function _resetItemIndexForTests(): void {
   chatReadsInFlight.clear()
   chatWriteEpochs.clear()
   liveWriteEpochs.clear()
-  preLiveConfirmed.clear()
+  clearLiveBaselines()
   hydrated.clear()
   $itemIndex.set({})
 }

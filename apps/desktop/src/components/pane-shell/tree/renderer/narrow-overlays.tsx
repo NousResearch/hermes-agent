@@ -23,6 +23,7 @@ import { cn } from '@/lib/utils'
 import { $edgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { $paneStates } from '@/store/panes'
+import { rememberRevealedBrowserTab } from '@/store/preview'
 import { $userSessionOpenRevision, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -284,6 +285,7 @@ export function NarrowOverlays() {
       }
 
       event.preventDefault()
+      rememberRevealedBrowserTab()
       setReveal(null)
     }
 
@@ -371,6 +373,7 @@ export function NarrowOverlays() {
 
             if (press?.id === event.pointerId && isTopEscapeLayer(ESCAPE_PRIORITY.narrowOverlay)) {
               event.preventDefault()
+              rememberRevealedBrowserTab()
               setReveal(null)
             }
           }}

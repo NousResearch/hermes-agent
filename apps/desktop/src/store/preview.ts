@@ -1,6 +1,8 @@
 import { pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $hiddenTreePanes,
@@ -1575,16 +1577,41 @@ export function openBrowserTab() {
   openPreview(current?.target ?? blankPage(), current && current.sessionId == null && $pendingRuntimeByTab.get().has(current.id) ? null : undefined)
 }
 
-/** ⌘⇧L is a TOGGLE: show the Browser when it's away, fold it away when it's
- *  the thing on screen. "Away" includes dismissed (Close/⌘W), hidden, or
- *  parked behind a sibling tab — each re-opens through openBrowserTab's reveal
- *  path with the page it was last showing. "On screen" means the mirrored
- *  preview-tile pane the layout tree keeps is actually visible, i.e. not
- *  dismissed/hidden/minimized AND holding its zone's active slot. */
+/** Remember the Browser being dismissed, before the overlay clears its local selection.
+ *  A different tab may still be active in the docked tree. */
+export function rememberRevealedBrowserTab(): string | undefined {
+  if (!$portalShell.get() || !$narrowViewport.get()) {
+    return undefined
+  }
+
+  const [revealedPaneId] = $narrowOverlayPaneIds.get()
+  const revealedBrowser = $visiblePreviewTabs
+    .get()
+    .find(tab => tab.target.kind === 'url' && `${PREVIEW_TILE_PREFIX}:${tab.id}` === revealedPaneId)
+
+  if (!revealedBrowser) {
+    return undefined
+  }
+
+  selectRightRailTab(revealedBrowser.id)
+
+  return revealedPaneId
+}
+
+/** Toggle the Browser with ⌘⇧L. A narrow sheet has its own active tab and
+ *  can close with Escape while its pane stays active in the docked layout. */
 export function toggleBrowserTab() {
   const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
 
-  if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
+  if ($portalShell.get() && $narrowViewport.get()) {
+    const revealedPaneId = rememberRevealedBrowserTab()
+
+    if (revealedPaneId) {
+      togglePaneReveal(revealedPaneId, 'close')
+
+      return
+    }
+  } else if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
     dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)
 
     return

@@ -53,6 +53,7 @@ from persistence.sqlite.conversation._store.compaction_display import later_copy
 from persistence.sqlite.conversation._store.identity import _uid_list
 from persistence.sqlite.conversation._store.messages import _dedupe_display_generations, _with_removed_identities
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
+from persistence.sqlite.conversation._store.tool_preview import is_plain_tool_output
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, covered_from, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, is_occurrence
@@ -230,6 +231,7 @@ def read_lineage_tail_page(
     offset: int,
     latest: bool,
     before_cursor: Optional[TranscriptCursor],
+    omit_tool_outputs: bool = False,
 ) -> Optional[tuple[list[Any], dict[int, int], dict[int, int]]]:
     """``(selected, first_ids, sort_positions)`` of a latest page that has more rows before it, read from
     the newest segments (module docstring); None when only the whole-lineage read can answer it (an
@@ -248,7 +250,8 @@ def read_lineage_tail_page(
                                               first_ids=first_ids, sort_positions=sort_positions, members=members)
         reach = _reach(suffix, since, members)
         elsewhere = {i for ids in members.values() if not suffix.settled.isdisjoint(ids) for i in ids}
-        tail = [row for row in deduped if sort_positions[row["id"]] > reach and row["id"] not in elsewhere]
+        tail = [row for row in deduped if sort_positions[row["id"]] > reach and row["id"] not in elsewhere
+                and not (omit_tool_outputs and is_plain_tool_output(row))]
         # Only a message before the reach can hold a durable id at or below it, and the slicer stops at the
         # first message holding the cursor's: such a cursor may stop on a message the tail does not hold.
         if before_cursor is None or int(before_cursor.durable_id) > reach:

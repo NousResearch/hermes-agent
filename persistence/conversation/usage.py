@@ -211,6 +211,10 @@ class UsageAnalytics(Protocol):
         """Sessions grouped by the local calendar day of ``started_at`` in the process timezone (``day``, ``YYYY-MM-DD``), ordered by day: ``input_tokens``, ``output_tokens``, ``cache_read_tokens``, ``reasoning_tokens``, ``estimated_cost`` and ``actual_cost`` (0 when unset), ``sessions`` and ``api_calls``."""
         ...
 
+    def auxiliary_usage_by_day(self, *, started_after: float) -> list[dict[str, JsonValue]]:
+        """Per-call usage rows with a task of the sessions grouped by the local calendar day of the owning session's ``started_at`` (the ``day`` bucketing ``daily_usage`` uses), ordered by day: the four token sums, ``estimated_cost`` (0 when unset) and ``api_calls``. ``[]`` on a store that predates the task dimension."""
+        ...
+
     def session_usage_by_model(self, *, started_after: float) -> list[dict[str, JsonValue]]:
         """Sessions with a model (an empty model is its own group) grouped by ``model``, ordered by input plus output tokens descending, ties unordered: ``input_tokens``, ``output_tokens``, ``estimated_cost`` (0 when unset), ``sessions`` and ``api_calls``."""
         ...

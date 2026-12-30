@@ -20,8 +20,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple, Optional
 
-from session_rules.turns import thinking_part_text
-
 CARRIER_TYPE = "hermes.native_assistant"
 _GEMINI_KEY = "extra_content"
 
@@ -102,8 +100,11 @@ def _replay_reasoning(message: Any) -> tuple[str, str]:
     return "reasoning_content", ""
 
 
-def typed_block_reasoning(content: Any, *, include_signed: bool = False) -> str:
-    """Decode inline thinking (#21944). Never strip signatures into plain replay fields."""
+def typed_block_reasoning(content: Any, *, include_signed: bool = False, fragment: bool = False) -> str:
+    """Decode inline thinking (#21944). Never strip signatures into plain replay fields.
+
+    ``fragment`` reads one streamed delta (Mistral's native /v1 streams its reasoning as typed ``thinking``
+    parts of ``delta.content``): the text is kept exact, unstripped and unjoined, so fragments concatenate."""
     from agent.reasoning_promotion import is_signed_thinking_block
     from session_rules.turns import flatten_message_text
 
@@ -115,10 +116,10 @@ def typed_block_reasoning(content: Any, *, include_signed: bool = False) -> str:
             return ""
         if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
             # Some compatible backends send an array rather than a string (#106006).
-            text = flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip()
-            if text and text not in parts:
+            text = flatten_message_text(block.get("thinking") or block.get("text") or "", sep="")
+            if fragment or ((text := text.strip()) and text not in parts):
                 parts.append(text)
-    return "\n\n".join(parts)
+    return ("" if fragment else "\n\n").join(parts)
 
 
 def replay_message_parts(message: Any) -> tuple[str, str]:
@@ -186,7 +187,7 @@ class StreamCarriers:
             if isinstance(text, str) and text:
                 self.text_parts.setdefault(key, []).append(text)
                 reasoning = text if reasoning is None else reasoning
-        return reasoning if reasoning is not None else thinking_part_text(field(delta, "content")) or None
+        return reasoning if reasoning is not None else typed_block_reasoning(field(delta, "content"), fragment=True) or None
 
     def apply(self, response: Any) -> None:
         choices = getattr(response, "choices", None)

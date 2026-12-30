@@ -525,7 +525,10 @@ class SessionRecord:
 
 def continues_by_compression(child: SessionRecord, parent: SessionRecord) -> bool:
     """Whether ``child`` is the next segment of ``parent``'s conversation, as ``LineageRepository.lineage`` walks it: the parent ended by compression and the child is no tool session and no branch, subagent or /new child of it (a marker copied from an earlier segment names another parent). Start and end times say nothing: rotation writes the child before it ends the parent."""
-    config = child.model_config or {}
+    config, origin = child.model_config or {}, parent.model_config or {}
+    if (child.created_source == "subagent" and not {"_reset_from", "_chat_adopted"} & config.keys()
+            and ("_chat_adopted" in origin or not ("subagent" in (parent.created_source, parent.source) or origin.get("_delegate_from")))):
+        return False  # a chat's subagent from before the marker existed; a subagent's own segments do continue each other
     return (parent.end_reason == END_REASON_COMPRESSION and child.source != "tool"
             and all(config.get(marker) != parent.session_id for marker in ("_branched_from", "_delegate_from", "_reset_from")))
 

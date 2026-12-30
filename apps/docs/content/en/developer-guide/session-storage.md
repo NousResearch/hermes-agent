@@ -79,7 +79,11 @@ omitting the session ID still supports the global settings operation.
 In-place compaction archives old rows with `active=0` and inserts the retained
 context as `active=1` rows. A protected message can therefore legitimately appear
 in both generations with identical content and timestamp. Do not delete these
-archive rows as duplicates. Diagnose duplicate *live* writes using `active=1`,
+archive rows as duplicates. A superseded original (`active=0, compacted=0`) whose
+payload two later rows of the same `message_uid` repeat exactly keeps its row and
+display anchors, but its payload columns are set to `NULL`, so a carried message
+costs at most two bodies. Store reads that include inactive rows fill the payload
+back in from the later row; raw SQL sees `NULL`. Diagnose duplicate *live* writes using `active=1`,
 and check the database's agent as well as the session ID when investigating
 history that appears to revert.
 

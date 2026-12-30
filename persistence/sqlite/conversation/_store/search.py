@@ -200,7 +200,8 @@ def _displayed(where: list[str]) -> bool:
 SUPERSEDED_ORIGINAL_SQL = (
     "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
     "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
-    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
+    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content) "
+    "AND m.content IS NOT NULL)")
 
 
 def _search_filter_clauses(

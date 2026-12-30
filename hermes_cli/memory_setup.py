@@ -9,6 +9,7 @@ from pathlib import Path
 
 from hermes_constants import get_hermes_home
 from hermes_cli.secret_prompt import masked_secret_prompt
+from utils.text import sanitize_display_text
 
 _CANCELLED = -1
 
@@ -125,6 +126,11 @@ def _schema_of(provider) -> list:
     return provider.get_config_schema() if hasattr(provider, "get_config_schema") else []
 
 
+def _one_line(description: object) -> str:
+    """A manifest description as printable text on a single line."""
+    return " ".join(sanitize_display_text(str(description or "")).split())
+
+
 def _get_available_providers() -> list:
     """Every provider the user can choose as ``(name, setup_hint, provider)`` tuples. One that is not
     turned on yet is not loaded: its hint is its manifest description and its ``provider`` is None
@@ -142,7 +148,7 @@ def _get_available_providers() -> list:
     for name, desc, available in raw:
         if name in not_loaded:
             if not memory_provider_turned_off(name):
-                results.append((name, desc or "installed plugin", None))
+                results.append((name, _one_line(desc) or "installed plugin", None))
             continue
         try:
             provider = load_memory_provider(name)

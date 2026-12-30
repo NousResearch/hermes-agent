@@ -4188,6 +4188,8 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
+      waitingForNetwork: host =>
+        `Ожидание сети: нет связи с ${host}. Hermes продолжит сам, когда связь вернётся. Чтобы прервать, нажмите «Стоп».`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',

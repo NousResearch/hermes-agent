@@ -5485,6 +5485,8 @@ export const deOverrides = {
       processingPrompt: 'Verarbeite Prompt',
       waitingForModel: model => `Warte auf ${model}`,
       waitingForResponse: 'Warte auf Antwort',
+      waitingForNetwork: host =>
+        `Warte auf Netzwerk: ${host} ist nicht erreichbar. Hermes macht von selbst weiter, sobald es wieder da ist. Zum Beenden auf Stopp klicken.`,
       waitingSlowModel: model => `Warte auf ${model} · dauert länger als üblich`,
       waitingSlowResponse: 'Dauert länger als üblich',
       stillThinking: 'Denkt weiter nach',

@@ -3985,6 +3985,8 @@ export const jaOverrides = {
       loadingResponse: 'Hermes が応答を読み込み中',
       waitingForModel: model => `${model} を待機中`,
       waitingForResponse: '応答を待機中',
+      waitingForNetwork: host =>
+        `ネットワークを待機中: ${host} に接続できません。復旧すると自動で続行します。終了するには停止を押してください。`,
       waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
       waitingSlowResponse: '通常より時間がかかっています',
       stillThinking: '思考を継続中',

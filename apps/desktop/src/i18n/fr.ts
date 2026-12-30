@@ -5496,6 +5496,8 @@ export const frOverrides = {
       processingPrompt: "Traitement de l'invite",
       waitingForModel: model => `En attente de ${model}`,
       waitingForResponse: 'En attente de réponse',
+      waitingForNetwork: host =>
+        `En attente du réseau : ${host} est injoignable. Hermes reprendra tout seul dès son retour. Appuyez sur Arrêter pour mettre fin.`,
       waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
       waitingSlowResponse: 'Plus long que d’habitude',
       stillThinking: 'Toujours en réflexion',

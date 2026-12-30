@@ -53,6 +53,7 @@ export const zhHantAssistant = {
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回覆',
+      waitingForNetwork: host => `正在等待網路：無法連線到 ${host}。恢復後 Hermes 會自動繼續。按「停止」可結束。`,
       waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
       waitingSlowResponse: '耗時較平時更長',
       stillThinking: '仍在思考',

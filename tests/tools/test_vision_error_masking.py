@@ -75,13 +75,20 @@ def test_an_unexpected_native_failure_does_not_repeat_a_credential(monkeypatch):
     assert "Native vision failed: proxy refused" in result
 
 
-def test_the_debug_file_holds_the_link_without_its_signature(monkeypatch, tmp_path, expired_link):
+@pytest.mark.parametrize("before", ["", " \n"], ids=["plain", "leading-space"])
+def test_the_debug_file_holds_the_link_without_its_signature(monkeypatch, tmp_path, expired_link, before):
     monkeypatch.setenv("VISION_TOOLS_DEBUG", "true")
     monkeypatch.setattr(vision, "_debug", vision.DebugSession("vision_tools", env_var="VISION_TOOLS_DEBUG"))
     monkeypatch.setattr(vision._debug, "log_dir", tmp_path)
-    asyncio.run(vision.vision_analyze_tool(SIGNED_URL, "describe", "test-model"))
+    asyncio.run(vision.vision_analyze_tool(before + SIGNED_URL, "describe", "test-model"))
 
     (written,) = tmp_path.glob("vision_tools_debug_*.json")
     text = written.read_text(encoding="utf-8")
     assert SIGNATURE not in text
-    assert json.loads(text)["tool_calls"][0]["parameters"]["image_url"].startswith("https://93.184.216.34/photo.png?width=640")
+    assert json.loads(text)["tool_calls"][0]["parameters"]["image_url"].strip().startswith(
+        "https://93.184.216.34/photo.png?width=640")
+
+
+def test_the_debug_file_keeps_an_inline_image_as_it_was_sent():
+    source = " data:image/png;base64," + KEY
+    assert vision._debug_call_data("image", source, "describe", None)["parameters"]["image_url"] == source

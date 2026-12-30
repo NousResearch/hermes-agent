@@ -850,7 +850,7 @@ def _mask_credentials(text: object) -> str:
 def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
     prompt = user_prompt[:200] + "..." if len(user_prompt) > 200 else user_prompt
     # The debug file is written past the log formatter, which masks links. A data: URL is image bytes, not text.
-    shown = _mask_credentials(source) if str(source)[:8].lower().startswith(("http://", "https://")) else source
+    shown = source if str(source).lstrip()[:5].lower() == "data:" else _mask_credentials(source)
     return {
         "parameters": {f"{kind}_url": shown, "user_prompt": prompt, "model": model},
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}

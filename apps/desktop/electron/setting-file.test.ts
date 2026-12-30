@@ -49,6 +49,21 @@ it.runIf(canLockFolder)('a setting that cannot be written throws and stays as sa
   expect(fs.readdirSync(dir)).toEqual(names)
 })
 
+it.runIf(canLockFolder)('a setting file marked read-only is refused, not replaced, and saves again once unlocked', () => {
+  const limitFile = path.join(dir, 'limit.json')
+  const limit = createDataUrlReadMaxSetting(limitFile)
+  limit.set(24)
+  fs.chmodSync(limitFile, 0o444)
+
+  expect(() => limit.set(48)).toThrow('Could not write limit.json (EACCES: permission denied)')
+  expect(limit.get().maxMb).toBe(24)
+  expect(JSON.parse(fs.readFileSync(limitFile, 'utf8'))).toEqual({ maxMb: 24 })
+  expect(fs.statSync(limitFile).mode & 0o777).toBe(0o444)
+
+  fs.chmodSync(limitFile, 0o644)
+  expect(limit.set(48).maxMb).toBe(48)
+})
+
 it('leaves no temp file when the last step fails, and the next save goes through', () => {
   const file = path.join(dir, 'setting.json')
   fs.mkdirSync(file)

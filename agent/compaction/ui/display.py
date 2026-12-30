@@ -1232,17 +1232,17 @@ class ManualCompactionEdges:
 
 def offer_codex_native_compaction(agent: Any) -> None:
     """Old installers wrote false. Never guess whether the user chose it."""
-    from agent.compaction.host_views import agent_platform, compaction_config_of
+    from agent.compaction.host_views import agent_engine, agent_platform, compaction_config_of
     from agent.compaction.modes.native import is_codex_compaction_route
+    from agent.compaction.route_plan import native_auto_allowed
     from agent.oneshot_footprint import agent_is_oneshot
     from hermes_constants import get_hermes_home
 
     config = compaction_config_of(agent)
     if (
         config.codex_responses_native_compaction is not False
-        or not is_codex_compaction_route(agent)
-        or not config.compression_enabled
-        or config.compression_checkpoint_required
+        or not is_codex_compaction_route(agent) or not native_auto_allowed(agent_engine(agent))
+        or not config.compression_enabled or config.compression_checkpoint_required
         or agent_platform(agent) not in ("cli", "tui", "desktop")
         or agent_is_oneshot(agent)
     ):

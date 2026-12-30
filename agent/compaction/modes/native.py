@@ -2,7 +2,7 @@
 
 ``context_management=[{"type": "compaction", "compact_threshold": N}]`` makes the server
 summarize older context into an opaque ``compaction`` item once the input crosses N tokens.
-Official Codex OAuth tries every model by default. The direct OpenAI API
+Official Codex OAuth tries every model by default with the built-in compressor. The direct OpenAI API
 remains opt-in and limited to gpt-5.6. The local compressor stays armed as fallback
 (native threshold clamped below the local trigger); compaction items
 ride the ``codex_reasoning_items`` sidecar. Manual ``/compress`` uses the same gate to send a
@@ -110,17 +110,11 @@ class NativeCompactionHost(Protocol):
 
 
 def native_compaction_enabled(agent: Any) -> bool:
-    """Whether config asks for server-side compaction on the live destination (model switches and
-    fallbacks included); ``agent.compaction.route_plan.native_api_requested`` decides."""
-    from agent.compaction.route_plan import native_api_requested
+    """Whether this engine and route request native compaction, before the checkpoint gate."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.route_plan import native_request_for_agent
 
-    if not isinstance(agent, NativeCompactionHost):
-        return False
-    return native_api_requested(
-        agent.codex_responses_native_compaction,
-        rejected=agent._native_compaction_rejected is True,
-        codex_route=lambda: is_codex_compaction_route(agent),
-    )
+    return native_request_for_agent(agent, agent_engine(agent)) == "requested"
 
 
 def _explicit_threshold(agent: Any) -> Optional[int]:

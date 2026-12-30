@@ -10,6 +10,7 @@ engine that reports a trigger above its own window.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -22,7 +23,9 @@ from hypothesis import strategies as st
 
 from agent.compaction import route_plan as rp
 from agent.compaction._feasibility import aux_window_below_trigger, check_compression_model_feasibility
-from agent.compaction.modes.native import native_compaction_context_management, resolve_compact_threshold
+from agent.compaction.modes.native import (
+    native_compaction_context_management, native_compaction_enabled, resolve_compact_threshold,
+)
 from agent.compaction.modes.prepared import PREPARE_BAND_RATIO, PreparedCompaction
 from agent.compaction.policy import CompactionPolicy
 from agent.compaction.session import CompactionSession
@@ -337,6 +340,38 @@ def test_native_payload_follows_the_plan(agent: SimpleNamespace) -> None:
         return
     assert entry == {"type": "compaction", "compact_threshold": resolve_compact_threshold(
         agent.codex_responses_compact_threshold, plan.threshold_tokens)}
+
+
+def test_native_auto_follows_the_bound_engine_across_route_changes(caplog, monkeypatch) -> None:
+    monkeypatch.setattr("agent.compaction.route_plan._plugin_suppression_logged", False)
+    stock = ContextCompressor("gpt-5.6", config_context_length=200_000, threshold_percent=0.75, quiet_mode=True)
+    codex = ("openai-codex", "https://chatgpt.com/backend-api/codex", "gpt-5.6", "codex_responses")
+    other = ("other", "https://example.invalid/v1", "other-model", "chat_completions")
+    for engine in (stock, _PluginEngine(200_000, 150_000), _PluginEngine(200_000, 150_000)):
+        agent = SimpleNamespace(
+            context_compressor=engine, compression_enabled=True, codex_responses_native_compaction="auto",
+            codex_responses_compact_threshold=None, _native_compaction_rejected=False,
+            runtime_capabilities=None, capabilities={},
+        )
+        for route in (codex, other, codex):
+            agent.provider, agent.base_url, agent.model, agent.api_mode = route
+            expected = route == codex and engine is stock
+            plan = rp.route_plan_for_agent(agent)
+            assert plan.strategy == ("native_api" if expected else "local")
+            assert plan.native_requested is native_compaction_enabled(agent) is expected
+            payload = native_compaction_context_management(agent, is_codex_backend=route == codex)
+            if expected:
+                assert json.dumps(payload, separators=(",", ":")) == '[{"type":"compaction","compact_threshold":175000}]'
+            else:
+                assert payload is None
+        warnings = [r for r in caplog.records if "plugin context engine" in r.getMessage()]
+        assert len(warnings) == (0 if engine is stock else 1)  # once across rebuilt agents
+
+        agent.provider, agent.base_url = "openai", "https://api.openai.com/v1"
+        assert native_compaction_context_management(agent, is_codex_backend=False) is None
+        agent.codex_responses_native_compaction = True
+        assert native_compaction_context_management(agent, is_codex_backend=False) == [
+            {"type": "compaction", "compact_threshold": 141_808}]
 
 
 @settings(max_examples=100, deadline=None)

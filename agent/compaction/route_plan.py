@@ -60,7 +60,7 @@ class RouteCompactionPlan:
     fallback_allowed: bool  # a failed summary may leave a static fallback instead of unchanged rows
     summary_model: str | None  # the configured summariser override; None follows the auxiliary route
     input_window: int  # the window minus the output reservation
-    native_requested: bool  # config asks for server-side compaction on this route (even when suppressed)
+    native_requested: bool  # requested for this route and engine, before the checkpoint gate
     threshold_percent: float = 0.0  # the engine's effective trigger ratio (0.0 when it reports none)
     threshold_cap: int | None = None  # the configured token cap, only when it is what set the trigger
 
@@ -92,6 +92,42 @@ def native_api_requested(mode: Any, *, rejected: bool, codex_route: Callable[[],
     if rejected:
         return False
     return mode is True or (mode == "auto" and codex_route())
+
+
+def native_auto_allowed(engine: Any) -> bool:
+    """A plugin needs the unpruned prompt to decide when to summarize. Check the engine that loaded."""
+    from agent.compaction.context_compressor import ContextCompressor
+
+    return engine is None or isinstance(engine, ContextCompressor)
+
+
+_plugin_suppression_logged = False  # once per process
+
+
+def _warn_native_compaction_suppressed_by_plugin() -> None:
+    """Log once per process; the suppression itself is decided per request."""
+    global _plugin_suppression_logged
+    if not _plugin_suppression_logged:
+        _plugin_suppression_logged = True
+        logger.warning(
+            "A plugin context engine owns compaction. Skipping server-side compaction "
+            "(context_management) because compression.codex_responses_native is auto."
+        )
+
+
+def native_request_for_agent(agent: Any, engine: Any) -> Literal["off", "plugin", "requested"]:
+    """Resolve the live destination and engine together, including after fallback or reload."""
+    from agent.compaction.modes import native
+
+    if not isinstance(agent, native.NativeCompactionHost):
+        return "off"
+    mode = agent.codex_responses_native_compaction
+    if not native_api_requested(mode, rejected=agent._native_compaction_rejected is True,
+                                codex_route=lambda: native.is_codex_compaction_route(agent)):
+        return "off"
+    if mode == "auto" and not native_auto_allowed(engine):
+        return "plugin"
+    return "requested"
 
 
 def _target(threshold: int, tail_budget: int, max_summary_tokens: int) -> int:
@@ -301,17 +337,20 @@ def route_plan_for_agent(agent: Any, *, compressor: Any = None) -> RouteCompacti
     engine = compressor if compressor is not None else host_views.agent_engine(agent)
     config = host_views.compaction_config_of(agent)
     policy = engine_policy(engine)
+    request = native_request_for_agent(agent, engine)
     plan = resolve_route_compaction_plan(
         policy,
         compression_enabled=config.compression_enabled,
         api_mode=host_views.agent_api_mode(agent),
         codex_app_server_auto=config.codex_app_server_auto_compaction,
-        native_requested=native.native_compaction_enabled(agent),
+        native_requested=request == "requested",
         checkpoint_required=config.compression_checkpoint_required,
         checkpoint_on_request=native.asks_for_checkpoint(agent),
         summary_model=host_views.summary_model(engine),
         threshold_percent=host_views.engine_threshold_percent(engine),
         threshold_cap=host_views.effective_threshold_cap(engine, int(policy.context_length)),
     )
+    if request == "plugin" and plan.strategy == "local":
+        _warn_native_compaction_suppressed_by_plugin()
     adopt_plan_trigger(engine, plan)
     return plan

@@ -85,7 +85,7 @@ def _preflight_request_tokens(
     else the checkpoint-pruned native wire payload, else the generic estimator. ``anchored=False``
     skips the anchor (and leaves ``_request_pressure_anchored`` alone): the rough figure only."""
     if anchored:
-        reading = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
+        reading = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None), agent=agent)
         agent._request_pressure_anchored = reading is not None
         if reading is not None:
             return reading

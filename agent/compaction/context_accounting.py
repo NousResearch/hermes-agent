@@ -8,7 +8,7 @@
   bound per turn so every estimator prices images the same way.
 
 Light callers (status bar, banner, ``/status``) read these helpers on every render, so every dependency
-beyond the standard library and ``agent.frozen_value`` is imported inside the function that needs it.
+beyond the standard library and two light modules is imported inside the function that needs it.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from contextvars import ContextVar
 from itertools import chain, repeat
 from typing import Any, NamedTuple, Optional
 
+from agent.compaction._checkpoint_usage import checkpoint_mark, dropped_for_checkpoint_view
 from agent.frozen_value import freeze_or_unique
 
 logger = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ def _priced(anchor: Any) -> PricedPrefix:
 
 
 def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: list[_Mapping],
-                         *, previous: Any = None) -> Optional[_Mapping]:
+                         *, previous: Any = None, agent: Any = None) -> Optional[_Mapping]:
     """Build a usage anchor from provider-reported usage, or None when usage is unusable. ``previous`` is an
     anchor of the same transcript, whose digests are reused where its messages are unchanged."""
     try:
@@ -144,13 +145,11 @@ def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: l
     last = messages[-1]
     priced = _price_prefix(messages, len(messages), _priced(previous))
     return UsageAnchor({
-        "prompt_tokens": pt,
-        "completion_tokens": max(0, ct),
-        "base_count": len(messages),
+        "prompt_tokens": pt, "completion_tokens": max(0, ct), "base_count": len(messages),
+        **checkpoint_mark(agent, messages),
         "base_last_role": last.get("role") if isinstance(last, dict) else None,
         "base_last_fp": priced.fps[-1] if priced is not None else message_fingerprint(last),
-        "base_prefix_fp": priced.digest if priced is not None else None,
-    }, priced)
+        "base_prefix_fp": priced.digest if priced is not None else None}, priced)
 
 
 def _text(value: Any) -> Optional[str]:
@@ -171,7 +170,7 @@ def _serialize(anchor: Any) -> Optional[_Mapping]:
         return None
     return {"prompt_tokens": pt, "completion_tokens": max(0, ct), "base_count": base_count,
             "base_last_role": role, "base_last_fp": fp, "base_prefix_fp": prefix_fp,
-            **({"prompt_only": True} if anchor.get("prompt_only") is True else {})}
+            **{k: on for k, on in (("prompt_only", True), ("checkpoint_replayed", False)) if anchor.get(k) is on}}
 
 
 def _anchor_matches(messages: list[_Mapping], anchor: Any) -> bool:
@@ -199,10 +198,11 @@ def unpriced_delta(messages: list[_Mapping], anchor: _Mapping) -> list[_Mapping]
 
 
 def anchored_context_tokens(messages: list[_Mapping], anchor: Optional[_Mapping], *,
-                            charge_stale_thinking: bool = True) -> Optional[int]:
+                            charge_stale_thinking: bool = True, agent: Any = None) -> Optional[int]:
     """Anchored prompt+completion tokens plus a rough estimate of ONLY the messages appended since;
     None when the anchor is missing or stale. ``charge_stale_thinking`` is forwarded to the delta estimate."""
-    if anchor is None or not isinstance(messages, list) or not _anchor_matches(messages, anchor):
+    if anchor is None or not isinstance(messages, list) or not _anchor_matches(messages, anchor) or (
+            dropped_for_checkpoint_view(agent, messages, anchor)):
         return None
     from agent.model_metadata import estimate_messages_tokens_rough
 

@@ -1006,51 +1006,42 @@ def _locked_profile_error(browser: str) -> str:
 def _strip_extension_registry(dst: str) -> None:
     """Remove the user's extension registry and shortcut bindings from the snapshot.
 
-    Chrome keeps the extension REGISTRY (not the extension code) in ``Secure Preferences``, and
-    the keyboard-shortcut bindings in ``Preferences``. The snapshot's ignore list drops the
-    ``Extensions/`` tree, so store extensions never arrive — but developer/unpacked extensions
-    (``location: 4``) live outside it and are registered by ABSOLUTE PATH into the user's real
-    filesystem. A copied registry therefore re-registers those extensions in the snapshot browser,
-    which then loads the user's own unpacked code and inherits their global keyboard shortcuts
-    (a ``global: true`` command is broadcast per macOS USER, so a background/headless instance
+    The snapshot's ignore list drops the ``Extensions/`` tree, so store extensions never arrive, but
+    developer/unpacked extensions (``location: 4``) live outside it and are registered by ABSOLUTE PATH
+    into the user's real filesystem. A copied registry therefore re-registers those extensions in the
+    snapshot browser, which then loads the user's own unpacked code and inherits their global keyboard
+    shortcuts (a ``global: true`` command is broadcast per OS USER, so a background/headless instance
     steals the keystroke from the visible browser).
 
-    Strip both halves, in both files:
-      * ``Secure Preferences`` -> ``extensions.settings`` (the registry that makes Chrome load
-        them at all).
-      * ``Preferences`` -> ``extensions.commands`` (the bindings, so nothing can claim a global
-        key). This file is re-synced from the live profile on EVERY launch, so it must be
-        stripped on every launch too — a one-shot strip would be undone by the next refresh.
+    Both keys go from both files: Chromium keeps ``extensions.settings`` (the registry) in
+    ``Secure Preferences`` on macOS and Windows but in ``Preferences`` on Linux, and
+    ``extensions.commands`` (the bindings) in ``Preferences``. That file is re-synced from the live
+    profile on EVERY launch, so the strip runs on every launch too.
 
     Best-effort: a missing/unreadable file is not an error, the snapshot simply keeps whatever
     Chrome wrote for itself.
     """
-    for rel, keys in (("Secure Preferences", ("settings",)),
-                      ("Preferences", ("commands",))):
+    for rel in ("Secure Preferences", "Preferences"):
         path = os.path.join(dst, "Default", rel)
         try:
             with open(path, encoding="utf-8-sig", errors="replace") as fh:
                 prefs = json.load(fh)
         except (OSError, ValueError):
             continue
-        ext = prefs.get("extensions")
+        ext = prefs.get("extensions") if isinstance(prefs, dict) else None
         if not isinstance(ext, dict):
             continue
-        removed = {key: len(ext.get(key) or {}) for key in keys if ext.get(key)}
+        removed = [key for key in ("settings", "commands") if ext.pop(key, None)]
         if not removed:
             continue
-        for key in keys:
-            ext.pop(key, None)
         try:
             with open(path, "w", encoding="utf-8") as fh:
                 json.dump(prefs, fh)
         except OSError as e:
             logger.debug("real-profile snapshot: could not strip %s: %s", rel, e)
             continue
-        logger.info(
-            "real-profile snapshot: stripped %s from the copy (%s) so the snapshot browser "
-            "cannot load the user's extensions or claim their global shortcuts",
-            rel, ", ".join(f"{n} {k}" for k, n in removed.items()))
+        logger.debug("real-profile snapshot: removed extensions.%s from the copy's %s",
+                     " and extensions.".join(removed), rel)
 
 
 def _copy_profile_tree(src: str, dst: str, source_profile: str) -> None:

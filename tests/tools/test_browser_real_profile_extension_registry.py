@@ -1,8 +1,8 @@
 """The real-profile snapshot must not carry the user's extension registry.
 
-Chrome keeps the extension REGISTRY (not the extension code) in ``Secure Preferences`` and the
-keyboard-shortcut bindings in ``Preferences``. The snapshot's ignore list drops the
-``Extensions/`` tree, so store extensions never arrive — but developer/unpacked extensions
+Chromium keeps the extension REGISTRY (not the extension code) in ``Secure Preferences`` on macOS and
+Windows but in ``Preferences`` on Linux, and the keyboard-shortcut bindings in ``Preferences``. The
+snapshot's ignore list drops the ``Extensions/`` tree, so store extensions never arrive — but developer/unpacked extensions
 (``location: 4``) live outside it and are registered by ABSOLUTE PATH into the user's real
 filesystem, so a copied registry makes the snapshot browser load the user's own unpacked code
 and inherit their global shortcuts (``global: true`` is broadcast per OS user, so a background
@@ -29,7 +29,7 @@ def _read_json(path):
         return json.load(fh)
 
 
-def _profile_with_extensions(root):
+def _profile_with_extensions(root, registry_file="Secure Preferences"):
     """A user-data-dir whose profile registers a user extension and binds a global shortcut."""
     default = root / "Default"
     default.mkdir(parents=True)
@@ -61,7 +61,19 @@ def _profile_with_extensions(root):
         "protection": {"macs": {"extensions": {"install": "hash"}}},
         "browser": {"stuff": True},
     })
+    if registry_file == "Preferences":  # where Chromium on Linux keeps it
+        secure = _read_json(default / "Secure Preferences")
+        prefs = _read_json(default / "Preferences")
+        prefs["extensions"]["settings"] = secure["extensions"].pop("settings")
+        _write_json(default / "Secure Preferences", secure)
+        _write_json(default / "Preferences", prefs)
     return root
+
+
+def _extension_keys(user_data_dir):
+    """What is left of the registry and the bindings in either preference file."""
+    files = [_read_json(os.path.join(user_data_dir, "Default", name)) for name in ("Secure Preferences", "Preferences")]
+    return {key for prefs in files for key in ("settings", "commands") if key in prefs["extensions"]}
 
 
 class TestStripExtensionRegistry:
@@ -105,7 +117,7 @@ class TestStripExtensionRegistry:
         dst = tmp_path / "copy"
         (dst / "Default").mkdir(parents=True)
         (dst / "Default" / "Secure Preferences").write_text("{not json", encoding="utf-8")
-        (dst / "Default" / "Preferences").write_text("", encoding="utf-8")
+        (dst / "Default" / "Preferences").write_text("[]", encoding="utf-8")
         bc._strip_extension_registry(str(dst))  # must not raise
 
     def test_idempotent(self, tmp_path):
@@ -120,50 +132,19 @@ class TestStripExtensionRegistry:
 
 class TestSnapshotCarriesNoExtensionRegistry:
 
-    def test_fresh_snapshot_has_no_user_extension_registered(self, tmp_path, monkeypatch):
-        """A fresh snapshot must not register the user's extensions in the copy."""
+    @pytest.mark.parametrize("registry_file", ["Secure Preferences", "Preferences"])
+    def test_no_launch_registers_a_user_extension(self, tmp_path, monkeypatch, registry_file):
+        """Neither the first copy nor a later one: Preferences is re-synced from the live profile on EVERY
+        launch, so a one-shot strip would be undone by the next refresh."""
         import hermes_cli.browser_connect as bc
-        src = _profile_with_extensions(tmp_path / "real")
-        home = tmp_path / "hermes-home"
-        monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
+        src = _profile_with_extensions(tmp_path / "real", registry_file)
+        monkeypatch.setattr(bc, "get_hermes_home", lambda: tmp_path / "hermes-home")
 
-        dst, err = bc.snapshot_real_profile("chrome", src=str(src))
-        assert err is None
-        assert dst is not None
-
-        secure = _read_json(os.path.join(dst, "Default", "Secure Preferences"))
-        settings = secure.get("extensions", {}).get("settings", {})
-        # Chrome's own built-in components (location 5) are written by Chrome itself and are
-        # fine; a USER extension (location 4 / 1) must not be registered.
-        user_exts = {eid: e for eid, e in settings.items() if e.get("location") != 5}
-        assert not user_exts, f"user extension(s) still registered: {user_exts}"
-
-        prefs = _read_json(os.path.join(dst, "Default", "Preferences"))
-        commands = prefs.get("extensions", {}).get("commands", {})
-        globals_claimed = {k: v for k, v in commands.items() if isinstance(v, dict) and v.get("global")}
-        assert not globals_claimed, f"global shortcut(s) still claimed: {globals_claimed}"
-
-    def test_registry_is_stripped_on_every_launch(self, tmp_path, monkeypatch):
-        """Preferences is re-synced from the live profile on EVERY launch, so the strip has to
-        run every launch too — a one-shot strip would be undone by the next refresh."""
-        import hermes_cli.browser_connect as bc
-        src = _profile_with_extensions(tmp_path / "real")
-        home = tmp_path / "hermes-home"
-        monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
-
-        dst, err = bc.snapshot_real_profile("chrome", src=str(src))
-        assert err is None
-        assert dst is not None
-
-        # Simulate the per-launch re-sync of Preferences from the live profile.
-        live_prefs = (src / "Default" / "Preferences").read_text(encoding="utf-8")
-        (tmp_path / "hermes-home" / "browser-profile" / "chrome" / "Default"
-         / "Preferences").write_text(live_prefs, encoding="utf-8")
-
-        # The next snapshot pass must strip it again.
-        bc._strip_extension_registry(dst)
-        prefs = _read_json(os.path.join(dst, "Default", "Preferences"))
-        assert "commands" not in prefs.get("extensions", {})
+        for launch in ("first", "second"):
+            dst, err = bc.snapshot_real_profile("chrome", src=str(src))
+            assert err is None
+            assert _extension_keys(dst) == set(), launch
+        assert _extension_keys(src) == {"settings", "commands"}  # the user's own profile is only read
 
     def test_locked_reuse_strips_older_snapshot_registry(self, tmp_path, monkeypatch):
         """A completed pre-fix snapshot must be scrubbed even when live profile is locked."""

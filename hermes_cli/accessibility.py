@@ -41,7 +41,7 @@ def _run_probe(argv: list[str]) -> str:
     """Stdout of a short-lived probe command, ``""`` on any failure or timeout."""
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S,
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=_PROBE_TIMEOUT_S,
             stdin=subprocess.DEVNULL, check=False,
         )
     except (OSError, subprocess.SubprocessError):

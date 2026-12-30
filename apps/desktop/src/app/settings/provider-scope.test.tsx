@@ -156,6 +156,23 @@ describe('a classic link that names an agent and no machine', () => {
     )
     $shellChoice.set(null)
   })
+
+  it('says on the endpoint form which machine it saves to', async () => {
+    $shellChoice.set(false)
+    await moveWindowTo('studio')
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={['/settings?tab=providers&pview=custom-endpoints&agentProfile=default']}>
+          <SettingsView onClose={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    await screen.findByPlaceholderText('http://127.0.0.1:8081/v1')
+    expect(screen.getAllByRole('status').map(note => note.textContent).join()).toContain('Studio')
+    $shellChoice.set(null)
+  })
 })
 
 describe('Local Models hardware', () => {

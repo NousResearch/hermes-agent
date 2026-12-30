@@ -126,3 +126,24 @@ def test_only_openrouter_gets_an_empty_signature_on_unsigned_thinking(url, extra
     _, result = convert_messages_to_anthropic(history, base_url=url, model=model)
     assert result[1]["content"][0] == {"type": "thinking", "thinking": " ", **extra}
     assert history == snapshot
+
+
+@pytest.mark.parametrize(("provider", "extra"), [("openrouter", {"signature": ""}), ("custom", {})])
+@pytest.mark.parametrize("model", ["deepseek/deepseek-v4", "moonshotai/kimi-k2.5"])
+def test_openrouter_mirror_gets_an_empty_signature_from_the_agent_route(provider, extra, model):
+    """``provider: openrouter`` with its own base_url is a mirror: only the provider identifies it."""
+    from types import SimpleNamespace
+    from agent.chat_completion_helpers import anthropic_wire_route
+    from agent.transports.anthropic import AnthropicTransport
+    agent = SimpleNamespace(
+        provider=provider, _anthropic_base_url="https://gateway.example/v1/acct/gw/openrouter",
+        _is_anthropic_oauth=False, _anthropic_preserve_dots=lambda: False)
+    history = [
+        {"role": "user", "content": "inspect"},
+        {"role": "assistant", "content": "checking", "reasoning_content": " ", "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "inspect", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+    ]
+    tools = [{"type": "function", "function": {"name": "inspect", "parameters": {"type": "object", "properties": {}}}}]
+    kwargs = AnthropicTransport().build_kwargs(model=model, messages=history, tools=tools, **anthropic_wire_route(agent))
+    assert kwargs["messages"][1]["content"][0] == {"type": "thinking", "thinking": " ", **extra}

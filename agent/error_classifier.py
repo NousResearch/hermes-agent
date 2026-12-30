@@ -19,7 +19,7 @@ from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.google_quota_errors import google_quota_wall
 from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
-from agent.provider_error_resets import body_reset, names_spent_minute_window
+from agent.provider_error_resets import body_reset, is_miscoded_token_throttle, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
     reset_envelope, unwrap_error_list, zero_model_allowance,
@@ -191,10 +191,6 @@ _RATE_LIMIT_PATTERNS = (
     *_RESOURCE_EXHAUSTED_PATTERNS, "rate increased too quickly", "throttlingexception", "too many concurrent requests",
     "servicequotaexceededexception", "throttling",
 )
-
-# DashScope's per-minute token throttle; compatible mode codes it ``insufficient_quota`` (#159948).
-# Match the full wording: "Free/week/month allocated quota exceeded" are spent allowances.
-_DASHSCOPE_TOKEN_THROTTLE = "allocated quota exceeded, please increase your quota limit"
 
 # Server busy, credential fine: back off on the same key, never rotate. Z.AI/
 # Zhipu reuse HTTP 429 for this, so the 429 path checks these first. Kept narrow
@@ -1437,9 +1433,7 @@ def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
 
 def _status_429(c: _Ctx) -> Verdict:
     # A structured wall code is decisive (LiteLLM's ``terminal_quota_exhausted``); _by_error_code never sees a 429's.
-    token_throttle = _DASHSCOPE_TOKEN_THROTTLE in c.msg
-    billing_code = c.code in _BILLING_ERROR_CODES and not (token_throttle and c.code == "insufficient_quota")
-    if billing_code or c.code in _DETAIL_WALL_CODES.values():
+    if (c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values()) and not is_miscoded_token_throttle(c.code, c.msg):
         return _ERROR_CODE_VERDICTS[c.code]
     if wall := google_quota_wall(_error_payload(c.body), c.msg):
         return _v(_R(wall[0]), retryable=False, **_ROTATE_FALLBACK, error_context=wall[1])
@@ -1462,7 +1456,7 @@ def _status_429(c: _Ctx) -> Verdict:
     quota_wall = c.code == "usage_limit_reached" or any(
         p in c.msg for p in ("usage_limit_reached",) + _USAGE_LIMIT_PATTERNS + _ACCOUNT_WALL_PATTERNS
     )
-    explicit_rate_limit = token_throttle or any(p in c.msg for p in _RATE_LIMIT_PATTERNS)
+    explicit_rate_limit = any(p in c.msg for p in _RATE_LIMIT_PATTERNS)
     if quota_wall and not explicit_rate_limit and not transient:
         return _V_BILLING
     # Carry the reset window so the terminal copy can name it instead of "wait a minute" (#89401).
@@ -1736,8 +1730,7 @@ def names_quota_exhaustion(text: str) -> bool:
     (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
     explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
     msg = (text or "").lower()
-    if (not msg or _DASHSCOPE_TOKEN_THROTTLE in msg or names_spent_minute_window(msg)
-            or any(p in msg for p in _OVERLOADED_PATTERNS)):
+    if not msg or names_spent_minute_window(msg) or any(p in msg for p in _OVERLOADED_PATTERNS):
         return False
     if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
         return True

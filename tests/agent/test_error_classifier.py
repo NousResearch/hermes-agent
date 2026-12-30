@@ -378,10 +378,15 @@ class TestClassifyApiError:
         ({"message": "429 tpm exhausted\ntpm exhausted (type=quota_exceeded_error param=8)",
           "type": "quota_exceeded_error", "param": 8}, True),
         ({"message": "rpm quota exceeded for this key", "type": "quota_exceeded"}, True),
+        # DashScope's compatible mode codes its per-minute token throttle as a spent quota (#159948).
+        ({"message": "Allocated quota exceeded, please increase your quota limit. For details, see: "
+                     "https://www.alibabacloud.com/help/en/model-studio/error-code#token-limit",
+          "type": "insufficient_quota", "param": None, "code": "insufficient_quota"}, True),
         # A spent plan or balance that only quotes its per-minute allowance.
         ({"message": "Your plan quota is exhausted; the plan TPM is 1000", "type": "quota_exceeded_error"}, False),
         ({"message": "Insufficient credits. Plan limits: 20 RPM", "type": "quota_exceeded"}, False),
         ({"message": "tpm exhausted", "code": "insufficient_quota"}, False),
+        ({"message": "week allocated quota exceeded", "code": "insufficient_quota"}, False),
     ])
     def test_429_naming_a_spent_minute_window_waits_and_a_spent_plan_stops(self, body, waits):
         """Billing benches the key and ends the turn; a per-minute window reopens in seconds.

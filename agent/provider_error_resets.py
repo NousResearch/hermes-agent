@@ -15,6 +15,9 @@ from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import http_date_timestamp, parse_retry_after_seconds
 
 
+# DashScope's per-minute token throttle, in full: "Free/week/month allocated quota exceeded" are spent allowances.
+_DASHSCOPE_TOKEN_THROTTLE = "allocated quota exceeded, please increase your quota limit"
+
 # "tpm"/"rpm" (tokens/requests per minute) as the thing that ran out. A plan or credit wall that only quotes its
 # allowance ("plan quota is exhausted; the plan TPM is 1000") must not match (port of can1357/oh-my-pi#13256).
 _SPENT_MINUTE_WINDOW_RE = re.compile(
@@ -25,7 +28,13 @@ _SPENT_MINUTE_WINDOW_RE = re.compile(
 def names_spent_minute_window(message: str) -> bool:
     """Whether lowercased provider error text says a per-minute token or request window is spent: it reopens
     within a minute even when the body is typed as a quota error ("tpm exhausted (type=quota_exceeded_error)")."""
-    return _SPENT_MINUTE_WINDOW_RE.search(message) is not None
+    return _DASHSCOPE_TOKEN_THROTTLE in message or _SPENT_MINUTE_WINDOW_RE.search(message) is not None
+
+
+def is_miscoded_token_throttle(code: str, message: str) -> bool:
+    """Whether a billing code is only DashScope's compatible mode reporting its token throttle (#159948). No other
+    minute-window wording outranks its code: "tpm exhausted" coded ``insufficient_quota`` is a spent account."""
+    return code == "insufficient_quota" and _DASHSCOPE_TOKEN_THROTTLE in message
 
 
 def responses_reset_fields(error: Any) -> dict[str, Any]:

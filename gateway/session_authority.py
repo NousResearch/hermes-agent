@@ -807,6 +807,7 @@ class SessionAuthority:
     async def _route_turn(self, event):
         """Per-route FIFO: text cannot overtake off-loop photo capture; cancellation drops only its
         own slot. Unroutable events bypass the lock. Yield the messaging fence check or None."""
+        from gateway.ingress_retry import in_line
         ingress = messaging_admission.get()
         messaging_admission.set(None)  # not inherited by the drain this admission schedules
         try:
@@ -829,10 +830,11 @@ class SessionAuthority:
         def queued():  # its FIFO position is fixed behind the earlier input
             if isinstance(ingress, asyncio.Future) and not ingress.done():
                 ingress.set_result(None)
-        async with keyed_turn(self._route_turns, key, queued=queued):
-            if ingress is not None:
-                fence()
-            yield fence if ingress is not None else None
+        with in_line(self, key):
+            async with keyed_turn(self._route_turns, key, queued=queued):
+                if ingress is not None:
+                    fence()
+                yield fence if ingress is not None else None
 
     def route_epoch(self, route):
         """How many messaging /stop and /new fenced *route* (``fence_route``)."""

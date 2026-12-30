@@ -13,6 +13,7 @@ import pytest
 
 from gateway import ingress_retry
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platform_registry import platform_registry
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
@@ -64,6 +65,7 @@ class Relay:
 
 async def boot(monkeypatch, relay, executed, gate: asyncio.Event):
     monkeypatch.setenv("BUZZ_PRIVATE_KEY", "nsec1test")
+    monkeypatch.setenv("HERMES_GATEWAY_PLATFORM_CONNECT_TIMEOUT", "300")  # the slow platform holds the gate, not a clock
     monkeypatch.setenv("BUZZ_ALLOW_ALL_USERS", "true")
     monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "true")
     buzz_cfg = PlatformConfig(enabled=True, extra={
@@ -79,6 +81,8 @@ async def boot(monkeypatch, relay, executed, gate: asyncio.Event):
     buzz.send = send
     slow = StartupRaceAdapter(Platform.SLACK, wait_for_disconnect=gate)
     monkeypatch.setattr(runner, "_create_adapter", lambda p, c: buzz if p == Platform("buzz") else slow)
+    # A platform whose packages are missing installs in the background and holds no gate.
+    monkeypatch.setattr(platform_registry, "needs_install", lambda _name: False, raising=False)
 
     async def turn(event, source, quick_key, run_generation):
         executed.extend(line.removeprefix("@Chip ") for line in event.text.splitlines())
@@ -170,6 +174,7 @@ async def running(monkeypatch):
     runner, start = await boot(monkeypatch, relay, executed, gate)
     await asyncio.wait_for(start, 60)
     await async_wait_until(lambda: "old" in saved_seen(), timeout=30, what="first seed")
+    await async_wait_until(lambda: not runner._startup_restore_in_progress, timeout=30, what="the startup gate to open")
     return relay, executed, gate, runner, start
 
 
@@ -384,3 +389,126 @@ def test_rewritten_copy_of_a_replay_shares_its_budget():
     event = MessageEvent(text="hop", source=None)
     event._startup_retry = budget = ingress_retry.RetryBudget(())
     assert dataclasses.replace(event, text="rewritten")._startup_retry is budget
+
+
+@pytest.mark.asyncio
+async def test_message_given_up_does_not_hold_back_its_own_batch(monkeypatch):
+    """The relay serves the pair once, in one read: the healthy one must run from that read."""
+    state = await running(monkeypatch)
+    relay, _executed, _gate, runner, _start = state
+    fault = fault_at(monkeypatch, runner, "dispatch", 10**6)
+
+    async def once(args, **kwargs):
+        answer = await relay.cli(args, **kwargs)
+        if tuple(args[:2]) == ("messages", "get"):
+            relay.events.clear()
+        return answer
+    monkeypatch.setattr(buzz_of(runner), "_run_cli", once)
+    relay.post("hop", 1010)
+    relay.post("mate", 1011)
+    await async_wait_until(lambda: {"hop", "mate"} <= set(saved_seen()), timeout=30, what="the cursor to pass both")
+    assert await finish(*state) == ["mate", "later"]
+    assert fault.calls == TRIES
+
+
+async def busy_chat(monkeypatch, delay):
+    """A chat whose turn is running, and a follow-up whose first admission try failed."""
+    monkeypatch.setattr(ingress_retry, "RETRY_DELAYS", (delay,))
+    state = await running(monkeypatch)
+    relay, _executed, _gate, runner, _start = state
+    release, turn = asyncio.Event(), runner._handle_message_with_agent
+
+    async def slow(event, *args, **kwargs):
+        if "busy" in event.text:
+            await asyncio.wait_for(release.wait(), 60)
+        return await turn(event, *args, **kwargs)
+    monkeypatch.setattr(runner, "_handle_message_with_agent", slow)
+    relay.post("busy", 1005)
+    await async_wait_until(lambda: "busy" in saved_seen(), timeout=30, what="the running turn")
+    fault = fault_at(monkeypatch, runner, "admission", 1)
+    relay.post("hop", 1010)
+    await async_wait_until(lambda: fault.calls, timeout=30, what="the first failure")
+    return state, fault, release
+
+
+@pytest.mark.asyncio
+async def test_stop_of_a_busy_chat_lands_between_two_tries(monkeypatch):
+    """It does not wait out the delay, and the follow-up sent before it never runs."""
+    state, fault, release = await busy_chat(monkeypatch, 3.0)
+    relay, _executed, _gate, runner, _start = state
+    landed, stop = [], runner._hm_stop_owner_turn
+
+    async def spy(*args, **kwargs):
+        landed.append(fault.calls)
+        return await stop(*args, **kwargs)
+    monkeypatch.setattr(runner, "_hm_stop_owner_turn", spy)
+    relay.post("halt", 1011, "@Chip /stop")
+    await async_wait_until(lambda: landed, timeout=30, what="the stop to land")
+    assert landed == [1]  # before the second try
+    await async_wait_until(lambda: {"hop", "halt"} <= set(saved_seen()), timeout=30, what="the cursor to pass both")
+    release.set()
+    assert "hop" not in await finish(*state)
+
+
+@pytest.mark.asyncio
+async def test_refused_stop_between_two_tries_keeps_the_follow_up(monkeypatch):
+    state, fault, release = await busy_chat(monkeypatch, 3.0)
+    relay, executed, _gate, runner, _start = state
+    asked = []
+
+    async def denied(_source, name, _args):
+        asked.append((name, fault.calls))
+        return "not allowed"
+    monkeypatch.setattr(runner, "_slash_access_reply", denied)
+    relay.post("halt", 1011, "@Chip /stop")
+    await async_wait_until(lambda: asked, timeout=30, what="the refused stop")
+    assert asked == [("stop", 1)]  # judged between the two tries
+    await async_wait_until(lambda: fault.calls == 2, timeout=30, what="the second try")
+    release.set()
+    await async_wait_until(lambda: "hop" in executed, timeout=30, what="the kept follow-up")
+    assert (await finish(*state)).count("hop") == 1
+
+
+@pytest.mark.asyncio
+async def test_other_commands_still_wait_for_the_follow_up(monkeypatch):
+    """Only a command that fences the chat may pass: /restart must not close admission on this input."""
+    state, fault, release = await busy_chat(monkeypatch, 2.0)
+    relay, _executed, _gate, runner, _start = state
+    seen, status = [], runner._handle_status_command
+
+    async def spy(event):
+        seen.append(fault.calls)
+        return await status(event)
+    monkeypatch.setattr(runner, "_handle_status_command", spy)
+    relay.post("ask", 1011, "@Chip /status")
+    await async_wait_until(lambda: seen, timeout=30, what="the status command")
+    assert seen == [2]
+    release.set()
+    assert "hop" in await finish(*state)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_stop_passes_a_follow_up_in_line_behind_the_retry(monkeypatch, allowed):
+    """A second follow-up waits in the chat's line, not in the reader: a /stop drops both, a refused one neither."""
+    state, fault, release = await busy_chat(monkeypatch, 4.0)
+    relay, executed, _gate, runner, _start = state
+    judged = []
+
+    async def access(_source, name, _args):
+        judged.append(fault.calls)
+        return None if allowed else "not allowed"
+    monkeypatch.setattr(runner, "_slash_access_reply", access)
+    relay.post("mate", 1011)
+    await async_wait_until(lambda: len(buzz_of(runner).__dict__.get("_uncommitted_inputs", ())) == 2, timeout=30,
+                           what="the second follow-up, a group of its own, to get in line")
+    relay.post("halt", 1012, "@Chip /stop")
+    await async_wait_until(lambda: judged, timeout=30, what="the stop")
+    assert judged == [1]
+    assert not {"hop", "mate"} & set(saved_seen())  # the cursor stays behind both
+    await async_wait_until(lambda: {"hop", "mate", "halt"} <= set(saved_seen()), timeout=30, what="the cursor")
+    release.set()
+    if not allowed:
+        await async_wait_until(lambda: "mate" in executed, timeout=30, what="the kept follow-ups")
+    ran = [text for text in await finish(*state) if text in ("hop", "mate")]
+    assert ran == ([] if allowed else ["hop", "mate"])

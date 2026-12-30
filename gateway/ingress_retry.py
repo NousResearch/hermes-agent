@@ -6,6 +6,8 @@ waits for the tries (``session_ingress_burst.start_held``), so a restart between
 input again, but one message that always fails must not hold it and replay everything behind it.
 """
 import asyncio
+import contextlib
+from contextvars import ContextVar
 import logging
 
 from persistence.core.errors import AuthorityRefusal
@@ -15,6 +17,44 @@ logger = logging.getLogger(__name__)
 RETRY_DELAYS = (0.5, 2.0, 5.0)
 REPLAY_DELAYS = (0.5, 2.0)
 REPLAY_WINDOW = 4.0  # seconds one boot may spend on retries: the startup gate stays closed meanwhile
+
+
+# Set by a serial reader's busy caller: a future resolved once this input waits out a retry in its route's
+# turn, or waits in line behind one that does. A /stop fences it from there (``fence_route``), so it need
+# not wait for the commit (``session_ingress_burst.burst_gate``).
+stop_may_pass: ContextVar[asyncio.Future | None] = ContextVar('stop_may_pass', default=None)
+_line: ContextVar['_Line | None'] = ContextVar('ingress_retry_line', default=None)
+
+
+class _Line:
+    """The inputs in one route's turn or waiting for it, and whether one of them has had to wait for a try."""
+
+    def __init__(self):
+        self.inputs, self.retrying = [], False
+
+    def let_stop_pass(self):
+        self.retrying = True
+        for passable in self.inputs:
+            if passable is not None and not passable.done():
+                passable.set_result(None)
+
+
+@contextlib.contextmanager
+def in_line(authority, route):
+    """One input's stay in *route*'s turn, entered once it holds the route's epoch: a /stop fences it."""
+    lines = authority.__dict__.setdefault('_route_lines', {})
+    line, passable = lines.setdefault(route, _Line()), stop_may_pass.get()
+    line.inputs.append(passable)
+    if line.retrying:
+        line.let_stop_pass()
+    token = _line.set(line)
+    try:
+        yield
+    finally:
+        _line.reset(token)
+        line.inputs.remove(passable)
+        if not line.inputs:
+            del lines[route]
 
 
 class NotAFault(Exception):
@@ -58,6 +98,8 @@ async def retry_ingress(attempt, what, budget):
                 vars(exc)['_ingress_gave_up'] = True
                 raise
             logger.warning('%s failed; trying again in %.1fs', what, delay, exc_info=True)
+        if (line := _line.get()) is not None:
+            line.let_stop_pass()
         await asyncio.sleep(delay)
 
 

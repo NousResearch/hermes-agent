@@ -11,6 +11,8 @@ returning triggers no acknowledgement, so its caller returns once the input is h
 returned once merged. Its reader still never runs ahead of what it returned on: a chat holds at
 most one uncommitted burst (the next one waits for that commit, main's backpressure), and a
 command first waits until every earlier input of that reader has committed (``burst_gate``).
+An admission waiting out a retry (``ingress_retry``) holds up neither the next burst, which gets in
+line behind it, nor a /stop, which fences it.
 """
 import asyncio
 from dataclasses import dataclass, field
@@ -60,17 +62,42 @@ async def burst_gate(adapter, event, session_key):
     input that reader already returned on, as main's reader reached it only after their commits:
     every held burst commits now, and every pending commit lands before the command runs. That
     includes the chat's own burst under /stop, /new and /reset: the sender is not authorized yet,
-    so an accepted command cancels the queued row (``_hm_stop_owner_turn``), a refused one keeps it."""
+    so an accepted command cancels the queued row (``_hm_stop_owner_turn``), a refused one keeps it.
+    An input waiting out an admission retry is the exception: /stop, /new and /reset go on at once. An
+    accepted one fences the input, so its next try never commits; a refused one leaves it to that try."""
     if adapter._shared_runtime_owns_input(event):
         return holds_busy_burst(adapter, session_key)
     if event.get_command() and _serial(adapter):
         for key, burst in list(adapter.__dict__.get('_shared_bursts', {}).items()):
             _flush(adapter, key, burst)
-        if pending := list(adapter.__dict__.get('_shared_burst_commits', {}).values()):
-            await asyncio.wait(pending)
-        if held := list(adapter.__dict__.get('_uncommitted_inputs', ())):
-            await asyncio.wait(held)  # a non-burst input released behind an earlier one, not durable yet
+        fences = _fences_chat(event)
+        for commit in list(adapter.__dict__.get('_shared_burst_commits', {}).values()):
+            await _landed(adapter, commit, or_retrying=fences)
+        for held in list(adapter.__dict__.get('_uncommitted_inputs', ())):
+            await _landed(adapter, held, or_retrying=fences)  # released before its commit, not durable yet
     return False
+
+
+def _fences_chat(event):
+    from hermes_cli.commands import resolve_command
+    command = resolve_command(event.get_command())
+    return command is not None and command.name in ('stop', 'new')
+
+
+def hold_uncommitted(adapter, landed, may_pass):
+    """Hold an input its reader returned on until *landed*; *may_pass* resolves if it waits out a retry."""
+    held, passes = adapter.__dict__.setdefault('_uncommitted_inputs', set()), _state(adapter, '_stop_may_pass')
+    held.add(landed)
+    landed.add_done_callback(held.discard)
+    if may_pass is not None:
+        passes[landed] = may_pass
+        landed.add_done_callback(lambda done: passes.pop(done, None))
+
+
+async def _landed(adapter, landed, *, or_retrying=True):
+    """Wait for an earlier input's commit, or (*or_retrying*) until it waits out a retry in its route's turn."""
+    may_pass = adapter.__dict__.get('_stop_may_pass', {}).get(landed) if or_retrying else None
+    await asyncio.wait({landed} if may_pass is None else {landed, may_pass}, return_when=asyncio.FIRST_COMPLETED)
 
 
 async def dispatch_busy_burst(adapter, event, session_key):
@@ -94,17 +121,22 @@ async def dispatch_busy_burst(adapter, event, session_key):
         # arrival cannot start a burst that commits ahead of this one.
         _flush(adapter, session_key, burst)
     previous = _state(adapter, '_shared_burst_commits').get(session_key)
-    if kind is not None and previous is not None and not previous.done() and _serial(adapter):
-        await asyncio.wait({previous})  # one uncommitted burst per chat: the reader waits, as on main
+    if kind is not None and previous is not None and _serial(adapter) and not _may_follow(adapter, previous):
+        await _landed(adapter, previous)  # one uncommitted burst per chat: the reader waits, as on main
         return await dispatch_busy_burst(adapter, event, session_key)  # a burst may have started meanwhile
     if kind is None:
         if previous is not None:
-            await asyncio.wait({previous})
+            await _landed(adapter, previous)
         return await dispatch_shared_busy(adapter, event, session_key)
     now = time.monotonic()
     burst = bursts[session_key] = _Burst(event, asyncio.get_running_loop().create_future(), now, now)
     _arm(adapter, session_key, burst)
     return await _accepted(adapter, burst, event)
+
+
+def _may_follow(adapter, commit):
+    may_pass = adapter.__dict__.get('_stop_may_pass', {}).get(commit)
+    return commit.done() or (may_pass is not None and may_pass.done())
 
 
 async def _accepted(adapter, burst, event):
@@ -140,21 +172,23 @@ def _flush(adapter, session_key, burst):
             del bursts[session_key]
         if burst.timer is not asyncio.current_task():
             burst.timer.cancel()
+        may_pass = asyncio.get_running_loop().create_future() if _serial(adapter) else None
         burst.commit = tails[session_key] = _track(adapter, asyncio.create_task(
-            _commit(adapter, session_key, burst, tails.get(session_key))))
+            _commit(adapter, session_key, burst, tails.get(session_key), may_pass)))
+        hold_uncommitted(adapter, burst.commit, may_pass)  # a later tail may end first: the cursor needs both
         burst.commit.add_done_callback(lambda task: tails.get(session_key) is task and tails.pop(session_key))
         burst.commit.add_done_callback(partial(_settle, burst))
     return burst.commit
 
 
-async def _commit(adapter, session_key, burst, previous):
+async def _commit(adapter, session_key, burst, previous, may_pass):
     from gateway.session_ingress import dispatch_shared_busy
     if previous is not None:
-        await asyncio.wait({previous})
+        await _landed(adapter, previous)
     try:
         # Durable: this task is what the chat's next burst, a command barrier and /restart wait on, so
         # it ends once the row is committed, not when its FIFO position is fixed behind a capture.
-        await dispatch_shared_busy(adapter, burst.head, session_key, durable=True)
+        await dispatch_shared_busy(adapter, burst.head, session_key, durable=True, may_pass=may_pass)
     except Exception:
         if not _serial(adapter):
             raise  # every absorbed caller sees it (``_settle``)

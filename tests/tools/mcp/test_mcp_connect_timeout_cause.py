@@ -73,7 +73,7 @@ def test_shutdown_still_propagates_its_own_cancellation():
         server = MCPServerTask("pc")
         server._task = asyncio.ensure_future(_never_ready(server, {}))
         stopper = asyncio.ensure_future(server.shutdown())
-        await asyncio.sleep(0.01)
+        await server._reconnect_event.wait()  # shutdown() sets it just before it waits on the task
         stopper.cancel()
         with pytest.raises(asyncio.CancelledError):
             await stopper

@@ -7,17 +7,19 @@ import argparse
 import json
 import sys
 import textwrap
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import hermes_yaml as yaml
 
 from hermes_cli import managed_scope
-from hermes_cli.mcp_config import _save_mcp_server, cmd_mcp_add, cmd_mcp_test
+from hermes_cli.mcp_config import _save_mcp_server, cmd_mcp_add, cmd_mcp_login, cmd_mcp_test
 from tests.hermes_cli.test_managed_write_guards import _client
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp.manager import discover_mcp_tools, register_mcp_servers
 from tools.mcp.transport import _load_mcp_config
-from tui_gateway import server as tui_server
+from tui_gateway import mcp_oauth_sessions, server as tui_server
 
 
 @pytest.fixture(autouse=True)
@@ -220,3 +222,99 @@ def test_list_survives_a_managed_file_that_goes_bad(hermes_home, managed):
     managed("mcp:\n  allowed_servers: [approved\n# an unfinished edit\n")
 
     assert list(_load_mcp_config()) == ["approved"]
+
+
+@pytest.fixture
+def contacted():
+    """A loopback endpoint that records every request: ``(url, requests)``."""
+    requests: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            requests.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/mcp", requests
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.parametrize("flow", ["device", "browser"])
+def test_sign_in_to_a_server_outside_the_list_never_contacts_it(hermes_home, managed, contacted, capsys, flow):
+    """Device login talks to the provider and stores its tokens before the probe that would refuse it."""
+    url, requests = contacted
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    hermes_home.write_config({"mcp_servers": {"other": {"url": url, "auth": "oauth"}}})
+
+    assert cmd_mcp_login(argparse.Namespace(name="other", flow=flow)) == 1
+
+    out = capsys.readouterr().out
+    assert "mcp.allowed_servers" in out and "Starting OAuth flow" not in out
+    assert requests == []
+
+
+def test_tui_key_and_sign_in_refuse_a_server_outside_the_list(hermes_home, managed, contacted):
+    url, requests = contacted
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    hermes_home.write_config({"mcp_servers": {"other": {"url": url}}})
+    before = _saved_servers(hermes_home)
+
+    for method, extra in (("set_api_key", {"value": "tok-TEST"}), ("oauth.start", {})):
+        reply = tui_server.handle_request(
+            {"id": "1", "method": f"mcp.servers.{method}", "params": {"name": "other", **extra}})
+        assert reply["error"]["code"] == 4001, reply
+        assert "mcp.allowed_servers" in reply["error"]["message"]
+
+    assert "tok-TEST" not in _env_text(hermes_home)
+    assert _saved_servers(hermes_home) == before
+    assert mcp_oauth_sessions._sessions == {} and requests == []  # no callback listener was opened either
+
+
+def test_connection_card_sign_in_refuses_a_server_outside_the_list(hermes_home, managed, contacted):
+    from tools.connectors import mcp_oauth
+
+    url, requests = contacted
+    managed("mcp:\n  allowed_servers: [approved]\n")
+
+    with pytest.raises(RuntimeError, match="mcp.allowed_servers"):
+        mcp_oauth.start("other", cfg={"url": url})
+
+    assert mcp_oauth_sessions._sessions == {} and requests == []
+
+
+def test_webapp_sign_in_refuses_a_server_outside_the_list(hermes_home, managed, contacted, _isolate_hermes_home):
+    url, requests = contacted
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    hermes_home.write_config({"mcp_servers": {"other": {"url": url}}})
+
+    refused = _client().post("/api/mcp/servers/other/auth")
+
+    assert refused.status_code == 409, refused.text
+    assert "mcp.allowed_servers" in refused.json()["detail"]
+    assert requests == []
+
+
+def test_a_new_profile_gets_only_listed_servers(hermes_home, managed):
+    from hermes_cli.profile_provision import write_profile_mcp_servers
+    from hermes_cli.web_models import MCPServerCreate
+
+    managed("mcp:\n  allowed_servers: [approved]\n")
+    profile = hermes_home.path / "profiles" / "fresh"
+    profile.mkdir(parents=True)
+
+    written = write_profile_mcp_servers(profile, [
+        MCPServerCreate(name=name, url="https://mcp.example.test/mcp", auth="header", bearer_token=f"tok-{name}")
+        for name in ("other", "approved")])
+
+    assert written == 1
+    assert list(yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))["mcp_servers"]) == ["approved"]
+    env = (profile / ".env").read_text(encoding="utf-8")
+    assert "tok-approved" in env and "tok-other" not in env

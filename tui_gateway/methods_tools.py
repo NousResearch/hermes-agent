@@ -1572,8 +1572,9 @@ def _(rid, params: dict) -> dict:
     value = params.get("value")
     env_var = _str_arg(params, "env_var") or mc._env_key_for_server(name)
     entry = servers[name]
-    if not isinstance(entry, dict):
-        return _err(rid, 4001, "malformed server config")
+    if problem := ("malformed server config" if not isinstance(entry, dict)
+                   else _tools_mod("hermes_cli.managed_scope").mcp_server_refusal(name)):
+        return _err(rid, 4001, problem)
     if entry.get("url"):
         normalized = mc._strip_bearer_prefix(str(value))
         if not normalized or normalized.lower() == "bearer":

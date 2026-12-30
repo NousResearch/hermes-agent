@@ -1393,6 +1393,9 @@ def _reauth_oauth_server(
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
         _error(elsewhere.message())
         return False
+    if refusal := managed_scope.mcp_server_refusal(name):  # device login stores tokens before the probe
+        _error(refusal)
+        return False
     url = server_config.get("url")
     if not url:
         _error(f"Server '{name}' has no URL — not an OAuth-capable server")

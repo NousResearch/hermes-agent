@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
 
+from hermes_cli.managed_scope import mcp_server_refusal
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from hermes_constants import get_hermes_home
 from tools.mcp.auth.coordinator import interactive_login, staged_sign_in
@@ -408,6 +409,8 @@ def start(
     cfg = dict(cfg if cfg is not None else _get_mcp_servers().get(server_name) or {})
     if not cfg:
         raise RuntimeError(f"'{server_name}' is not a configured MCP server")
+    if refusal := mcp_server_refusal(server_name):
+        raise RuntimeError(refusal)
     if not cfg.get("url"):
         raise RuntimeError(f"'{server_name}' is a stdio server: it takes env keys, not OAuth")
     if cfg.get("headers") and cfg.get("auth") != "oauth":

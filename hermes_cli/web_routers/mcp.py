@@ -272,6 +272,8 @@ async def auth_mcp_server(name: str, request: Request, profile: Optional[str] = 
                     raise HTTPException(status_code=400, detail=str(ConfigIgnoredError()))
                 # The flow persists `auth: oauth` (and its client registration) through save_config.
                 config_write_allowed_or_409(f"authorize MCP server {name}")
+            if refusal := managed_scope.mcp_server_refusal(name):
+                raise HTTPException(status_code=409, detail=refusal)
             return servers, plugin, _home()
 
     servers, plugin, flow_home = await asyncio.to_thread(_read)

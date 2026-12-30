@@ -475,7 +475,8 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     ``_merge_mcp_into_per_job_toolsets`` so a native-toolset allowlist does not silently strip MCP tools.
     An explicitly-set EMPTY list is a zero-toolset allowlist, not a clear to the platform default —
     it is falsy, so it must be compared with ``is not None``, else it fell through to the config
-    default and widened an unattended job back to every toolset (#82010). 2.
+    default and widened an unattended job back to every toolset (#82010). A list nobody named
+    (``TOOLSETS_DEFAULTED``) is only an upper bound: the run gets what the platform config also allows. 2.
     Mirrors gateway behavior (``_get_platform_tools(cfg, platform_key)``) so users can gate cron toolsets
     globally without recreating every job. 3. Never ``None``: AIAgent reads ``None`` as "every
     toolset", so an unreadable ``platform_toolsets.cron`` restriction would hand an unattended job
@@ -483,14 +484,19 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     error on the job and opens an incident, so the operator sees it instead of a widened run.
     """
     per_job = job.get("enabled_toolsets")
-    if per_job is not None:
+    defaulted = per_job is not None and job.get(TOOLSETS_DEFAULTED) is True
+    if per_job is not None and not defaulted:
         if not per_job:
             # Explicit zero: no toolsets at all — no MCP merge either, else every enabled server
             # would ride back in and widen the allowlist the operator just emptied (#82010).
             return []
         return _merge_mcp_into_per_job_toolsets(list(per_job), cfg or {})
     try:
-        from tools.toolsets import _get_platform_tools  # lazy: avoid heavy import at cron module load
+        # lazy: avoid heavy import at cron module load
+        from tools.toolsets import _get_platform_tools, enabled_mcp_server_names, toolsets_within_platform
+        if defaulted:  # approved without MCP: a server named like a toolset would join it
+            servers = enabled_mcp_server_names(cfg or {})
+            return toolsets_within_platform([t for t in per_job if t not in servers], cfg or {}, "cron")
         return sorted(_get_platform_tools(cfg or {}, "cron"))
     except Exception as exc:
         raise RuntimeError(
@@ -526,6 +532,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
+from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron import job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.executions import (
@@ -544,6 +551,7 @@ from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marke
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
 SILENT_MARKER = "[SILENT]"
+
 
 def _is_cron_silence_response(text: str) -> bool:
     """True when a cron final response should suppress delivery: ``[SILENT]`` (or SILENT /
@@ -658,7 +666,7 @@ def get_running_job_ids() -> frozenset[str]:
 
 
 def get_running_job_details() -> list[dict]:
-    """Per in-flight job: ``{"job_id", "elapsed_s", "worker_pid", "restart_safe"}`` (``worker_pid``
+    """Per in-flight job: ``{"job_id", "elapsed_s", "worker_pid", "profile_home", "restart_safe"}`` (``worker_pid``
     None for in-process runs; ``restart_safe`` True iff a scoped ``no_agent`` worker owns the work).
     The drain wait publishes this so ``hermes update`` can say WHICH job it is waiting on."""
     now = time.time()
@@ -666,7 +674,7 @@ def get_running_job_details() -> list[dict]:
         return [
             {"job_id": key[1],
              "elapsed_s": round(now - _running_since[key], 1) if key in _running_since else None,
-             "worker_pid": _running_worker_pids.get(key),
+             "worker_pid": _running_worker_pids.get(key), "profile_home": str(_inflight_home_path(key[0])),
              "restart_safe": key in _scope_isolated_job_ids}
             for key in sorted(_running_job_ids | _running_fire_owners.keys())
         ]
@@ -1539,9 +1547,9 @@ class _CronJobConfig:
 
 def _load_cron_job_config(job: dict, job_id: str, job_name: str) -> _CronJobConfig:
     """Load config.yaml and resolve the run's model: per-job pin > cron.model (fleet default) >
-    the main agent model (config ``model:``, then HERMES_MODEL) > the claimed welcome trial's. Re-read
+    the main agent model (config ``model:``, then HERMES_MODEL) > ``unpicked_model``. Re-read
     every tick (no cache) so ``hermes cron edit --model`` and ``hermes model`` both apply next tick."""
-    from hermes_cli.anon_auth import trial_model
+    from hermes_cli.key_only_route import unpicked_model
     model = job.get("model") or cron_env_setting("HERMES_MODEL") or ""
     _cron_default_provider = ""
     _cfg: dict = {}
@@ -1570,7 +1578,8 @@ def _load_cron_job_config(job: dict, job_id: str, job_name: str) -> _CronJobConf
                 model = _cron_default_model or str(_main or "").strip() or model
     except Exception as e:  # ConfigBackendUnavailable is not one: run_job fails this fire, never defaults
         logger.warning("Job '%s': failed to load config.yaml, using defaults: %s", job_id, e)
-    model = (model if isinstance(model, str) else "").strip() or trial_model()
+    model = (model if isinstance(model, str) else "").strip() or unpicked_model(
+        _cfg, job.get("provider") or _cron_default_provider, job.get("base_url") or "")
     # Fail fast: an empty model otherwise reaches the provider as an opaque 400 (#23979).
     if not model:
         raise RuntimeError(
@@ -1983,7 +1992,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     final_response_text = (result.get("final_response") or "").strip()
     max_iteration_summary = is_max_iteration_handoff(result)
     if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
-        raise RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+        raise _ur.failed_turn_error(result, final_response_text)
     if (err := refused_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)
     if max_iteration_summary:
@@ -1999,7 +2008,7 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
 
         final_response = repair_explicit_computer_use_media_paths(
             final_response, result.get("messages", []))
-    if final_response.strip() == "(No response generated)":
+    if final_response.strip() == NO_RESPONSE_PLACEHOLDER:
         final_response = ""
     # The "⚠️ No reply" turn-completion explainer would be delivered as a cron warning; detect it
     # via the same formatter and treat as empty so cron stays silent on abnormal empty turns.
@@ -2444,7 +2453,7 @@ def run_job(
             # agent-declared failure marker keep their first-line/whole-response contract.
             final_response = f"{setup.fallback_notice}\n\n{final_response}"
         # Keep final_response clean for delivery logic (empty = no delivery).
-        logged_response = final_response if final_response else "(No response generated)"
+        logged_response = final_response if final_response else NO_RESPONSE_PLACEHOLDER
         # Text-file reads normalize newlines; count the same characters the
         # context_from reader sees so quoted markers can never become boundaries.
         framed_prompt = _normalize_newlines(prompt)
@@ -3005,7 +3014,7 @@ def _deliver_crash_failure(
 
 
 
-def _install_fire_secret_scope() -> tuple[contextvars.Token, Optional[contextvars.Token]]:
+def _install_fire_secret_scope(*, hydrate: bool = True) -> tuple[contextvars.Token, Optional[contextvars.Token]]:
     """Install the firing profile's secret scope for the span ``_run_one_job_body`` runs, delivery
     included, and return the tokens ``_reset_fire_secret_scope`` needs.
 
@@ -3026,7 +3035,8 @@ def _install_fire_secret_scope() -> tuple[contextvars.Token, Optional[contextvar
     from tui_gateway.launch_profile_policy import owner_secret_scope
 
     home = Path(_get_hermes_home())
-    hydrate_profile_secret_sources(home)
+    if hydrate:
+        hydrate_profile_secret_sources(home)
     scope_token = set_secret_scope(owner_secret_scope(home), profile_home=str(home))
     context_token = set_multiplex_context(True) if routed_profile_fire() else None
     return scope_token, context_token
@@ -3044,9 +3054,9 @@ def _reset_fire_secret_scope(tokens: tuple[contextvars.Token, Optional[contextva
 
 
 @contextlib.contextmanager
-def _fire_secret_scope():
+def _fire_secret_scope(*, hydrate: bool = True):
     """``_install_fire_secret_scope`` for the ``with`` block, reset on the way out."""
-    tokens = _install_fire_secret_scope()
+    tokens = _install_fire_secret_scope(hydrate=hydrate)
     try:
         yield
     finally:
@@ -3450,9 +3460,8 @@ def _launch_external_cron_worker(job: dict) -> bool:
     )
 
     # A fire routed to another profile is multiplexed at this handoff even when the process flag is
-    # off (the desktop ticker is not a multiplexer): the payload says so, and the worker env is built
-    # under that context so the scrub and the launch-residue strip both apply. The context is set
-    # for exactly the env build; nothing else here reads it.
+    # off (the desktop ticker is not a multiplexer): the payload says so, and the worker argv and env are
+    # built under that context so the memory limit, the scrub and the launch-residue strip all apply.
     multiplex_active = is_multiplex_active() or routed_profile_fire()
     try:
         require_restart_safe_scope = bool(
@@ -3460,11 +3469,12 @@ def _launch_external_cron_worker(job: dict) -> bool:
         )
     except Exception:
         require_restart_safe_scope = False
-    dispatch = restart_safe_gateway_child_argv(
-        command,
-        unit_suffix=f"cron-{job_id}-exec-{execution_id}",
-        require_restart_safe_scope=require_restart_safe_scope,
-    )
+    with _fire_secret_scope(hydrate=False):  # .env may lower the memory limit; a slow source waits for the run
+        dispatch = restart_safe_gateway_child_argv(
+            command,
+            unit_suffix=f"cron-{job_id}-exec-{execution_id}",
+            require_restart_safe_scope=require_restart_safe_scope,
+        )
     if dispatch.mode == "in_process":
         return False
 
@@ -3496,8 +3506,7 @@ def _launch_external_cron_worker(job: dict) -> bool:
         raise
 
     profile_home = _get_hermes_home().resolve()
-    # Same hydrate -> scope -> (routed) multiplex-context install the in-process fire uses, for exactly
-    # the env build; the helper's reset order keeps the context from outliving its scope.
+    # Same hydrate -> scope -> (routed) multiplex-context install the in-process fire uses, just here.
     with _fire_secret_scope():
         # No restore_managed_env here: the worker re-runs load_hermes_dotenv -> _apply_managed_env at
         # import, and strip_launch_profile_env leaves managed keys in place.
@@ -4175,6 +4184,7 @@ def _sweep_mcp_orphans_when_all_done(futures: list) -> None:
 
 
 from cron.scheduler_tick import tick
+from cron import unreachable_retry as _ur
 
 
 # ---------------------------------------------------------------------------
@@ -4191,7 +4201,7 @@ from cron.scheduler_script import (
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
     _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
-    _job_doc_header, _parse_wake_gate,
+    NO_RESPONSE_PLACEHOLDER, _job_doc_header, _parse_wake_gate,
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,

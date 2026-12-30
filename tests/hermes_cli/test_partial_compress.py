@@ -101,6 +101,19 @@ def test_rejoin_valid_seam_assistant_then_user():
     assert _no_consecutive_dupes(out)
 
 
+def test_rejoin_keeps_both_data_use_requirements_without_mutating_history():
+    from agent.message_metadata import stamp_data_use
+
+    head = {"role": "user", "content": "summary"}
+    tail = {"role": "user", "content": "prior fact"}
+    stamp_data_use(head, ["no_training"])
+    stamp_data_use(tail, ["zero_retention"])
+    joined, = rejoin_compressed_head_and_tail([head], [tail])
+    assert joined["data_use"] == joined["display_metadata"]["data_use"] == ["no_training", "zero_retention"]
+    assert head["display_metadata"]["data_use"] == ["no_training"]
+    assert tail["display_metadata"]["data_use"] == ["zero_retention"]
+
+
 def test_rejoin_user_user_seam_merges():
     # Degenerate head ending on a user summary; tail starts on user.
     head = [{"role": "user", "content": "[summary of head]"}]

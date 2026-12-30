@@ -292,6 +292,15 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
                 "expected one account and SID"))
         try:
             _verify_binding(verify_windows_task, definition, home, *accounts[0], task_name=name)
+        except RuntimeStartError as exc:
+            if exc.reason != "service_disabled":
+                raise
+            # A disabled task never starts this gateway, and the bare reason code told nobody why (#125437 M):
+            # name the task and the two ways back.
+            raise RuntimeStartError("service_disabled", detail=(
+                f'The Scheduled Task "{name}" that starts this gateway is disabled. Enable it in Task Scheduler '
+                f'or run: schtasks /Change /TN "{name}" /ENABLE  (or `hermes gateway install` to register it '
+                "again).")) from None
         except LogonOnlyTask:
             # The registration installers made before the wscript launcher still runs this home's .cmd
             # wrapper, with a logon trigger and no restart policy. Running it would open a console

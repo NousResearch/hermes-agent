@@ -48,7 +48,6 @@ __all__ = ["SQLiteSessionMaintenance"]
 # The prune and archive selection SQL.
 _LAST_ACTIVE_SQL = _sql_session_last_active("s")
 _TOKENS_SQL = "(COALESCE(s.input_tokens, 0) + COALESCE(s.output_tokens, 0))"
-_COST_SQL = "COALESCE(s.actual_cost_usd, s.estimated_cost_usd, 0)"
 
 # Ids per ``IN (?,...)`` list: SQLite caps bound parameters at SQLITE_MAX_VARIABLE_NUMBER (999 on builds
 # < 3.32, 32766 after), and a bulk prune of a cron-heavy store binds tens of thousands of ids.
@@ -184,6 +183,7 @@ def _prune_progress(removed_ids: list[str]):
 
 _GHOST_PREDICATE = (
     "source = 'tui' AND title IS NULL AND ended_at IS NOT NULL AND started_at < ? "
+    f"AND {_not_pinned_sql('sessions')} "
     "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
 )
 
@@ -243,8 +243,6 @@ _PRUNE_FILTERS = (
     ("branch_like", "truthy", _one("LOWER(COALESCE(s.git_branch, '')) LIKE ? ESCAPE '\\'", _like)),
     ("min_tokens", "notnone", _one(_TOKENS_SQL + " >= ?")),
     ("max_tokens", "notnone", _one(_TOKENS_SQL + " <= ?")),
-    ("min_cost", "notnone", _one(_COST_SQL + " >= ?")),
-    ("max_cost", "notnone", _one(_COST_SQL + " <= ?")),
     ("min_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) >= ?")),
     ("max_tool_calls", "notnone", _one("COALESCE(s.tool_call_count, 0) <= ?")),
 )
@@ -832,21 +830,27 @@ def _change_window(
     conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
     since_revision: Optional[int], max_rows: int, max_outside: int,
 ) -> Optional[SessionChangeWindow]:
-    columns = ", ".join(fields)
+    has_branch_col = "model_config" in available
+    branch_expr = ", CASE WHEN json_valid(model_config) AND json_extract(model_config, '$._branched_from') IS NOT NULL THEN 1 ELSE 0 END" if has_branch_col else ""
+    branch_idx = len(fields) if has_branch_col else None
+    columns = ", ".join(fields) + branch_expr
     revision = _journal_revision(conn)
     # Plain tuples for the fingerprinted reads: the pool's Row factory costs a conversion per row.
     tuples = conn.cursor()
     tuples.row_factory = None
     # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
     if conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is None:
-        return SessionChangeWindow(session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields), {}, False, revision)
+        return SessionChangeWindow(
+            session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
+            {}, False, revision,
+        )
     if not {"last_activity_at", "started_at"} <= available:
         return None  # Legacy store without the activity index columns: no stable window to diff.
     # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
     rows = session_fingerprints(tuples.execute(
         f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
         (max_rows,),
-    ), fields)
+    ), fields, branch_idx=branch_idx)
     # A row that left the window is usually just older than newer activity, not deleted; a journaled
     # row outside it is a write the window cannot see.
     touched = _journaled_ids(conn, since_revision, revision)
@@ -858,8 +862,7 @@ def _change_window(
         chunk = missing[start:start + _OUTSIDE_IDS_PER_QUERY]
         outside.update(session_fingerprints(tuples.execute(
             f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
-        ), fields))
+        ), fields, branch_idx=branch_idx))
     return SessionChangeWindow(rows, outside, True, revision, touched)
-
 
 register_repository("maintenance", SQLiteSessionMaintenance)

@@ -1,5 +1,5 @@
 import type { ModelOptionsResult } from '@hermes/shared'
-import { type QueryClient } from '@tanstack/react-query'
+import { type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useCallback, useRef } from 'react'
 
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
@@ -9,6 +9,7 @@ import { isBusySessionModelSwitch } from '@/lib/gateway-rpc'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import {
   customDefaultSupersedesPick,
+  findCatalogProvider,
   markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
@@ -20,6 +21,8 @@ import {
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
+import { setComposerReasoningEffort } from '@/store/composer-reasoning-effort'
+import { composerSpeed } from '@/store/composer-speed'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -27,6 +30,7 @@ import {
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  $freshDraftKey,
   getComposerModelSelection,
   getComposerSelectionGeneration,
   getComposerSelectionScope,
@@ -44,6 +48,7 @@ import {
   setCurrentServiceTier
 } from '@/store/session'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
+import { trackChange } from '@/store/unanswered-changes'
 
 import {
   type AuthoritativeModelState,
@@ -62,6 +67,9 @@ import {
 import { monotonicRevision } from './use-message-stream/utils'
 
 interface ModelControlsOptions {
+  /** A pick is that chat's alone, even in the main pane: never saved as the model new chats start with,
+   *  and never left to the gateway to keep as the profile default. */
+  chatOnly?: boolean
   cacheOwnerConnectionId?: string
   /** Desktop route alias for provider setup; cacheProfile may be a backend target. */
   setupProfile?: string
@@ -260,9 +268,65 @@ function shouldDiscardModelRefresh(opts: {
   )
 }
 
+/**
+ * Store a pick for a chat that does not exist yet. A pick the backend flags (a tier that trains on
+ * user data) is stored only after the confirm an existing chat's switch shows; until then Send keeps
+ * the previous pick. An older backend lists no warnings and behaves as before. A newer pick, another
+ * chat (also another new one) or a sent message moves the composer on, and a late answer then changes
+ * nothing.
+ */
+function storeDraftPick(
+  queryClient: QueryClient,
+  catalogKey: QueryKey,
+  selection: { model: string; provider: string },
+  failureMessage: string,
+  draftRuntimeId: null | string,
+  storePick: () => void
+): boolean | Promise<boolean> {
+  const providers = queryClient.getQueryData<ModelOptionsResult>(catalogKey)?.providers ?? []
+  const warning = findCatalogProvider(providers, selection.provider)?.selection_warnings?.[selection.model]
+
+  if (!warning) {
+    storePick()
+
+    return true
+  }
+
+  const scope = getComposerSelectionScope()
+  const generation = getComposerSelectionGeneration()
+  const draftKey = $freshDraftKey.get()
+
+  return surfaceModelSwitchConfirm({
+    confirmMessage: warning,
+    failureMessage,
+    isStale: () =>
+      getComposerSelectionScope() !== scope ||
+      getComposerSelectionGeneration() !== generation ||
+      $freshDraftKey.get() !== draftKey ||
+      $activeSessionId.get() !== draftRuntimeId,
+    model: selection.model,
+    requestConfirmed: async () => {
+      storePick()
+
+      return undefined
+    }
+  })
+}
+
+/** The chat a pick is for, whether the main pane shows it, and whether the pick is also the composer's own
+ *  (what new chats start with). */
+function pickTarget(selection: ModelSelection, chatOnly: boolean) {
+  const primaryRuntimeId = $activeSessionId.get()
+  const liveSessionId = 'sessionId' in selection ? (selection.sessionId ?? null) : primaryRuntimeId
+  const inPrimary = !liveSessionId || liveSessionId === primaryRuntimeId
+
+  return { inPrimary, liveSessionId, touchesPrimary: inPrimary && !chatOnly }
+}
+
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
+  chatOnly = false,
   setupProfile,
   queryClient,
   requestGateway
@@ -295,7 +359,7 @@ export function useModelControls({
             ? [{ models: [model], name: provider, slug: provider }]
             : []
 
-        return { ...prev, provider, model, providers }
+        return { ...prev, provider, model, providers, serving_fallback: undefined }
       }
 
       queryClient.setQueryData<ModelOptionsResult>(modelOptionsQueryKey(profile, sessionId, ownerConnectionId), patch)
@@ -339,10 +403,10 @@ export function useModelControls({
   // profile default: the virtual `moa` provider (#90244) and a bare provider
   // slug the default has migrated to its `custom:<key>` form (#81922).
   const refreshCurrentModel = useCallback(
-    async (force = false) => {
-      // A forced profile swap opens a new intent epoch; an older in-flight
-      // response for a previous profile must stand down when it resolves.
-      if (force) {
+    async (force = false, invalidateInFlight = force) => {
+      // Every scope change opens a new intent epoch so older in-flight responses
+      // from a previous profile/owner stand down even when force is false.
+      if (invalidateInFlight) {
         profileRefreshEpochRef.current += 1
       }
 
@@ -383,6 +447,10 @@ export function useModelControls({
               queryFn: (): Promise<ModelOptionsResult> =>
                 requestModelOptions({ profile: catalogProfile, request: requestGateway })
             }))
+
+          if (profileRefreshEpochRef.current !== profileRefreshEpoch) {
+            return
+          }
 
           reseedStaleMoa = moaPickRemoved(catalog, 'moa', $currentModel.get())
 
@@ -428,6 +496,9 @@ export function useModelControls({
   // without making the user re-apply the default they already have (#107410).
   const followDefaultModel = useCallback(() => {
     setCurrentModelSource('default')
+    // Effort and speed too: a saved pick would otherwise outlive this with no way back to Settings.
+    setComposerReasoningEffort('')
+    composerSpeed.set('')
     void refreshCurrentModel()
   }, [refreshCurrentModel])
 
@@ -450,9 +521,7 @@ export function useModelControls({
   // busy primary turn.
   const selectModel = useCallback(
     async (selection: ModelSelection): Promise<boolean> => {
-      const primaryRuntimeId = $activeSessionId.get()
-      const liveSessionId = 'sessionId' in selection ? (selection.sessionId ?? null) : primaryRuntimeId
-      const touchesPrimary = !liveSessionId || liveSessionId === primaryRuntimeId
+      const { inPrimary, liveSessionId, touchesPrimary } = pickTarget(selection, chatOnly)
 
       const readSnapshot = (): ModelPickSnapshot => {
         // The slice is the rollback baseline, not the composer globals: the pill
@@ -545,16 +614,26 @@ export function useModelControls({
         }
       }
 
-      paintSelection()
-      cacheSelection(selection.provider, selection.model)
-
-      // No live session yet: session.create snapshots the persisted composer pick
-      // (not the runtime display) and applies it as that session's override.
+      // No live session yet: session.create (Send, Open in split) snapshots the persisted composer
+      // pick (not the runtime display) and applies it as that session's override, asking nothing.
       if (!liveSessionId) {
         bumpModelPickEpoch(modelPickKey('draft', cacheOwnerConnectionId, liveGatewayProfile))
 
-        return true
+        return storeDraftPick(
+          queryClient,
+          catalog.queryKey,
+          selection,
+          copy.modelSwitchFailed,
+          $activeSessionId.get(),
+          () => {
+            paintSelection()
+            cacheSelection(selection.provider, selection.model)
+          }
+        )
       }
+
+      paintSelection()
+      cacheSelection(selection.provider, selection.model)
 
       // Per owner: another owner can hold a session with the same id (imports).
       const pickKey = modelPickKey(liveSessionId, cacheOwnerConnectionId, liveGatewayProfile)
@@ -664,9 +743,9 @@ export function useModelControls({
 
         clearReconciledPickRoute(pickKey, token)
 
-        const movedAway = touchesPrimary && $activeSessionId.get() !== liveSessionId
+        const movedAway = inPrimary && $activeSessionId.get() !== liveSessionId
 
-        if (movedAway) {
+        if (movedAway && touchesPrimary) {
           releaseComposerModelSelection(selection, composerScope)
         }
 
@@ -697,13 +776,16 @@ export function useModelControls({
       const isSessionOnlyPreset = (selection.provider || '').toLowerCase() === 'moa'
       const scope = touchesPrimary && !isSessionOnlyPreset ? '' : ' --session'
 
-      const requestSwitch = (confirmExpensiveModel = false) =>
-        requestGateway<ModelSwitchResponse>('config.set', {
+      const requestSwitch = (confirmExpensiveModel = false) => {
+        const sent = requestGateway<ModelSwitchResponse>('config.set', {
           session_id: liveSessionId,
           key: 'model',
           value: `${selection.model} --provider ${selection.provider}${scope}`,
           ...(confirmExpensiveModel ? { confirm_expensive_model: true } : {})
         })
+
+        return trackChange(chatOnly ? 'reply' : 'message-box', liveSessionId, sent)
+      }
 
       const finishSwitch = (result: ModelSwitchResponse | undefined, token: number) => {
         noteQueuedLaunchPick(liveSessionId, touchesPrimary && result?.deferred ? selection : null, composerScope, token)
@@ -834,7 +916,7 @@ export function useModelControls({
         // An abandoned pick (a newer one was made, or the user left the chat)
         // is not the user's current choice; its failure is not worth a toast.
         const abandoned =
-          isPickSuperseded(pickKey, pickToken) || (touchesPrimary && $activeSessionId.get() !== liveSessionId)
+          isPickSuperseded(pickKey, pickToken) || (inPrimary && $activeSessionId.get() !== liveSessionId)
 
         const { confirmedSameRoute, restored } = handleUnapplied(pickToken)
 
@@ -849,7 +931,17 @@ export function useModelControls({
         return false
       }
     },
-    [cacheOwnerConnectionId, cacheProfile, copy, queryClient, requestGateway, setupProfile, t, updateModelOptionsCache]
+    [
+      cacheOwnerConnectionId,
+      cacheProfile,
+      chatOnly,
+      copy,
+      queryClient,
+      requestGateway,
+      setupProfile,
+      t,
+      updateModelOptionsCache
+    ]
   )
 
   return { applySavedMainModel, followDefaultModel, refreshCurrentModel, selectModel }

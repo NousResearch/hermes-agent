@@ -8,8 +8,10 @@ gateway, and other sessions leave it unset and therefore bypass this guard.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import logging
+import os
 import re
 import tempfile
 from contextvars import ContextVar, Token
@@ -18,6 +20,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
+from hermes_constants import get_real_home, get_subprocess_home
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
@@ -41,9 +44,19 @@ class EditProposal:
 EditApprovalRequester = Callable[[EditProposal], bool]
 
 _EDIT_APPROVAL_REQUESTER: ContextVar[EditApprovalRequester | None] = ContextVar("ACP_EDIT_APPROVAL_REQUESTER", default=None)
+# Task id of the call being approved: a subagent has its parent's requester but its own working folder.
+_EDIT_TASK_ID: ContextVar[str] = ContextVar("ACP_EDIT_TASK_ID", default="default")
 _PERMISSION_REQUEST_IDS = count(1)
 
 SENSITIVE_AUTO_APPROVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
+# Folders below the user's home whose files run at login or at the next shell or git command.
+# Home-relative and lower case; a dotfile directly in the home counts without being listed.
+SENSITIVE_AUTO_APPROVE_HOME_DIRS = (
+    (".bashrc.d",), (".config", "autostart"), (".config", "systemd"), (".config", "environment.d"),
+    (".config", "plasma-workspace", "env"), (".config", "fish"), (".local", "share", "fish", "vendor_conf.d"),
+    (".config", "nushell"), (".config", "powershell"), (".config", "git"), (".local", "share", "systemd"),
+    ("library", "launchagents"), ("documents", "powershell"), ("documents", "windowspowershell"),
+)
 AUTO_APPROVE_ASK = "ask"
 AUTO_APPROVE_WORKSPACE = "workspace_session"
 AUTO_APPROVE_SESSION = "session"
@@ -72,12 +85,12 @@ def _read_text_if_exists(path: str) -> str | None:
     return None
 
 
-def _required_path(arguments: dict[str, Any]) -> str:
+def _required_path(arguments: dict[str, Any], task_id: str = "default") -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
     from terminal_backends.workspace_paths import _resolve_path_for_task
-    return str(_resolve_path_for_task(path))
+    return str(_resolve_path_for_task(path, task_id))
 
 
 def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -156,9 +169,33 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 
+def _homes() -> set[str]:
+    """The home of this process, of the OS account, and the one commands and file tools use as ``~``, each as
+    written and resolved: a candidate path comes both ways."""
+    homes = (os.path.expanduser("~"), get_real_home(), get_subprocess_home())
+    return {spelling for home in homes if home for spelling in (home, os.path.realpath(home))}
+
+
+def _is_home_startup_or_config_file(candidate: Path) -> bool:
+    """Whether *candidate* is a dotfile directly in the user's home (``.zshenv``, ``.gitconfig``) or lies in one
+    of the home folders above. Anchored to the home: the same names inside a project stay ordinary files."""
+    parts = tuple(part.lower() for part in candidate.parts)
+    for root in _homes():
+        base = tuple(part.lower() for part in Path(root).parts)
+        if parts[:len(base)] != base:
+            continue
+        rest = parts[len(base):]
+        if len(rest) == 1 and rest[0].startswith("."):
+            return True
+        if any(rest[:len(folder)] == folder for folder in SENSITIVE_AUTO_APPROVE_HOME_DIRS):
+            return True
+    return False
+
+
 def _path_is_sensitive(candidate: Path) -> bool:
     lowered = {part.lower() for part in candidate.parts}
-    return bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+    return (bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+            or _is_home_startup_or_config_file(candidate))
 
 
 def _is_sensitive_auto_approve_path(path: str) -> bool:
@@ -175,6 +212,40 @@ def _is_sensitive_auto_approve_path(path: str) -> bool:
         return _path_is_sensitive(expanded.resolve(strict=False))
     except (OSError, RuntimeError):
         return True
+
+
+def _names_on_the_way(path: Path) -> set[Path]:
+    """Every path that names the file *path* opens, collected by following one link at a time.
+
+    ``~/.config/fish`` linked into a dotfiles checkout still reads as that home folder, also when the way there
+    leads through another link. As on the system, ``..`` leaves the folder reached so far, with all its names."""
+    way: list[tuple[Path, set[Path]]] = []  # each folder the walk is in: its real path and all its names, that path included
+    links = count(1)
+
+    def walk(step: Path) -> None:
+        if step.anchor or not way:  # realpath: "/" for "//", and this process's folder for a path without a root
+            root = Path(os.path.realpath(step.anchor))
+            way[:] = [(root, {root})]
+        for part in step.relative_to(step.anchor).parts:
+            if part == "..":
+                del way[max(1, len(way) - 1):]
+                continue
+            real, names = way[-1][0] / part, {name / part for name in way[-1][1]}
+            try:
+                target = os.readlink(real)
+            except (OSError, ValueError):  # not a link, or not on this computer; ValueError: a OneDrive placeholder on Windows
+                way.append((real, names))
+                continue
+            # The system gives up after 40 links too. Links back to their own folder can double the names each time.
+            if next(links) > 40 or len(names) > 1000:
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+            if os.name == "nt":
+                target = target.replace("\\\\?\\UNC\\", "\\\\", 1).removeprefix("\\\\?\\")
+            walk(Path(target))
+            way[-1][1].update(names)
+
+    walk(path)
+    return way[-1][1]
 
 
 def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
@@ -201,8 +272,22 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
         return False
     # Builders canonicalize the target (symlinks followed), so a literal ``.git``
     # link to an innocuously named directory survives only in the raw arguments.
-    # Lexical only: a relative literal has no trustworthy base here.
-    if any(_path_is_sensitive(Path(p).expanduser()) for p in _literal_paths(proposal)):
+    # A relative literal gets the folder the call itself writes from; this check can only add a prompt.
+    literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
+    literal += [Path(home + p[1:]) for p in _literal_paths(proposal) if p.startswith("~/") for home in _homes()]
+    # Resolved only for a relative one: on a remote backend finding the base can open its connection. A remote
+    # "/srv/x" has no drive, so on Windows it is not "absolute"; a local one takes the drive of the base there.
+    task_id = _EDIT_TASK_ID.get()
+    from agent.display import edit_runs_on_local_backend
+    local = edit_runs_on_local_backend(proposal.arguments, task_id)
+    full = all(p.is_absolute() or (p.root and not local) for p in literal)
+    base = Path() if full else Path(_required_path({"path": "."}, task_id))
+    # On Windows the proposal's paths still have their links, and "/c/x" is already "C:\x" as the file tools open it.
+    walked = [*(base / p for p in literal), *(Path(p).expanduser() for p in paths)]
+    try:
+        if any(_path_is_sensitive(name) for name in (*literal, *(n for p in walked for n in _names_on_the_way(p)))):
+            return False
+    except OSError:  # links that never end, or too many names to check
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]
     if policy == AUTO_APPROVE_SESSION:
@@ -237,11 +322,14 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
         return _denied(f"Edit approval denied: could not prepare diff ({exc})")
     if proposal is None:
         return None
+    task = _EDIT_TASK_ID.set(task_id)
     try:
         approved = bool(requester(proposal))
     except Exception as exc:
         logger.warning("ACP edit approval requester failed: %s", exc)
         approved = False
+    finally:
+        _EDIT_TASK_ID.reset(task)
     return None if approved else _denied("Edit approval denied by ACP client; file was not modified.")
 
 
@@ -265,7 +353,12 @@ def make_acp_edit_approval_requester(
     timeout: float | None = None, auto_approve_getter: Callable[[], tuple[str, str | None]] | None = None,
     send_update: Callable[[object], None] | None = None,
 ) -> EditApprovalRequester:
-    """Return a sync requester that bridges edit proposals to ACP permissions."""
+    """Return a sync requester that bridges edit proposals to ACP permissions.
+
+    Nothing in this release calls it. Editor processes started on v0.21.6, v0.21.7, v0.22.0 or v0.22.2
+    outlive ``hermes update`` and import it from this file on their first turn. When the import fails they
+    bind no requester and run every edit without asking. Keep it, name and parameters, while
+    ``hermes_agent/compat/required_names.py`` supports those releases."""
 
     def _requester(proposal: EditProposal) -> bool:
         from acp.schema import PermissionOption

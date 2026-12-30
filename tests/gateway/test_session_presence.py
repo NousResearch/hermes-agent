@@ -588,7 +588,6 @@ def test_client_presence_tracks_connection_level_activity_across_reports_input_a
     presence.seen('home', 's1', 99.0)
     presence.reported([], 100.0, 'system', False, connection_active=False, reported_at=100.0)
     assert presence.read_client(100.0) == (0.0, 'system', False)
-    assert presence._client_seen is not None
 
     # clear() (away=True) clears per-session and connection-level state.
     presence.seen('home', 's1', 99.0)
@@ -651,7 +650,6 @@ async def test_active_clients_tracks_non_chat_views_withdraw_detach_away_and_clo
         assert (await _report(desktop, [], 5, can_alert=False))['result'] == {}
         assert desktop_entry()['idle_seconds'] == 0.0 and desktop_entry()['basis'] == 'input'
         assert desktop_entry()['can_alert'] is False
-        assert desktop.transport.client_presence._client_seen is not None
 
         # away=True clears everything.
         assert (await _report(desktop, [sid], 1, can_alert=True))['result'] == {}

@@ -4,10 +4,14 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import cli as cli_module
 from agent.i18n import t
+from approval.schedule_card import DISMISSED_BY_INPUT
 from cli import HermesCLI
 from hermes_cli.cli_modal_mixin import ClarifyLine
+from tests.waiting import wait_until
 
 
 class _FakeBuffer:
@@ -95,6 +99,213 @@ class TestCliApprovalUi:
         cli._approval_state["response_queue"].put("deny")
         thread.join(timeout=2)
         assert result["value"] == "deny"
+
+    def test_schedule_card_shows_the_job_not_the_synthetic_command(self):
+        """kind=schedule draws a schedule card whose body is the description; command cards are unchanged."""
+        import shutil as _shutil
+
+        synthetic = "<cronjob_manage> (schedule a new job)"
+        description = 'Schedule "water" (every 2h, first run 10:00 AM PST, forever): remind me to drink water'
+
+        def _render(**kw):
+            cli = _make_cli_stub()
+            thread = threading.Thread(
+                target=cli._approval_callback, args=(synthetic + " " * 80, description), kwargs=kw, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 40))):
+                rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+            return rendered
+
+        schedule = _render(kind="schedule")
+        assert t("cli.tui.approval_title_schedule") in schedule
+        assert synthetic not in schedule and t("cli.tui.approval_view") not in schedule
+        assert "remind me to drink water" in schedule
+        for key in ("approval_schedule_once", "approval_schedule_session", "approval_schedule_always",
+                    "approval_deny"):
+            assert t(f"cli.tui.{key}") in schedule
+
+        edit = _render(kind="schedule_edit", allow_session=False, allow_permanent=False)
+        assert t("cli.tui.approval_title_schedule_edit") in edit and synthetic not in edit
+        assert t("cli.tui.approval_schedule_session") not in edit
+
+        command = _render()
+        assert t("cli.tui.approval_title") in command and synthetic in command
+        assert t("cli.tui.approval_once") in command and t("cli.tui.approval_view") in command
+
+    def test_a_cut_schedule_card_printed_the_job_above(self):
+        """A short pane cuts even a one-line job; whenever the panel says "full job printed above", the
+        whole job really went to scrollback first (100x18, a 380-char job on one line)."""
+        import shutil as _shutil
+
+        job = 'Schedule "trip" (once at 09:00): ' + "pack the bags and check the train times " * 9
+        assert len(job) >= 380 and "\n" not in job
+        printed = []
+        cli = _make_cli_stub()
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 18))), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", job),
+                                      kwargs={"kind": "schedule"}, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert t("cli.tui.approval_schedule_truncated") in rendered
+        assert any(job in line for line in printed), printed
+
+    def test_a_batched_card_that_fits_shows_its_jobs_once_and_a_deny_says_jobs(self):
+        """Live CLI run on 8c316c53: a three-job card (over 4 lines) was printed above the panel and again
+        inside it, and its deny summary said "the job was not created". Shown once; the summary is plural."""
+        import shutil as _shutil
+
+        rows = [{"index": i, "name": n, "summary": f'"{n}" (once, Wed Dec 23 0{i}:00 PST): remind the user.'}
+                for i, n in enumerate(("Taxi", "Check-in", "Pack"), 1)]
+        description = "\n".join(["Schedule these 3 jobs:", *(f"{r['index']}. {r['summary']}" for r in rows),
+                                 'Why: you said "flying Thursday"'])
+        printed, summaries = [], []
+        cli = _make_cli_stub()
+        cli._persist_prompt_summary = lambda *a: summaries.append(a)
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((200, 50))), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", description),
+                                      kwargs={"kind": "schedule", "jobs": rows}, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert "Check-in" in rendered and not any("Check-in" in line for line in printed), printed
+        assert summaries and summaries[-1][-1] == t("cli.approval.schedule_outcome_deny_batch"), summaries
+
+    def test_a_resize_never_claims_an_unprinted_job_was_printed_above(self):
+        """The job fit when the card opened (so nothing went to scrollback); a later shrink cuts it,
+        and the panel must not say "full job printed above" (PR #158289 review)."""
+        import shutil as _shutil
+
+        job = 'Schedule "trip" (once at 09:00): ' + "pack the bags and check the train times " * 9
+        printed = []
+        cli = _make_cli_stub()
+        size = {"value": _shutil.os.terminal_size((100, 40))}
+        with patch("cli.shutil.get_terminal_size", side_effect=lambda *a, **k: size["value"]), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", job),
+                                      kwargs={"kind": "schedule"}, daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            size["value"] = _shutil.os.terminal_size((100, 18))
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert not any(job in line for line in printed), printed
+        assert t("cli.tui.approval_schedule_truncated") not in rendered
+        assert t("cli.approval.schedule_truncated_enlarge") in rendered
+
+    def test_nine_long_jobs_keep_every_checkbox_on_a_24_row_terminal(self):
+        """greptile on e1e6ee1f: each row was the job's full summary, so a 24-row panel cut the later
+        checkboxes and the user toggled them blind. Rows are short names; the full text follows them."""
+        import shutil as _shutil
+
+        jobs = [{"index": i, "name": f"job {i}", "summary": f'"job {i}" (daily 0{i}:00): ' + "long text " * 20}
+                for i in range(1, 10)]
+        description = "\n".join(["Schedule these 9 jobs:", *(f"{j['index']}. {j['summary']}" for j in jobs)])
+        cli = _make_cli_stub()
+        thread = threading.Thread(target=cli._approval_callback, args=("<cronjob_manage>", description),
+                                  kwargs={"kind": "schedule", "jobs": jobs}, daemon=True)
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 24))), \
+                patch("cli._cprint"):
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert all(f"[x] {i}. job {i}" in rendered for i in range(1, 10)), rendered
+
+    def test_the_card_kinds_import_on_every_supported_python(self):
+        """greptile P1 on e1e6ee1f: a MappingProxyType dataclass default is unhashable, and Python 3.11's
+        dataclass refuses it at import, so the classic CLI failed to start."""
+        import dataclasses
+        from types import MappingProxyType
+        from hermes_cli.cli_approval_kinds import _CARDS
+        for card in _CARDS.values():  # 3.11 refuses a dict or mappingproxy default ("use default_factory")
+            for f in dataclasses.fields(card):
+                assert not isinstance(f.default, (dict, list, set, MappingProxyType)), f.name
+
+    def test_batched_schedule_card_toggles_jobs_and_returns_the_kept_ones(self):
+        """Number keys toggle jobs ([x]/[ ]); the approve answer carries ``include``; none kept = deny."""
+        import shutil as _shutil
+
+        jobs = [{"index": 1, "name": "water", "summary": '"water" (every 2h): drink water'},
+                {"index": 2, "name": "walk", "summary": '"walk" (daily 18:00): go for a walk'},
+                {"index": 3, "name": "read", "summary": '"read" (daily 21:00): read a chapter'}]
+        description = "\n".join(["Schedule these 3 jobs (uncheck any you don't want):",
+                                 *(f"{j['index']}. {j['summary']}" for j in jobs), "You asked for reminders."])
+        event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
+
+        summaries = []
+
+        def _answer(toggles, choice="once"):
+            cli = _make_cli_stub()
+            cli._persist_prompt_summary = lambda *a: summaries.append(a[-1])
+            out = {}
+            thread = threading.Thread(
+                target=lambda: out.update(value=cli._approval_callback(
+                    "<cronjob_manage>", description, kind="schedule", jobs=jobs)), daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            for idx in toggles:
+                cli._tui_make_approval_number_handler(idx)(event)
+            with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((100, 40))):
+                rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            cli._approval_state["response_queue"].put(choice)
+            thread.join(timeout=2)
+            return out["value"], rendered
+
+        value, rendered = _answer([1])  # key "2" drops the walk
+        assert value == "once" and value.include == [1, 3]
+        # The summary says what was answered (how many were selected), never that a job was saved.
+        assert summaries[-1].startswith(t("cli.approval.outcome_once")) and "2/3" in summaries[-1], summaries
+        assert "[x] 1. water" in rendered and "[ ] 2. walk" in rendered and "[x] 3. read" in rendered
+        assert rendered.count('"walk" (daily 18:00)') == 1  # the description's own list is not repeated
+        # A card listing several jobs is titled for several, not "Schedule this job?" over "Schedule these 3 jobs".
+        assert t("cli.tui.approval_title_schedule_batch") in rendered
+        assert t("cli.tui.approval_title_schedule") not in rendered
+
+        value, _ = _answer([])
+        assert value == "once" and value.include == [1, 2, 3]
+
+        value, rendered = _answer([0, 1, 2])
+        assert value == "deny" and getattr(value, "include", None) is None
+        assert t("cli.approval.jobs_none_kept") in rendered
+
+        value, _ = _answer([1], choice="deny")
+        assert value == "deny" and getattr(value, "include", None) is None
+        assert summaries[-1] == t("cli.approval.schedule_outcome_deny_batch")
+
+    def test_a_card_with_more_jobs_than_digits_pages_so_every_job_can_be_dropped(self):
+        """Digits 1-9 toggle the jobs of the page shown and 0 turns the page: job 11 of 12 can be dropped
+        (the keys used to reach only jobs 1-10)."""
+        jobs = [{"index": i, "name": f"job{i}", "summary": f'"job{i}" (daily): step {i}'} for i in range(1, 13)]
+        description = "\n".join(["Schedule these 12 jobs:", *(f"{j['index']}. {j['summary']}" for j in jobs)])
+        event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
+        cli = _make_cli_stub()
+        out = {}
+        thread = threading.Thread(target=lambda: out.update(value=cli._approval_callback(
+            "<cronjob_manage>", description, kind="schedule", jobs=jobs)), daemon=True)
+        thread.start()
+        wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+        from hermes_cli.cli_approval_kinds import jobs_page
+        state = cli._approval_state
+        size = state.get("page_size", 9)  # the panel sizes its page to the rows it can draw
+        while 11 not in [j.index for j in jobs_page(state["jobs"], state.get("page", 0), size)]:
+            cli._tui_make_approval_number_handler(9)(event)  # "0": the next page
+        shown = [j.index for j in jobs_page(state["jobs"], state["page"], size)]
+        cli._tui_make_approval_number_handler(shown.index(11))(event)  # job 11's digit on that page
+        cli._approval_state["response_queue"].put("once")
+        thread.join(timeout=2)
+        assert out["value"] == "once" and out["value"].include == [i for i in range(1, 13) if i != 11]
 
     def test_session_less_gate_offers_only_once_and_deny(self):
         """A gate that re-asks every time must not advertise a session scope.
@@ -365,52 +576,6 @@ class TestApprovalCallbackThreadLocalWiring:
         finally:
             set_approval_callback(None)
 
-    def test_child_thread_registration_is_visible_and_cleared_in_finally(self):
-        """The fix pattern: register INSIDE the worker thread, clear in finally.
-
-        This is exactly what cli.py's run_agent() closure does. If this test
-        fails, the CLI approval prompt freeze (#13617) has regressed.
-        """
-        from tools.terminal_tool import (
-            set_approval_callback,
-            set_sudo_password_callback,
-            _get_approval_callback,
-            _get_sudo_password_callback,
-        )
-
-        def approval_cb(_cmd, _desc):
-            return "once"
-
-        def sudo_cb():
-            return "hunter2"
-
-        seen = {}
-
-        def _worker():
-            # Mimic cli.py's run_agent() thread target.
-            set_approval_callback(approval_cb)
-            set_sudo_password_callback(sudo_cb)
-            try:
-                seen["approval"] = _get_approval_callback()
-                seen["sudo"] = _get_sudo_password_callback()
-            finally:
-                set_approval_callback(None)
-                set_sudo_password_callback(None)
-                seen["approval_after"] = _get_approval_callback()
-                seen["sudo_after"] = _get_sudo_password_callback()
-
-        t = threading.Thread(target=_worker, daemon=True)
-        t.start()
-        t.join(timeout=2)
-
-        assert seen["approval"] is approval_cb
-        assert seen["sudo"] is sudo_cb
-        # Finally block must clear both slots — otherwise a reused thread
-        # would hold a stale reference to a disposed CLI instance.
-        assert seen["approval_after"] is None
-        assert seen["sudo_after"] is None
-
-
 class TestPersistPromptSummary:
     """display.persist_prompts — one-line scrollback record of resolved modals."""
 
@@ -543,23 +708,42 @@ class TestClearOverlaysForInterrupt:
         assert cli._clarify_state is None
         assert clarify_q.get_nowait() is None
 
-    def test_interrupt_unblocks_thread_blocked_on_approval(self):
-        """End-to-end: a worker blocked on the approval queue unblocks when the
-        interrupt helper drains it."""
-        cli = self._make_cli()
-        approval_q = queue.Queue()
-        cli._approval_state = {"response_queue": approval_q}
-        result = {}
 
-        def _worker():
-            result["value"] = approval_q.get(timeout=2)
-
-        t = threading.Thread(target=_worker, daemon=True)
-        t.start()
-        time.sleep(0.05)
-        cli._clear_active_overlays_for_interrupt()
-        t.join(timeout=2)
-
-        assert not t.is_alive(), "worker thread never unblocked"
-        assert result["value"] == "deny"
-
+@pytest.mark.parametrize("choices, typed, optional, dismissed", [
+    (["once", "session", "always", "deny"], "actually, what about Friday?", False, True),  # an older gateway's suggestion
+    (["once", "session", "always", "deny"], "", True, False),       # nothing typed: Enter answers as before
+    (["once", "deny"], "actually, what about Friday?", False, False),  # a job that acts outward: required
+    (["once", "deny"], "actually, what about Friday?", True, True),  # an offered job that can: still optional
+])
+def test_typing_a_message_dismisses_a_job_suggestion_and_sends_it(choices, typed, optional, dismissed):
+    """Classic CLI: a job suggestion's panel is optional. A typed message dismisses it (nothing saved; a
+    digit goes into the message) and Enter then sends the message as usual; a required card keeps Enter =
+    answer and its digit keys."""
+    from prompt_toolkit.buffer import Buffer
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._connection_state = cli._sudo_state = cli._secret_state = None
+    answers = queue.Queue()
+    cli._approval_state = {"kind": "schedule", "choices": choices, "selected": 0, "response_queue": answers,
+                           "optional": optional, "command": "<cronjob_manage>", "description": "Schedule \"Pack\""}
+    buf = Buffer()
+    buf.text, buf.cursor_position = typed, len(typed)
+    later = []  # what runs once the key's handler, which sends the message, is done
+    loop = SimpleNamespace(call_soon=lambda fn, *args: later.append(lambda: fn(*args)))
+    event = SimpleNamespace(app=SimpleNamespace(current_buffer=buf, invalidate=MagicMock(), loop=loop))
+    if typed:
+        cli._tui_make_approval_number_handler(1)(event)  # the key "2"
+        assert (buf.text.endswith("2") and cli._approval_state is not None) is dismissed
+        buf.text = typed
+        cli._approval_state = cli._approval_state or {"kind": "schedule", "choices": choices, "selected": 0,
+                                                      "response_queue": answers, "optional": optional}
+        while not answers.empty():
+            answers.get_nowait()
+    handled = cli._tui_enter_overlay(event)
+    # The message goes out first: a gateway session's owner withdraws the card on it, before our answer.
+    assert handled is not dismissed and answers.empty() is dismissed
+    for run in later:
+        run()
+    answer = answers.get_nowait()
+    assert answer == ("cancelled" if dismissed else "once")  # never "deny": nobody declined
+    assert not dismissed or answer.cause == DISMISSED_BY_INPUT
+    assert cli._approval_state is None and buf.text == typed  # the message is still there to be sent

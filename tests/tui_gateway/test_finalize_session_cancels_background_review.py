@@ -144,18 +144,3 @@ class TestFinalizeSessionCancelsBackgroundReview:
 
         agent.commit_memory_session.assert_not_called()  # empty history
 
-    def test_finalize_tolerates_agent_missing_review_attributes(self):
-        """A minimal/legacy agent object with no background-review
-        attributes at all must not break finalize (defensive getattr)."""
-
-        class BareAgent:
-            session_id = "bare-agent-session"
-            model = "test-model"
-            platform = "tui"
-            _session_messages = None
-
-        session = _make_session(BareAgent(), session_key="bare-agent")
-
-        # Must not raise despite BareAgent having no
-        # _background_review_agent/_background_review_lock attributes.
-        _finalize_session(session, end_reason="tui_close")

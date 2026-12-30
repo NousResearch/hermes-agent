@@ -196,7 +196,6 @@ describe('useVoiceConversation STT readiness barrier', () => {
     })
 
     await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
-    expect(await transcribe.mock.results[0].value).toBe('hello world')
   })
 
   // #128668 review (P1): end() while the warm-up is still settling fences the

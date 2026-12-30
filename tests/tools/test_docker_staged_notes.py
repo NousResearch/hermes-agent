@@ -83,10 +83,10 @@ def test_exec_stdout(backend):
     assert ('read_file' in meta['warning']) == (backend != 'session')
 
 
-def test_hook_preview(backend, tmp_path):
+def test_hook_preview(backend):
     from agent.hook_output_spill import spill_if_oversized
     text = spill_if_oversized('start' + 'x' * 20000, config={'enabled': True, 'max_chars': 100, 'preview_head': 20})
-    assert 'start' in text and (str(tmp_path) in text) == (backend != 'session')
+    assert 'start' in text and ('cache/spillover/' in text) == (backend != 'session')
 
 
 def test_elements(backend):

@@ -1,4 +1,5 @@
 import { arReportExport } from './ar_report_export'
+import { arVersionHistory } from './ar_version_history'
 import type { TranslationOverrides } from './define-locale'
 
 export const arArtifacts = {
@@ -83,6 +84,7 @@ export const arArtifacts = {
     largeBody: (label, size) => `حجم ${label} هو ${size}. قد يستغرق تحميل الملفات الكبيرة لحظة.`,
     previewAnyway: 'معاينة على أي حال',
     truncated: 'تم اقتطاع المعاينة عند الحد الأقصى للحجم.',
+    notUtf8: 'هذا الملف ليس بترميز UTF-8، لذا لا يمكن عرض بعض الأحرف وهو هنا للقراءة فقط.',
     noInlineTitle: 'لا توجد معاينة مضمّنة',
     noInlineBody: mimeType => `${mimeType || 'هذا النوع من الملفات'} لا يزال بالإمكان إرفاقه كسياق.`,
     edit: 'تحرير',
@@ -169,6 +171,7 @@ export const arArtifacts = {
       vaultLoadFailed: 'تعذّر تحميل بيانات الدخول المحفوظة',
       vaultPageNotReady: 'لا تزال الصفحة قيد التحميل. أعد المحاولة عند اكتمالها.'
     },
-    reportExport: arReportExport
+    reportExport: arReportExport,
+    versionHistory: arVersionHistory
   }
 } satisfies Pick<TranslationOverrides, 'artifacts' | 'artifactCard' | 'artifactPreview' | 'preview'>

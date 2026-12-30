@@ -307,9 +307,12 @@ def test_list_row_is_the_picker_columns_of_the_row(backend, scope_a):
     # CONTRACT: the picker columns read what the full row reads, hidden and ended rows included; a missing row reads None.
     assert store_a.sessions.list_row(sid) == SessionListRow(
         session_id=sid, source="telegram", title="Picker", started_at=row.started_at, ended_at=row.ended_at,
-        message_count=2, model="m1", hidden=True, archived=False,
+        end_reason="cli_close", parent_session_id=None, message_count=2, model="m1", hidden=True, archived=False,
     )
     assert store_a.sessions.list_row(SessionId("lr-missing")) is None
+    # CONTRACT: a child row reads its parent; the Bot Chat check walks lineage only from a row that has one.
+    store_a.sessions.create(_new("lr-child", parent_session_id=sid))
+    assert store_a.sessions.list_row(SessionId("lr-child")).parent_session_id == sid
 
 
 # ── the live listing ──────────────────────────────────────────────────────────
@@ -385,6 +388,7 @@ def test_roster_reads_the_canonical_chat_its_tip_and_the_freshest_worker(backend
     canonical = roster.canonical_session
     # CONTRACT: the canonical Bot Chat is read through its compression tip: the tip's title and counters, the root's title, the tip's latest dialogue line cut at 80 characters.
     assert (canonical.id, canonical.resolved_id, canonical.title, canonical.root_title) == ("ro-bot", "ro-bot-tip", "Tip title", CANONICAL_BOT_CHAT_TITLE)
+    assert canonical.earlier_ids == ()
     assert canonical.preview == " ".join(long_line.split())[:80] + "..." and canonical.message_count == 3
     # CONTRACT: the freshest visible worker, any owner.
     assert (roster.worker_session.id, roster.worker_session.source, roster.worker_session.title) == ("ro-worker", "tool", "Job")

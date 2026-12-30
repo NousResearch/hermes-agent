@@ -26,8 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent.conversation_compression as cc
-from agent.conversation_compression import (
+import agent.compaction.conversation_compression as cc
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     run_compress_context_with_progress_timeout,
 )
@@ -112,16 +112,6 @@ class TestF1CommitOverrunWhileHung:
             executor.shutdown(wait=True)
         assert done["result"] == (compressed, "committed-late")
         _drain_admission_slots()
-
-    def test_commit_in_flight_marker_is_lock_free(self):
-        fence = CompressionCommitFence()
-        assert fence.commit_in_flight is False
-        assert fence.begin_commit()
-        # The fence lock is HELD here; the marker must still be readable.
-        assert fence.commit_in_flight is True
-        fence.finish_commit()
-        assert fence.commit_in_flight is False
-
 
 class _KIOnFirstResultFuture:
     """Future proxy raising on the host's first result() call."""
@@ -225,7 +215,7 @@ class TestF2HostUnwindRevokesAdmission:
 class TestF4CooldownClearOrdering:
     def test_cancelled_attempt_cannot_clear_failure_cooldown(self):
         """Fence check ordered BEFORE cooldown-clear (review F4 ordering)."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         class _FakeCompressor:
             _summary_failure_cooldown_until = 12345.0

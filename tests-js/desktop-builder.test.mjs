@@ -288,35 +288,6 @@ test('a renderer built under different VITE_*/NODE_ENV settings is never reused 
   }
 }, 90000)
 
-test('the mid-compile guard ignores the build clock but still fails on a real provenance change', async () => {
-  const { buildDesktop } = await import('../scripts/build/desktop.mjs')
-  const { buildInputs, recordProduct } = await import('../scripts/build/freshness.mjs')
-  const input = fixture()
-  await buildDesktop(input)
-  const stamp = readFileSync(input.stamp, 'utf8')
-  // write-build-stamp.mjs rewrites `builtAt` on EVERY build (build.mjs step 20), so a
-  // second build racing the first must not be killed by its own input changing.
-  // This is the mid-compile guard only; productCurrent is covered by the restamp
-  // tests below.
-  const clockMoved = { ...JSON.parse(stamp), builtAt: '2027-01-01T00:00:00.000Z' }
-  expect(clockMoved).not.toEqual(JSON.parse(stamp))
-  put(input.stamp, JSON.stringify(clockMoved))
-  const paths = { icons: join(input.icons, 'apps/desktop/public'), stamp: input.stamp, nativeDeps: input.nativeDeps }
-  // The mid-compile guard compares the prepared inputs, and the clock is not one:
-  // re-recording with a restamped clock must NOT throw, or the racing build dies
-  // again on a change the build machinery made.
-  const inputs = buildInputs(input.source, 'desktop', paths)
-  expect(() => recordProduct({ source: input.source, product: 'desktop', out: input.out, inputs })).not.toThrow()
-  // A real provenance change, by contrast, is a genuine mid-compile change: the
-  // compiler captured inputs BEFORE the stamp moved, so the guard must fire.
-  for (const field of [{ commit: 'd'.repeat(40) }, { payload: 'store' }, { tag: 'v9.9.9' }]) {
-    put(input.stamp, JSON.stringify({ ...JSON.parse(stamp), ...field }))
-    expect(() => recordProduct({ source: input.source, product: 'desktop', out: input.out, inputs }))
-      .toThrow(/inputs changed/)
-  }
-  put(input.stamp, stamp)
-}, 60000)
-
 test('a desktop build that another build restamps mid-compile still publishes, and the clock-only rewrite is not what kills it', async () => {
   const { buildDesktop } = await import('../scripts/build/desktop.mjs')
   const input = fixture()

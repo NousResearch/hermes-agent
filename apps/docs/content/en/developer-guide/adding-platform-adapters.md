@@ -4,6 +4,11 @@ sidebar_position: 9
 
 # Adding a Platform Adapter
 
+:::caution[Legacy native API]
+`ctx.register_platform` is deprecated for new Python plugins. Use `plugin.platform(...)` with [`Platform` and `PlatformAdapter`](./plugins/sdk/platform.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API. The built-in path for core contributors is unchanged.
+:::
+
 This guide covers adding a new messaging platform to the Hermes gateway. A platform adapter connects Hermes to an external messaging service (Telegram, Discord, WeCom, etc.) so users can interact with the agent through that service.
 
 :::tip
@@ -1027,6 +1032,14 @@ async def _handle_callback(self, request):
 
 For platforms with tight response deadlines (e.g., WeCom's 5-second limit), always acknowledge immediately and deliver the agent's reply proactively via API later. Agent sessions run 3–30 minutes — inline replies within a callback response window are not feasible.
 
+### Native Streams That Can Only Grow
+
+An adapter with `SUPPORTS_NATIVE_STREAMING` gets every frame through `send_stream_frame()`. If the platform refuses a
+frame that does not start with the previous one (QQ private chats), also set the class attribute
+`NATIVE_STREAM_PREFIX_STABLE = True`. Frames then carry no cursor, no tool lines and no temporary closing code fence,
+and the final frame keeps the text shown before the last tool call. A final that does not continue the shown text is
+sent as its own message after the bubble was closed. The default is `False`.
+
 ### Inbound Deduplication
 
 Platforms redeliver: websocket resumes replay recent events, webhooks retry, and an unacknowledged poll batch comes back. Drop repeats with the shared helper, keyed on the platform's message ID:
@@ -1041,6 +1054,18 @@ if self._dedup.is_duplicate(msg_id):  # in the inbound handler
 ```
 
 When the gateway's reconnect watcher replaces a failed adapter with a new instance, it copies every `MessageDeduplicator` attribute's live IDs from the old instance to the new one, so a replay right after the reconnect is still dropped. A cache kept in another structure (a plain dict or set) starts empty on the new instance.
+
+### Platforms That Only Take Replies
+
+Some platforms refuse a bot's message until the contact has written again. If nothing of a send was accepted for that
+reason, start `SendResult.error` (and the `error` of a standalone sender's result) with
+`gateway.delivery_ledger.PEER_WAIT_ERROR`. Nothing else is needed: Hermes then neither retries nor resends as plain text.
+Do not use it once part of the message was accepted.
+
+Then call `await self.redeliver_after_peer_wrote(chat_id, text)` once for each accepted inbound message. Hermes keeps
+the text of a final reply or cron report for up to 24 hours and sends it once, marked as delayed, when that contact
+writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
+are not kept.
 
 ### Token Locks
 

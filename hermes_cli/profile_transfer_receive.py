@@ -265,13 +265,18 @@ def publish_new(staging: Path, profile_dir: Path, exists_error: Callable[[], Exc
 def _own_chats(staged: Path, source: str, canon: str) -> None:
     """Stamp the copied chats with the agent's new name: a chat stays resumable only by the profile
     its ``profile_name`` names (or none), and the copy still names its source profile. The same rekey
-    ``hermes profile rename`` runs, on the staged copy's own store, which nothing serves yet."""
+    ``hermes profile rename`` runs, on the staged copy's own store, which nothing serves yet.
+
+    Routing already under the new name's namespace is another source agent's (a multiplexed gateway
+    records every agent it serves in one store: copying ``default`` as ``main`` finds the source's
+    own ``main`` there); it is dropped first, never mistaken for a collision with this agent."""
     from persistence_assembly import open_persistence, profile_scope, store_exists
     scope = profile_scope(home=staged)
     if source == canon or not store_exists(scope):
         return
     store = open_persistence(scope)
     try:
+        store.profile_identity.purge_profile(canon, routes_only=True)
         store.profile_identity.rekey_profile(source, canon)
     finally:
         store.close()
@@ -299,26 +304,51 @@ def _restore_cache_media(held: list[tuple[Path, str]], staged: Path) -> None:
         source.rename(target)
 
 
+def _windows_file_pairs(staged_dir: Path, old_dir: str, new_dir: Path) -> dict[str, str]:
+    """``{<old_dir>\\a\\b.png: <new_dir>/a/b.png}`` for every file under *staged_dir*."""
+    if not staged_dir.is_dir() or staged_dir.is_symlink():
+        return {}
+    pairs: dict[str, str] = {}
+    for path in staged_dir.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            parts = path.relative_to(staged_dir).parts
+            pairs["\\".join((old_dir, *parts))] = str(new_dir.joinpath(*parts))
+    return pairs
+
+
 def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
-    """Point the copied chats' media paths (``@image:<old home>/images/...`` and the other
-    :func:`~hermes_cli.profile_transfer.media_dirs`) at the profile's new home, *published*. Only
-    paths under a media directory of a home the sender listed change; the media came with it."""
+    """Point what the copied store says about the sender's home at the profile's new home,
+    *published*: its chats' media paths (``@image:<old home>/images/...`` and the other
+    :func:`~hermes_cli.profile_transfer.media_dirs`; only paths under a media directory of a home
+    the sender listed change, the media came with it) in every stored copy of a message, and the
+    home its frozen config credentials were stamped by, so a resumed chat runs there."""
     from persistence_assembly import open_persistence, profile_scope, store_exists
 
     from hermes_cli.profile_transfer import media_dirs
     scope = profile_scope(home=staged)
     if not homes or not store_exists(scope):
         return
+    # The home as the cloud machine will resolve it (``profile_scope`` resolves symlinks): a frozen
+    # credential reference naming the unresolved path is refused there.
+    published = published.parent.resolve() / published.name
     pairs: dict[str, str] = {}
     for home in homes:
         base = str(home).rstrip("/\\")
         for rel in media_dirs():
             for sep in ("/", "\\"):
                 pairs[f"{base}{sep}{rel.replace('/', sep)}{sep}"] = f"{published / rel}{os.sep}"
+            if "\\" in base:
+                # A Windows home written with ``/`` (bare, or in a ``file:///C:/...`` URI) moves by its
+                # directory. Written with ``\\``, each file the transfer brought is named whole: the
+                # new home separates with ``/`` all along, and where a path ends in free text (a space
+                # in a folder name, the next path) is only known from the files themselves.
+                forward = f"{base.replace(chr(92), '/')}/{rel}/"
+                pairs[forward] = pairs[f"/{forward}"] = f"{published / rel}{os.sep}"
+                pairs.update(_windows_file_pairs(staged / rel, f"{base}\\{rel.replace('/', chr(92))}", published / rel))
     # The staged copy's own store, which nothing serves yet (published only after this).
     store = open_persistence(scope)
     try:
-        store.profile_identity.rehome_paths(pairs)
+        store.profile_identity.rehome_paths(pairs, {str(home): str(published) for home in homes})
     finally:
         store.close()
 

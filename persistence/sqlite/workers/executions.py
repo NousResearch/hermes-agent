@@ -205,9 +205,13 @@ class SQLiteWorkerExecutionRepository:
             generation=ExecutionGeneration(child['generation'])))
 
     def persist_operation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, operation: str, payload: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
+        from ._receipt import wire_result
         try:
-            return self._persist(operation, payload, epoch=epoch, execution_id=execution_id, session_id=session_id,  # type: ignore[no-any-return]
-                                 generation=generation, sequence=sequence)
+            # The worker wire's reply: a long annotation list travels as pages (``receipt.annotations``),
+            # never inline, so the frame never grows with the batch. Typed in-process verbs get it whole.
+            return wire_result(self._persist(operation, payload, epoch=epoch, execution_id=execution_id,  # type: ignore[no-any-return]
+                                             session_id=session_id, generation=generation, sequence=sequence),
+                               operation)
         except RuntimeError as exc:
             # The publication body's precondition refusals are plain RuntimeErrors; its typed refusals subclass it.
             if operation != 'compression.publish' or type(exc) is not RuntimeError:
@@ -271,6 +275,8 @@ class SQLiteWorkerExecutionRepository:
 
     def touch_session_activity(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, activity: WorkerActivity) -> None:
         payload = {'ts': activity.ts, 'description': activity.description, 'provenance': activity.provenance}
+        if activity.turn_started_at is not None:
+            payload['turn_started_at'] = activity.turn_started_at
         self._value('session.activity', payload, epoch, execution_id, session_id, generation, sequence)
 
     def clear_session_activity(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> None:
@@ -371,6 +377,9 @@ class SQLiteWorkerExecutionRepository:
 
     def set_compression_ineffective_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
         self._value('compression.ineffective', {'value': count}, epoch, execution_id, session_id, generation, sequence)
+
+    def set_compression_count(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, count: int) -> None:
+        self._value('compression.count', {'value': count}, epoch, execution_id, session_id, generation, sequence)
 
     def set_compression_recovery_deadline(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, deadline: float | None) -> None:
         self._value('compression.recovery', {'value': deadline}, epoch, execution_id, session_id, generation, sequence)

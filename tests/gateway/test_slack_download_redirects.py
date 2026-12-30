@@ -18,6 +18,7 @@ if "slack_bolt" not in sys.modules:
         sys.modules.setdefault(name, MagicMock())
 
 from gateway.config import PlatformConfig
+import plugins.platforms.slack.adapter as slack_adapter_mod
 from plugins.platforms.slack.adapter import SlackAdapter
 
 
@@ -204,3 +205,78 @@ def test_html_reject_explains_enterprise_grid_redirect(adapter, install_transpor
         200, headers={"content-type": "text/html"}, content=b"sign in"))
     with pytest.raises(ValueError):
         asyncio.run(adapter._download_slack_file_bytes(START))
+
+
+def _set_media_cap(monkeypatch, limit):
+    """``gateway.max_inbound_media_bytes`` as both the Slack adapter and the shared reader see it."""
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: limit)
+    monkeypatch.setattr(slack_adapter_mod, "get_inbound_media_max_bytes", lambda: limit)
+
+
+class _CountingStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.bytes_read = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.bytes_read += len(chunk)
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("content_length", ["3072", None, "1"])
+def test_download_limit_stops_before_buffering_entire_body(
+    adapter, install_transport, monkeypatch, content_length,
+):
+    """Both an honest length and an absent/understated one respect the configured cap."""
+    _set_media_cap(monkeypatch, 1024)
+    stream = _CountingStream([b"x" * 768] * 4)
+    headers = {"content-type": "video/mp4"}
+    if content_length is not None:
+        headers["content-length"] = content_length
+    install_transport(lambda request: httpx.Response(200, headers=headers, stream=stream))
+
+    with pytest.raises(ValueError, match="too large"):
+        asyncio.run(adapter._download_slack_file_bytes(START))
+
+    assert stream.bytes_read <= 1024 + 768  # at most one incoming chunk beyond the cap
+    if content_length == "3072":
+        assert stream.bytes_read == 0
+    assert stream.closed
+
+
+@pytest.mark.parametrize("limit, size", [(1024, 1024), (0, 3072), (-1, 3072)])  # 0 / negative: no cap
+def test_download_limit_accepts_boundary_and_disabled_cap(
+    adapter, install_transport, monkeypatch, limit, size,
+):
+    _set_media_cap(monkeypatch, limit)
+    payload = b"x" * size
+    stream = _CountingStream([payload])
+    install_transport(lambda request: httpx.Response(200, stream=stream))
+
+    assert asyncio.run(adapter._download_slack_file_bytes(START)) == payload
+    assert stream.closed
+
+
+def test_document_stream_stops_at_the_document_cap_when_its_size_is_understated(
+    adapter, install_transport, monkeypatch,
+):
+    """A document reporting a small size streams under the document cap (here 1 KB, below a 1 MB
+    media cap), not only the media cap; the notice names the limit that stopped it."""
+    _set_media_cap(monkeypatch, 1024 * 1024)
+    monkeypatch.setattr(slack_adapter_mod, "_SLACK_MAX_DOCUMENT_BYTES", 1024)
+    stream = _CountingStream([b"x" * 768] * 4)
+    install_transport(lambda request: httpx.Response(200, stream=stream))
+    document = {"name": "sample.txt", "size": 512}
+
+    with pytest.raises(ValueError, match="too large") as exc_info:
+        asyncio.run(adapter._cache_slack_file("document", document, START, "text/plain", "TSECOND"))
+
+    assert stream.bytes_read <= 1024 + 768
+    assert stream.closed
+    assert "over the 1.0 KB attachment limit" in adapter._describe_slack_download_failure(
+        exc_info.value, file_obj=document)

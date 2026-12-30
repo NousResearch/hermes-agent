@@ -218,6 +218,10 @@ class CommandCatalogMeta(Result):
     argument_mode: ArgumentMode | None = None
     desktop: str | None = None
     desktop_subcommands: list[str] | None = None
+    # Only the bare command is offered here (its argument forms act on another surface). Its own
+    # field, not a ``desktop_subcommands`` holding "": clients released earlier read an allowlist
+    # with no named subcommand as deny-all, and would refuse the bare command too.
+    desktop_bare_only: bool | None = None
     # Registry commands only: the shared gateway's slash.exec runs the bare command for a local session
     # (gateway/session_commands.py ``command_verdict``). False = only a client-local handler can run it.
     slash_exec: bool | None = None
@@ -299,6 +303,7 @@ class CommandDispatchResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None
@@ -331,6 +336,7 @@ class SlashExecResult(Result):
     target: str | None = None
     message: str | None = None
     notice: str | None = None
+    goal_resume: str | None = None
     display: str | None = None
     name: str | None = None
     status: str | None = None

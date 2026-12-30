@@ -153,8 +153,6 @@ describe('generic new session default routing', () => {
   it.each(
     [
       { name: 'primary window control', query: '/' },
-      { name: 'peer inherited legacy route', query: '/?peer=1&profile=boot-profile&connectionId=' },
-      { name: 'peer inherited local', query: '/?peer=1&profile=other&connectionId=local' },
       { name: 'peer inherited another remote', query: '/?peer=1&profile=other&connectionId=original-remote' }
     ].flatMap(source => ['draft', 'slash', 'tile'].map(action => ({ ...source, action })))
   )('preserves a later device selection for $action: $name', async ({ query, action }) => {

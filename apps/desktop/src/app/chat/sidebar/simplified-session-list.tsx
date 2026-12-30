@@ -2,12 +2,14 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type ComponentProps,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
   memo,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -43,9 +45,11 @@ import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { $newChatShown } from '@/store/launch-restore'
+import { useListedChats } from '@/store/mark-all-read'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -88,7 +92,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
-import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -259,6 +263,8 @@ interface SimplifiedSessionListProps {
   markArchived?: boolean
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
+  /** Keep each parent at its own position instead of raising it to its most recent branch. */
+  preserveRootOrder?: boolean
   showAgent?: boolean
   /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
   agentLabel?: (row: SessionInfo) => null | string
@@ -365,7 +371,7 @@ function beginRowGesture(input: {
   onSessionDrag: () => void
   reorderHandle?: HTMLAttributes<HTMLElement>
 }): void {
-  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event)) {
     return
   }
 
@@ -573,7 +579,7 @@ function SessionRowTrailingMeta({
 
 interface SessionRowProps extends Omit<
   SimplifiedSessionListProps,
-  'sessions' | 'activeSessionId' | 'cap' | 'onReorder'
+  'sessions' | 'activeSessionId' | 'cap' | 'contextSessions' | 'onReorder'
 > {
   row: SessionInfo
   selected: boolean
@@ -680,6 +686,106 @@ function handEscapeToListDrag() {
   // The window losing focus (a dialog, another app) ends the press: without this the listeners
   // outlive the gesture and a later Escape/pointerup would still fire them.
   window.addEventListener('blur', off, { once: true })
+}
+
+type RowActionProps = Omit<ComponentProps<typeof SessionActionsMenu>, 'children'>
+
+/** A row's ⋯ menu. A genuine twin only offers Unpin: the pin write names the row's own
+ *  `connection_id`/`profile`, so it can never reach the other machine's twin (HADESK-1258). Every
+ *  other verb resolves a bare id and stands down; an unpinned twin has no menu at all. */
+function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => void) | undefined) {
+  return (kit: MenuKit) => renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))
+}
+
+function SessionRowActionsButton({
+  actions,
+  ambiguous,
+  menu,
+  pinned,
+  title
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  menu: ReturnType<typeof useRowMenuPlacement>
+  pinned: boolean
+  title: string
+}) {
+  const { t } = useI18n()
+
+  if (ambiguous && !pinned) {
+    return null
+  }
+
+  const trigger = (
+    <TooltipTrigger asChild>
+      <Button
+        aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+        className="portal-row-action"
+        ref={menu.triggerRef}
+        size="icon-xs"
+        variant="ghost"
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+    </TooltipTrigger>
+  )
+
+  return (
+    <Tooltip>
+      {ambiguous ? (
+        <ActionsMenu
+          {...menu.placement}
+          ariaLabel={t.sidebar.row.sessionActions}
+          items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+          onOpenChange={menu.onOpenChange}
+        >
+          {trigger}
+        </ActionsMenu>
+      ) : (
+        <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+          {trigger}
+        </SessionActionsMenu>
+      )}
+      <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** A normal row keeps its full menu; a pinned twin keeps the Unpin-only one; an unpinned twin is
+ *  wrapped in nothing, so a right-click falls through to the app (HADESK-608, HADESK-1258). */
+function SessionRowMenuWrapper({
+  actions,
+  ambiguous,
+  children,
+  pinned
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  children: ReactNode
+  pinned: boolean
+}) {
+  const { t } = useI18n()
+
+  if (!ambiguous) {
+    return <SessionContextMenu {...actions}>{children}</SessionContextMenu>
+  }
+
+  if (!pinned) {
+    return <>{children}</>
+  }
+
+  return (
+    <ActionsContextMenu
+      ariaLabel={t.sidebar.row.sessionActions}
+      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+    >
+      {children}
+    </ActionsContextMenu>
+  )
+}
+
+function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolean): boolean {
+  return !ambiguous || (pinned && hasPinMenu)
 }
 
 function StoredSessionRow({
@@ -921,7 +1027,7 @@ function StoredSessionRow({
   const item = (
     <div
       className="portal-session-item"
-      data-actions={ambiguous ? undefined : ''}
+      data-actions={rowShowsActions(ambiguous, pinned, Boolean(pin.menu)) ? '' : undefined}
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
@@ -931,32 +1037,24 @@ function StoredSessionRow({
       style={sortable?.style}
     >
       {button}
-      {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
-      )}
+      <SessionRowActionsButton
+        actions={actions}
+        ambiguous={ambiguous}
+        menu={menu}
+        pinned={pinned}
+        title={title}
+      />
     </div>
   )
 
-  // A genuine twin (the same stored id under two DIFFERENT owners) keeps its menu closed: most verbs
-  // still resolve the id into that owner before mutating, so offering them could delete/rename the
-  // wrong machine's twin. `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner,
-  // so a search hit for the local row it shadows is never miscast as a twin (HADESK-608).
-  return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
+  // `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner, and folds the routes
+  // to one gateway into one machine, so a search hit for the local row it shadows — or a chat listed
+  // through an SSH connection and a direct one — is never miscast as a twin (HADESK-608, HADESK-1258).
+  return (
+    <SessionRowMenuWrapper actions={actions} ambiguous={ambiguous} pinned={pinned}>
+      {item}
+    </SessionRowMenuWrapper>
+  )
 }
 
 /** A new chat that has not been sent yet: a real, selectable row under its agent,
@@ -1137,6 +1235,9 @@ const ROW_DRAG_SENSOR = { activationConstraint: { distance: 6 } }
 /** A flat v2 list: owner-qualified keys, live status marks and the desktop's row menu. */
 export function SimplifiedSessionList({
   cap,
+  // The list's own context, never a row's: every list is handed the whole pool, so passing it on
+  // would redraw every row whenever any chat anywhere changes.
+  contextSessions,
   sessions,
   activeSessionId,
   onReorder,
@@ -1148,11 +1249,11 @@ export function SimplifiedSessionList({
   const isSelected = useFocusedOwner(activeSessionId)
   // The sessionless main draft has no stored id to match: it is selected while
   // the fresh draft is the chat on screen (main workspace focused, no session).
-  const mainDraftSelected = useStoresSelector([$freshDraftReady, $focusedTreePaneId], () => {
+  const mainDraftSelected = useStoresSelector([$newChatShown, $focusedTreePaneId], () => {
     const focusedPaneId = $focusedTreePaneId.get()
 
     return (
-      $freshDraftReady.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
+      $newChatShown.get() && activeSessionId === null && (focusedPaneId === 'workspace' || focusedPaneId == null)
     )
   })
   const isRowSelected = (row: SessionInfo) => {
@@ -1186,8 +1287,8 @@ export function SimplifiedSessionList({
   })
 
   const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
+    contextSessions,
+    preserveOrder: props.preserveRootOrder ?? Boolean(props.searching),
     searching: Boolean(props.searching)
   })
 
@@ -1243,6 +1344,14 @@ export function SimplifiedSessionList({
     now
   )
   const { shown } = fold
+  const branchesOf = (cluster: PortalBranchCluster) =>
+    visibleBranchesForCluster(
+      cluster.branches,
+      Boolean(props.searching || expandedBranchParents[sessionRowKey(cluster.parent)]),
+      isSelected,
+      cluster.nesting
+    )
+  useListedChats(shown.flatMap(cluster => [cluster.parent, ...branchesOf(cluster).visible]))
   const reorder = props.searching ? undefined : onReorder
 
   // Rows past the cap and in the other partition keep their places: only the moved ones trade slots.
@@ -1355,13 +1464,7 @@ export function SimplifiedSessionList({
         return parentRow
       }
 
-      const branchesExpanded = Boolean(props.searching || expandedBranchParents[parentKey])
-      const { hiddenCount, visible } = visibleBranchesForCluster(
-        cluster.branches,
-        branchesExpanded,
-        isSelected,
-        cluster.nesting
-      )
+      const { hiddenCount, visible } = branchesOf(cluster)
 
       return (
         <div className="portal-session-cluster" data-slot="portal-session-cluster" key={parentKey}>

@@ -40,11 +40,7 @@ export type UserDeviceMode = 'off' | 'on'
  */
 export type UserDeviceSetting = 'unset' | UserDeviceMode
 
-/**
- * What a connection to another machine is told: the full descriptor (with the agents there the setting
- * is Off for in `off_profiles`); `UserDeviceOff` carries only the install id (a backend learns "turned
- * off", never the computer's hostname, user, home or OS).
- */
+/** Off identifies the device and connection without disclosing host facts. */
 export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
 
 export const USER_DEVICE_MODES: readonly UserDeviceMode[] = ['on', 'off']
@@ -100,18 +96,23 @@ export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } |
 
 export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
-/** Everything the settings row and the declaration need, in one read. */
-export interface UserDeviceState {
-  /** Agents the user answered for, by `userDeviceAgentKey` (any other is `unset`). */
+export interface UserDevicePolicy {
+  /** Desktop saves both answers; Light saves only explicit opt-ins, by `userDeviceAgentKey`. */
   agents: Record<string, UserDeviceMode>
-  /** The descriptor this window declares to connections on other machines (its `mode` is per agent). */
-  descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles'>
+  defaultMode: 'off' | 'unset'
 }
 
-export function agentUserDeviceMode(
-  state: Pick<UserDeviceState, 'agents'>,
-  agent: UserDeviceAgent
-): UserDeviceSetting {
+export interface UserDeviceState extends UserDevicePolicy {
+  descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles' | 'on_profiles' | 'connection_id'>
+}
+
+export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAgent): UserDeviceSetting {
+  if (state.defaultMode !== 'unset') {
+    return agent.profile && agentMachine(agent) !== 'local' && state.agents[userDeviceAgentKey(agent)] === 'on'
+      ? 'on'
+      : 'off'
+  }
+
   if (agentProfile(agent) !== null) {
     return state.agents[userDeviceAgentKey(agent)] ?? 'unset'
   }
@@ -139,29 +140,40 @@ export function withoutUserDeviceMachine(
   return Object.fromEntries(Object.entries(agents).filter(([key]) => !isUserDeviceMachineKey(key, connectionId)))
 }
 
-/** *agents* with *agent* set to *mode*: an answer, so it is saved whether On or Off. */
+/** Only in Light does turning an agent Off return it to the default. */
 export function withAgentUserDeviceMode(
   agents: Record<string, UserDeviceMode>,
   agent: UserDeviceAgent,
-  mode: UserDeviceMode
+  mode: UserDeviceMode,
+  defaultMode: UserDevicePolicy['defaultMode']
 ): Record<string, UserDeviceMode> {
-  return { ...agents, [userDeviceAgentKey(agent)]: mode }
+  const key = userDeviceAgentKey(agent)
+  const { [key]: _previous, ...others } = agents
+
+  return mode === defaultMode ? others : { ...others, [key]: mode }
 }
 
 /**
- * The declaration for the connection *connectionId*: the computer, with every agent there whose setting
- * is Off named in `off_profiles` (an agent not asked yet is offered it, and asked on its first reach) (the backend offers them nothing; the app refuses them on its own too),
- * and the connection itself (`connection_id`): another saved connection to that backend has its own.
+ * Desktop offers the computer to unanswered agents so they can ask on first use. Light declares only
+ * opted-in profiles: a shared socket can serve agents we have never seen.
  */
 export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
   const machine = agentMachine({ connectionId })
 
-  const off = Object.entries(state.agents).flatMap(([key, mode]) => {
-    const [owner, profile] = JSON.parse(key) as [string, string]
+  const override = state.defaultMode === 'unset' ? 'off' : 'on'
+  const profiles = Object.entries(state.agents)
+    .flatMap(([key, mode]) => {
+      const [owner, profile] = JSON.parse(key) as [string, string]
 
-    return mode === 'off' && owner === machine ? [profile] : []
-  })
+      return owner === machine && mode === override ? [profile] : []
+    })
+    .sort()
 
-  // `always` on the wire: no consent card, the backend's own command approvals decide (an older backend reads it).
-  return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: off.sort() }
+  if (state.defaultMode === 'unset') {
+    return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: profiles }
+  }
+
+  return profiles.length && machine !== 'local'
+    ? { ...state.descriptor, connection_id: machine, mode: 'always', on_profiles: profiles }
+    : { connection_id: machine, device_id: state.descriptor.device_id, mode: 'off' }
 }

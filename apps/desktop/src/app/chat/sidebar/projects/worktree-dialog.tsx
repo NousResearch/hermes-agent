@@ -28,6 +28,7 @@ import type { GitOwnerRoute } from '@/lib/desktop-git'
 import { isSubmitEnter } from '@/lib/ime'
 import { gitRef } from '@/lib/sanitize'
 import { notifyError } from '@/store/notifications'
+import type { AgentProfileRoute } from '@/store/profile'
 import {
   $projectTree,
   $worktreeDialog,
@@ -93,6 +94,7 @@ export function WorktreeDialog() {
   const [repoPath, setRepoPath] = useState('')
   // Set while `repoPath` is another gateway's project: its git and its new session run there.
   const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
+  const [sessionOwner, setSessionOwner] = useState<AgentProfileRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
 
   // Every project with a working root is a valid target. The list is deduped by
@@ -143,6 +145,7 @@ export function WorktreeDialog() {
       setSelectedBase(state.base ?? '')
       setRepoPath(state.repoPath)
       setOwner(state.owner)
+      setSessionOwner(state.sessionOwner)
       setBranches([])
     }
   }, [state])
@@ -171,7 +174,7 @@ export function WorktreeDialog() {
 
   // Give the new worktree to a fresh session, then close the dialog.
   const started = (path: string) => {
-    requestStartWorkSession(path, undefined, { owner })
+    requestStartWorkSession(path, undefined, { owner: sessionOwner ?? owner })
     closeWorktreeDialog()
   }
 
@@ -279,6 +282,7 @@ export function WorktreeDialog() {
                           setRepoPath(option.path)
                           // The picker lists this window's projects.
                           setOwner(undefined)
+                          setSessionOwner(undefined)
                           // The new repo has its own branches. Drop the old
                           // list and the old base, so nothing stale stays.
                           setBranches([])

@@ -141,8 +141,6 @@ unavailable; WSL is an alternative, not a requirement of the current design.
 
 ### Optional dependency limits
 
-- Matrix's native encrypted adapter is Linux-only; use a supported proxy route
-  or a Linux backend on Windows.
 - Native Windows ARM64 excludes the `google-chat` SDK extra and
   the openWakeWord engine. Sherpa supports native Windows ARM64 and is the
   automatic wake-word default on that target.

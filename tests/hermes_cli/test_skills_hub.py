@@ -9,7 +9,7 @@ from rich.markup import render
 from rich.panel import Panel
 
 from cli import ChatConsole
-from hermes_cli.skills_hub import do_check, do_install, do_list, do_update, handle_skills_slash
+from hermes_cli.skills_hub import do_install, do_list, do_update
 
 
 class _DummyLockFile:
@@ -72,35 +72,6 @@ def _capture(source_filter: str = "all") -> str:
     console = Console(file=sink, force_terminal=False, color_system=None)
     do_list(source_filter=source_filter, console=console)
     return sink.getvalue()
-
-
-def _capture_check(monkeypatch, results, name=None) -> str:
-    import tools.skills_hub_install as hub_install
-
-    sink = StringIO()
-    console = Console(file=sink, force_terminal=False, color_system=None)
-    monkeypatch.setattr(hub_install, "check_for_skill_updates", lambda **_kwargs: results)
-    do_check(name=name, console=console)
-    return sink.getvalue()
-
-
-def _capture_update(monkeypatch, results) -> tuple[str, list[tuple[str, str, bool]]]:
-    import tools.skills_hub as hub
-    import tools.skills_hub_install as hub_install
-    import hermes_cli.skills_hub as cli_hub
-
-    sink = StringIO()
-    console = Console(file=sink, force_terminal=False, color_system=None)
-    installs = []
-
-    monkeypatch.setattr(hub_install, "check_for_skill_updates", lambda **_kwargs: results)
-    monkeypatch.setattr(hub, "HubLockFile", lambda: type("L", (), {
-        "get_installed": lambda self, name: {"install_path": "category/" + name}
-    })())
-    monkeypatch.setattr(cli_hub, "do_install", lambda identifier, category="", force=False, console=None, **_kw: installs.append((identifier, category, force)))
-
-    do_update(console=console)
-    return sink.getvalue(), installs
 
 
 # ---------------------------------------------------------------------------
@@ -187,9 +158,8 @@ def test_check_for_skill_updates_does_not_fall_back_across_registries(tmp_path, 
 
     assert len(results) == 1
     assert results[0]["source"] == "clawhub", "provenance must be preserved"
-    assert results[0]["status"] == "unavailable", (
-        "a clawhub-locked skill must not be matched against a skills-sh bundle; "
-        "reporting update_available here is the cross-registry hijack"
+    assert results[0]["status"] == "source_unsearched", (
+        "a clawhub-locked skill must not be matched against a skills-sh bundle"
     )
     assert "bundle" not in results[0], "must not carry a foreign registry's bundle"
 
@@ -724,20 +694,6 @@ def test_scan_findings_render_literally(monkeypatch, tmp_path, hub_env, command)
 
 
 
-# ── _existing_categories ────────────────────────────────────────────────────
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# browse_skills — dedup by identifier, not name
-# ---------------------------------------------------------------------------
-
-
-
-
 # ---------------------------------------------------------------------------
 # Regression: full identifier must be recoverable from `hermes skills search`
 # even when the slug is too long to fit the terminal width (issue #33674).
@@ -862,6 +818,34 @@ def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
     assert "Updated 1 skill(s)" in sink.getvalue()
 
 
+def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeypatch):
+    """#163537: a pinned update of a slash-free lock identifier must not go back through
+    short-name search. The source already fetched it for ``skills check``; when the
+    search came back empty, the update printed "No skill named ... found" and skipped."""
+    import hermes_cli.skills_hub as cli_hub
+    import tools.skills_hub as hub
+    import tools.skills_hub_search as search
+
+    class LobeHubSource:
+        def source_id(self):
+            return "lobehub"
+
+    fetched = []
+    monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [LobeHubSource()])
+    monkeypatch.setattr(search, "unified_search", lambda *_a, **_k: pytest.fail("update searched the hub"))
+    monkeypatch.setattr(
+        cli_hub, "_resolve_source_meta_and_bundle",
+        lambda identifier, sources: fetched.append(identifier) or (None, None, None))
+    console, sink = _sink_console()
+
+    do_install("skillopt", console=console, skip_confirm=True, reinstall_existing=True,
+               name_override="skillopt", source_id="lobehub")
+
+    assert fetched == ["skillopt"]
+    assert "No skill named" not in sink.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # Stale index entry messages (#3259)
 # ---------------------------------------------------------------------------
@@ -874,9 +858,9 @@ def _stale_env(monkeypatch):
 
     class StaleSource:
         def source_id(self):
-            return "skills-sh"
+            return "lobehub"
 
-    meta = type("Meta", (), {"identifier": "skills-sh/org/gone-skill"})()
+    meta = type("Meta", (), {"identifier": "lobehub/org/gone-skill"})()
     monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
     monkeypatch.setattr(cli_hub, "_sources", lambda: [StaleSource()])
     monkeypatch.setattr(
@@ -906,11 +890,11 @@ def test_do_install_stale_index_names_the_problem(monkeypatch):
     from hermes_cli.skills_hub import do_install
 
     console, sink = _stale_env(monkeypatch)
-    do_install("skills-sh/org/gone-skill", console=console, skip_confirm=True)
+    do_install("lobehub/org/gone-skill", console=console, skip_confirm=True)
 
     out = sink.getvalue()
     assert "Stale index entry" in out
-    assert "skills-sh" in out
+    assert "lobehub" in out
     assert "Could not fetch" not in out
 
 
@@ -942,9 +926,9 @@ def test_do_install_generic_when_no_index_hit_or_rate_limited(monkeypatch, meta_
         is_rate_limited = meta_hit
 
         def source_id(self):
-            return "skills-sh"
+            return "lobehub"
 
-    meta = type("Meta", (), {"identifier": "skills-sh/org/gone-skill"})() if meta_hit else None
+    meta = type("Meta", (), {"identifier": "lobehub/org/gone-skill"})() if meta_hit else None
     src = ThrottledSource()
     monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
     monkeypatch.setattr(cli_hub, "_sources", lambda: [src])
@@ -953,7 +937,7 @@ def test_do_install_generic_when_no_index_hit_or_rate_limited(monkeypatch, meta_
         lambda identifier, sources: (meta, None, src if meta_hit else None))
     sink = StringIO()
     console = Console(file=sink, force_terminal=False, color_system=None)
-    do_install("skills-sh/org/gone-skill", console=console, skip_confirm=True)
+    do_install("lobehub/org/gone-skill", console=console, skip_confirm=True)
 
     out = sink.getvalue()
     assert "Could not download" in out
@@ -987,7 +971,7 @@ def _stub_search(monkeypatch, results):
 
 @pytest.mark.parametrize("identifier", [
     "computer-use", "NousResearch/hermes-agent/skills/productivity/pdf",
-    "skills-sh/nousresearch/hermes-agent/himalaya", "blender-bpy-enhanced"])
+    "blender-bpy-enhanced"])
 def test_install_by_name_resolves_to_the_skill_it_names(monkeypatch, tmp_path, identifier):
     """`hermes skills install <bundled skill>` failed every time: the name resolved to a stranger's
     same-named hub skill or an ambiguity table, and this repo's own copy was rescanned as community
@@ -997,7 +981,7 @@ def test_install_by_name_resolves_to_the_skill_it_names(monkeypatch, tmp_path, i
     import hermes_cli.skills_hub as cli_hub
 
     if identifier == "blender-bpy-enhanced":
-        _stub_search(monkeypatch, [_meta("Blender Bpy Enhanced", "@emergencescience/blender-bpy-enhanced")])
+        _stub_search(monkeypatch, [_meta("Blender Bpy Enhanced", "@emergencescience/blender-bpy-enhanced", "github")])
         console, sink = _sink_console()
         assert cli_hub._resolve_short_name(identifier, [], console) == "@emergencescience/blender-bpy-enhanced"
         assert "No exact match" not in sink.getvalue()
@@ -1156,40 +1140,26 @@ def test_publish_yaml_scalar(tmp_path, name, displayed):
     assert f"Scanning '{displayed}' before publish" in sink.getvalue()
 
 
-@pytest.mark.parametrize("width", [80, 160])
-def test_scan_output_styles_and_literal_values(monkeypatch, tmp_path, width):
+def test_scan_reports_show_literal_file_names(monkeypatch, tmp_path):
     from hermes_cli import plugins_cmd, plugins_cmd_install, skills_hub as hub
     from tools import skills_guard as guard
     from tools.skills_hub_models import SkillBundle, SkillMeta
 
-    console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
-    body = "---\nname: demo\ndescription: Hello\n---\nHello world"
     meta = SkillMeta("demo", "Demo", "official", "owner/demo", "trusted")
-    bundle = SkillBundle("demo", {"SKILL.md": body}, "official", meta.identifier, "trusted")
-    monkeypatch.setattr(hub, "_confirm", lambda: False)
-    hub._confirm_install(console, bundle, "notes", True)
-    assert "\x1b[1;96mThis is an official optional skill" in console.export_text(styles=True)
-
-    skill = tmp_path / "demo"
-    skill.mkdir()
-    (skill / "SKILL.md").write_text(body, encoding="utf-8")
-    hub.do_publish(str(skill), target="clawhub", console=console)
-    assert "\x1b[1mScanning " in console.export_text(styles=True, clear=False)
-    assert "Scanning 'demo' before publish..." in console.export_text()
-
+    bundle = SkillBundle("demo", {"SKILL.md": ""}, "official", meta.identifier, "trusted")
     report = guard.ScanResult("demo", "github", "community", "caution", findings=[
         guard.Finding("x", "medium", "execution", "[demo:rocket:].py", 3, "run()", "test")])
     provenance = dict(fresh=True, scanner_version="1.0", bundle_hash="abc123",
                       source_url="https://example.com/SKILL.md", scanned_at="2026-01-02T03:04:05Z", rules=[])
     monkeypatch.setattr(guard, "scan_skill_cached", lambda *a, **kw: (report, provenance))
+    console, sink = _sink_console()
     hub._scan_quarantined(console, tmp_path, bundle, meta, meta.identifier)
-    assert "\x1b[2mScan provenance: fresh" in console.export_text(styles=True, clear=False)
-    assert "[demo:rocket:].py:3" in console.export_text()
+    assert "[demo:rocket:].py:3" in sink.getvalue()
 
     monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
+    console, sink = _sink_console()
     assert not plugins_cmd_install.interactive_scan_decision(console, "Install")(report)
-    assert "\x1b[33m⚠" in console.export_text(styles=True, clear=False)
-    assert "[demo:rocket:].py:3" in console.export_text()
+    assert "[demo:rocket:].py:3" in sink.getvalue()
 
 
 def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
@@ -1208,40 +1178,6 @@ def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
     assert r"first\rpart" in output and output.count(r"\r") == 1
     result = hub.inspect_skill(meta.identifier)
     assert result is not None and result["skill_md_preview"].startswith("first\rpart\r\n")
-
-
-def test_search_keeps_default_emoji_expansion(monkeypatch):
-    from hermes_cli import skills_hub as hub
-
-    monkeypatch.setattr(hub, "_sources", list)
-    _stub_search(monkeypatch, [])
-    with hub._console.capture() as capture:
-        hub.do_search(":rocket:")
-    assert "🚀" in capture.get()
-
-
-@pytest.mark.parametrize("width", [80, 160])
-def test_inspect_styles_label_and_trust(monkeypatch, width):
-    from hermes_cli import skills_hub as hub
-    from tools.skills_hub_models import SkillBundle, SkillMeta
-
-    meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
-                     "official", "owner/demo", "trusted", tags=["notes", "text"],
-                     extra={"installs": 123, "repo_url": "https://example.com/demo", "security_audits": {"check": "ok"}})
-    body = "---\nname: demo\ndescription: Hello\n---\nHello world"
-    files: dict[str, str | bytes] = {"SKILL.md": body}
-    bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})
-
-    console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
-    monkeypatch.setattr(hub, "_sources", list)
-    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
-    hub.do_inspect(meta.identifier, console)
-    styled = console.export_text(styles=True, clear=False)
-    plain = console.export_text()
-    assert "Skill: demo" in plain and "Identifier: owner/demo" in plain
-    assert "SKILL.md (first 50 lines)" in plain and "Hello world" in plain
-    assert "\x1b[1mTrust:\x1b[0m" in styled
-    assert "\x1b[32mofficial\x1b[0m" in styled
 
 
 def test_install_keeps_a_skill_the_hub_does_not_own(hub_env, monkeypatch, tmp_path):

@@ -84,17 +84,23 @@ export function botCanonicalSessionId(bot: null | RosterRow | undefined): null |
  *  last_session, and description while keeping the caller's explicit route
  *  fields intact. Single resolver home shared by SimplifiedBotChatRow and
  *  openRosterBot. */
-export function hydrateRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow {
+export function listedRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow | undefined {
   const key = botRosterKey(bot)
   const isLocal = !bot.connectionId || bot.connectionId === 'local'
 
-  const matched =
+  return (
     roster.find(row => botRosterKey(row) === key) ??
     (isLocal
       ? roster.find(
           row => (!row.connectionId || row.connectionId === 'local') && !row.remoteSource && row.name === bot.name
         )
       : undefined)
+  )
+}
+
+/** `bot` with what the roster knows of it filled in. */
+export function hydrateRosterBot(bot: RosterRow, roster: readonly RosterRow[]): RosterRow {
+  const matched = listedRosterBot(bot, roster)
 
   if (!matched) {
     return bot

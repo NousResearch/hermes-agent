@@ -13,9 +13,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import prepared_compaction as pc
-from agent.conversation_compression_manual import compress_now, parse_compress_args
-from agent.prepared_compaction import PreparedCompaction
+from agent.compaction.modes import prepared as pc
+from agent.compaction.modes.manual import compress_now, parse_compress_args
+from agent.compaction.modes.prepared import PreparedCompaction
 from tests.agent.test_compaction_offload import _transcript
 
 
@@ -61,7 +61,7 @@ def test_plain_manual_compress_splices_the_prepared_summary(tmp_path, monkeypatc
         cc.prepared_compaction = cc.prepared_compaction or PreparedCompaction()
         cc.last_prompt_tokens = cc.threshold_tokens - 1
         history = conversation(db, "sid")
-        with (patch("agent.context_compressor.call_llm", side_effect=_summary_model),
+        with (patch("agent.compaction.context_compressor.call_llm", side_effect=_summary_model),
               patch.object(PreparedCompaction, "_await", _await)):
             thread = pc.maybe_prepare(agent, history, origin="turn-end")
             assert thread is not None

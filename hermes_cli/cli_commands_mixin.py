@@ -41,6 +41,7 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
+from hermes_cli.cli_loops_mixin import AutomaticPrompt
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 
@@ -309,7 +310,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
     _say_block(_t("browser.connected"), f"   {_t('browser.endpoint', url=found)}")
     # Tell the model the CDP browser was made available on purpose.
     if hasattr(cli, '_pending_input'):
-        cli._pending_input.put(
+        cli._pending_input.put(AutomaticPrompt(
             "[System note: The user invoked /browser connect and connected your browser tools to "
             "a Chromium-family dev/debug browser via Chrome DevTools Protocol. "
             "Your browser tools (browser_exec, browser_cdp) now "
@@ -318,7 +319,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
             "just because CDP is connected. This is typically a Hermes-managed isolated debug "
             "profile, not the user's main everyday browser. It is still user-visible and may contain "
             "pages, logged-in sessions, or cookies in that debug profile, so avoid destructive actions, "
-            "closing tabs, or navigating away unless the user's task calls for it.]")
+            "closing tabs, or navigating away unless the user's task calls for it.]"))
 
 
 def _browser_disconnect(cli) -> None:
@@ -332,9 +333,9 @@ def _browser_disconnect(cli) -> None:
         cleanup_all_browsers()
     _say_block(_t("browser.disconnected"), f"   {_t('browser.reverted')}")
     if hasattr(cli, '_pending_input'):
-        cli._pending_input.put(
+        cli._pending_input.put(AutomaticPrompt(
             "[System note: The user has disconnected the browser tools from their live Chromium-family browser. "
-            "Browser tools are back to default mode (headless local browser or cloud provider).]")
+            "Browser tools are back to default mode (headless local browser or cloud provider).]"))
 
 
 # /browser status headline per local browser.engine value: (headline key, *detail keys) under
@@ -697,7 +698,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             self._session_db.reopen_session(target_id)
         _sync_agent_to_session(self, target_id, parent_session_id=old_session_id, reason="resume")
         title_part = f" \"{session_meta['title']}\"" if session_meta.get("title") else ""
-        from agent.context_compressor import is_user_originated_turn
+        from agent.compaction.context_compressor import is_user_originated_turn
         # Count only user-originated turns: legacy compaction handoffs are durable role=user rows
         # without display_kind.
         msg_count = len([m for m in self._resume_display_history if is_user_originated_turn(m)])
@@ -788,11 +789,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # Best-effort chunked copy (a failed copy still yields a usable branch); the api_content
         # sidecar lets the branch's first turn replay the parent's exact wire bytes (warm cache).
         with suppress(Exception):
+            from session_rules.recovery import without_projected_orphans
             self._session_db.append_messages_batch(new_session_id, [
                 {"role": msg.get("role", "user"), "tool_name": msg.get("tool_name") or msg.get("name"),
                  "api_content": extract_api_content_sidecar(msg),
                  **{k: msg.get(k) for k in _BRANCH_COPY_KEYS}, **message_identity(msg, with_tool_uids=True)}
-                for msg in self.conversation_history], chunk_rows=500)
+                for msg in without_projected_orphans(self.conversation_history)], chunk_rows=500)
         with suppress(Exception):
             self._session_db.set_session_title(new_session_id, branch_title)
         # Switch to the new session
@@ -1140,7 +1142,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if ack:
             __import__("cli")._cli_visible_print("\n" + ack)
         if hasattr(self, "_pending_input"):
-            self._pending_input.put(msg)
+            self._pending_input.put(AutomaticPrompt(msg))
         else:  # pragma: no cover - defensive (no live input loop)
             print(f"  {_t('shared.needs_active_session', command=command)}")
 
@@ -1183,7 +1185,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if connection is not None:
             # The gateway runs the side agent on this session's route (prompt.background); this
             # process never builds one.
-            task_id, wait = gateway_side.start(connection, self.session_id, "background", prompt)
+            from hermes_cli.gateway_client import GatewayRPCError, command_refusal
+            try:
+                task_id, wait = gateway_side.start(connection, self.session_id, "background", prompt)
+            except GatewayRPCError as exc:  # nothing started: say why instead of dropping the text
+                return _cp("  " + command_refusal("/bg", exc))
             _cp(f"  {_t('background.started', number=task_num, preview=preview)}",
                 f"  {_t('background.task_id', task_id=task_id)}", f"  {_t('background.keep_chatting')}\n")
             return self._start_background_worker(task_id, task_num, preview, wait)
@@ -1355,7 +1361,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if connection is not None:
             # The gateway answers from its own copy of the conversation (prompt.btw): the live
             # agent's fork when it has one, else the stored transcript.
-            _task_id, wait = gateway_side.start(connection, self.session_id, "btw", question)
+            from hermes_cli.gateway_client import GatewayRPCError, command_refusal
+            try:
+                _task_id, wait = gateway_side.start(connection, self.session_id, "btw", question)
+            except GatewayRPCError as exc:  # nothing started: say why instead of dropping the text
+                return _cp("  " + command_refusal("/btw", exc))
             preview = _ellipsize(question, 60)
             _cp(*_lines(_gt("btw.started", preview=preview)), "")
             self._side_worker(wait, name="btw-side-question", fail_label="/btw",
@@ -1504,7 +1514,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _kick_goal(self, prompt: str) -> bool:
         """Queue the next turn without mutating cached conversation history."""
         try:
-            self._pending_input.put(prompt)
+            self._pending_input.put(AutomaticPrompt(prompt))
             return True
         except Exception:
             return False
@@ -1683,10 +1693,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     # ---- persisted display toggles: /approvals, /footer, /timestamps ----------------------
     def _handle_approvals_command(self, cmd_original: str) -> None:
-        """Show or persist the profile-wide dangerous-command approval mode."""
+        """Show or persist the profile-wide approval mode, or make this chat preapproved-only."""
         from hermes_cli.approval_mode import run_approval_mode_command
         parts = (cmd_original or "").strip().split(None, 1)
-        result = run_approval_mode_command(parts[1] if len(parts) > 1 else None)
+        result = run_approval_mode_command(parts[1] if len(parts) > 1 else None,
+                                          session_key=getattr(self, "session_id", None) or "default")
         _cp(f"  {result.message}")
 
     def _toggle_setting(self, arg: str, current: bool, *, usage: str, status_line: str,
@@ -1745,6 +1756,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # A model that declares its levels (#164122) is offered only those.
         from hermes_cli.reasoning_persistent import persistent_rejection
         _base = getattr(self, "base_url", None)
+        from agent.codex_service_tiers import prime_catalog_efforts
+        prime_catalog_efforts(_route[0], _route[1], _base)
         # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
         _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state

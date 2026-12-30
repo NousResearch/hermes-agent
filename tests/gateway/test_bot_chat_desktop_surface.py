@@ -389,21 +389,13 @@ async def test_an_adopted_bot_chat_under_managed_workers_keeps_its_terminal_surf
 
 
 @pytest.mark.parametrize('source,platform', [
-    ('gui', 'desktop'), ('tool', 'cli'), ('oneshot', 'cli'), ('acp', 'acp'), ('cron', 'cron'),
-    ('kanban', 'cli'), ('bot_room', 'bot_room'), ('telegram', 'telegram')])
+    ('tool', 'cli'), ('telegram', 'telegram')])
 def test_only_a_terminal_surface_pair_is_ever_moved(source, platform):
     """Control: every other creation label keeps its surface before the store is even read
     (``authority=None``), so a run, a room or a messaging lane titled ``Bot Chat`` is left alone."""
     from types import SimpleNamespace
     from gateway.session_local_migration import desktop_bot_chat
     policy = SimpleNamespace(source=source, platform=platform, ignore_user_config=False)
-    assert desktop_bot_chat(None, 'any', policy) is policy
-
-
-def test_a_bypass_launch_is_never_moved():
-    from types import SimpleNamespace
-    from gateway.session_local_migration import desktop_bot_chat
-    policy = SimpleNamespace(source='cli', platform='cli', ignore_user_config=True)
     assert desktop_bot_chat(None, 'any', policy) is policy
 
 

@@ -26,6 +26,7 @@ import type { ChatBarProps } from '../types'
 
 interface UseComposerDropArgs {
   cwd: ChatBarProps['cwd']
+  fileGeneration?: { current: { pendingPastes: number } }
   inputDisabled: boolean
   insertInlineRefs: (refs: InlineRefInput[]) => boolean
   onAttachDroppedItems: ChatBarProps['onAttachDroppedItems']
@@ -45,6 +46,7 @@ interface UseComposerDropArgs {
  */
 export function useComposerDrop({
   cwd,
+  fileGeneration,
   inputDisabled,
   insertInlineRefs,
   onAttachDroppedItems,
@@ -60,7 +62,8 @@ export function useComposerDrop({
   const { connectionId, profile } = useComposerScope()
   const { t } = useI18n()
   const portal = usePortalShell()
-  const generation = useRef({ pendingPastes: 0 })
+  const ownGeneration = useRef({ pendingPastes: 0 })
+  const generation = fileGeneration ?? ownGeneration
 
   // File reads can span a chat, profile or queued draft change, including A → B → A.
   useLayoutEffect(() => {
@@ -80,7 +83,7 @@ export function useComposerDrop({
       offRoute()
       invalidate()
     }
-  }, [sessionKey, queueEntryId, connectionId, profile])
+  }, [sessionKey, queueEntryId, connectionId, profile, generation])
 
   const resetDragState = () => {
     dragDepthRef.current = 0
@@ -159,14 +162,25 @@ export function useComposerDrop({
     }
   }
 
+  // An immediate Enter or a reconnect can beat the first chip. Each upload
+  // belongs to the generation where its drop or paste started.
+  const stageFiles = (files: DroppedFile[]) => {
+    const draft = generation.current
+    draft.pendingPastes++
+    void ingestFiles(files).finally(() => {
+      draft.pendingPastes--
+    })
+  }
+
   const handleDrop = (event: ReactDragEvent<HTMLFormElement>) => {
     if (!onAttachDroppedItems) {
       return
     }
 
     event.preventDefault()
+    event.stopPropagation()
     resetDragState()
-    void ingestFiles(extractDroppedFiles(event.dataTransfer))
+    stageFiles(extractDroppedFiles(event.dataTransfer))
   }
 
   const pasteFiles = (files: DroppedFile[] | null) => {
@@ -201,13 +215,7 @@ export function useComposerDrop({
       }
     }
 
-    // Enter can beat both the first chip and the next render. Overlapping pastes
-    // own their original draft's count even if another draft replaces it.
-    const draft = generation.current
-    draft.pendingPastes++
-    void ingestFiles(files).finally(() => {
-      draft.pendingPastes--
-    })
+    stageFiles(files)
 
     return true
   }
@@ -259,7 +267,7 @@ export function useComposerDrop({
     event.stopPropagation()
     resetDragState()
 
-    void ingestFiles(candidates)
+    stageFiles(candidates)
   }
 
   return {

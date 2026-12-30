@@ -18,6 +18,7 @@ EXISTING_INPUT = {"pm-bundle.yml": "ref", "desktop-bundle-smoke.yml": "sha"}
 # and check out the admitted SHA from validate rather than trusting an unverified commit input.
 CLAIM_ADMITTING = frozenset({
     "desktop-bundled-release.yml",
+    "desktop-release-light.yml",
     "desktop-release-linux.yml",
     "desktop-release-win32-bundle.yml",
     "desktop-release-publish.yml",
@@ -167,6 +168,7 @@ CONTROLLER_REFERENCES = (
     ("description:", "input documentation"),
     ("HEAD_REF:", "label on the lint summary"),
     ("key: visual-baselines-${{ github.ref_name }}", "restores main's baselines and never writes them for a stable run"),
+    ("GITHUB_SHA=$(git rev-parse HEAD)", "desktop-perf stamps each benchmarked checkout with its own commit"),
     ("inputs.ref == github.sha", "saves candidates only for the triggering commit, so a stable claim never writes"),
     ("(inputs.channel-build != '' || startsWith(inputs.tag, 'commit.')) && inputs.controller-sha",
      "smoke tests a staged channel or commit-claim artifact with the controller's scripts"),

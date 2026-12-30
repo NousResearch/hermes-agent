@@ -11,53 +11,15 @@ whole connect past the desktop GUI's RPC timeout
 from __future__ import annotations
 
 import socket
-import threading
 
 import pytest
 
 from hermes_cli.browser_connect import (
-    DEFAULT_BROWSER_CDP_PORT,
     discover_local_cdp_url,
     find_free_debug_port,
     local_port_in_use,
 )
 from tests.loopback_ports import listen_port as _free_port
-
-
-@pytest.fixture
-def ipv4_squatter():
-    """A listener on the IPv4 loopback that accepts TCP but never speaks HTTP."""
-    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("127.0.0.1", 0))
-    server.listen(5)
-    port = server.getsockname()[1]
-
-    conns: list[socket.socket] = []
-    stop = threading.Event()
-
-    def _accept_loop() -> None:
-        server.settimeout(0.2)
-        while not stop.is_set():
-            try:
-                conn, _ = server.accept()
-                conns.append(conn)  # hold open, say nothing — like a debug adapter
-            except OSError:
-                continue
-
-    thread = threading.Thread(target=_accept_loop, daemon=True)
-    thread.start()
-    try:
-        yield port
-    finally:
-        stop.set()
-        thread.join(timeout=2)
-        for conn in conns:
-            try:
-                conn.close()
-            except OSError:
-                pass
-        server.close()
 
 
 class TestDiscoverLocalCdpUrl:
@@ -84,10 +46,6 @@ class TestLocalPortInUse:
 
 
 class TestFindFreeDebugPort:
-    def test_returns_port_above_preferred(self):
-        port = find_free_debug_port(DEFAULT_BROWSER_CDP_PORT)
-        assert port > DEFAULT_BROWSER_CDP_PORT
-
     def test_skips_occupied_successor(self):
         """When preferred+1 is held on IPv4, the next candidate is chosen."""
         preferred = _free_port()

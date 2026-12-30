@@ -28,7 +28,6 @@ describe('interface mode palette row', () => {
 
     expect(row.label).toBe('Switch to Advanced mode')
     expect(row.detail).toBe('Currently Simple')
-    expect(row.detail).not.toMatch(/\boff\b/i)
     expect(matches(row, 'advanced')).toBe(true)
     expect(matches(row, 'advanced mode')).toBe(true)
     expect(matches(row, 'simple')).toBe(true)

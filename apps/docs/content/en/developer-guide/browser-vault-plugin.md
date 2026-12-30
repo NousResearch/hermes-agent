@@ -5,6 +5,10 @@ description: Add a password manager to browser_vault with ctx.register_login_bac
 
 # Browser Vault Plugins
 
+:::info[Outside the current Python SDK]
+`hermes_sdk` does not cover `ctx.register_login_backend`. A plugin that needs it stays on this native API, which is not deprecated. For other new Python plugins, use the [Python SDK](./plugins/sdk-guide.md).
+:::
+
 A plugin can add a password manager (KeePass, a team vault, a hardware-backed store) as a login
 source for the `browser_vault` tool, when it comes from a verified source: the manager's vendor
 through the plugin catalog, or Nous (see [Who can register a backend](#who-can-register-a-backend)). The agent then lists and fills that manager's logins the same way

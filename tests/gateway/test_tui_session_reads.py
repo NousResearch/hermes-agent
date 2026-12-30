@@ -88,7 +88,7 @@ async def test_tui_context_is_main_live_context(owner):
 @pytest.mark.asyncio
 async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, monkeypatch):
     sid = (await owner.call('session.create', request_id='t', source='tui', cwd=str(owner.workdir)))['session_id']
-    from agent import context_breakdown
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
@@ -98,6 +98,30 @@ async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, m
     out = await _exec(owner, sid, 'context')
     assert 'Estimated usage by category' in out and 'System prompt' in out, out
     assert out.splitlines()[0] == 'Conversation is empty (no messages yet).'
+
+
+@pytest.mark.asyncio
+async def test_tui_context_without_a_breakdown_reads_the_agents_snapshot(owner, monkeypatch):
+    """Without the category table the usage line is the engine's ``ContextSnapshot``: its reading and whole
+    percent, and no reading at all while it awaits the first one after a compaction."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.ui import display as context_breakdown
+    sid = (await owner.call('session.create', request_id='t', source='tui', cwd=str(owner.workdir)))['session_id']
+    engine = ContextCompressor(model='fake-model', config_context_length=128_000, quiet_mode=True)
+    engine.update_from_response({'prompt_tokens': 64_100, 'completion_tokens': 0})
+    engine.compression_count = 3
+    owner.authority.runner._cached_agent_for = lambda route: SimpleNamespace(
+        model='fake-model', provider='custom', context_compressor=engine)
+
+    def _no_table(*_a, **_k):
+        raise RuntimeError('breakdown unavailable')
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', _no_table)
+    out = await _exec(owner, sid, 'context')
+    assert 'Context usage: 64,100 / 128,000 tokens (50%)' in out and 'Compressions: 3' in out, out
+
+    engine.awaiting_real_usage_after_compression = True  # a compaction committed; no reading yet
+    out = await _exec(owner, sid, 'context')
+    assert 'Context usage' not in out and '64,100' not in out and 'Compressions: 3' in out, out
 
 
 @pytest.mark.asyncio
@@ -150,19 +174,21 @@ async def test_cron_writes_stay_refused_on_a_viewer_connection_and_reads_list_al
     """A connection attached to the session (Ink, Desktop and ACP send /cron on their main connection, which
     answers one request at a time with a deadline) keeps main's refusal for /cron writes, whichever surface
     created the session, a classic CLI session included. Its reads still list, ``-a`` included (main's TUI
-    alias)."""
-    from cron.jobs import create_job, pause_job
+    alias): a paused job is listed either way, a finished one only with ``-a``."""
+    from cron.jobs import create_job, load_jobs, pause_job, save_jobs
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     token = set_hermes_home_override(str(owner.home))
     try:
         pause_job(create_job('ping', 'every 2h', name='parked')['id'])
+        create_job('pong', 'every 2h', name='finished')
+        save_jobs([{**j, 'enabled': False, 'state': 'completed'} if j['name'] == 'finished' else j for j in load_jobs()])
     finally:
         reset_hermes_home_override(token)
     for source in ('cli', 'tui', 'gui', 'acp'):
         sid = (await owner.call('session.create', request_id=source, source=source,
                                 cwd=str(owner.workdir)))['session_id']
-        assert 'parked' in await _exec(owner, sid, 'cron list -a'), source
-        assert 'parked' not in await _exec(owner, sid, 'cron list'), source
+        assert 'finished' in await _exec(owner, sid, 'cron list -a'), source
+        assert 'finished' not in (listed := await _exec(owner, sid, 'cron list')) and 'parked' in listed, source
         reply = await owner.connection.dispatch({'id': 9, 'method': 'slash.exec',
                                                  'params': {'session_id': sid, 'command': 'cron resume parked'}})
         assert reply.get('error', {}).get('message') == 'unsupported_command', (source, reply)
@@ -230,7 +256,8 @@ async def test_context_breakdown_verb_serves_the_owner_agents_categories(owner, 
     sid = (await owner.call('session.create', request_id='c', source='cli', cwd=str(owner.workdir)))['session_id']
     empty = await owner.call('session.context_breakdown', session_id=sid)
     assert empty['categories'] == [] and empty['estimated_total'] == 0
-    from agent import context_breakdown, context_file_sources
+    from agent import context_file_sources
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
@@ -249,7 +276,8 @@ async def test_context_breakdown_is_reused_until_the_transcript_moves(owner, mon
     session). The owner reuses the payload while the transcript revision is unchanged and
     recomputes once a row lands."""
     sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
-    from agent import context_breakdown, context_file_sources
+    from agent import context_file_sources
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
     computed = []
@@ -280,7 +308,8 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     an @-file expansion, multimodal context), which moves neither the row count nor the highest id.
     A breakdown cached before the rewrite must not keep the old size (probe by @dokterdok)."""
     sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
-    from agent import context_breakdown, context_file_sources
+    from agent import context_file_sources
+    from agent.compaction.ui import display as context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
 

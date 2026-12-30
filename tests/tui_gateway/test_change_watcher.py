@@ -9,7 +9,9 @@ and the pet signature only moves for a *renderable* pet.
 
 import os
 import sqlite3
+import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -26,7 +28,7 @@ def watcher_home(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_change_sigs", {})
     monkeypatch.setattr(server, "_change_checked_at", {})
     monkeypatch.setattr(server, "_change_broadcast_at", {})
-    monkeypatch.setattr(server, "_bot_relay_outbox_seen", 0)
+    monkeypatch.setattr(server, "_bot_relay_outbox_seen", {})
     monkeypatch.setattr(server, "_pairing_roots_cache", None, raising=False)
     monkeypatch.setattr(server, "_sessions_db_sig_cache", {})
     server._reset_change_notice_state()
@@ -147,6 +149,33 @@ def test_session_row_changes_broadcast_sessions_changed(watcher_home, sql):
     payloads = _event_payloads(events, "sessions.changed")
     assert len(payloads) == 1
     assert payloads[0]["profiles"] == ["default"]
+
+
+@pytest.mark.parametrize("probe", ["sessions", "profile", "shared"])
+def test_locked_store_does_not_stall_the_watcher_or_replace_the_store_error(tmp_path, monkeypatch, probe):
+    """One busy store must not hold up every profile on the shared watcher thread."""
+    import storage_user_copy
+    from persistence import StoreContention
+
+    db = tmp_path / "state.db"
+    _seed_store(db)
+    locked = tmp_path / "shared-state.db" if probe == "shared" else db
+
+    def read():
+        if probe == "sessions":
+            return server._session_rows_sig(db, None)
+        return server._room_rows_sig(db, probe, locked, None)
+
+    monkeypatch.setattr(storage_user_copy, "_last_init_error", "previous error")
+    with closing(sqlite3.connect(locked)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        start = time.monotonic()
+        with pytest.raises(StoreContention):
+            read()
+        assert time.monotonic() - start < 2.0
+        assert storage_user_copy.get_last_init_error() == "previous error"
+    _, fallback = read()
+    assert not fallback
 
 
 def test_unreadable_store_keeps_last_digest(watcher_home):
@@ -479,6 +508,31 @@ def test_enqueued_envelope_broadcasts_outbox_pending(watcher_home):
     server._broadcast_watched_changes(now=10.0)
 
     assert ("bot_relay.outbox.pending", {}) in events
+
+
+def test_named_profile_envelope_signals_and_is_delivered_after_an_empty_drain(watcher_home, monkeypatch):
+    """One connection serves every profile of a machine (#171694): mail a named profile queues while the
+    launch profile sends nothing must still signal the Desktop, whose drain then gets the envelope."""
+    from types import SimpleNamespace
+
+    from bots.relay import claim_pending_envelopes, enqueue_envelope
+
+    home, events = watcher_home
+    beta = home / "profiles" / "beta"
+    beta.mkdir(parents=True)
+    runner = SimpleNamespace(_served_profile_homes={"default": home, "beta": beta})
+    monkeypatch.setitem(sys.modules, "gateway.run_api", SimpleNamespace(_ACTIVE_RUNNER=runner))
+    assert claim_pending_envelopes(beta) == []
+    server._broadcast_watched_changes(now=0.0)
+
+    queued = enqueue_envelope(beta, target={"connection_id": "local", "profile": "ada", "handle": "ada"},
+                              message="hi", sender_profile="beta", sender_handle="beta")
+    server._broadcast_watched_changes(now=10.0)
+
+    assert _event_payloads(events, "bot_relay.outbox.pending") == [{}]
+    assert [env["id"] for env in claim_pending_envelopes(beta)] == [queued["id"]]
+    server._broadcast_watched_changes(now=20.0)
+    assert len(_event_payloads(events, "bot_relay.outbox.pending")) == 1
 
 
 def test_drained_outbox_does_not_rebroadcast_pending(watcher_home):

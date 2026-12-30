@@ -275,7 +275,7 @@ def device_transfer(task_id: str, tool: str, paths: list[str], *,
                 approvals.callback(_release, route, grant)
             return grant
 
-        held = CallGrant(authorize(cancelled), authorize)
+        held = CallGrant(authorize(cancelled), authorize, route)
         try:
             yield _Transfer(route, held, cwd, frozenset(resolved), cancelled)
         finally:

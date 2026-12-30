@@ -467,6 +467,7 @@
   font-family: var(--portal-font-body);
 }
 
+
 /* Hand the stage paddings to .agent-directory-scroll so bleeding PageCards are never clipped by
    the scroller's overflow box (matches .agent-management > .agent-page-scroll above). */
 :root[data-shell='portal']
@@ -495,6 +496,37 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable both-edges;
+}
+
+/* Compact page overlays open under their 48px navigation row, which owns the top band; placed after
+   the desktop scroll rules so padding-block-start: 0 wins and leading scrollbar reservation drops
+   to match the 16px compact menu glyph edge. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-directory.page-stage:has(> .agent-directory-scroll),
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-management.page-stage:has(> .agent-page-scroll) {
+    --page-stage-scrollbar: 0px;
+  }
+
+  [data-page-surface] .management-panel.agent-directory,
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-directory.page-stage
+    > .agent-directory-scroll,
+  :root[data-shell='portal']
+    [data-page-surface]
+    .management-panel.agent-management.page-stage
+    > .agent-page-scroll {
+    padding-block-start: 0;
+  }
+
+  :root[data-shell='portal'] .agent-directory-scroll,
+  :root[data-shell='portal'] .agent-page-scroll {
+    scrollbar-gutter: auto;
+  }
 }
 
 .agent-directory-sections {

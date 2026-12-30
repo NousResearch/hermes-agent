@@ -3957,6 +3957,7 @@ export const jaOverrides = {
       stillThinking: '思考を継続中',
       reviewingToolOutput: 'ツールの出力を確認中',
       continuingWithModel: model => `${model} で継続中`,
+      finishingUp: '仕上げ中',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'バックグラウンドタスクの完了後に再開します'
@@ -4137,6 +4138,16 @@ export const jaOverrides = {
       copyPath: 'パスをコピー',
       failedCalls: (count: number) => `失敗したツール呼び出し: ${count}`,
       notRecordedCalls: (count: number) => `記録されていない追加のツール呼び出し: ${count}`,
+      drafting: {
+        browser: 'ブラウザ操作を準備中…',
+        command: 'コマンドを作成中…',
+        delegate: 'タスクを準備中…',
+        edit: '編集を準備中…',
+        lookup: 'ファイルの参照を準備中…',
+        other: 'ツール呼び出しを準備中…',
+        page: 'ページを開く準備中…',
+        search: '検索を準備中…'
+      },
       skillActivity: {
         loading: 'スキルを読み込み中',
         loaded: 'スキルを読み込みました',

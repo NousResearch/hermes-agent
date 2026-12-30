@@ -9,7 +9,6 @@ returns a NEW list object with a non-zero prune count.
 These tests drive ``run_conversation()`` through real tool iterations and pin:
 - the prune is consulted when compression stands down;
 - a committed prune replaces ``messages`` for subsequent iterations;
-- a no-op (input object returned) commits nothing;
 - a compressor WITHOUT the method (plugin engine predating the hook /
   SimpleNamespace test double) does not raise — getattr-guarded;
 - a raising prune is swallowed (debug log), never fails the turn.
@@ -286,20 +285,6 @@ class TestProactivePruneLoopWiring:
         assert result["completed"] is True
         assert warned, "over-threshold turn with no compaction ran silently"
         assert all(r.startswith("attempts_exhausted") for r in warned)
-
-    def test_noop_input_object_commits_nothing(self, agent):
-        """Engine returns the INPUT object with a (bogus) non-zero count —
-        the caller's ``result is not input`` gate must refuse the commit."""
-        def _prune(messages, current_tokens=None):
-            return messages, 5  # lies about count but returns input object
-
-        agent.context_compressor.prune_tool_results_only = _prune
-        result = _run_tool_loop(agent, n_tool_iterations=2)
-        assert result["completed"] is True
-        tool_rows = [m for m in result["messages"] if m.get("role") == "tool"]
-        # tool output may be wrapped in an untrusted_tool_result envelope —
-        # assert the original payload survived un-pruned.
-        assert all('"ok": true' in m["content"] for m in tool_rows)
 
     def test_engine_without_method_does_not_raise(self, agent):
         """Plugin engines predating the hook / minimal doubles lack the

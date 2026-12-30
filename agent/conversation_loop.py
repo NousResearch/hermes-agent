@@ -49,7 +49,7 @@ from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, per
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
-from agent.turn_failure_copy import failed_turn_notice, site_copy
+from agent.turn_failure_copy import failed_turn_notice, site_copy, stamp_turn_outcome
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -59,6 +59,7 @@ from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
 from agent.compaction.stubs import route_change_offload
+from agent.context_engine.host import engine_overrides_hook
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
@@ -1310,21 +1311,6 @@ def _redecorate_prompt_cache_for_provider(
     return messages, prepared, planned_tools
 
 
-def _engine_overrides_hook(engine: Any, name: str) -> bool:
-    """True when ``engine`` implements ContextEngine hook ``name`` itself.
-
-    Non-implementing engines must pay nothing per turn; ``hasattr`` is not enough because
-    the ABC defines a no-op default. Lazy import avoids a cycle with agent.context_engine."""
-    hook = getattr(engine, name, None)
-    if engine is None or not callable(hook):
-        return False
-    try:
-        from agent.context_engine import ContextEngine as _CE
-        return getattr(hook, "__func__", None) is not getattr(_CE, name)
-    except Exception:
-        return True
-
-
 def _apply_context_engine_selection(
     agent: Any, api_messages: list[dict[str, Any]], conversation_messages: list[dict[str, Any]],
     incoming_message: Optional[dict[str, Any]], *, logger: Any,
@@ -1332,7 +1318,7 @@ def _apply_context_engine_selection(
     """Run the optional per-turn ``ContextEngine.select_context()`` hook, fail-open: any
     exception or invalid return yields ``api_messages`` unchanged; history is never mutated."""
     engine = getattr(agent, "context_compressor", None)
-    if not _engine_overrides_hook(engine, "select_context"):
+    if not engine_overrides_hook(engine, "select_context"):
         return api_messages
 
     session_label = getattr(agent, "session_id", None) or "-"
@@ -1385,7 +1371,7 @@ def _notify_context_engine_turn_complete(
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
                  api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
                  failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"))
-    if not _engine_overrides_hook(engine, "on_turn_complete"):
+    if not engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:
         # Structural clones: dict(m) would let a hook write into nested containers of the
@@ -1503,12 +1489,15 @@ class _LoopState:
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
+    # The turn's recall-visibility state: the live builder always seeds TurnContext.turn_recall (_CTX_FIELDS).
+    # Last and optional so a keyword builder that predates it keeps working: None judges each request afresh.
+    _turn_recall: Any = None
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
 _CTX_FIELDS = frozenset({
     "user_message", "original_user_message", "conversation_history", "effective_task_id", "turn_id",
-    "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "messages",
+    "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "_turn_recall", "messages",
     "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked", "_spoken_reply_note",
 })
 # Keyword names each phase helper takes (minus ``agent``), cached per function object.
@@ -1797,11 +1786,10 @@ def run_conversation(
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
-    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
-    tool-limit, preflight timeout, codex runtime — passes through here, so the
-    ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite.
-    """
+    Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted, tool-limit,
+    preflight timeout, codex runtime — passes through here, so the ``{turn_id, current_turn_user_idx}``
+    pair is stamped beside the exact ``messages`` it addresses, after every history rewrite, and the
+    one turn-outcome verdict (``classify_turn_outcome``) is stamped once as ``turn_outcome``."""
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
@@ -1857,6 +1845,7 @@ def run_conversation(
     result = export_current_turn_boundary(agent, result, user_message)
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+    stamp_turn_outcome(result)
     turn_tool_tally.export(agent, result)
     turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)

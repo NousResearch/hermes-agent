@@ -5450,6 +5450,7 @@ export const esOverrides = {
       stillThinking: 'Sigue pensando',
       reviewingToolOutput: 'Revisando resultado de la herramienta',
       continuingWithModel: model => `Continuando con ${model}`,
+      finishingUp: 'Terminando',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Se reanudará cuando termine la tarea en segundo plano.'
@@ -5800,6 +5801,16 @@ export const esOverrides = {
       failedCalls: (count: number) =>
         `${count} ${count === 1 ? 'llamada a herramienta falló' : 'llamadas a herramientas fallaron'}`,
       notRecordedCalls: (count: number) => `${count} ${count === 1 ? 'llamada a herramienta más no registrada' : 'llamadas a herramientas más no registradas'}`,
+      drafting: {
+        browser: 'Preparando acción del navegador…',
+        command: 'Escribiendo comando…',
+        delegate: 'Preparando tarea…',
+        edit: 'Preparando edición…',
+        lookup: 'Preparando consulta de archivos…',
+        other: 'Preparando llamada a herramienta…',
+        page: 'Preparando la apertura de la página…',
+        search: 'Preparando búsqueda…'
+      },
       skillActivity: {
         loading: 'Cargando skill',
         loaded: 'Skill cargada',

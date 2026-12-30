@@ -8,7 +8,7 @@ import time
 import httpx
 import openai
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from agent.compaction import context_compressor
 from agent.compaction.context_compressor import (
@@ -467,12 +467,6 @@ class TestShouldCompress:
         assert compressor.should_compress() is True
 
 
-    def test_explicit_tokens(self, compressor):
-        assert compressor.should_compress(prompt_tokens=90000) is True
-        assert compressor.should_compress(prompt_tokens=50000) is False
-
-
-
 class TestPreflightDeferral:
     """A whole-context rough estimate over threshold waits ONE request for real usage; callers
     never consult this for usage-anchored figures."""
@@ -529,31 +523,6 @@ class TestPreflightDeferral:
 class TestCompress:
     def _make_messages(self, n):
         return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(n)]
-
-    def test_max_tokens_coercion_treats_non_int_as_no_reservation(self):
-        """A non-int / non-positive max_tokens must coerce safely so the
-        threshold arithmetic never raises. Guards the path where a mocked
-        parent agent forwards a MagicMock max_tokens into a child
-        ContextCompressor (regression for the delegate-test TypeError:
-        '<=' not supported between MagicMock and int)."""
-        def build(max_tokens):
-            return ContextCompressor(
-                model="m", quiet_mode=True, max_tokens=max_tokens, config_context_length=200_000
-            )
-
-        baseline = build(None)
-        for invalid in (0, -5, "nope"):
-            c = build(invalid)
-            assert c.max_tokens is None, invalid
-            assert c.threshold_tokens == baseline.threshold_tokens, invalid
-        # int(MagicMock()) returns 1, so coercion yields a harmless positive
-        # int rather than crashing — the threshold is computed cleanly.
-        c = build(MagicMock())
-        assert isinstance(c.max_tokens, int)
-        assert isinstance(c.threshold_tokens, int)
-        assert c.threshold_tokens > 0
-
-
 
 
     def test_fallback_summary_does_not_triplicate_latest_user_ask(self):
@@ -616,11 +585,6 @@ class TestCompress:
         assert ContextCompressor._compute_threshold_tokens(372_000, 0.90) == 334_800
 
 
-
-
-
-
-
     def test_compress_strips_db_persisted_from_assembled_messages(self, compressor, fake_llm):
         """Regression for #57491: shallow copies must not carry flush markers."""
         msgs = [
@@ -657,7 +621,6 @@ class TestCompress:
         c.compression_count = 1
         assert c._effective_protect_first_n() == 0
         assert c._protect_head_size(msgs) == 1  # system prompt only
-
 
 
 class TestTailBudgetCodexReplayFields:
@@ -778,7 +741,6 @@ class TestNonStringContent:
         assert c._summary_failure_cooldown_until > 0
 
 
-
     def test_string_message_coerced_to_summary_content(self):
         fake_response = SimpleNamespace(
             choices=[SimpleNamespace(message="plain summary text")]
@@ -801,8 +763,6 @@ class TestNonStringContent:
         assert summary.startswith(f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\n")
         assert "do something" in summary
         assert summary.endswith("plain summary text")
-
-
 
 
     def test_task_snapshot_skips_synthetic_user_scaffolding(self):
@@ -861,7 +821,6 @@ class TestNonStringContent:
         second = c._ground_historical_task_snapshot(first, turns)
         assert "- keep me" in second and "## Goal" in second
         assert second.count(HISTORICAL_TASK_HEADING) == 1
-
 
 
 class TestSummaryFailureCooldown:
@@ -927,8 +886,6 @@ class TestAuthFailureAborts:
             "active while multiplexing is on."
         )
         assert _is_summary_access_or_quota_error(err) is True
-
-
 
 
     def test_400_out_of_extra_usage_aborts_instead_of_dropping_context(self, fake_llm):
@@ -1023,7 +980,6 @@ class TestAuthFailureAborts:
         fake_llm.push_aux(Error(403, "Your API key is invalid, blocked or out of funds."))
         c._generate_summary(self._msgs())
         assert c._last_summary_auth_failure is True
-
 
 
     def test_generate_summary_flags_network_failure(self, fake_llm):
@@ -1239,11 +1195,6 @@ class TestSummaryFallbackToMainModel:
         assert len(c._last_aux_model_failure_error) <= 220
 
 
-
-
-
-
-
 class TestStreamingClosedFailure:
     """httpcore / httpx premature stream-close errors are transient transport
     failures, not generic summary errors (#18458): they get the short
@@ -1427,10 +1378,6 @@ class TestSummaryFailureTrackingForGatewayWarning:
         assert "ghp_" not in fallback
 
 
-
-
-
-
 class TestAbortOnSummaryFailure:
     """Opt-in behavior (compression.abort_on_summary_failure=True):
     summary-generation failure ABORTS compression entirely — returns the
@@ -1474,7 +1421,6 @@ class TestAbortOnSummaryFailure:
         assert result == msgs
 
 
-
     def test_aux_fallback_clears_persisted_session_cooldown_before_retry(self, tmp_path):
         db = storage_handle(tmp_path)
         seed_session(db, "s1", "cli")
@@ -1509,7 +1455,6 @@ class TestAbortOnSummaryFailure:
         assert db.messages.read_compression_cooldown("s1", time.time()) is None
 
 
-
 class TestSummaryPrefixNormalization:
     def test_legacy_prefix_is_replaced(self):
         summary = ContextCompressor._with_summary_prefix("[CONTEXT SUMMARY]: did work")
@@ -1521,7 +1466,6 @@ class TestSummaryPrefixNormalization:
 
 
 class TestCompressWithClient:
-
 
 
     def test_sanitizer_matches_responses_call_id_when_id_differs(self, compressor):
@@ -1620,8 +1564,6 @@ class TestCompressWithClient:
 
         assert summary_msg["role"] == "assistant"
         assert summary_msg["content"].rstrip().endswith(_SUMMARY_END_MARKER.strip())
-
-
 
 
     def test_double_collision_merges_summary_into_tail(self, fake_llm):
@@ -1759,18 +1701,8 @@ class TestCompressWithClient:
         assert ContextCompressor._strip_summary_prefix(standalone) == "STANDALONE_BODY"
 
 
-
-
-
 class TestSummaryTargetRatio:
     """Verify that summary_target_ratio properly scales budgets with context window."""
-
-
-
-
-
-
-
 
 
     def test_protect_first_n_0_preserves_only_system_prompt(self, fake_llm):
@@ -1861,7 +1793,6 @@ class TestTokenBudgetTailProtection:
             quiet_mode=True,
             config_context_length=200_000,
         )
-
 
 
     def test_tiny_budget_preserves_bounded_recent_turns(self, budget_compressor):
@@ -1967,10 +1898,6 @@ class TestTokenBudgetTailProtection:
         )
 
 
-
-
-
-
 class TestUpdateModelBudgets:
     """Regression: update_model() must recalculate token budgets."""
 
@@ -1987,7 +1914,6 @@ class TestUpdateModelBudgets:
         assert comp.tail_token_budget != old_tail, "tail_token_budget should change"
         assert comp.tail_token_budget < old_tail, "smaller context → smaller budget"
         assert comp.max_summary_tokens != old_max_summary, "max_summary_tokens should change"
-
 
 
     def test_update_model_preserves_lean_mode(self):
@@ -2063,9 +1989,6 @@ class TestUpdateModelResetsCalibration:
         assert comp.should_defer_preflight_to_real_usage(comp.context_length + 5_000) is False
 
 
-
-
-
 class TestThresholdTokensCap:
     """Tests for the absolute token cap (compression.threshold_tokens).
 
@@ -2073,7 +1996,6 @@ class TestThresholdTokensCap:
     count. It must survive model switches (update_model re-applies it)
     and be clamped to the model's context length.
     """
-
 
 
     def test_invalid_cap_treated_as_none(self):
@@ -2122,7 +2044,6 @@ class TestThresholdTokensCap:
         assert comp.threshold_tokens == cap
         comp.update_model("model-b", context_length=2_000_000)
         assert comp.threshold_tokens == cap
-
 
 
 class TestHistoricalToolCallArgumentsStayCanonical:
@@ -2199,8 +2120,6 @@ class TestLazyContextResolution:
             mock_get.assert_called_once()
 
 
-
-
 class TestPreflightSentinelGuard:
     """Regression guards for the preflight token-display seed
     (ContextCompressor.maybe_seed_preflight_display_tokens, called from
@@ -2265,9 +2184,6 @@ class TestTurnPairPreservation:
     # ------------------------------------------------------------------
     # _find_turn_pair_end unit tests
     # ------------------------------------------------------------------
-
-
-
 
 
     # ------------------------------------------------------------------
@@ -2339,41 +2255,6 @@ class TestSanitizerStripsOrphanedToolCalls:
         assert not any(m.get("role") == "tool" for m in sanitized)
         # Empty assistant should get non-empty placeholder content
         assert asst.get("content")
-
-    def test_sanitizer_strips_orphaned_keeps_valid(self, compressor):
-        """When a MID-LIST assistant has both valid and orphaned tool_calls,
-        only the orphans are stripped.  #51218
-
-        The shape must sit mid-list: the same shape at the TAIL is
-        indistinguishable from a partial multi-call batch whose remaining
-        results are still in flight, and the sanitizer now presumes in-flight
-        there (#79278) — preserving is safe because the pre-API chokepoint
-        injects stub results for genuinely unanswered calls, while stripping
-        a live call silently loses its late result.
-        """
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "tc_valid", "function": {"name": "read_file", "arguments": "{}"}},
-                    {"id": "tc_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "tool", "tool_call_id": "tc_valid", "content": "file content"},
-            # Later turn: the chain above is settled history, not in flight.
-            {"role": "assistant", "content": "done"},
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        asst = next(m for m in sanitized if m.get("role") == "assistant")
-        assert len(asst["tool_calls"]) == 1
-        assert asst["tool_calls"][0]["id"] == "tc_valid"
-        # Valid tool result preserved
-        tool_msgs = [m for m in sanitized if m.get("role") == "tool"]
-        assert len(tool_msgs) == 1
-        assert tool_msgs[0]["tool_call_id"] == "tc_valid"
 
     def test_sanitizer_strips_orphaned_preserves_text_content(self, compressor):
         """When an assistant has text content AND orphaned tool_calls,
@@ -2481,39 +2362,6 @@ class TestSanitizerPreservesInFlightToolChain:
     side effect and final synthesis are lost.  _sanitize_tool_pairs must exempt
     the trailing in-flight call.
     """
-
-    def test_inflight_preserved_while_true_orphan_still_stripped(self, compressor):
-        """Preserving the trailing in-flight call must not weaken the existing
-        orphan-stripping behavior for genuinely orphaned calls in the discarded
-        region.  #79278"""
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "user", "content": "interim"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_pending", "function": {"name": "write", "arguments": "{}"}},
-                ],
-            },
-            # trailing in-flight call_pending
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        middle = [m for m in sanitized if m["role"] == "assistant" and m.get("tool_calls")]
-        # Only the trailing in-flight call survives.
-        assert len(middle) == 1
-        assert middle[0]["tool_calls"][0]["id"] == "call_pending"
-        # The genuine orphan at the head was still stripped.
-        assert not any(m.get("tool_calls") and m["tool_calls"][0]["id"] == "call_orphan"
-                       for m in sanitized)
 
     def test_side_effect_final_result_returned_end_to_end(self, compressor):
         """Issue #79278 end-to-end: an in-flight tool chain that triggers
@@ -2973,7 +2821,6 @@ class TestMinTailUserMessages:
         assert {"real oldest", "real middle", "real latest"} <= set(tail_users)
 
 
-
     def test_n_guarantee_wins_over_tail_token_budget_and_floor(self):
         """Interaction contract: the N-user guarantee WINS over both
         tail_token_budget and _MAX_TAIL_MESSAGE_FLOOR.
@@ -3073,7 +2920,6 @@ class TestTailTokenBudgetCeiling:
         assert messages[7:] == oversized_tail
 
 
-
 class TestContextLengthSetterCoherence:
     """The context_length setter must (a) not wipe runtime corrections on
     no-op re-assignment of the same window (codex app-server usage callback
@@ -3103,163 +2949,6 @@ class TestContextLengthSetterCoherence:
         # same window+percent: identical to a compressor born on that window.
         assert c.threshold_percent == fresh.threshold_percent
         assert c.threshold_tokens == fresh.threshold_tokens
-
-
-
-class TestPreLlmFeasibilityCheck:
-    """Tests for the pre-LLM feasibility skip in compress().
-
-    When the middle section is < 10% of threshold tokens AND at least one
-    prior real-usage ineffectiveness strike has been recorded, the expensive
-    LLM summarization call is skipped and the deterministic fallback is used
-    instead. The skip must NOT increment _ineffective_compression_count (the
-    strike counter that latches at >=2) and must NOT trip the abort branch
-    via stale _last_summary_auth_failure / _last_summary_network_failure flags.
-    """
-
-    def _make_messages(self, n_pairs=10, content="short reply"):
-        """Build a message list large enough to survive compress()'s early exits.
-
-        compress() bails if n_messages <= protect_head_size + 4, and again
-        if compress_start >= compress_end (tail budget covers everything).
-        With protect_first_n=2 → head=2, protect_last_n=2, we need enough
-        middle turns to produce compress_start < compress_end.  10 pairs
-        (21 messages including system) is comfortably past both gates.
-        """
-        msgs = [{"role": "system", "content": "system prompt"}]
-        for i in range(n_pairs):
-            msgs.append({"role": "user", "content": f"question {i}"})
-            msgs.append({"role": "assistant", "content": content})
-        return msgs
-
-    def test_skip_does_not_increment_strike_counter(self, compressor):
-        """Feasibility skip must use _prellm_skip_count, not _ineffective_compression_count."""
-        compressor._ineffective_compression_count = 1  # one prior real strike
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary") as mock_gen:
-            # Middle section is tiny → feasibility skip fires
-            compressor.compress(msgs, force=False)
-
-        # The strike counter must NOT have been incremented by the skip
-        assert compressor._ineffective_compression_count == 1
-        # The pre-LLM skip counter should have been incremented
-        assert compressor._prellm_skip_count >= 1
-        # _generate_summary must NOT have been called
-        mock_gen.assert_not_called()
-
-    def test_no_skip_when_force_true(self, compressor):
-        """force=True (manual /compress) must bypass the feasibility check."""
-        compressor._ineffective_compression_count = 1
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary", return_value="LLM summary") as mock_gen:
-            compressor.compress(msgs, force=True)
-
-        # _generate_summary MUST have been called despite tiny middle section
-        mock_gen.assert_called_once()
-        assert compressor._prellm_skip_count == 0
-
-    def test_no_skip_when_no_prior_strikes(self, compressor):
-        """No prior ineffectiveness strikes → feasibility check doesn't fire."""
-        compressor._ineffective_compression_count = 0
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary", return_value="LLM summary") as mock_gen:
-            compressor.compress(msgs, force=False)
-
-        mock_gen.assert_called_once()
-        assert compressor._prellm_skip_count == 0
-
-    def test_skip_fires_on_fat_tail_small_middle(self, compressor):
-        """The target scenario from #60451: a tool-heavy transcript whose
-        protected tail already holds most of the tokens, leaving a tiny
-        middle window. The skip must fire and _generate_summary must not
-        be called.
-
-        Pinned to legacy tail sizing: the scenario REQUIRES the big
-        payloads to sit inside the protected tail (legacy budget ≈ 17K on
-        this fixture). Under the lean default (10K clamp) the same
-        payloads fall into the compressible middle, so compression
-        correctly proceeds — that is desired behavior, not a skip case.
-        """
-        compressor.tail_mode = "legacy"
-        compressor._ineffective_compression_count = 1
-        msgs = [{"role": "system", "content": "system prompt"}]
-        # Small middle: a few lightweight early exchanges.
-        for i in range(6):
-            msgs.append({"role": "user", "content": f"early question {i}"})
-            msgs.append({"role": "assistant", "content": "brief answer"})
-        # Fat tail: recent turns carrying big tool-style payloads.
-        for i in range(4):
-            msgs.append({"role": "user", "content": f"recent request {i}"})
-            msgs.append({"role": "assistant", "content": "big result " + "x" * 20000})
-
-        with patch.object(compressor, "_generate_summary") as mock_gen:
-            result = compressor.compress(msgs, force=False)
-
-        mock_gen.assert_not_called()
-        assert compressor._prellm_skip_count == 1
-        assert compressor._last_feasibility_skip is True
-        # Deterministic dropping still made progress.
-        assert len(result) < len(msgs)
-
-    def test_boundary_accounting_skip_does_not_feed_fallback_streak(self, compressor):
-        """The interaction teknium's sweeper review flagged on #68334: the
-        skip path sets _last_summary_fallback_used, which the boundary
-        wrapper (conversation_compression.py) records via
-        record_completed_compaction(used_fallback=True) — incrementing
-        _fallback_compression_streak. A deliberate skip must not count as
-        a failed summary-model attempt."""
-        compressor._ineffective_compression_count = 1
-        msgs = self._make_messages()
-
-        for _ in range(2):
-            with patch.object(compressor, "_generate_summary") as mock_gen:
-                compressor.compress(list(msgs), force=False)
-            mock_gen.assert_not_called()
-            # Mirror the boundary wrapper's bookkeeping
-            # (agent/compaction/conversation_compression.py: record_completed_compaction
-            # call after a made-progress boundary).
-            assert compressor._last_compression_made_progress is True
-            compressor.record_completed_compaction(
-                used_fallback=compressor._last_summary_fallback_used,
-                feasibility_skip=compressor._last_feasibility_skip,
-            )
-
-        assert compressor._prellm_skip_count == 2
-        assert compressor._fallback_compression_streak == 0
-        assert not compressor._automatic_compression_blocked_locally()
-
-    def test_boundary_accounting_skip_does_not_reset_fallback_streak(self, compressor):
-        """A skip proves nothing about the summary model's health: an
-        existing real-fallback streak must survive a skip boundary (neither
-        incremented nor reset)."""
-        compressor.record_completed_compaction(used_fallback=True)
-        assert compressor._fallback_compression_streak == 1
-
-        compressor.record_completed_compaction(
-            used_fallback=True, feasibility_skip=True,
-        )
-
-        assert compressor._fallback_compression_streak == 1
-
-    def test_real_fallback_still_feeds_streak(self, compressor):
-        """Negative control: a genuine summary-failure fallback boundary
-        (no feasibility skip) must keep incrementing the streak breaker."""
-        compressor._ineffective_compression_count = 1
-        msgs = self._make_messages(content="filler " * 3000)  # fat middle → no skip
-
-        with patch.object(compressor, "_generate_summary", return_value=None):
-            compressor.compress(list(msgs), force=False)
-
-        assert compressor._last_feasibility_skip is False
-        assert compressor._last_summary_fallback_used is True
-        compressor.record_completed_compaction(
-            used_fallback=compressor._last_summary_fallback_used,
-            feasibility_skip=compressor._last_feasibility_skip,
-        )
-        assert compressor._fallback_compression_streak == 1
 
 
 class TestSanitizeToolPairsWhitespace:

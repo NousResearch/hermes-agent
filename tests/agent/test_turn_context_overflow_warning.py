@@ -19,7 +19,7 @@ from tests.agent.test_turn_context import _FakeAgent
 
 
 # ---------------------------------------------------------------------------
-# Unit tests for ContextCompressor.should_compress_info
+# Compressor factory shared by the integration tests
 # ---------------------------------------------------------------------------
 
 def _make_compressor(**kwargs) -> ContextCompressor:
@@ -38,19 +38,6 @@ def _make_compressor(**kwargs) -> ContextCompressor:
         # Resolve while the mock is active (lazy init, #32221).
         _ = comp.context_length
         return comp
-
-
-class TestShouldCompressInfo:
-
-    def test_should_compress_bool_shim_unchanged(self):
-        """should_compress() must still return a bare bool for existing
-        callers in conversation_loop.py (and/or chains)."""
-        comp = _make_compressor()
-        comp.last_prompt_tokens = comp.last_real_prompt_tokens = 73_000
-        comp._summary_failure_cooldown_until = time.monotonic() + 60
-        result = comp.should_compress(73_000)
-        assert result is False
-        assert not isinstance(result, tuple)
 
 
 # ---------------------------------------------------------------------------

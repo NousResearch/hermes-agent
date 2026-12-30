@@ -5475,6 +5475,7 @@ export const frOverrides = {
       stillThinking: 'Toujours en réflexion',
       reviewingToolOutput: 'Analyse de la sortie de l’outil',
       continuingWithModel: model => `Reprise avec ${model}`,
+      finishingUp: 'Finalisation',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'
@@ -5824,6 +5825,16 @@ export const frOverrides = {
       copyPath: 'Copier le chemin',
       failedCalls: count => `${count} appel${count === 1 ? '' : 's'} d'outil en échec`,
       notRecordedCalls: (count: number) => `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
+      drafting: {
+        browser: 'Préparation de l’action du navigateur…',
+        command: 'Rédaction de la commande…',
+        delegate: 'Préparation de la tâche…',
+        edit: 'Préparation de la modification…',
+        lookup: 'Préparation de la consultation des fichiers…',
+        other: 'Préparation de l’appel d’outil…',
+        page: 'Préparation de l’ouverture de la page…',
+        search: 'Préparation de la recherche…'
+      },
       skillActivity: {
         loading: 'Chargement du skill',
         loaded: 'Skill chargé',

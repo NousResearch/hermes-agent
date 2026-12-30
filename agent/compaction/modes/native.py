@@ -349,6 +349,71 @@ def _truncate_input_text_parts(content: list[dict[str, Any]], budget: int, *, ta
     return head[::-1] if tail else head
 
 
+def _as_control(text: str, spans: list[tuple[int, int, int]]) -> str:
+    """``text`` with each injection ``[plugin + "\\n\\n"][block]`` written as full injection writes it: ``[block]["\\n\\n" + plugin]``."""
+    out, pos = [], 0
+    for start, stop, owned in spans:
+        segment = text[start:stop]
+        out += [text[pos:start], segment[-owned:], segment[-owned - 2:-owned], segment[:-owned - 2]]
+        pos = stop
+    return "".join(out) + text[pos:]
+
+
+def _restore_order(control: str, kept: str, spans: list[tuple[int, int, int]]) -> Optional[str]:
+    """The head ``kept`` of ``control`` emitted in the request's order: the same characters, so the same cost.
+
+    An injection kept whole goes back to ``[plugin + "\\n\\n"][block]``. One the cut reaches after its whole block, with ``k``
+    characters of ``"\\n\\n" + plugin``, becomes ``[plugin[:k - 2] + "\\n\\n"][block]`` (``k < 2``: the ``k`` separator characters
+    before the block): the control's plugin prefix, recall last. One cut inside its block keeps the control's own head
+    (the pre-existing outcome). ``None`` when ``kept`` is not a head of ``control``."""
+    if not control.startswith(kept):
+        return None
+    cut, out, pos = len(kept), [], 0
+    for start, stop, owned in spans:
+        if cut <= start:
+            break
+        block = control[start:start + owned]
+        sep, plugin = control[start + owned:start + owned + 2], control[start + owned + 2:stop]
+        out.append(kept[pos:start])
+        if cut >= stop:
+            out.append(plugin + sep + block)
+            pos = stop
+            continue
+        if cut >= start + owned:
+            k = cut - start - owned
+            out.append((plugin[:k - 2] + sep if k >= 2 else sep[:k]) + block)
+        else:
+            out.append(kept[start:cut])
+        pos = cut
+        break
+    return "".join(out) + kept[pos:cut]
+
+
+def _cut_keeping_recall(content: Any, budget: int, spans: Optional[list[list[tuple[int, int, int]]]]) -> Any:
+    """``content`` (a string, or text-only ``input_text`` parts) cut to ``budget`` like the full-injection control, emitted in
+    the request's order.
+
+    The request writes each user row ``[lead][plugin + "\\n\\n"][block]`` (recall last: the newest fence it carries); full
+    injection writes ``[lead][block]["\\n\\n" + plugin]``. The item's genuine injections (``spans``, from
+    ``memory_context.resolve_recall_spans``) are rewritten as the control (``_as_control``), the control is cut with the
+    existing budget functions and its head is emitted back in the request's order (``_restore_order``). ``None`` without spans (the caller
+    cuts as before)."""
+    texts = [content] if isinstance(content, str) else [part["text"] for part in content]
+    if not spans or len(spans) != len(texts) or not any(spans):
+        return None
+    controls = [_as_control(text, found) for text, found in zip(texts, spans)]
+    if isinstance(content, str):
+        return _restore_order(controls[0], _text_within_budget(controls[0], budget, tail=False), spans[0])
+    parts = _truncate_input_text_parts([{**part, "text": text} for part, text in zip(content, controls)], budget, tail=False)
+    out = []
+    for at, part in enumerate(parts):
+        text = _restore_order(controls[at], part["text"], spans[at])
+        if text is None:
+            return None
+        out.append({**part, "text": text})
+    return out
+
+
 def _has_retainable_image_content(item: Any) -> bool:
     """True for a converted Responses message with a valid ``input_image`` part (only the
     adapter-owned shape counts, so empty multipart placeholders never become durable history)."""
@@ -411,6 +476,8 @@ def prune_pre_checkpoint_items(
       that is itself a canonical summary carrier is read from the SOURCE and retained as a
       synthesized ``role="assistant"`` message.
     - ``enable_summary_retention`` is a test override, not a config surface.
+    - A user item's source row may carry request-local recall ownership (``memory_context.recall_spans``): when that
+      item is the cut one, its genuine injections are cut like the full-injection control, recall last.
 
     The server drops every input item that precedes a replayed ``compaction`` item (live-verified Aug 2026),
     so sending pre-checkpoint history is dead weight AND silently erases the user's plaintext asks —
@@ -457,6 +524,8 @@ def prune_pre_checkpoint_items(
             retained_reversed.append(retained_item)
             summary_remaining -= cost
 
+    from agent.memory_context import owned_recall_spans, resolve_recall_spans
+
     for item, source in zip(reversed(pre), reversed(pre_sources)):
         if not isinstance(item, dict):
             continue
@@ -494,11 +563,15 @@ def prune_pre_checkpoint_items(
                 retained_reversed.append(item)
                 user_remaining -= cost
             else:
+                # The recall this row genuinely injected is cut like the full-injection control, kept last.
+                spans = resolve_recall_spans(content, owned_recall_spans(source)) if isinstance(source, dict) and \
+                    item is not brief and (isinstance(content, str) or parts_cost is not None) else None
+                reserved = _cut_keeping_recall(content, user_remaining, spans) if spans else None
                 if isinstance(content, str):
-                    head = _text_within_budget(content, user_remaining, tail=item is brief)
+                    head = reserved if reserved is not None else _text_within_budget(content, user_remaining, tail=item is brief)
                     keep = bool(head.strip())
                 elif parts_cost is not None:
-                    head = _truncate_input_text_parts(content, user_remaining, tail=item is brief)
+                    head = reserved if reserved is not None else _truncate_input_text_parts(content, user_remaining, tail=item is brief)
                     keep = any(part["text"].strip() for part in head)
                 else:
                     keep = False
@@ -725,12 +798,15 @@ def try_native_manual_compaction(
             return _native_success(agent, ready, "prepared ahead", check_stale)
 
         is_codex_backend, is_xai_responses, _endpoint, context_management = route
+        from agent.memory_context import mark_stored_recall_spans
         from agent.turn_context import effective_system_prompt
         from agent.turn_surface_tools import request_tools
 
         # The instructions of a normal turn: they key the prompt cache.
         sys_prompt = effective_system_prompt(agent, agent._cached_system_prompt or system_message)
-        api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + list(messages)
+        # Stored rows handed in: the recall each owns is derived from its own provenance, never read off the row.
+        api_messages = ([{"role": "system", "content": sys_prompt}] if sys_prompt else []) + \
+            mark_stored_recall_spans(list(messages), fresh=True)
         api_messages = agent._prepare_messages_for_non_vision_model(api_messages)
         transport = agent._get_transport()
         timeout = agent._resolved_api_call_timeout()

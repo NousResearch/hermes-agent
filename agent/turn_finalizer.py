@@ -30,6 +30,8 @@ from agent.served_model import result_model_fields
 _VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify_synthetic")
 
 _SENTENCE_END = {".", "!", "?", "。", "！", "？", "`", ")"}
+# Exits whose ``final_response`` is always Hermes's own stop notice, never model answer text (#179342).
+_HERMES_NOTICE_EXITS = ("guardrail_halt", "empty_response_exhausted", "local_processing_error(")
 
 # ``result[key] = agent.session_<key>`` for the per-session usage/cost counters.
 _SESSION_TOKEN_KEYS = (
@@ -259,6 +261,14 @@ def _recover_final_from_stream(agent, final_response, interrupted, failed) -> tu
     return final_response, False
 
 
+def _announce_finishing(agent, final_response, interrupted, failed) -> None:
+    """Tell viewers the answer is settled: no model request follows, only cleanup, saving and hooks. An interrupted
+    turn, or one that ends without an answer, announces nothing."""
+    answer, _ = _recover_final_from_stream(agent, final_response, interrupted, failed)
+    if answer and not interrupted:
+        agent._fire_turn_finishing()
+
+
 def _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream) -> None:
     """Shape the transcript tail before the durable snapshot (scaffolding already dropped
     and ``final_response`` already stream-recovered by the caller)."""
@@ -420,6 +430,15 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
     except Exception as _exp_err:
         logger.debug("turn-completion explainer failed: %s", _exp_err)
     return final_response
+
+
+def _hermes_notice_fields(unexplained, final_response, turn_exit_reason) -> dict[str, Any]:
+    """``{"answer_kept": False}`` when the reply is Hermes's own stop notice (an always-notice exit,
+    or the explainer replaced an empty reply), so settlement never marks it a partial model answer
+    (``kept_answer_text``, #179342); ``{}`` when the reply may hold model text."""
+    explained_empty = final_response != unexplained and (unexplained or "").strip() in ("", "(empty)")
+    notice = explained_empty or str(turn_exit_reason).startswith(_HERMES_NOTICE_EXITS)
+    return {"answer_kept": False} if notice and final_response else {}
 
 
 def _last_turn_reasoning(messages) -> Optional[Any]:
@@ -724,6 +743,7 @@ def finalize_turn(
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)
+    _announce_finishing(agent, final_response, interrupted, failed)
 
     from hermes_cli.observability.shared_metrics_harness import finish_turn
     finish_turn(agent, _turn_exit_reason, final_response, interrupted=interrupted, failed=failed)
@@ -786,10 +806,13 @@ def finalize_turn(
     _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger)
 
     # Response transforms apply only to real, uninterrupted responses.
+    _notice_fields: dict[str, Any] = {}
     if not interrupted:
+        _unexplained = final_response
         final_response = _explain_abnormal_exit(
             agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger,
         )
+        _notice_fields = _hermes_notice_fields(_unexplained, final_response, _turn_exit_reason)
 
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
@@ -870,6 +893,7 @@ def finalize_turn(
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
+    result.update(_notice_fields)
     # Persistence failures already set failed=True; also stamp `error` so the gateway
     # surfaces status="error" (desktop can toast) instead of a quiet complete frame, plus
     # the machine-readable cause 'session_persistence_failed:<locked|compression|...>'.

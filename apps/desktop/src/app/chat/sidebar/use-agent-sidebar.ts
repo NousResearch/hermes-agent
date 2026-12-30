@@ -50,7 +50,7 @@ import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
 
-import { byChatActivity } from './portal/agent-chat-order'
+import { byChatActivity, type TurnActivity } from './portal/agent-chat-order'
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import {
@@ -125,6 +125,41 @@ export function mergeSidebarCandidateRows(
   return values.map(row =>
     row.is_running === undefined && runningKeys.has(ownerKeyFor(row)) ? { ...row, is_running: true } : row
   )
+}
+
+/** Carry live-turn activity onto candidate rows that merging cloned or replaced (e.g. preserving
+ *  `is_running: true` from a project-tree row) so object-keyed `TurnActivity` lookups still hit. */
+function resolveMergedTurnActivity(
+  rows: readonly SessionInfo[],
+  turns: TurnActivity | undefined,
+  ownerKeyFor: (row: SessionInfo) => string
+): TurnActivity | undefined {
+  if (!turns?.size) {
+    return turns
+  }
+
+  const activityByOwner = new Map<string, number>()
+
+  for (const [row, activity] of turns) {
+    activityByOwner.set(ownerKeyFor(row), activity)
+  }
+
+  let next: Map<SessionInfo, number> | undefined
+
+  for (const row of rows) {
+    if (turns.has(row)) {
+      continue
+    }
+
+    const activity = activityByOwner.get(ownerKeyFor(row))
+
+    if (activity !== undefined) {
+      next ??= new Map(turns)
+      next.set(row, activity)
+    }
+  }
+
+  return next ?? turns
 }
 
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
@@ -236,7 +271,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // The open-route guard below is fed by the pins that already fold these install ids (HADESK-1258).
 
   const allowed = useMemo(() => savedConnectionFilter(connectionsRegistry), [connectionsRegistry])
-  const allCandidates = useMemo(() => {
+  const { allCandidates, resolvedTurnActivity } = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
     const shelfRows: SessionInfo[] = []
@@ -257,21 +292,25 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
     const ownerKeyFor = (row: SessionInfo) => sessionOwnerKey(row, sessionPinId(row), ambientOwner)
 
-    return mergeSidebarCandidateRows(
+    const merged = mergeSidebarCandidateRows(
       [noProjectPreviewRows, shelfRows, carriedRows, pinned, cron, messaging, sessions],
       [noProjectPreviewRows, shelfRows, projectPageRows],
       keyFor,
       ownerKeyFor
+    ).filter(
+      row =>
+        allowed(row.connection_id?.trim() || owner) &&
+        !row.hidden &&
+        !isDelegatedSubagent(row) &&
+        !removed.has(row.id) &&
+        !removed.has(sessionRowKey(row))
     )
-      .filter(
-        row =>
-          allowed(row.connection_id?.trim() || owner) &&
-          !row.hidden &&
-          !isDelegatedSubagent(row) &&
-          !removed.has(row.id) &&
-          !removed.has(sessionRowKey(row))
-      )
-      .sort(byChatActivity(turnActivity))
+    const resolved = resolveMergedTurnActivity(merged, turnActivity, ownerKeyFor)
+
+    return {
+      allCandidates: merged.sort(byChatActivity(resolved)),
+      resolvedTurnActivity: resolved
+    }
   }, [
     allowed,
     ambientOwner,
@@ -294,7 +333,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       archivedSessions
         .filter(row => !row.hidden && row.archived && !removed.has(row.id) && !removed.has(sessionRowKey(row)))
-        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
+        .sort(byChatActivity()),
     [archivedSessions, removed]
   )
 
@@ -625,7 +664,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loadMore: rowHandlers.onLoadMore,
     resumePinned: rowHandlers.onResumePinned,
     ordering,
-    turnActivity,
+    turnActivity: resolvedTurnActivity,
     statusFilter,
     showArchived,
     hideMessaging,

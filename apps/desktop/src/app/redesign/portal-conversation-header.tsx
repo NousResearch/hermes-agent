@@ -44,6 +44,7 @@ import {
   SIMPLE_CHAT_CHIP_HOST_SLOT,
   simpleChatChipHostId
 } from '@/lib/simple-chat-chip-host'
+import { enterPane } from '@/store/fronted-chat'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $bindings } from '@/store/keybinds'
@@ -239,7 +240,10 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         id,
         label,
         onClose: closeable ? () => closeTabPane(id) : undefined,
-        onSelect: () => activateTreePane(node.id, id)
+        onSelect: () => {
+          activateTreePane(node.id, id)
+          enterPane(node.id, id)
+        }
       }
     })
 

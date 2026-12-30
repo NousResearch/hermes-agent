@@ -138,7 +138,7 @@ def _report_compression_timeout(
 ) -> None:
     """Host-side timeout bookkeeping: log, activity stamp, cooldown ladder, user warning."""
     from agent.session_activity import ActivityProvenance
-    from agent.compaction.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.persistence.locks import mark_context_compression_timed_out
     mark_context_compression_timed_out(agent)
     if total_exhausted:
         logger.warning(
@@ -203,7 +203,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
     stamped. Imported UNCONDITIONALLY: a silent fallback literal would split the stamping key from the flush's
     and resurrect the duplicate-row bug."""
     from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
-    from agent.compaction.conversation_compression import _stamp_scoped_twins
+    from agent.compaction.transcript_anchors import _stamp_scoped_twins
     if not isinstance(target_messages, list) or not isinstance(source_messages, list):
         return
     for source_message in source_messages:
@@ -511,6 +511,7 @@ class RuntimeSessionCompressionMixin:
         def _session(self, session_id): ...
         def _apply(self, operation, payload) -> dict: ...
         def update_system_prompt(self, session_id, system_prompt): ...
+        def owner_takes_compression_count(self) -> bool: ...
 
     def _append_compression_messages(self, session_id, messages, compression_lock_holder,
                                      turn_lease_holder, turn_lease_ttl_seconds):
@@ -674,6 +675,15 @@ class RuntimeSessionCompressionMixin:
     def set_compression_ineffective_count(self, session_id, count):
         self._session(session_id)
         self._apply('compression.ineffective', {'value': max(0, int(count))})
+
+    def set_compression_count(self, session_id, count):
+        self._session(session_id)
+        if not self.owner_takes_compression_count():
+            # An older owner refuses the verb, and a refused journal entry would block every later write. Refused
+            # here instead: nothing left the process, and the compressor keeps the count in memory.
+            from agent.runtime_session_store import WorkerRPCRefused
+            raise WorkerRPCRefused('compression_count_unsupported')
+        self._apply('compression.count', {'value': max(0, int(count))})
 
     def set_compression_recovery_deadline(self, session_id, deadline):
         self._session(session_id)

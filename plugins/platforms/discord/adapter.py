@@ -303,10 +303,9 @@ from gateway.config import Platform, PlatformConfig, discord_channel_id_from_lin
 from gateway.approval_actor import clarify_refusal, refusal_text, slash_confirm_refusal
 
 from gateway.platforms.helpers import (
-    MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
-    numbered_clarify_choices, tag_safe_display_name,
-)
-from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
+    MessageDeduplicator, ThreadParticipationTracker, cancel_task, convert_table_to_bullets, inline_document_text,
+    is_discord_channel_obfuscated, numbered_clarify_choices, skipped_attachment_notice, tag_safe_display_name)
+from gateway.session import neutralize_untrusted_inline_text
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     build_auto_tts_output_path,
@@ -614,36 +613,12 @@ def check_discord_requirements() -> bool:
 
 
 def _build_allowed_mentions(extra: Optional[dict] = None):
-    """Build Discord ``AllowedMentions`` denying @everyone/@here/roles by default (any LLM output
-    with ``@everyone`` would otherwise ping the server); user / replied-user pings stay on.
-
-    Override via ``discord.allow_mentions.*`` in config.yaml (``extra["allow_mentions"]``, per profile)
-    or env — a secondary multiplex profile never sees the default profile's env (#72348):
-
-        DISCORD_ALLOW_MENTION_EVERYONE      default false  — @everyone + @here
-        DISCORD_ALLOW_MENTION_ROLES         default false  — @role pings
-        DISCORD_ALLOW_MENTION_USERS         default true   — @user pings
-        DISCORD_ALLOW_MENTION_REPLIED_USER  default true   — reply-ping author
-    """
+    """Build Discord ``AllowedMentions`` for the live client, denying @everyone/@here/roles by
+    default (any LLM output with ``@everyone`` would otherwise ping the server); user /
+    replied-user pings stay on. Policy lives in ``allow_mentions_flags``."""
     if not DISCORD_AVAILABLE:
         return None
-    configured = (extra or {}).get("allow_mentions")
-    configured = configured if isinstance(configured, dict) else {}
-
-    def _b(name: str, key: str, default: bool) -> bool:
-        # Explicit (scoped) env → this profile's YAML → safe default; a scoped miss never reads
-        # another profile's bridged env, and an explicit ``=false`` beats ``everyone: true``.
-        raw = _extra_or_secret(configured, key, name, None)
-        if raw is None:
-            return default
-        return raw if isinstance(raw, bool) else str(raw).strip().lower() in {"true", "1", "yes", "on"}
-
-    return discord.AllowedMentions(
-        everyone=_b("DISCORD_ALLOW_MENTION_EVERYONE", "everyone", False),
-        roles=_b("DISCORD_ALLOW_MENTION_ROLES", "roles", False),
-        users=_b("DISCORD_ALLOW_MENTION_USERS", "users", True),
-        replied_user=_b("DISCORD_ALLOW_MENTION_REPLIED_USER", "replied_user", True),
-    )
+    return discord.AllowedMentions(**allow_mentions_flags(extra))
 
 
 def _discord_ready_timeout_seconds() -> float:
@@ -671,7 +646,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn, snapshot_text
+from plugins.platforms.discord.mention_policy import allow_mentions_flags, allowed_mentions_payload
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
@@ -4573,7 +4549,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
-                return f"{trust_tag}[{name}] {content}"
+                # One line per message, uncut: a line break in it could otherwise pose as another author or a heading.
+                return f"{trust_tag}[{name}] {neutralize_untrusted_inline_text(content, max_chars=0)}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
             seen_ids: set = set()
@@ -5290,11 +5267,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             raise ValueError(f"Blocked unsafe attachment URL (SSRF protection): {att.url}")
         import aiohttp
         from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
+        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
         _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
-        async with aiohttp.ClientSession(**_sess_kw) as session:
-            async with session.get(
-                att.url, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
+        async with create_ssrf_safe_aiohttp_session(**_sess_kw) as session:
+            async with ssrf_checked_aiohttp_get(
+                session, att.url, first_hop_vetted=True, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
             ) as resp:
                 if resp.status != 200:
                     raise Exception(f"HTTP {resp.status}")
@@ -5454,7 +5433,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     snapshot_text_parts.append(snap.content.strip())
                 snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
             if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
+                raw_content = snapshot_text(snapshot_text_parts)
                 normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
@@ -6341,6 +6320,9 @@ async def _standalone_send(
         json_headers = {**auth_headers, "Content-Type": "application/json"}
         media_files = media_files or []
         warnings = []
+        # Same mention policy as the live client (#115011): REST sends parse every mention when the
+        # key is absent, so a cron/hermes-send ``@everyone`` would ping the whole server.
+        mentions = allowed_mentions_payload(getattr(pconfig, "extra", None))
         if thread_id:
             url = _rest_url(f"channels/{thread_id}/messages")
         else:
@@ -6362,7 +6344,8 @@ async def _standalone_send(
                             {"id": str(idx), "filename": os.path.basename(path)}
                             for idx, path in enumerate(valid_media)
                         ]
-                        starter_message = {"content": (caption or message), "attachments": attachments_meta}
+                        starter_message = {"content": (caption or message), "attachments": attachments_meta,
+                                           "allowed_mentions": mentions}
                         try:
                             files = [(f"files[{idx}]", path, os.path.basename(path))
                                      for idx, path in enumerate(valid_media)]
@@ -6376,7 +6359,8 @@ async def _standalone_send(
                         # No media: JSON POST creates the thread with the text starter.
                         data, err = await _post_paced(
                             session, thread_url, _standalone_response_json_or_error, "Discord forum thread creation error",
-                            headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
+                            headers=json_headers, json={"name": thread_name, "message": {"content": message,
+                                                                                        "allowed_mentions": mentions}}, **_req_kw)
                     if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
                         return err
                 return forum_result(data, chat_id, len(valid_media), warnings)
@@ -6384,7 +6368,8 @@ async def _standalone_send(
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             if message.strip() or not media_files:
                 last_data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",
-                                                   headers=json_headers, json={"content": message}, **_req_kw)
+                                                   headers=json_headers, json={"content": message,
+                                                                               "allowed_mentions": mentions}, **_req_kw)
                 if err:  # paced: a 429 waits retry_after and retries, so a long split never floods (#152012)
                     return err
             # One multipart upload per file; a MEDIA:<path> caption rides as the attachment message's
@@ -6397,14 +6382,14 @@ async def _standalone_send(
                         try:
                             data, err = await _post_paced(session, url, _standalone_response_json_or_error,
                                                           "Discord API error", headers=json_headers,
-                                                          json={"content": caption}, **_req_kw)
+                                                          json={"content": caption, "allowed_mentions": mentions}, **_req_kw)
                             if not err:
                                 last_data, caption_pending = data, False
                         except Exception:
                             logger.warning("Discord caption-fallback send failed for missing media")
                     continue
                 try:
-                    payload = {"content": caption} if caption_pending else None
+                    payload = {"content": caption, "allowed_mentions": mentions} if caption_pending else None
                     caption_pending = False
                     files = [("files[0]", media_path, os.path.basename(media_path))]
                     data, err = await _post_paced(session, url, _standalone_response_json_or_error, "Discord API error",

@@ -23,8 +23,20 @@ vi.mock('@/store/session', async () => ({ ...(await vi.importActual('@/store/ses
 
 const IMAGES = 30
 
+/** jsdom delivers no intersections: every thumbnail here is in view as soon as it is watched. */
+class InViewObserver {
+  constructor(private readonly onChange: IntersectionObserverCallback) {}
+  observe(target: Element) {
+    const entry = { isIntersecting: true, target } as unknown as IntersectionObserverEntry
+    this.onChange([entry], this as unknown as IntersectionObserver)
+  }
+  unobserve() {}
+  disconnect() {}
+}
+
 beforeEach(() => {
   $shellChoice.set(true)
+  vi.stubGlobal('IntersectionObserver', InViewObserver)
   listAllProfileSessions.mockResolvedValue({
     sessions: [
       { id: 'art', title: 'Moodboard', profile: 'design', connection_id: 'studio', last_active: 10, message_count: 4 }
@@ -206,6 +218,119 @@ it('heads All with a strip per kind, each counting what its View all opens', asy
   expect(screen.queryByRole('button', { name: 'brief.md' })).toBeNull()
 })
 
+it('keeps the same matches from All through View all and across tabs', async () => {
+  mount()
+  const search = await screen.findByPlaceholderText('Search library')
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.change(search, { target: { value: 'shot-2' } })
+  await screen.findByRole('heading', { name: 'Images 10' })
+  expect(screen.getByRole('tab', { name: /All,\s*10/ })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'View all: Images' }))
+  await screen.findByText('1–10 of 10 images')
+  expect(screen.getByRole('tab', { name: /Files,\s*0/ })).toBeTruthy()
+  fireEvent.change(screen.getByPlaceholderText('Search images'), { target: { value: '' } })
+  await screen.findByText('1–24 of 30 images')
+})
+
+it('can browse a single timeline, switch to a grid without losing search', async () => {
+  mount()
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.click(screen.getByRole('button', { name: 'List' }))
+  const list = await screen.findByRole('table')
+  expect(within(list).getAllByRole('row')).toHaveLength(33)
+  expect(within(list).getAllByRole('button')[0]?.textContent).toBe('brief.md')
+  fireEvent.change(screen.getByPlaceholderText('Search library'), { target: { value: 'shot-2' } })
+  await screen.findByText('1–10 of 10 items')
+  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
+  expect(await screen.findAllByRole('button', { name: /^shot-2/ })).toHaveLength(10)
+})
+
+// The same file in two chats, and the same link on two machines whose chats share an id and agent.
+it.each([
+  { label: 'All chats', option: 'First draft', rows: ['brief.md First draft', 'guide First draft'] },
+  { label: 'All agents', option: 'design', rows: ['brief.md First draft', 'guide Laptop copy'] },
+  { label: 'All machines', option: 'studio', rows: ['brief.md Second draft', 'guide Second draft'] }
+])('filters by source before listing repeated items once: $label', async ({ label, option, rows }) => {
+  const chat = (id: string, title: string, profile: string, connection_id: string, last_active: number) => ({
+    id,
+    title,
+    profile,
+    connection_id,
+    last_active,
+    message_count: 1
+  })
+  listAllProfileSessions.mockResolvedValue({
+    sessions: [
+      chat('art', 'Laptop copy', 'design', 'local', 30),
+      chat('next', 'Second draft', 'writer', 'studio', 20),
+      chat('art', 'First draft', 'design', 'studio', 10)
+    ]
+  })
+  getSessionMessages.mockImplementation(async (id: string, scope: { connectionId: string }) => {
+    const local = scope.connectionId === 'local'
+    const content = `${local ? '' : 'MEDIA:/out/brief.md and '}https://example.com/guide`
+    return {
+      session_id: id,
+      messages: [{ role: 'assistant', timestamp: local ? 3000 : id === 'next' ? 2000 : 1000, content }]
+    }
+  })
+  Element.prototype.scrollIntoView ??= () => undefined
+  const listed = () =>
+    screen
+      .queryAllByRole('row')
+      .slice(1)
+      .map(row => {
+        const text = row.textContent ?? ''
+        const title = ['First draft', 'Second draft', 'Laptop copy'].find(name => text.includes(name))
+        return `${text.includes('brief.md') ? 'brief.md' : 'guide'} ${title}`
+      })
+      .sort()
+  mount()
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.click(screen.getByRole('button', { name: 'List' }))
+  await waitFor(() => expect(listed()).toEqual(['brief.md Second draft', 'guide Laptop copy']))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: option }))
+  await waitFor(() => expect(listed()).toEqual(rows))
+
+  if (option === 'First draft') {
+    fireEvent.click(screen.getAllByRole('button', { name: /First draft/ })[0]!)
+    expect(setSessionOwnerHint).toHaveBeenCalledWith('art', { connectionId: 'studio', profile: 'design' })
+  }
+})
+
+it('clears a source filter whose chat went away on refresh instead of hiding every item', async () => {
+  const chat = (id: string, title: string, last_active: number) => ({
+    id,
+    title,
+    profile: 'design',
+    connection_id: 'local',
+    last_active,
+    message_count: 1
+  })
+  listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20), chat('gone', 'Gone', 10)] })
+  getSessionMessages.mockImplementation(async (id: string) => ({
+    session_id: id,
+    messages: [{ role: 'assistant', timestamp: id === 'art' ? 2000 : 1000, content: `MEDIA:/out/${id}.png` }]
+  }))
+  Element.prototype.scrollIntoView ??= () => undefined
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'List' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All chats' }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: 'Gone' }))
+  await screen.findByRole('button', { name: /gone\.png/ })
+
+  listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20)] })
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
+
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull())
+  expect(screen.getByRole('combobox', { name: 'All chats' }).textContent).toBe('All chats')
+  expect(await screen.findByRole('button', { name: /art\.png/ })).toBeTruthy()
+})
+
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
   mount('/?tab=image')
 
@@ -226,19 +351,25 @@ it('closes a preview whose image went away, and opens the next image on the stag
 })
 
 it('previews markdown files inline in Library with Rendered/Source toggle and Escape back to the list (HADESK-96)', async () => {
-  mount('/?tab=file')
-
-  fireEvent.click(await screen.findByRole('button', { name: 'brief.md' }))
+  const { container } = mount('/?tab=file')
+  const file = await screen.findByRole('button', { name: 'brief.md' })
+  container.querySelector('.library-stage')!.scrollTop = 450
+  fireEvent.click(file)
 
   const preview = await screen.findByRole('heading', { name: 'brief.md' })
   expect(preview).toBeTruthy()
   expect(await screen.findByText('Launch checklist ready.')).toBeTruthy()
+  const stage = preview.closest('.library-stage')!
+  expect(stage.scrollTop).toBe(0)
 
   fireEvent.click(screen.getByRole('button', { name: 'Source' }))
   expect(screen.getByText(/# Brief/)).toBeTruthy()
 
   fireEvent.keyDown(preview.closest('[data-slot="library-markdown-preview"]')!, { key: 'Escape' })
   await waitFor(() => expect(window.document.querySelector('[data-slot="library-markdown-preview"]')).toBeNull())
+  // The list comes back where it was, and the file that opened the preview has the focus again.
+  expect(container.querySelector('.library-stage')!.scrollTop).toBe(450)
+  expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'brief.md' }))
 })
 
 it('gives the Links table one set of column tracks, its Added date inside the chat cell (HADESK-274)', async () => {

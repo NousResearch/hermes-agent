@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import signal
+import subprocess
 import sys
+import textwrap
 import threading
 import types
 from pathlib import Path
@@ -553,6 +555,35 @@ def test_cross_file_teardown_forgets_what_a_file_loaded_or_left_running(monkeypa
     assert ended == [key] and not code_kernel._KERNELS
 
 
+def test_teardown_takes_back_what_a_dotenv_load_wrote_to_the_environment(tmp_path, monkeypatch):
+    """A ``.env`` line is unset again, or its old value returns; a value written after the load stays."""
+    import os
+
+    from hermes_cli import env_loader
+
+    for name in ("HX_ADDED", "HX_REPLACED", "HX_CHANGED_SINCE"):
+        monkeypatch.setenv(name, "before")
+    del os.environ["HX_ADDED"]
+    (tmp_path / ".env").write_text("HX_ADDED=file\nHX_REPLACED=file\nHX_CHANGED_SINCE=file\n", encoding="utf-8")
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path)
+    assert [os.environ[name] for name in ("HX_ADDED", "HX_REPLACED", "HX_CHANGED_SINCE")] == ["file"] * 3
+    os.environ["HX_CHANGED_SINCE"] = "later"
+    item = types.SimpleNamespace(path=Path("tests/a/test_a.py"))
+    reset_test_state_after_teardown(item, item)
+    assert "HX_ADDED" not in os.environ
+    assert (os.environ["HX_REPLACED"], os.environ["HX_CHANGED_SINCE"]) == ("before", "later")
+
+
+def test_cross_file_teardown_drops_a_previous_files_cron_pools():
+    from cron import scheduler
+
+    pool = scheduler._get_parallel_pool(1)
+    _cross_file()
+    assert not scheduler._parallel_pools and not scheduler._parallel_pool_max_workers
+    with pytest.raises(RuntimeError):
+        pool.submit(int)
+
+
 def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch):
     """botocore imported before truststore is injected still builds the injected class, not the one it imported."""
     import ssl
@@ -568,3 +599,35 @@ def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch
             self.protocol = protocol
     monkeypatch.setattr(ssl, "SSLContext", Injected)
     assert isinstance(httpsession.SSLContext(ssl.PROTOCOL_TLS_CLIENT), Injected)
+
+
+def test_teardown_lets_httpx_translate_errors_after_a_sys_modules_window_built_its_first_client():
+    """A child process, because httpcore is already loaded in this one."""
+    child = textwrap.dedent("""
+        import socket
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import httpx
+        from tests._fixtures.pooled_state_reset import reset_test_state_after_teardown
+
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            url = f"http://127.0.0.1:{closed.getsockname()[1]}/"
+
+        def refused():
+            try:
+                httpx.get(url, trust_env=False)
+            except httpx.ConnectError:
+                return True
+
+        with patch.dict("sys.modules", {"openai": object()}):
+            assert refused()
+        item = SimpleNamespace(path=Path("test_window.py"))
+        reset_test_state_after_teardown(item, item)
+        assert refused()
+    """)
+    result = subprocess.run([sys.executable, "-c", child], cwd=Path(__file__).parents[2], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
+    assert result.returncode == 0, result.stderr

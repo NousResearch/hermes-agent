@@ -52,7 +52,7 @@ def test_direct_messages_for_pre_compress_memory_excludes_tools_and_system(n_use
 @given(msg=st.text(min_size=1, max_size=80))
 def test_emit_feasibility_notice_dedupes_identical_messages(msg: str):
     emitted: list[str] = []
-    agent = SimpleNamespace(_emit_warning=emitted.append)
+    agent = SimpleNamespace(_emit_warning=emitted.append, _last_feasibility_notice=None)
     _emit_feasibility_notice(agent, msg)
     _emit_feasibility_notice(agent, msg)
     assert emitted == [msg]

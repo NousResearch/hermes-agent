@@ -47,6 +47,11 @@ class StripSoulProtocol:
 
 
 @dataclass(frozen=True, slots=True)
+class UpgradeDefaultSoul:
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class RemoveEnvIfEquals:
     name: str
     value: str
@@ -54,7 +59,7 @@ class RemoveEnvIfEquals:
     quiet: bool = False
 
 
-MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveEnvIfEquals
+MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | UpgradeDefaultSoul | RemoveEnvIfEquals
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +149,17 @@ def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any
             )
 
 
+def _apply_upgrade_default_soul(effect: UpgradeDefaultSoul, results: dict[str, Any]) -> None:
+    from hermes_cli.default_soul import upgrade_previous_default
+    from hermes_constants import get_hermes_home
+
+    if upgrade_previous_default(get_hermes_home()):
+        results.setdefault("config_added", []).append("updated the unedited default SOUL.md (shorter status updates)")
+        if not effect.quiet:
+            builtins.print("  ✓ Your unedited SOUL.md now asks for one-line updates while background work runs, then one "
+                           "full report. Edit or delete that part to change it.")
+
+
 def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
     cfg = _cfg()
     # The file it edits, not the reader's whole-snapshot answer.
@@ -164,6 +180,8 @@ def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> Non
         _apply_make_dir(target, results)
     elif isinstance(target, StripSoulProtocol):
         _apply_strip_soul_protocol(target, results)
+    elif isinstance(target, UpgradeDefaultSoul):
+        _apply_upgrade_default_soul(target, results)
     elif isinstance(target, RemoveEnvIfEquals):
         _apply_remove_env_if_equals(target)
     else:
@@ -236,8 +254,9 @@ def _print(*args: Any, sep: str = " ") -> None:
 
 
 def _effects_need_writable_home(effects: Iterable[QueuedEffect]) -> bool:
-    """Whether any queued effect touches files under HERMES_HOME (``PrintNotice`` is stdout-only)."""
-    return any(not isinstance(unwrap_migration_effect(eff), PrintNotice) for eff in effects)
+    """Whether any queued effect needs to write under HERMES_HOME. ``PrintNotice`` is stdout-only, and
+    ``UpgradeDefaultSoul`` rewrites one existing file in place or skips it: no reason to unlock a read-only home."""
+    return any(not isinstance(unwrap_migration_effect(eff), (PrintNotice, UpgradeDefaultSoul)) for eff in effects)
 
 
 def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
@@ -758,6 +777,12 @@ def _migrate_to_41(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     _defer(StripSoulProtocol(quiet=quiet))
 
 
+def _migrate_to_65(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 64 → 65: an unedited SOUL.md of the previous default gains the reporting paragraph, once.
+    if _local_files_allowed():
+        _defer(UpgradeDefaultSoul(quiet=quiet))
+
+
 def _migrate_to_45(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 44 → 45: append `connections` to every saved `platform_toolsets` list that predates it
     # (an explicit list treats absence as unchecked). Skipped when `known_builtin_toolsets`
@@ -1048,7 +1073,12 @@ def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, A
         return
     mcp_touched = False
     for server_name, entry in raw_mcp_servers.items():
-        issues = validate_mcp_server_entry(server_name, entry) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        # A script found only in ``env`` is refused at every start, which ends once its text is changed. Disabling
+        # would outlast that, so here ``env`` counts only for the known indicators (an entry without a command).
+        issues = (validate_mcp_server_entry(server_name, {**entry, "env": None})
+                  or validate_mcp_server_entry(server_name, {"env": entry.get("env")}))
         if not issues:
             continue
         entry["enabled"] = False
@@ -1147,6 +1177,18 @@ def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     _record(results, quiet, f"tts.gemini.model unset (was {LEGACY_GEMINI_TTS_MODEL}, retired 2027-01-30)",
             f"  ✓ tts.gemini.model: was the old default {LEGACY_GEMINI_TTS_MODEL}, which Google shuts "
             "down on 2027-01-30; now follows the default (gemini-3.8-flash-tts)")
+
+
+def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 65 → 66: the Hermes Labs platforms leaving core in this release (LEFT_CORE rows with left_at=66), as v55 did
+    # for DingTalk and WeCom: a home that ran one is recorded, so its row installs the plugin once.
+    from pathlib import Path
+
+    from hermes_cli.left_core_migration import record_core_use
+    from hermes_constants import get_hermes_home
+
+    if record_core_use(Path(get_hermes_home()), config, 66):
+        _keep()
 
 
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
@@ -1332,6 +1374,10 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
             "  ✓ Long chats are no longer compacted at 400 messages (the old default of "
             "compression.hygiene_hard_message_limit). They compact when the context fills up. "
             "Set the key to a number to keep a message limit."))),
+    # 64 → 65: an unedited previous default SOUL.md gains the reporting paragraph (see _migrate_to_65).
+    (65, _migrate_to_65),
+    # 65 → 66: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_66).
+    (66, _migrate_to_66),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

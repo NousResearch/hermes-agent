@@ -723,7 +723,7 @@ export const deRedesign: RedesignOverlay = {
       '/export': 'Einen Agenten (Einstellungen, Skills, Theme) als teilbares Archiv exportieren',
       '/import': 'Ein geteiltes Agentenarchiv als neuen Agenten importieren',
       '/profile': 'Aktiven Agenten wechseln',
-      '/suggestions': 'Vorgeschlagene Routinen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Routinen prüfen',
       '/blueprint': 'Eine Routine aus einer Blueprint-Vorlage einrichten',
       '/platform': 'Eine fehlerhafte Messaging-Plattform pausieren, fortsetzen oder auflisten',
       '/clear': 'neuen Chat starten',

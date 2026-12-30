@@ -35,7 +35,7 @@ from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
 from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, same_dir, store_lock_path
-from hermes_cli.auth_store_read import read_store_text
+from hermes_cli.auth_store_read import _codex_tokens, _provider_state_in, _shadows_root, read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
     ZAI_ENDPOINTS, detect_zai_endpoint)
@@ -794,13 +794,6 @@ def _store_section(auth_store: dict[str, Any], key: str) -> dict[str, Any]:
     return section
 
 
-def _provider_state_in(store: dict[str, Any], provider_id: str) -> Optional[dict[str, Any]]:
-    """Shallow copy of ``store["providers"][provider_id]`` when it is a dict, else None."""
-    providers = store.get("providers") if store else None
-    state = providers.get(provider_id) if isinstance(providers, dict) else None
-    return dict(state) if isinstance(state, dict) else None
-
-
 def _load_provider_state_with_source(
     auth_store: dict[str, Any], provider_id: str,
 ) -> tuple[Optional[dict[str, Any]], Optional[Path]]:
@@ -809,10 +802,12 @@ def _load_provider_state_with_source(
     Refresh paths that rotate single-use OAuth refresh tokens must write the updated chain back to
     the same store they read."""
     state = _provider_state_in(auth_store, provider_id)
-    if state is not None:
+    if state is not None and _shadows_root(auth_store, provider_id, state):
         return state, _auth_file_path()
     global_state = _provider_state_in(_load_global_auth_store(), provider_id)
-    return (global_state, _global_auth_file_path()) if global_state is not None else (None, None)
+    if global_state is not None and (state is None or _codex_tokens(global_state)):
+        return global_state, _global_auth_file_path()
+    return (state, _auth_file_path()) if state is not None else (None, None)
 
 
 def _load_provider_state(auth_store: dict[str, Any], provider_id: str) -> Optional[dict[str, Any]]:

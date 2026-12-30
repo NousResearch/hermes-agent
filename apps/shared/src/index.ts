@@ -68,8 +68,8 @@ export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
 export {
   fileUrlToNativePath,
   isRootedPosixPath,
-  lineReference,
   type LineRange,
+  lineReference,
   pathToFileUrl,
   withoutLineReference
 } from './file-url'

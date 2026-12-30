@@ -77,10 +77,19 @@ const click = async (link: string) => {
 
 const tab = () => $previewTabs.get().at(-1)!
 const show = (reloadKey = 0) => <LocalFilePreview reloadKey={reloadKey} tabId={tab().id} target={tab().target} />
-const body = () => document.querySelector<HTMLElement>('[data-preview-body]')!
+let root: HTMLElement
+
+const mount = () => {
+  const view = render(show())
+  root = view.container
+
+  return view
+}
+
+const body = () => root.querySelector<HTMLElement>('[data-preview-body]')!
 
 const selected = () =>
-  [...document.querySelectorAll('[data-line-selected]')].map(cell => Number(cell.getAttribute('data-source-line')))
+  [...root.querySelectorAll('[data-line-selected]')].map(cell => Number(cell.getAttribute('data-source-line')))
 
 const landsOn = (...lines: number[]) =>
   waitFor(() => {
@@ -100,7 +109,7 @@ it.each([
   ['/w/notes.md:700', [700]]
 ])('%s opens there with the lines highlighted', async (link, lines) => {
   await click(link)
-  render(show())
+  mount()
   await landsOn(...lines)
 
   // One request, not part of the tab: nothing about the line is saved with it.
@@ -109,7 +118,7 @@ it.each([
 
 it('moves for a second link and again for the same link, and leaves the reader alone in between', async () => {
   await click('/w/big.py:2500')
-  const view = render(show())
+  const view = mount()
   await landsOn(2500)
   await settle()
 
@@ -133,7 +142,7 @@ it('moves for a second link and again for the same link, and leaves the reader a
 
 it('a reload before the reader has moved stays on the line', async () => {
   await click('/w/big.py:2500')
-  const view = render(show())
+  const view = mount()
   await landsOn(2500)
   view.rerender(show(1))
   await settle()
@@ -142,7 +151,7 @@ it('a reload before the reader has moved stays on the line', async () => {
 
 it('shows Markdown and HTML as source for a line, and rendered for a plain link', async () => {
   await click('/w/notes.md')
-  const view = render(show())
+  const view = mount()
   await screen.findByRole('heading', { name: 'row 1' })
 
   await click('/w/notes.md#L700')
@@ -161,7 +170,7 @@ it('shows Markdown and HTML as source for a line, and rendered for a plain link'
 
 it('keeps an unsaved draft and moves the cursor of its editor', async () => {
   await click('/w/big.py')
-  const view = render(show())
+  const view = mount()
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   const editor = () => EditorView.findFromDOM(view.container.querySelector('.cm-content')!)!
   act(() => editor().dispatch({ changes: { from: 0, insert: 'my edit ' } }))
@@ -176,7 +185,7 @@ it('keeps an unsaved draft and moves the cursor of its editor', async () => {
 
 it('a file whose own name ends like a line opens as that file', async () => {
   await click('/w/big.py:7')
-  render(show())
+  mount()
   await waitFor(() => expect(body()).not.toBeNull())
   await settle()
   expect(tab().target.path).toBe('/w/big.py:7')

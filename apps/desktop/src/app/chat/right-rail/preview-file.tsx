@@ -83,9 +83,10 @@ const SOURCE_CHUNK_LINES = 200
 const SOURCE_LINE_PX = 20
 const SOURCE_OVERSCAN_LINES = 400
 
-// The code column is one block, so a selected line number tints its row from behind it, clipped by the grid.
+// A selected line number tints its whole row in its own colour, from behind the text. The body positions it
+// (the row it is in, or the cell itself) and clips it.
 const SELECTED_ROW_WASH =
-  '[&>[data-line-selected]]:relative [&>[data-line-selected]]:before:pointer-events-none [&>[data-line-selected]]:before:absolute [&>[data-line-selected]]:before:inset-y-0 [&>[data-line-selected]]:before:left-full [&>[data-line-selected]]:before:-z-10 [&>[data-line-selected]]:before:w-[9999rem] [&>[data-line-selected]]:before:bg-amber-200/25 dark:[&>[data-line-selected]]:before:bg-amber-300/10'
+  'before:pointer-events-none before:absolute before:inset-y-0 before:left-9 before:-z-10 before:w-[9999rem] before:bg-inherit before:opacity-60'
 
 // Math plugin for the static file preview, configured once at module scope.
 // Mirrors the chat transcript's plugin (`markdown-text.tsx`) — same memoized
@@ -754,6 +755,7 @@ export function SourceView({ filePath, language, tabId, text }: { filePath?: str
         className={cn(
           'h-5 w-9 pr-2 leading-5 tabular-nums transition-colors',
           filePath && 'cursor-pointer',
+          selected && SELECTED_ROW_WASH,
           // A line-selection highlight, not a status: stays off the ds- status roles.
           selected
             ? 'bg-amber-200/45 text-amber-900 dark:bg-amber-300/20 dark:text-amber-100'
@@ -814,7 +816,7 @@ function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBody
         {beforeRows > 0 && <div aria-hidden className="col-span-2" style={{ height: beforeRows * SOURCE_LINE_PX }} />}
         {visibleChunks.map(chunk => (
           <Fragment key={chunk.start}>
-            <div className={cn('select-none text-right text-muted-foreground/55', SELECTED_ROW_WASH)}>
+            <div className="select-none text-right text-muted-foreground/55 *:relative">
               {chunk.lines.map((_lineText, offset) => renderGutterCell(chunk.start + offset + 1))}
             </div>
             <div
@@ -1730,12 +1732,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
                 showLineNumbers
               />
             ) : (
-              <SourceView
-                filePath={filePath}
-                language={sourceLanguage}
-                tabId={tabId}
-                text={state.text}
-              />
+              <SourceView filePath={filePath} language={sourceLanguage} tabId={tabId} text={state.text} />
             )}
           </div>
         )}

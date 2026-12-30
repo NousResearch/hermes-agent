@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fileUrlToNativePath, pathToFileUrl, lineReference } from './file-url'
+import { fileUrlToNativePath, lineReference, pathToFileUrl } from './file-url'
 
 describe('fileUrlToNativePath', () => {
   it.each([

@@ -187,7 +187,7 @@ def _parse_single_entry(event: str, index: int, raw: Any,
     # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat); an entry
     # that sets neither inherits the ``hooks.fail_closed_default`` policy (false by default).
     fail_closed = raw.get("fail_closed", raw.get("failClosed", fail_closed_default))
-        valid_fail_closed = isinstance(fail_closed, bool)
+    valid_fail_closed = isinstance(fail_closed, bool)
     if not valid_fail_closed:
         warn(".fail_closed must be a boolean (got %r); using the hooks.fail_closed_default policy (%s)",
              fail_closed, fail_closed_default)

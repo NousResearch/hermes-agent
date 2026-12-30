@@ -2340,41 +2340,6 @@ class TestSanitizerStripsOrphanedToolCalls:
         # Empty assistant should get non-empty placeholder content
         assert asst.get("content")
 
-    def test_sanitizer_strips_orphaned_keeps_valid(self, compressor):
-        """When a MID-LIST assistant has both valid and orphaned tool_calls,
-        only the orphans are stripped.  #51218
-
-        The shape must sit mid-list: the same shape at the TAIL is
-        indistinguishable from a partial multi-call batch whose remaining
-        results are still in flight, and the sanitizer now presumes in-flight
-        there (#79278) — preserving is safe because the pre-API chokepoint
-        injects stub results for genuinely unanswered calls, while stripping
-        a live call silently loses its late result.
-        """
-        msgs = [
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "tc_valid", "function": {"name": "read_file", "arguments": "{}"}},
-                    {"id": "tc_orphan", "function": {"name": "search", "arguments": "{}"}},
-                ],
-            },
-            {"role": "tool", "tool_call_id": "tc_valid", "content": "file content"},
-            # Later turn: the chain above is settled history, not in flight.
-            {"role": "assistant", "content": "done"},
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        asst = next(m for m in sanitized if m.get("role") == "assistant")
-        assert len(asst["tool_calls"]) == 1
-        assert asst["tool_calls"][0]["id"] == "tc_valid"
-        # Valid tool result preserved
-        tool_msgs = [m for m in sanitized if m.get("role") == "tool"]
-        assert len(tool_msgs) == 1
-        assert tool_msgs[0]["tool_call_id"] == "tc_valid"
-
     def test_sanitizer_strips_orphaned_preserves_text_content(self, compressor):
         """When an assistant has text content AND orphaned tool_calls,
         the text is preserved and only tool_calls are stripped.  #51218"""

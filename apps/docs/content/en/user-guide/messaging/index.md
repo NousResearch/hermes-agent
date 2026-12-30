@@ -43,7 +43,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | WhatsApp Cloud API | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | — |
-| SMS | — | — | — | — | — | — | — |
+| SMS (Labs plugin) | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant (plugin) | — | — | — | — | — | — | — |
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
@@ -60,10 +60,10 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | Microsoft Teams | — | ✅ | — | ✅ | — | ✅ | — |
 | LINE | — | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
-| Raft | — | — | — | — | — | — | — |
+| Raft (Labs plugin) | — | — | — | — | — | — | — |
 | IRC | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
-| SimpleX | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| SimpleX (Labs plugin) | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | A2A (agent-to-agent) | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
@@ -84,7 +84,7 @@ flowchart TB
             sl[Slack]
             gc[Google Chat]
             sig[Signal]
-            sms[SMS]
+            sms["SMS (plugin)"]
             em[Email]
             ha[Home Assistant]
             mm[Mattermost]
@@ -923,7 +923,7 @@ Each platform has its own toolset:
 | Slack | `hermes-slack` | Full tools including terminal |
 | Google Chat | `hermes-google_chat` | Full tools including terminal |
 | Signal | `hermes-signal` | Full tools including terminal |
-| SMS | `hermes-sms` | Full tools including terminal |
+| SMS (Labs plugin) | `hermes-sms` | Full tools including terminal, from the `sms` Hermes Labs plugin |
 | Email | `hermes-email` | Full tools including terminal |
 | Home Assistant (plugin) | `hermes-homeassistant` | Full tools + HA device control (ha_list_entities, ha_get_state, ha_call_service, ha_list_services) from the `homeassistant` catalog plugin |
 | Mattermost | `hermes-mattermost` | Full tools including terminal |
@@ -939,7 +939,7 @@ Each platform has its own toolset:
 | Microsoft Teams | `hermes-teams` | Full tools including terminal |
 | API Server | `hermes-api-server` | Full tools (drops `clarify`, `text_to_speech` — programmatic access doesn't have an interactive user) |
 | Webhooks | `hermes-webhook` | Full tools including terminal |
-| Raft | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O |
+| Raft (Labs plugin) | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O, from the `raft` Hermes Labs plugin |
 
 ## Operating a multi-platform gateway
 
@@ -1187,7 +1187,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [WhatsApp Setup](whatsapp.md)
 - [WhatsApp Business Cloud API Setup](whatsapp-cloud.md)
 - [Signal Setup](signal.md)
-- [SMS Setup (Twilio)](sms.md)
+- [SMS (Twilio)](sms.md) (Hermes Labs plugin)
 - [Email Setup](email.md)
 - [Home Assistant Integration](homeassistant.md) (plugin catalog)
 - [Mattermost Setup](mattermost.md)
@@ -1206,9 +1206,9 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [Microsoft Graph Webhook Listener](msgraph-webhook.md)
 - [LINE Setup](line.md)
 - [ntfy Setup](ntfy.md)
-- [SimpleX Chat Setup](simplex.md)
+- [SimpleX Chat](simplex.md) (Hermes Labs plugin)
 - [Open WebUI + API Server](open-webui.md)
-- [Raft Setup](raft.md)
+- [Raft](raft.md) (Hermes Labs plugin)
 - [IRC Setup](irc.md)
 - [Buzz Setup](buzz.md)
 - [A2A (Agent-to-Agent) Setup](a2a.md)

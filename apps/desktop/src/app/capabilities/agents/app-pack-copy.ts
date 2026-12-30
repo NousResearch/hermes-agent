@@ -3,7 +3,6 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 
 const en = {
   skills: 'Included skills',
-  plugins: 'Included plugins',
   agent: 'This agent only',
   desktop: 'Shared across Desktop',
   both: 'Agent + shared Desktop component',
@@ -15,7 +14,6 @@ const en = {
   pluginDetails: 'Plugin details',
   charges: 'Paid service charges may apply.',
   agentInfo: 'Agent information',
-  skill: 'Skill',
   routine: 'Routine',
   schedule: 'Schedule',
   delivery: 'Delivery',
@@ -82,7 +80,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   en,
   fr: {
     skills: 'Compétences incluses',
-    plugins: 'Plugins inclus',
     agent: 'Cet agent uniquement',
     desktop: 'Partagé dans Desktop',
     both: 'Agent + composant Desktop partagé',
@@ -94,7 +91,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: 'Détails du plugin',
     charges: 'L’utilisation de services payants peut entraîner des frais.',
     agentInfo: 'Informations sur l’agent',
-    skill: 'Compétence',
     routine: 'Routine',
     schedule: 'Planification',
     delivery: 'Envoi',
@@ -159,7 +155,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   de: {
     skills: 'Enthaltene Skills',
-    plugins: 'Enthaltene Plugins',
     agent: 'Nur dieser Agent',
     desktop: 'In Desktop gemeinsam genutzt',
     both: 'Agent und gemeinsame Desktop-Komponente',
@@ -171,7 +166,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: 'Plugin-Details',
     charges: 'Für kostenpflichtige Dienste können Gebühren anfallen.',
     agentInfo: 'Agenteninformationen',
-    skill: 'Skill',
     routine: 'Routine',
     schedule: 'Zeitplan',
     delivery: 'Zustellung',
@@ -235,7 +229,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   es: {
     skills: 'Habilidades incluidas',
-    plugins: 'Complementos incluidos',
     agent: 'Solo este agente',
     desktop: 'Compartido en Desktop',
     both: 'Agente y componente compartido de Desktop',
@@ -247,7 +240,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: 'Detalles del complemento',
     charges: 'El uso de servicios de pago puede generar cargos.',
     agentInfo: 'Información del agente',
-    skill: 'Habilidad',
     routine: 'Rutina',
     schedule: 'Programación',
     delivery: 'Entrega',
@@ -311,7 +303,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   ja: {
     skills: '含まれるスキル',
-    plugins: '含まれるプラグイン',
     agent: 'このエージェントのみ',
     desktop: 'Desktop 全体で共有',
     both: 'エージェントと Desktop 共有部分',
@@ -323,7 +314,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: 'プラグインの詳細',
     charges: '有料サービスの利用には料金がかかる場合があります。',
     agentInfo: 'エージェント情報',
-    skill: 'スキル',
     routine: 'ルーティン',
     schedule: 'スケジュール',
     delivery: '配信先',
@@ -387,7 +377,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   zh: {
     skills: '包含的技能',
-    plugins: '包含的插件',
     agent: '仅此智能体',
     desktop: 'Desktop 全局共享',
     both: '智能体及 Desktop 共享组件',
@@ -399,7 +388,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: '插件详情',
     charges: '使用付费服务可能会产生费用。',
     agentInfo: '智能体信息',
-    skill: '技能',
     routine: '例行任务',
     schedule: '时间安排',
     delivery: '发送目标',
@@ -463,7 +451,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   'zh-hant': {
     skills: '包含的技能',
-    plugins: '包含的外掛程式',
     agent: '僅此代理程式',
     desktop: 'Desktop 全域共用',
     both: '代理程式與 Desktop 共用元件',
@@ -475,7 +462,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: '外掛程式詳細資料',
     charges: '使用付費服務可能會產生費用。',
     agentInfo: '代理程式資訊',
-    skill: '技能',
     routine: '例行工作',
     schedule: '時間安排',
     delivery: '傳送目的地',
@@ -539,7 +525,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   ru: {
     skills: 'Включённые навыки',
-    plugins: 'Включённые плагины',
     agent: 'Только этот агент',
     desktop: 'Общий для Desktop',
     both: 'Агент и общий компонент Desktop',
@@ -551,7 +536,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: 'Подробнее о плагине',
     charges: 'За использование платных сервисов может взиматься плата.',
     agentInfo: 'Сведения об агенте',
-    skill: 'Навык',
     routine: 'Рутина',
     schedule: 'Расписание',
     delivery: 'Доставка',
@@ -615,7 +599,6 @@ const COPY: Record<BundledLocale, typeof en> = {
   },
   ar: {
     skills: 'المهارات المضمّنة',
-    plugins: 'الإضافات المضمّنة',
     agent: 'هذا الوكيل فقط',
     desktop: 'مشترك في تطبيق سطح المكتب',
     both: 'الوكيل ومكوّن مشترك لسطح المكتب',
@@ -627,7 +610,6 @@ const COPY: Record<BundledLocale, typeof en> = {
     pluginDetails: 'تفاصيل الإضافة',
     charges: 'قد تُفرض رسوم عند استخدام خدمات مدفوعة.',
     agentInfo: 'معلومات الوكيل',
-    skill: 'مهارة',
     routine: 'روتين',
     schedule: 'الجدول الزمني',
     delivery: 'التسليم',

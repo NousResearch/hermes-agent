@@ -191,63 +191,61 @@ function UpdateBody({ update, canApply, requires, choices, disabled, onChange }:
     removedDependencies: update.removedDependencies
   }
   return (
-    <>
-      <div className="market-card market-changes">
-        {!canApply && !conflicts.length && (
-          <section role="alert">
-            <h4>{c.blocked}</h4>
-            {requires.length > 0 && <p>{market.requiredUpdate}</p>}
-          </section>
-        )}
-        {sourceChange && (
-          <section>
-            <p role="alert">{c.newSource(sourceChange.old, sourceChange.new)}</p>
-            <label className="market-choice">
-              <Checkbox
-                checked={choices.acceptSource}
-                disabled={disabled}
-                onCheckedChange={value => onChange({ ...choices, acceptSource: value === true })}
-              />
-              {c.acceptSource}
-            </label>
-          </section>
-        )}
-        {routines.map(routine => (
-          <RoutineChange choices={choices} disabled={disabled} key={routine.id} onChange={onChange} routine={routine} />
-        ))}
-        {requires.length > 0 && (
-          <Change title={c.newRequirement}>
-            <ul>
-              {requires.map(title => (
-                <li key={title}>{title}</li>
-              ))}
-            </ul>
-          </Change>
-        )}
-        {(Object.keys(lists) as (keyof typeof lists)[]).map(kind => (
-          <Fragment key={kind}>
-            {Boolean(lists[kind]?.length) && (
-              <Change title={kind === 'conflicts' && canApply ? c.retainedConflicts : c[kind]}>
-                <ul>
-                  {lists[kind]?.map(path => (
-                    <li key={path}>{label(path)}</li>
-                  ))}
-                </ul>
-              </Change>
-            )}
-          </Fragment>
-        ))}
-        {files.length > 0 && (
-          <Change title={c.changedFiles(files.length)}>
-            <ul>
-              {files.map(path => (
-                <li key={path}>{label(path)}</li>
-              ))}
-            </ul>
-          </Change>
-        )}
-      </div>
-    </>
+    <div className="market-card market-changes">
+      {!canApply && !conflicts.length && (
+        <section role="alert">
+          <h4>{c.blocked}</h4>
+          {requires.length > 0 && <p>{market.requiredUpdate}</p>}
+        </section>
+      )}
+      {sourceChange && (
+        <section>
+          <p role="alert">{c.newSource(sourceChange.old, sourceChange.new)}</p>
+          <label className="market-choice">
+            <Checkbox
+              checked={choices.acceptSource}
+              disabled={disabled}
+              onCheckedChange={value => onChange({ ...choices, acceptSource: value === true })}
+            />
+            {c.acceptSource}
+          </label>
+        </section>
+      )}
+      {routines.map(routine => (
+        <RoutineChange choices={choices} disabled={disabled} key={routine.id} onChange={onChange} routine={routine} />
+      ))}
+      {requires.length > 0 && (
+        <Change title={c.newRequirement}>
+          <ul>
+            {requires.map(title => (
+              <li key={title}>{title}</li>
+            ))}
+          </ul>
+        </Change>
+      )}
+      {(Object.keys(lists) as (keyof typeof lists)[]).map(kind => (
+        <Fragment key={kind}>
+          {Boolean(lists[kind]?.length) && (
+            <Change title={kind === 'conflicts' && canApply ? c.retainedConflicts : c[kind]}>
+              <ul>
+                {lists[kind]?.map(path => (
+                  <li key={path}>{label(path)}</li>
+                ))}
+              </ul>
+            </Change>
+          )}
+        </Fragment>
+      ))}
+      {files.length > 0 && (
+        <Change title={c.changedFiles(files.length)}>
+          <ul>
+            {files.map(path => (
+              <li key={path}>{label(path)}</li>
+            ))}
+          </ul>
+        </Change>
+      )}
+    </div>
   )
 }
 

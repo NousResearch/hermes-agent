@@ -120,6 +120,7 @@
 }
 .market-text > h3 {
   margin: 0 1.375rem 0.5rem;
+  color: var(--ui-text-primary);
   font-size: var(--portal-type-tray-card-title-size, 1rem);
   font-weight: 600;
 }
@@ -377,6 +378,10 @@ button.market-plugin-name {
 .market-required h3 {
   font-weight: 600;
 }
+.market-text > h3 > .market-quiet {
+  margin-inline-start: 0.375rem;
+  font-size: var(--portal-type-meta-size, 0.8125rem);
+}
 .market-quiet {
   color: var(--ui-text-secondary);
   font-weight: 500;
@@ -428,7 +433,7 @@ button.market-plugin-name {
   justify-content: flex-end;
 }
 .market-actions > .market-quiet,
-.market-another {
+.market-another:not(:has(+ .market-quiet)) {
   margin-inline-end: auto;
 }
 
@@ -461,8 +466,8 @@ button.market-plugin-name {
   width: 2rem;
   height: 2rem;
   border-radius: var(--portal-radius-surface, var(--radius-sm));
-  background: var(--portal-surface-brand-selected, var(--ui-bg-tertiary));
-  color: var(--portal-text-brand, var(--primary));
+  background: var(--portal-surface-control-hover, var(--ui-bg-tertiary));
+  color: var(--ui-text-primary);
 }
 .market-setup-type svg {
   width: 1.125rem;

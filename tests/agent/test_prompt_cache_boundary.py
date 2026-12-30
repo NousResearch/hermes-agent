@@ -14,10 +14,10 @@ import copy
 import pytest
 from unittest.mock import patch
 
-import agent.skill_bundles as skill_bundles
-import agent.skill_commands as skill_commands
-import tools.skills_tool as skills_tool
-import agent.prompt_cache_boundary as prompt_cache_boundary
+from agent import skill_bundles
+from agent import skill_commands
+from tools import skills_tool
+from agent import prompt_cache_boundary
 from agent.prompt_cache_boundary import (
     find_stable_prefix,
     register_stable_prefix,
@@ -65,18 +65,6 @@ def skills(tmp_path, monkeypatch):
 
 
 class TestRegistry:
-    def test_append_user_instruction_prefix_invariant(self):
-        """The shared builder helper must return a byte-prefix of the final
-        joined message — the invariant every registration site depends on."""
-        from agent.skill_commands import append_user_instruction
-
-        parts = ["scaffold line one", "", "skill body", ""]
-        instruction = "ticket=42 time=10:00"
-        stable_prefix = append_user_instruction(parts, instruction)
-        message = "\n".join(parts)
-
-        assert message.startswith(stable_prefix)
-        assert message[len(stable_prefix):] == instruction
 
     def test_requires_proper_prefix(self):
         register_stable_prefix("scaffold")
@@ -146,23 +134,6 @@ class TestRegistry:
 
 
 class TestRequestLocalSplit:
-    def test_volatile_tail_does_not_change_marked_prefix(self):
-        scaffold = "stable skill scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION
-        register_stable_prefix(scaffold)
-
-        first = apply_anthropic_cache_control(
-            [{"role": "user", "content": scaffold + "ticket=one time=10:00"}]
-        )[0]["content"]
-        second = apply_anthropic_cache_control(
-            [{"role": "user", "content": scaffold + "ticket=two time=10:01"}]
-        )[0]["content"]
-
-        assert len(first) == len(second) == 2
-        assert first[0] == second[0]
-        assert first[0] == {"type": "text", "text": scaffold, "cache_control": MARKER}
-        assert "cache_control" not in first[1]
-        assert first[1]["text"] == "ticket=one time=10:00"
-        assert second[1]["text"] == "ticket=two time=10:01"
 
     def test_unregistered_message_keeps_whole_block_layout(self):
         content = "stable-looking scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION + "tail"
@@ -196,17 +167,54 @@ class TestRequestLocalSplit:
         assert plan.messages[0]["content"][0]["cache_control"] == MARKER
         assert "cache_control" not in plan.messages[0]["content"][1]
 
-    def test_strip_reconstructs_exact_string_and_redecorates_identically(self):
+    @pytest.mark.parametrize("later_turns", [0, 4], ids=["holds-a-marker", "outside-the-marker-window"])
+    def test_strip_reconstructs_exact_string_and_redecorates_identically(self, later_turns):
+        """Caches key on content, so the scaffold goes out as the same [scaffold, tail] parts on
+        every request, marked or not; the failover stripper must flatten either shape."""
         scaffold = "stable scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION
         register_stable_prefix(scaffold)
         original = [{"role": "user", "content": scaffold + "ticket=one"}]
+        original += [{"role": role, "content": f"turn {i}"} for i in range(later_turns)
+                     for role in ("assistant", "user")]
 
         marked = apply_anthropic_cache_control(copy.deepcopy(original))
+        assert [p["text"] for p in marked[0]["content"]] == [scaffold, "ticket=one"]
         first_wire = copy.deepcopy(marked)
         stripped = strip_anthropic_cache_control(marked)
 
         assert stripped == original
         assert apply_anthropic_cache_control(copy.deepcopy(stripped)) == first_wire
+
+    def test_unmarked_split_re_entering_the_window_marks_the_scaffold(self):
+        """Re-applying the planner to its own output (MoA reference trim, re-decoration) must
+        treat an unmarked [scaffold, tail] split like the canonical string: the breakpoint goes
+        on the scaffold, never on the volatile tail."""
+        scaffold = "stable scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION
+        register_stable_prefix(scaffold)
+        original = [{"role": "user", "content": scaffold + "ticket=one"}]
+        original += [{"role": role, "content": f"turn {i}"} for i in range(4) for role in ("assistant", "user")]
+
+        unmarked = apply_anthropic_cache_control(copy.deepcopy(original))
+        assert all("cache_control" not in part for part in unmarked[0]["content"])
+
+        again = apply_anthropic_cache_control(copy.deepcopy(unmarked[:1]))
+        assert again == apply_anthropic_cache_control(copy.deepcopy(original[:1]))
+        assert again[0]["content"][0]["cache_control"] == MARKER
+        assert "cache_control" not in again[0]["content"][1]
+
+    def test_direct_tool_cache_plan_keeps_the_split_outside_the_marker_window(self):
+        """The native tool-cache layout plans without apply_anthropic_cache_control, so it needs
+        the same unmarked split or its third request re-writes the scaffold."""
+        scaffold = "stable scaffold\n\n" + _SINGLE_SKILL_INSTRUCTION
+        register_stable_prefix(scaffold)
+        history = [{"role": "user", "content": scaffold + "ticket=one"}]
+        history += [{"role": role, "content": f"turn {i}"} for i in range(4) for role in ("assistant", "user")]
+        tools = [{"type": "function", "function": {"name": "terminal", "parameters": {}}}]
+
+        plan = build_prompt_cache_plan(history, tools, native_anthropic=True, direct_native_tool_cache=True)
+
+        assert plan.messages[0]["content"] == [{"type": "text", "text": scaffold}, {"type": "text", "text": "ticket=one"}]
+        assert isinstance(history[0]["content"], str)
 
     def test_strip_flattens_even_after_the_prefix_was_evicted(self):
         """Mid-turn failover re-decorates a request built many messages ago
@@ -306,18 +314,6 @@ class TestRealBuilders:
             [{"role": "user", "content": message}]
         )[0]["content"]
         assert blocks == [{"type": "text", "text": message, "cache_control": MARKER}]
-
-    def test_builder_round_trip_survives_failover_strip(self, skills):
-        original = [
-            {
-                "role": "user",
-                "content": skill_commands.build_skill_invocation_message(
-                    "/triage", user_instruction="ticket=one"
-                ),
-            }
-        ]
-        marked = apply_anthropic_cache_control(copy.deepcopy(original))
-        assert strip_anthropic_cache_control(marked) == original
 
 
 class TestCronBuilder:

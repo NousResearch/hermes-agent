@@ -1,22 +1,27 @@
 import { useEffect, useRef } from 'react'
 
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+
 /** Run a UI-only clock while this document is actually being viewed.
  *
  * macOS can leave an occluded BrowserWindow `visible`, and active streaming
  * deliberately disables Chromium's background timer throttling. Pairing focus
- * with visibility avoids waking React for elapsed labels nobody can see while
- * a leading tick on return catches the UI up immediately.
+ * with visibility (and keep-alive pane visibility) avoids waking React for
+ * elapsed labels nobody can see while a leading tick on return catches the UI
+ * up immediately.
  */
 export function useViewedInterval(callback: () => void, intervalMs: number, enabled = true): void {
+  const paneVisible = usePaneVisible()
+  const active = enabled && paneVisible
   const callbackRef = useRef(callback)
 
-  // eslint-disable-next-line no-restricted-syntax -- latest-callback ref avoids restarting the interval each render
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- latest-callback ref avoids restarting the interval each render
   useEffect(() => {
     callbackRef.current = callback
   }, [callback])
 
   useEffect(() => {
-    if (!enabled) {
+    if (!active) {
       return
     }
 
@@ -55,5 +60,5 @@ export function useViewedInterval(callback: () => void, intervalMs: number, enab
       window.removeEventListener('blur', sync)
       document.removeEventListener('visibilitychange', sync)
     }
-  }, [enabled, intervalMs])
+  }, [active, intervalMs])
 }

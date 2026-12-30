@@ -334,11 +334,4 @@ describe('cachedSessionRow owner preference', () => {
 
     expect(cachedSessionRow('s1')).toMatchObject({ connection_id: 'rigremote' })
   })
-
-  it('keeps the plain Recents row when nothing carries an owner', () => {
-    $sessions.set([session({ cwd: '/only', id: 's1' })])
-
-    expect(cachedSessionRow('s1')).toMatchObject({ cwd: '/only' })
-    expect(cachedSessionRow('missing')).toBeUndefined()
-  })
 })

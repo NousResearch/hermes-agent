@@ -1,12 +1,20 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import {
+  clearLinuxGpuBootMarker,
+  createLinuxGpuBootWindow,
   decideLinuxGpuLaunch,
   disableGpuSwitchNeededForReason,
+  LINUX_GPU_DEATH_WITNESS_GRACE_MS,
   linuxGpuChildDeathPath,
-  linuxGpuFallbackMarker,
+  linuxGpuFallbackReasonForDeath,
   linuxGpuMarkerAfterSuccessfulBoot,
   parseLinuxGpuMarker,
+  readLinuxGpuMarker,
   shouldEngageSilentGpuRetryFallback,
   shouldRelaunchForLinuxGpuCrash
 } from './linux-gpu-fallback'
@@ -20,6 +28,20 @@ const LINUX = {
   remoteDisplayReason: null as string | null,
   nvidiaFallbackActive: false
 }
+
+it.each([
+  ['linux', { state: 'ok' }],
+  ['darwin', null]
+] as const)('a deliberate exit on %s leaves the marker %j', (platform, marker) => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'gpu-marker-'))
+
+  try {
+    clearLinuxGpuBootMarker(userData, false, platform)
+    expect(readLinuxGpuMarker(userData)).toEqual(marker)
+  } finally {
+    fs.rmSync(userData, { force: true, recursive: true })
+  }
+})
 
 describe('parseLinuxGpuMarker', () => {
   it('accepts a well-formed fallback marker', () => {
@@ -200,14 +222,6 @@ describe('linuxGpuMarkerAfterSuccessfulBoot', () => {
       version: '0.21.5'
     })
   })
-
-  it('round-trips the fallback marker helper', () => {
-    expect(linuxGpuFallbackMarker('gpu-launch-failure', '0.21.5')).toEqual({
-      state: 'fallback',
-      reason: 'gpu-launch-failure',
-      version: '0.21.5'
-    })
-  })
 })
 
 describe('linuxGpuChildDeathPath', () => {
@@ -321,5 +335,37 @@ describe('shouldEngageSilentGpuRetryFallback', () => {
     expect(shouldEngageSilentGpuRetryFallback({ platform: 'darwin', gpuChildPresent: false, graceElapsed: true })).toBe(
       false
     )
+  })
+})
+
+describe("Electron's real GPU launch-failure reason", () => {
+  // Electron emits `launch-failed`; the recovery matched only `launch-failure`,
+  // so a GPU child that never launched left Chromium's retry loop spinning (#134888).
+  it('takes the bounded --disable-gpu step and records a launch failure', () => {
+    const details = { type: 'GPU', reason: 'launch-failed', exitCode: 1002 }
+
+    expect(linuxGpuChildDeathPath({ platform: 'linux', details })).toBe('disable-gpu')
+    expect(shouldRelaunchForLinuxGpuCrash({ platform: 'linux', details })).toBe(true)
+    expect(linuxGpuFallbackReasonForDeath(details.reason)).toBe('gpu-launch-failure')
+  })
+})
+
+describe('Linux GPU boot window on a host without an NVIDIA driver', () => {
+  // Mesa/AMD/Intel: the witness window gated only the NVIDIA ladder, so a GPU crash
+  // hours after a healthy boot relaunched with --disable-gpu and pinned software forever.
+  it('a crash long after the first reveal takes no --disable-gpu relaunch; a crash during boot still does', () => {
+    let clock = 1_000
+    const bootWindow = createLinuxGpuBootWindow({ platform: 'linux', now: () => clock })
+    const details = { type: 'GPU', reason: 'crashed', exitCode: 139 }
+
+    const path = () =>
+      linuxGpuChildDeathPath({ platform: 'linux', details, runtimeDeath: bootWindow.afterBootWindow() })
+
+    expect(path()).toBe('disable-gpu')
+    bootWindow.revealed()
+    clock += 5_000
+    expect(path()).toBe('disable-gpu')
+    clock += LINUX_GPU_DEATH_WITNESS_GRACE_MS
+    expect(path()).toBeNull()
   })
 })

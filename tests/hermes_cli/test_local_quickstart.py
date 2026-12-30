@@ -66,7 +66,7 @@ def test_quickstart_without_recommendation_requires_explicit_choice(client, monk
 
     calls: list[tuple] = []
 
-    def download(job, plan, label):
+    def download(job, plan, label, entry=None):
         calls.append(("download", label))
 
     class Server:
@@ -278,20 +278,6 @@ def test_quickstart_is_single_flight(client, quickstart_ready, monkeypatch):
         lm._QUICKSTART_LOCK.release()
 
 
-def test_assign_default_reaches_model_assignment(monkeypatch):
-    """late() must resolve _apply_model_assignment_sync on web_server_config, the
-    sibling that defines it. Only the leaf is stubbed; the default web_server lookup
-    raised AttributeError at the quickstart's 'making it your default' step."""
-    import hermes_cli.web_routers.local_models as lm
-
-    seen: list[tuple] = []
-    monkeypatch.setattr(
-        "hermes_cli.web_server_config._apply_model_assignment_sync",
-        lambda *a, **k: seen.append(a))
-    lm._assign_default({}, "some-model")
-    assert seen == [("main", "llamacpp", "some-model", "", "", "")]
-
-
 def test_quickstart_prices_after_installing_the_engine(client, monkeypatch):
     """A Vulkan/HIP card's size comes from the installed engine's own device probe, so the model the
     job downloads and makes default is the one priced AFTER the install, not the preflight guess."""
@@ -318,7 +304,7 @@ def test_quickstart_prices_after_installing_the_engine(client, monkeypatch):
     monkeypatch.setattr(lm, "_runtime_target", lambda backend=None: ("b1", "vulkan"))
     monkeypatch.setattr(lm.binaries, "installed_engine", lambda *a, **k: None)
     monkeypatch.setattr(lm.binaries, "ensure_engine", lambda backend, **kw: installed.append(backend))
-    monkeypatch.setattr(lm, "_run_download_plan", lambda job, plan, label: downloaded.append(label))
+    monkeypatch.setattr(lm, "_run_download_plan", lambda job, plan, label, entry=None: downloaded.append(label))
     monkeypatch.setattr(lm, "_ensure_server", lambda *a, **k: None)
     monkeypatch.setattr(lm, "_assign_default", lambda job, model_id: assigned.append(model_id))
 

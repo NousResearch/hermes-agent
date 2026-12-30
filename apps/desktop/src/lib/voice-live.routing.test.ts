@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
@@ -76,13 +77,14 @@ describe('GPT-Live owner routing', () => {
     expect(request.connectionId).toBe('gw-bots')
     expect(request.priority).toBe('foreground')
 
-    // Ownerless chats keep the active scope verbatim (the old bare profileScoped()).
+    // Ownerless chats resolve the active scope once, at create (so the release follows it after a
+    // gateway switch); a resolved profile is explicit, so it carries voice's foreground priority.
     const ownerless = new VoiceLiveSession(handlers, null)
     await ownerless.start([])
     const plain = api.mock.calls[1][0] as { connectionId?: string; path: string; priority?: string; profile?: string }
     expect(plain.path).toBe('/api/audio/voice-live/session')
     expect(plain.profile).toBe('research')
     expect(plain.connectionId).toBe('gw-active')
-    expect(plain.priority).toBeUndefined()
+    expect(plain.priority).toBe('foreground')
   })
 })

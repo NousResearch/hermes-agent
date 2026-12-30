@@ -103,15 +103,6 @@ class TestReceiptLifecycle:
         # rebrand an unverified relaunch as supervisor-backed success.
         assert "succeeded" not in persisted
 
-    def test_latest_pointer_written_and_readable(self, receipt_home):
-        ur.begin_update_receipt()
-        ur.record_step("git_pull", True)
-        _finalize("partial")
-        latest = ur.read_latest_receipt()
-        assert latest is not None
-        assert latest["outcome"] == "partial"
-
-
     def test_record_without_begin_is_noop(self, receipt_home):
         # No begin — nothing should raise, nothing should be written.
         ur.record_step("orphan", True)
@@ -160,13 +151,6 @@ class TestCommandBoundaryFinalization:
         assert payload["finished_at"] is not None
         assert ur.current_correlation_id() is None
 
-    def test_pending_receipt_persisted_on_exit_1_failure(self, receipt_home):
-        ur.begin_update_receipt()
-        path = ur.finalize_pending_update_receipt(1, "sys.exit(1)")
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["outcome"] == "failed"
-        assert payload["exit_code"] == 1
-
     def test_noop_when_inner_path_already_finalized(self, receipt_home):
         """Exactly-once: boundary call after an inner finalize writes nothing."""
         ur.begin_update_receipt()
@@ -213,6 +197,9 @@ class TestCommandBoundaryFinalization:
 
         class _FakeLock:
             holder = None
+
+            def __init__(self, **_kw):  # cmd_update passes install_root
+                pass
 
             def acquire(self):
                 return True

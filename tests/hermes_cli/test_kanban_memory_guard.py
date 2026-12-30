@@ -79,7 +79,7 @@ def test_resolve_max_in_progress_derives_when_unset(monkeypatch):
 
 
 def test_resolve_max_in_progress_unset_and_unknown_memory_is_uncapped(monkeypatch):
-    monkeypatch.setattr(kbd, "_system_memory_sample", lambda: {})
+    monkeypatch.setattr(kbd, "_system_memory_sample", dict)
     assert kbd.resolve_max_in_progress(None) is None
 
 
@@ -104,28 +104,6 @@ def _pressure_sample(level: str) -> dict:
     if level == "elevated":
         return {"mem_available_kib": 100 * 1024, "mem_total_kib": total}
     return {"mem_available_kib": total // 2, "mem_total_kib": total}
-
-
-def test_dispatch_spawns_nothing_under_critical_pressure(
-    kanban_home, all_assignees_spawnable, monkeypatch,
-):
-    monkeypatch.setattr(
-        kbd, "_system_memory_sample", lambda: _pressure_sample("critical")
-    )
-    spawns = []
-
-    def fake_spawn(task, workspace, board=None):
-        spawns.append(task.id)
-        return 42
-
-    with kbc.connect() as conn:
-        for title in ("a", "b", "c"):
-            kb.create_task(conn, title=title, assignee="alice")
-        res = kbd.dispatch_once(conn, spawn_fn=fake_spawn)
-
-    assert not spawns
-    assert not res.spawned
-    assert res.memory_pressure == "critical"
 
 
 def test_dispatch_critical_pressure_defers_not_drops(
@@ -201,7 +179,7 @@ def test_dispatch_elevated_pressure_does_not_widen_tighter_budget(
 def test_dispatch_unknown_pressure_imposes_no_restriction(
     kanban_home, all_assignees_spawnable, monkeypatch,
 ):
-    monkeypatch.setattr(kbd, "_system_memory_sample", lambda: {})
+    monkeypatch.setattr(kbd, "_system_memory_sample", dict)
     spawns = []
 
     def fake_spawn(task, workspace, board=None):

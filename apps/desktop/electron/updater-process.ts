@@ -1,4 +1,13 @@
-import { spawn, type SpawnOptions, spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import {
+  execFile,
+  type ExecFileOptions,
+  execFileSync,
+  spawn,
+  type SpawnOptions,
+  spawnSync,
+  type SpawnSyncOptions,
+  type SpawnSyncReturns
+} from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,6 +29,7 @@ export function resolveVenvDir(updateRoot: string): string {
   return path.join(updateRoot, 'venv')
 }
 
+import { resolveProbeTimeoutMs } from './backend-probes'
 import { platformDefaultHermesHome } from './data-paths'
 import { hiddenWindowsChildOptions } from './windows-child-options'
 
@@ -29,38 +39,104 @@ export function resolveInstallationLauncher(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
 ): string | null {
-  const names: string[] = isWindows ? ['hermes.exe', 'hermes.cmd'] : ['hermes']
+  return resolveInstallationLauncherIdentity(updateRoot, isWindows, hermesHome).launcher
+}
 
-  for (const name of names) {
-    const candidate: string = path.join(updateRoot, '.hermes', 'bin', name)
+export interface InstallationLauncherIdentity {
+  launcher: string | null
+  /** A historical launcher whose identity `--version` timed out: unknown, not absent (#79087). */
+  timedOut: string | null
+}
 
-    if (stagedFileExists(candidate)) {
+/** resolveInstallationLauncher, keeping "a candidate did not answer in time" visible. */
+export function resolveInstallationLauncherIdentity(
+  updateRoot: string,
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): InstallationLauncherIdentity {
+  const staged: string | null = stagedInstallationLauncher(updateRoot, isWindows)
+
+  if (staged) {
+    return { launcher: staged, timedOut: null }
+  }
+
+  const realRoot: string | null = realpathOrNull(updateRoot)
+  let timedOut: string | null = null
+
+  for (const candidate of realRoot ? historicalLauncherCandidates(updateRoot, isWindows, hermesHome) : []) {
+    const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(candidate, updateRoot)
+
+    if (probe.root === realRoot) {
+      return { launcher: candidate, timedOut: null }
+    }
+
+    timedOut ??= probe.timedOut ? candidate : null
+  }
+
+  return { launcher: legacyInstallationLauncher(updateRoot, isWindows), timedOut }
+}
+
+/**
+ * resolveInstallationLauncher for callers on Electron's main thread that run
+ * repeatedly (the About/version refresh): the historical user-bin rung proves
+ * identity with the launcher's own `--version`, which may take seconds, so it
+ * runs asynchronously here and never stalls the event loop.
+ */
+export async function resolveInstallationLauncherAsync(
+  updateRoot: string,
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): Promise<string | null> {
+  const staged: string | null = stagedInstallationLauncher(updateRoot, isWindows)
+
+  if (staged) {
+    return staged
+  }
+
+  const realRoot: string | null = realpathOrNull(updateRoot)
+
+  for (const candidate of realRoot ? historicalLauncherCandidates(updateRoot, isWindows, hermesHome) : []) {
+    if ((await launcherInstallDirectoryAsync(candidate, updateRoot)) === realRoot) {
       return candidate
     }
   }
 
-  // Earlier PM installers published only to user-bin. Trust that historical
-  // launcher only after its existing version surface proves exact source identity.
-  if (stagedFileExists(path.join(updateRoot, 'hermes_cli', '_launchers.py'))) {
-    const extraDirs: string[] = isWindows ? [path.join(path.dirname(updateRoot), 'bin')] : []
+  return legacyInstallationLauncher(updateRoot, isWindows)
+}
 
-    for (const candidate of userBinLaunchers(isWindows, hermesHome, extraDirs)) {
-      if (launcherTargetsInstallation(candidate, updateRoot)) {
-        return candidate
-      }
-    }
+function stagedInstallationLauncher(updateRoot: string, isWindows: boolean): string | null {
+  const names: string[] = isWindows ? ['hermes.exe', 'hermes.cmd'] : ['hermes']
+
+  return names.map(name => path.join(updateRoot, '.hermes', 'bin', name)).find(stagedFileExists) ?? null
+}
+
+// Earlier PM installers published only to user-bin. Trust that historical
+// launcher only after its existing version surface proves exact source identity.
+function historicalLauncherCandidates(updateRoot: string, isWindows: boolean, hermesHome: string): string[] {
+  if (!stagedFileExists(path.join(updateRoot, 'hermes_cli', '_launchers.py'))) {
+    return []
   }
 
-  // An old shim is a migration rung, never a damaged PM install fallback.
-  if (!existsSync(path.join(updateRoot, 'pm'))) {
-    const legacy: string = path.join(updateRoot, 'venv', isWindows ? 'Scripts' : 'bin', names[0])
+  return userBinLaunchers(isWindows, hermesHome, isWindows ? [path.join(path.dirname(updateRoot), 'bin')] : [])
+}
 
-    if (stagedFileExists(legacy)) {
-      return legacy
-    }
+// An old shim is a migration rung, never a damaged PM install fallback.
+function legacyInstallationLauncher(updateRoot: string, isWindows: boolean): string | null {
+  if (existsSync(path.join(updateRoot, 'pm'))) {
+    return null
   }
 
-  return null
+  const legacy: string = path.join(updateRoot, 'venv', isWindows ? 'Scripts' : 'bin', isWindows ? 'hermes.exe' : 'hermes')
+
+  return stagedFileExists(legacy) ? legacy : null
+}
+
+function realpathOrNull(target: string): string | null {
+  try {
+    return realpathSync(target)
+  } catch {
+    return null
+  }
 }
 
 // cmd.exe re-parses its command line, so a launcher path carrying any of
@@ -91,15 +167,33 @@ export function userLauncherInstallRoot(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
 ): { launcher: string; root: string } | null {
-  for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
-    const root: string | null = launcherInstallDirectory(launcher)
+  return discoverUserLauncherInstall(isWindows, hermesHome).found
+}
 
-    if (root && existsSync(path.join(root, 'hermes_cli', 'main.py'))) {
-      return { launcher, root }
+export interface UserLauncherDiscovery {
+  found: { launcher: string; root: string } | null
+  /** A published launcher whose `--version` timed out: its install is unknown, not absent (#79087). */
+  timedOut: string | null
+}
+
+/** userLauncherInstallRoot, keeping "a launcher exists but did not answer in time" visible. */
+export function discoverUserLauncherInstall(
+  isWindows: boolean = process.platform === 'win32',
+  hermesHome: string = process.env.HERMES_HOME ?? ''
+): UserLauncherDiscovery {
+  let timedOut: string | null = null
+
+  for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
+    const probe: LauncherDirectoryProbe = probeLauncherInstallDirectory(launcher)
+
+    if (probe.root && existsSync(path.join(probe.root, 'hermes_cli', 'main.py'))) {
+      return { found: { launcher, root: probe.root }, timedOut: null }
     }
+
+    timedOut ??= probe.timedOut ? launcher : null
   }
 
-  return null
+  return { found: null, timedOut }
 }
 
 export function launcherTargetsInstallation(launcher: string, root: string): boolean {
@@ -112,41 +206,126 @@ export function launcherTargetsInstallation(launcher: string, root: string): boo
   }
 }
 
-/** The real install directory a launcher's `--version` reports, or null. */
-function launcherInstallDirectory(launcher: string, root?: string): string | null {
-  try {
-    // Node refuses to exec a .cmd directly (CVE-2024-27980), and `shell:true`
-    // would hand an interpolated path to cmd.exe wholesale. Invoke cmd.exe
-    // explicitly instead: a fixed argv, the path quoted verbatim and screened
-    // for cmd metacharacters, and nothing else for the shell to interpret.
-    const viaCmd: boolean = process.platform === 'win32' && /\.cmd$/i.test(launcher)
+// A launcher's install directory cannot move while this process lives, and the
+// backend resolver runs once per surface (startup, TUI resume, pool backends, and
+// every tick of reensureDuringRestart), so the HERMES_DESKTOP_HERMES rung memoizes
+// each launcher's root. The probe is async: `--version` may take seconds (it also
+// runs the passive update check) and must never stall Electron's main thread.
+// Concurrent resolves share one in-flight probe. A miss (no `Install directory:`
+// line, a timeout, a launcher mid-replacement) is cached only briefly, so it is
+// neither permanent nor re-spawned on every resolve.
+export const LAUNCHER_ROOT_MISS_TTL_MS = 60_000
+const launcherInstallRoots = new Map<string, Promise<string | undefined>>()
+const launcherRootMisses = new Map<string, number>()
 
-    if (viaCmd && CMD_UNSAFE_PATH.test(launcher)) {
-      return null
+/** The root a launcher reports, memoized: ticketRuntimeFor() mints gateway
+ *  tickets from a command backend only when it names its installation root. */
+export function launcherInstallRoot(launcher: string): Promise<string | undefined> {
+  const missedAt = launcherRootMisses.get(launcher)
+
+  if (missedAt !== undefined && Date.now() - missedAt < LAUNCHER_ROOT_MISS_TTL_MS) {
+    return Promise.resolve(undefined)
+  }
+
+  const cached = launcherInstallRoots.get(launcher)
+
+  if (cached) {return cached}
+
+  const flight = launcherInstallDirectoryAsync(launcher).then(root => {
+    if (root === null) {
+      launcherInstallRoots.delete(launcher)
+      launcherRootMisses.set(launcher, Date.now())
+
+      return undefined
     }
 
-    const command: string = viaCmd ? (process.env.ComSpec ?? 'cmd.exe') : launcher
-    const args: string[] = viaCmd ? ['/d', '/s', '/c', `""${launcher}" --version"`] : ['--version']
+    launcherRootMisses.delete(launcher)
 
-    const probe: SpawnSyncReturns<string> = spawnSync(command, args, {
+    return root
+  })
+
+  launcherInstallRoots.set(launcher, flight)
+
+  return flight
+}
+
+interface LauncherVersionProbe { command: string; args: string[]; options: SpawnSyncOptions }
+
+// Node refuses to exec a .cmd directly (CVE-2024-27980), and `shell:true`
+// would hand an interpolated path to cmd.exe wholesale. Invoke cmd.exe
+// explicitly instead: a fixed argv, the path quoted verbatim and screened
+// for cmd metacharacters, and nothing else for the shell to interpret.
+function launcherVersionProbe(launcher: string, root?: string): LauncherVersionProbe | null {
+  const viaCmd: boolean = process.platform === 'win32' && /\.cmd$/i.test(launcher)
+
+  if (viaCmd && CMD_UNSAFE_PATH.test(launcher)) {
+    return null
+  }
+
+  return {
+    command: viaCmd ? (process.env.ComSpec ?? 'cmd.exe') : launcher,
+    args: viaCmd ? ['/d', '/s', '/c', `""${launcher}" --version"`] : ['--version'],
+    options: {
       cwd: root,
-      encoding: 'utf8',
-      timeout: 15000,
+      // Same knob as the usability probe: a stalled machine must not be able to
+      // time out ticket minting while the runtime probe still succeeds.
+      timeout: resolveProbeTimeoutMs(),
       windowsHide: true,
       windowsVerbatimArguments: viaCmd,
       env: root ? { ...process.env, HERMES_INSTALL_ROOT: root } : process.env
-    })
-
-    if (probe.error || probe.status !== 0) {
-      return null
     }
-
-    const reported: string | undefined = /^Install directory: (.+)$/m.exec(probe.stdout)?.[1]?.trim()
-
-    return reported ? realpathSync(reported) : null
-  } catch {
-    return null
   }
+}
+
+function reportedInstallDirectory(stdout: string): string | null {
+  const reported: string | undefined = /^Install directory: (.+)$/m.exec(stdout)?.[1]?.trim()
+
+  return reported ? realpathSync(reported) : null
+}
+
+interface LauncherDirectoryProbe {
+  root: string | null
+  timedOut: boolean
+}
+
+function probeLauncherInstallDirectory(launcher: string, root?: string): LauncherDirectoryProbe {
+  try {
+    const probe: LauncherVersionProbe | null = launcherVersionProbe(launcher, root)
+
+    if (!probe) {return { root: null, timedOut: false }}
+    const result: SpawnSyncReturns<string> = spawnSync(probe.command, probe.args, { ...probe.options, encoding: 'utf8' })
+    const timedOut: boolean = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT'
+
+    return { root: result.error || result.status !== 0 ? null : reportedInstallDirectory(result.stdout), timedOut }
+  } catch {
+    return { root: null, timedOut: false }
+  }
+}
+
+/** The real install directory a launcher's `--version` reports, or null. */
+export function launcherInstallDirectory(launcher: string, root?: string): string | null {
+  return probeLauncherInstallDirectory(launcher, root).root
+}
+
+/** launcherInstallDirectory without blocking the caller's event loop. */
+function launcherInstallDirectoryAsync(launcher: string, root?: string): Promise<string | null> {
+  const probe: LauncherVersionProbe | null = launcherVersionProbe(launcher, root)
+
+  if (!probe) {return Promise.resolve(null)}
+
+  return new Promise(resolve => {
+    try {
+      execFile(probe.command, probe.args, { ...probe.options, encoding: 'utf8' } as ExecFileOptions, (error, stdout) => {
+        try {
+          resolve(error ? null : reportedInstallDirectory(String(stdout)))
+        } catch {
+          resolve(null)
+        }
+      })
+    } catch {
+      resolve(null)
+    }
+  })
 }
 
 /** File prerequisites only: dependency recovery remains reachable through update. */
@@ -270,6 +449,26 @@ export function resolvePosixScriptHandoff(
   }
 }
 
+function windowsSystem32(): string {
+  return path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32')
+}
+
+// cmd parses even quoted paths. Only this constant crosses its command line;
+// Windows PowerShell 5.1 needs a hashtable (not a string array) for named binding.
+const WINDOWS_HANDOFF_LAUNCHER = Buffer.from(
+  `
+$handoff = ConvertFrom-Json -InputObject $env:HERMES_UPDATE_HANDOFF -ErrorAction Stop
+Remove-Item Env:HERMES_UPDATE_HANDOFF
+Set-Location -LiteralPath $handoff.cwd -ErrorAction Stop
+[Environment]::CurrentDirectory = $handoff.cwd
+$scriptArgs = @{}
+foreach ($entry in $handoff.parameters.PSObject.Properties) { $scriptArgs[$entry.Name] = $entry.Value }
+& $handoff.script @scriptArgs
+exit $LASTEXITCODE
+`,
+  'utf16le'
+).toString('base64')
+
 /**
  * Wrap a PowerShell hand-off invocation so it survives a hidden spawn from
  * Electron without ever showing a console window (#116161).
@@ -287,31 +486,47 @@ export function resolvePosixScriptHandoff(
  * console; only a console-LESS parent forces the OS to allocate a new,
  * visible one. So the wrapper cmd.exe is spawned NON-detached — libuv then
  * honours `windowsHide` (CREATE_NO_WINDOW) and cmd.exe owns one hidden
- * console — and `start "" /b powershell ...` runs the script inside that
- * hidden console (`/min` would tell `start` to allocate a NEW console for the
- * child, which is what flashed a minimized PowerShell window on every
- * hand-off; `/b` shares the wrapper's). The console outlives cmd.exe for as
- * long as powershell is attached to it.
+ * console. Running PowerShell directly shares it and keeps cmd alive as
+ * the cancellation root. Only cmd waits; Desktop watches the script's claim.
  *
- * Survival past our own exit does not need `detached`: libuv's per-process
- * job object has JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, so grandchildren
- * (`start`'s powershell) are never members and Windows does not tie a
- * process's lifetime to its parent. `start` returns immediately, so the
- * spawned pid is the WRAPPER's — callers must not use it as a marker owner
- * (the script claims the marker itself with its own $PID).
+ * libuv's kill-on-close job covers cmd, but JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+ * lets the PowerShell grandchild survive Desktop exit and relaunch the app.
  */
 export function wrapHandoffForDetachedConsole(
-  handoff: UpdateScriptHandoff,
-  extraArgs: string[]
-): {
-  command: string
-  args: string[]
-  /** Spawn NON-detached so the wrapper gets a hidden console the script inherits. */
-  detached: false
-} {
+  script: string,
+  parameters: Record<string, string | number | boolean>,
+  cwd: string,
+  env: NodeJS.ProcessEnv
+): { command: string; args: string[]; env: NodeJS.ProcessEnv; cwd: string; detached: false } {
+  // Resolve PowerShell relative to System32, never PATH or a package being swapped.
+  const system32 = windowsSystem32()
+  const childEnv = { ...env }
+
+  // Node passes only the first spelling of a case-insensitive Windows key.
+  for (const key of Object.keys(childEnv)) {
+    if (key.toUpperCase() === 'HERMES_UPDATE_HANDOFF') {
+      delete childEnv[key]
+    }
+  }
+
+  childEnv.HERMES_UPDATE_HANDOFF = JSON.stringify({ script, parameters, cwd })
+
   return {
-    command: 'cmd.exe',
-    args: ['/d', '/s', '/c', 'start', '', '/b', handoff.command, ...handoff.args, ...extraArgs],
+    command: path.win32.join(system32, 'cmd.exe'),
+    cwd: system32,
+    env: childEnv,
+    args: [
+      '/d',
+      '/s',
+      '/c',
+      String.raw`.\WindowsPowerShell\v1.0\powershell.exe`,
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-EncodedCommand',
+      WINDOWS_HANDOFF_LAUNCHER
+    ],
     detached: false
   }
 }
@@ -470,6 +685,41 @@ export function stagedUpdaterSupportsPrewrittenMarker(
   return typeof mtimeMs === 'number' && Number.isFinite(mtimeMs) && mtimeMs >= MARKER_SELF_ADOPT_EPOCH_MS
 }
 
+/**
+ * Clear the staged macOS updater helper's quarantine and, when its signature
+ * does not verify, ad-hoc sign it so Gatekeeper lets it run. Best effort.
+ */
+export function repairMacUpdaterHelper(
+  updater: string | null,
+  deps: { isMac: boolean; log: (line: string) => void }
+): void {
+  if (!deps.isMac || !updater) {
+    return
+  }
+
+  try {
+    execFileSync('/usr/bin/xattr', ['-cr', updater], { stdio: 'ignore' })
+  } catch (err) {
+    deps.log(`[updates] macOS updater helper quarantine repair skipped: ${(err as Error).message}`)
+  }
+
+  try {
+    execFileSync('/usr/bin/codesign', ['--verify', updater], { stdio: 'ignore' })
+
+    return
+  } catch {
+    // Unsigned or invalid helper. Apply a local ad-hoc signature so Gatekeeper
+    // does not block the staged updater before it can run.
+  }
+
+  try {
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', updater], { stdio: 'ignore' })
+    deps.log('[updates] repaired macOS updater helper signature')
+  } catch (err) {
+    deps.log(`[updates] macOS updater helper signature repair skipped: ${(err as Error).message}`)
+  }
+}
+
 export interface SpawnUpdaterProcessDeps {
   isWindows?: boolean
   spawnProcess?: (command: string, args: string[], options: SpawnOptions) => UpdaterChild
@@ -496,6 +746,66 @@ export function spawnUpdaterProcess(
   child.unref()
 
   return child
+}
+
+/**
+ * Stop a hand-off the Desktop has given up on (C2 timeout), so a script that
+ * starts late cannot run an update the UI already reported as "did not start".
+ * POSIX: the detached launcher leads its own process group — kill the group.
+ * Windows: cmd waits for PowerShell. Cancel that live tree directly, before
+ * restarting the backend; the Desktop PID is no longer on the command line.
+ */
+export async function killHandoffTree(
+  child: UpdaterChild & { exitCode?: number | null; signalCode?: string | null },
+  {
+    isWindows = process.platform === 'win32',
+    kill = process.kill.bind(process),
+    spawnProcess = spawn
+  }: {
+    isWindows?: boolean
+    kill?: typeof process.kill
+    spawnProcess?: typeof spawn
+  } = {}
+): Promise<void> {
+  const pid = child.pid
+
+  if (!Number.isInteger(pid) || !pid || pid <= 0) {
+    return
+  }
+
+  if (!isWindows) {
+    try {
+      kill(-pid, 'SIGKILL')
+    } catch {
+      try {
+        kill(pid, 'SIGKILL')
+      } catch {
+        // Already gone.
+      }
+    }
+
+    return
+  }
+
+  // Never target a wrapper PID known to have exited (it may be reused).
+  if (child.exitCode != null || child.signalCode != null) {
+    return
+  }
+
+  try {
+    await new Promise<void>(resolve => {
+      const command = path.win32.join(windowsSystem32(), 'taskkill.exe')
+      const taskkill = spawnProcess(command, ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 10_000
+      })
+      taskkill.once('error', () => resolve())
+      taskkill.once('close', () => resolve())
+    })
+  } catch {
+    // Best effort, as on POSIX.
+  }
 }
 
 export interface UpdaterHandoffOutcome {
@@ -541,8 +851,7 @@ export function describeUpdaterHandoffFailure(outcome: Pick<UpdaterHandoffOutcom
  * event on the detached child would crash the Electron main process outright.
  *
  * Success is: no `error` event AND either the child survives the settle
- * window or it exits 0 inside it (the Windows `cmd start` wrapper exits 0
- * immediately by design — see wrapHandoffForDetachedConsole). Failure is a
+ * window or it exits 0 inside it. Failure is a
  * spawn `error`, a non-zero exit, or a signal death inside the window.
  *
  * Children that expose no event interface (bare test doubles) settle as ok
@@ -613,15 +922,13 @@ export function observeUpdaterHandoff(
         return
       }
 
-      // Clean exit 0 inside the window is expected for wrapper shapes
-      // (cmd.exe `start` on Windows exits immediately after launching the
-      // real script in its own console).
+      // A clean launcher exit is not proof of a claim; checkout checks the marker.
       finish({ ok: true, code: code ?? 0, signal: null })
     }
 
     const timer = setTimeoutFn(() => finish({ ok: true }), settleMs)
 
-    observable.once('error', onError)
-    observable.once('exit', onExit)
+    observable.once?.('error', onError)
+    observable.once?.('exit', onExit)
   })
 }

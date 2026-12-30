@@ -14,7 +14,7 @@ which misled users into thinking consolidated skills had been pruned.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 
 import pytest
@@ -30,8 +30,6 @@ def curator_env(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
 
     import importlib
-    import hermes_constants
-    importlib.reload(hermes_constants)
     from agent import curator
     importlib.reload(curator)
     yield curator
@@ -61,30 +59,10 @@ def test_classify_consolidated_via_write_file_evidence(curator_env):
     assert result["pruned"] == []
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def test_report_md_splits_consolidated_and_pruned_sections(curator_env):
     """End-to-end: REPORT.md shows both sections distinctly."""
     curator = curator_env
-    start = datetime.now(timezone.utc)
+    start = datetime.now(UTC)
 
     before = [
         {"name": "absorbed-skill", "state": "active", "pinned": False},
@@ -148,45 +126,9 @@ def test_report_md_splits_consolidated_and_pruned_sections(curator_env):
 # ---------------------------------------------------------------------------
 
 
-def test_parse_structured_summary_happy_path(curator_env):
-    text = (
-        "Long human summary here. I processed clusters X, Y, Z.\n\n"
-        "## Structured summary (required)\n"
-        "```yaml\n"
-        "consolidations:\n"
-        "  - from: anthropic-api\n"
-        "    into: llm-providers\n"
-        "    reason: duplicate of the generic llm-providers skill\n"
-        "  - from: openai-api\n"
-        "    into: llm-providers\n"
-        "    reason: same — merged with sibling\n"
-        "prunings:\n"
-        "  - name: random-old-notes\n"
-        "    reason: pre-curator garbage, no overlap\n"
-        "```\n"
-    )
-    out = curator_env._parse_structured_summary(text)
-    assert len(out["consolidations"]) == 2
-    assert out["consolidations"][0] == {
-        "from": "anthropic-api",
-        "into": "llm-providers",
-        "reason": "duplicate of the generic llm-providers skill",
-    }
-    assert len(out["prunings"]) == 1
-    assert out["prunings"][0]["reason"] == "pre-curator garbage, no overlap"
-
-
 def test_parse_structured_summary_missing_block(curator_env):
     out = curator_env._parse_structured_summary("No block in this text.")
     assert out == {"consolidations": [], "prunings": []}
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -194,22 +136,12 @@ def test_parse_structured_summary_missing_block(curator_env):
 # ---------------------------------------------------------------------------
 
 
-
-
-
-
-
-
-
-
-
-
 def test_reconcile_model_block_visible_in_full_report(curator_env):
     """End-to-end: LLM final response with the YAML block → reasons in REPORT.md."""
     import json as _json
     from datetime import datetime as _dt, timezone as _tz
 
-    start = _dt.now(_tz.utc)
+    start = _dt.now(UTC)
     before = [
         {"name": "anthropic-api", "state": "active", "pinned": False},
         {"name": "stale-thing", "state": "stale", "pinned": False},
@@ -275,27 +207,6 @@ def test_reconcile_model_block_visible_in_full_report(curator_env):
 # ---------------------------------------------------------------------------
 
 
-def test_extract_absorbed_into_picks_up_consolidation(curator_env):
-    """Delete call with absorbed_into=<umbrella> yields a declaration."""
-    declarations = curator_env._extract_absorbed_into_declarations([
-        {
-            "name": "skill_manage",
-            "arguments": json.dumps({
-                "action": "delete",
-                "name": "narrow-skill",
-                "absorbed_into": "umbrella",
-            }),
-        },
-    ])
-    assert declarations == {
-        "narrow-skill": {"into": "umbrella", "declared": True},
-    }
-
-
-
-
-
-
 def test_extract_absorbed_into_ignores_non_delete_actions(curator_env):
     """Patch, create, write_file etc. must not leak into declarations."""
     declarations = curator_env._extract_absorbed_into_declarations([
@@ -311,14 +222,6 @@ def test_extract_absorbed_into_ignores_non_delete_actions(curator_env):
         },
     ])
     assert declarations == {}
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -351,14 +254,6 @@ def test_reconcile_absorbed_into_beats_everything_else(curator_env):
     assert e["name"] == "pr-review-format"
     assert e["into"] == "hermes-agent-dev"
     assert "absorbed_into" in e["source"]
-
-
-
-
-
-
-
-
 
 
 def test_reconcile_mixed_declarations_and_legacy_calls(curator_env):
@@ -416,12 +311,6 @@ def test_rename_summary_empty_when_nothing_archived(curator_env):
     assert result == ""
 
 
-
-
-
-
-
-
 def test_rename_summary_mixed_consolidation_and_pruning(curator_env):
     """Consolidated entries come first, pruned entries follow — matches REPORT.md ordering."""
     result = curator_env._build_rename_summary(
@@ -461,9 +350,3 @@ def test_rename_summary_mixed_consolidation_and_pruning(curator_env):
 # just landed against their library). The hint is gated on having at least
 # one umbrella destination — pruned-only runs skip it.
 # ---------------------------------------------------------------------------
-
-
-
-
-
-

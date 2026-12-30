@@ -25,7 +25,7 @@ from typing import Any, List, NoReturn, Optional, Tuple
 
 from packaging.requirements import Requirement
 
-from hermes_constants import display_hermes_home, get_hermes_home
+from hermes_constants import display_hermes_home, get_hermes_home, secure_parent_dir
 from utils import atomic_write_text
 
 # Pinned legacy logger name so operator log filters keep matching (see adapter.py).
@@ -37,19 +37,19 @@ _EMAIL_FS_RE = re.compile(r"[^a-z0-9._@-]+")
 
 # Least privilege: chat.messages.create covers BOTH media.upload and the
 # subsequent messages.create; no drive.file or other scopes.
-SCOPES: List[str] = ["https://www.googleapis.com/auth/chat.messages.create"]
+SCOPES: list[str] = ["https://www.googleapis.com/auth/chat.messages.create"]
 
 # Declared extras (pyproject) and the exact pins they carry; the pins double as the
 # staleness probe so a half-synced interpreter is repaired instead of trusted.
 _DEPENDENCY_EXTRAS = ["google", "google-chat"]
 _REQUIRED_PACKAGES = [
-    "google-cloud-pubsub==2.39.0",
-    "google-api-python-client==2.194.0",
-    "google-auth==2.55.1",
-    "google-auth-oauthlib==1.3.1",
-    "google-auth-httplib2==0.3.1",
-    "httplib2==0.32.0",
-    "pyasn1==0.6.4",
+    "google-cloud-pubsub==2.44.1",
+    "google-api-python-client==2.204.1",
+    "google-auth==2.63.6",
+    "google-auth-oauthlib==1.5.0",
+    "google-auth-httplib2==0.4.4",
+    "httplib2==0.32.1",
+    "pyasn1==0.6.5",
 ]
 
 # Google deprecated the ``oob`` flow: use a localhost redirect that is expected
@@ -160,7 +160,7 @@ def build_user_chat_service(creds: Any) -> Any:
     return build_service("chat", "v1", credentials=creds, cache_discovery=False)
 
 
-def list_authorized_emails() -> List[str]:
+def list_authorized_emails() -> list[str]:
     """Sanitized emails with stored per-user tokens (admin display only, not trust;
     excludes the legacy single-user token whose owner is unknown)."""
     d = _user_tokens_dir()
@@ -199,7 +199,7 @@ def _write_private_json(path: Path, data: Any) -> None:
     """Atomically write JSON with 0o600 permissions (0o700 parent) where supported."""
     from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(path.parent)
-    _chmod_quiet(path.parent, 0o700)
+    secure_parent_dir(path)  # the legacy files sit directly in HERMES_HOME, which may misresolve to ``/``
     # mkstemp's 0o600 temp + atomic rename never exposes the token at process umask.
     atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False), create_mode=0o600)
     _chmod_quiet(path, stat.S_IRUSR | stat.S_IWUSR)
@@ -218,7 +218,7 @@ def _ensure_deps() -> None:
         sys.exit(1)
 
 
-def _missing_required_packages() -> List[str]:
+def _missing_required_packages() -> list[str]:
     """Return exact requirements absent or stale in this interpreter."""
     missing = []
     for spec in _REQUIRED_PACKAGES:
@@ -313,7 +313,7 @@ def _callback_params(code_or_url: str) -> Optional[dict]:
     return parse_qs(urlparse(code_or_url).query)
 
 
-def _extract_code_and_state(code_or_url: str) -> Tuple[str, Optional[str]]:
+def _extract_code_and_state(code_or_url: str) -> tuple[str, Optional[str]]:
     """Accept a raw auth code OR the full failed-redirect URL the user pastes."""
     params = _callback_params(code_or_url)
     if params is None:

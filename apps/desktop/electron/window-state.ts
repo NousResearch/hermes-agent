@@ -6,6 +6,8 @@
  * live `screen` displays.
  */
 
+import type { WindowSizeMode } from './window-size-types'
+
 const MIN_WIDTH = 400
 const MIN_HEIGHT = 620
 
@@ -74,7 +76,7 @@ function matchingWorkArea(bounds, displays, minVisible = MIN_VISIBLE) {
     return null
   }
 
-  let best = null
+  let best: { x: number; y: number; width: number; height: number } | null = null
   let bestArea = 0
 
   for (const { workArea: a } of displays) {
@@ -112,10 +114,29 @@ interface WorkArea {
   height: number
 }
 
-function firstLaunchSize(workArea: WorkArea): WindowOptions {
+// Share of the display's work area, clamped. Normal is the working app — the
+// first window and a layout pick in the setup chat. Onboarding is the setup
+// chat alone, before a layout exists; its floor keeps the chat readable at the
+// 110% default zoom.
+const WINDOW_SIZES: Record<WindowSizeMode, { share: WorkArea; min: WorkArea; max: WorkArea }> = {
+  normal: {
+    share: { width: 0.88, height: 0.88 },
+    min: { width: 1280, height: 820 },
+    max: { width: 1760, height: 1100 }
+  },
+  onboarding: {
+    share: { width: 0.5, height: 0.85 },
+    min: { width: 760, height: 760 },
+    max: { width: 960, height: 1000 }
+  }
+}
+
+function windowSize(mode: WindowSizeMode, workArea: WorkArea): WindowOptions {
+  const { share, min, max } = WINDOW_SIZES[mode]
+
   return {
-    width: Math.min(clamp(Math.round(workArea.width * 0.75), 1220, 1600), workArea.width),
-    height: Math.min(clamp(Math.round(workArea.height * 0.8), 800, 1000), workArea.height)
+    width: Math.min(clamp(Math.round(workArea.width * share.width), min.width, max.width), workArea.width),
+    height: Math.min(clamp(Math.round(workArea.height * share.height), min.height, max.height), workArea.height)
   }
 }
 
@@ -236,10 +257,12 @@ function computeWindowOptions(state: WindowOptions, displays, platform = process
 // mid-drag) into a single run `delayMs` after the last. `.flush()` runs now and
 // cancels the pending timer — used on close, before the window is gone.
 function debounce(fn, delayMs) {
-  let timer = null
+  let timer: ReturnType<typeof setTimeout> | null = null
 
   const debounced = () => {
-    clearTimeout(timer)
+    if (timer) {
+      clearTimeout(timer)
+    }
     timer = setTimeout(() => {
       timer = null
       fn()
@@ -247,7 +270,9 @@ function debounce(fn, delayMs) {
   }
 
   debounced.flush = () => {
-    clearTimeout(timer)
+    if (timer) {
+      clearTimeout(timer)
+    }
     timer = null
     fn()
   }
@@ -278,11 +303,11 @@ export {
   bindGeometryPersistence,
   computeWindowOptions,
   debounce,
-  firstLaunchSize,
   GEOMETRY_EVENTS,
   matchingWorkArea,
   MIN_HEIGHT,
   MIN_VISIBLE,
   MIN_WIDTH,
-  sanitizeWindowState
+  sanitizeWindowState,
+  windowSize
 }

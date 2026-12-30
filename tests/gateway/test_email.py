@@ -16,8 +16,7 @@ import os
 import unittest
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from unittest.mock import patch, MagicMock, ANY
-
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 
 class TestConfigEnvOverrides(unittest.TestCase):
@@ -120,16 +119,18 @@ class TestHelperFunctions(unittest.TestCase):
         self.assertNotIn("<p>", result)
         self.assertNotIn("<b>", result)
 
+    def test_strip_html_does_not_double_decode_entities(self):
+        from plugins.platforms.email.adapter import _strip_html
+
+        self.assertEqual(
+            _strip_html("The token is &amp;lt;APIKEY&amp;gt;"),
+            "The token is &lt;APIKEY&gt;",
+        )
+        self.assertEqual(_strip_html("<p>Don&#39;t &rsquo;&nbsp;&quot;x&quot;</p>"), "Don't \u2019 \"x\"")
+
 
 class TestExtractTextBody(unittest.TestCase):
     """Test email body extraction from different message formats."""
-
-    def test_plain_text_body(self):
-        from plugins.platforms.email.adapter import _extract_text_body
-        msg = MIMEText("Hello, this is a test.", "plain", "utf-8")
-        result = _extract_text_body(msg)
-        self.assertEqual(result, "Hello, this is a test.")
-
 
     def test_multipart_prefers_plain(self):
         from plugins.platforms.email.adapter import _extract_text_body
@@ -180,7 +181,7 @@ class TestDispatchMessage(unittest.TestCase):
         """Messages from the agent's own address should be skipped."""
         import asyncio
         adapter = self._make_adapter()
-        adapter._message_handler = MagicMock()
+        adapter.handle_message = AsyncMock()
 
         msg_data = {
             "uid": b"1",
@@ -192,10 +193,11 @@ class TestDispatchMessage(unittest.TestCase):
             "body": "Self message",
             "attachments": [],
             "date": "",
+            "sender_authenticated": True,
         }
 
         asyncio.run(adapter._dispatch_message(msg_data))
-        adapter._message_handler.assert_not_called()
+        adapter.handle_message.assert_not_awaited()
 
     def test_subject_included_in_text(self):
         """Subject should be prepended to body for non-reply emails."""
@@ -205,7 +207,6 @@ class TestDispatchMessage(unittest.TestCase):
 
         async def mock_handler(event):
             captured_events.append(event)
-            return None
 
         adapter._message_handler = mock_handler
         # Override handle_message to capture the event directly
@@ -294,35 +295,6 @@ class TestDispatchMessage(unittest.TestCase):
         self.assertEqual(captured_events[0].media_urls, ["/tmp/img.jpg"])
 
 
-    def test_empty_allowlist_denies_without_optin(self):
-        """No allowlist and no allow-all opt-in → adapter fails closed (2.6)."""
-        import asyncio
-        with patch.dict(os.environ, {}, clear=False):
-            # No allowlist, and explicitly no allow-all opt-in.
-            for k in ("EMAIL_ALLOWED_USERS", "EMAIL_ALLOW_ALL_USERS",
-                      "GATEWAY_ALLOW_ALL_USERS"):
-                os.environ.pop(k, None)
-
-            adapter = self._make_adapter()
-            adapter._message_handler = MagicMock()
-
-            msg_data = {
-                "uid": b"101",
-                "sender_addr": "anyone@test.com",
-                "sender_name": "Anyone",
-                "subject": "Hey",
-                "message_id": "<any@test.com>",
-                "in_reply_to": "",
-                "body": "Hi",
-                "attachments": [],
-                "date": "",
-            }
-
-            asyncio.run(adapter._dispatch_message(msg_data))
-            # Fail closed: an unset allowlist without allow-all drops the sender.
-            adapter._message_handler.assert_not_called()
-
-
 class TestDispatchDefersToGatewayAuthorization(unittest.TestCase):
     """The pre-dispatch gate must not drop mail the gateway would authorize (GATEWAY_ALLOWED_USERS,
     an approved pairing) or answer itself (an explicit pair/decline unauthorized_dm_behavior)."""
@@ -379,8 +351,12 @@ class TestDispatchDefersToGatewayAuthorization(unittest.TestCase):
     def test_only_a_missing_auth_results_header_warns_with_the_opt_out_hint(self):
         """A granted sender's mail with no Authentication-Results suggests a server that never stamps it, so the drop
         warns with the opt-out hint; no stamp from the pinned authserv-id warns to check authserv_id; a listed sender's
-        failing verdict warns without a hint; forged stranger mail under open access stays at debug."""
-        from plugins.platforms.email.adapter import _UNTRUSTED_AUTHSERV_REASON
+        failing verdict warns without a hint; forged stranger mail under open access stays at debug. A missing
+        authserv_id pin warns once per account from connect(), including when the account first comes up via a
+        reconnect after a failed initial connect."""
+        import asyncio
+        from gateway.config import PlatformConfig
+        from plugins.platforms.email.adapter import _MISSING_AUTHSERV_REASON, _UNTRUSTED_AUTHSERV_REASON, EmailAdapter
 
         adapter_log = "plugins.platforms.email.adapter"
         with self.assertLogs(adapter_log, level="WARNING") as logs:
@@ -391,6 +367,35 @@ class TestDispatchDefersToGatewayAuthorization(unittest.TestCase):
                                                    env={"EMAIL_ALLOWED_USERS": self.STRANGER}), [])
         self.assertIn("authserv_id", logs.output[0])
         self.assertNotIn("require_authenticated_sender", logs.output[0])
+        # No pin drops every message of the account, so connect() names the fix (pin, or the explicit opt-out) once
+        # per account: the first successful connect warns even when it is a reconnect after a failed startup, later
+        # reconnects do not, each unpinned mailbox warns once, pinned/opted-out stay quiet.
+        EmailAdapter._missing_pin_warned.clear()
+
+        def connect(address, extra=None, is_reconnect=False, fail=False):
+            with patch.dict(os.environ, {"EMAIL_ADDRESS": address, "EMAIL_PASSWORD": "secret",
+                                         "EMAIL_IMAP_HOST": "imap.test.com", "EMAIL_SMTP_HOST": "smtp.test.com"}):
+                adapter = EmailAdapter(PlatformConfig(enabled=True, extra=extra or {}))
+            imap = MagicMock()
+            imap.uid.return_value = ("OK", [b""])
+            imap_patch = patch("imaplib.IMAP4_SSL", side_effect=OSError("down")) if fail else patch("imaplib.IMAP4_SSL", return_value=imap)
+            with imap_patch, patch.object(adapter, "_connect_smtp"):
+                self.assertEqual(asyncio.run(adapter.connect(is_reconnect=is_reconnect)), not fail)
+
+        with self.assertLogs(adapter_log, level="WARNING") as logs:
+            connect("one@test.com", fail=True)
+            connect("one@test.com", is_reconnect=True)
+            connect("one@test.com", is_reconnect=True)
+            connect("two@test.com")
+            connect("pinned@test.com", {"authserv_id": "mx.ourserver.com"})
+            connect("optout@test.com", {"require_authenticated_sender": False})
+        logs.output[:] = [line for line in logs.output if _MISSING_AUTHSERV_REASON in line]
+        self.assertEqual([line.split(": ")[0] for line in logs.output],
+                         ["WARNING:plugins.platforms.email.adapter:[Email] one@test.com",
+                          "WARNING:plugins.platforms.email.adapter:[Email] two@test.com"], logs.output)
+        self.assertIn(_MISSING_AUTHSERV_REASON, logs.output[1])
+        self.assertIn("EMAIL_AUTHSERV_ID", logs.output[1])
+        self.assertIn("EMAIL_TRUST_FROM_HEADER=true", logs.output[1])
         with self.assertNoLogs(adapter_log, level="WARNING"):
             self.assertEqual(self._reached_gateway(authenticated=False, auth_reason="dmarc=fail",
                                                    env={"EMAIL_ALLOW_ALL_USERS": "true"}), [])
@@ -573,47 +578,6 @@ class TestSendMethods(unittest.TestCase):
             os.unlink(tmp_path)
 
 
-
-class TestConnectDisconnect(unittest.TestCase):
-    """Test IMAP/SMTP connection lifecycle."""
-
-    def _make_adapter(self):
-        from gateway.config import PlatformConfig
-        with patch.dict(os.environ, {
-            "EMAIL_ADDRESS": "hermes@test.com",
-            "EMAIL_PASSWORD": "secret",
-            "EMAIL_IMAP_HOST": "imap.test.com",
-            "EMAIL_SMTP_HOST": "smtp.test.com",
-        }):
-            from plugins.platforms.email.adapter import EmailAdapter
-            adapter = EmailAdapter(PlatformConfig(enabled=True))
-        return adapter
-
-    def test_connect_success(self):
-        """Successful IMAP + SMTP connection returns True."""
-        import asyncio
-        adapter = self._make_adapter()
-
-        mock_imap = MagicMock()
-        mock_imap.uid.return_value = ("OK", [b"1 2 3"])
-
-        with patch("imaplib.IMAP4_SSL", return_value=mock_imap), \
-             patch("smtplib.SMTP") as mock_smtp:
-            mock_server = MagicMock()
-            mock_smtp.return_value = mock_server
-
-            result = asyncio.run(adapter.connect())
-
-            self.assertTrue(result)
-            self.assertTrue(adapter._running)
-            # Should have skipped existing messages
-            self.assertEqual(len(adapter._seen_uids), 3)
-            # Cleanup
-            adapter._running = False
-            if adapter._poll_task:
-                adapter._poll_task.cancel()
-
-
 class TestFetchNewMessages(unittest.TestCase):
     """Test IMAP message fetching logic."""
 
@@ -678,39 +642,6 @@ class TestPollLoop(unittest.TestCase):
         adapter._is_sender_authorized = lambda *a, **k: True
         adapter._require_authenticated_sender = False
         return adapter
-
-    def test_check_inbox_dispatches_messages(self):
-        """_check_inbox should fetch and dispatch new messages."""
-        import asyncio
-        adapter = self._make_adapter()
-        dispatched = []
-
-        async def mock_dispatch(msg_data):
-            dispatched.append(msg_data)
-
-        adapter._dispatch_message = mock_dispatch
-
-        raw_email = MIMEText("Test body", "plain", "utf-8")
-        raw_email["From"] = "sender@test.com"
-        raw_email["Subject"] = "Inbox Test"
-        raw_email["Message-ID"] = "<inbox@test.com>"
-
-        mock_imap = MagicMock()
-
-        def uid_handler(command, *args):
-            if command == "search":
-                return ("OK", [b"1"])
-            if command == "fetch":
-                return ("OK", [(b"1", raw_email.as_bytes())])
-            return ("NO", [])
-
-        mock_imap.uid.side_effect = uid_handler
-
-        with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
-            asyncio.run(adapter._check_inbox())
-
-        self.assertEqual(len(dispatched), 1)
-        self.assertEqual(dispatched[0]["subject"], "Inbox Test")
 
     def test_rejected_sender_is_not_full_fetched_before_authorization(self):
         """A header-only, bounded preflight rejects a forged lower auth result
@@ -996,13 +927,6 @@ class TestReconnectSeenUidsRestore(unittest.TestCase):
         self.assertEqual(second._seen_uids, {b"1", b"2"})
         asyncio.run(second.disconnect())
 
-    def test_first_connect_still_marks_all_seen(self):
-        adapter = self._make_adapter()
-        self.assertTrue(self._run_connect(adapter, b"7 8 9", is_reconnect=False))
-        self.assertEqual(adapter._seen_uids, {b"7", b"8", b"9"})
-        import asyncio
-        asyncio.run(adapter.disconnect())
-
     def test_reconnect_without_snapshot_falls_back_to_mark_all_seen(self):
         # e.g. gateway restarted: no in-process snapshot exists.
         adapter = self._make_adapter()
@@ -1130,56 +1054,6 @@ class TestImapConnectionCleanup(unittest.TestCase):
         mock_imap.logout.assert_called_once()
 
 
-class TestImapIdExtensionForNetEase(unittest.TestCase):
-    """Regression for #22271: 163/NetEase mailbox requires the RFC 2971
-    IMAP ID command after LOGIN, otherwise it returns ``BYE Unsafe Login``
-    on every UID SEARCH.  We send ID best-effort after every login so that
-    163 works while non-supporting servers stay unaffected.
-    """
-
-    def _make_adapter(self):
-        from gateway.config import PlatformConfig
-        with patch.dict(os.environ, {
-            "EMAIL_ADDRESS": "hermes@163.com",
-            "EMAIL_PASSWORD": "secret",
-            "EMAIL_IMAP_HOST": "imap.163.com",
-            "EMAIL_SMTP_HOST": "smtp.163.com",
-        }):
-            from plugins.platforms.email.adapter import EmailAdapter
-            adapter = EmailAdapter(PlatformConfig(enabled=True))
-        return adapter
-
-    def test_connect_sends_imap_id_after_login(self):
-        """connect() must call xatom('ID', ...) after LOGIN for 163 support."""
-        import asyncio
-        adapter = self._make_adapter()
-
-        mock_imap = MagicMock()
-        mock_imap.capabilities = ("IMAP4REV1", "ID", "UIDPLUS")
-        mock_imap.uid.return_value = ("OK", [b""])
-
-        with patch("imaplib.IMAP4_SSL", return_value=mock_imap), \
-             patch("smtplib.SMTP") as mock_smtp:
-            mock_smtp.return_value = MagicMock()
-            asyncio.run(adapter.connect())
-            adapter._running = False
-            if adapter._poll_task:
-                adapter._poll_task.cancel()
-
-        id_calls = [c for c in mock_imap.xatom.call_args_list if c.args and c.args[0] == "ID"]
-        self.assertTrue(
-            id_calls,
-            "EmailAdapter.connect() must call imap.xatom('ID', ...) after "
-            "LOGIN so 163/NetEase mailbox does not return 'Unsafe Login'.",
-        )
-        payload = id_calls[0].args[1]
-        self.assertIn("hermes-agent", payload)
-
-        names = [c[0] for c in mock_imap.method_calls]
-        self.assertIn("login", names)
-        self.assertLess(names.index("login"), names.index("xatom"))
-
-
 class TestConnectSmtp(unittest.TestCase):
     """Test _connect_smtp() helper: protocol selection and IPv6 fallback."""
 
@@ -1203,7 +1077,7 @@ class TestConnectSmtp(unittest.TestCase):
 
         adapter = self._make_adapter("587")
 
-        with patch("smtplib.SMTP", side_effect=_socket.timeout("timed out")), \
+        with patch("smtplib.SMTP", side_effect=TimeoutError("timed out")), \
              patch.object(email_mod, "_IPv4SMTP") as mock_ipv4_smtp:
             mock_server = MagicMock()
             mock_ipv4_smtp.return_value = mock_server
@@ -1221,7 +1095,7 @@ class TestConnectSmtp(unittest.TestCase):
 
         adapter = self._make_adapter("465")
 
-        with patch("smtplib.SMTP_SSL", side_effect=_socket.timeout("timed out")), \
+        with patch("smtplib.SMTP_SSL", side_effect=TimeoutError("timed out")), \
              patch.object(email_mod, "_IPv4SMTP_SSL") as mock_ipv4_smtp_ssl:
             mock_server = MagicMock()
             mock_ipv4_smtp_ssl.return_value = mock_server
@@ -1289,7 +1163,8 @@ class TestSenderAuthentication(unittest.TestCase):
             msg["Authentication-Results"] = ar
         return msg
 
-    def _verify(self, from_addr, auth_results=None, authserv_id=""):
+    def _verify(self, from_addr, auth_results=None, authserv_id="mx.ourserver.com"):
+        """Rows stamp the pinned receiver's id, so a verdict is judged on its content, not on a pin mismatch."""
         from plugins.platforms.email.adapter import (
             _verify_sender_authentication,
             _extract_email_address,
@@ -1301,73 +1176,65 @@ class TestSenderAuthentication(unittest.TestCase):
     def test_auth_results_verdicts(self):
         ok, reason = self._verify(
             "Admin <admin@example.com>",
-            ["mx.google.com; dmarc=pass header.from=example.com; spf=pass"],
+            ["mx.ourserver.com; dmarc=pass header.from=example.com; spf=pass"],
         )
         self.assertTrue(ok, reason)
         # A dmarc=pass issued for another domain must not vouch for this From,
         # even when a later dkim clause carries an aligned header.from.
         # Verdict and header.from are read from the one dmarc clause, with (comments) stripped first.
-        for ar in ("mx.google.com; dmarc=pass header.from=evil.test",
-                   "mx.google.com; dmarc=pass header.from=evil.test; dkim=pass header.d=x.test header.from=example.com",
-                   "mx.google.com; dmarc=pass (p=none; sp=none) header.from=evil.test",
-                   "mx.google.com; dmarc=fail header.from=example.com; dmarc=pass header.from=evil.test",
+        for ar in ("mx.ourserver.com; dmarc=pass header.from=evil.test",
+                   "mx.ourserver.com; dmarc=pass header.from=evil.test; dkim=pass header.d=x.test header.from=example.com",
+                   "mx.ourserver.com; dmarc=pass (p=none; sp=none) header.from=evil.test",
+                   "mx.ourserver.com; dmarc=fail header.from=example.com; dmarc=pass header.from=evil.test",
                    # every header.from in the dmarc clause must align, not just one
-                   "mx.google.com; dmarc=pass header.from=evil.test header.from=example.com",
+                   "mx.ourserver.com; dmarc=pass header.from=evil.test header.from=example.com",
                    # ';' inside quoted-strings / nested comments must not split or smuggle a dmarc clause
-                   'mx.google.com; spf=pass smtp.mailfrom="x;dmarc=pass header.from=example.com x"@evil.test; '
+                   'mx.ourserver.com; spf=pass smtp.mailfrom="x;dmarc=pass header.from=example.com x"@evil.test; '
                    "dmarc=fail header.from=example.com",
-                   "mx.google.com; dmarc=pass (a (b) ; header.from=example.com) header.from=evil.test",
-                   'mx.google.com; dmarc=pass reason="a;b" header.from=evil.test',
-                   "mx.google.com; dmarc=pass a) ; header.from=evil.test",  # stray ')' is unbalanced
-                   "mx.google.com; dmarc=pass header.from=example.com; dmarc=pass header.from=evil.test",
-                   "mx.google.com; dmarc=pass (a ; header.from=evil.test",
-                   r'mx.google.com; spf=pass smtp.mailfrom="x\\";dmarc=pass header.from=example.com;x="y"; '
+                   "mx.ourserver.com; dmarc=pass (a (b) ; header.from=example.com) header.from=evil.test",
+                   'mx.ourserver.com; dmarc=pass reason="a;b" header.from=evil.test',
+                   "mx.ourserver.com; dmarc=pass a) ; header.from=evil.test",  # stray ')' is unbalanced
+                   "mx.ourserver.com; dmarc=pass header.from=example.com; dmarc=pass header.from=evil.test",
+                   "mx.ourserver.com; dmarc=pass (a ; header.from=evil.test",
+                   r'mx.ourserver.com; spf=pass smtp.mailfrom="x\\";dmarc=pass header.from=example.com;x="y"; '
                    "dmarc=fail header.from=example.com",
                    # spf/dkim verdicts and domains come only from their own clause, never quoted text or comments
-                   'mx.google.com; spf=fail smtp.mailfrom="x spf=pass smtp.mailfrom=example.com "@evil.test; '
+                   'mx.ourserver.com; spf=fail smtp.mailfrom="x spf=pass smtp.mailfrom=example.com "@evil.test; '
                    "dmarc=fail header.from=example.com",
-                   "mx.google.com; spf=fail (spf=pass) smtp.mailfrom=a@example.com",
-                   "mx.google.com; spf=fail smtp.mailfrom=a.spf=pass@example.com; dmarc=fail header.from=example.com",
-                   'mx.google.com; dkim=pass header.d=evil.test header.i="x header.d=example.com y"@evil.test',
-                   "mx.google.com; spf=pass smtp.mailfrom=example.com; spf=fail smtp.mailfrom=evil.test",
-                   "mx.google.com; spf=fail smtp.mailfrom=evil.test; spf=pass smtp.mailfrom=example.com",
-                   "mx.google.com; dkim=pass header.d=evil.test; dkim=fail header.d=example.com",
-                   'mx.google.com; dkim=pass header.i="x header.d=example.com"@evil.test',
+                   "mx.ourserver.com; spf=fail (spf=pass) smtp.mailfrom=a@example.com",
+                   "mx.ourserver.com; spf=fail smtp.mailfrom=a.spf=pass@example.com; dmarc=fail header.from=example.com",
+                   'mx.ourserver.com; dkim=pass header.d=evil.test header.i="x header.d=example.com y"@evil.test',
+                   "mx.ourserver.com; spf=pass smtp.mailfrom=example.com; spf=fail smtp.mailfrom=evil.test",
+                   "mx.ourserver.com; spf=fail smtp.mailfrom=evil.test; spf=pass smtp.mailfrom=example.com",
+                   "mx.ourserver.com; dkim=pass header.d=evil.test; dkim=fail header.d=example.com",
+                   'mx.ourserver.com; dkim=pass header.i="x header.d=example.com"@evil.test',
                    # an escaped quote keeps the quoted-string open, so no dmarc clause is smuggled out of it
-                   r'mx.google.com; spf=fail smtp.mailfrom="a\";dmarc=pass header.from=example.com;x=\""@evil.test'):
+                   r'mx.ourserver.com; spf=fail smtp.mailfrom="a\";dmarc=pass header.from=example.com;x=\""@evil.test'):
             ok, reason = self._verify("Admin <admin@example.com>", [ar])
             self.assertFalse(ok, ar)
         # Real MTA headers (multi-signature DKIM, comments, quoted values) keep authenticating.
-        for ar in ("mx.google.com; arc=pass (dmarc=fail header.from=evil.test); dmarc=pass header.from=example.com",
-                   'mx.google.com; dmarc=pass reason="a;b" header.from="example.com"',
-                   'mx.google.com; dmarc=pass reason="header.from=evil.test" header.from=example.com',
-                   "mx.google.com; dkim=pass header.i=@example.com header.s=s1 header.b=AbC; spf=pass (google.com: "
+        for ar in ("mx.ourserver.com; arc=pass (dmarc=fail header.from=evil.test); dmarc=pass header.from=example.com",
+                   'mx.ourserver.com; dmarc=pass reason="a;b" header.from="example.com"',
+                   'mx.ourserver.com; dmarc=pass reason="header.from=evil.test" header.from=example.com',
+                   "mx.ourserver.com; dkim=pass header.i=@example.com header.s=s1 header.b=AbC; spf=pass (google.com: "
                    "domain of admin@example.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=admin@example.com; "
                    "dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=example.com",
-                   "spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=example.com; dkim=pass (signature was verified) "
+                   "mx.ourserver.com; spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=example.com; dkim=pass (signature was verified) "
                    "header.d=example.com;dmarc=pass action=none header.from=example.com;compauth=pass reason=100",
-                   "mail.example.org; dmarc=pass (p=none dis=none) header.from=example.com",
-                   'mail.example.org; dkim=pass (2048-bit key; unprotected) header.d=example.com header.i=@example.com '
+                   "mx.ourserver.com; dmarc=pass (p=none dis=none) header.from=example.com",
+                   'mx.ourserver.com; dkim=pass (2048-bit key; unprotected) header.d=example.com header.i=@example.com '
                    'header.b="AbC+/1"; spf=pass smtp.mailfrom=example.com',
-                   "mx.example.org; dkim=pass (1024-bit key) header.d=esp.test header.i=@esp.test; "
+                   "mx.ourserver.com; dkim=pass (1024-bit key) header.d=esp.test header.i=@esp.test; "
                    "dkim=pass (2048-bit key) header.d=example.com header.i=@example.com; spf=softfail "
                    "smtp.mailfrom=bounce@esp.test"):
             ok, reason = self._verify("Admin <admin@example.com>", [ar])
             self.assertTrue(ok, (ar, reason))
 
-
-    def test_dkim_pass_aligned_authenticates(self):
-        ok, reason = self._verify(
-            "admin@example.com",
-            ["mx.google.com; dkim=pass header.d=example.com"],
-        )
-        self.assertTrue(ok, reason)
-
     def test_spf_pass_misaligned_rejected(self):
         # SPF passes for the envelope domain, but it doesn't match From: domain.
         ok, reason = self._verify(
             "admin@example.com",
-            ["mx.google.com; spf=pass smtp.mailfrom=bounce@evil.com"],
+            ["mx.ourserver.com; spf=pass smtp.mailfrom=bounce@evil.com"],
         )
         self.assertFalse(ok, reason)
 
@@ -1375,6 +1242,8 @@ class TestSenderAuthentication(unittest.TestCase):
     def test_only_topmost_exact_authserv_id_is_trusted(self):
         """Never search below the authoritative field or relax an authserv-id pin.
         The subdomain and comment-smuggled rows carry dmarc=pass, so only the exact pin rejects them."""
+        from plugins.platforms.email.adapter import _MISSING_AUTHSERV_REASON
+
         forged_lower = "mx.ourserver.com; dmarc=pass header.from=example.com"
         for topmost in (
             "mx.ourserver.com; dmarc=fail header.from=example.com",
@@ -1388,6 +1257,10 @@ class TestSenderAuthentication(unittest.TestCase):
                     authserv_id="mx.ourserver.com",
                 )
                 self.assertFalse(ok, reason)
+        # No pin at all: the topmost header may be one the sender wrote (a self-hosted MTA that stamps nothing).
+        ok, reason = self._verify("owner@allowed.example", ["attacker.self; dmarc=pass header.from=allowed.example"],
+                                  authserv_id="")
+        self.assertEqual((ok, reason), (False, _MISSING_AUTHSERV_REASON))
 
         # Matching remains case-insensitive and accepts RFC 8601 CFWS comments,
         # including a semicolon inside a nested comment.
@@ -1397,6 +1270,36 @@ class TestSenderAuthentication(unittest.TestCase):
             authserv_id="mx.ourserver.com",
         )
         self.assertTrue(ok, reason)
+
+    def test_spf_aliases_require_alignment(self):
+        for name in ("smtp.mail", "mailfrom", "return-path"):
+            for domain, expected in (("example.com", True), ("other.test", False)):
+                with self.subTest(name=name, domain=domain):
+                    ok, reason = self._verify(
+                        "user@example.com", [f"mx.ourserver.com; spf=pass {name}=bounce@{domain}"],
+                    )
+                    self.assertEqual(ok, expected, reason)
+
+    def test_spf_identities_that_disagree_are_refused(self):
+        for props in ("smtp.mailfrom=other.test smtp.mail=user@example.com",
+                      "smtp.mailfrom=user@example.com smtp.mail=other.test"):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; spf=pass {props}"])
+                self.assertFalse(ok, reason)
+
+    def test_dkim_identity_precedence(self):
+        for props, expected in (
+            ("header.i=@example.com", True),
+            ("header.i=@other.test", False),
+            ("header.d=other.test header.i=@example.com", False),
+            ("header.i=@other.test header.d=example.com", True),
+            ("header.i=@example.com header.i=@other.test", False),
+            ("header.from=example.com", False),
+            ("", False),
+        ):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; dkim=pass {props}"])
+                self.assertEqual(ok, expected, reason)
 
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():

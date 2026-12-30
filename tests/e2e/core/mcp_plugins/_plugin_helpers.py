@@ -11,7 +11,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from tests.e2e.core.mcp_plugins._helpers import FIXTURE_SERVER, TURN_TIMEOUT, E2EHome, tagged_pids
 from tests.e2e.core.parity._drive_rpc import READY_TIMEOUT, RpcClient, StreamCapture
@@ -32,13 +32,16 @@ def portable_stdio(log: Path, tag: str, **env: str) -> dict[str, Any]:
 
 
 def write_portable_plugin(eh: E2EHome, dirname: str, servers: dict[str, dict[str, Any]], *,
-                          name: str | None = None, version: str = "1.0.0") -> Path:
+                          name: str | None = None, version: str = "1.0.0",
+                          extensions: dict[str, Any] | None = None) -> Path:
     """``<HERMES_HOME>/plugins/<dirname>/`` with ``plugin.json`` (manifest ``name``), ``mcp.json`` and an
     in-root launcher that execs the fixture MCP server with this interpreter."""
     root = eh.hermes_home / "plugins" / dirname
     root.mkdir(parents=True, exist_ok=True)
-    (root / "plugin.json").write_text(json.dumps(
-        {"$schema": PLUGIN_SCHEMA, "name": name or dirname, "version": version}), encoding="utf-8")
+    manifest = {"$schema": PLUGIN_SCHEMA, "name": name or dirname, "version": version}
+    if extensions:
+        manifest["extensions"] = extensions
+    (root / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
     (root / "mcp.json").write_text(json.dumps({"$schema": MCP_SCHEMA, "mcpServers": servers}), encoding="utf-8")
     launcher = root / LAUNCHER
     launcher.write_text(f"#!/bin/sh\nexec '{sys.executable}' '{FIXTURE_SERVER}' \"$@\"\n", encoding="utf-8")
@@ -66,6 +69,30 @@ class TuiHost:
             raise AssertionError(f"{exc}\nhost stderr:\n{self.cap.stderr[-2000:]}") from exc
         out = (ev.get("payload") or {}).get("text")
         return out if isinstance(out, str) else json.dumps(out)
+
+    def turn_with_approvals(
+        self,
+        sid: str,
+        text: str,
+        decide: Callable[[dict[str, Any]], str],
+        timeout: float = TURN_TIMEOUT,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Submit one prompt, answer server→client ``approval`` requests via ``decide``, and wait for completion."""
+        approvals: list[dict[str, Any]] = []
+
+        def handle_request(msg: dict[str, Any]) -> dict[str, Any] | None:
+            if msg.get("method") != "approval":
+                return None
+            approvals.append(msg)
+            return {"choice": decide(msg)}
+
+        prev = self.rpc.on_server_request
+        self.rpc.on_server_request = handle_request
+        try:
+            reply = self.turn(sid, text, timeout=timeout)
+        finally:
+            self.rpc.on_server_request = prev
+        return reply, approvals
 
 
 @contextlib.contextmanager

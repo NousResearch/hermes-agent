@@ -4,7 +4,7 @@ One multiplexed process serves several profiles, but terminal.* used to
 resolve through the process-global ``TERMINAL_*`` env vars bridged once at
 startup — so every routed profile inherited the launch profile's backend,
 cwd, docker mounts and shared-container key (#68559, #94200, #101132,
-#95470). ``tools.terminal_scope`` installs the routed profile's COMPLETE
+#95470). ``terminal_backends.terminal_scope`` installs the routed profile's COMPLETE
 terminal policy as a ContextVar at each profile boundary; readers resolve
 ONLY from it (omitted key → defined default, never ``os.environ``) and an
 unresolvable policy fails closed.
@@ -15,7 +15,7 @@ import os
 
 import pytest
 
-from tools.terminal_scope import (
+from terminal_backends.terminal_scope import (
     TerminalPolicyRefusal,
     TerminalPolicyUnavailable,
     get_terminal_scope,
@@ -24,7 +24,7 @@ from tools.terminal_scope import (
     set_terminal_scope,
     terminal_env,
 )
-from tools import browser_tool_cloud as bt_cloud
+from browser import session_cloud as bs_cloud
 
 _LAUNCH_CWD = "/home/launch-user/private"
 _LAUNCH_VOLUMES = '["/host/secret:/data:rw"]'
@@ -95,7 +95,9 @@ def test_routed_turn_reads_every_terminal_consumer_from_profile(
     import tools.terminal_tool as tt
     from agent import runtime_cwd
     from gateway.platforms import base as gbase
-    from tools import browser_tool, env_probe, file_tools_paths
+    from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
+    from agent import environment_probe as env_probe
+    from terminal_backends import workspace_paths as file_tools_paths
 
     b_cwd = tmp_path / "b-work"
     b_cwd.mkdir()
@@ -115,11 +117,11 @@ def test_routed_turn_reads_every_terminal_consumer_from_profile(
         assert tt._resolve_container_task_id(None) == f"home:{os.path.realpath(home)}"
         assert gbase._parse_docker_volume_mounts() == []
         assert not any(
-            "alpha-shared" in c for c in gbase._docker_sandbox_dir_candidates("agent:bee:x")
+            "alpha-shared" in c for c in _docker_sandbox_dir_candidates("agent:bee:x")
         )
         assert file_tools_paths._configured_terminal_cwd() == str(b_cwd)
         assert runtime_cwd.resolve_agent_cwd() == b_cwd
-        assert bt_cloud._is_local_backend() is True
+        assert bs_cloud.is_local_backend() is True
         # env_probe bails out with "" for remote backends; a local profile
         # must not be treated as remote just because the launch env is docker.
         assert env_probe._resolve_terminal_backend() == "local"
@@ -198,8 +200,8 @@ def test_gateway_runtime_scope_resets_on_error(tmp_path):
 
 
 def test_tui_and_cron_boundaries_bind_and_reset(tmp_path):
-    import tui_gateway.server as server
-    from tools.terminal_scope import install_and_reset_profile_terminal_scope
+    from tui_gateway import server
+    from terminal_backends.terminal_scope import install_and_reset_profile_terminal_scope
 
     home = _profile(tmp_path, "dash", "terminal:\n  backend: local\n")
     with server._session_profile_runtime_scope({"profile_home": str(home)}):
@@ -214,7 +216,7 @@ def test_tui_and_cron_boundaries_bind_and_reset(tmp_path):
 def test_config_list_and_dict_values_are_json_not_repr(tmp_path):
     """config.yaml list/dict terminal keys must be JSON so terminal_tool's
     json.loads path succeeds. str() produces Python repr and drops the tool."""
-    from tools.terminal_scope import build_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
 
     home = _profile(
         tmp_path,
@@ -254,7 +256,7 @@ def test_config_list_and_dict_values_are_json_not_repr(tmp_path):
 
 def test_dotenv_json_strings_stay_json_strings(tmp_path):
     """The .env path already stores JSON text; str() must keep that payload."""
-    from tools.terminal_scope import build_profile_terminal_scope
+    from terminal_backends.terminal_scope import build_profile_terminal_scope
 
     home = _profile(
         tmp_path,
@@ -275,7 +277,7 @@ def test_launch_turn_binds_terminal_scope_once_multiplexing_is_active(
     own terminal policy (mirrors ``prompt_turn._prepare_turn_input``'s
     ``elif _served_profile_homes`` branch) so poisoned ambient os.environ is
     never the authority."""
-    from tools.terminal_scope import (
+    from terminal_backends.terminal_scope import (
         get_terminal_scope,
         install_profile_terminal_scope,
         reset_terminal_scope,

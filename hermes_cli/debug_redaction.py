@@ -7,15 +7,18 @@ import re
 from agent.redact import (
     _SENSITIVE_QUERY_PARAMS,
     REDACTION_UNAVAILABLE,
-    SECRET_HEADER_NAME_LIST,
     _canonical_url_param_name,
     redact_sensitive_text,
 )
+from agent.redact_headers import SECRET_HEADER_NAME_LIST
 
 _REDACTED = "[REDACTED]"
 _EMAIL_ADDRESS_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    r"[A-Za-z0-9._%+-]+@"
+    # systemd template instances (user@1000.service) are not addresses; .target is a real TLD.
+    r"(?![A-Za-z0-9.-]+\.(?:service|slice|scope|socket|mount|timer)(?![A-Za-z0-9._%+-]))"
+    r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
     r"(?![A-Za-z0-9._%+-])"
 )
 
@@ -24,17 +27,29 @@ _EMAIL_ADDRESS_RE = re.compile(
 # kebab-case and camelCase match without widening ordinary tool-output redaction.
 _SENSITIVE_URL_PARAM_NAMES = frozenset(
     "".join(ch for ch in name if ch.isalnum()) for name in _SENSITIVE_QUERY_PARAMS
-) | {"authtoken", "privatekey", "secretkey", "xamzsecuritytoken", "securitytoken"}
+) | {
+    "authtoken",
+    "privatekey",
+    "secretkey",
+    "sessiontoken",
+    "ticket",
+    "wsticket",
+    "xamzsecuritytoken",
+    "securitytoken",
+}
 _RAW_URL_PARAM_RE = re.compile(
     r"(?P<sep>[?#&;])(?P<key>[A-Za-z0-9_.~+%\-]+)="
     r"(?P<value>[^?#&;\s\"'<>]*)"
 )
+# ``%25`` prefixes the double-encoded forms (``%253F``/``%2526``/``%253D``) that a
+# URL nested inside an already-encoded redirect value carries.
+_ENCODED_URL_SEP = r"%(?:25)?(?:3f|23|26|3b)"
 _ENCODED_URL_PARAM_RE = re.compile(
-    r"(?P<sep>%3[fF]|%23|%26|%3[bB])"
-    r"(?P<key>(?:(?!%3[dD]|%3[fF]|%23|%26|%3[bB])[^\s\"'<>]){1,160}?)"
-    r"(?P<eq>%3[dD]|=)"
+    rf"(?P<sep>{_ENCODED_URL_SEP})"
+    rf"(?P<key>(?:(?!%(?:25)?3d|{_ENCODED_URL_SEP})[^\s\"'<>]){{1,160}}?)"
+    r"(?P<eq>%(?:25)?3d|=)"
     r"(?P<value>.*?)"
-    r"(?=(?:%3[fF]|%26|%23|%3[bB])|[\s\"'<>]|$)",
+    rf"(?={_ENCODED_URL_SEP}|[\s\"'<>]|$)",
     re.IGNORECASE,
 )
 
@@ -43,6 +58,7 @@ _SENSITIVE_HEADER_NAMES = (
     "proxy-authorization",
     "cookie",
     "set-cookie",
+    "x-hermes-session-token",
     *SECRET_HEADER_NAME_LIST,
 )
 _HEADER_NAME_PATTERN = "|".join(re.escape(name) for name in _SENSITIVE_HEADER_NAMES)
@@ -51,13 +67,30 @@ _QUOTED_HEADER_RE = re.compile(
     r"(?P<quote>['\"])(?P<value>.*?)(?P=quote)",
     re.IGNORECASE,
 )
+# A key may carry inner colons (``sk-abc:xyz``, ``user:pass``); a trailing colon
+# is prose punctuation (``see: docs``). A letters-only word (``docs``, ``Note``,
+# ``HTTP``) is prose rather than a key: keys mix case, digits or symbols. The
+# word test is case-sensitive even inside the IGNORECASE regexes below. A
+# single-case run of 20+ letters is no English word, so it is a key.
+_KEY_CHARS = r"A-Za-z0-9._~+/\-"
+# One key-end boundary shared by "is it a key" and "is it a word" so they cannot drift.
+_KEY_END = rf"(?![{_KEY_CHARS}=]|:[{_KEY_CHARS}])"
+_KEY = rf"[{_KEY_CHARS}]+(?::[{_KEY_CHARS}]+)*=*{_KEY_END}"
+_NOT_WORD = rf"(?!(?-i:[A-Z]?[a-z]{{1,19}}|[A-Z]{{1,19}}){_KEY_END})"
+# agent.redact masks the scheme of ``x-api-key: Basic <key>`` to ``***`` and
+# keeps the key, so ``***`` is a scheme too and the key is the value when it
+# is 8+ key chars (any case, letters-only included: fail closed), key-shaped
+# (not a word; 4+ chars before any colon, or 6+ mixing letters and digits) or
+# a short word ending the header (``Basic short``). Shorter prose after a
+# masked value stays.
+_SCHEME = (
+    r"(?:Bearer|Basic|Digest)\s+|\*\*\*[ \t]+"
+    rf"(?=[{_KEY_CHARS}]{{8,}}=*(?![{_KEY_CHARS}=])|{_NOT_WORD}(?=[^\s:]{{4}}|(?=\S*[A-Za-z])(?=\S*[0-9])\S{{6}}){_KEY}|[A-Za-z]{{4,7}}[ \t]*(?:[\r\n'\",;}}\]]|$))"
+    rf"(?!(?:{_HEADER_NAME_PATTERN})\b\s*[:=])"
+)
 _BARE_HEADER_RE = re.compile(
     rf"(?P<prefix>\b(?:{_HEADER_NAME_PATTERN})\b\s*[:=]\s*)"
-    # agent.redact masks the scheme of ``x-api-key: Basic <key>`` to ``***`` and
-    # keeps the key, so ``***`` before a same-line token-shaped value (not prose
-    # and not another secret header) is a scheme too, and the key is the value.
-    r"(?P<value>(?>(?:(?:Bearer|Basic|Digest)\s+|\*\*\*[ \t]+(?=[A-Za-z0-9._~+/-]{8,}=*(?![A-Za-z0-9._~+/=-]))"
-    rf"(?!(?:{_HEADER_NAME_PATTERN})\b\s*[:=]))?)(?!\[REDACTED\])[^\s,}}\]]+)",
+    rf"(?P<value>(?>(?:{_SCHEME})?)(?!\[REDACTED\])[^\s,}}\]]+)",
     re.IGNORECASE,
 )
 
@@ -91,13 +124,64 @@ _HEADER_ARGV_RE = re.compile(
 )
 _PLAIN_HEADER_ARG_RE = re.compile(
     rf"(?P<prefix>--header\s+(?:{_HEADER_NAME_PATTERN})\s+)"
-    r"(?>(?:(?:Bearer|Basic|Digest)\s+)?)(?!\[REDACTED\])(?P<value>[^\s,}\]]+)",
+    rf"(?>(?:{_SCHEME})?)(?!\[REDACTED\])(?P<value>[^\s,}}\]]+)",
     re.IGNORECASE,
 )
 _SUPPORT_BEARER_RE = re.compile(
-    r"(?P<prefix>\bBearer\s+)[A-Za-z0-9._~+/-]{8,}=*",
+    # Free text has no header boundary to stop at: consume the whole value,
+    # inner ``=`` padding included (``abcd1234==x``), not just a key-shaped prefix.
+    # An RFC 6750/7235 challenge (``Bearer realm="api"``, ``Bearer error=...``)
+    # is auth-params, not a token: only a known param name stays, so a key-shaped
+    # ``<letters>="..."`` is still scrubbed (fail closed).
+    rf"(?P<prefix>\bBearer\s+|\bBasic\s+{_NOT_WORD})"
+    r"(?!(?:realm|scope|error|error_description|error_uri)=)"
+    rf"(?=[^\s]{{8}})"
+    rf"[{_KEY_CHARS}=]+(?::[{_KEY_CHARS}=]+)*",
     re.IGNORECASE,
 )
+
+# Bare ``key=value`` / ``key: value`` anywhere in a line (``db password=<v>``, ``"secret": "<v>"``).
+# agent.redact masks these only at line start or for env-shaped names, and keeps a head/tail preview
+# of long values; a support upload must drop the whole value. The key is a whole word whose LAST
+# segment is a secret name, so ``token_count``, ``tokens``, ``max_tokens``, ``secret_scope``,
+# ``password_reset`` and ``passwordless`` are not keys. ``--password=`` argv flags are the argv
+# rule's (a leading ``-`` is not a key start).
+_SECRET_KEY_CORE = (
+    r"(?:password|passwd|passphrase|pwd|secret|client[_-]?secret|secret[_-]?key|token|"
+    r"access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|"
+    r"api[_-]?key|private[_-]?key)"
+)
+# A quoted value runs to its OWN closing quote (the other quote and backslash escapes inside it are
+# part of the value: ``password="can't guess"``); an unterminated one is masked to the line end.
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.\-])(?P<kq>[\"']?)"
+    rf"(?P<key>(?:[A-Za-z0-9]+[_.\-])*{_SECRET_KEY_CORE})(?![A-Za-z0-9_])(?P=kq)"
+    r"(?P<sep>[ \t]*[:=][ \t]*)"
+    r"(?:(?P<vq>[\"'])(?P<qvalue>(?:\\.|(?!(?P=vq))[^\\\r\n])*)(?P=vq)|(?P<value>[\"'][^\r\n]*|[^\s,;&}\]\"']+))",
+    re.IGNORECASE,
+)
+# A value that names no secret: empties, null-likes, an already-masked value, a parenthesised
+# note (``(not set)``), a ``${VAR}`` / ``<placeholder>`` reference.
+_NOT_A_SECRET_VALUE_RE = re.compile(
+    r"(?:none|null|nil|true|false|undefined|unset|set)\Z|\*\*\*|\[REDACTED|[(<]|\$\{?[A-Za-z_]",
+    re.IGNORECASE,
+)
+
+
+def _redact_secret_assignments(text: str) -> str:
+    def _sub(match: re.Match[str]) -> str:
+        quoted = match.group("vq") is not None
+        value = match.group("qvalue") if quoted else match.group("value")
+        if not value or _NOT_A_SECRET_VALUE_RE.match(value):
+            return match.group(0)
+        # ``PWD=/home/me`` in an environment dump is the working directory, not a password.
+        if match.group("key").lower() == "pwd" and value[:1] in "/~":
+            return match.group(0)
+        q = match.group("vq") or ""
+        return f"{match.group('kq')}{match.group('key')}{match.group('kq')}{match.group('sep')}{q}{_REDACTED}{q}"
+
+    return _SECRET_ASSIGN_RE.sub(_sub, text)
+
 
 def _decoded_compact_name(value: object) -> str:
     return "".join(ch for ch in _canonical_url_param_name(str(value or "")) if ch.isalnum())
@@ -112,8 +196,9 @@ def _redact_url_params(text: str) -> str:
     def _encoded_sub(match: re.Match[str]) -> str:
         if _decoded_compact_name(match.group("key")) not in _SENSITIVE_URL_PARAM_NAMES:
             return match.group(0)
-        replacement = "%2A%2A%2A" if match.group("eq").lower() == "%3d" else "***"
-        return f"{match.group('sep')}{match.group('key')}{match.group('eq')}{replacement}"
+        eq = match.group("eq")
+        star = f"{eq[:-2]}2A" if eq != "=" else "*"  # %2A, or %252A when double-encoded
+        return f"{match.group('sep')}{match.group('key')}{eq}{star * 3}"
 
     # Running until stable handles a raw URL nested inside another query value
     # without recursive parsing. The pass cap keeps malformed input bounded.
@@ -181,6 +266,7 @@ def redact_debug_support_text(value: object, *, max_chars: int | None = None) ->
         text = redact_sensitive_text(text, force=True, redact_url_credentials=True)
         text = _redact_url_params(text)
         text = _redact_headers_and_argv(text)
+        text = _redact_secret_assignments(text)
         text = _EMAIL_ADDRESS_RE.sub("[REDACTED_EMAIL]", text)
     except Exception:
         return REDACTION_UNAVAILABLE

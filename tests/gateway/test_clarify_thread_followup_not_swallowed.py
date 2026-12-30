@@ -7,7 +7,7 @@ consume ANY non-command message in the session as the clarify answer —
 arbitrary prose vanished into clarify resolution and the agent appeared to
 ignore the user's thread messages.
 
-After the fix (``tools/clarify_gateway._coerce_text_response`` rejects
+After the fix (``approval/clarify_gateway._coerce_text_response_detailed`` rejects
 arbitrary prose for native multi-choice prompts):
 
   * numeric selections ("2") and exact choice labels still resolve, and
@@ -83,12 +83,11 @@ def _event(text):
 
 
 def _clear_clarify_state():
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     with cm._lock:
         cm._entries.clear()
         cm._session_index.clear()
-        cm._notify_cbs.clear()
 
 
 def _make_runner(adapter):
@@ -100,7 +99,6 @@ def _make_runner(adapter):
     runner._is_user_authorized = lambda source: True
     runner._session_key_for_source = lambda source: SESSION_KEY
     runner._delivery_adapter_for = lambda source: adapter
-    runner._update_prompt_pending = {}
     return runner
 
 
@@ -108,7 +106,7 @@ async def _dispatch(runner, event):
     """Run _handle_message with a tripwire installed AFTER the clarify
     intercept (the slash-confirm pending lookup is the next statement), so a
     raised ``_FellThroughIntercept`` proves the message was NOT swallowed."""
-    import tools.slash_confirm as slash_confirm_mod
+    import approval.slash_confirm as slash_confirm_mod
 
     def _tripwire(_key):
         raise _FellThroughIntercept()
@@ -122,7 +120,7 @@ async def _dispatch(runner, event):
 async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
     """Arbitrary prose during a pending button-clarify continues as a normal turn."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -147,7 +145,7 @@ async def test_thread_prose_not_swallowed_by_native_multi_choice_clarify():
 async def test_thread_prose_retires_the_native_card_before_falling_through():
     """The card adapter gets one retire call (cancel notice) while the prose still falls through."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _CardAdapter()
     runner = _make_runner(adapter)
@@ -165,7 +163,7 @@ async def test_thread_prose_retires_the_native_card_before_falling_through():
 async def test_typed_selection_retires_the_native_card_with_the_answer():
     """A numeric pick typed into the thread resolves the clarify AND rewrites the card."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _CardAdapter()
     runner = _make_runner(adapter)
@@ -182,7 +180,7 @@ async def test_typed_selection_retires_the_native_card_with_the_answer():
 async def test_thread_prose_does_not_overwrite_concurrent_button_choice():
     """A button result that wins the race remains the clarify response."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -206,7 +204,7 @@ async def test_thread_prose_does_not_overwrite_concurrent_button_choice():
 async def test_native_multi_select_out_of_range_keeps_clarify_pending():
     """Out-of-range multi-select numbers must not cancel the pending prompt."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -234,7 +232,7 @@ async def test_native_multi_select_out_of_range_keeps_clarify_pending():
 async def test_native_multi_select_bad_comma_list_keeps_clarify_pending():
     """Unrecognised comma-lists are retryable selection attempts, not prose."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -262,7 +260,7 @@ async def test_native_multi_select_bad_comma_list_keeps_clarify_pending():
 async def test_native_multi_select_prose_releases_clarify_before_routing():
     """Free prose on multi-select still breaks the redirect/steer deadlock."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -292,7 +290,7 @@ async def test_native_multi_select_prose_releases_clarify_before_routing():
 async def test_prose_still_accepted_after_other_flips_text_capture():
     """After the user taps 'Other', free text IS the answer — must resolve."""
     _clear_clarify_state()
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
 
     adapter = _StubAdapter()
     runner = _make_runner(adapter)
@@ -307,4 +305,42 @@ async def test_prose_still_accepted_after_other_flips_text_capture():
     assert entry is not None
     assert entry.event.is_set()
     assert entry.response == "a carousel actually"
+    _clear_clarify_state()
+
+
+async def _tap_other_telegram(clarify_id):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt
+    from tests.gateway.test_telegram_clarify_buttons import _make_adapter
+
+    adapter = _make_adapter({"allow_from": ["U1"]})
+    adapter._clarify_state[clarify_id] = ClarifyPrompt(session_key=SESSION_KEY, chat_id="1", message_id="2")
+    query = AsyncMock(data=f"cl:{clarify_id}:other", from_user=MagicMock(id="U1", first_name="Ann"),
+                      message=MagicMock(chat_id=1, message_id=2, message_thread_id=None, text="Q"))
+    with patch.dict("os.environ", {"TELEGRAM_ALLOWED_USERS": "*"}):
+        await adapter._handle_callback_query(SimpleNamespace(callback_query=query), MagicMock())
+
+
+async def _tap_other_discord(clarify_id):
+    from plugins.platforms.discord.adapter import ClarifyChoiceView
+    from tests.gateway.test_discord_clarify_buttons import _make_interaction
+
+    await ClarifyChoiceView(["x"], clarify_id, {"42"})._on_other(_make_interaction(user_id="42"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tap_other", [_tap_other_telegram, _tap_other_discord])
+@pytest.mark.parametrize(("multi", "typed", "before_other"), [(False, "3", "5"), (True, "1, 3", '["1", "5"]')])
+async def test_number_after_other_is_the_answer_but_selects_before_it(tap_other, multi, typed, before_other):
+    """Choices 1, 2, 5: "3" picks the third option (5) at the card, and means 3 once 'Other' is tapped."""
+    from approval import clarify_gateway as cm
+
+    for tapped, expected in ((False, before_other), (True, typed)):
+        _clear_clarify_state()
+        entry = cm.register("cl-num", SESSION_KEY, "How many?", ["1", "2", "5"], multi_select=multi, authority={})
+        if tapped:
+            await tap_other("cl-num")
+        assert await _dispatch(_make_runner(_StubAdapter()), _event(typed)) == ""
+        assert entry.response == expected
     _clear_clarify_state()

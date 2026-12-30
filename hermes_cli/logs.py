@@ -21,6 +21,7 @@ Usage examples::
     hermes logs --since 30m -f     # follow, starting 30 min ago
 """
 
+import os
 import re
 import sys
 import time
@@ -28,7 +29,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, Sequence
 
-from hermes_constants import get_hermes_home, display_hermes_home
+from hermes_constants import display_hermes_home, get_default_hermes_root, get_hermes_home
+from hermes_logging import canonical_logger_name
 
 # Known log files (name → filename)
 LOG_FILES = {
@@ -48,10 +50,24 @@ LOG_FILES = {
     # posix.sh): stage log including the `desktop --force-build --build-only`
     # retry stderr.
     "handoff": "desktop-update-handoff.log",
-    # Every stdio MCP subprocess's stderr (tools/mcp_tool.py redirects it
+    # Every stdio MCP subprocess's stderr (tools/mcp/client.py redirects it
     # here, with per-server session markers) — the "MCP output channel".
     "mcp": "mcp-stderr.log",
 }
+
+# Written to the ROOT home whatever profile is active: ``hermes update`` mutates the checkout every
+# profile shares, and its mirror (main_dashboard) + the Desktop hand-off scripts write <root>/logs.
+ROOT_HOME_LOGS = frozenset({"update", "handoff"})
+
+
+def log_file_path(log_name: str) -> Optional[Path]:
+    """Where *log_name* lives (doesn't check existence); None for an unknown name."""
+    filename = LOG_FILES.get(log_name)
+    if filename is None:
+        return None
+    home = get_default_hermes_root() if log_name in ROOT_HOME_LOGS else get_hermes_home()
+    return home / "logs" / filename
+
 
 # "2026-04-05 22:35:00[,123]" at the start of a line; update.log /
 # desktop-update-handoff.log stamp with the shell's ISO-8601 "T" shape
@@ -95,7 +111,7 @@ def _extract_logger_name(line: str) -> Optional[str]:
 
 def _line_matches_component(line: str, prefixes: Sequence[str]) -> bool:
     name = _extract_logger_name(line)
-    return name is not None and name.startswith(tuple(prefixes))
+    return name is not None and canonical_logger_name(name).startswith(tuple(prefixes))
 
 
 def _matches_filters(
@@ -174,7 +190,7 @@ def tail_log(
         print(f"Unknown log: {log_name!r}. Available: {', '.join(sorted(LOG_FILES))}")
         sys.exit(1)
 
-    log_path = get_hermes_home() / "logs" / filename
+    log_path = log_file_path(log_name)
     if not log_path.exists():
         print(f"Log file not found: {log_path}")
         print("(Logs are created when Hermes runs — try 'hermes chat' first)")
@@ -278,19 +294,64 @@ def _read_last_n_lines(path: Path, n: int) -> list:
         return _read_all_lines(path)[-n:]
 
 
+def _same_file(f, path: Path) -> bool:
+    """True when the open handle ``f`` still refers to the file at ``path``.
+
+    Hermes logs rotate via ``RotatingFileHandler`` (default 5MB, 3 backups):
+    the live file is renamed to ``agent.log.1`` and a fresh file is created
+    at the original path.  A follower holding the old fd would silently go
+    quiet forever.  Compare device+inode (falling back to a size-shrink
+    check on platforms where inodes are unreliable, e.g. Windows).
+    """
+    try:
+        fd_stat = os.fstat(f.fileno())
+        path_stat = os.stat(path)
+    except OSError:
+        # Rotation window: the new file may not exist yet. Treat as rotated
+        # so the caller retries the reopen.
+        return False
+    if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+        return False
+    # Same inode but the file shrank under us (truncate-in-place rotation).
+    if path_stat.st_size < f.tell():
+        return False
+    return True
+
+
 def _follow_log(path: Path, **filters) -> None:
-    """Poll a log file for new content and print matching lines."""
+    """Poll a log file for new content and print matching lines.
+
+    Survives log rotation: when the path is replaced (rename+recreate) or truncated,
+    the follower reopens it from the beginning so no post-rotation line is missed.
+    """
     keep = _LineFilter(**filters)
-    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
-        # Seek to end
+    f = open(path, "r", encoding="utf-8-sig", errors="replace")
+    try:
+        # Seek to end for the initial attach only; reopens after rotation start at offset 0.
         f.seek(0, 2)
+        idle_polls = 0
         while True:
             line = f.readline()
-            if not line:
-                time.sleep(0.3)
-            elif keep(line):
-                print(line, end="")
-                sys.stdout.flush()
+            if line:
+                idle_polls = 0
+                if keep(line):
+                    print(line, end="")
+                    sys.stdout.flush()
+                continue
+            # Only stat when idle: rotation can't outrun an active read of the same file.
+            idle_polls += 1
+            if idle_polls >= 2 and not _same_file(f, path):
+                try:
+                    new_f = open(path, "r", encoding="utf-8-sig", errors="replace")
+                except OSError:
+                    time.sleep(0.3)  # mid-rotation gap: retry on the next poll
+                    continue
+                f.close()
+                f, idle_polls = new_f, 0
+                continue
+            time.sleep(0.3)
+    finally:
+        f.close()
 
 
 def _size_label(size: int) -> str:
@@ -313,19 +374,23 @@ def _age_label(mtime: datetime) -> str:
 
 
 def list_logs() -> None:
-    """Print available log files with sizes."""
+    """Print available log files with sizes (plus the root home's update logs under a profile)."""
     log_dir = get_hermes_home() / "logs"
-    if not log_dir.exists():
+    root_logs = [path for name in sorted(ROOT_HOME_LOGS)
+                 if (path := log_file_path(name)).parent != log_dir and path.is_file()]
+    if not log_dir.exists() and not root_logs:
         print(f"No logs directory at {display_hermes_home()}/logs/")
         return
 
     print(f"Log files in {display_hermes_home()}/logs/:\n")
     found = False
-    for entry in sorted(log_dir.iterdir()):
+    entries = sorted(log_dir.iterdir()) if log_dir.exists() else []
+    for entry in [*entries, *root_logs]:
         if entry.is_file() and entry.suffix == ".log":
             st = entry.stat()
             age_str = _age_label(datetime.fromtimestamp(st.st_mtime))
-            print(f"  {entry.name:<25} {_size_label(st.st_size):>8}   {age_str}")
+            label = entry.name if entry.parent == log_dir else f"{entry.name} (root)"
+            print(f"  {label:<25} {_size_label(st.st_size):>8}   {age_str}")
             found = True
 
     if not found:

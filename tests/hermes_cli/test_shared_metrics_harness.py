@@ -12,7 +12,7 @@ import pytest
 from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_harness as harness
-from tests.hermes_cli.test_relay_shared_metrics_runtime import (  # noqa: F401 - fixture
+from tests.hermes_cli.test_relay_shared_metrics_runtime import (
     _stored_values,
     direct_runtime,
 )
@@ -41,7 +41,7 @@ def _agent(provider="openrouter", model="anthropic/claude-sonnet", **extra):
 # ---- file edits ------------------------------------------------------------------------------
 
 def test_patch_and_write_file_count_outcome_and_the_strategy_that_landed(direct_runtime, tmp_path):
-    from tools.file_tools import _handle_patch, _handle_write_file
+    from tools.builtin.files.tool import _handle_patch, _handle_write_file
 
     target = tmp_path / "work" / "a.py"
     _handle_write_file({"path": str(target), "content": "def f():\n    return 1\n\nx = 1\nx = 1\n"}, task_id="t")
@@ -69,7 +69,7 @@ def test_patch_and_write_file_count_outcome_and_the_strategy_that_landed(direct_
 
 
 def test_matcher_calls_outside_an_edit_tool_call_are_not_counted(direct_runtime, tmp_path):
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 
     fuzzy_find_and_replace("a = 1\n", "a = 1", "a = 2")  # e.g. a skill patch, internal callers
     assert _rows(tmp_path, contract.FILE_EDIT_METRIC, "outcome") == []
@@ -126,7 +126,7 @@ def test_foreground_terminal_commands_count_by_kind_and_outcome(direct_runtime, 
 
 
 def test_backend_exception_mentioning_timeout_is_not_a_terminal_timeout(direct_runtime, tmp_path, monkeypatch):
-    from tools.environments.base import BaseEnvironment
+    from terminal_backends.environment import BaseEnvironment
     from tools.terminal_tool import terminal_tool
 
     def connect_timeout(self, *a, **k):
@@ -176,10 +176,10 @@ def test_real_guardrail_halt_reaches_the_metric(direct_runtime, tmp_path):
             agent, "terminal", {"command": "false"}, '{"exit_code": 1, "error": "boom"}', failed=True,
             tool_call_id=f"c{i}",
         )
-    halt = agent._tool_guardrail_halt_decision
-    assert halt is not None
+    # #96247: the identical-call streak steers (the turn goes on) and still meters as a detected loop.
+    assert agent._tool_guardrail_halt_decision is None
     signals = {(s, d) for s, d, _v in _rows(tmp_path, contract.LOOP_GUARD_METRIC, "signal", "detector")}
-    assert ("loop_detected", harness._GUARD_DETECTORS[halt.code]) in signals
+    assert ("loop_detected", harness._GUARD_DETECTORS["identical_call_streak_steer"]) in signals
     assert any(s == "repeated_tool_call" for s, _d in signals)
 
 
@@ -238,7 +238,7 @@ def test_every_primary_reply_counts_once_with_its_issue(direct_runtime, tmp_path
 
 
 def test_everything_is_a_no_op_while_disabled(direct_runtime, tmp_path, monkeypatch):
-    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", lambda: {})
+    monkeypatch.setattr("hermes_cli.config.read_raw_config_readonly", dict)
     agent = _agent()
     harness.record_reply_finish(agent, object(), "length")
     _round(agent, ("terminal", True))
@@ -250,9 +250,9 @@ def test_everything_is_a_no_op_while_disabled(direct_runtime, tmp_path, monkeypa
 # ---- schema ------------------------------------------------------------------------------------
 
 def test_v3_schema_accepts_exactly_the_contract_values():
-    import hermes_cli.observability as observability
+    from hermes_cli import observability
 
-    schema = json.loads((Path(observability.__file__).parent / "schemas/hermes.shared_metrics.v3.schema.json").read_text())
+    schema = json.loads((Path(observability.__file__).parent / "schemas/hermes.shared_metrics.v4.schema.json").read_text())
     by_name = {d["properties"]["name"]["const"]: d for d in schema["$defs"].values() if "properties" in d}
     for metric in (contract.FILE_EDIT_METRIC, contract.LOOP_GUARD_METRIC, contract.TOOL_RECOVERY_METRIC,
                    contract.TERMINAL_OUTCOME_METRIC, contract.MODEL_REPLY_ISSUE_METRIC):

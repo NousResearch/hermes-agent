@@ -102,12 +102,16 @@ def walk_history(holder: Any, table: str, create: Callable[[Any], None], scan_sq
     each chunk's *entries* are a short write of their own. A busy store is retried on the next tick.
 
     Keyed on ``rowid``, which ``id`` is an alias of, except in a store converted from JSONL: its ``id TEXT`` compares
-    as text, so a walk by ``id`` skipped rows (#141467)."""
+    as text, so a walk by ``id`` skipped rows (#141467). A list such a walk filled is walked again, finished or not."""
     if getattr(holder, "read_only", False):
         return
+    walked_by_id = covered_by is None  # the tables released before the walk went by rowid
     covered_by = covered_by or partial(covered_from, table=table)
     try:
         covered = holder._read_retrying_ioerr(covered_by)
+        if walked_by_id and covered != _MAX_ID and holder._read_retrying_ioerr(partial(_skipped_text_ids, table=table)):
+            holder._execute_write(partial(_restart, table=table))
+            covered = holder._read_retrying_ioerr(covered_by)
         if covered == _MAX_ID:
             holder._execute_write(create)
             covered = holder._read_retrying_ioerr(covered_by)
@@ -119,6 +123,16 @@ def walk_history(holder: Any, table: str, create: Callable[[Any], None], scan_sq
             covered = low
     except Exception:  # health: allow BLE001 -- an optional speedup; reads have a complete path without the table
         logger.debug("%s backfill step skipped", table, exc_info=True)
+
+
+def _skipped_text_ids(conn, *, table: str) -> bool:
+    return (conn.execute("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'id' AND type = 'TEXT'").fetchone() is not None
+            and conn.execute("SELECT 1 FROM state_meta WHERE key = ?", (f"{table}_by_rowid",)).fetchone() is None)
+
+
+def _restart(conn, *, table: str) -> None:
+    conn.execute(f"UPDATE {table} SET id = (SELECT COALESCE(MAX(rowid) + 1, 0) FROM messages) WHERE session_id = ''")
+    conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, '1')", (f"{table}_by_rowid",))
 
 
 def _record(conn, *, table: str, rows: list[tuple], covered: int) -> None:

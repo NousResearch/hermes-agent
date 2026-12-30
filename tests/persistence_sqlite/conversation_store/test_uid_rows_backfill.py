@@ -125,5 +125,14 @@ def test_a_converted_store_with_text_ids_shows_the_same_chat_after_the_walk(tmp_
         assert [len(ids) for ids in before] == [3, 2]
         store.search.retry_deferred_search_recovery()
         assert shown() == before
+
+        def as_an_older_release_left_it(conn):  # its walk by id missed rows and was marked complete
+            conn.execute("DELETE FROM message_rare_rows WHERE session_id != ''")
+            conn.execute("DELETE FROM state_meta WHERE key = 'message_rare_rows_by_rowid'")
+
+        db._execute_write(as_an_older_release_left_it)
+        assert shown() != before
+        store.search.retry_deferred_search_recovery()
+        assert shown() == before
     finally:
         store.close()

@@ -87,7 +87,7 @@ def _uid_holders(conn, prefix: list[str], uids: set[str], cut: tuple[str, int]):
                                 f"({_placeholders(prefix)}) AND ({named} OR absorbed_message_uids IS NOT NULL){_LEFT_OUT}",
                                 (*prefix, wanted, *cut))
         return
-    yield from conn.execute(f"SELECT message_uid, absorbed_message_uids FROM messages WHERE id IN (SELECT f.id FROM "
+    yield from conn.execute(f"SELECT message_uid, absorbed_message_uids FROM messages WHERE rowid IN (SELECT f.rowid FROM "
                             f"{by_uid.format('f')} WHERE f.session_id IN ({_placeholders(prefix)}) "
                             f"AND f.message_uid IS NOT NULL AND f.{named}){_LEFT_OUT}",
                             (*prefix, wanted, *cut))

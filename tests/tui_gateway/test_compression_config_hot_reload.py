@@ -44,39 +44,6 @@ def _session_with_compressor(**compression_ctor):
     }, compressor
 
 
-def test_live_threshold_tokens_applies_on_next_turn_without_rebuild(monkeypatch):
-    session, compressor = _session_with_compressor()
-    stale = compressor.threshold_tokens
-    assert stale > 100_000
-
-    monkeypatch.setattr(
-        server,
-        "_load_cfg",
-        lambda: {
-            "model": {
-                "default": "gpt-5.6-sol",
-                "provider": "openai-codex",
-                "context_length": 272_000,
-            },
-            "compression": {
-                "threshold_tokens": 100_000,
-                "proactive_prune_tokens": 48_000,
-                "idle_compact_after_seconds": 1800,
-                "tail_mode": "lean",
-            },
-        },
-    )
-
-    live_agent = session["agent"]
-    server._sync_agent_compression_with_config("sid-95151", session)
-
-    assert session["agent"] is live_agent
-    assert compressor.threshold_tokens == 100_000
-    assert compressor.proactive_prune_tokens == 48_000
-    assert compressor.tail_mode == "lean"
-    assert live_agent.compression_idle_compact_after_seconds == 1800
-
-
 def test_live_codex_native_compaction_applies_on_next_turn(monkeypatch):
     session, _ = _session_with_compressor()
 

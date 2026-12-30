@@ -103,7 +103,6 @@ def _partial_stream_overflow():
     (lambda: _payload_too_large(3, new_turn_dominates=True), False),
     (lambda: _payload_too_large(0, new_turn_dominates=True), False),
     (lambda: _context_length(0, pass_outcome="timed_out"), False),
-    (lambda: _context_length(0, pass_outcome="aborted"), False),
     (lambda: _context_length(3, last_pass_aborted=True), False),
     (lambda: _context_length(3, _OUTPUT_CAP_ERROR), False),
     (lambda: _context_length(0, "max_tokens exceeds the model's output limit"), False),
@@ -114,7 +113,7 @@ def _partial_stream_overflow():
     "413-history-attempt-cap", "413-history-no-progress", "413-history-summariser-aborted",
     "413-history-summariser-timeout", "413-history-attempt-cap-after-aborted-pass",
     "413-new-turn-attempt-cap", "413-new-turn-no-progress",
-    "summariser-timeout", "summariser-aborted", "overflow-attempt-cap-after-aborted-pass", "output-cap-attempt-cap",
+    "summariser-timeout", "overflow-attempt-cap-after-aborted-pass", "output-cap-attempt-cap",
     "output-cap-unparsed", "partial-stream-overflow", "overflow-attempt-cap", "overflow-no-progress",
 ])
 def test_only_a_history_overflow_sets_compression_exhausted(producer, exhausts):

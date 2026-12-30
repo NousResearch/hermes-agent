@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmHost } from '@/components/confirm-host'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
+import { $profiles } from '@/store/profile'
 import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 import type { MessagingPlatformInfo } from '@/types/hermes'
@@ -32,6 +33,7 @@ const getTelegramOnboardingStatus = vi.fn()
 const applyTelegramOnboarding = vi.fn()
 const notify = vi.fn()
 const installMessagingCatalogPlatform = vi.fn()
+const getProfiles = vi.fn(async () => ({ profiles: [] as unknown[] }))
 
 vi.mock('@/hermes', () => ({
   approvePairing: (platformId: string, requestId: string, profile?: null | string) =>
@@ -40,7 +42,7 @@ vi.mock('@/hermes', () => ({
   getPairing: (profile?: null | string) => getPairing(profile),
   installMessagingCatalogPlatform: (name: string, profile?: null | string) =>
     installMessagingCatalogPlatform(name, profile),
-  getProfiles: vi.fn(async () => ({ profiles: [] })),
+  getProfiles: () => getProfiles(),
   revokePairing: (platformId: string, userId: string, profile?: null | string) =>
     revokePairing(platformId, userId, profile),
   setApiRequestProfile: vi.fn(),
@@ -103,6 +105,7 @@ function platform(patch: Partial<MessagingPlatformInfo> = {}): MessagingPlatform
 }
 
 beforeEach(() => {
+  getProfiles.mockResolvedValue({ profiles: [] })
   updateMessagingPlatform.mockResolvedValue({ ok: true, platform: 'teams' })
   getPairing.mockResolvedValue({ approved: [], pending: [] })
   runGatewayRestart.mockResolvedValue(true)
@@ -111,6 +114,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $profiles.set([])
+  $settingsScopeOverride.set(null)
   $shellChoice.set(null)
   vi.clearAllMocks()
 })
@@ -136,6 +141,102 @@ async function renderMessaging() {
 }
 
 describe('MessagingView profile scope', () => {
+  it('honors agentProfile on the classic /messaging route for reads, selector, saves, and restarts', async () => {
+    const roster = [
+      { display_name: 'Default', is_default: true, name: 'default' },
+      { display_name: 'Ops', is_default: false, name: 'ops' }
+    ]
+    $shellChoice.set(false)
+    $settingsScopeOverride.set(null)
+    $profiles.set(roster as never)
+    getProfiles.mockResolvedValue({ profiles: roster })
+    getMessagingPlatforms.mockResolvedValue({
+      platforms: [
+        platform({
+          env_vars: [
+            {
+              advanced: false,
+              description: 'Bot token',
+              is_password: true,
+              is_set: false,
+              key: 'TEAMS_TOKEN',
+              prompt: 'Token',
+              redacted_value: null,
+              required: true,
+              url: null
+            }
+          ]
+        })
+      ]
+    })
+    updateMessagingPlatform.mockResolvedValue({ ok: true, platform: 'teams' })
+
+    await act(async () => {
+      render(
+        <MemoryRouter initialEntries={['/messaging?platform=teams&agentProfile=ops']}>
+          <MessagingView />
+        </MemoryRouter>
+      )
+    })
+
+    await waitFor(() => expect(getMessagingPlatforms).toHaveBeenCalledWith('ops'))
+    expect(getMessagingPlatforms).not.toHaveBeenCalledWith('default')
+    expect((await screen.findByRole('button', { name: 'Ops' })).getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-ops' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+    })
+    await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalledWith('teams', expect.anything(), 'ops'))
+
+    const restart = await screen.findByRole('button', { name: 'Restart now' })
+    await act(async () => {
+      fireEvent.click(restart)
+    })
+    await waitFor(() => expect(runGatewayRestart).toHaveBeenCalledWith('ops', expect.anything()))
+
+    // User can still switch away via the visible scope selector after arriving on a deep link.
+    fireEvent.click(screen.getByRole('button', { name: 'Default' }))
+    await waitFor(() => expect(getMessagingPlatforms).toHaveBeenCalledWith('default'))
+  })
+
+  it('honors a cross-backend connection and agentProfile on classic /messaging', async () => {
+    $settingsScopeOverride.set(null)
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform()] })
+
+    await act(async () => {
+      render(
+        <MemoryRouter initialEntries={['/messaging?platform=teams&agentProfile=ops&connection=remote-1']}>
+          <MessagingView />
+        </MemoryRouter>
+      )
+    })
+
+    await waitFor(() =>
+      expect(getMessagingPlatforms).toHaveBeenCalledWith({ connectionId: 'remote-1', profile: 'ops' })
+    )
+    expect($settingsScopeOverride.get()).toBeNull()
+  })
+
+  it('keeps SettingsOwnerContext in charge over URL agentProfile parameters', async () => {
+    $settingsScopeOverride.set(null)
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform()] })
+
+    await act(async () => {
+      render(
+        <MemoryRouter initialEntries={['/messaging?platform=teams&agentProfile=ops&connection=remote-1']}>
+          <SettingsOwnerContext.Provider value={{ profile: 'pinned' }}>
+            <MessagingView />
+          </SettingsOwnerContext.Provider>
+        </MemoryRouter>
+      )
+    })
+
+    await waitFor(() => expect(getMessagingPlatforms).toHaveBeenCalledWith({ profile: 'pinned' }))
+    expect(getMessagingPlatforms).not.toHaveBeenCalledWith('ops')
+    expect($settingsScopeOverride.get()).toBeNull()
+  })
+
   it('names the active profile explicitly instead of sending an unscoped request', async () => {
     $settingsScopeOverride.set(null)
     getMessagingPlatforms.mockResolvedValue({ platforms: [platform()] })

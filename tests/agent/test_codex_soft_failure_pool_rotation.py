@@ -73,8 +73,7 @@ def _soft_failure(code: str, message: str) -> SimpleNamespace:
 def _run(agent: _Agent, response: SimpleNamespace):
     return retry_invalid_response(
         agent, response=response, error_details=["response.status=failed"], _retry=TurnRetryState(),
-        thinking_spinner=None, messages=[], api_messages=[], api_kwargs=None, active_system_prompt=None,
-        conversation_history=None, retry_count=0, max_retries=3, compression_attempts=0, api_call_count=1,
+        thinking_spinner=None, messages=[], api_kwargs=None, conversation_history=None, retry_count=0, max_retries=3, compression_attempts=0, api_call_count=1,
         api_request_id="r", api_start_time=0.0, api_duration=0.4, effective_task_id="t", turn_id="turn",
     )
 

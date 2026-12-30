@@ -590,6 +590,10 @@ def _close_codex_session(agent) -> None:
     discard_pending_compaction_verdict(getattr(agent, "context_compressor", None))
 
 
+# ``turn_exit_reason`` of a turn the codex app-server interrupted on its own (not a user stop, not an error).
+CODEX_TURN_INTERRUPTED_EXIT = "codex_turn_interrupted"
+
+
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
     """(user_interrupted, interrupt_message); clears the agent-level interrupt so a hard
     stop cannot poison the next turn (mirrors the conversation-loop finalizer)."""
@@ -924,10 +928,12 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
+        # A failed thread start lands here, not in the session's own error formatter: same masking as there.
+        detail = redact_sensitive_text(str(exc), force=True, redact_url_credentials=True)
         return _turn_result(
             _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
-            error=str(exc) or type(exc).__name__,
-            final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
+            error=detail or type(exc).__name__,
+            final_response=f"Codex app-server turn failed: {detail}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
@@ -948,10 +954,14 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         if retire:
             logger.warning("codex app-server session retired (turn error: %s)", turn.error)
             _close_codex_session(agent)
+    # A turn the server ended without a user interrupt or an error still names why it stopped: a missing
+    # reason reads as iteration-budget exhaustion to a parent (``child_run._unfailed_exit_reason``).
+    server_stop = turn.interrupted and turn.error is None and not interrupt[0]
     return _turn_result(
         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.
         agent_persisted=True, codex_thread_id=turn.thread_id, codex_turn_id=turn.turn_id, **reply, **usage_result,
+        **({"turn_exit_reason": CODEX_TURN_INTERRUPTED_EXIT} if server_stop else {}),
     )
 
 

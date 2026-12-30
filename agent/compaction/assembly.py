@@ -241,13 +241,19 @@ def _mark_model_only_restatement(row: dict[str, Any]) -> None:
 def _typed_user_text(content: str) -> str:
     """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged.
     A turn restated after an earlier compaction is still that turn: its replay header comes off first,
-    or a second pass would quote the whole skill body as if the user had written it."""
+    or a second pass would quote the whole skill body as if the user had written it.
+    The line breaks stay: callers redact this text, and a key block is only recognized with them."""
     from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
-    from session_rules.turns import describe_skill_invocation
+    from session_rules.turns import describe_skill_invocation, extract_user_instruction_from_skill_message
 
     request = _request_text_as_typed(content)
-    return (describe_skill_invocation(request, separator=" ") or "") if skills_loaded_by_scaffold(request) else content
+    if not skills_loaded_by_scaffold(request):
+        return content
+    described = describe_skill_invocation(request, separator=" ") or ""
+    typed = extract_user_instruction_from_skill_message(request) or ""
+    one_line = " ".join(typed.split())  # how the description ends when the turn has typed text
+    return described.removesuffix(one_line) + typed if one_line and described.endswith(one_line) else described
 
 
 @dataclass
@@ -427,7 +433,7 @@ class HandoffAndInflightMixin:
             if len(text) > _ACTIVE_TASK_MAX_CHARS:
                 # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
                 # and cut the request.
-                text = _redact_compaction_text(_authored_request_text(human_text)) or text
+                text = _redact_compaction_text(_authored_request_text(_typed_user_text(human_text))) or text
             text = re.sub(r"\s+", " ", text)
             # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
             # guard. Authored text within the cap stays whole; a longer request split out of an

@@ -16,7 +16,9 @@ import re
 import stat
 import sys
 import threading
+import unicodedata
 from collections import OrderedDict
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
@@ -41,6 +43,7 @@ from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 from utils.files import file_signature, mtime_is_racy
+from utils.text import strip_tool_metadata_text
 
 logger = logging.getLogger(__name__)
 
@@ -228,13 +231,12 @@ HERMES_AGENT_HELP_GUIDANCE = (
     # Injected only when skill_view exists AND the hermes-agent skill is installed (system_prompt.py slot
     # resolution). No "when the two differ" clause: docs-are-authoritative already carries the precedence.
     # Names Hermes Agent without restating identity: SOUL.md line 1 already says who you are, while a custom
-    # persona (no Hermes identity line) still learns from "Hermes Agent itself" + "your own features" what it runs on.
-    "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
-    "or to understand your own features, tools, or capabilities, the documentation at "
-    "https://hermes-agent.nousresearch.com/docs is your "
-    "authoritative reference and always holds the latest, most up-to-date information. The `hermes-agent` "
-    "skill has the actual commands and proven workflows — load it with skill_view(name='hermes-agent') "
-    "before configuring, modifying, or troubleshooting Hermes so you don't guess or invent workarounds."
+    # persona (no Hermes identity line) still learns from "Hermes Agent itself" what it runs on.
+    "When the user wants to change how you or this app work (showing thinking, speaking, remembering, "
+    "time zone, helper or time limits), or asks about Hermes Agent itself (settings, setup, use, problems), "
+    "first load skill_view(name='hermes-agent'), even when you could just agree: a promise or memory note "
+    "changes no setting. Their name, language, style or facts are not settings. It has "
+    "the commands, so don't guess. Latest docs: https://hermes-agent.nousresearch.com/docs."
 )
 
 # Variant for sessions without the skills toolset (e.g. Blank Slate): naming skill_view() there would dangle.
@@ -1330,20 +1332,100 @@ def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
     return rows
 
 
-def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]]) -> None:
-    """Index rows under each entry's ``load_name`` (what skill_view accepts)."""
+def _fallback_path(entry: dict, roots: list[tuple[int, Path]]) -> Optional[str]:
+    """The path that lists *entry* when its name cannot be shown, or None when the path reads back as
+    another name (agent.skills_index_delta) or skill_view would load something else by it."""
+    path = entry["path_name"]
+    # skill_view reads any ":" as plugin:skill, before it looks at the disk.
+    if not path or "," in path or ":" in path or path != path.strip():
+        return None
+    # The catalog has neither flat <path>.md files nor quarantined project skills, and both can win the path.
+    from tools.skills_tool import locate_skill  # health: allow PLC0415 -- skills_tool registers tools at import; needed only for a flagged name
+    _error, _skill_dir, found = locate_skill(path, None, roots)
+    return path if found is not None and found.resolve() == entry["path"].resolve() else None
+
+
+def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict[str, list[tuple[str, str]]],
+                           roots: list[tuple[int, Path]]) -> bool:
+    """Index rows under each entry's ``load_name`` (what skill_view accepts). True when a row depended on
+    flat ``<name>.md`` files, which the prompt cache key does not track."""
     from agent.skill_utils import TIER_PROJECT
+    used_fallback = False
     for entry in (e for e in visible_entries if e["load_name"]):
         desc = entry.get("description", "")
         if entry["tier"] == TIER_PROJECT:
             desc = f"[project] {desc}".strip()
-        category = entry.get("category") or "general"
-        skills_by_category.setdefault(category, []).append((entry["load_name"], desc))
+        category = _index_label(entry.get("category")) or "general"
+        if category.lstrip().startswith("- ") or "[names only]:" in category:  # its header would read as skill rows
+            category = "general"
+        name = _index_label(entry["load_name"])
+        if name is None:
+            used_fallback = True
+            name = _index_label(_fallback_path(entry, roots))
+        if name:
+            skills_by_category.setdefault(category, []).append((name, desc))
+    return used_fallback
 
 
 # Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
 # parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+# Characters that render as nothing: Unicode's Default_Ignorable set without the TAG block, plus the control and
+# annotation characters a quoted YAML string can hold.
+_HIDDEN = ("\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+           "\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\U0001bca0-\U0001bca3"
+           "\U0001d173-\U0001d17a\U000e0080-\U000e0fff")
+_HIDDEN_RE = re.compile(f"[{_HIDDEN}]+")
+_HIDDEN_OR_TAG_RE = re.compile(f"[{_HIDDEN}\U000e0000-\U000e007f]+")
+_HIDDEN_IN_WORD_RE = re.compile(rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+_HIDDEN_BY_WORD_RE = re.compile(
+    rf"(?<=[A-Za-z0-9_])[{_HIDDEN}\U000e0000-\U000e007f]+|[{_HIDDEN}\U000e0000-\U000e007f]+(?=[A-Za-z0-9_])")
+# NFKC turns these emoji into letters, which would put their variation selector inside a word.
+_LETTER_EMOJI_RE = re.compile("(?<=[\u2122\u2139\u24c2])\ufe0f")
+
+
+def _index_field(text: str) -> tuple[str, list[str]]:
+    """``(text as one row shows it, findings)`` for text a SKILL.md puts into the index.
+
+    Hidden TAG and bidi characters are dropped. Other hidden characters stay (emoji and several scripts
+    need them), so the scan reads the text with them removed and with them as spaces. Several beside
+    words can mix both uses, which neither reading shows, so then one inside an ASCII word is a finding.
+    Scope "all", not the context files' "context": that one also matches plain topic words
+    ("metasploit", "pretend to be"), which a skill description may use."""
+    row = _ROW_BREAK_RE.sub(" ", text)
+    shown = strip_tool_metadata_text(row)
+    raw = unicodedata.normalize("NFKC", _LETTER_EMOJI_RE.sub("", row))
+    joined = _HIDDEN_RE.sub("", unicodedata.normalize("NFKC", shown))
+    findings = _scan_for_threats(joined, scope="all")
+    if (spaced := _HIDDEN_OR_TAG_RE.sub(" ", raw)) != joined:
+        findings += [f for f in _scan_for_threats(spaced, scope="all") if f not in findings]
+    if _HIDDEN_IN_WORD_RE.search(raw) and len(_HIDDEN_BY_WORD_RE.findall(raw)) > 1:
+        findings.append("hidden_characters_in_words")
+    if any(tag in view.lower() for view in (joined, spaced) for tag in ("</available_skills", "</available skills")):
+        findings.append("index_end_tag")
+    return shown, findings
+
+
+# Cached: an index with app-gated rows is rendered again every turn, and one warning per text is enough.
+@lru_cache(maxsize=4096)
+def _index_description(desc: str) -> str:
+    """*desc* for its index row; one that carries instructions is replaced, the skill stays listed."""
+    shown, findings = _index_field(desc)
+    if not findings:
+        return shown if _HIDDEN_RE.sub("", shown).strip() else ""  # "- name: " would read back as the name "name:"
+    logger.warning("Skill description left out of the skills index (%s): %r", ", ".join(findings), desc)
+    return "[BLOCKED: description contained potential prompt injection]"
+
+
+@lru_cache(maxsize=4096)
+def _index_label(name: Optional[str]) -> Optional[str]:
+    """*name* if the index can show it unchanged (skill_view needs the exact text), else None."""
+    if not name:
+        return None
+    if _index_field(name) == (name, []):
+        return name
+    logger.warning("Skill or category name cannot be shown in the skills index: %r", name)
+    return None
 
 
 def _render_skills_index(
@@ -1376,7 +1458,7 @@ def _render_skills_index(
             continue
         rows: dict[str, str] = {}
         for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
-            rows.setdefault(name, _ROW_BREAK_RE.sub(" ", desc))
+            rows.setdefault(name, _index_description(desc))
         # A one-skill category is a single top-level row: its header would only repeat what the row
         # says (a skill at the top of the tree is its own category, so the name printed twice).
         indent = "  " if len(rows) == 1 else "    "
@@ -1449,8 +1531,9 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
-    # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
+    # App presence, flat <name>.md files and runtime environments are not in the key. An index with an app-gated
+    # row (any tier) or a name that needed _fallback_path is re-derived on every build; one with
+    # environment-gated rows is reused only while every tag it saw keeps
     # its verdict (kanban is context-dependent and never memoized; the other detectors answer from cache).
     with _SKILLS_PROMPT_CACHE_LOCK:
         # Transfer ownership once. The worker cannot publish into this batch after the pop.
@@ -1528,12 +1611,14 @@ def _build_skills_system_prompt_inner(
         for entry, ok in rows], skills_dir.parent)
     visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
-    _label_visible_entries(visible_entries, skills_by_category)
+    # skill_view's root order: its lookup keeps the first path that reaches a file.
+    roots = sorted([*extra_roots, (TIER_LOCAL, skills_dir)], key=lambda root: root[0])
+    used_fallback = _label_visible_entries(visible_entries, skills_by_category, roots)
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
     # first because skill_view resolves a managed gateway name before a plugin skill of the same name.
     listed = {name for entries in skills_by_category.values() for name, _ in entries}
     for category, name, desc in [("gateway", *row) for row in gateway_rows] + [("plugin", *row) for row in plugin_rows]:
-        if name not in listed:
+        if name not in listed and _index_label(name):
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
     if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
@@ -1548,14 +1633,14 @@ def _build_skills_system_prompt_inner(
         except Exception as e:
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
-    unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
+    unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"] and _index_label(e["name"])})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")
         return result
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, tuple(verdicts.items()))
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated or used_fallback, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

@@ -594,6 +594,8 @@ export const deOverrides = {
       scheduleTitleNamed: session => `Hermes möchte einen Job planen — ${session}`,
       scheduleEditTitle: 'Hermes möchte einen geplanten Job ändern',
       scheduleEditTitleNamed: session => `Hermes möchte einen geplanten Job ändern — ${session}`,
+      spendTitle: 'Hermes möchte ein kostenpflichtiges Video starten',
+      spendTitleNamed: session => `Hermes möchte ein kostenpflichtiges Video starten — ${session}`,
       allowAction: 'Erlauben',
       denyAction: 'Ablehnen',
       inputTitle: 'Eingabe erforderlich',
@@ -1538,7 +1540,9 @@ export const deOverrides = {
       },
       memory: {
         memoryEnabled: 'Dauerhafte Erinnerungen speichern, die zukünftigen Sessions helfen können.',
-        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.'
+        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.',
+        memoryCharLimit: 'Was Hermes sich über seine Arbeit und Ihre Umgebung notiert. In Zeichen gezählt.',
+        userCharLimit: 'Was Hermes über Sie weiß. In Zeichen gezählt.'
       },
       context: {
         engine: 'Strategie zur Verwaltung langer Gespräche nahe der Kontextgrenze.'
@@ -4323,7 +4327,7 @@ export const deOverrides = {
       '/learn':
         'Einen wiederverwendbaren Skill aus allem lernen, was Sie beschreiben (Ordner, URLs, dieser Chat, Notizen)',
       '/init': 'AGENTS.md-Projektanweisungen aus einem Repo-Scan erzeugen oder aktualisieren',
-      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen (annehmen/verwerfen)',
+      '/suggestions': 'Vorgeschlagene Automatisierungen prüfen',
       '/blueprint': 'Eine Automatisierung aus einer Blueprint-Vorlage einrichten',
       '/browser': 'Browser des Agenten verwalten [connect|disconnect|status]',
       '/palette': 'Die unscharfe Befehlspalette öffnen (auch Strg+P)',
@@ -5853,6 +5857,40 @@ export const deOverrides = {
       loadingFullOutput: 'Wird geladen…',
       loadFullOutputFailed: 'Vollständige Ausgabe konnte nicht geladen werden',
       retryLoadFullOutput: 'Erneut versuchen',
+      inputLabel: 'Eingabe',
+      outputLabel: 'Ausgabe',
+      noOutput: 'Keine Ausgabe.',
+      copyInput: 'Eingabe kopieren',
+      inputTruncated: (shown, total) =>
+        `… (${shown} von ${total} Zeichen angezeigt — „Eingabe kopieren“ für vollständigen Wert)`,
+      usingIntegration: service => `Verwendet ${service}`,
+      usedIntegration: service => `${service} verwendet`,
+      usedIntegrationsTwo: (first, second) => `${first} und ${second} verwendet`,
+      usedIntegrationsMore: (first, second, extra) => `${first}, ${second} und ${extra} weitere verwendet`,
+      nativeTitles: {
+        delegate_task: { done: 'Aufgabe delegiert', pending: 'Delegiert eine Aufgabe' },
+        desktop_project: { done: 'Arbeitsbereich aktualisiert', pending: 'Aktualisiert Arbeitsbereich' },
+        kanban_attach: { done: 'Datei an Aufgabe angehängt', pending: 'Hängt Datei an Aufgabe an' },
+        kanban_attach_url: { done: 'Link an Aufgabe angehängt', pending: 'Hängt Link an Aufgabe an' },
+        kanban_attachments: { done: 'Aufgabenanhänge geprüft', pending: 'Prüft Aufgabenanhänge' },
+        kanban_block: { done: 'Aufgabe blockiert', pending: 'Blockiert eine Aufgabe' },
+        kanban_comment: { done: 'Aufgabe kommentiert', pending: 'Kommentiert eine Aufgabe' },
+        kanban_complete: { done: 'Aufgabe abgeschlossen', pending: 'Schließt eine Aufgabe ab' },
+        kanban_create: { done: 'Aufgabe erstellt', pending: 'Erstellt eine Aufgabe' },
+        kanban_heartbeat: { done: 'Aufgabenfortschritt aktualisiert', pending: 'Aktualisiert Aufgabenfortschritt' },
+        kanban_link: { done: 'Aufgaben verknüpft', pending: 'Verknüpft Aufgaben' },
+        kanban_list: { done: 'Aufgaben geprüft', pending: 'Prüft Aufgaben' },
+        kanban_request_changes: { done: 'Änderungen angefordert', pending: 'Fordert Änderungen an' },
+        kanban_request_review: { done: 'Prüfung angefordert', pending: 'Fordert Prüfung an' },
+        kanban_schedule: { done: 'Aufgabe geplant', pending: 'Plant eine Aufgabe' },
+        kanban_show: { done: 'Aufgabe geöffnet', pending: 'Öffnet eine Aufgabe' },
+        kanban_unblock: { done: 'Blockierung aufgehoben', pending: 'Hebt Blockierung auf' },
+        manage_connections: { done: 'Verbindungen geprüft', pending: 'Prüft Verbindungen' },
+        session_search: { done: 'Frühere Chats durchsucht', pending: 'Durchsucht frühere Chats' },
+        skill_manage: { done: 'Skill aktualisiert', pending: 'Aktualisiert einen Skill' },
+        skill_view: { done: 'Skill geladen', pending: 'Lädt einen Skill' },
+        skills_list: { done: 'Skills geprüft', pending: 'Prüft Skills' }
+      },
       actions: {
         read: 'Lesen',
         reading: 'Liest',

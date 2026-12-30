@@ -735,6 +735,9 @@ class ModelOptionProvider(OpenModel):
     usage_free_models: list[str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
+    # Listed model -> the text a client confirms before it stores that model for a NEW chat (a data-training
+    # tier). A pick in an existing chat is asked by the switch itself (``confirm_required``).
+    selection_warnings: dict[str, str] | None = None
 
 
 class PickerFallbackRoute(Result):

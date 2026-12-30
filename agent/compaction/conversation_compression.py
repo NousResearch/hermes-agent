@@ -28,6 +28,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
+from agent.anthropic_thinking_replay import retire_thinking_at_compaction
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -1339,8 +1340,14 @@ def _run_summary_phase(
         lifecycle.engine_attempt = start_engine_attempt(
             agent, messages, attempt_id=attempt.seed["attempt_id"], trigger=attempt.seed["trigger_source"],
             approx_tokens=approx_tokens, focus_topic=focus_topic)
+        if not bypass_cooldown and attempt.seed["trigger_source"] != "gateway_hygiene":
+            # Overflow recovery and the gateway's message limit need fewer rows; a server checkpoint keeps them
+            # all. After a rejected request its own request would also carry the history that was just refused.
+            compress_fn = wrap_compress_with_native_manual(
+                agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic,
+                check_stale=_raise_if_stale_attempt)
         compressed = _run_summary_dispatch(
-            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
+            agent, messages, compress_fn,
             compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event, snapshot=messages_before_compression, attempt=attempt)
     except AuxiliaryExplicitCancellation:
         try:
@@ -1760,6 +1767,9 @@ def compress_context(
             from agent.compaction.turn.preflight_flow import note_overflow_progress
 
             note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
+            # Every signed block the kept rows carry was bound to the prefix this compaction replaced;
+            # `/compress here N` keeps its verbatim tail outside `compressed` until the caller rejoins it.
+            retire_thinking_at_compaction(agent, [*compressed, *(verbatim_tail or ())])
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             with contextlib.suppress(Exception):
                 from tools.vision_tools_history_budget import forget_compacted_attachments

@@ -651,7 +651,8 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
     the incoming call is renamed instead. Collisions get a deterministic ``<id>_d<n>`` suffix
     (never uuid4 — cache-prefix stability). Mutates entries (SDK models / SimpleNamespace /
     dicts) in place. Turn intake fills blank ids in ``repair_turn_tool_ids`` before calling
-    here; ``build_assistant_message`` remains the fallback for non-turn callers.
+    here; any remaining blank id is filled by the same owner,
+    ``turn_tool_validation.fallback_call_id``.
     """
     seen: set = set(taken)
     for tc in tool_calls or []:

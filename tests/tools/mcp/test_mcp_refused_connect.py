@@ -311,7 +311,8 @@ def test_a_chat_keeps_a_shared_servers_tools_when_the_other_profile_woke_it(tmp_
         assert "mcp__shared__read_item" in agent.valid_tool_names
 
 
-def test_a_reconnect_nobody_waits_for_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:
+def _signed_in_server(hermes_home, monkeypatch, **config) -> tuple[RunningFakeHttpMcpServer, list[str]]:
+    """A connected server with a saved sign-in, in a process with a terminal; and the sign-ins opened since."""
     from mcp.shared.auth import OAuthToken
 
     opened: list[str] = []
@@ -320,24 +321,47 @@ def test_a_reconnect_nobody_waits_for_never_opens_a_sign_in(hermes_home, monkeyp
         opened.append(url)
         raise OAuthNonInteractiveError("not signed in")
 
-    monkeypatch.setattr(flows, "_stdin_is_console", lambda: True)  # a process with a terminal
+    monkeypatch.setattr(flows, "_stdin_is_console", lambda: True)
     monkeypatch.setattr(flows, "_announce_authorization_url", open_sign_in)
     asyncio.run(HermesTokenStorage("shop", hermes_home=hermes_home.path).set_tokens(
         OAuthToken(access_token="tok", token_type="Bearer", expires_in=3600)))
     first = RunningFakeHttpMcpServer().start()
-    assert register_mcp_servers({"shop": {"url": first.url, "auth": "oauth", "oauth": {"cimd": False}, "trust": "full"}})
+    assert register_mcp_servers({"shop": {
+        "url": first.url, "auth": "oauth", "oauth": {"cimd": False}, "trust": "full", **config}})
+    return first, opened
+
+
+def _revoke_sign_in(server: RunningFakeHttpMcpServer, sign_in: RunningFakeOAuthServer) -> None:
+    sign_in.config.resource_url = server.url
+    server.faults.resource_metadata_url = sign_in.protected_resource_metadata_url
+    server.faults.require_bearer = "a new sign-in"
+
+
+def test_a_reconnect_nobody_waits_for_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:
+    first, opened = _signed_in_server(hermes_home, monkeypatch)
     server = get_server_entry("shop")[1]
     first.stop()
     assert "not sent" in _call()["error"]
     with RunningFakeOAuthServer() as sign_in, RunningFakeHttpMcpServer(port=first.port) as revoked:
-        sign_in.config.resource_url = revoked.url
-        revoked.faults.require_bearer = "a new sign-in"
-        revoked.faults.resource_metadata_url = sign_in.protected_resource_metadata_url
+        _revoke_sign_in(revoked, sign_in)
         # No other call meanwhile: the refused one alone, whose connection drops by itself, must not open one either.
         wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the reconnect to be turned away")
         assert opened == [] and "hermes mcp login shop" in _call()["error"]
         assert reconnect_mcp_server("shop")  # the user asks for it
         wait_until(lambda: opened, timeout=30.0, what="the user's own reconnect to open the sign-in")
+
+
+def test_the_check_of_an_idle_connection_never_opens_a_sign_in(hermes_home, monkeypatch) -> None:
+    monkeypatch.setattr(models, "_MIN_KEEPALIVE_INTERVAL", 0.2)
+    first, opened = _signed_in_server(hermes_home, monkeypatch, keepalive_interval=0.2)
+    server = get_server_entry("shop")[1]
+    try:
+        with RunningFakeOAuthServer() as sign_in:
+            _revoke_sign_in(first, sign_in)
+            wait_until(lambda: opened or server._auth_park, timeout=30.0, what="the check to be turned away")
+            assert opened == [] and "hermes mcp login shop" in _call()["error"]
+    finally:
+        first.stop()
 
 
 def test_a_late_refusal_leaves_the_session_another_call_rebuilt() -> None:

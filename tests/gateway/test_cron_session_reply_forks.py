@@ -13,7 +13,8 @@ import pytest
 import gateway.session_managed_worker
 from gateway.session_authority import SessionAuthority, admission_row
 from gateway.session_contract import SessionActor, SessionRef, Submission
-from gateway.session_cron_fork import _launch_params, reply_payload
+from gateway.session_cron_fork import _REPLY_CLIENTS, reply_payload
+from gateway.session_inbox import INTERNAL_PROVIDER
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 from tests.fixtures.storage_read import session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -24,6 +25,14 @@ _JOB_CHAT = 'cron-session'
 _PERSON = 'desktop-user'
 # What the Desktop's ``prompt.submit`` carries for an ordinary typed reply, plus the owner's ``client`` stamp.
 _DESKTOP_TURN = {'surface': 'desktop', 'clarify_batch': True, 'client': {'name': 'hermes-desktop', 'kind': 'desktop'}}
+_CAPABILITIES = frozenset({'session:create', 'session:read', 'session:control', 'session:submit', 'session:operator'})
+
+
+def _desktop(owner, *, desktop_local=True, identity=None, capabilities=_CAPABILITIES):
+    """A connection as ``prompt.submit`` sees it: the local Desktop's native ticket by default."""
+    actor = SessionActor(_PERSON, owner.profile_id, capabilities, 'viewer')
+    transport = SimpleNamespace(desktop_local=desktop_local, auth_identity=identity or {'native_bootstrap': True})
+    return SimpleNamespace(authority=owner, actor=actor, transport=transport, native_owner=True)
 
 
 @pytest.fixture
@@ -55,15 +64,26 @@ def job_chat(owner, monkeypatch, tmp_path):
     return SimpleNamespace(owner=owner, adapter=adapter, workdir=workdir)
 
 
-async def _reply(chat, text, **fields):
-    """Send *text* the way a client does (the real submit path), run the claim and settle it:
-    ``(message.complete payload, the fork's id or None)``."""
+async def _reply(chat, text, *, connection=None, recorded=True, **fields):
+    """Send *text* the way a client does (the connection's ``prompt.submit`` record, then the real submit
+    path), run the claim and settle it: ``(message.complete payload, the fork's id or None)``."""
+    from gateway.session_cron_fork import note_reply_client
+
+    owner, ref = chat.owner, SessionRef(chat.owner.profile_id, _JOB_CHAT)
+    connection = connection or _desktop(owner)
+    submission = Submission(f'typed:{text}', ref, {'text': text, **fields}, 'queue')
+    if recorded:
+        note_reply_client(connection, ref, submission.request_id)
+    await owner.submit(connection.actor, submission)
+    return await _settle(chat)
+
+
+async def _settle(chat):
+    """Claim the job chat's next admission, execute and settle it as the owner's worker does."""
     from gateway.session_results import finish_result, prepare_result
     from gateway.session_settlement_recovery import completion_payload
 
     owner, ref = chat.owner, SessionRef(chat.owner.profile_id, _JOB_CHAT)
-    actor = SessionActor(_PERSON, owner.profile_id, frozenset({'session:submit', 'session:operator'}), 'viewer')
-    await owner.submit(actor, Submission(f'typed:{text}', ref, {'text': text, **fields}, 'queue'))
     row = admission_row(owner.persistence.admissions.claim(epoch=owner.epoch, session_id=_JOB_CHAT))
     response, outcome = await SessionAuthority._execute_claimed(owner, ref, owner.sessions[_JOB_CHAT], row)
     captured = owner.pending_results.get(row['admission_id'], {})
@@ -93,6 +113,8 @@ async def test_a_desktop_reply_continues_in_a_new_chat(job_chat):
     assert (row['source'], row['cwd']) == ('gui', str(job_chat.workdir))
     assert job_chat.owner.sessions[forked].source.user_id == _PERSON
     assert job_chat.adapter.policies[forked].source == 'gui'
+    # The local Desktop typed it, so the fork's turns are work for the local Desktop, as its own chats are.
+    assert json.loads(job_chat.adapter.policies[forked].config_json)['desktop_local'] is True
     assert _transcript(job_chat, forked) == _BRIEF
     # ... where their message is admitted with everything their client said about it.
     assert _admitted(job_chat, forked) == [(_PERSON, {
@@ -180,6 +202,55 @@ async def test_the_copied_brief_keeps_each_rows_display_kind(job_chat):
     assert copied[-1]['display_metadata']['error_surface'] == failed['error_surface']
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('identity', [
+    {'native_bootstrap': True},  # the CLI or TUI on this machine: a native ticket without ``desktop_local``
+    {'provider': INTERNAL_PROVIDER},  # the dashboard's embedded TUI
+], ids=['native-terminal', 'embedded-tui'])
+async def test_a_client_that_cannot_follow_the_reply_keeps_the_card(job_chat, identity):
+    """The CLI and TUI cannot switch to the new chat, so the message would run where nobody watches
+    (approval prompts included). They keep the refusal, as they do on an Inbox run."""
+    before = set(job_chat.owner.sessions)
+    connection = _desktop(job_chat.owner, desktop_local=False, identity=identity)
+    complete, forked = await _reply(job_chat, 'run it', connection=connection, surface='tui')
+
+    assert forked is None and complete['error_surface'] == _CARD
+    assert set(job_chat.owner.sessions) == before
+
+
+@pytest.mark.asyncio
+async def test_a_reply_no_client_was_recorded_for_keeps_the_card(job_chat):
+    """A restart (or a successor owner) forgets which client typed a queued reply: the card, never a
+    chat minted for a client nobody verified."""
+    complete, forked = await _reply(job_chat, 'approve', recorded=False, **_DESKTOP_TURN)
+
+    assert forked is None and complete['error_surface'] == _CARD
+
+
+@pytest.mark.asyncio
+async def test_the_desktops_own_prompt_submit_records_its_reply(job_chat):
+    """Through the connection's real ``prompt.submit``: the Desktop's reply forks as this connection's."""
+    from gateway.session_controls import AuthorityConnection
+
+    owner, ref = job_chat.owner, SessionRef(job_chat.owner.profile_id, _JOB_CHAT)
+    transport = SimpleNamespace(desktop_local=True, write=lambda frame: True, close=lambda: None)
+    connection = AuthorityConnection(owner, transport, {'user_id': _PERSON, 'native_bootstrap': True},
+                                     operator=True)
+    connection.subscriptions[_JOB_CHAT] = 'viewing'  # the job's chat is open in this window (session.resume)
+    await connection.submit(ref, {'text': 'approve', 'input_id': 'typed-1'})
+    complete, forked = await _settle(job_chat)
+
+    assert not _REPLY_CLIENTS.get(owner) and complete['status'] == 'complete'
+    assert owner.sessions[forked].source.user_id == connection.actor.subject
+    assert json.loads(job_chat.adapter.policies[forked].config_json)['desktop_local'] is True
+
+
+def test_an_ordinary_chat_records_no_reply_client(owner):
+    from gateway.session_cron_fork import note_reply_client
+    note_reply_client(_desktop(owner), SessionRef(owner.profile_id, 'not-a-job'), 'typed-1')
+    assert not _REPLY_CLIENTS.get(owner)
+
+
 @pytest.mark.parametrize('row', [
     {'principal_id': CRON_PRINCIPAL_ID},  # the job's own retry
     {'request_id': 'hosted:task-1'},
@@ -194,9 +265,3 @@ async def test_the_copied_brief_keeps_each_rows_display_kind(job_chat):
 ], ids=lambda row: json.dumps(row))
 def test_only_a_persons_plain_prompt_forks(row):
     assert reply_payload({'principal_id': _PERSON, 'request_id': 'typed-1', 'payload': {'text': 'x'}, **row}) is None
-
-
-@pytest.mark.parametrize('surface, source', [
-    (None, 'gui'), ('desktop', 'gui'), ('hud', 'gui'), ('voice-live', 'gui'), ('tui', 'tui'), ('cli', 'cli')])
-def test_the_fork_is_a_chat_of_the_client_that_typed(surface, source):
-    assert _launch_params({'text': 'x', **({'surface': surface} if surface else {})}, {})['source'] == source

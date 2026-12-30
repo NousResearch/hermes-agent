@@ -909,9 +909,10 @@ A job's chat only ever runs that job. Type a message into one that is not an Inb
 continues in a new ordinary chat instead: the job's transcript is copied there, your message runs as
 its next turn with your normal model and tools, in the job's `workdir` when it has one, and the job's
 chat keeps a note saying so. The job is not run again, and each message you send from the job's chat
-starts its own new chat. The Desktop app opens the new chat for you; from the CLI or TUI, find it
-with `/resume`. A message with attachments is refused with a card asking you to start a new chat, and
-so are messages no person typed, such as a `hermes chat -q` run.
+starts its own new chat, which the Desktop app opens for you. A reply from the CLI or TUI, which
+cannot follow it there, keeps the run read-only, as does a message sent before a gateway restart
+that was still waiting for the job to finish. A message with attachments is refused with a card
+asking you to start a new chat, and so are messages no person typed, such as a `hermes chat -q` run.
 
 ### Bot Chat delivery (`bot-chat`)
 

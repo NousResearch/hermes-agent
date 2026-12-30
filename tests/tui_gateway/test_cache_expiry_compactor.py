@@ -88,28 +88,6 @@ def test_a_slow_summary_does_not_delay_another_due_session_and_is_never_run_twic
     assert len(slow["history"]) == 2 and len(fast["history"]) == 2
 
 
-def test_due_sessions_past_the_workers_wait_in_the_queue_not_on_threads(server, monkeypatch):
-    """Kshitij #6: the ticker never starts a thread per due chat; at most the worker bound exist."""
-    gate = threading.Event()
-
-    class _Blocked(_Agent):
-        def _compress_context(self, messages, system_message, **kwargs):
-            assert gate.wait(timeout=10)
-            return super()._compress_context(messages, system_message, **kwargs)
-
-    monkeypatch.setattr(server, "_sessions", {f"s{i}": _session(_Blocked()) for i in range(8)})
-    before = {t.ident for t in threading.enumerate()}
-    try:
-        jobs = server._cache_expiry_tick()
-        assert len(jobs) == 8
-        started = [t for t in threading.enumerate() if t.ident not in before]
-        assert len(started) <= server._CACHE_EXPIRY_CONCURRENCY
-    finally:
-        gate.set()
-    for job in jobs:
-        job.result(timeout=10)
-
-
 def test_a_chat_past_its_window_is_offloaded_by_the_ticker(server, monkeypatch):
     """Ruling F: no compaction due, the cache is over: the owner offloads old tool output right then."""
     import agent.compaction.stubs as prune

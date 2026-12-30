@@ -323,3 +323,20 @@ def test_code_tables_and_wide_tokens_are_never_rewrapped():
         assert rows.count(code) == 2 and "    " + code in rows and "  " + code in rows, rows
         assert table in rows and url in rows, rows
         assert all(len(row) <= 40 for row in rows if row.startswith(("The", "to the", "where"))), rows
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("- documentation next", ["- documentation", "  next"]),
+        ("1. documentation next", ["1. documentation", "   next"]),
+        ("> - documentation next", ["> - documentation", ">   next"]),
+        ("-   documentación next", ["-   documentación", "    next"]),
+        ("- hi next", ["- hi next"]),
+    ],
+)
+def test_word_wrap_keeps_list_marker_with_first_word(source, expected):
+    from hermes_cli.cli_modern_layout import wrap_answer_rows, wrap_stream_row
+
+    assert wrap_answer_rows(source, 10) == expected
+    assert wrap_stream_row(source, 10) == (expected, None)

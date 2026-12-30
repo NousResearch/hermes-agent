@@ -570,10 +570,11 @@ def test_photon_file_does_not_wait_for_a_reload_that_starts_during_its_check(mux
 
 
 @pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
-@pytest.mark.parametrize("during_the_read", ["a-reload-completes", "the-read-fails"])
-def test_photon_file_is_not_judged_on_a_policy_that_was_replaced_or_failed(mux, monkeypatch, during_the_read):
-    """The sender was admitted when the check began. By its verdict a reload has removed them, or the profile
-    could not be read: neither this file nor one sent during the next load is saved on the old policy."""
+@pytest.mark.parametrize("during_the_read, saved", [
+    ("a-reload-removes-them", False), ("a-reload-keeps-them", True), ("the-read-fails", False)])
+def test_photon_file_is_not_judged_on_a_policy_that_was_replaced_or_failed(mux, monkeypatch, during_the_read, saved):
+    """The sender was admitted when the check began. By its verdict a reload has finished, or the profile could
+    not be read: this file and one sent during the next load follow the reloaded policy, never the old one."""
     from gateway import profile_scope_prefetch as prefetch, run_profile_scope
     from hermes_cli import env_loader
 
@@ -586,7 +587,7 @@ def test_photon_file_is_not_judged_on_a_policy_that_was_replaced_or_failed(mux, 
         if during_the_read == "the-read-fails":
             raise OSError("unreadable")
         prepared = prepare(home, *args)
-        allow("+15550009999")
+        allow("+15550001111" if saved else "+15550009999")
         env_loader.reset_secret_source_cache(home)
         env_loader.hydrate_profile_secret_sources(home)
         return prepared
@@ -605,7 +606,7 @@ def test_photon_file_is_not_judged_on_a_policy_that_was_replaced_or_failed(mux, 
         await asyncio.gather(*prefetch._REFRESHING.values())
 
     asyncio.run(_run())
-    assert seen == [("file", False), ("next", False)]
+    assert seen == [("file", saved), ("next", saved)]
 
 
 _SENDER_CHANGES = {"added": ("99", "99,77"), "removed": ("99,77", "99"), "unchanged": ("99,77", "99,77")}

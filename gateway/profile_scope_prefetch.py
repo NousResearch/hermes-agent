@@ -26,8 +26,13 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from agent.prepared_scopes import prepared_for, remember_prepared, scope_generation
+from agent.runtime_scope import bind_state, scope_for_profile
+from gateway import run_profile_scope
 from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.env_loader import _generation, secret_sources_ready
 from hermes_constants import hermes_home_key
+from hermes_scope import push_state
+from tui_gateway.launch_profile_policy import owner_secret_scope
 
 logger = logging.getLogger("gateway.run")
 # Per home key: (secrets, terminal policy) of the newest scope prepared or bound ready for it, and the
@@ -192,7 +197,6 @@ def authorization_scope_ready(profile_home: Any) -> bool:
     enclosing body, or loaded (or needing no pull) in the loader."""
     if profile_home is None or not _on_loop():
         return True
-    from hermes_cli.env_loader import secret_sources_ready
     home = Path(profile_home)
     return prepared_for(home) is not None or secret_sources_ready(home)
 
@@ -226,44 +230,50 @@ async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = No
         return check() if check is not None else runner._is_user_authorized_for_source(source)
 
 
-def _loaded_secret_scope(profile_home: Path) -> dict:
-    """``gateway.run._load_profile_secret_scope`` without the secret-source pull: what is loaded now."""
-    from hermes_scope import push_state
-    from tui_gateway.launch_profile_policy import owner_secret_scope
-    with push_state(home=profile_home):
-        return owner_secret_scope(profile_home)
+def _read_loaded_policy(home: Path) -> Optional[tuple]:
+    """Worker half of :func:`authorize_loaded`: *home*'s ``(secrets, terminal policy)`` as loaded now, or
+    None while a secret-source pull is pending; a ``config.yaml`` that cannot be read counts as that. Never
+    pulls. Whether one is pending is asked here because it reads ``config.yaml``."""
+    if not secret_sources_ready(home):
+        return None
+
+    def secrets_loaded(profile_home: Path) -> dict:
+        with push_state(home=profile_home):
+            return owner_secret_scope(profile_home)
+
+    return run_profile_scope.prepare_profile_runtime_scope(
+        home, secrets_loaded, lambda target, secrets: bind_state(scope_for_profile(target), secrets=secrets))
 
 
 async def authorize_loaded(runner: Any, source: Any) -> Any:
     """:func:`authorize_prepared` for an entry that must not wait for a secret-source pull (it holds a
     platform's only reader). While one is pending: an allow from the newest loaded snapshot, else None
-    (unknown, never a refusal); the pull runs off the loop for the next event. Raises when the loaded
-    policy cannot be read."""
-    from gateway.run import _profile_runtime_scope
-    from gateway.run_profile_scope import prepare_profile_runtime_scope
-    from hermes_cli.env_loader import _generation
+    (unknown, never a refusal); the pull runs off the loop for the next event. Reads no profile file on
+    the loop. Raises when the loaded policy cannot be read."""
     if (home := runner._authorization_home_for_source(source)) is None:
         return runner._is_user_authorized_for_source(source)
-    home, prepared = Path(home), None
-
-    def loaded() -> Any:  # which policy is loaded, or False while a pull is pending
-        return authorization_scope_ready(home) and (scope_generation(), _generation(hermes_home_key(home)))
-
-    if before := loaded():
+    home = Path(home)
+    key = hermes_home_key(home)
+    for _attempt in range(2):
+        generation, sources = scope_generation(), _generation(key)
         try:
-            prepared = prepared_for(home) or await asyncio.to_thread(
-                prepare_profile_runtime_scope, home, _loaded_secret_scope, _profile_runtime_scope)
+            prepared = prepared_for(home) or await asyncio.to_thread(_read_loaded_policy, home)
         except (Exception, ConfigBackendUnavailable):  # nor may an older policy answer for it later
             _clear_last_prepared(home)
             raise
-    if (now := loaded()) != before:  # a reload landed during the read
-        prepared = None
-    if not now:
-        _refresh_off_loop(home)
-        if _last_prepared(home) is None:
-            return None
-    with remember_prepared(home, prepared, scope_generation()), authorization_scope(home, hydrate_secrets=False):
-        return runner._is_user_authorized(source) or (False if now else None)
+        if (scope_generation(), _generation(key)) == (generation, sources):
+            break  # else a write or a reload landed during the read: what it read may be the replaced policy
+    else:
+        return None
+    if prepared is not None:
+        with remember_prepared(home, prepared, generation), authorization_scope(home, hydrate_secrets=False):
+            return bool(runner._is_user_authorized(source))
+    _refresh_off_loop(home)
+    if (last := _last_prepared(home)) is None:
+        return None
+    # Bound directly: ``authorization_scope`` would ask again, on the loop, whether the pull is pending.
+    with bind_state(scope_for_profile(home), secrets=last[0], terminal_policy=last[1]):
+        return runner._is_user_authorized(source) or None
 
 
 @contextlib.asynccontextmanager

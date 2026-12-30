@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
+from gateway.profile_scope_prefetch import authorize_loaded
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
@@ -770,7 +771,6 @@ async def sender_admitted(adapter: Any, source: Any) -> bool:
             return False
         if identity is not None and identity.multiplexed:
             # Judged on the policy that is loaded: a caller holds its platform's reader, so a pull never runs here.
-            from gateway.profile_scope_prefetch import authorize_loaded
             verdict = await authorize_loaded(runner, source)
         else:  # a standalone gateway's check needs a scope (read off the loop)
             async with runner._async_profile_scope_for_source(source):

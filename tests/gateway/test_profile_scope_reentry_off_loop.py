@@ -242,3 +242,59 @@ async def test_line_button_tap_reads_no_profile_file_on_the_loop(profile_home, m
 
     bot._client.reply.assert_awaited_once()
     assert opens == [], f"the event loop read the profile's files: {opens}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secrets_section", ["", "secrets:\n  command:\n    enabled: false\n"],
+                         ids=["loaded", "pending"])
+async def test_photon_file_check_reads_no_profile_file_on_the_loop(profile_home, monkeypatch, secrets_section):
+    """Photon checks a file's sender on its only reader: whether the receiving bot's secrets are loaded, and its
+    policy, are read off the loop. A section with no active source never counts as loaded, so there the policy
+    prepared last answers."""
+    from unittest.mock import AsyncMock
+
+    from agent import secret_scope
+    from gateway import profile_scope_prefetch as prefetch
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.pairing import PairingStore
+    from gateway.run import GatewayRunner
+    from plugins.platforms.photon.adapter import PhotonAdapter
+
+    root, photon, user = profile_home.parent.parent, Platform("photon"), "+15550001111"
+    config = profile_home / "config.yaml"
+    config.write_text("terminal:\n  backend: local\n" + secrets_section, encoding="utf-8")
+    (profile_home / ".env").write_text(f"PHOTON_ALLOWED_USERS={user}\n", encoding="utf-8")
+    for key, value in {"HERMES_HOME": str(root), "PHOTON_PROJECT_ID": "p", "PHOTON_PROJECT_SECRET": "s"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr("hermes_cli.profiles.profiles_to_serve",
+                        lambda *_a, **_k: [("default", root), ("coder", profile_home)])
+    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: root / "profiles" / name)
+    bot = PhotonAdapter(PlatformConfig(enabled=True, token="", extra={}))
+    runner = bot.gateway_runner = object.__new__(GatewayRunner)
+    runner.config, runner.adapters = GatewayConfig(multiplex_profiles=True), {}
+    runner.pairing_store, runner.pairing_stores = PairingStore(profile="default"), {}
+    runner._primary_profile_name, runner._profile_adapters = "default", {"coder": {photon: bot}}
+    bot.handle_message = AsyncMock()
+    bot.set_owner_profile("coder")
+
+    async def send_file(message_id):
+        await bot._dispatch_inbound({
+            "messageId": message_id, "space": {"id": user, "type": "dm", "phone": user}, "sender": {"id": user},
+            "content": {"type": "attachment", "name": "n.pdf", "mimeType": "application/pdf", "data": "aGVsZA=="}})
+
+    was = secret_scope.is_multiplex_active()
+    secret_scope.set_multiplex_active(True)
+    try:
+        await prefetch.prepare_profile_scope(profile_home)
+        await send_file("first")  # a booted gateway has discovered its plugins already
+        await asyncio.gather(*prefetch._REFRESHING.values())
+        config.write_text(config.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+        _WATCH.update(thread=threading.get_ident(), opens=[])
+        await send_file("second")
+    finally:
+        opens, _WATCH["thread"] = list(_WATCH["opens"]), None
+        secret_scope.set_multiplex_active(was)
+        await asyncio.gather(*prefetch._REFRESHING.values())
+
+    assert [bool(call.args[0].media_urls) for call in bot.handle_message.await_args_list] == [True, True]
+    assert opens == [], f"the event loop read the profile's files: {opens}"

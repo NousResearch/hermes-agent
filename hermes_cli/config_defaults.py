@@ -413,8 +413,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Chromium binary for local sessions. "" = pm's chromium (`hermes pm install chromium`), the
         # Docker image's build, else a system chromium where pm builds none (Termux).
         "executable_path": "",
-        # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway
-        # profile per session.
+        "chromium_sandbox": "auto",  # required = never --no-sandbox: root, Docker and hosts without user namespaces get an error, not a browser
+        # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway profile per session.
         "user_data_dir": "",
         "chromium_args": [],  # extra Chromium flags for local sessions, e.g. ["--lang=de"]
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
@@ -1483,8 +1483,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "channel_prompts": {},
         # Opt-in DM role auth: DISCORD_ALLOWED_ROLES normally authorizes guild messages only (DMs
         # need DISCORD_ALLOWED_USERS). A guild ID here also authorizes DMs from that guild's members
-        # holding the allowed role. Unset / "" / 0 = off.
-        # See #12136.
+        # holding the allowed role. Unset / "" / 0 = off. See #12136.
         "dm_role_auth_guild": "",
         # discord / discord_admin tools: allowed actions (comma string or YAML list; empty = all,
         # subject to bot intents; unknown names dropped with a warning): list_guilds, server_info,
@@ -1497,6 +1496,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Max bytes per cached attachment (held in memory while written); 0 = no cap. Env:
         # DISCORD_MAX_ATTACHMENT_BYTES.
         "max_attachment_bytes": 33554432,
+        "allow_all_mentions_in_direct_sends": False,  # true: `hermes send`/send_message/cron REST sends skip allow_mentions
         # Mention allowed users on approval prompts so owners notice them in shared channels. Env:
         # DISCORD_APPROVAL_MENTIONS.
         "approval_mentions": False,

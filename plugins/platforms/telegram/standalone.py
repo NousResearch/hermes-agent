@@ -198,6 +198,20 @@ def _thread_fallback_fields(tracker) -> dict:
     return {"thread_fallback": True, "requested_thread_id": tracker.get("requested_thread_id")}
 
 
+def _consume_dead_thread(tracker, thread_kwargs) -> bool:
+    """Consume a recorded dead-topic marker before the next component of the same send.
+
+    Once a component reported ``thread_fallback``, the topic is known dead: drop
+    ``message_thread_id`` from ``thread_kwargs`` so an album and the per-file tail go straight to
+    the chat root instead of replaying the rejected route. The first rejected id stays in
+    ``tracker`` (an anchor drop or an ambiguous album is not a dead topic and never consumes it).
+    """
+    if not tracker or not tracker.get("thread_fallback"):
+        return False
+    thread_kwargs.pop("message_thread_id", None)
+    return True
+
+
 async def _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, text_kwargs, outcome=None,
                                     thread_fallback=None):
     """One text chunk with adapter-matching fallbacks: thread-not-found -> retry without
@@ -464,10 +478,14 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
                 bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs,
                 outcome=outcome, thread_fallback=thread_fallback)
             outcome.landed(getattr(last_msg, "message_id", None))
+        # A dead topic proved by an earlier component is not retried by the components after it.
+        dead_thread = _consume_dead_thread(thread_fallback, thread_kwargs)
         if album := _telegram_album_paths(media_files, force_document, _tg_caption):
-            result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
+            result = await send_album_standalone(bot, extra or {}, chat_id, album,
+                                                 thread_id=None if dead_thread else thread_id, notify=notify)
             # A refused album goes photo by photo below (topic fallback, a warning per failure).
             media_files, last_msg = _apply_album_outcome(result, thread_fallback, warnings, outcome, last_msg)
+            _consume_dead_thread(thread_fallback, thread_kwargs)  # album proved the topic dead: tail starts at the root
         for media_path, is_voice in media_files:
             if not os.path.exists(media_path):
                 warnings.append(f"Media file not found, skipping: {media_path}")

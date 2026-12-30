@@ -1246,3 +1246,107 @@ def test_send_media_via_adapter_partial_batch_keeps_confirmed_fallback(tmp_path,
     assert any("media send failed" in error and "flood control" in error for error in errors)
     assert job["_media_thread_fallback"] == 631677
     assert job["_media_thread_fallback_delivered"] is True
+
+
+def test_consume_dead_thread_only_after_a_thread_fallback():
+    """F2: an anchor drop or an absent marker never clears the topic route; only thread_fallback does."""
+    from plugins.platforms.telegram.standalone import _consume_dead_thread
+
+    for tracker in (None, {"anchor_dropped": True}, {}):
+        kwargs = {"message_thread_id": 631677}
+        assert _consume_dead_thread(tracker, kwargs) is False
+        assert kwargs == {"message_thread_id": 631677}
+    kwargs = {"message_thread_id": 631677}
+    assert _consume_dead_thread({"thread_fallback": True, "requested_thread_id": 631677}, kwargs) is True
+    assert kwargs == {}
+
+
+def _install_standalone_album_telegram(monkeypatch, bot):
+    """Patch the telegram SDK for a standalone send that needs InputMediaPhoto (album path)."""
+    from tests.tools.test_telegram_send_message_chunk_mdv2 import _install_telegram_mock
+
+    _install_telegram_mock(monkeypatch, MagicMock(return_value=bot))
+    monkeypatch.setattr(sys.modules["telegram"], "InputMediaPhoto", _FakeInputMediaPhoto, raising=False)
+
+
+def test_standalone_text_fallback_skips_dead_topic_for_album(monkeypatch, tmp_path):
+    """F2: a text fallback retires the dead topic, so the album goes to the root without a retry."""
+    from plugins.platforms.telegram.standalone import _send_telegram
+    from tests.tools.test_telegram_send_message_chunk_mdv2 import _no_proxy
+
+    _no_proxy(monkeypatch)
+    photos = [tmp_path / f"p{i}.png" for i in range(2)]
+    for path in photos:
+        path.write_bytes(b"png-data")
+    text_calls, group_calls, photo_calls = [], [], []
+
+    async def send_message(**kwargs):
+        text_calls.append(kwargs)
+        if kwargs.get("message_thread_id") is not None:
+            raise _BadRequest("Bad Request: message thread not found")
+        return SimpleNamespace(message_id=21)
+
+    async def send_media_group(**kwargs):
+        group_calls.append(kwargs)
+        assert kwargs.get("message_thread_id") is None, "album replayed the dead topic"
+        return SimpleNamespace(message_id=22)
+
+    async def send_photo(**kwargs):
+        photo_calls.append(kwargs)
+        return SimpleNamespace(message_id=23)
+
+    bot = MagicMock()
+    bot.send_message = AsyncMock(side_effect=send_message)
+    bot.send_media_group = AsyncMock(side_effect=send_media_group)
+    bot.send_photo = AsyncMock(side_effect=send_photo)
+    _install_standalone_album_telegram(monkeypatch, bot)
+
+    result = asyncio.run(_send_telegram(
+        "tok", "167384518", "Nightly report.", media_files=[(str(p), False) for p in photos],
+        thread_id="631677"))
+
+    assert result["success"] is True, result
+    assert result["thread_fallback"] is True
+    assert result["requested_thread_id"] == 631677
+    assert [call.get("message_thread_id") for call in text_calls] == [631677, None]
+    assert len(group_calls) == 1 and group_calls[0].get("message_thread_id") is None
+    assert photo_calls == []
+
+
+def test_standalone_album_fallback_sends_refused_tail_to_root(monkeypatch, tmp_path):
+    """F2: an album that proves the topic dead hands the refused photos to the root, not the topic."""
+    from plugins.platforms.telegram.standalone import _send_telegram
+    from tests.tools.test_telegram_send_message_chunk_mdv2 import _no_proxy
+
+    _no_proxy(monkeypatch)
+    photos = [tmp_path / f"p{i}.png" for i in range(2)]
+    for path in photos:
+        path.write_bytes(b"png-data")
+    group_calls, photo_calls = [], []
+
+    async def send_media_group(**kwargs):
+        group_calls.append(kwargs)
+        if kwargs.get("message_thread_id") is not None:
+            raise _BadRequest("Bad Request: message thread not found")
+        raise _BadRequest("Bad Request: CHAT_WRITE_FORBIDDEN")  # the root retry is refused
+
+    async def send_photo(**kwargs):
+        photo_calls.append(kwargs)
+        if kwargs.get("message_thread_id") is not None:
+            raise _BadRequest("Bad Request: message thread not found")
+        return SimpleNamespace(message_id=24)
+
+    bot = MagicMock()
+    bot.send_media_group = AsyncMock(side_effect=send_media_group)
+    bot.send_photo = AsyncMock(side_effect=send_photo)
+    _install_standalone_album_telegram(monkeypatch, bot)
+
+    result = asyncio.run(_send_telegram(
+        "tok", "167384518", "", media_files=[(str(p), False) for p in photos], thread_id="631677"))
+
+    assert result["success"] is True, result
+    assert result["thread_fallback"] is True
+    assert result["requested_thread_id"] == 631677
+    assert [call.get("message_thread_id") for call in group_calls] == [631677, 631677, None]
+    assert len(photo_calls) == 2
+    assert all(call.get("message_thread_id") is None for call in photo_calls)

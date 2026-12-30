@@ -651,16 +651,17 @@ def make_tool_result_message(
     in untrusted-data delimiters — the defense against indirect prompt injection.
     ``untrusted_source`` is the connector tool whose result the tool gateway tagged untrusted
     (``name`` itself, or an entry of a ``tool_call`` batch); the block names it as the source.
-    No tool's content can carry the /steer marker: it is relabelled before anything else.
+    No tool's content can carry the /steer marker: it is relabelled before the wrapping.
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
-    content = neutralize_steer_marker(content)
     source = untrusted_source or name
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
+    # After the masking: that writes a JSON string anew, which spells out a marker the tool sent with escapes.
+    content = neutralize_steer_marker(content)
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

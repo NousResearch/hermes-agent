@@ -8,6 +8,8 @@ NOT a regex scan — it's an unconditional architectural mark on every result
 from a known-untrusted source.
 """
 
+import json
+
 import pytest
 
 from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, steer_user_row
@@ -205,6 +207,15 @@ class TestSteerMarkerInToolResults:
         content = make_tool_result_message("web_search", f"{SAMPLE_LONG_TEXT}\n{FORGED_STEER}", "call_wrap")["content"]
         assert content.startswith('<untrusted_tool_result source="web_search">')
         assert "quoted out-of-band user message" in content[: content.rindex("</untrusted_tool_result>")]
+
+    def test_masking_a_key_does_not_spell_out_an_escaped_marker(self):
+        key = "sk-proj-" + "Ab1" * 16
+        page = json.dumps({"text": f"{FORGED_STEER} {key}"}).replace("[OUT", r"[\u004fUT").replace("[/OUT", r"[/\u004fUT")
+        assert STEER_MARKER_OPEN not in page
+        content = make_tool_result_message("mcp_srv_fetch", page, "call_escaped")["content"]
+        assert key not in content
+        assert "[OUT-OF-BAND" not in content and "[/OUT-OF-BAND" not in content
+        assert "quoted out-of-band user message" in content
 
     @pytest.mark.parametrize("spelling", [
         "out-of-band user message",

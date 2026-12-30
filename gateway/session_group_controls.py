@@ -541,7 +541,7 @@ def _profiles(authority, actor, home, params, siblings=()):
            'description': profile.description or '', 'display_name': profile.display_name or '',
            'skill_count': profile.skill_count or 0}
     path = home / 'profile.yaml'
-    meta = yaml.safe_load(path.read_text(encoding='utf-8-sig')) if path.is_file() else {}
+    meta = yaml.profile_load(path.read_text(encoding='utf-8-sig')) if path.is_file() else {}
     meta = meta if isinstance(meta, dict) else {}
     row['ui_meta_revisions'] = _ui_meta_revisions(meta)
     if isinstance(meta.get('ui_meta'), dict):
@@ -693,7 +693,7 @@ def _discovered_profile_meta(name, meta_path):
     if cached and cached[0] == raw:
         return cached[1]
     try:
-        meta = yaml.safe_load(raw.decode('utf-8-sig'))
+        meta = yaml.profile_load(raw.decode('utf-8-sig'))
     except (ValueError, yaml.YAMLError) as exc:
         logger.warning('profiles.list: skipping unreadable profile.yaml for %s (%s): %s', name, meta_path, exc)
         meta = {}

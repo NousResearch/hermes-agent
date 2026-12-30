@@ -48,11 +48,15 @@ def _get_api_profiles(profile_env, monkeypatch) -> list:
 
 class TestMetaAndValidation:
     def test_round_trip_preserves_other_fields(self, profile_env):
+        # The chat id is unquoted, as older builds wrote it: YAML 1.1 would read it as a float (inf).
+        (profile_env / "profile.yaml").write_text(
+            "ui_meta:\n  hermes-bots:\n    chat: 20260101_123456_1e0987\n", encoding="utf-8")
         write_profile_meta(profile_env, description="ops agent")
         write_profile_meta(profile_env, display_name="小助手")
         meta = read_profile_meta(profile_env)
         assert meta["display_name"] == "小助手"
         assert meta["description"] == "ops agent"
+        assert meta["ui_meta"] == {"hermes-bots": {"chat": "20260101_123456_1e0987"}}
 
     def test_bot_title_read_from_hermes_bots_ui_meta(self, profile_env):
         (profile_env / "profile.yaml").write_text(

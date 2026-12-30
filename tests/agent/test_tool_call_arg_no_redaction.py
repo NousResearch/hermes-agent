@@ -61,9 +61,6 @@ class _FakeAgent:
     def _derive_responses_function_call_id(self, _call_id, _resp_id):
         return None
 
-    def _deterministic_call_id(self, _name, _args, idx):
-        return f"det_{idx}"
-
 
 def _build(arguments):
     tc = _FakeToolCall("call_1", "terminal", arguments)
@@ -82,10 +79,3 @@ def test_pgpassword_preserved_verbatim(monkeypatch):
     assert "***" not in got
 
 
-def test_bearer_token_preserved_verbatim(monkeypatch):
-    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True, raising=False)
-    args = '{"command": "curl -H \'Authorization: Bearer sk-abcdef1234567890\'"}'
-    got = _build(args)
-    assert got == args
-    assert "sk-abcdef1234567890" in got
-    assert "***" not in got

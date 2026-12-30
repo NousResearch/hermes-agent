@@ -1,0 +1,17 @@
+name: chat-fkeys
+repo: https://github.com/HiroKws/chat-fkeys
+sha: eff35033f8b7edd7202d23e4742986cb9d11187c
+title: Chat Function Keys
+description: "Hermes Desktop plugin that switches to a chat by pressing the function key named at the start of its title (F1:, F12:, SF4:, ACF8:; F1–F24, case-insensitive, ASCII or full-width colon). Ctrl+Shift+Alt+F<n> sets the focused chat's designation and Ctrl+Shift+Alt+Delete removes it. Desktop-only: uses the plugin SDK (ctx.addEventListener, host.request, host.openSession, host.requestProfile, host.listPersistedSessions); no agent tools, hooks, middleware, env vars, credentials or third-party network calls. Disclosure — when you press a function key, the plugin reads recent chat titles (up to 200 per agent) from every agent Hermes Desktop is connected to, including remote ones, to find the matching chat. Nothing is sent to a third party. Ctrl+Shift+Alt+F1–F24 and Ctrl+Shift+Alt+Delete rename the chat you are in. A function key that Hermes or your system already uses may still do its usual action as well."
+requires_hermes: ">=1.0.0"
+maintainer: HiroKws
+tier: community
+category: desktop
+version: "1.3.0"
+docs_url: https://github.com/HiroKws/chat-fkeys
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

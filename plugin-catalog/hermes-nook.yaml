@@ -1,0 +1,21 @@
+name: hermes-nook
+repo: https://github.com/Kesuek/hermes-nook
+sha: cac2c9edbb9dabeca44364146b00bdfcc31191b8
+description: "A 3D room inside Hermes Desktop — /meet opens a live meeting with a furnished Three.js room, STT/TTS through Hermes' speech stack, chat transcript, working avatar, saved room layouts and a living mode. Disclosure — Starting a meeting records your microphone and sends the audio to your configured speech-to-text provider, submits the transcripts to your chat as messages, and sends reply text to your configured text-to-speech provider, which may charge. Settings, room layouts and your own avatars are kept in the profile's plugin data; temporary audio files are deleted after use. Speech output can substitute German words even in other languages."
+maintainer: Kesuek
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+version: "0.4.4"
+title: "Hermes Nook"
+screenshots:
+  - https://raw.githubusercontent.com/Kesuek/hermes-nook/cac2c9edbb9dabeca44364146b00bdfcc31191b8/docs/screenshots/hermine.png
+  - https://raw.githubusercontent.com/Kesuek/hermes-nook/cac2c9edbb9dabeca44364146b00bdfcc31191b8/docs/screenshots/hermobot.png
+  - https://raw.githubusercontent.com/Kesuek/hermes-nook/cac2c9edbb9dabeca44364146b00bdfcc31191b8/docs/screenshots/herman-aktenschrank.png
+readme: true
+capabilities:
+  provides_tools:
+    - nook_scene
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

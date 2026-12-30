@@ -49,6 +49,7 @@ def posted(tmp_path_factory):
     ('agent', 'dropped-invalid', [KEPT]),
     ('agent', 'closed-401', [KEPT]),
     ('agent', 'stalled-tool-401', [KEPT]),
+    ('agent', 'window-full', [KEPT]),
     ('agent', 'recovered', [REVIEW]),
     ('agent', 'quoting-401', [f'{QUOTING}\n\n{NEUTRAL}']),
     ('agent', 'plain-401', [NEUTRAL]),
@@ -135,6 +136,9 @@ async def _probe(mode, home):
             frames, done = [_chunk({'content': ''}), _chunk({}, 'stop')], True
         elif scenario == 'answered' or (scenario == 'recovered' and calls > 1):
             frames, done = [*_WORDS, _chunk({}, 'stop')], True
+        elif scenario == 'window-full':
+            full = {'prompt_tokens': 199_990, 'completion_tokens': 10, 'total_tokens': 200_000}
+            frames, done = [*_WORDS, _chunk({}, 'length', usage=full)], True
         elif calls > 1 or scenario == 'plain-401':
             if scenario == 'dropped-invalid':
                 return web.json_response({'id': 'c', 'object': 'chat.completion', 'model': 'stub-model', 'created': 1,
@@ -235,7 +239,7 @@ async def _probe(mode, home):
                 await settled()
             else:
                 names = {'proxy': [*_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty'], 'agent': [
-                    'dropped-401', 'dropped-402', 'dropped-invalid', 'closed-401', 'stalled-tool-401', 'quoting-401',
+                    'dropped-401', 'dropped-402', 'dropped-invalid', 'closed-401', 'stalled-tool-401', 'window-full', 'quoting-401',
                     'plain-401', 'answered', 'recovered', 'log:closed-401']}[mode]
                 for name in names:
                     route, _, scenario = name.rpartition(':')

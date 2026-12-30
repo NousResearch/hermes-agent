@@ -595,8 +595,11 @@ def _finish(request: dict, result_path: Path) -> int:
 
 def main() -> int:
     request_path, result_path = map(Path, sys.argv[1:3])
-    request = json.loads(request_path.read_text(encoding="utf-8-sig"))
-    if request["schema"] != 1:
+    try:
+        request = json.loads(request_path.read_text(encoding="utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid source completion request {request_path}: {exc}") from exc
+    if not isinstance(request, dict) or request.get("schema") != 1:
         raise ValueError("unsupported source completion request")
     # -I -S keeps the checkout off sys.path, so the install-root owner is run from its file.
     root = Path(runpy.run_path(str(Path(__file__).with_name("_startup_fast.py")))["project_root_str"]())

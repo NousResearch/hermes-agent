@@ -72,3 +72,12 @@
   letter-spacing: var(--portal-tracking-display);
   line-height: 1.1;
 }
+
+/* Notices while a right-hand sheet is open: the window's end corner, on top of the sheet's footer. It outranks
+   the shell's own places (redesign/portal-shell.css, portal-floating.css), which rest on the composer. */
+:root[data-sheet-open] .hermes-toast-region.hermes-toast-region {
+  right: 1rem;
+  bottom: calc(var(--toast-floor-height, env(safe-area-inset-bottom, 0px)) + 0.75rem);
+  left: auto;
+  width: min(24rem, calc(100% - 2rem));
+}

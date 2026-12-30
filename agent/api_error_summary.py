@@ -9,7 +9,7 @@ import json
 import re
 from typing import Any, Dict, Optional
 
-from agent.redact import redact_sensitive_text
+from agent.redact import mask_secret, redact_sensitive_text
 from agent.redaction.cut import hidden_head
 from agent.retry_utils import _status_of, unwrap_error_list
 
@@ -346,9 +346,7 @@ class ApiErrorSummaryMixin:
             return f"<{credential_source(key) or ENTRA_ID}-bearer>"
         if not key:
             return None
-        if len(key) <= 12:
-            return "***"
-        return f"{key[:8]}...{key[-4:]}"
+        return mask_secret(key)
 
     def _clean_error_message(self, error_msg: str) -> str:
         """Clean up error messages for user display, removing HTML content and truncating."""

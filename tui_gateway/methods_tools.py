@@ -1262,7 +1262,7 @@ def _(rid, params: dict) -> dict:
     cfg = _load_cfg()
     get_secret = _tools_mod("agent.secret_scope").get_secret
     api_key = get_secret("HERMES_API_KEY", "") or cfg.get("api_key", "")
-    masked = f"****{api_key[-4:]}" if len(api_key) > 4 else "(not set)"
+    masked = f"****{api_key[-4:]}" if len(api_key) >= 12 else "****" if api_key else "(not set)"
     base_url = get_secret("HERMES_BASE_URL", "") or cfg.get("base_url", "")
     sections = [
         {"title": "Model", "rows": [

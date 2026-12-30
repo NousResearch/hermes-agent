@@ -247,7 +247,8 @@ def _step_verify_token() -> str:
     verify_token = get_env_value("WHATSAPP_CLOUD_VERIFY_TOKEN") or None
     regen = "y"
     if verify_token:
-        print(f"  An existing verify token is already set ({verify_token[:8]}...).")
+        from agent.redact import mask_secret
+        print(f"  An existing verify token is already set ({mask_secret(verify_token)}).")
         try:
             regen = input("  Generate a new one? [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):

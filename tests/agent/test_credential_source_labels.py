@@ -107,7 +107,7 @@ def test_key_banner_labels_a_callable_key_by_its_source(capsys, monkeypatch, bui
 
 
 def test_string_keys_keep_the_masked_form(capsys):
-    assert _banner(capsys, "sk-live-abcdefghijklmnop3456").strip() == "🔑 Using API key: sk-live-...3456"
+    assert _banner(capsys, "sk-live-abcdefghijklmnop3456").strip() == "🔑 Using API key: sk-l...3456"
 
 
 def _anthropic_401_help(monkeypatch, key) -> str:

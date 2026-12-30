@@ -62,6 +62,18 @@ def credential_label(key: Any) -> Optional[str]:
     return t(SOURCE_LABEL_KEYS.get(credential_source(key) or "", UNKNOWN_LABEL_KEY))
 
 
+def key_banner(key: Any, label: str, warn_missing: bool = False) -> Optional[str]:
+    """Masked credential line. A callable ``key`` (Entra ID, Vertex OAuth, key_cmd, ...) is labelled
+    by its tagged source and never invoked. Keys ≤ 12 chars (incl. "dummy-key") are not shown."""
+    if source_label := credential_label(key):
+        return f"🔑 Using credentials: {source_label}"
+    if isinstance(key, str) and len(key) > 12:
+        from agent.redact import mask_secret
+
+        return f"🔑 Using {label}: {mask_secret(key)}"
+    return "⚠️  Warning: API key appears invalid or missing" if warn_missing else None
+
+
 def anthropic_auth_method_lines(key: Any) -> list[str]:
     """How a rejected Anthropic key was obtained, and the first thing to check, for the 401 help."""
     source = credential_source(key)
@@ -76,7 +88,13 @@ def anthropic_auth_method_lines(key: Any) -> list[str]:
         check = ["   Run the configured `key_cmd` manually and verify the token it prints."] if source == KEY_CMD else []
         return [f"   Auth method: {label}", *check]
     from agent.anthropic_credentials import _is_oauth_token
+    from agent.redact import mask_secret
 
     method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
-    shown = f"   Token prefix: {key[:12]}..." if isinstance(key, str) and len(key) > 12 else "   Token: (empty or short)"
+    if not isinstance(key, str) or len(key) <= 12:
+        shown = "   Token: (empty or short)"
+    elif key.startswith("sk-ant-"):  # the first 12 characters only name the kind of token: ``sk-ant-api03``
+        shown = f"   Token prefix: {key[:12]}..."
+    else:
+        shown = f"   Token: {mask_secret(key)}"
     return [f"   Auth method: {method}", shown]

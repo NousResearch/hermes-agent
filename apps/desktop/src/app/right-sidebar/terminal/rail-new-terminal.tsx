@@ -70,14 +70,14 @@ export function NewTerminalButton({ className, horizontal = false }: { className
   const tipped = (trigger: ReactNode) => (
     <Tip
       label={<TipHintLabel hint={newHint && formatCombo(newHint)} text={t.rightSidebar.terminalNew} />}
-      placement={horizontal ? "toolbar" : "right-rail"}
+      placement={horizontal ? 'toolbar' : 'right-rail'}
     >
       {trigger}
     </Tip>
   )
 
   if (!choices.length) {
-    return <li className={cn("flex justify-center", horizontal ? "shrink-0" : "w-full")}>{tipped(button)}</li>
+    return <li className={cn('flex justify-center', horizontal ? 'shrink-0' : 'w-full')}>{tipped(button)}</li>
   }
 
   const items = (Item: typeof ContextMenuItem | typeof DropdownMenuItem): ReactNode =>
@@ -89,7 +89,7 @@ export function NewTerminalButton({ className, horizontal = false }: { className
     ))
 
   return (
-    <li className={cn("flex items-center", horizontal ? "shrink-0" : "w-full flex-col")}>
+    <li className={cn('flex items-center', horizontal ? 'shrink-0' : 'w-full flex-col')}>
       <ContextMenu>
         {tipped(<ContextMenuTrigger asChild>{button}</ContextMenuTrigger>)}
         <ContextMenuContent>
@@ -98,7 +98,7 @@ export function NewTerminalButton({ className, horizontal = false }: { className
         </ContextMenuContent>
       </ContextMenu>
       <DropdownMenu>
-        <Tip label={t.rightSidebar.terminalNewOn} placement={horizontal ? "toolbar" : "right-rail"}>
+        <Tip label={t.rightSidebar.terminalNewOn} placement={horizontal ? 'toolbar' : 'right-rail'}>
           <DropdownMenuTrigger asChild>
             <button
               aria-label={t.rightSidebar.terminalNewOn}
@@ -110,7 +110,7 @@ export function NewTerminalButton({ className, horizontal = false }: { className
             </button>
           </DropdownMenuTrigger>
         </Tip>
-        <DropdownMenuContent align="start" side={horizontal ? "bottom" : "left"}>
+        <DropdownMenuContent align="start" side={horizontal ? 'bottom' : 'left'}>
           <DropdownMenuLabel>{t.rightSidebar.terminalNewOn}</DropdownMenuLabel>
           {items(DropdownMenuItem)}
         </DropdownMenuContent>

@@ -994,12 +994,15 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       }
 
       if (ctrlC === 'interrupt' && live.sid) {
-        return turnController.interruptTurn({
-          appendMessage: actions.appendMessage,
-          gw: gateway.gw,
-          sid: live.sid,
-          sys: actions.sys
-        }, { userStop: true })
+        return turnController.interruptTurn(
+          {
+            appendMessage: actions.appendMessage,
+            gw: gateway.gw,
+            sid: live.sid,
+            sys: actions.sys
+          },
+          { userStop: true }
+        )
       }
 
       // An armed edit whose text was erased: this press cancels it and never exits.

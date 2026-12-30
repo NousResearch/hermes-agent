@@ -703,6 +703,21 @@
     flex-wrap: nowrap;
   }
 
+  /* Let the row reserve room for the overflow menu on phone-width pages. */
+  .library-stage .portal-page-tabs {
+    max-width: 100%;
+    gap: 0.5rem;
+  }
+
+  .library-stage .portal-page-tabs-list {
+    gap: 0.5rem;
+  }
+
+  .library-stage .library-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(9rem, 100%), 1fr));
+    gap: 0.625rem;
+  }
+
   .library-search {
     width: auto;
     min-width: 0;

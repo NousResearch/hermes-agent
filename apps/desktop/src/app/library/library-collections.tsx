@@ -144,6 +144,48 @@ export function ImageGrid({ chats, items, onOpen }: ImageGridProps) {
   )
 }
 
+export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
+  return (
+    <div className="library-grid">
+      {items.map(item => {
+        const chat = chatOfItem(chats, item)
+        if (item.kind === 'image') {
+          return <ImageCard chat={chat} item={item} key={item.id} onOpen={onOpen} />
+        }
+        const card = (
+          <>
+            <span className="library-card-thumb flex flex-col items-center justify-center gap-2 rounded-(--portal-radius-floating) bg-(--portal-surface-control) text-muted-foreground">
+              <PixelIcon className="size-8" name={item.kind === 'link' ? 'external-link' : 'file'} />
+              <span className="library-tag">{itemTypeTag(item)}</span>
+            </span>
+            <span className="library-card-meta">
+              <span className="library-card-name">{item.kind === 'link' ? <LinkName item={item} /> : item.label}</span>
+              <span className="library-card-sub">
+                {chat?.title ?? item.sessionTitle} · {formatItemTime(item.timestamp)}
+              </span>
+            </span>
+          </>
+        )
+        return item.kind === 'link' ? (
+          <ExternalLink className="library-card" href={item.href} key={item.id} title={item.value}>
+            {card}
+          </ExternalLink>
+        ) : (
+          <button
+            className="library-card"
+            data-library-id={item.id}
+            key={item.id}
+            onClick={() => onOpen(item)}
+            type="button"
+          >
+            {card}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 function LinkName({ item }: { item: ArtifactRecord }) {
   const title = useLinkTitle(item.href)
 

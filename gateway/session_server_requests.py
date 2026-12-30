@@ -155,16 +155,17 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
         else:
             pending.answered_by = transport
             pending.outcome = "declined" if "error" in frame else "answered"
+        # Leaving ``_open`` and storing the result are one step: a wait that ends in between sees the
+        # request settled and must find its outcome and result both final, never ``(None, answered)``.
         _open.pop(frame["id"], None)
-        locked = dict(pending.locked) if pending.qids is not None else None
-    result = frame.get("result") if "error" not in frame else None
-    pending.error = frame.get("error") if isinstance(frame.get("error"), dict) else None
-    if locked is not None:
-        # One rule with main's sidecar registry: the frame's answers over the locks, or a cancel-all.
-        result = settle_batch(locked, result)
-    value = result.get("value") if isinstance(result, dict) else ""
-    pending.value = value if isinstance(value, str) else ""
-    pending.result = result if isinstance(result, dict) else None
+        result = frame.get("result") if "error" not in frame else None
+        pending.error = frame.get("error") if isinstance(frame.get("error"), dict) else None
+        if pending.qids is not None:
+            # One rule with main's sidecar registry: the frame's answers over the locks, or a cancel-all.
+            result = settle_batch(pending.locked, result)
+        value = result.get("value") if isinstance(result, dict) else ""
+        pending.value = value if isinstance(value, str) else ""
+        pending.result = result if isinstance(result, dict) else None
     if answered is not None and pending.replay and "error" not in frame:
         try:
             answered(pending.session_id)

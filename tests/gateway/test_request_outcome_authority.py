@@ -98,6 +98,27 @@ def test_no_viewer_is_undelivered():
     assert ask_viewer_result(_stream(), "s1", "setup_beat", {}, timeout=10) == (None, "undelivered")
 
 
+def test_an_answer_landing_as_the_wait_ends_keeps_its_result(monkeypatch):
+    """Red before: ``resolve`` closed the request and set ``answered`` under the lock but stored the
+    result after releasing it, so a wait ending in that gap returned ``(None, "answered")`` and the
+    user's reply was dropped. The settle is held open until the stopped wait has had its chance."""
+    peer = _Peer()
+    stop = threading.Event()
+    real_settle = session_server_requests.settle_batch
+    state = {}
+
+    def settle_while_the_wait_ends(locked, frame_result=None, **kw):
+        stop.set()  # the turn is stopped right as the answer lands
+        state["worker"].join(1.0)  # unfixed: the wait returns in here; fixed: it waits on the lock
+        return real_settle(locked, frame_result, **kw)
+
+    monkeypatch.setattr(session_server_requests, "settle_batch", settle_while_the_wait_ends)
+    worker, out = _ask_on_thread(_stream(peer), "clarify", timeout=10, qids=["q0"], cancelled=stop.is_set)
+    state["worker"] = worker
+    assert resolve({"id": _asked(peer, "clarify")["id"], "result": {"answers": {"q0": "blue"}}})
+    assert _settle(worker, out) == ({"answers": {"q0": "blue"}, "outcome": "submitted"}, "answered")
+
+
 def test_every_recipient_declining_is_undelivered():
     peer = _Peer()
     worker, out = _ask_on_thread(_stream(peer), "preview.read", timeout=10, replay=False)

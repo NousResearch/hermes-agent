@@ -30,8 +30,9 @@ def redact_json_text(text: str, redact: Callable[[str], str]) -> str | None:
 
     if not text.lstrip()[:1] in ("{", "["):
         return None
-    # A registered value (vault, secret source) can be a number or a whole JSON document: look before it is taken apart.
-    text = _redact_exact_values(text)
+    # Before the document is taken apart: a registered value (vault, secret source) can be a number or a JSON document
+    # of its own, and a key block can have one string per line.
+    text = _redact_private_key_blocks(_redact_exact_values(text))
     try:
         json.loads(text)
     except (ValueError, RecursionError):
@@ -72,6 +73,5 @@ def redact_json_text(text: str, redact: Callable[[str], str]) -> str | None:
     def key_is_secret(key: str) -> bool:
         return folded.contains(key, FIELD_KEY_LITERALS + COOKIE_LITERALS) and by_key(quote(key), _OPAQUE) != _OPAQUE
 
-    # What one string cannot show: an option and its value as two items of a list (``["--token", "…"]``), and a key
-    # block with one item per line.
-    return _redact_private_key_blocks(redact_argv_secrets(_FIELD_RE.sub(field, text), folded))
+    # One string cannot show an option and its value as two items of a list (``["--token", "…"]``).
+    return redact_argv_secrets(_FIELD_RE.sub(field, text), folded, in_json=True)

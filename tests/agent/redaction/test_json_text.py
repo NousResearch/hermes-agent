@@ -55,6 +55,15 @@ def test_a_python_list_inside_a_string_leaves_the_document_valid(content):
     assert out["content"].count("'") == content.count("'")
 
 
+@pytest.mark.parametrize("line", ["    '--token',", "'docker', 'login', '-p',"])
+def test_the_boundary_between_two_strings_is_no_list_item(line):
+    from agent.redact import redact_sensitive_text
+
+    text = json.dumps({"lines": ["cmd = [", line, "    value,", "]"]}, separators=(",", ":"))
+    assert _redacted(text) == text
+    json.loads(redact_sensitive_text(text))
+
+
 def test_a_list_item_masked_inside_an_escape_pair_leaves_the_document_valid():
     value = 'ab"cd' + SECRETS[0] + '\\"x\\'
     out = json.loads(_redacted(json.dumps({"argv": ["--token", value, "--x"]})))
@@ -77,6 +86,7 @@ def test_an_option_and_its_value_in_a_list_stay_a_valid_list():
 def test_a_key_block_with_one_item_per_line_is_masked():
     block = ["-----BEGIN RSA " + "PRIVATE KEY-----", "MIIEow" + SECRETS[0] * 3, "-----END RSA " + "PRIVATE KEY-----"]
     assert json.loads(_redacted(json.dumps({"lines": block, "n": 1})))["n"] == 1
+    block[0] = 'PRIVATE_KEY="' + block[0]
     for document in ({"lines": block}, {"head": block[:2], "tail": block[2:]}):
         assert SECRETS[0] not in _redacted(json.dumps(document))
 

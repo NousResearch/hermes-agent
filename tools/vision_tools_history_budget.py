@@ -19,6 +19,7 @@ from typing import Any, Generator, Optional
 
 from agent.compaction.context_compressor import _image_payload
 from agent.image_replay import native_image_handles, shorten_attachment_notes
+from tools.image_source import _PDF_PAGE_RE
 from tools.registry import tool_error
 
 # 256 KB keeps a 1568px screenshot cheap enough to ride the session (#92699); the clamp keeps one
@@ -75,14 +76,17 @@ def resolve_repeat_cap() -> int:
 
 def _image_key(image_url: str) -> str:
     """Stable identity for an image source: local paths resolve (symlinks, ``~``, ``file://``),
-    URLs drop their fragment, data URLs hash. Region crops are NOT part of the key — the incident
-    loop alternated full loads and crops of the same files, and both re-embed the image."""
+    URLs drop their fragment except a PDF ``#page=N`` (each page renders a different image), data
+    URLs hash. Region crops are NOT part of the key — the incident loop alternated full loads and
+    crops of the same files, and both re-embed the image."""
     if image_url.startswith("data:"):
         return "data:" + hashlib.sha256(image_url.encode("utf-8", "ignore")).hexdigest()[:32]
+    page = _PDF_PAGE_RE.search(image_url)
+    page_part = f"#page={int(page.group(1))}" if page and int(page.group(1)) > 1 else ""
     stripped = image_url.split("#", 1)[0].removeprefix("file://")
     if "://" in stripped:
-        return "url:" + stripped
-    return "file:" + str(Path(os.path.expanduser(stripped)).resolve())
+        return "url:" + stripped + page_part
+    return "file:" + str(Path(os.path.expanduser(stripped)).resolve()) + page_part
 
 
 def _count_key(image_url: str) -> tuple[str, str]:

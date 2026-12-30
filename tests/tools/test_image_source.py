@@ -716,7 +716,6 @@ class TestHeicDetection:
         assert "AV1" in err or "Pillow" in err
 
 
-
 def _blank_pdf() -> bytes:
     """A minimal valid 2-page PDF: page 1 is 72x72 pt, page 2 is 144x72 pt (xref offsets computed)."""
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
@@ -752,3 +751,23 @@ async def test_pdf_source_renders_the_requested_page(tmp_path, monkeypatch, data
         return
     res = await isrc.resolve_image_source(src + suffix, isrc.ResolveContext())
     assert res.mime == "image/png" and struct.unpack(">I", res.data[16:20])[0] == width
+
+
+@pytest.mark.parametrize("data_url", [False, True])
+@pytest.mark.asyncio
+async def test_page_fragment_selects_the_rendered_page_without_poppler(tmp_path, monkeypatch, data_url):
+    """The fragment is stripped and picks the page, and page 0 is refused before rendering.
+    ``_render_pdf_page`` is replaced, so this runs on CI runners that have no ``pdftoppm``."""
+    isrc = _reload(monkeypatch, tmp_path / "hermes")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    pdf, rendered = tmp_path / "doc.pdf", []
+    pdf.write_bytes(_blank_pdf())
+    monkeypatch.setattr(isrc, "_render_pdf_page", lambda resolved, page, src: rendered.append(page) or resolved)
+    src = "data:application/pdf;base64," + base64.b64encode(pdf.read_bytes()).decode() if data_url else str(pdf)
+    for suffix in ("", "#page=1", "#page=2"):
+        res = await isrc.resolve_image_source(src + suffix, isrc.ResolveContext())
+        assert res.data == pdf.read_bytes()
+    assert rendered == [1, 1, 2]
+    with pytest.raises(isrc.NotAnImage, match="page 0"):
+        await isrc.resolve_image_source(src + "#page=0", isrc.ResolveContext())
+    assert rendered == [1, 1, 2]

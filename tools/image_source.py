@@ -13,6 +13,7 @@ import asyncio
 import base64
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -75,15 +76,18 @@ async def resolve_image_source(
         raise SourceNotFound("image_url is required", src=str(src))
     s = src.strip()
     m = _PDF_PAGE_RE.search(s) if "image" in permitted else None
-    resolved = await _resolve_source(s[:m.start()] if m else s, ctx, permitted)
+    resolved = await _resolve_source(s[:m.start()] if m else s, ctx, permitted, max_host_bytes)
     if resolved.mime == "application/pdf":
+        if m and int(m.group(1)) < 1:
+            raise NotAnImage("PDF page 0 does not exist; pages start at #page=1", src=s, origin=resolved.origin)
         return await asyncio.to_thread(_render_pdf_page, resolved, int(m.group(1)) if m else 1, s)
     if m:
         raise NotAnImage("#page= applies only to PDF sources", src=s, origin=resolved.origin)
     return resolved
 
 
-async def _resolve_source(s: str, ctx: ResolveContext, permitted: tuple) -> ResolvedImage:
+async def _resolve_source(
+    s: str, ctx: ResolveContext, permitted: tuple, max_host_bytes: Optional[int]) -> ResolvedImage:
     if s.startswith("data:"):
         data, mime = _resolve_data_url(s, max_host_bytes or _MAX_INGEST_BYTES)
         return _finalize(data, mime, "data", s, permitted)
@@ -470,7 +474,6 @@ async def resolve_local_source_to_data_url(
 
 def _render_pdf_page(pdf: ResolvedImage, page: int, src: str) -> ResolvedImage:
     """Rasterize one 1-based PDF page to PNG with ``pdftoppm`` (bytes in on stdin, PNG out on stdout)."""
-    import subprocess
     cmd = ["pdftoppm", "-png", "-r", f"{_pdf_page_dpi(pdf.data, page):.1f}",
            "-singlefile", "-f", str(page), "-l", str(page), "-"]
     try:
@@ -488,7 +491,6 @@ def _render_pdf_page(pdf: ResolvedImage, page: int, src: str) -> ResolvedImage:
 
 def _pdf_page_dpi(data: bytes, page: int) -> float:
     """150 DPI, lowered so the page's longer side stays within ``_PDF_RENDER_MAX_PX`` (pdfinfo)."""
-    import subprocess
     try:
         info = subprocess.run(["pdfinfo", "-f", str(page), "-l", str(page), "-"], input=data,
                               capture_output=True, timeout=_PDF_RENDER_TIMEOUT, check=False)

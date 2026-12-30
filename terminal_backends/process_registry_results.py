@@ -126,7 +126,7 @@ def completion_handoff(session) -> dict:
 
 
 def _result_directory(record: str):
-    """Where the profile *record* names keeps its receipts; None once its home is gone."""
+    """Where the profile *record* names keeps its receipts; None once it is gone."""
     home = record_directory(record)
     return home and home / "logs" / "process-results"
 
@@ -172,7 +172,7 @@ def save_completed_result(session) -> None:
         record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
         directory = _result_directory(getattr(session, "owner_home", ""))
         if directory is None:  # never into another profile's logs
-            logger.warning("Completed process result %s not retained: its profile's home is gone", session.id)
+            logger.warning("Completed process result %s not retained: its profile is gone", session.id)
             return
         try:
             assert_named_profile_home_live(directory)

@@ -60,12 +60,19 @@ def unpin_conversation_home(token: Token) -> None:
 
 
 def record_directory(record: str) -> Path | None:
-    """The home ``record`` names, where that profile's files go; None once the directory is gone or
-    another one has its name. The active home when nothing was recorded."""
+    """The home of the profile ``record`` names, where its files go, also under a new name; None once it is
+    gone. The active home when nothing was recorded."""
     directory, _, home = record.partition("|")
     if not home:
         return get_hermes_home()
-    return Path(home) if not directory or _same_inode(directory, _directory_id(home)) else None
+    if not directory or _same_inode(directory, _directory_id(home)):
+        return Path(home)
+    profiles = Path(home).parent  # a rename stays in it; the default home has no such folder around it
+    try:
+        return next((found for found in profiles.iterdir() if _directory_id(str(found)) == directory), None) \
+            if profiles.name == "profiles" else None
+    except OSError:
+        return None
 
 
 def started_in_this_profile(session: Any) -> bool:

@@ -515,8 +515,8 @@ def test_saved_result_stays_with_the_profile_that_started_the_process(reg, monke
 
 
 @pytest.mark.parametrize("old_name_reused", [False, True])
-def test_result_of_a_renamed_profile_is_not_saved_in_another_ones_logs(reg, monkeypatch, two_profiles,
-                                                                       old_name_reused):
+def test_result_of_a_renamed_profile_is_saved_under_its_new_name_only(reg, monkeypatch, two_profiles,
+                                                                      old_name_reused):
     from gateway.session_context import scoped_current_session_id
 
     with two_profiles("alice") as alice, scoped_current_session_id("main"):
@@ -531,6 +531,8 @@ def test_result_of_a_renamed_profile_is_not_saved_in_another_ones_logs(reg, monk
         with two_profiles(name) as home:
             assert not list(home.glob("logs/process-results/*"))
             assert _reread(monkeypatch, sess.id) == ("not_found", [])
+    with two_profiles("renamed"):
+        assert _reread(monkeypatch, sess.id) == ("exited", [sess.id])
 
 
 def test_saving_a_result_from_another_profile_prunes_where_it_wrote(reg, monkeypatch, two_profiles):

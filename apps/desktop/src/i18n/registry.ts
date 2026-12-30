@@ -342,6 +342,20 @@ export function loadLocaleCopy(locale: Locale, shell: ShellWording = currentShel
   return isBundledLocale(locale) ? (pendingRepaints.get(locale) ?? null) : null
 }
 
+/** Download `locale`'s copy before anything renders in it. No repaint: the provider that switches to
+ *  the locale finds the chunks in memory, or joins the same download. */
+export function warmLocaleCopy(locale: Locale): void {
+  if (!isBundledLocale(locale)) {
+    return
+  }
+
+  void loadBundledCatalog(locale)
+
+  if (currentShellWording() === 'redesign') {
+    void loadRedesignOverlay(locale)
+  }
+}
+
 /** Ask again for chunks whose imports gave up. An explicit locale pick or a shell switch is the user
  *  saying "I want this wording now", and a gateway reconnect means the Webapp's chunk server is
  *  back — a transient failure must not keep the window in English for the life of the window. The

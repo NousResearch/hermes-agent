@@ -39,7 +39,10 @@ import { installTitlebarBandProperty } from './app/shell/use-touch-titlebar'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
+import { bootLanguage } from './i18n/boot-language'
+import { normalizeLocale } from './i18n/languages'
 import { ProfileI18nProvider as I18nProvider } from './i18n/profile-provider'
+import { warmLocaleCopy } from './i18n/registry'
 import { installBootFrame } from './lib/boot-frame'
 import { installClipboardShim } from './lib/clipboard'
 import { listenForCloudSignIn } from './lib/cloud-signin'
@@ -155,6 +158,8 @@ if (winParam === 'overlay') {
   startTerminalFontPrewarm()
   scheduleTerminalWorkspacePreload()
   reopenLastChatBeforeRender()
+  // Webapp: the saved language's files download while the app connects, not after.
+  void bootLanguage()?.then(saved => warmLocaleCopy(normalizeLocale(saved)))
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

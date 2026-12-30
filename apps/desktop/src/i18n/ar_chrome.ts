@@ -112,6 +112,7 @@ export const arChrome = {
       'view.closeTab': 'إغلاق علامة التبويب',
       'view.reopenTab': 'إعادة فتح علامة التبويب المغلقة',
       'view.selectionToComposer': 'إرسال التحديد إلى المحرّر',
+      'view.editPreview': 'تحرير الملف في المعاينة',
       'view.terminalCopy': 'نسخ تحديد الطرفية',
       'view.terminalPaste': 'لصق في الطرفية',
       'view.flipPanes': 'تبديل جانبي الشريط الجانبي',

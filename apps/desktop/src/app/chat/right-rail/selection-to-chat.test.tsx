@@ -168,13 +168,16 @@ it('sends to the chat that owns the preview, not to the one last typed in', asyn
     onComposerFocusRequest(detail => void got.push(`focus ${detail.target}`))
   )
 
-  const { container } = render(
-    <>
-      {chats.map(id => (
-        <div data-composer-surface-id={id} data-composer-target={`tile:${id}`} key={id} />
-      ))}
-      <LocalFilePreview reloadKey={0} tabId="file:ref" target={target} />
-    </>
+  // Loaded and listening for the shortcut before anything is pressed: the Edit button shows a moment earlier.
+  const { container } = await act(async () =>
+    render(
+      <>
+        {chats.map(id => (
+          <div data-composer-surface-id={id} data-composer-target={`tile:${id}`} key={id} />
+        ))}
+        <LocalFilePreview reloadKey={0} tabId="file:ref" target={target} />
+      </>
+    )
   )
 
   await screen.findByRole('button', { name: 'Edit' })

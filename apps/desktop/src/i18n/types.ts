@@ -55,13 +55,14 @@ import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
 import type { VersionHistoryTranslations } from './types_version_history'
 
-/** The locales compiled into the app (`TRANSLATIONS`). */
+/** The locales whose catalogs the app bundles: English in the boot graph, the
+ *  rest code-split behind `loadBundledCatalog` (`./catalog`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
 
 /** Any language id the app can render: a bundled locale, or one a plugin /
  *  the backend registered at runtime (`registerAppLocale`). Lowercase
  *  BCP-47-ish (`pl`, `pt-br`). Resolve strings through the registry, never
- *  by indexing `TRANSLATIONS` directly. */
+ *  by indexing a bundled catalog directly. */
 export type Locale = string
 
 /** One error-card entry: a short title and one plain sentence. Either may

@@ -94,6 +94,15 @@ def _raw_api_key(entry: Mapping[str, Any]) -> Optional[str]:
     return str(value).strip() or None if value else None
 
 
+def _is_valid_fallback_mapping(entry: Any) -> bool:
+    """True when *entry* is a mapping with non-empty ``provider`` and ``model``."""
+    return (
+        isinstance(entry, dict)
+        and bool(str(entry.get("provider") or "").strip())
+        and bool(str(entry.get("model") or "").strip())
+    )
+
+
 def _redact_fallback_entry(entry: Any, route_name: str, index: int, raw_entry: Any = None) -> Any:
     if not isinstance(entry, dict):
         return entry
@@ -133,9 +142,10 @@ def _redacted_options(options: Any, raw_options: Any = None) -> list[dict[str, A
                 for fb_idx, item in enumerate(fallbacks)
             ]
         elif isinstance(fallbacks, dict):
-            row["fallback_providers"] = _redact_fallback_entry(
+            redacted = _redact_fallback_entry(
                 fallbacks, route_name, 0, raw_fallbacks if isinstance(raw_fallbacks, dict) else None,
             )
+            row["fallback_providers"] = [redacted] if _is_valid_fallback_mapping(fallbacks) else redacted
         out.append(row)
     return out
 
@@ -344,6 +354,9 @@ def _restore_fallback_providers(
         else:
             row.pop("api_key", None)
             raw_fb = unkeyed_raw.pop(token_str, None)
+            if (raw_fb is None and not has_token and isinstance(raw_fallbacks, dict)
+                    and len(submitted) == 1 and len(unkeyed_raw) == 1):
+                _, raw_fb = unkeyed_raw.popitem()
             if raw_fb is not None:
                 _restore_fallback_env_refs(row, raw_fb, _expand_env_vars(raw_fb))
         result.append(row)
@@ -424,6 +437,28 @@ def _preserve_route_fields(
             row[field] = value
 
 
+def _clean_fallback_providers(
+    label: str, submitted: Any, source_raw: Mapping[str, Any], source_eff: Mapping[str, Any],
+) -> Any:
+    """Restore keys/templates on submitted fallbacks and preserve an untouched stored single-mapping shape."""
+    source_raw_fb = source_raw.get("fallback_providers")
+    if isinstance(submitted, dict):
+        if not submitted:
+            return {} if source_raw_fb == {} else _MISSING
+        items: list[Any] = [submitted]
+    elif isinstance(submitted, list):
+        items = submitted
+    else:
+        return _MISSING
+    restored = _restore_fallback_providers(
+        label, items, source_raw_fb, source_eff.get("fallback_providers"),
+        _text(source_eff, "name") or _text(source_raw, "name"),
+    )
+    if isinstance(source_raw_fb, dict) and len(restored) == 1 and restored[0] == source_raw_fb:
+        return restored[0]
+    return restored
+
+
 def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, dict]],
                         declared: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
@@ -471,11 +506,9 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, tuple[dict, d
     effective_name = _expand_env_vars(row["name"]).strip()
     source_raw, source_eff = stored.get(_text(entry, "original_name")) or stored.get(effective_name) or ({}, {})
     _preserve_route_fields(row, entry, source_raw, source_eff, set(ROUTE_KEYS))
-    if isinstance(entry.get("fallback_providers"), list):
-        row["fallback_providers"] = _restore_fallback_providers(
-            label, entry["fallback_providers"], source_raw.get("fallback_providers"),
-            source_eff.get("fallback_providers"), _text(source_eff, "name") or _text(source_raw, "name"),
-        )
+    cleaned_fb = _clean_fallback_providers(label, entry.get("fallback_providers"), source_raw, source_eff)
+    if cleaned_fb is not _MISSING:
+        row["fallback_providers"] = cleaned_fb
     key = entry.get("api_key")
     if is_redacted_credential_preview(key):
         # The renderer only ever saw a preview: keep the stored key of the route it came from.

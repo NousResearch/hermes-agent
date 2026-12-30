@@ -870,3 +870,197 @@ def test_managed_full_model_map_override_is_masked_from_raw_templates_and_never_
         assert "backends" not in _delegation(work)
     finally:
         managed_scope.invalidate_managed_cache()
+
+
+def test_single_mapping_fallback_normalizes_on_read_preserves_shape_on_untouched_save_and_handles_edits(
+    client, homes, monkeypatch,
+):
+    """A hand-written single-mapping ``fallback_providers`` normalizes to one list row on GET, keeps its
+    original mapping shape and raw ``${VAR}`` templates/extra keys on untouched saves, preserves keys and
+    templates on partial edits, saves ``[]`` when cleared, and leaves absent routes absent."""
+    from hermes_cli.web_routers._common import is_redacted_credential_preview
+
+    _root, work = homes
+    fb_secret = "synthetic-f7-mapping-secret-5050"
+    (work / ".env").write_text(
+        f"F7_FB_PROVIDER=custom\nF7_FB_URL=https://f7.example/v1\nF7_FB_KEY={fb_secret}\n"
+        "F7_LOCAL_URL=https://local-f7.example/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("F7_FB_PROVIDER", "custom")
+    monkeypatch.setenv("F7_FB_URL", "https://f7.example/v1")
+    monkeypatch.setenv("F7_FB_KEY", fb_secret)
+    monkeypatch.setenv("F7_LOCAL_URL", "https://local-f7.example/v1")
+
+    keyed_mapping = {
+        "provider": "${F7_FB_PROVIDER}",
+        "model": "m-fb-1",
+        "base_url": "${F7_FB_URL}",
+        "api_key": "${F7_FB_KEY}",
+        "transport": "responses",
+    }
+    unkeyed_mapping = {
+        "provider": "local",
+        "model": "m-local-1",
+        "base_url": "${F7_LOCAL_URL}",
+        "extra_note": "keep-me",
+    }
+    _write_work_routes(work, [
+        {
+            "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+            "fallback_providers": keyed_mapping,
+        },
+        {
+            "name": "local_route", "description": "Local", "provider": "openrouter", "model": "m-main",
+            "fallback_providers": unkeyed_mapping,
+        },
+        {"name": "plain", "description": "Plain", "provider": "anthropic", "model": "m-plain"},
+    ], default="fast")
+
+    # 1) GET normalizes valid single mappings to 1-element lists, redacts keys, keeps extra fields & absence.
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]
+    for forbidden in (fb_secret, "${F7_FB_KEY}"):
+        assert forbidden not in str(shown)
+    shown_fast, shown_local, shown_plain = shown["options"]
+    assert isinstance(shown_fast["fallback_providers"], list) and len(shown_fast["fallback_providers"]) == 1
+    assert shown_fast["fallback_providers"][0]["provider"] == "custom"
+    assert shown_fast["fallback_providers"][0]["model"] == "m-fb-1"
+    assert shown_fast["fallback_providers"][0]["base_url"] == "https://f7.example/v1"
+    assert shown_fast["fallback_providers"][0]["transport"] == "responses"
+    assert is_redacted_credential_preview(shown_fast["fallback_providers"][0]["api_key"])
+    assert isinstance(shown_local["fallback_providers"], list) and len(shown_local["fallback_providers"]) == 1
+    assert shown_local["fallback_providers"][0]["base_url"] == "https://local-f7.example/v1"
+    assert shown_local["fallback_providers"][0]["extra_note"] == "keep-me"
+    assert "fallback_providers" not in shown_plain
+
+    # 2) Untouched save (unrelated description edit + rename) preserves original single-mapping dict shape.
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {**shown_fast, "name": "speedy", "original_name": "fast", "description": "Quick v2"},
+            {**shown_local, "original_name": "local_route", "description": "Local v2"},
+            {**shown_plain, "original_name": "plain"},
+        ],
+        "default": "speedy",
+    })
+    assert resp.status_code == 200, resp.text
+    for forbidden in (fb_secret, "${F7_FB_KEY}"):
+        assert forbidden not in resp.text
+    stored_opts = _delegation(work)["backends"]["model_map"]["options"]
+    assert stored_opts[0]["fallback_providers"] == keyed_mapping
+    assert stored_opts[1]["fallback_providers"] == unkeyed_mapping
+    assert "fallback_providers" not in stored_opts[2]
+
+    # 3) Partial edit on the fallback row (model change) keeps key, templates and extra fields in list form.
+    cached_fast, cached_local, cached_plain = resp.json()["model_map"]["options"]
+    resp2 = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {
+                **cached_fast, "original_name": "speedy",
+                "fallback_providers": [{**cached_fast["fallback_providers"][0], "model": "m-fb-2"}],
+            },
+            {
+                **cached_local, "original_name": "local_route",
+                "fallback_providers": [{**cached_local["fallback_providers"][0], "model": "m-local-2"}],
+            },
+            cached_plain,
+        ],
+        "default": "speedy",
+    })
+    assert resp2.status_code == 200, resp2.text
+    stored_opts = _delegation(work)["backends"]["model_map"]["options"]
+    assert stored_opts[0]["fallback_providers"] == [{**keyed_mapping, "model": "m-fb-2"}]
+    assert stored_opts[1]["fallback_providers"] == [{**unkeyed_mapping, "model": "m-local-2"}]
+    assert "fallback_providers" not in stored_opts[2]
+
+    # 4) Removing the last row from a stored single-mapping route writes explicit [].
+    _write_work_routes(work, [
+        {
+            "name": "speedy", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+            "fallback_providers": keyed_mapping,
+        },
+    ], default="speedy")
+    shown_again = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"][0]
+    resp3 = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [{**shown_again, "original_name": "speedy", "fallback_providers": []}],
+        "default": "speedy",
+    })
+    assert resp3.status_code == 200, resp3.text
+    assert _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"] == []
+
+
+def test_single_mapping_fallback_legacy_dict_put_and_non_valid_mapping(client, homes, monkeypatch):
+    """A legacy client submitting a mapping directly on PUT keeps its key/templates instead of dropping
+    the fallback, fails closed on endpoint mismatch, and blank/incomplete mappings are not wrapped."""
+    _root, work = homes
+    fb_secret = "synthetic-f7-legacy-secret-6060"
+    (work / ".env").write_text(
+        f"F7_LEG_URL=https://legacy.example/v1\nF7_LEG_KEY={fb_secret}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("F7_LEG_URL", "https://legacy.example/v1")
+    monkeypatch.setenv("F7_LEG_KEY", fb_secret)
+
+    raw_mapping = {
+        "provider": "custom", "model": "m-leg-1", "base_url": "${F7_LEG_URL}", "api_key": "${F7_LEG_KEY}",
+    }
+    _write_work_routes(work, [
+        {
+            "name": "fast", "description": "Quick", "provider": "openrouter", "model": "m-fast",
+            "fallback_providers": raw_mapping,
+        },
+        {
+            "name": "empty_map", "description": "Empty", "provider": "openrouter", "model": "m-e",
+            "fallback_providers": {},
+        },
+        {
+            "name": "partial_map", "description": "Partial", "provider": "openrouter", "model": "m-p",
+            "fallback_providers": {"provider": "openai"},
+        },
+    ], default="fast")
+
+    shown = client.get("/api/delegation/routing?profile=work").json()["model_map"]["options"]
+    shown_fast, shown_empty, shown_partial = shown
+    assert shown_empty["fallback_providers"] == {}
+    assert shown_partial["fallback_providers"] == {"provider": "openai"}
+
+    # Legacy client sends fallback_providers back as a single dict (without _fallback_key_id).
+    legacy_fb = {k: v for k, v in shown_fast["fallback_providers"][0].items() if k != "_fallback_key_id"}
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {**shown_fast, "original_name": "fast", "fallback_providers": legacy_fb},
+            {**shown_empty, "original_name": "empty_map"},
+            {**shown_partial, "original_name": "partial_map"},
+        ],
+        "default": "fast",
+    })
+    assert resp.status_code == 200, resp.text
+    stored_opts = _delegation(work)["backends"]["model_map"]["options"]
+    assert stored_opts[0]["fallback_providers"] == raw_mapping
+    assert stored_opts[1]["fallback_providers"] == {}
+    assert stored_opts[2]["fallback_providers"] == {"provider": "openai"}
+
+    # Legacy client editing model via dict preserves key/template and does not drop fallback_providers.
+    resp2 = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {**shown_fast, "original_name": "fast", "fallback_providers": {**legacy_fb, "model": "m-leg-2"}},
+        ],
+        "default": "fast",
+    })
+    assert resp2.status_code == 200, resp2.text
+    assert _delegation(work)["backends"]["model_map"]["options"][0]["fallback_providers"] == [
+        {**raw_mapping, "model": "m-leg-2"},
+    ]
+
+    # Legacy client switching endpoint with redacted preview still fails closed (400).
+    before = (work / "config.yaml").read_text(encoding="utf-8")
+    bad = client.put("/api/delegation/backends/model_map?profile=work", json={
+        "options": [
+            {
+                **shown_fast, "original_name": "fast",
+                "fallback_providers": {**legacy_fb, "base_url": "https://other.example/v1"},
+            },
+        ],
+        "default": "fast",
+    })
+    assert bad.status_code == 400
+    assert (work / "config.yaml").read_text(encoding="utf-8") == before

@@ -197,6 +197,40 @@ describe('model route dialog: Fallback models', () => {
     expect((await save(onSave)).fallback_providers).toEqual([])
   })
 
+  it('shows a legacy single-mapping fallback, preserves it untouched, edits it with extra keys, and clears to []', async () => {
+    const mapping = { ...QWEN, _fallback_key_id: 'single-key', transport: 'responses' }
+    const { onSave, view } = mount({ ...BASE, fallback_providers: mapping })
+
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Fallback 1 Provider' }).textContent).toContain('Local')
+    )
+    expect(screen.getByRole('combobox', { name: 'Fallback 1 Model' }).textContent).toContain('qwen4-35b-a3b')
+    expect(section().getByText('1 configured')).toBeTruthy()
+    expect((await save(onSave)).fallback_providers).toBe(mapping)
+    view.unmount()
+
+    const edited = mount({ ...BASE, fallback_providers: mapping })
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Fallback 1 Provider' }).textContent).toContain('Local')
+    )
+    await pick('Fallback 1 Model', 'Custom model…')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: 'qwen4-next' } })
+    expect((await save(edited.onSave)).fallback_providers).toEqual([{ ...mapping, model: 'qwen4-next' }])
+    edited.view.unmount()
+
+    const cleared = mount({ ...BASE, fallback_providers: mapping })
+    fireEvent.click(removeButtons()[0])
+    expect((await save(cleared.onSave)).fallback_providers).toEqual([])
+    cleared.view.unmount()
+
+    const blank = mount({ ...BASE, fallback_providers: {} })
+    expect(section().getByText('None')).toBeTruthy()
+    expect(removeButtons()).toHaveLength(0)
+    add()
+    fireEvent.click(removeButtons()[0])
+    expect((await save(blank.onSave)).fallback_providers).toEqual({})
+  })
+
   it('blocks the save on a half-filled row until it is completed, and ignores a blank one', async () => {
     const { onSave } = mount(BASE)
 
@@ -308,6 +342,7 @@ describe('model routes list: fallback chain', () => {
         routes={{
           options: [
             { ...BASE, fallback_providers: [SOL, QWEN] },
+            { ...BASE, name: 'single', fallback_providers: [SOL] },
             { ...BASE, name: 'plain' },
             { ...BASE, name: 'none', fallback_providers: [] }
           ],
@@ -318,6 +353,7 @@ describe('model routes list: fallback chain', () => {
     )
 
     expect(screen.getByText('OpenAI Codex · gpt-6.3-astra → gpt-6.2-sol → qwen4-35b-a3b')).toBeTruthy()
+    expect(screen.getByText('OpenAI Codex · gpt-6.3-astra → gpt-6.2-sol')).toBeTruthy()
     expect(screen.getAllByText('OpenAI Codex · gpt-6.3-astra')).toHaveLength(2)
   })
 })

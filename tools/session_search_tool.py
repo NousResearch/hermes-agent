@@ -25,6 +25,7 @@ from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from agent.redaction.derived import DerivedTextCache
 from session_rules.turns import TYPED_ASK, WITHHELD_PROMPT
+from session_rules.user_provenance import row_provenance_tag
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow
@@ -429,6 +430,23 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
             except (json.JSONDecodeError, ValueError):
                 pass
         entry["display_metadata"] = _emitted_display_metadata(meta, redact)
+
+    # Provenance, not just role: ``role="user"`` is shared by people and producer
+    # notices (a delegation result, a process completion, an internal notification).
+    # The store records the difference in two places — display_metadata.presentation
+    # (newer producers) and the display_kind column (every producer kind) — so a
+    # reader that knows only one of them mislabels the other: a row with
+    # display_kind="async_delegation_complete" carries no ``presentation`` key and
+    # reads as an ordinary user message. One label, from the classifier the session
+    # rules already use (session_rules.user_provenance.row_provenance_tag):
+    # ``user`` = a person's words, ``notice`` = a producer's bookkeeping, ``legacy``
+    # = a row stored before either declaration existed. User rows only: no such
+    # distinction exists for assistant or tool rows.
+    if m.role == "user":
+        entry["provenance"] = row_provenance_tag({
+            "display_metadata": entry.get("display_metadata"),
+            "display_kind": getattr(m, "display_kind", None),
+        })
     is_anchor = anchor_id is not None and m.id == anchor_id
     if entry.get("tool_calls"):
         cap = anchor_args_max if is_anchor else _TOOL_ARGS_PREVIEW

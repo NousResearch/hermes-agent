@@ -15,6 +15,7 @@ from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
     _nested_payloads, _normalize_command_for_detection, _shell_command_segment, _shell_segment_tokens,
 )
+from hermes_platform.host import facts
 
 # Characters of projected payloads (env -S, -c, eval) the deny walk reads, per character of the command:
 # each payload is rescanned whole, so a chain of carriers (`env -S '${A}' ` repeated) is quadratic without it. One
@@ -74,6 +75,9 @@ def _deny_projection_variants(command: str, capped: list[str]):
             for name in dict.fromkeys((executable, os.path.basename(executable))):
                 candidate = name + tail
                 yield candidate
+                if "\\" in candidate and facts.os_family() == "win32":
+                    # A rule may name a folder with `/`. The variants with `/` have the home folded to `~`.
+                    yield candidate.replace("\\", "/")
                 yield name + "".join(bare)
                 # Apply the existing text matching semantics only AFTER locating
                 # executable positions; never parse its rewritten quotes again.

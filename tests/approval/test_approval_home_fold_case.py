@@ -8,6 +8,7 @@ writes never prompted on Windows.
 
 import pytest
 
+from approval import floors
 from approval.detection import home_fold as approval_home_fold
 from approval.detection.patterns import detect_dangerous_command
 
@@ -43,3 +44,27 @@ class TestHomePrefixCaseFold:
         monkeypatch.setenv("USERPROFILE", _PROFILE)
         monkeypatch.setenv("HERMES_HOME", _PROFILE + r"\AppData\Local\hermes")
         assert detect_dangerous_command(command)[0] is True
+
+    def test_a_longer_sibling_of_the_hermes_folder_does_not_ask(self, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", _PROFILE + r"\AppData\Local\hermes")
+        assert detect_dangerous_command("mv c:/users/casefoldprobe/appdata/local/HERMES2 c:/old")[0] is False
+
+    @pytest.mark.parametrize("command", [
+        r"type 'c:\users\casefoldprobe\secrets\a.txt'",
+        r"type 'C:\Users\CaseFoldProbe\secrets\a.txt'",
+    ])
+    def test_a_deny_rule_naming_a_folder_under_the_home_matches_any_case(self, monkeypatch, command):
+        """The rule spells the folder out, so the home folded to ``~`` must not be the only text it sees."""
+        monkeypatch.setenv("HOME", _PROFILE)
+        monkeypatch.setenv("USERPROFILE", _PROFILE)
+        rule = "*c:/users/casefoldprobe/secrets*"
+        monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": [rule]})
+        assert floors._match_user_deny_rule(command) == rule
+        assert floors._match_user_deny_rule(command.replace("secrets", "other")) is None
+
+
+@pytest.mark.platforms("linux")
+def test_a_path_in_another_case_is_another_path_on_linux(monkeypatch):
+    monkeypatch.setenv("HOME", "/home/casefoldprobe")
+    assert detect_dangerous_command("cp x /home/casefoldprobe/.bashrc")[0] is True
+    assert detect_dangerous_command("cp x /home/CaseFoldProbe/.bashrc")[0] is False

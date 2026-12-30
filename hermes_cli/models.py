@@ -579,13 +579,13 @@ def static_catalog(provider: str) -> list[str]:
 
 def get_default_model_for_provider(provider: str) -> str:
     """Cost-safe default model for a provider, or "" when configured with no model selected."""
-    models = static_catalog(provider)
+    models = _drop_delisted_opencode_models(provider, static_catalog(provider)) or []
     if provider in _SILENT_DEFAULT_PROVIDERS:
         preferred = get_preferred_silent_default_model(provider)
         if preferred and (preferred in models or not models):
             return preferred
-    if models:
-        return models[0]
+    if models:  # never an Opus/Fable nobody chose (see pick_silent_default_model)
+        return next((mid for mid in models if not _is_anthropic_frontier_tier(mid)), models[0])
     from providers import get_provider_profile
     return next(iter(p.fallback_models), "") if (p := (get_provider_profile(provider) if provider else None)) and p.auth_type == "oauth_external" and not p.supports_model_listing else ""
 
@@ -1919,12 +1919,12 @@ def _credential_fingerprint(provider: str) -> str:
                 _mtime_part(rel, get_hermes_home() / rel)
         except Exception:
             pass
+        from agent.credential_sources import adopt_external_logins_enabled
         from providers import list_providers
         profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
-        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
-            path = os.path.expanduser(rel)
+        with_borrowed = ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json")
+        for path in map(os.path.expanduser, with_borrowed if adopt_external_logins_enabled() else profile_files):
             _mtime_part(path, path)
-
     blob = "|".join(parts).encode("utf-8", errors="replace")
     # blake2b, not sha256: fingerprint only (collisions = a harmless cache miss), and CodeQL's
     # weak-sensitive-data-hashing rule flags sha256 over env vars named *API_KEY*/*TOKEN*.

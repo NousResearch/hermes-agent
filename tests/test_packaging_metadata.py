@@ -111,3 +111,17 @@ def test_httpx2_pins_and_lock_exclude_ghsa_7mj9_2mp8_4m2p_family():
     for name in ("httpx2", "httpcore2"):
         versions = [Version(row["version"]) for row in lock["package"] if row["name"] == name]
         assert versions and all(version >= floor for version in versions), (name, versions)
+
+
+def test_core_multipart_range_and_lock_exclude_releases_with_known_advisories():
+    # 0.0.31 is the first python-multipart release clear of GHSA-5rvq-cxj2-64vf and
+    # GHSA-v9pg-7xvm-68hf. The core range must refuse older releases by itself, without
+    # relying on today's lock or on the exact pin in the `web` extra.
+    metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    core = [req for req in map(Requirement, metadata["project"]["dependencies"])
+            if req.name == "python-multipart"]
+    assert len(core) == 1
+    assert "0.0.30" not in core[0].specifier
+    versions = [row["version"] for row in lock["package"] if row["name"] == "python-multipart"]
+    assert versions and all(version in core[0].specifier for version in versions)

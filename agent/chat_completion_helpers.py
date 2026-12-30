@@ -38,6 +38,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
+from agent.iteration_summary import managed_summary_call
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
 from agent.request_tool_rows import tool_call_projection
@@ -63,6 +64,7 @@ from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_s
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from agent.turn_surface_tools import request_tools
+from agent.turn_tool_validation import fallback_call_id
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.recovery import alias_duplicate_occurrence_wire_ids
@@ -1581,9 +1583,7 @@ def _assistant_tool_call_dict(agent, tool_call, index: int) -> dict:
         if isinstance(raw_id, str) and raw_id.strip():
             call_id = raw_id.strip()
         else:
-            _fn = getattr(tool_call, "function", None)
-            call_id = agent._deterministic_call_id(getattr(_fn, "name", "") if _fn else "",
-                getattr(_fn, "arguments", "{}") if _fn else "{}", index)
+            call_id = fallback_call_id(tool_call, index)
     call_id = call_id.strip()
 
     response_item_id = getattr(tool_call, "response_item_id", None)
@@ -1922,14 +1922,14 @@ def _update_fallback_context_compressor(agent) -> None:
     compressor = getattr(agent, "context_compressor", None)
     if not compressor:
         return
+    from agent.compaction.output_reservation import refresh_compressor_output_reservation
     from agent.model_metadata import get_model_context_length
-    fb_context_length = get_model_context_length(
-        agent.model, base_url=agent.base_url,
+    fb_context_length = get_model_context_length(agent.model, base_url=agent.base_url,
         api_key=agent.api_key if isinstance(agent.api_key, str) else "",  # callable (Entra ID) → probes need str
-        provider=agent.provider,
-        config_context_length=getattr(agent, "_config_context_length", None),
+        provider=agent.provider, config_context_length=getattr(agent, "_config_context_length", None),
         custom_providers=getattr(agent, "_custom_providers", None),
     )
+    refresh_compressor_output_reservation(agent)  # update_model() keeps the old route's reservation
     compressor.update_model(  # callable api_key preserved → call_llm
         model=agent.model, context_length=fb_context_length, base_url=agent.base_url,
         api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
@@ -2111,25 +2111,14 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     for api_msg in api_messages:
         if isinstance(api_msg.get("content"), str):
             api_msg["content"] = api_msg["content"].strip()
+    from agent.codex_headers import replays_arguments_as_written
     from agent.conversation_loop import _canonicalize_api_tool_calls, _clone_message_for_send
-    _canonicalize_api_tool_calls(api_messages)
-    # Third closing pass of the main path: lone surrogates -> U+FFFD (else the SDK's utf-8
-    # wire encode raises and burns the summary retries). The sanitizer is in-place and these
-    # rows still share nested dicts with history, so clone first like the main path does.
+    _canonicalize_api_tool_calls(api_messages, as_written=replays_arguments_as_written(agent))
+    # Third closing pass of the main path: lone surrogates -> U+FFFD (else the SDK's utf-8 wire encode raises and
+    # burns the summary retries). It works in place on dicts shared with history, so clone first like the main path.
     api_messages = [_clone_message_for_send(m) for m in api_messages]
     _sanitize_messages_surrogates(api_messages)
     return api_messages
-
-
-def _managed_summary_call(agent, api_request_id: str, request, callback, *, retry_count: int):
-    from agent import relay_llm
-    return relay_llm.execute_current(
-        request, callback,
-        name=str(getattr(agent, "provider", "") or "provider"), model_name=str(getattr(agent, "model", "") or ""),
-        metadata={"api_mode": str(getattr(agent, "api_mode", "") or "chat_completions"),
-            "api_request_id": api_request_id, "call_role": "iteration_summary", "retry_count": retry_count},
-        defer_logical_completion=True,
-    )
 
 
 def _summary_text(agent, response, **normalize_kwargs) -> str:
@@ -2157,7 +2146,10 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
         # Route through the same seam as normal Codex turns: a direct _run_codex_stream
         # bypasses the stale/TTFB watchdogs, interrupt handling and client cleanup, so an
         # unattended cron summary could wedge forever (#70943).
-        return _summary_text(agent, agent._interruptible_api_call(codex_kwargs))
+        response = managed_summary_call(
+            agent, api_request_id, codex_kwargs, agent._interruptible_api_call,
+            retry_count=retry_count)
+        return _summary_text(agent, response)
     return _attempt
 
 
@@ -2179,7 +2171,7 @@ def _planned_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         # Use the ordinary request-local lifecycle: a summary can be interrupted
         # during a long prefill without closing the shared primary client.
-        response = _managed_summary_call(
+        response = managed_summary_call(
             agent, api_request_id, summary_kwargs, agent._interruptible_api_call,
             retry_count=retry_count)
         return _summary_text(agent, response, **normalize_kwargs)

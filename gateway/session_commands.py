@@ -141,6 +141,8 @@ REFUSAL_HINTS = {
     'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
     'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
     'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
+    'suggestions': 'Accept, dismiss, or add suggestions from a messaging chat (Telegram, Discord, Slack, ...) '
+                   'or the classic CLI (`hermes --cli`): accepted jobs deliver to that chat.',
     'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
     'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
@@ -169,6 +171,22 @@ def local_admission_refusal(canonical, source):
             and getattr(source, 'platform', None) == Platform.LOCAL):
         return REFUSAL_HINTS[canonical]
     return None
+
+
+def suggestions_prompt_reply(event) -> str:
+    """A gateway turn's ``/suggestions`` (``prompt.submit``): the shipped command with the event's
+    own origin, so an accepted schedule answers here. A local session offers only its bare read
+    whichever way the command arrives — ``command_verdict`` fences ``slash.exec`` and
+    ``command.dispatch`` before they reach it; the prompt path is fenced here."""
+    from gateway.config import Platform
+    from gateway.run import _command_origin_for_source
+    from hermes_cli.suggestions_cmd import handle_suggestions_command
+    args = (event.get_command_args() or "").strip()
+    if event.source.platform == Platform.LOCAL and args:
+        return REFUSAL_HINTS['suggestions']
+    return handle_suggestions_command(
+        args, origin=_command_origin_for_source(event.source),
+        surface="local" if event.source.platform == Platform.LOCAL else "gateway")
 
 
 def drop_local_confirm(session_key):

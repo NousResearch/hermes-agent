@@ -201,7 +201,7 @@ from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingPro
 from plugins.platforms.telegram.telegram_intake import effective_update_message
 from plugins.platforms.telegram.telegram_live_gates import authorization_ready, env_allowlist_decision, refresh_telegram_gates
 from plugins.platforms.telegram.telegram_media_group import (
-    add_item_note, flush_media_group_event, inline_item_text, queue_media_group_event)
+    add_item_note, append_note, flush_media_group_event, inline_item_text, queue_media_group_event)
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
@@ -311,7 +311,7 @@ def check_telegram_requirements() -> bool:
 
 
 from plugins.platforms.telegram.telegram_markdown import (
-    degrade_unrenderable_links, escape_rich_currency_dollars, normalize_rich_latex, to_markdown_v2)
+    degrade_unrenderable_links, escape_rich_currency_dollars, fit_table_frame, normalize_rich_latex, to_markdown_v2)
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
@@ -3604,7 +3604,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._last_overflow_preview.pop(_preview_key, None)
         # Previews edit in the final's parse mode (#49536): a plain -> MarkdownV2 flip on the same message makes
         # clients draw the old layout over the new text. A rejected preview retries as raw text (nothing lost).
-        formatted = self.format_message(content)
+        formatted = fit_table_frame(content, self.format_message(content), self.MAX_MESSAGE_LENGTH)
         plain = (_strip_mdv2(content) if content else content) if finalize else content
         warn = "[%s] MarkdownV2 edit failed, falling back to plain text: %s"
         try:
@@ -4509,7 +4509,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             await answer_callback(query, _toast("platform.telegram.prompt.type_answer"))
             await self._edit_html_quiet(
                 query,
-                f"❓ {query.message.text or ''}\n\n"
+                f"❓ {_html.escape(query.message.text or '')}\n\n"
                 f"<i>{_html.escape(t('platform.telegram.prompt.awaiting_typed', user=user_display))}</i>")
             return
         # Numeric choice → resolve immediately with the chosen text
@@ -5714,9 +5714,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     @staticmethod
     def _append_observed_note(existing: Optional[str], note: str) -> str:
-        if not note:
-            return existing or ""
-        return f"{existing}\n\n{note}" if existing else note
+        return append_note(existing, note)
 
     async def _surface_media_cache_failure(
         self, msg: Message, event: MessageEvent, kind: str, exc: Exception, display_name: Optional[str] = None) -> None:
@@ -5989,9 +5987,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 log_fn(event)
             await self.handle_message(event)
             event = None
+            self._schedule_held_inbound_redispatch()  # hand-off works again: replay what an earlier failure left held
         except asyncio.CancelledError:
-            if event is not None:
+            if event is not None and getattr(event, "_gateway_accepted", None) is not True:
                 self._hold_inbound_event(event, where=f"{where}-flush-cancelled")
+            raise
+        except Exception:
+            if event is not None and getattr(event, "_gateway_accepted", None) is not True:
+                self._hold_inbound_event(event, where=f"{where}-flush-failed")
             raise
         finally:
             if committed.get((where, key)) is current_task:

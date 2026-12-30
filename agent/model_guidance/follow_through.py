@@ -34,6 +34,14 @@ GPT_REPLY_GUIDANCE = (
     "stand on its own, because earlier updates are collapsed."
 )
 
+# Continues the block above when execute_code is there. GPT writes N files as N write_file calls; Codex passes rows to a saved
+# helper. Without the last sentence it also templated the text meant for people: 88 customers got 7 to 29 different replies.
+GPT_BATCH_GUIDANCE = (
+    "When many files or records need the same treatment, define a helper once in execute_code (it stays loaded between calls) and pass it "
+    "short rows, several per call. The helper does the arithmetic, format and saving. Read and judge each item yourself, and write any text "
+    "meant for a person for that person, as you would for a single item: pass it in the row, never build it from a template."
+)
+
 # Where no person asked (``side_question_lease.no_person_asked``) nobody can stop a repair, so a saved "check nginx" stays a check.
 UNATTENDED_FOLLOW_THROUGH_GUIDANCE = (
     "# Following through\n"

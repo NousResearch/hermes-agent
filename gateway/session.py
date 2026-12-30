@@ -294,7 +294,8 @@ _MAX_PROMPT_METADATA_CHARS = 240
 
 def _format_untrusted_prompt_value(value: Any, *, max_chars: int = _MAX_PROMPT_METADATA_CHARS) -> str:
     """Render untrusted gateway metadata as an inert quoted string."""
-    text = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    # json.dumps(ensure_ascii=False) writes the Unicode line breaks as they are; as "\n" they are escaped too.
+    text = re.sub("\r\n|[\r\x85\u2028\u2029]", "\n", str(value)).strip()
     text = "".join(ch if ch >= " " or ch in "\n\t" else " " for ch in text)
     if max_chars and len(text) > max_chars:
         text = text[: max_chars - 3] + "..."
@@ -1452,7 +1453,7 @@ class SessionStore(
             return 0
         old_ns, new_ns = _session_key_namespace(old) + ":", _session_key_namespace(new) + ":"
         self._ensure_loaded()
-        with self._lock:
+        with self._get_transcript_drain_lock(), self._lock:
             held = self._state.unparsed_routes
             moving = [key for key in self._entries if key.startswith(old_ns)]
             moving_held = [key for key in held if key.startswith(old_ns)]
@@ -1477,6 +1478,9 @@ class SessionStore(
                 held[new_key] = {**data, "session_key": new_key,
                                  "origin": {**origin, "profile": new} if origin.get("profile") == old else origin}
             self._state.drop_routes_locked([*moving, *moving_held])
+            hints = self._state.session_owner_hints
+            hints.update({sid: new_ns + key[len(old_ns):] for sid, key in list(hints.items()) if key.startswith(old_ns)})
+            self._move_transcript_state(old, new)
             save = self._routing_save_locked(*(new_ns + key[len(old_ns):] for key in moving)) if moving or moving_held else None
         if save is not None:
             self._persist_routing_data(*save)
@@ -1495,11 +1499,15 @@ class SessionStore(
             return 0
         ns = _session_key_namespace(name) + ":"
         self._ensure_loaded()
-        with self._lock:
+        with self._get_transcript_drain_lock(), self._lock:
             held = self._state.unparsed_routes
             dropped = [key for key in self._entries if key.startswith(ns)]
             dropped += [key for key in held if key.startswith(ns) and key not in self._entries]
             self._state.drop_routes_locked(dropped)
+            hints = self._state.session_owner_hints
+            for sid in [sid for sid, key in list(hints.items()) if key.startswith(ns)]:
+                hints.pop(sid, None)
+            self._move_transcript_state(name, None)
             save = self._routing_save_locked() if dropped else None
         if save is not None:
             self._persist_routing_data(*save)

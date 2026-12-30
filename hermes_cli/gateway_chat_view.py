@@ -174,7 +174,7 @@ class GatewayChatView:
         print(f"\n{prompt.get('description') or prompt.get('question') or 'Approval required'}", file=sys.stderr)
         # A schedule card's ``command`` is the gate's synthetic ``<cronjob_manage> (...)`` label: the
         # description above already is the job.
-        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit"):
+        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit", "spend"):
             print(prompt["command"], file=sys.stderr)
         for job in prompt.get("jobs") or ():
             print(f"  {job['index']}. {job.get('summary') or job.get('name')}", file=sys.stderr)

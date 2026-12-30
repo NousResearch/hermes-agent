@@ -120,6 +120,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.turn_surface_tools import TurnSurfaceToolsMixin
@@ -128,10 +129,7 @@ from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
-from agent.message_sanitization import (
-    deterministic_call_id as _codex_deterministic_call_id,
-    uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids,
-)
+from agent.message_sanitization import uniquify_tool_call_ids as _sanitize_uniquify_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id as _sanitize_coalesce_tool_call_id
 from agent.codex_responses_adapter import (
     _derive_responses_function_call_id as _codex_derive_responses_function_call_id,
@@ -229,12 +227,13 @@ class _StreamErrorEvent(Exception):
 class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
-    SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
-    TurnSurfaceToolsMixin,
+    SessionPersistenceMixin, CompressionFacadeMixin, CompactionHostDefaults, TurnFacadeMixin, VisionMessagePrepMixin,
+    ReasoningParamsMixin, TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
+    max_tokens: Optional[int] = None  # the user's output cap; None sends the route's default (which compaction reserves)
     _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
@@ -1344,9 +1343,8 @@ class AIAgent(
     _repair_tool_call = _forward("agent.agent_runtime_helpers", "repair_tool_call")
     _invalidate_system_prompt = _forward("agent.system_prompt", "invalidate_system_prompt")
 
-    # Codex Responses id policy (agent.codex_responses_adapter): deterministic call ids when the API omits one
-    # (random UUIDs would break the provider prompt cache), split stored ids, derive valid ``fc_`` ids.
-    _deterministic_call_id = staticmethod(_codex_deterministic_call_id)
+    # Codex Responses id policy (agent.codex_responses_adapter): split stored ids, derive valid ``fc_`` ids.
+    # Blank-id fallbacks are owned by agent.turn_tool_validation.fallback_call_id.
     _split_responses_tool_id = staticmethod(_codex_split_responses_tool_id)
     _derive_responses_function_call_id = staticmethod(_codex_derive_responses_function_call_id)
 

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.agent_init import _USAGE_STATE, _set_defaults
+from agent.compaction.host_defaults import CompactionHostDefaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -40,7 +41,7 @@ class _FakeGuardrails:
         self.reset_called = True
 
 
-class _FakeAgent:
+class _FakeAgent(CompactionHostDefaults):
     """Minimal stand-in covering only what the prologue touches."""
 
     # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.
@@ -192,6 +193,17 @@ def test_returns_turn_context_with_user_message_appended():
     assert isinstance(ctx.messages[-1]["timestamp"], float)
     assert ctx.current_turn_user_idx == len(ctx.messages) - 1
     assert ctx.active_system_prompt == "SYSTEM"
+
+
+def test_turn_start_log_keeps_the_message_text_out_of_info(caplog):
+    """INFO+ log lines reach `hermes debug share` uploads (#46006)."""
+    text = "Password:\nblue lantern 7731"
+    with caplog.at_level("DEBUG", logger="agent.turn_context"):
+        _build(_FakeAgent(), user_message=text)
+    info = [r.getMessage() for r in caplog.records if r.levelname != "DEBUG"]
+    assert any(m.startswith("conversation turn:") and f"msg_len={len(text)}" in m for m in info), info
+    assert not any("lantern" in m for m in info), info
+    assert any("lantern" in r.getMessage() for r in caplog.records if r.levelname == "DEBUG")
 
 
 def test_warm_agent_returns_to_terminal_after_a_long_desktop_turn():

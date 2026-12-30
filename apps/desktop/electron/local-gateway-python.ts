@@ -58,6 +58,7 @@ interface PendingTicket {
 
 const bridges = new Map<string, TicketBridge>()
 let bridgeGeneration = 0
+let bridgesHeld = false
 
 /**
  * Reuse one private helper per runtime + shared env, whichever profile asks: the profile travels
@@ -175,6 +176,16 @@ export function closeGatewayTicketBridges(): void {
   for (const bridge of bridges.values()) { bridge.dispose() }
 }
 
+/** Close the helpers and start none until released: a retried request would otherwise start one again. */
+export function holdGatewayTicketBridges(): void {
+  bridgesHeld = true
+  closeGatewayTicketBridges()
+}
+
+export function releaseGatewayTicketBridges(): void {
+  bridgesHeld = false
+}
+
 interface ResolvedTicketBackend {
   command: string | null
   kind: string
@@ -280,6 +291,9 @@ export function createGatewayTicketResolver(resolveBackend: () => Promise<Resolv
   let started: undefined | { backend: ResolvedTicketBackend; generation: number }
 
   const mint = async (endpoint: TicketEndpoint, purpose: GatewayTicketPurpose): Promise<string> => {
+    // "Gateway ticket" marks the endpoint stale, so the caller's redial waits for the update to end.
+    if (bridgesHeld) { throw new Error('Gateway ticket helper is stopped for an update') }
+
     const generation = bridgeGeneration
 
     if (!cached || cachedGeneration !== generation) {

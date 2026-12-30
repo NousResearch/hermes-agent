@@ -45,19 +45,21 @@ def _backup_existing(paths: Iterable[Path]) -> dict:
             continue
         dest = _backup_path(path, stamp)
         shutil.copy2(path, dest)
-        from hermes_cli.config import _secure_file  # copy2 keeps the source's (possibly 0644) mode
+        from hermes_cli.config_backups import secure_backup_file  # copy2 keeps the source's (possibly 0644) mode
 
-        _secure_file(dest)
+        secure_backup_file(dest)
         backups[path] = dest
     return backups
 
 
 def _restore_backups(backups: dict) -> list:
+    from hermes_cli.config_backups import restore_backup_file
+
     restored = []
     for original, backup in backups.items():
         if not backup.is_file():
             continue
-        shutil.copy2(backup, original)
+        restore_backup_file(backup, original)
         restored.append(original)
     return restored
 

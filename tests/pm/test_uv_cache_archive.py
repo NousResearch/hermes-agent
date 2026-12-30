@@ -118,8 +118,9 @@ def test_a_venv_file_that_no_longer_matches_is_never_offered_to_uv(shipped, dama
     assert packages.uv_cache_full_seed_pending()
 
 
-def test_the_build_step_after_signing_rejects_a_cache_it_cannot_restore(shipped, tmp_path):
-    root, _cache = shipped
+@pytest.mark.parametrize("damage", ["borrowed", "packed"])
+def test_the_build_step_after_signing_rejects_a_cache_it_cannot_restore(shipped, tmp_path, damage):
+    root, cache = shipped
     (root / "tools" / "uv").mkdir()
     (root / "tools" / "uv" / "uv.exe").write_bytes(b"tool")
     lock = Lockfile(tmp_path / "lock.json")
@@ -129,9 +130,15 @@ def test_the_build_step_after_signing_rejects_a_cache_it_cannot_restore(shipped,
     command = [sys.executable, str(Path(payload_script.__file__)), "rehash", str(root)]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     assert result.returncode == 0, result.stderr
-    assert "verified 6 uv cache files" in result.stdout
+    assert f"verified {len(cache)} uv cache files" in result.stdout
 
-    (root / "venv" / "Lib" / "site-packages" / "pkg" / "module.py").write_bytes(b"rewritten by a later build step")
+    if damage == "borrowed":
+        (root / "venv" / "Lib" / "site-packages" / "pkg" / "module.py").write_bytes(b"rewritten by a later build step")
+        message = "pkg/module.py no longer matches"
+    else:
+        archive = root / "uv-cache.hpkg"
+        archive.write_bytes(archive.read_bytes().replace(b"only in the cache", b"ONLY in the cache"))
+        message = "Bad CRC-32"
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     assert result.returncode != 0
-    assert "pkg/module.py no longer matches" in result.stderr
+    assert message in result.stderr

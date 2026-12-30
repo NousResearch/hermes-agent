@@ -224,9 +224,9 @@ def main() -> None:
         uv_cache = args.payload / "uv-cache.hpkg"
         if uv_cache.is_file():
             # Signing has rewritten the venv's executables: prove an offline rebuild still gets the originals.
-            from pm.uv_cache_archive import verify_borrowed_files
+            from pm.uv_cache_archive import verify_archive
 
-            print(f"verified {verify_borrowed_files(uv_cache)} uv cache files read from the payload venv")
+            print(f"verified {verify_archive(uv_cache)} uv cache files, packed and read from the payload venv")
     else:
         relativize_links(args.payload)
 

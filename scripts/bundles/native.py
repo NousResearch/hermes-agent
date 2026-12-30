@@ -233,11 +233,9 @@ def pack_uv_cache_archive(source: Path, archive_path: Path, *, venv: Path | None
             if rel == ".seeded":
                 continue
             entries.append((rel, candidate))
-    served = len(entries)
+    served, manifest = len(entries), b""
     if venv is not None:
         entries, manifest = borrow_from_venv(entries, archive_path.parent, venv)
-        (root / VENV_FILES_NAME).write_bytes(manifest)
-        entries.append((VENV_FILES_NAME, root / VENV_FILES_NAME))
     entries.sort(key=lambda item: (not item[0].startswith("archive-v0/"), item[0]))
     sections = _group_uv_cache_sections(entries)
 
@@ -264,6 +262,10 @@ def pack_uv_cache_archive(source: Path, archive_path: Path, *, venv: Path | None
                             shutil.copyfileobj(src, dst, length=1024 * 1024)
                     # Clear LFH-only alignment padding before Central Directory emission.
                     info.extra = b""
+            if manifest:
+                info = zipfile.ZipInfo(VENV_FILES_NAME, date_time=_DETERMINISTIC_ZIP_TIME)
+                info.external_attr = 0o644 << 16
+                zf.writestr(info, manifest)
         os.replace(staging_path, archive_path)
     finally:
         staging_path.unlink(missing_ok=True)
@@ -633,9 +635,11 @@ def _seal_prepared_site(*, out: Path, site: Path, payload_cache: Path, python_bi
         # Earlier links would dangle when packing removes loose modules and their metadata.
         _link_prepared_cache(payload_cache, site)
     if windows:
-        # Last, so the archive lists each file where the finished venv holds it.
+        # Last, so the archive lists each file where the finished venv holds it. A --ref build of a
+        # revision without the reader ships every file, as that revision expects.
         archive_path = out / UV_CACHE_ARCHIVE_NAME
-        served = pack_uv_cache_archive(payload_cache, archive_path, venv=out / "venv")
+        reader = out / "hermes-agent" / "pm" / "uv_cache_archive.py"
+        served = pack_uv_cache_archive(payload_cache, archive_path, venv=out / "venv" if reader.is_file() else None)
         shutil.rmtree(long_root(payload_cache))
         print(f"✓ uv-cache: {served} files served, {archive_path.stat().st_size >> 20} MiB of them packed in "
               f"{UV_CACHE_ARCHIVE_NAME} and the rest read from the venv", flush=True)

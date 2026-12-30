@@ -199,10 +199,13 @@ class PayloadCacheArchive:
         return self._zip.open(info) if isinstance(info, zipfile.ZipInfo) else io.BytesIO(self.read(info))
 
 
-def verify_borrowed_files(path: Path) -> int:
-    """Read every borrowed file back; an ``OSError`` names the first that differs. Returns their count."""
+def verify_archive(path: Path) -> int:
+    """Read every file the seed would, packed or borrowed, and return their count.
+
+    Raises ``OSError`` for a borrowed file that differs, ``zipfile.BadZipFile`` for a damaged packed one.
+    """
     with PayloadCacheArchive(path) as archive:
-        borrowed = [info for _parts, info in archive.members() if isinstance(info, VenvFile)]
-        for info in borrowed:
+        members = archive.members()
+        for _parts, info in members:
             archive.read(info)
-    return len(borrowed)
+    return len(members)

@@ -52,6 +52,10 @@ class _MetadataElsewhereServer(_MovingAuthServer):
         self.together, self.arrived = 1, 0  # resource requests held until this many are in flight
         self.extra_keys: dict[str, str | None] = {}  # keys every metadata document carries besides the standard ones
 
+    def _configured_oauth(self) -> dict:
+        # The five fixed callback ports of the client-metadata flow are shared by every process here.
+        return {"cimd": False, **super()._configured_oauth()}
+
     def provider(self, **oauth_extra):
         """These servers' redirects carry no ``iss``: the metadata issuer check alone decides."""
         provider = super().provider(**oauth_extra)

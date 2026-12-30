@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from pm.elf import ElfError, runpath, set_runpath
-from pm.ffmpeg_prune import prune_btbn_ffmpeg
+from pm.ffmpeg_prune import BTBN_TARGETS, prune_btbn_ffmpeg
 from pm.filesystem import long_root, native, remove_tree, retry_held
 from pm.package import (
     DebPackage,
@@ -1384,8 +1384,7 @@ class Gh(BinaryPackage):
 
 @register
 class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
-    """FFmpeg builds for supported targets; BtbN Linux archives require glibc.
-    Windows + Linux use BtbN/FFmpeg-Builds `gpl-shared` (month-end autobuild tag, kept two years;
+    """Windows + glibc Linux use BtbN/FFmpeg-Builds `gpl-shared` (month-end autobuild tag, kept two years;
     shares av*/sw* libs across ffmpeg/ffprobe/ffplay; keeps Linux x11grab, which martin-riedl omits).
     macOS uses ffmpeg.martin-riedl.de (single-binary ZIP, no ffprobe)."""
 
@@ -1400,6 +1399,10 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         super().stage(store, staged, version, target)
         prune_btbn_ffmpeg(staged, target)
+
+    def store_entry(self, version: str, target: str) -> str:
+        # A checkout still pinning the static build of this version keeps its own entry in the shared store.
+        return super().store_entry(f"{version}+shared" if target in BTBN_TARGETS else version, target)
 
     # macOS (martin-riedl, the only remaining posix stream) and Windows/Linux
     # (BtbN) have no shared release cadence — they drift in PATCH. The lockfile
@@ -1445,7 +1448,7 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
     def latest_versions(self, target: str, locked=None) -> list[str]:
         if target in MUSL_TARGETS:
             return []
-        if target in ("win32-x64", "win32-arm64", "linux-x64", "linux-arm64"):
+        if target in BTBN_TARGETS:
             return btbn_versions(target)
         return martin_riedl_versions(target)
 

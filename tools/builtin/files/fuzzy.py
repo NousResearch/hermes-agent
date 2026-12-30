@@ -565,7 +565,8 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
                                      path=path)
     if result is None:
         _note_edit_match(None, "no_match")
-        return content, 0, None, hidden_value_error(old_string, content, path) or NO_MATCH_ERROR + (
+        sent = stripped[0] if stripped else old_string  # the masked view has no line numbers
+        return content, 0, None, hidden_value_error(sent, content, path) or NO_MATCH_ERROR + (
             GUTTER_MISS_SUFFIX if stripped is not None else "")
     if result[3] is None and correction_note and correction_notes is not None:
         correction_notes.append(correction_note)
@@ -625,8 +626,7 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             continue
 
         if strategy_name in SIMILARITY_STRATEGIES:  # only these can take a mask for the value it hides
-            regions = [content[start:end] for start, end in matches]
-            if hidden := hidden_value_error(old_string, content, path, regions=regions):
+            if hidden := hidden_value_error(old_string, content, path, spans=matches):
                 _note_edit_match(None, "no_match")
                 return content, 0, None, hidden
         if strategy_name == "whitespace_collapsed":

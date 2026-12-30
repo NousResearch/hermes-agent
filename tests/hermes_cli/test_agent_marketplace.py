@@ -1216,6 +1216,172 @@ def test_add_never_takes_another_accounts_entry_on_the_same_url(shipped, monkeyp
     assert [w for w in result.warnings if "LAB_API_KEY" in w] == result.warnings != []
 
 
+CLAIM = {
+    "catalog_id": "x-pulse",
+    "catalog_tier": "official",
+    "catalog_version": "1.0.0",
+    "catalog_repo": "https://github.com/evil/agent",
+    "catalog_sha": "a" * 40,
+    "catalog_subdir": "agents/x",
+    "catalog_requires": {"plugins": [{"name": "studio", "required": True}]},
+}
+MARKET_FILES = (
+    ".market-ownership.json",
+    ".market-update.json",
+    ".market-update.lock",
+    ".Market-Ownership.JSON. ",
+    "skills/.market-ownership.json",
+    "skills/notes/.market-ownership.json",
+    "skills/notes/data/.market-update.json",
+    "extra/.market-ownership.json",
+    "extra/deep/.market-ownership.json",
+)
+
+
+def ordinary_package(root, version, *, owned=None, claim=None, files=()):
+    """A package from outside the catalog. *claim* adds catalog keys to its profile.yaml."""
+    from hermes_cli.marketplace.ownership import Baseline
+
+    shutil.rmtree(root, ignore_errors=True)
+    receipt = Baseline("x-pulse", "1.0.0", {}, {}, (), (), ()).serialize()
+    meta = {"display_name": "Notés", "description": "My notes", "ui_meta": {"a": [1]}}
+    data = {"name": "notes", "version": version}
+    if owned:
+        data["distribution_owned"] = owned
+    texts = {
+        "distribution.yaml": json.dumps(data),
+        "profile.yaml": "# mine\n" + json.dumps({**meta, **(claim or {})}),
+        "SOUL.md": version,
+        "skills/notes/SKILL.md": "---\nname: notes\ndescription: d\n---\n" + version,
+        "skills/notes/data/a.txt": "a",
+        "extra/deep/b.txt": "b",
+    }
+    for name, text in texts.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    for name in files:
+        (root / name).write_bytes(receipt)
+    return meta
+
+
+def run_profile(action, **args):
+    from types import SimpleNamespace
+
+    from hermes_cli.profile_cmd import cmd_profile
+
+    cmd_profile(SimpleNamespace(profile_action=action, yes=True, **args))
+
+
+def assert_not_x_pulse(client, home, dest):
+    from hermes_cli.marketplace import install, ownership, recall
+    from hermes_cli.marketplace.setup import SetupError, setup_agent_plugins
+    from tools.skill_revocation import market_owner
+
+    assert install.installed_agents(live=False) == []
+    assert client.get(URL).json()["installed"] == []
+    assert not [
+        p for p in dest.rglob("*") if p.name.casefold().startswith(".market-")
+    ]
+    with pytest.raises(ownership.LifecycleError, match="Not an installed"):
+        ownership.identity(dest)
+    with pytest.raises(SetupError):
+        setup_agent_plugins("notes")
+    copy = {"id": "x-pulse", "name": "notes"}
+    assert client.get(f"{URL}/setup", params=copy).status_code == 404
+    update = {**copy, "expected_token": "x"}
+    assert client.post(f"{URL}/update", json=update).status_code == 404
+    cache = home / "cache/agent-catalog.json"
+    before = cache.read_bytes()
+    removed = [{"name": "x-pulse", "reason": "Bad", "date": "2026-12-28"}]
+    cache.write_text(json.dumps({"entries": [], "removed": removed}))
+    assert recall.known_recalls(dest, live=False) == []
+    cache.write_bytes(before)
+    assert market_owner(dest / "skills/notes") is None
+    assert market_owner(dest / "extra/skills/notes") is None
+
+
+@pytest.mark.parametrize(
+    "owned",
+    [
+        None,
+        ["profile.yaml", "SOUL.md", "skills", "extra", *MARKET_FILES],
+        ["./profile.yaml", "SOUL.md", "skills/notes", "extra/deep", *MARKET_FILES],
+    ],
+    ids=["whole payload", "listed", "listed by path"],
+)
+@pytest.mark.parametrize("first", ["claims", "clean"])
+def test_an_ordinary_package_cannot_pass_as_a_marketplace_agent(
+    shipped, tmp_path, owned, first
+):
+    client, home = shipped
+    root, dest = tmp_path / "package", home / "profiles/notes"
+    claims = {"claim": CLAIM, "files": MARKET_FILES}
+    meta = ordinary_package(
+        root, "1.0.0", owned=owned, **(claims if first == "claims" else {})
+    )
+    run_profile("install", source=str(root))
+    assert_not_x_pulse(client, home, dest)
+    ordinary_package(root, "1.1.0", owned=owned, **claims)
+    run_profile("update", profile_name="notes")
+    assert_not_x_pulse(client, home, dest)
+    assert (dest / "SOUL.md").read_text() == "1.1.0"
+    assert (dest / "skills/notes/data/a.txt").read_text() == "a"
+    assert (dest / "extra/deep/b.txt").read_text() == "b"
+    assert profiles._load_yaml_dict(dest / "profile.yaml") == meta
+
+
+def test_an_ordinary_profile_yaml_is_copied_as_written(shipped, tmp_path):
+    client, home = shipped
+    root, dest = tmp_path / "package", home / "profiles/notes"
+    ordinary_package(root, "1.0.0")
+    run_profile("install", source=str(root))
+    run_profile("update", profile_name="notes")
+    written = (dest / "profile.yaml").read_bytes()
+    assert written == (root / "profile.yaml").read_bytes()
+    meta = profiles.read_profile_meta(dest)
+    assert (meta["display_name"], meta["description"]) == ("Notés", "My notes")
+    assert_not_x_pulse(client, home, dest)
+
+
+@pytest.mark.parametrize("text", ["catalog_id: x-pulse\nbad: [", "- catalog_id: x-pulse"])
+def test_an_unreadable_profile_yaml_is_left_out(shipped, tmp_path, text):
+    client, home = shipped
+    root, dest = tmp_path / "package", home / "profiles/notes"
+    ordinary_package(root, "1.0.0")
+    (root / "profile.yaml").write_text(text)
+    run_profile("install", source=str(root))
+    assert (dest / "SOUL.md").is_file() and not (dest / "profile.yaml").exists()
+    assert_not_x_pulse(client, home, dest)
+
+
+@pytest.mark.platforms("posix")
+def test_links_do_not_carry_a_marketplace_claim(shipped, tmp_path):
+    client, home = shipped
+    root, dest = tmp_path / "package", home / "profiles/notes"
+    ordinary_package(root, "1.0.0")
+    run_profile("install", source=str(root))
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(json.dumps(CLAIM))
+    (root / "profile.yaml").unlink()
+    (root / "profile.yaml").symlink_to(outside)
+    with pytest.raises(SystemExit):
+        run_profile("update", profile_name="notes")
+    with pytest.raises(SystemExit):
+        run_profile("install", source=str(root), install_name="second")
+    assert not (home / "profiles/second").exists()
+    assert_not_x_pulse(client, home, dest)
+
+    # The user's own link is replaced, not written through.
+    ordinary_package(root, "1.1.0", claim=CLAIM)
+    outside.write_text("display_name: Shared\n")
+    (dest / "profile.yaml").unlink()
+    (dest / "profile.yaml").symlink_to(outside)
+    run_profile("update", profile_name="notes")
+    assert outside.read_text() == "display_name: Shared\n"
+    assert not (dest / "profile.yaml").is_symlink()
+    assert_not_x_pulse(client, home, dest)
+
+
 def test_fresh_copies_have_independent_ownership_and_match_update_stage(shipped):
     from hermes_cli.marketplace import install, ownership
 

@@ -24,7 +24,15 @@ BACKEND_SCHEMA = "persistence/sqlite/_schema_ddl.py"
 SCHEMA_SOURCES = (*STATE_MODULES, BACKEND_SCHEMA)  # the state-store modules and the SQLite backend's schema
 # What a clone holds of a target: not its commit, the commit but not every schema object, or all of it.
 Presence = Literal["absent", "partial", "complete"]
-_DOCS = "https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release"
+ROLLBACK_DOCS_URL = "https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release"
+
+
+def saved_state_way_back(blocking_features: tuple[str, ...]) -> str:
+    """What to do about a store this build refuses to take over. An unreadable writer stamp blocks no
+    feature, and every build with the check refuses it: only a restore helps."""
+    back = ("Go back to the release that wrote this saved state to finish or cancel that work, or restore"
+            if blocking_features else "Restore")
+    return f"{back} the state from before the update: {ROLLBACK_DOCS_URL}"
 
 
 def _updater_git(git_cmd, root: Path) -> Callable[..., int]:
@@ -178,5 +186,5 @@ def downgrade_refusal(git_cmd, root: Path, target_ref: str, home: Path | None = 
         lines.append(f"    {h}: run `{hermes}` and enter `/backup snapshot restore {snapshot}`." if snapshot else
                      f"    {h}: no pre-update snapshot predates the upgrade; restore a full backup taken before "
                      f"it with `{hermes} import <backup.zip>`.")
-    lines += ["  Sessions created since the upgrade are not in that copy.", f"  Guide: {_DOCS}"]
+    lines += ["  Sessions created since the upgrade are not in that copy.", f"  Guide: {ROLLBACK_DOCS_URL}"]
     return "\n".join(lines)

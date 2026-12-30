@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
 
-import { Arch, MacPackager, Packager, Platform, PublishManager } from 'app-builder-lib'
+import { Arch, Platform } from 'app-builder-lib'
 import { buildBlockMap, createBlockmap, validateConfiguration } from 'app-builder-lib/internal'
 import jsYaml from 'js-yaml'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -14,16 +14,22 @@ import { createMacSigner } from './mac-sign.mjs'
 import notarize, {
   COMBINED_NOTARY_BUDGET_MS,
   DMG_VERIFY_RESERVE_MS,
+  clearDeferredAppNotarizations,
   submitAndStaple,
   validateStapled
 } from './notarize.mjs'
 import notarizeDmg, { resolveDmgSigningIdentity } from './notarize-dmg.mjs'
+import {
+  createBuilderFixture as createSharedBuilderFixture,
+  DMG_SUBMISSION_ID,
+  IDENTITY_HASH,
+  signAppWith
+} from './notarize-test-helpers.mjs'
 
 const require = createRequire(import.meta.url)
 const desktopDir = path.resolve(import.meta.dirname, '..')
 const builderConfig = require(path.join(desktopDir, 'electron-builder.config.cjs'))
 
-const IDENTITY_HASH = '0123456789ABCDEF0123456789ABCDEF01234567'
 const SECOND_IDENTITY_HASH = 'FEDCBA9876543210FEDCBA9876543210FEDCBA98'
 const IDENTITY_LIST = `  1) ${IDENTITY_HASH} "Developer ID Application: Nous Research (TEAM123456)"\n  1 valid identities found\n`
 const TWO_IDENTITY_LIST =
@@ -31,7 +37,6 @@ const TWO_IDENTITY_LIST =
   `  2) ${SECOND_IDENTITY_HASH} "Developer ID Application: Nous Research (TEAM123456)"\n` +
   '  2 valid identities found\n'
 const SUBMISSION_ID = '00000000-0000-4000-8000-000000000042'
-const DMG_SUBMISSION_ID = '00000000-0000-4000-8000-000000000043'
 const NOTARY_TIMEOUT = `Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1001 "The request timed out." UserInfo={NSErrorFailingURLStringKey=https://appstoreconnect.apple.com/notary/v2/submissions/${SUBMISSION_ID}?})`
 const SWIFT_CONNECT_TIMEOUT = 'Error: HTTPClientError.connectTimeout'
 const CONNECTION_LOST = 'error is Error Domain=NSURLErrorDomain Code=-1005 "The network connection was lost."\nThe staple and validate action failed! Error 68.'
@@ -43,6 +48,7 @@ const MISSING_TICKET = Object.assign(
 /** @type {string[]} */
 const roots = []
 afterEach(() => {
+  clearDeferredAppNotarizations()
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true })
 })
 
@@ -50,82 +56,8 @@ function sha512Base64(bytes) {
   return createHash('sha512').update(bytes).digest('base64')
 }
 
-async function createBuilderFixture({
-  keychainFile,
-  platformOptions = { sign: () => {} },
-  preStapleBytes = Buffer.from('udif-dmg-unsigned-payload-'.repeat(600))
-} = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-dmg-notarize-'))
-  roots.push(root)
-  const effectiveKeychain = keychainFile === undefined ? path.join(root, 'builder.keychain') : keychainFile
-  const outDir = path.join(root, 'release')
-  fs.mkdirSync(outDir, { recursive: true })
-  fs.writeFileSync(
-    path.join(root, 'package.json'),
-    JSON.stringify({ name: 'hermes-fixture', version: '1.2.3', description: 'fixture', author: 'Test' })
-  )
-
-  const info = new Packager({
-    projectDir: root,
-    config: {
-      appId: 'ai.hermes.fixture',
-      productName: 'Hermes Fixture',
-      directories: { output: outDir },
-      mac: {
-        publish: [{ provider: 'generic', url: 'https://updates.example/releases/darwin/stable/', channel: 'stable' }]
-      }
-    }
-  })
-  await info.validateConfig()
-  info._appInfo = new (await import('app-builder-lib')).AppInfo(info, null)
-
-  const publishManager = new PublishManager(info, { publish: 'never' })
-  const packager = new MacPackager(info)
-  Object.assign(packager.platformSpecificBuildOptions, platformOptions)
-  packager.codeSigningInfo = { value: Promise.resolve({ keychainFile: effectiveKeychain }) }
-
-  const dmgPath = path.join(outDir, 'HermesBundled-1.2.3-mac-arm64.dmg')
-  const zipPath = path.join(outDir, 'HermesBundled-1.2.3-mac-arm64.zip')
-  fs.writeFileSync(dmgPath, preStapleBytes)
-  fs.writeFileSync(zipPath, Buffer.from('signed-app-zip-bytes'))
-
-  const dmgTarget = { name: 'dmg', outDir, options: {} }
-  const zipTarget = { name: 'zip', outDir, options: {} }
-  const keyFile = path.join(root, 'api-key.p8')
-  fs.writeFileSync(keyFile, 'test-key-file')
-
-  return {
-    root,
-    outDir,
-    keychainFile: effectiveKeychain,
-    info,
-    publishManager,
-    packager,
-    dmgPath,
-    zipPath,
-    dmgTarget,
-    zipTarget,
-    preStapleBytes,
-    signedEnv: {
-      APPLE_API_KEY: keyFile,
-      APPLE_API_KEY_ID: 'KEY123',
-      APPLE_API_ISSUER: 'ISSUER456'
-    }
-  }
-}
-
-/** Sign the fixture's app through createMacSigner, as electron-builder does before afterSign and the DMG hook. */
-async function signAppWith(f, identity = IDENTITY_HASH) {
-  const appPath = path.join(f.outDir, 'Hermes Fixture.app')
-  fs.mkdirSync(path.join(appPath, 'Contents', 'Resources', 'agent-payload'), { recursive: true })
-  const signer = createMacSigner(
-    { hardenedRuntime: true, entitlements: 'ent.plist', entitlementsInherit: 'ent.plist', ignore: () => false },
-    { env: {}, sign: vi.fn(async () => {}) }
-  )
-  await signer(
-    { app: appPath, platform: 'darwin', type: 'distribution', identity, keychain: f.keychainFile },
-    Object.assign(f.packager, { helper: { getOptionsForFile: async () => () => ({}) } })
-  )
+function createBuilderFixture(options) {
+  return createSharedBuilderFixture(roots, options)
 }
 
 test('signed and notarized DMG signs with timestamp, retries notary/stapler/validate, verifies Gatekeeper, and updates blockmap and stable-mac.yml to post-staple bytes', async () => {
@@ -581,13 +513,15 @@ test('electron-builder config keeps dmg.sign off and validates artifactBuildComp
     validateConfiguration({
       ...builderConfig,
       afterSign: 'scripts/notarize.mjs',
+      artifactBuildStarted: 'scripts/wait-for-app-staple.mjs',
       artifactBuildCompleted: 'scripts/notarize-dmg.mjs'
     })
   ).resolves.toBeUndefined()
 })
 
-test.runIf(process.platform === 'darwin')('macOS builder config wires both afterSign and outer DMG artifactBuildCompleted hooks', () => {
+test.runIf(process.platform === 'darwin')('macOS builder config wires afterSign, zip wait, and outer DMG hooks', () => {
   expect(builderConfig.afterSign).toBe('scripts/notarize.mjs')
+  expect(builderConfig.artifactBuildStarted).toBe('scripts/wait-for-app-staple.mjs')
   expect(builderConfig.artifactBuildCompleted).toBe('scripts/notarize-dmg.mjs')
 })
 

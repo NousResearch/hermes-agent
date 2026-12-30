@@ -63,7 +63,7 @@ def backend(tmp_path, monkeypatch):
                 io.BytesIO(response.content))
         return io.BytesIO(response.content)
 
-    monkeypatch.setattr(urllib.request, "urlopen", send_to_app)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda _opener, request, timeout=None: send_to_app(request, timeout))
     yield client, root, secondary, token
     client.close()
     plugins._reset_plugin_managers_for_tests()
@@ -182,7 +182,7 @@ def test_backend_failure_is_visible_independently_of_gateway_reload(
             return io.BytesIO(b"[]")
         raise TimeoutError(token)
 
-    monkeypatch.setattr(urllib.request, "urlopen", failed_request)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda _opener, request, timeout=None: failed_request(request, timeout))
     monkeypatch.setattr("gateway.control_socket.reload_gateway_plugins",
                         lambda *args, **kwargs: {"reloaded": gateway_reloaded, "activations": []})
     # A gateway is installed for this profile, so an unanswered reload still asks for a restart.

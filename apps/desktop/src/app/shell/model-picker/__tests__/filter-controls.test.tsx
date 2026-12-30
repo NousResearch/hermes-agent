@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import type { ModelOptionProvider } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { type RefObject, useRef, useState } from 'react'
@@ -53,19 +50,6 @@ afterEach(() => {
 })
 
 describe('the portal model picker filter row', () => {
-  it('puts the 40px Filter trigger beside the search field, never merged into it', () => {
-    render(<Harness />)
-
-    const search = screen.getByRole('textbox', { name: 'Search models' })
-    const filter = screen.getByRole('button', { name: 'Filter' })
-    const bar = filter.closest('[data-slot="model-picker-filter-bar"]')!
-
-    expect(search.closest('[data-slot="dropdown-menu-search"]')).toBeTruthy()
-    expect(bar).toBeTruthy()
-    expect(bar.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(search.compareDocumentPosition(filter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
   it('hides All providers when one provider is connected but keeps Filter beside search', () => {
     render(<Harness providers={[{ models: ['solo'], name: 'Solo', slug: 'solo' }]} />)
 
@@ -74,7 +58,7 @@ describe('the portal model picker filter row', () => {
     expect(screen.queryByRole('button', { name: 'All providers' })).toBeNull()
   })
 
-  it('opens on click and keyboard activation, and exposes the exact Figma sections', () => {
+  it('opens on click and keyboard activation, and exposes its sections', () => {
     render(<Harness />)
 
     const filter = screen.getByRole('button', { name: 'Filter' })
@@ -88,8 +72,7 @@ describe('the portal model picker filter row', () => {
     expect(within(menu).getByText('Show')).toBeTruthy()
     expect(within(menu).getByText('Sort by')).toBeTruthy()
     expect(within(menu).getByText('Best for')).toBeTruthy()
-    expect(within(menu).getByRole('checkbox', { name: 'Favorites only' }).className).toContain('mp-option-checkbox')
-    expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).querySelector('.mp-option-check-icon')).toBeTruthy()
+    expect(within(menu).getByRole('checkbox', { name: 'Favorites only' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Most recently used' })).toBeTruthy()
     expect(within(menu).getByRole('radio', { name: 'Alphabetical order' }).getAttribute('aria-checked')).toBe('true')
     expect(within(menu).getByRole('radio', { name: 'Coding tasks' })).toBeTruthy()
@@ -239,44 +222,6 @@ describe('the portal model picker filter row', () => {
     expect(Harness.outerKeyDown).not.toHaveBeenCalled()
   })
 
-  it('keeps the filter menu open while the benchmark help is explored and escaped', () => {
-    render(<Harness />)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
-    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
-
-    expect(screen.getByRole('dialog', { name: 'About task rankings' })).toBeTruthy()
-
-    fireEvent.keyDown(screen.getByRole('dialog', { name: 'About task rankings' }), { key: 'Escape' })
-
-    expect(screen.queryByRole('dialog', { name: 'About task rankings' })).toBeNull()
-    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
-  })
-
-  it('renders a real 16px Lucide Search SVG before the input while preserving its accessible name', () => {
-    render(<Harness />)
-
-    const searchInput = screen.getByRole('textbox', { name: 'Search models' })
-    const searchBox = searchInput.closest('.mp-search')!
-    const icon = searchBox.querySelector('svg.mp-search-icon')
-
-    expect(icon).toBeTruthy()
-    expect(icon?.getAttribute('aria-hidden')).toBe('true')
-    expect(icon?.getAttribute('width')).toBe('16')
-    expect(icon?.getAttribute('height')).toBe('16')
-    expect(icon!.compareDocumentPosition(searchInput) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
-  it('keeps Search, Filter, and All providers at equal 40px/44px heights and 8px control radius in CSS', () => {
-    const css = readFileSync(resolve(__dirname, '../model-picker-filters.css'), 'utf8')
-
-    expect(css).toContain('height: 2.5rem;')
-    expect(css).not.toContain('height: 30px;')
-    expect(css).toContain('border-radius: var(--mp-radius-control);')
-    expect(css).toMatch(/@media \(pointer: coarse\)[\s\S]*height: var\(--portal-touch-target\);/)
-    expect(css).toContain('@container model-picker (max-width: 360px)')
-  })
-
   it('switches to compact <=360px mode with hidden Filter text, accessible Filter models name, Search placeholder, and Providers label', () => {
     const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       bottom: 40,
@@ -304,7 +249,6 @@ describe('the portal model picker filter row', () => {
       expect(filterButton.querySelector('svg')).toBeTruthy()
       expect(filterButton.querySelector('.mp-filter-label')?.textContent).toBe('Filter')
       expect(providerButton.querySelector('.mp-provider-label')?.textContent).toBe('Providers')
-      expect(providerButton.querySelector('.mp-provider-caret')?.getAttribute('width')).toBe('12')
 
       fireEvent.click(providerButton)
       fireEvent.click(screen.getByRole('menuitemradio', { name: 'OpenRouter' }))

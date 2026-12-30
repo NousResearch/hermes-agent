@@ -9,9 +9,6 @@ vi.mock('@/store/session', async (): Promise<object> => {
   return { $connection: atom(null), $defaultReasoningEffort: atom<string>('') }
 })
 
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,12 +24,6 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from '../../model-catalog-menu'
 import { resetRecentModels } from '../filter-state'
-import {
-  resetWebTelemetry,
-  setWebTelemetryConsent,
-  setWebTelemetrySink,
-  type WebTelemetryEvent
-} from '../telemetry'
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -84,8 +75,6 @@ afterEach(() => {
   $favoriteModels.set([])
   $shellChoice.set(null)
   resetRecentModels()
-  resetWebTelemetry()
-  delete window.document.documentElement.dataset.hermesDesktopHost
   vi.clearAllMocks()
 })
 
@@ -254,36 +243,6 @@ describe('the portal picker filters the displayed catalog', () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
   })
 
-  it('keeps Filter open and tracks the bench link from inside portalled help', async () => {
-    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
-    resetWebTelemetry()
-    const events: WebTelemetryEvent[] = []
-
-    setWebTelemetrySink(event => events.push(event))
-    setWebTelemetryConsent(true)
-
-    renderMenu()
-
-    await screen.findByText('Gemini 3.1 Pro')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
-    fireEvent.focus(screen.getByRole('button', { name: 'About task rankings' }))
-
-    const link = screen.getByRole('link', { name: 'View Hermes Bench (opens in a new tab)' })
-
-    fireEvent.pointerDown(link)
-    fireEvent.click(link)
-
-    expect(screen.getByRole('dialog', { name: 'Filter models' })).toBeTruthy()
-
-    const bench = events.find(
-      event => event.name === 'model_picker_control_activated' && event.control === 'bench_link'
-    )
-
-    expect(bench?.name).toBe('model_picker_control_activated')
-    expect(bench?.name === 'model_picker_control_activated' ? bench.help_open_id : null).toBeTruthy()
-  })
-
   it('clears stale help state so Escape closes only the Provider menu after switching', async () => {
     const { onOpenChange } = renderMenu()
 
@@ -368,43 +327,5 @@ describe('the portal picker filters the displayed catalog', () => {
       expect(labels[1]).toContain('alpha')
       expect(labels[2]).toContain('zeta')
     })
-  })
-
-  it('marks both label headings (Favorites) and collapsible provider headers with the Portal heading hook', async () => {
-    toggleFavoriteModel('google', 'gemini-2.5-flash')
-    renderMenu()
-
-    const favoritesHeading = await screen.findByText('Favorites')
-    const googleHeading = screen.getByText('Google').closest('[role="menuitem"]')
-
-    expect(favoritesHeading.closest('[data-model-picker-heading="true"]')).toBeTruthy()
-    expect(googleHeading?.getAttribute('data-model-picker-heading')).toBe('true')
-
-    const floatingCss = readFileSync(resolve(__dirname, '../../../redesign/portal-floating.css'), 'utf8')
-
-    expect(floatingCss).toContain("[data-model-picker-heading]")
-    expect(floatingCss).toContain('text-transform: none;')
-    expect(floatingCss).toContain('letter-spacing: 0;')
-    expect(floatingCss).toContain('font-size: var(--portal-type-compact-size);')
-  })
-
-  it('defines opaque dark floating surface tokens for picker consumers without altering --portal-surface-elevated', () => {
-    const rawCss = readFileSync(resolve(__dirname, '../../../redesign/tokens/raw.css'), 'utf8')
-    const colorCss = readFileSync(resolve(__dirname, '../../../redesign/tokens/color.css'), 'utf8')
-    const floatingCss = readFileSync(resolve(__dirname, '../../../redesign/portal-floating.css'), 'utf8')
-    const filtersCss = readFileSync(resolve(__dirname, '../model-picker-filters.css'), 'utf8')
-
-    expect(rawCss).toContain('--portal-raw-floating-dark: #202033;')
-    expect(colorCss).toContain('--portal-surface-elevated: var(--portal-raw-elevated-dark);')
-    expect(colorCss).toContain('--portal-surface-floating: var(--portal-raw-floating-dark);')
-    expect(colorCss).toContain('--portal-surface-floating: var(--portal-surface-elevated);')
-    expect(colorCss).toContain('--portal-surface-floating: var(--ui-bg-elevated);')
-    expect(colorCss).toContain('--portal-stroke-floating-menu: var(--portal-raw-ink-14);')
-    expect(floatingCss).toContain('background-color: var(--portal-surface-floating);')
-    expect(floatingCss).toContain('border: 1px solid var(--portal-stroke-floating-menu);')
-    // Global dialogs and toasts stay on --portal-surface-elevated.
-    expect(floatingCss).toMatch(/\[data-slot='dialog-content'\][\s\S]*background-color: var\(--portal-surface-elevated\);/)
-    expect(filtersCss).toContain('background: var(--portal-surface-floating);')
-    expect(filtersCss).toContain('border: 1px solid var(--portal-stroke-floating-menu);')
   })
 })

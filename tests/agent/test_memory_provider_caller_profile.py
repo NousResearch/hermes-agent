@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.inline_tool_executors import resolve_invoke_tool_executor
+from agent.inline_tool_executors import resolve_tool_executor
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider, ctx_bound
 from agent.secret_scope import is_multiplex_active
@@ -83,8 +83,8 @@ def _agent(home, gsk, provider_cls=_ProcessWideProvider, *, initialize=True):
         if initialize:
             manager.initialize_all(session_id=f"s-{home.name}", platform="api_server", hermes_home=str(home))
     return SimpleNamespace(
-        _memory_manager=manager, _context_engine_tool_names=set(), _gateway_session_key=gsk,
-        _should_emit_quiet_tool_messages=lambda: False, _should_start_quiet_spinner=lambda: False,
+        _memory_manager=manager, _memory_provider_tool_names={_TOOL}, _context_engine_tool_names=set(),
+        _gateway_session_key=gsk, _should_emit_quiet_tool_messages=lambda: False, _should_start_quiet_spinner=lambda: False,
     )
 
 
@@ -94,7 +94,7 @@ def _sequential(agent, content):
 
 
 def _concurrent(agent, content):
-    executor = resolve_invoke_tool_executor(agent, _TOOL)
+    _route, executor = resolve_tool_executor(agent, _TOOL)
     assert executor is not None
     return executor(agent, {"content": content}, SimpleNamespace())
 
@@ -397,7 +397,8 @@ def test_two_profiles_interleaving_tool_calls_and_hooks_stay_in_their_own_stores
     def turns(home):
         manager = managers[home]
         agent = SimpleNamespace(
-            _memory_manager=manager, _context_engine_tool_names=set(), _gateway_session_key=f"agent:{home.name}:dm",
+            _memory_manager=manager, _memory_provider_tool_names={_HOOK_TOOL}, _context_engine_tool_names=set(),
+            _gateway_session_key=f"agent:{home.name}:dm",
             _should_emit_quiet_tool_messages=lambda: False, _should_start_quiet_spinner=lambda: False)
         try:
             assert is_multiplex_active(), "the worker lost the multiplexed mode"
@@ -408,7 +409,7 @@ def test_two_profiles_interleaving_tool_calls_and_hooks_stay_in_their_own_stores
                     if i % 2:
                         assert json.loads(_resolve_sequential_dispatch(agent, ref, []).execute({})) == {"ok": True}
                     else:
-                        assert json.loads(resolve_invoke_tool_executor(agent, _HOOK_TOOL)(agent, {}, SimpleNamespace())) == {"ok": True}
+                        assert json.loads(resolve_tool_executor(agent, _HOOK_TOOL)[1](agent, {}, SimpleNamespace())) == {"ok": True}
                     for hook in sorted(_HOOKS):
                         _HOOKS[hook](manager)
         except Exception as exc:  # surfaced below
@@ -537,17 +538,6 @@ def test_multiplexing_off_second_profile_cannot_rebind_a_live_instance(homes, ca
     assert [e[1] for e in _InstanceScopedProvider.events] == [str(alpha_home)]
     logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "agent.memory_caller_scope")
     assert "memory_provider_instance_shared" in logged and str(beta_home) in logged, logged
-
-
-def test_multiplexing_off_rebind_refusal_leaves_the_first_agents_store_intact(homes):
-    # The end-to-end damage the issue reports: beta's build must not redirect alpha's writes.
-    alpha_home, beta_home = homes
-    shared = _InstanceScopedProvider()
-    alpha = _manager(alpha_home, shared)
-    _manager(beta_home, shared)  # refused now, where the bug re-pointed `shared` to beta
-    with _Scope(alpha_home):
-        assert json.loads(alpha.handle_tool_call(_HOOK_TOOL, {"content": "alpha private note"})) == {"ok": True}
-    assert [e[1] for e in _InstanceScopedProvider.events] == [str(alpha_home)]
 
 
 def test_multiplexing_off_distinct_instances_still_each_serve_their_profile(homes):

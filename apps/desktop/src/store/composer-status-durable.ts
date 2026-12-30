@@ -19,6 +19,7 @@ import {
   hasAmbiguousRosterRoute,
   type LiveWorkRoster,
   type LiveWorkRosterRoutes,
+  noteBackgroundSettledAt,
   noteEventFed,
   rosterLiveEntries,
   rosterSaysIdle,
@@ -26,7 +27,7 @@ import {
 } from './live-work-roster'
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
-import { $sessionStates } from './session-states'
+import { $storedIdByRuntime, type RuntimeBindings } from './stored-id-by-runtime'
 
 interface AliasRows {
   aliases: string[]
@@ -34,34 +35,6 @@ interface AliasRows {
 }
 
 type LineageRows = Parameters<typeof lineageAliases>[1]
-
-/** Runtime id → the stored conversation it is bound to. */
-type RuntimeBindings = Readonly<Record<string, string>>
-
-let previousBindings: RuntimeBindings = {}
-
-/** `$sessionStates` republishes on every streaming delta, but the projection
- *  reads only each runtime's stored binding. Republish only when a binding
- *  moves, so a token in any chat never recomputes the projection. */
-const $storedIdByRuntime = computed($sessionStates, states => {
-  const next: Record<string, string> = {}
-  let unchanged = true
-  let count = 0
-
-  for (const [runtimeId, state] of Object.entries(states)) {
-    const storedId = state?.storedSessionId
-
-    if (storedId) {
-      next[runtimeId] = storedId
-      count += 1
-      unchanged &&= previousBindings[runtimeId] === storedId
-    }
-  }
-
-  unchanged &&= count === Object.keys(previousBindings).length
-
-  return (previousBindings = unchanged ? previousBindings : next)
-})
 
 let previousProjection: Record<string, ComposerStatusItem[]> = {}
 
@@ -305,6 +278,7 @@ export const $durableStatusItemsByStoredSession = computed(
       claimRows(rowsByAlias, held.aliases, held.items)
     }
 
+    noteBackgroundSettledAt(eventFedAt, settledAt, bindings, lineageRows)
     addRosterPlaceholders(rowsByAlias, roster, eventFedAt, lineageRows, routes)
 
     const projected: Record<string, ComposerStatusItem[]> = {}

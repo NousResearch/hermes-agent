@@ -43,6 +43,7 @@ const runToolsetPostSetup = vi.fn()
 const getActionStatus = vi.fn()
 const startOAuthLogin = vi.fn()
 const pollOAuthSession = vi.fn()
+const cancelOAuthSession = vi.fn(async (_sessionId: string, _profile?: unknown) => ({ ok: true }))
 const getHermesConfigRecord = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
@@ -65,8 +66,12 @@ vi.mock('@/hermes', () => ({
   revealEnvVar: (key: string) => revealEnvVar(key),
   runToolsetPostSetup: (name: string, key: string) => runToolsetPostSetup(name, key),
   getActionStatus: (name: string, lines?: number) => getActionStatus(name, lines),
-  startOAuthLogin: (providerId: string) => startOAuthLogin(providerId),
-  pollOAuthSession: (providerId: string, sessionId: string) => pollOAuthSession(providerId, sessionId),
+  startOAuthLogin: (providerId: string, profile?: unknown) =>
+    profile === undefined ? startOAuthLogin(providerId) : startOAuthLogin(providerId, profile),
+  pollOAuthSession: (providerId: string, sessionId: string, profile?: unknown) =>
+    profile === undefined ? pollOAuthSession(providerId, sessionId) : pollOAuthSession(providerId, sessionId, profile),
+  cancelOAuthSession: (sessionId: string, profile?: unknown) =>
+    profile === undefined ? cancelOAuthSession(sessionId) : cancelOAuthSession(sessionId, profile),
   getHermesConfigRecord: () => getHermesConfigRecord(),
   getHermesConfigSchema: () => getHermesConfigSchema(),
   saveHermesConfig: (config: unknown) => saveHermesConfig(config),
@@ -89,6 +94,10 @@ vi.mock('@/store/notifications', () => ({
   notify: vi.fn(),
   notifyError: vi.fn()
 }))
+
+// Clearing a key asks through the shared confirm dialog; no dialog host is
+// mounted in these render tests, so answer yes inline.
+vi.mock('@/store/confirm', () => ({ confirm: vi.fn(async () => true) }))
 
 vi.mock('@/store/activity', () => ({
   upsertDesktopActionTask: vi.fn()
@@ -341,6 +350,117 @@ describe('ToolsetConfigPanel', () => {
     // Picking a different model persists via the model endpoint.
     fireEvent.click(screen.getByRole('button', { name: /FLUX 2 Pro/ }))
     await waitFor(() => expect(selectToolsetModel).toHaveBeenCalledWith('image_gen', 'flux-2-pro', 'FAL.ai'))
+  })
+
+  it('shows default instead of In use on inactive backend models and refreshes a non-default model when activated', async () => {
+    let activeProvider = 'Nous Subscription'
+    getToolsetConfig.mockImplementation(async () =>
+      config({
+        active_provider: activeProvider,
+        providers: [
+          {
+            name: 'Nous Subscription',
+            badge: 'included',
+            tag: 'Managed image generation',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: activeProvider === 'Nous Subscription'
+          },
+          {
+            name: 'OpenRouter',
+            badge: 'paid',
+            tag: 'OpenRouter image catalog',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: activeProvider === 'OpenRouter'
+          },
+          {
+            name: 'Legacy Backend',
+            badge: 'paid',
+            tag: 'Older backend returning current while inactive',
+            env_vars: [],
+            post_setup: null,
+            requires_nous_auth: false,
+            is_active: activeProvider === 'Legacy Backend'
+          }
+        ]
+      })
+    )
+    selectToolsetProvider.mockImplementation(async (_toolset: string, provider: string) => {
+      activeProvider = provider
+      return { ok: true }
+    })
+    getToolsetModels.mockImplementation(async (_toolset: string, provider?: string) => {
+      if (provider === 'OpenRouter') {
+        return {
+          name: 'image_gen',
+          has_models: true,
+          provider: 'OpenRouter',
+          plugin: 'openrouter',
+          models: [
+            { id: 'openai/gpt-5.4-image-2', display: 'OpenAI: GPT-5.4 Image 2', speed: '', strengths: '', price: '' },
+            { id: 'google/gemini-3-pro-image', display: 'Google: Gemini 3 Pro Image', speed: '', strengths: '', price: '' }
+          ],
+          // Inactive returns null; once active, backend returns a non-default configured model so the refetch is proven.
+          current: activeProvider === 'OpenRouter' ? 'google/gemini-3-pro-image' : null,
+          default: 'openai/gpt-5.4-image-2'
+        }
+      }
+
+      if (provider === 'Legacy Backend') {
+        return {
+          name: 'image_gen',
+          has_models: true,
+          provider: 'Legacy Backend',
+          plugin: 'legacy',
+          models: [{ id: 'legacy-default', display: 'Legacy Default Model', speed: '', strengths: '', price: '' }],
+          // Even if an older backend sends a non-null current while inactive, UI must not show "In use".
+          current: 'legacy-default',
+          default: 'legacy-default'
+        }
+      }
+
+      return {
+        name: 'image_gen',
+        has_models: true,
+        provider: 'Nous Subscription',
+        plugin: 'nous',
+        models: [{ id: 'gpt-image-2.6-starburst', display: 'GPT Image 2.6 Starburst', speed: '', strengths: '', price: '' }],
+        current: 'gpt-image-2.6-starburst',
+        default: 'gpt-image-2.6-starburst'
+      }
+    })
+
+    render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="image_gen" />)
+
+    // Active backend shows "In use".
+    expect(await screen.findByText('GPT Image 2.6 Starburst')).toBeTruthy()
+    expect(screen.getByText('In use')).toBeTruthy()
+
+    // Older backend sending non-null current while inactive still renders "default", never "In use".
+    fireEvent.click(screen.getByRole('button', { name: /Legacy Backend/ }))
+    const legacyRow = await screen.findByRole('button', { name: /Legacy Default Model/ })
+    expect(legacyRow.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByText('In use')).toBeNull()
+    expect(screen.getByText('default')).toBeTruthy()
+
+    // Inactive OpenRouter returns current: null -> shows "default", never "In use".
+    fireEvent.click(screen.getByRole('button', { name: /OpenRouter/ }))
+    const defaultRow = await screen.findByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ })
+    expect(defaultRow.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.queryByText('In use')).toBeNull()
+    expect(screen.getByText('default')).toBeTruthy()
+
+    // Activating OpenRouter re-fetches /models and selects the non-default model returned after activation.
+    fireEvent.click(screen.getByRole('button', { name: /Use this backend/ }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Google: Gemini 3 Pro Image/ }).getAttribute('aria-pressed')).toBe('true')
+    )
+    expect(screen.getByRole('button', { name: /OpenAI: GPT-5\.4 Image 2/ }).getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getByText('In use')).toBeTruthy()
+    expect(screen.getByText('default')).toBeTruthy()
   })
 
   it('saves an API key for a provider env var', async () => {
@@ -611,6 +731,83 @@ describe('ToolsetConfigPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
       await waitFor(() => expect(screen.getByText('Ready')).toBeTruthy())
+    })
+
+    it('keeps the server Ready when only an alias credential satisfies the row', async () => {
+      // The runtime accepts OPENAI_API_KEY for the voice row's display key
+      // VOICE_TOOLS_OPENAI_KEY. The backend therefore reports `ready` while
+      // envState has no primary key set; the panel must not replace that with
+      // needs_keys from a strict env_vars.every() check.
+      getToolsetConfig.mockResolvedValue(
+        config({
+          active_provider: null,
+          providers: [
+            {
+              name: 'OpenAI',
+              badge: 'paid',
+              tag: 'Most natural voices',
+              env_vars: [
+                {
+                  key: 'VOICE_TOOLS_OPENAI_KEY',
+                  prompt: 'Voice tools OpenAI key',
+                  url: 'https://x',
+                  default: null,
+                  is_set: false
+                }
+              ],
+              post_setup: null,
+              requires_nous_auth: false,
+              is_active: false,
+              status: 'ready'
+            }
+          ]
+        })
+      )
+
+      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+
+      expect(await screen.findByText('VOICE_TOOLS_OPENAI_KEY')).toBeTruthy()
+      expect(screen.getByText('Ready')).toBeTruthy()
+    })
+
+    it('drops a server-ready provider to Needs keys when its key is cleared', async () => {
+      // The flip side of trusting the server: a user clearing the key in this
+      // panel must update the pill immediately, without waiting for a refetch.
+      getToolsetConfig.mockResolvedValue(
+        config({
+          active_provider: null,
+          providers: [
+            {
+              name: 'ElevenLabs',
+              badge: 'paid',
+              tag: 'Most natural voices',
+              env_vars: [
+                {
+                  key: 'ELEVENLABS_API_KEY',
+                  prompt: 'ElevenLabs API key',
+                  url: 'https://x',
+                  default: null,
+                  is_set: true
+                }
+              ],
+              post_setup: null,
+              requires_nous_auth: false,
+              is_active: false,
+              status: 'ready'
+            }
+          ]
+        })
+      )
+
+      render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="tts" />)
+
+      expect(await screen.findByText('Ready')).toBeTruthy()
+
+      const trigger = await screen.findByRole('button', { name: /^Actions$/ })
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear' }))
+
+      await waitFor(() => expect(screen.queryByText('Ready')).toBeNull())
     })
   })
 
@@ -1039,6 +1236,153 @@ describe('ToolsetConfigPanel', () => {
       expect(within(cloudRow).getByText('Extract backend')).toBeTruthy()
       expect(within(selfRow).queryByText('Search backend')).toBeNull()
       expect(within(selfRow).queryByText('Extract backend')).toBeNull()
+    })
+  })
+
+  describe('in-app OAuth for credential-bootstrap post_setup rows', () => {
+    it('drives xai-oauth device-code sign-in with provider-accurate toast, selectable code, and refresh', async () => {
+      const { notify } = await import('@/store/notifications')
+
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-1',
+        user_code: 'XAI-9999',
+        verification_url: 'https://accounts.x.ai/device?user_code=XAI-9999',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'xai-sess-1', status: 'approved' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+
+        const signInBtn = await screen.findByRole('button', { name: 'Sign in' })
+        expect(screen.queryByRole('button', { name: /Run setup/i })).toBeNull()
+
+        getToolsetConfig.mockClear()
+        fireEvent.click(signInBtn)
+
+        await waitFor(() => expect(startOAuthLogin).toHaveBeenCalledWith('xai-oauth'))
+        expect(runToolsetPostSetup).not.toHaveBeenCalled()
+
+        const codeEl = await screen.findByText('XAI-9999')
+        expect(codeEl.getAttribute('data-selectable-text')).toBe('true')
+        expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+
+        await waitFor(() => expect(pollOAuthSession).toHaveBeenCalledWith('xai-oauth', 'xai-sess-1'), { timeout: 4000 })
+        await waitFor(() =>
+          expect(notify).toHaveBeenCalledWith(
+            expect.objectContaining({
+              kind: 'success',
+              title: 'xAI Grok OAuth (SuperGrok / Premium+) connected'
+            })
+          )
+        )
+        await waitFor(() => expect(getToolsetConfig).toHaveBeenCalled())
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+
+    it('cancels an in-flight OAuth session on unmount', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'image_gen',
+          active_provider: 'OpenAI (Codex auth)',
+          providers: [
+            {
+              name: 'OpenAI (Codex auth)',
+              badge: 'subscription',
+              tag: 'ChatGPT / Codex OAuth',
+              env_vars: [],
+              post_setup: 'openai_codex',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'codex-sess-9',
+        user_code: 'CDX-4242',
+        verification_url: 'https://auth.openai.com/codex/device',
+        poll_interval: 5,
+        expires_in: 900
+      })
+      pollOAuthSession.mockResolvedValue({ session_id: 'codex-sess-9', status: 'pending' })
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        const view = render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="image_gen" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await screen.findByText('CDX-4242')
+        view.unmount()
+        expect(cancelOAuthSession).toHaveBeenCalledWith('codex-sess-9')
+      } finally {
+        openSpy.mockRestore()
+      }
+    })
+
+    it('cancels the backend OAuth session when pollOAuthSession rejects', async () => {
+      cancelOAuthSession.mockClear()
+      getToolsetConfig.mockResolvedValue(
+        config({
+          name: 'x_search',
+          active_provider: 'xAI Grok OAuth (SuperGrok / Premium+)',
+          providers: [
+            {
+              name: 'xAI Grok OAuth (SuperGrok / Premium+)',
+              badge: 'subscription',
+              tag: 'Browser login at accounts.x.ai — no API key required',
+              env_vars: [],
+              post_setup: 'xai_oauth',
+              requires_nous_auth: false,
+              is_active: true,
+              status: 'needs_auth'
+            }
+          ]
+        })
+      )
+      startOAuthLogin.mockResolvedValue({
+        flow: 'device_code',
+        session_id: 'xai-sess-fail',
+        user_code: 'XAI-FAIL',
+        verification_url: 'https://accounts.x.ai/device',
+        poll_interval: 1,
+        expires_in: 600
+      })
+      pollOAuthSession.mockRejectedValueOnce(new Error('network lost'))
+      const openSpy = vi.spyOn(window, 'open').mockReturnValue(null)
+
+      try {
+        render(<ToolsetConfigPanel onConfiguredChange={vi.fn()} toolset="x_search" />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Sign in' }))
+        await waitFor(() => expect(cancelOAuthSession).toHaveBeenCalledWith('xai-sess-fail'), { timeout: 4000 })
+      } finally {
+        openSpy.mockRestore()
+      }
     })
   })
 })

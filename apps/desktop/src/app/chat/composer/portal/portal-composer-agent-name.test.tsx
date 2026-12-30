@@ -45,6 +45,8 @@ function ComposerHarness({ profile, scope }: { profile?: null | string; scope: C
               conversation={{
                 active: false,
                 levelStore: atom(0),
+                micLevelStore: atom(0),
+                wordsStore: atom(''),
                 muted: false,
                 onEnd: vi.fn(),
                 onStart: vi.fn(),
@@ -114,15 +116,25 @@ afterEach(() => {
 })
 
 describe('Portal composer agent name (HADESK-586)', () => {
-  it('names the in-place Bot chat from its composer scope, not the active profile', () => {
+  it('re-names the placeholder the moment a new profile1 chat gives way to an existing profile2 chat', () => {
     $profiles.set([
-      { is_default: true, name: 'default' },
-      { display_name: 'Research', is_default: false, name: 'research' }
+      { display_name: 'Profile One', is_default: false, name: 'profile1' },
+      { display_name: 'Profile Two', is_default: false, name: 'profile2' }
     ] as typeof $profiles.value)
+    $activeGatewayProfile.set('profile1')
 
-    const view = renderComposer({ connectionId: 'local', profile: 'research' }, 'default')
+    const view = renderComposer({}, 'profile1')
 
-    expect(placeholderText(view.container)).toBe('Ask Research anything')
+    expect(placeholderText(view.container)).toBe('Ask Profile One anything')
+
+    view.rerender(
+      <ComposerHarness
+        profile="profile1"
+        scope={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'local', profile: 'profile2' }}
+      />
+    )
+
+    expect(placeholderText(view.container)).toBe('Ask Profile Two anything')
   })
 
   it('shows a Portal-renamed agent title held in $botMeta', () => {

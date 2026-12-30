@@ -169,13 +169,13 @@ export function UninstallSection(): ReactElement | null {
               </p>
             )}
             {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
-            <div className="mt-3 flex flex-wrap items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-3">
+              <Button disabled={running} onClick={(): void => setPending(null)} size="sm" variant="text">
+                {t.common.cancel}
+              </Button>
               <Button disabled={running} onClick={(): void => void handleConfirm()} size="sm" variant="destructive">
                 {running && <Loader2 className="size-3 animate-spin" />}
                 {running ? u.uninstalling : u.yesUninstall}
-              </Button>
-              <Button disabled={running} onClick={(): void => setPending(null)} size="sm" variant="text">
-                {t.common.cancel}
               </Button>
             </div>
           </div>

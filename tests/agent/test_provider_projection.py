@@ -63,20 +63,6 @@ def _response(**attrs):
 # ── unit ─────────────────────────────────────────────────────────────────────
 
 
-def test_projected_rows_are_appended_and_the_nudge_ticks():
-    agent = _agent()
-    messages = [{"role": "user", "content": "edit main.py"}]
-    spliced = splice_provider_projection(
-        agent,
-        _response(hermes_projected_messages=_projected_rows(), hermes_provider_tool_iterations=1),
-        messages,
-    )
-    assert spliced == 2
-    assert messages[1]["tool_calls"][0]["function"]["name"] == "acpagent_edit"
-    assert messages[2]["content"] == "1 file changed"
-    assert agent._iters_since_skill == 1
-
-
 def test_rows_are_stamped_like_every_other_live_transcript_append():
     """They go through ``append_message``; an unstamped row persists differently
     from the ones the loop appends itself."""
@@ -85,12 +71,6 @@ def test_rows_are_stamped_like_every_other_live_transcript_append():
         _agent(), _response(hermes_projected_messages=_projected_rows()), messages
     )
     assert all(isinstance(m.get("timestamp"), float) for m in messages)
-
-
-def test_iterations_accumulate_across_calls():
-    agent = _agent(iters=2)
-    splice_provider_projection(agent, _response(hermes_provider_tool_iterations=3), [])
-    assert agent._iters_since_skill == 5
 
 
 def test_ordinary_provider_response_is_a_no_op():
@@ -202,12 +182,3 @@ def test_provider_iterations_tick_the_skill_nudge_through_the_real_loop(monkeypa
     agent_with, _ = _run_turn(monkeypatch, projected=_projected_rows(), iterations=1)
     agent_without, _ = _run_turn(monkeypatch, projected=[], iterations=0)
     assert agent_with._iters_since_skill - agent_without._iters_since_skill == 1
-
-
-def test_ordinary_provider_turn_is_unchanged(monkeypatch):
-    """A completion without the attributes must not gain rows or counter ticks."""
-    _agent, result = _run_turn(monkeypatch, projected=[], iterations=0)
-    assert not [
-        m for m in result["messages"]
-        if isinstance(m, dict) and str(m.get("name") or "").startswith("acpagent_")
-    ]

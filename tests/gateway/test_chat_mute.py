@@ -82,6 +82,45 @@ async def test_a_text_batch_never_spans_a_mute_toggle():
         task.cancel()
 
 
+@pytest.mark.asyncio
+async def test_mute_from_one_member_splits_every_members_text_batch():
+    """In a shared group session text batches are per sender; /mute from one member still splits
+    another member's waiting text from what that member sends after the toggle, and each batch
+    gets its own verdict (the earlier text runs, the later text is dropped)."""
+    from plugins.platforms.discord.adapter import DiscordAdapter
+    from tests.waiting import async_wait_until
+
+    adapter = object.__new__(DiscordAdapter)
+    adapter._platform = adapter.platform = Platform.DISCORD
+    adapter.config = PlatformConfig(enabled=True, token="***", extra={"group_sessions_per_user": False})
+    adapter._pending_text_batches, adapter._pending_text_batch_tasks = {}, {}
+    adapter._text_batch_delay_seconds = adapter._text_batch_split_delay_seconds = 30.0
+    adapter._active_sessions, adapter._pending_messages, adapter._background_tasks = {}, {}, set()
+    adapter.handle_message = AsyncMock()
+    runner = _runner()
+    runner._intake_adapter_for = lambda source: adapter
+
+    def chat(text, user_id, at, chat_id="g9"):
+        event = MessageEvent(text=text, source=SessionSource(
+            platform=Platform.DISCORD, chat_id=chat_id, chat_type="group", user_id=user_id))
+        event._received_at = at
+        return event
+
+    now = time.time()
+    adapter._enqueue_text_event(chat("alice before", "alice", now - 1))
+    adapter._enqueue_text_event(chat("carol before", "carol", now - 1))
+    adapter._enqueue_text_event(chat("other chat", "alice", now - 1, chat_id="g8"))
+    assert "/mute" in await runner._handle_message(chat("/mute", "bob", now))
+    after = chat("alice after", "alice", now + 1)
+    adapter._enqueue_text_event(after)
+    await async_wait_until(lambda: adapter.handle_message.await_count == 2, timeout=5, what="the earlier text ran")
+    assert sorted(call.args[0].text for call in adapter.handle_message.await_args_list) == ["alice before", "carol before"]
+    assert sorted(event.text for event in adapter._pending_text_batches.values()) == ["alice after", "other chat"]
+    assert runner._mute_drops(after)
+    for task in adapter._pending_text_batch_tasks.values():
+        task.cancel()
+
+
 @pytest.mark.parametrize(
     "arg,expected",
     [

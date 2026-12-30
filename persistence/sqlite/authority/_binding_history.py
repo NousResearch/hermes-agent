@@ -8,7 +8,7 @@ import json
 
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import (
-    binding_names, bindings_agree, legacy_account_label, legacy_history_row, owners_agree, same_owner,
+    binding_names, bindings_agree, legacy_account_label, legacy_history_row, login_owned_by, owners_agree,
 )
 
 
@@ -52,7 +52,7 @@ def authorize_history(conn, actor, session_id, *, claim=False, owner=None):
         return True
     if not _history_row(row, owner):
         return False
-    if _owner_user(row, owner) and not same_owner(row['user_id'], actor.subject, owner):
+    if _owner_user(row, owner) and not login_owned_by(dict(row), actor.subject, owner):
         raise AuthorityRefusal('permission_denied')
     if not actor.may_create:
         raise AuthorityRefusal('permission_denied')
@@ -97,7 +97,8 @@ def same_history_owner(conn, anchor_id, session_id, owner=None):
     row_owner = _owner_user(row, owner)
     return binding is not None or (
         (_history_row(row, owner) or routeless_peer)
-        and (row_owner in (None, '') or owners_agree(row_owner, anchor['user_id'], owner)))
+        and (row_owner in (None, '') or owners_agree(row_owner, anchor['user_id'], owner)
+             or login_owned_by(dict(row), anchor['user_id'], owner)))
 
 
 def require_history_claim(holder, conn, actor, sid, native_transport, owner=None):
@@ -110,7 +111,7 @@ def require_history_claim(holder, conn, actor, sid, native_transport, owner=None
     if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (BINDING_PREFIX + sid,)).fetchone():
         return  # authorize_history checks the already committed importer identity.
     own_profile = row['profile_name'] in (None, '', _own_profile_name(holder) or 'default')
-    if own_profile and _owner_user(row, owner) and same_owner(row['user_id'], actor.subject, owner):
+    if own_profile and _owner_user(row, owner) and login_owned_by(dict(row), actor.subject, owner):
         return  # Its owner (a login stamp is the machine owner's); authorize_history re-checks it.
     if not native_transport:
         raise AuthorityRefusal('permission_denied')

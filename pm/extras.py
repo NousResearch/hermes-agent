@@ -9,6 +9,7 @@ true; pm owns HOW (uv sync inside the venv package).
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Collection
 from pathlib import Path
 from typing import Callable
 
@@ -45,10 +46,11 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "slack": "slack_bolt",
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
     # Encryption closure, installed only when MATRIX_E2EE_MODE is on: every
-    # package `mautrix[encryption]` adds, since `mautrix.crypto` (OlmMachine)
-    # imports them all. python-olm alone (kept from an older venv beside plain
-    # mautrix) does not import OlmMachine. `matrix` already proves mautrix.
-    "matrix-e2ee": ("olm", "unpaddedbase64", "Crypto", "base58"),
+    # package `mautrix[encryption]` adds, with vodozemac in place of python-olm,
+    # since `mautrix.crypto` (OlmMachine) imports them all. `matrix` already proves mautrix.
+    "matrix-e2ee": ("vodozemac", "unpaddedbase64", "Crypto", "base58"),
+    # The deprecated libolm fallback (MATRIX_E2EE_BACKEND=libolm).
+    "matrix-libolm": ("olm", "unpaddedbase64", "Crypto", "base58"),
     "feishu": "lark_oapi",
     "keychain": "keyring",
     "teams": "microsoft_teams.apps",
@@ -100,34 +102,42 @@ def available(extra: str) -> bool:
     return all(_importable(a) for a in _anchors(extra))
 
 
-def _platform_gates() -> dict[str, str]:
-    """The [tool.hermes.extras-platforms] table from pyproject.toml:
-    extra -> PEP 508 marker string. Cached per process."""
-    global _PLATFORM_GATES
-    if _PLATFORM_GATES is not None:
-        return _PLATFORM_GATES
-    import tomllib
-
+def _platform_gates(root: Path | None = None) -> dict[str, str]:
+    """The [tool.hermes.extras-platforms] table from ``root``'s pyproject.toml (default: this checkout):
+    extra -> PEP 508 marker string. Cached per tree: a lookup made while
+    ``repo_root`` names another tree (a builder staging one, a test fixture)
+    must never answer for this checkout later in the process.
+    ``_PLATFORM_GATES``, when set, overrides the table for every tree."""
+    override = _PLATFORM_GATES
+    if override is not None:
+        return override
     from pm.paths import repo_root
+
+    root = root or repo_root()
+    cached = _GATES_BY_ROOT.get(root)
+    if cached is not None:
+        return cached
+    import tomllib
 
     gates: dict[str, str] = {}
     try:
-        with (repo_root() / "pyproject.toml").open("rb") as f:
+        with (root / "pyproject.toml").open("rb") as f:
             data = tomllib.load(f)
         table = data.get("tool", {}).get("hermes", {}).get("extras-platforms", {})
         if isinstance(table, dict):
             gates = {str(k): str(v) for k, v in table.items()}
     except (OSError, ValueError):
-        pass
-    _PLATFORM_GATES = gates
+        return {}  # never cached: a transient read failure is retried next call
+    _GATES_BY_ROOT[root] = gates
     return gates
 
 
 _PLATFORM_GATES: dict[str, str] | None = None
+_GATES_BY_ROOT: dict[Path, dict[str, str]] = {}
 
 
 def extra_supported(extra: str, *, environment: dict[str, str] | None = None,
-                    importable: Callable[[str], bool] | None = None) -> bool:
+                    importable: Callable[[str], bool] | None = None, root: Path | None = None) -> bool:
     """Is this extra installable on THIS platform? True when the extra
     carries no gate, or its marker matches the running platform. An
     extra that IS present on this machine (anchors importable) is always
@@ -135,7 +145,7 @@ def extra_supported(extra: str, *, environment: dict[str, str] | None = None,
     hand-synced venvs)."""
     if all((importable or _importable)(a) for a in _anchors(extra)):
         return True
-    marker = _platform_gates().get(extra)
+    marker = _platform_gates(root).get(extra)
     if marker is None:
         return True
     import os
@@ -462,6 +472,23 @@ def _built_by_pm(venv: Path) -> bool:
     return False
 
 
+# Umbrellas share an anchor with one member, and every E2EE venv older than vodozemac looks like the
+# libolm fallback: carrying that would compile python-olm on each update. Recorded selections keep it.
+_NEVER_CARRIED = frozenset({"messaging", "voice", "wake", "matrix-libolm"})
+# What an extra installed before its packages changed: such a venv held it, so a sync carries it.
+_FORMER_ANCHORS = {"matrix-e2ee": ANCHORS["matrix-libolm"]}
+
+
+def _held_in(tree: Path, extra: str, recorded: Collection[str] = ()) -> bool:
+    """Does this site-packages hold *extra*, under its current packages or its former ones?
+
+    A *recorded* [matrix-libolm] accounts for the former ones: they are no sign of an older [matrix-e2ee].
+    """
+    former = () if "matrix-libolm" in recorded else _FORMER_ANCHORS.get(extra, ())
+    return any(anchors and all(_installed_in(tree, anchor) for anchor in anchors)
+               for anchors in (_anchors(extra), former))
+
+
 def legacy_selection(project_root: Path) -> list[str]:
     """The extras PM's first generation selects when it replaces a main-era venv.
 
@@ -479,10 +506,10 @@ def legacy_selection(project_root: Path) -> list[str]:
     carried = sorted(
         # An umbrella extra shares its anchor with one member; carrying it
         # would install every sibling the user never chose.
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and extra not in refused
+        extra for extra in ANCHORS if extra not in _NEVER_CARRIED and extra not in refused
         # PM refuses a gated extra outside its platform even if a hand-synced venv carried it.
         # Installed first: judging a gate may cost a PM-runtime subprocess.
-        if any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
+        if any(_held_in(tree, extra) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False)
     )
     return ["all", *carried]
@@ -576,9 +603,9 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     held = _covered_extras(root, fact["extras"])
     refused = declined_extras(root)
     return sorted(
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and _canonical(extra) not in held
+        extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused
-        and any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
+        and any(_held_in(tree, extra, held) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False))
 
 

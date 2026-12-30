@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type {
   DesktopConnectionKind,
@@ -233,7 +233,7 @@ export function createBrowserConnectionBridge({
       return { agents: [], sources: [] }
     }
 
-    const rows = await relays.gateways().catch(() => [])
+    const rows = (await relays.gateways().catch(() => [])).filter(row => !isAgentToolsOnlyConnection(row))
 
     const read = await Promise.all(
       rows.map(async row => {
@@ -273,6 +273,23 @@ export function createBrowserConnectionBridge({
         ...('error' in entry ? { error: entry.error } : {}),
         ...('needsSignIn' in entry && entry.needsSignIn ? { needsSignIn: true } : {})
       }))
+    }
+  }
+
+  const ensureRelayedGatewayLoaded = async (connectionId: string): Promise<void> => {
+    if (relays!.gateway(connectionId)) {
+      return
+    }
+
+    try {
+      await relays!.gateways()
+    } catch (error) {
+      if (
+        error instanceof BrowserReauthRequiredError ||
+        (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
+      ) {
+        throw error
+      }
     }
   }
 
@@ -345,21 +362,7 @@ export function createBrowserConnectionBridge({
     getConnectionConfig: async (profile?: null | string) => browserConnectionConfig(bootstrap, profile),
     getConnectionFor: async (payload: { connectionId?: null | string; profile?: null | string; wake?: boolean }) => {
       if (relayed(relays, payload.connectionId)) {
-        // A tab restored before this page read its saved connections; surface
-        // sign-in/launch gates directly, while an unreadable list otherwise
-        // names no connection and fails closed by id below.
-        if (!relays!.gateway(payload.connectionId)) {
-          try {
-            await relays!.gateways()
-          } catch (error) {
-            if (
-              error instanceof BrowserReauthRequiredError ||
-              (error instanceof Error && error.message === WEBAPP_LAUNCH_REQUIRED)
-            ) {
-              throw error
-            }
-          }
-        }
+        await ensureRelayedGatewayLoaded(payload.connectionId!)
 
         // The user's own open (`wake`, the store's foreground dial; the store gives bring-up the
         // source-switch budget): a Cloud machine is reached first by that request, which wakes a
@@ -390,6 +393,7 @@ export function createBrowserConnectionBridge({
     ) => {
       if (relayed(relays, payload.connectionId)) {
         const connectionId = payload.connectionId!
+        await ensureRelayedGatewayLoaded(connectionId)
 
         // The store's automatic dial (`wake: false`: a redial after this gateway restarted, a nudge)
         // must not wake a sleeping Cloud machine: its socket's ticket mint would. The user's open

@@ -29,6 +29,7 @@ from ..conversation.transcript_store import _messages_namespace, _replay_dict, a
 from . import admissions_rows as rows
 from . import mutation_guards as guards
 from .bindings import binding_text
+from .bindings_lineage import LEGACY_PREFIX, RECEIPT_PREFIX
 
 #: Meta key prefixes of the deferred-pick slot and of a viewer close.
 DEFERRED_PICK_PREFIX = "gateway.deferred_pick.v1."
@@ -96,6 +97,8 @@ def _delete(repo: Any, session_id: str, payload: Mapping[str, Any], media_root: 
     type(store.sessions)._retire_staged(tables, authority, targets, media_root)
     for sid in targets:
         authority["meta"].pop(VIEWER_CLOSE_PREFIX + sid, None)
+        if RECEIPT_PREFIX + sid not in authority["meta"]:
+            authority["meta"].pop(LEGACY_PREFIX + sid, None)
         tables.get("messages", {}).get("transcripts", {}).pop(sid, None)
     return set(), {"deleted_ids": targets}
 
@@ -290,7 +293,7 @@ def _branch(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: Pr
     """The branch handler's fences; the publication is a reference limit."""
     receipt, target = _local_receipt_or_refuse(repo, session_id)
     store, authority, tables = _ctx(repo)
-    guards.require_idle(store, authority, tables, list(dict.fromkeys([session_id, target])))
+    guards.require_branchable(store, authority, tables, list(dict.fromkeys([session_id, target])))
     parent_policy = receipt["policy"]
     if prepared is None:
         if parent_policy.get("editor_mcp_json"):

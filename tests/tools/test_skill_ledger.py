@@ -124,6 +124,53 @@ def test_foreground_patch_is_ledgered_as_agent(ledger_env):
     assert rows[0]["actor"] == "agent"
 
 
+def test_rollback_restores_only_digest_verified_blobs(ledger_env):
+    """A truncated backup blob must refuse the rollback (not restore zero bytes), a
+    valid empty file still rolls back, and the pre-rollback safety capture must
+    repair a corrupt blob for the current content rather than reuse it."""
+    from tools import skill_ledger
+
+    skill_md = ledger_env["skills"] / "my-skill" / "SKILL.md"
+    skill_md.parent.mkdir()
+
+    def entry_for(data: bytes) -> str:
+        entry = skill_ledger.append_entry("patch", "my-skill", before=[
+            {"path": str(skill_md), "sha256": skill_ledger._store_blob(data)}], after=[])
+        assert entry
+        return entry
+
+    truncated = entry_for(b"backup")
+    (skill_ledger.blobs_dir() / hashlib.sha256(b"backup").hexdigest()).write_bytes(b"")
+    skill_md.write_bytes(b"current")
+    ok, msg = skill_ledger.rollback_entry(truncated)
+    assert not ok and "missing blob" in msg
+    assert skill_md.read_bytes() == b"current"
+
+    (skill_ledger.blobs_dir() / hashlib.sha256(b"current").hexdigest()).write_bytes(b"")
+    ok, msg = skill_ledger.rollback_entry(entry_for(b""))
+    assert ok, msg
+    assert skill_md.read_bytes() == b""
+    safety = next(r for r in skill_ledger.list_entries() if r["action"] == "pre-rollback")
+    ok, msg = skill_ledger.rollback_entry(safety["id"])
+    assert ok, msg
+    assert skill_md.read_bytes() == b"current"
+
+
+def test_printed_undo_reverses_restored_and_changed_files(ledger_env):
+    from tools import skill_ledger as ledger
+
+    guide = ledger_env["skills"] / "guide.md"
+    deleted = guide.with_name("removed.md")
+    guide.write_bytes(b"new")
+    before = [{"path": str(p), "sha256": ledger._store_blob(b"old")} for p in (guide, deleted)]
+    entry = ledger.append_entry("patch", "demo", before=before)
+    ok, message = ledger.rollback_entry(entry)
+    assert ok and guide.read_bytes() == deleted.read_bytes() == b"old"
+    undo = message.split("curator rollback ")[-1].split()[0]
+    assert ledger.rollback_entry(undo)[0]
+    assert guide.read_bytes() == b"new" and not deleted.exists()
+
+
 def test_rollback_refuses_paths_outside_hermes_home(ledger_env):
     """A hand-edited ledger entry pointing outside HERMES_HOME must not
     become a write-anywhere primitive."""
@@ -604,14 +651,6 @@ def test_backup_fill_ignores_tar_path_traversal(ledger_env):
     # Malicious members are not.
     assert not any(p.endswith("evil.md") or p.endswith("outside.md") for p in paths)
 
-import pytest
-
-
-def _append_padded(skill_ledger, action: str, pad: str, n: int = 1) -> None:
-    """Append *n* entries padded with evidence text so the ledger file grows fast."""
-    for _ in range(n):
-        skill_ledger.append_entry(action, "my-skill", before=[], after=[], evidence={"pad": pad})
-
 
 def test_auto_compact_triggers_at_threshold(ledger_env, monkeypatch):
     """Crossing skills.ledger_max_bytes rewrites the ledger through the delta
@@ -780,3 +819,48 @@ def test_concurrent_appends_never_lose_a_middle_row(ledger_env, monkeypatch):
         assert survivors == seq[len(seq) - len(survivors):], (
             f"writer {k}: rows missing from the middle — a concurrent sweep dropped an append"
         )
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\u0085"])
+def test_readers_split_rows_on_the_physical_newline_only(ledger_env, sep):
+    """A row whose evidence carries a code point ``str.splitlines`` treats as a line break
+    (``ensure_ascii=False`` leaves it unescaped) is still ONE entry to every reader: it
+    lists, its blob survives GC while a genuine orphan is collected, compaction leaves the
+    file byte-for-byte, and the entry rolls back."""
+    from tools import skill_ledger
+
+    target = ledger_env["skills"] / "my-skill" / "notes.txt"
+    target.parent.mkdir()
+    target.write_bytes(b"after")
+    before_blob = skill_ledger._store_blob(b"before")
+    orphan = skill_ledger._store_blob(b"stale orphan")
+    for blob in (before_blob, orphan):
+        os.utime(skill_ledger.blobs_dir() / blob, (time.time() - 7200, time.time() - 7200))
+
+    entry_id = skill_ledger.append_entry(
+        "write_file", "my-skill",
+        before=[{"path": str(target), "sha256": before_blob}],
+        after=skill_ledger.snapshot_paths(target.parent),
+        evidence={"file_path": f"line one{sep}line two"})
+    raw = skill_ledger.ledger_path().read_bytes()
+    assert raw.count(b"\n") == 1 and sep.encode("utf-8") in raw, "test precondition: one physical row"
+
+    assert [r["id"] for r in skill_ledger.list_entries()] == [entry_id]
+    assert skill_ledger.gc_blobs()[0] == 1
+    assert (skill_ledger.blobs_dir() / before_blob).exists() and not (skill_ledger.blobs_dir() / orphan).exists()
+    assert skill_ledger.compact_ledger()[0] == 1
+    assert skill_ledger.ledger_path().read_bytes() == raw, "compaction must not re-split the row"
+    ok, msg = skill_ledger.rollback_entry(entry_id)
+    assert ok, msg
+    assert target.read_bytes() == b"before"
+
+
+def test_a_nul_damaged_row_does_not_hide_the_others(ledger_env):
+    from tools import skill_ledger
+
+    entry_id = skill_ledger.append_entry("write_file", "my-skill", before=[], after=[], evidence={})
+    with skill_ledger.ledger_path().open("ab") as fh:
+        fh.write(b"\0" * 5 + b"\n")
+    assert [r["id"] for r in skill_ledger.list_entries()] == [entry_id]
+    skill_ledger.compact_ledger()
+    skill_ledger.gc_blobs()

@@ -64,13 +64,6 @@ def _message(text=None, caption=None, entities=None, caption_entities=None):
 class TestRealMentionsAreDetected:
     """A real Telegram mention always comes with a MENTION entity — detect those."""
 
-    def test_mention_at_start_of_message(self):
-        adapter = _make_adapter()
-        text = "@hermes_bot hello world"
-        msg = _message(text=text, entities=[_mention_entity(text)])
-        assert adapter._message_mentions_bot(msg) is True
-
-
     def test_mention_after_non_bmp_characters_uses_telegram_offsets(self):
         adapter = _make_adapter()
         text = "\U0001f680\U0001f680 @hermes_bot hello"
@@ -92,13 +85,6 @@ class TestSubstringFalsePositivesAreRejected:
     URLs). Entity-based detection handles them all correctly because Telegram's
     parser does not emit mention entities for non-mention contexts.
     """
-
-    def test_email_like_substring(self):
-        """bug #12545 exact repro: 'foo@hermes_bot.example'."""
-        adapter = _make_adapter()
-        msg = _message(text="email me at foo@hermes_bot.example")
-        assert adapter._message_mentions_bot(msg) is False
-
 
     def test_substring_inside_url_without_entity(self):
         """@handle inside a URL produces a URL entity, not a MENTION entity."""

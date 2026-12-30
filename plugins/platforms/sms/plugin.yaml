@@ -21,6 +21,10 @@ requires_env:
     description: "Twilio phone number (SMS-capable, E.164 format)"
     prompt: "Twilio phone number"
     password: false
+  - name: SMS_WEBHOOK_URL
+    description: "Public URL Twilio posts inbound SMS to; each request is signed against it (required unless SMS_INSECURE_NO_SIGNATURE=true)"
+    prompt: "Twilio webhook URL"
+    password: false
 optional_env:
   - name: SMS_ALLOWED_USERS
     description: "Comma-separated phone numbers allowed to talk to the bot"

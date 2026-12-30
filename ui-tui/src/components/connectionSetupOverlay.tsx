@@ -73,8 +73,11 @@ const isUnresolved = (target: ConnectionOperationTarget): boolean =>
 // The card's title verb, resolved from the active catalog at render (never at import).
 const verbOf = (T: Translations, action: ConnectionTargetAction): string => T.connection.verb[action]
 
+const actionVerb = (T: Translations, target: ConnectionOperationTarget): string =>
+  target.action === 'install' && target.update ? T.connection.verb.update : verbOf(T, target.action)
+
 const titleOf = (T: Translations, target: ConnectionOperationTarget): string => {
-  const title = `${verbOf(T, target.action)} ${target.name}`
+  const title = `${actionVerb(T, target)} ${target.name}`
 
   return target.alias ? T.connection.header.account(title, target.alias) : title
 }
@@ -106,13 +109,84 @@ const initialDraft = (fields: ConnectionTargetEnvField[]): Record<string, string
 
 const fieldLabel = (field: ConnectionTargetEnvField): string => field.prompt || field.name
 
+const MAX_LAUNCH_ROWS = 4
+
+function launchRowsFor(T: Translations, target: ConnectionOperationTarget, cols: number): string[] {
+  const launch = target.launch
+
+  if (!launch) {
+    return []
+  }
+
+  const raw = [
+    launch.kind === 'stdio' ? T.connection.launch.runs(launch.target) : T.connection.launch.connectsTo(launch.target),
+    ...(launch.previous_target ? [T.connection.launch.previously(launch.previous_target)] : []),
+    ...(launch.cwd ? [T.connection.launch.workingDir(launch.cwd)] : []),
+    ...(launch.env?.length ? [T.connection.launch.env(launch.env.join(', '))] : [])
+  ]
+
+  const width = Math.max(20, cols - 4)
+  const wrapped: string[] = []
+
+  for (const line of raw) {
+    if (line.length <= width) {
+      wrapped.push(line)
+      continue
+    }
+
+    for (let i = 0; i < line.length; i += width) {
+      wrapped.push(line.slice(i, i + width))
+    }
+  }
+
+  return wrapped
+}
+
 interface HeaderProps {
+  cols: number
+  launchOffset: number
   more: number
   t: Theme
   target: ConnectionOperationTarget
 }
 
-function Header({ more, t, target }: HeaderProps) {
+function LaunchLines({
+  cols,
+  launchOffset,
+  t,
+  target
+}: {
+  cols: number
+  launchOffset: number
+  t: Theme
+  target: ConnectionOperationTarget
+}) {
+  const T = useT()
+  const rows = launchRowsFor(T, target, cols)
+
+  if (!rows.length) {
+    return null
+  }
+
+  const maxStart = Math.max(0, rows.length - MAX_LAUNCH_ROWS)
+  const start = Math.min(launchOffset, maxStart)
+  const visible = rows.slice(start, start + MAX_LAUNCH_ROWS)
+
+  return (
+    <Box flexDirection="column">
+      {visible.map((line, index) => (
+        <Text color={t.color.muted} key={`${start + index}`}>
+          {line}
+        </Text>
+      ))}
+      {rows.length > MAX_LAUNCH_ROWS ? (
+        <Text color={t.color.muted}>{T.connection.launch.scrollHint(start + 1, start + visible.length, rows.length)}</Text>
+      ) : null}
+    </Box>
+  )
+}
+
+function Header({ cols, launchOffset, more, t, target }: HeaderProps) {
   const T = useT()
 
   return (
@@ -121,6 +195,7 @@ function Header({ more, t, target }: HeaderProps) {
         {titleOf(T, target)}
       </Text>
       {more > 0 ? <Text color={t.color.muted}>{T.connection.header.moreToAnswer(more)}</Text> : null}
+      <LaunchLines cols={cols} launchOffset={launchOffset} t={t} target={target} />
       {target.instructions ? (
         <Text color={t.color.muted} wrap="wrap">
           {target.instructions}
@@ -222,6 +297,8 @@ function Selector({ action, focused, primary, t }: SelectorProps) {
 }
 
 interface PhaseProps {
+  cols: number
+  launchOffset: number
   more: number
   notice: string
   t: Theme
@@ -263,12 +340,12 @@ function AuthorizedPhase({ t, target }: { t: Theme; target: ConnectionOperationT
   )
 }
 
-function BrowserPhase({ more, notice, t, target }: PhaseProps) {
+function BrowserPhase({ cols, launchOffset, more, notice, t, target }: PhaseProps) {
   const T = useT()
 
   return (
     <Box flexDirection="column">
-      <Header more={more} t={t} target={target} />
+      <Header cols={cols} launchOffset={launchOffset} more={more} t={t} target={target} />
       <Text color={t.color.accent}>{target.connect_url}</Text>
       <DetailLine t={t} text={target.detail} />
       <DetailLine t={t} text={notice} />
@@ -277,12 +354,12 @@ function BrowserPhase({ more, notice, t, target }: PhaseProps) {
   )
 }
 
-function WorkingPhase({ more, notice, t, target }: PhaseProps) {
+function WorkingPhase({ cols, launchOffset, more, notice, t, target }: PhaseProps) {
   const T = useT()
 
   return (
     <Box flexDirection="column">
-      <Header more={more} t={t} target={target} />
+      <Header cols={cols} launchOffset={launchOffset} more={more} t={t} target={target} />
       <Text color={t.color.muted}>{T.connection.status.working}</Text>
       <DetailLine t={t} text={target.detail} />
       <DetailLine t={t} text={notice} />
@@ -296,12 +373,12 @@ interface RetryPhaseProps extends PhaseProps {
   sending: boolean
 }
 
-function RetryPhase({ action, more, notice, sending, t, target }: RetryPhaseProps) {
+function RetryPhase({ action, cols, launchOffset, more, notice, sending, t, target }: RetryPhaseProps) {
   const T = useT()
 
   return (
     <Box flexDirection="column">
-      <Header more={more} t={t} target={target} />
+      <Header cols={cols} launchOffset={launchOffset} more={more} t={t} target={target} />
       <Text color={t.color.muted}>{failureLine(T, target)}</Text>
       <DetailLine t={t} text={target.detail} />
       <Selector action={action} focused primary={T.connection.selector.tryAgain} t={t} />
@@ -314,7 +391,6 @@ function RetryPhase({ action, more, notice, sending, t, target }: RetryPhaseProp
 
 interface FormPhaseProps extends PhaseProps {
   action: 0 | 1
-  cols: number
   draft: Record<string, string>
   fields: ConnectionTargetEnvField[]
   missingRequired: ConnectionTargetEnvField | undefined
@@ -333,7 +409,7 @@ function FormPhase(p: FormPhaseProps) {
 
   return (
     <Box flexDirection="column">
-      <Header more={p.more} t={t} target={target} />
+      <Header cols={p.cols} launchOffset={p.launchOffset} more={p.more} t={t} target={target} />
       {reopened ? <Text color={t.color.muted}>{failureLine(T, target)}</Text> : null}
       {reopened ? <DetailLine t={t} text={target.detail} /> : null}
       {p.fields.map((field, index) => (
@@ -351,7 +427,7 @@ function FormPhase(p: FormPhaseProps) {
         />
       ))}
       {reopened ? null : <DetailLine t={t} text={target.detail} />}
-      <Selector action={p.action} focused={p.selectorFocused} primary={verbOf(T, target.action)} t={t} />
+      <Selector action={p.action} focused={p.selectorFocused} primary={actionVerb(T, target)} t={t} />
       {p.missingRequired ? (
         <Text color={t.color.muted}>{T.connection.field.required(fieldLabel(p.missingRequired))}</Text>
       ) : null}
@@ -379,6 +455,7 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
   const [answered, setAnswered] = useState<AnsweredRow | null>(null)
   const [submittedSecrets, setSubmittedSecrets] = useState<Set<string>>(() => new Set())
   const [notice, setNotice] = useState('')
+  const [launchOffset, setLaunchOffset] = useState(0)
   // One request at a time, so a held key cannot post the same answer again. It is cleared when the
   // request settles either way, so no card state can end up unable to answer.
   const inFlight = useRef(false)
@@ -392,6 +469,7 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     setAnswered(null)
     setSubmittedSecrets(new Set())
     setNotice('')
+    setLaunchOffset(0)
   }, [targetKey])
 
   useEffect(() => {
@@ -533,6 +611,20 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
       return
     }
 
+    if (key.pageDown && target) {
+      const total = launchRowsFor(T, target, cols).length
+      const maxStart = Math.max(0, total - MAX_LAUNCH_ROWS)
+      setLaunchOffset(offset => Math.min(maxStart, offset + MAX_LAUNCH_ROWS))
+
+      return
+    }
+
+    if (key.pageUp && target) {
+      setLaunchOffset(offset => Math.max(0, offset - MAX_LAUNCH_ROWS))
+
+      return
+    }
+
     if (key.escape) {
       return skip()
     }
@@ -572,7 +664,7 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     return <AuthorizedPhase t={t} target={target} />
   }
 
-  const shared = { more: unresolved.length - 1, notice, t, target }
+  const shared = { cols, launchOffset, more: unresolved.length - 1, notice, t, target }
 
   if (phase === 'browser') {
     return <BrowserPhase {...shared} />
@@ -590,7 +682,6 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     <FormPhase
       {...shared}
       action={action}
-      cols={cols}
       draft={draft}
       fields={fields}
       missingRequired={missingRequired}

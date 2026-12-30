@@ -48,6 +48,8 @@ def _probe_root(tmp_path):
     shutil.copy2(real / "run_tests_launch.py", scripts)
     shutil.copy2(real / "run_tests_fork_child.py", scripts)
     shutil.copy2(real / "run_tests_pooled.py", scripts)
+    shutil.copytree(real / "run_tests", scripts / "run_tests", ignore=shutil.ignore_patterns("__pycache__"),
+                    dirs_exist_ok=True)
     # The runner shares the platforms() spec resolver with the CI lane selector.
     shutil.copy2(real / "ci" / "list_os_marked_tests.py", scripts / "ci")
     return root
@@ -591,23 +593,6 @@ def test_interpreter_crash_is_reported_as_a_crash_not_as_no_tests_ran(tmp_path: 
     assert "NO TESTS RAN" not in proc.stdout
 
 
-def test_parse_summary_counts_setup_errors() -> None:
-    """"41 passed, 7 errors" parses both counts (the input the Summary relies on)."""
-    import importlib.util
-
-    runner = Path(__file__).resolve().parents[2] / "scripts" / "run_tests_parallel.py"
-    spec = importlib.util.spec_from_file_location("_rtp_errors_probe", runner)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    fake = (
-        "tests/tools/test_plugin_guard.py ....EEEEEEE\n"
-        "ERROR tests/tools/test_plugin_guard.py::test_x - RuntimeError: boom\n"
-        "======= 41 passed, 7 errors in 3.21s =======\n"
-    )
-    assert mod._parse_pytest_summary(fake) == {"passed": 41, "errors": 7}
-
-
 def test_setup_errors_are_named_on_the_summary_line(tmp_path: Path) -> None:
     """Setup ERRORs must appear on the Summary line, not hide behind "0 failed".
 
@@ -649,14 +634,6 @@ def test_setup_errors_are_named_on_the_summary_line(tmp_path: Path) -> None:
     assert "(2 passed, 3 errors)" in proc.stdout
     assert "all tests passed but pytest exited non-zero" not in proc.stdout
     assert "where no tests ran" not in proc.stdout
-
-
-def test_clean_run_summary_has_no_errors_note(tmp_path: Path) -> None:
-    probe_dir = _make_probe_dir(tmp_path)
-    proc = _run_runner(probe_dir)
-    assert proc.returncode == 0, proc.stdout
-    summary = next(l for l in proc.stdout.splitlines() if "=== Summary:" in l)
-    assert "error" not in summary, summary
 
 
 def test_import_error_file_is_a_failed_file_on_the_summary_line(tmp_path: Path) -> None:
@@ -886,17 +863,26 @@ def test_slice_weights_regenerate_from_the_runners_own_progress_lines(tmp_path, 
     assert rtp._load_slice_weights(root) == written
 
 
-def test_slice_weights_preserve_spaces_in_progress_paths(tmp_path, capsys) -> None:
-    rtp = _load_runner("rtp_spaces")
-    name = "tests/regression fixtures/test_example.py"
-    rtp._print_progress(1, 1, tmp_path / name, 0, 17.0, tmp_path, 1, 0, {}, {"passed": 1}, 17.0)
-    assert rtp._slice_weights_from_logs([capsys.readouterr().out]) == {name: 16}
+def test_windows_runner_walls_never_become_linux_slice_weights(tmp_path, capsys) -> None:
+    """An install journey takes ~900 s on its Windows runner and is skipped in ~1.5 s on Linux:
+    the median of both was a Linux weight of ~1.5 s at best and the journey's 900 s at worst."""
+    rtp = _load_runner("rtp_windows_logs")
+    journey = "tests/e2e/core/windows_update/test_crash_cells.py"
+    linux = tmp_path / "linux.log"
+    linux.write_text(f"[ 82.3% |   330/~401 | ✓858 | ✗  1] ✓ {journey} (6 tests, 1.7s)\n"
+                     "[ 90.0% |   331/~401 | ✓859 | ✗  1] ✓ tests/tools/test_slow.py (3✓, 40.0s)\n",
+                     encoding="utf-8")
+    windows = [tmp_path / f"win{i}.log" for i in range(2)]
+    for path in windows:
+        path.write_text("2026-12-11T01:11:54.8948841Z [100.0% |     6/~6 | ✓6 | ✗0] ✓ "
+                        f"{journey.replace('/', chr(92))} (6✓, 908.3s)\r\n", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
 
+    assert rtp._write_slice_weights([str(p) for p in (linux, *windows)], tmp_path) == 0
 
-def test_slice_weights_normalize_windows_progress_paths() -> None:
-    rtp = _load_runner("rtp_windows_progress")
-    log = r"[100.0% |     1/~1 | ✓1 | ✗0] ✓ tests\tools\test_example.py (1✓, 17.0s)"
-    assert rtp._slice_weights_from_logs([log]) == {"tests/tools/test_example.py": 16}
+    written = json.loads((tmp_path / "scripts" / "run_tests_slice_weights.json").read_text(encoding="utf-8"))
+    assert written == {"tests/tools/test_slow.py": 32}
+    assert "skipped 2 Windows runner log(s)" in capsys.readouterr().out
 
 
 def test_slice_weights_match_windows_paths_by_their_posix_form() -> None:

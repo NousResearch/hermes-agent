@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 VALID_ASPECT_RATIOS: tuple[str, ...] = ("landscape", "square", "portrait")
 DEFAULT_ASPECT_RATIO = "landscape"
+"""The aspect ratio used when a request names none or an unknown one."""
 
 
 class ImageGenProvider(CatalogProviderBase):
@@ -78,11 +79,16 @@ def normalize_reference_images(value: Any) -> Optional[list[str]]:
 
 
 _GENERATED_IMAGE_KIND = f"{provider_media.GENERATED_SUBDIR}/images"
+# Larger than ``save_url_image``'s cap on purpose: a refused URL still reaches the user as the bare link, while
+# inline base64 is the only copy of the image, and a 4K PNG can pass 25 MB.
+_MAX_INLINE_IMAGE_BYTES = 100 * 1024 * 1024
 
 
 def save_b64_image(b64_data: str, *, prefix: str = "image", extension: str = "png") -> Path:
-    """Decode base64 image data into ``$HERMES_HOME/cache/generated/images/``; return the path."""
-    return provider_media.save_b64(_GENERATED_IMAGE_KIND, b64_data, prefix=prefix, extension=extension)
+    """Decode base64 image data into ``$HERMES_HOME/cache/generated/images/``; return the path.
+    Raises ``ValueError`` when the data is empty or decodes to more than 100 MB."""
+    return provider_media.save_b64(_GENERATED_IMAGE_KIND, b64_data, prefix=prefix, extension=extension,
+                                   max_bytes=_MAX_INLINE_IMAGE_BYTES, label="Image")
 
 
 _URL_IMAGE_CONTENT_TYPES = {

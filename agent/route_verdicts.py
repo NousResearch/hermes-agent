@@ -15,9 +15,11 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from agent.turn_retry_state import RouteAttemptTally
+
 ROUTE_REJECTION_FIELDS = (
     "_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
-    "_stream_options_unsupported",
+    "_stream_options_unsupported", "_native_compaction_rejected",
 )
 # Level tuples a route's rejection listed as accepted (#164122); reset to ``()``, not ``False``.
 ROUTE_LEARNED_LEVEL_FIELDS = ("_reasoning_effort_levels",)
@@ -78,10 +80,22 @@ def route_visit(agent: Any) -> int:
     return visit if isinstance(visit, int) else 0  # test doubles with a catch-all __getattr__
 
 
+def count_failed_route_attempt(agent: Any, tally: RouteAttemptTally | None) -> int:
+    """Record one failed request on the agent's current route in ``tally``; returns the route's
+    total this turn. A caller outside the turn loop (``tally`` None) counts a lone request."""
+    return (tally if tally is not None else RouteAttemptTally()).record(route_visit(agent))
+
+
 def _stamp_primary_verdicts(agent: Any, rt: Any) -> Any:
     """Record the live verdicts in ``rt`` when the agent is on its primary right now."""
     if isinstance(rt, dict) and not getattr(agent, "_fallback_activated", False):
         rt[PRIMARY_VERDICTS_KEY] = {"base_url": route_endpoint(agent), "values": snapshot_route_verdicts(agent)}
+        # Both a one-turn override and the first fallback hop leave the current primary.
+        # A live settings edit may have replaced or removed its startup pin.
+        pin = getattr(agent, "_config_context_length", None)
+        if "config_context_length" in rt and pin != rt["config_context_length"]:
+            rt["config_context_length"] = pin
+            rt["compressor_context_length"] = agent.context_compressor.context_length
     return rt
 
 

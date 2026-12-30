@@ -4,6 +4,8 @@ import type { TranslationOverrides } from './define-locale'
 export const jaBoot = {
   boot: {
     ready: 'Hermes Desktop の準備ができました',
+    loadingDesktopHeadline: 'デスクトップアプリを読み込み中…',
+    loadingSubtitle: 'エージェントの準備ができ次第、ここに表示されます。少し時間がかかることがあります。',
     desktopBootFailedWithMessage: message => `デスクトップの起動に失敗しました: ${message}`,
     steps: {
       connectingGateway: 'ライブデスクトップゲートウェイに接続中',
@@ -16,6 +18,7 @@ export const jaBoot = {
     // Webapp の起動時テキスト：ブラウザータブはデスクトップアプリを名乗らない（lib/boot-copy）。
     webapp: {
       ready: 'Hermes の準備ができました',
+      loadingHeadline: 'Web アプリを読み込み中…',
       steps: {
         startingConnection: '接続を開始中',
         startingHermes: 'Hermes を起動中…'
@@ -29,8 +32,14 @@ export const jaBoot = {
       gatewayConnectionLost: 'ゲートウェイへの接続が切断されました',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} の Hermes を更新しています`,
+      machineUpdatingDetail: '更新が終わるとチャットを再び開けます。Hermes は自動的に再接続します。',
       gatewaySignInRequired: 'ゲートウェイへのサインインが必要です',
+      machineSignedOut: machine => `${machine} からサインアウトしました`,
       ipcBridgeUnavailable: 'デスクトップ IPC ブリッジが利用できません。'
+    },
+    causes: {
+      savedState: 'このバージョンの Hermes は保存済みの作業の一部を読み取れないため、起動しませんでした。'
     },
     failure: {
       title: 'Hermes を起動できませんでした',
@@ -46,6 +55,8 @@ export const jaBoot = {
       back: '戻る',
       openLogs: 'ログを開く',
       repairHint: '修復はインストーラーを再実行します。新しいマシンでは数分かかる場合があります。',
+      savedStateGuide: '復旧ガイドを開く',
+      savedStateHint: '最近 Hermes を古いバージョンに戻した場合は、新しいバージョンを再インストールしてください。それ以外の場合は、ガイドに沿って更新前のチャットを復元してください。',
       remoteSignInHint: signInLabel =>
         `保存済みのリモートブラウザセッションからサインアウトし、${signInLabel}を開きます。代わりにバンドルされたバックエンドに切り替えるには「ローカルゲートウェイを使用」を選択してください。`,
       signOutAndSignIn: 'サインアウトして再サインイン',

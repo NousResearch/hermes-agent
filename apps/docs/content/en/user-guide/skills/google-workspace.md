@@ -9,7 +9,9 @@ description: "Send email, manage calendar events, search Drive, read/write Sheet
 
 Gmail, Calendar, Drive, Contacts, Sheets, and Docs integration for Hermes. Uses OAuth2 with automatic token refresh. Prefers the [Google Workspace CLI (`gws`)](https://github.com/googleworkspace/cli) when available for broader coverage, and falls back to Google's Python client libraries otherwise.
 
-**Skill path:** `skills/productivity/google-workspace/`
+**Skill path:** `optional-skills/productivity/google-workspace/` (optional; install with `hermes skills install official/productivity/google-workspace`)
+
+Signed in to Nous Portal? The hosted Gmail, Google Calendar, Drive, Docs, Sheets, Slides and Tasks connectors need no Google Cloud project or OAuth client: connect them from the Connectors page or ask Hermes to connect them. This skill is for running Google access on your own OAuth client, Contacts, or the `gws` CLI.
 
 ## Setup
 
@@ -157,7 +159,7 @@ $GAPI sheets append SHEET_ID "Sheet1!A:C" --values '[["new","row","data"]]'
 $GAPI docs get DOC_ID
 ```
 
-Returns the document title and full text content.
+Returns the document title and full text content. Tables are included in document order, one pipe-delimited line per row (`| Part | Qty |`); multi-paragraph and nested-table cells are flattened onto their row.
 
 ## Contacts
 

@@ -39,7 +39,6 @@ class _AsyncCM:
         return False
 
 
-
 @pytest.fixture(autouse=True)
 def _pm_node(monkeypatch):
     """Stand-in for PM's Node/npm; the user's PATH copy is never picked up."""
@@ -128,6 +127,7 @@ def _setup_bridge_dir(tmp_path: Path) -> Path:
     bridge_dir.mkdir()
     (bridge_dir / "bridge.js").write_text("// current bridge code\n", encoding="utf-8")
     (bridge_dir / "bridge_auth.js").write_text("// current auth code\n", encoding="utf-8")
+    (bridge_dir / "bridge_helpers.js").write_text("// current message code\n", encoding="utf-8")
     (bridge_dir / "package.json").write_text('{"name": "bridge"}\n', encoding="utf-8")
     session_path = tmp_path / "session"
     session_path.mkdir()
@@ -147,9 +147,35 @@ def _fresh_node_modules(bridge_dir: Path) -> None:
     )
 
 
-
-
 class TestStaleBridgeHandshake:
+
+    @pytest.mark.asyncio
+    async def test_restarts_bridge_that_runs_older_message_code(self, tmp_path):
+        """An adopted bridge with old helpers would leave out event fields the adapter now reads."""
+        from plugins.platforms.whatsapp.adapter import _bridge_source_hash
+
+        bridge_dir = _setup_bridge_dir(tmp_path)
+        _fresh_node_modules(bridge_dir)
+        adapter = _make_adapter(bridge_script=str(bridge_dir / "bridge.js"), session_path=tmp_path / "session")
+        mock_client = _mock_health({
+            "status": "connected", "scriptHash": _bridge_source_hash(bridge_dir / "bridge.js"),
+            "sendReadReceipts": adapter._send_read_receipts, "session": str(tmp_path / "session"),
+        })
+        (bridge_dir / "bridge_helpers.js").write_text("// newer message code\n", encoding="utf-8")
+        mock_proc = MagicMock(returncode=1)
+        mock_proc.poll.return_value = 1
+        with patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True), \
+             patch("aiohttp.ClientSession", mock_client), \
+             patch("plugins.platforms.whatsapp.adapter.asyncio.sleep", new_callable=AsyncMock), \
+             patch("plugins.platforms.whatsapp.adapter._kill_stale_bridge_by_pidfile"), \
+             patch("plugins.platforms.whatsapp.adapter._kill_port_process"), \
+             patch("plugins.platforms.whatsapp.adapter._bridge_config_fingerprint", return_value="same"), \
+             patch("plugins.platforms.whatsapp.adapter.spawn_owned", return_value=mock_proc) as mock_popen, \
+             patch.object(adapter, "_acquire_platform_lock", return_value=True, create=True):
+            (tmp_path / "session").mkdir(exist_ok=True)
+            (tmp_path / "session" / "bridge.env-fingerprint").write_text("same", encoding="utf-8")
+            await adapter.connect()
+        mock_popen.assert_called_once()
 
 
     @pytest.mark.asyncio
@@ -438,26 +464,6 @@ class TestConfigFingerprintAdoption:
              patch.object(adapter, "_attach_to_bridge"), \
              patch.object(adapter, "_wire_plugin_handlers"):
             return await adapter._reuse_running_bridge(bridge_path)
-
-    @pytest.mark.asyncio
-    async def test_adopts_bridge_when_fingerprint_matches(self, tmp_path, monkeypatch, capsys):
-        for key in ("WHATSAPP_DM_POLICY", "WHATSAPP_ALLOWED_USERS", "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX"):
-            monkeypatch.delenv(key, raising=False)
-        from plugins.platforms.whatsapp.adapter import _bridge_source_hash
-
-        bridge_dir = _setup_bridge_dir(tmp_path)
-        adapter = _make_adapter(
-            bridge_script=str(bridge_dir / "bridge.js"),
-            session_path=tmp_path / "session",
-        )
-        self._record_fingerprint(adapter, adapter._bridge_env())
-
-        with patch("aiohttp.ClientSession", _mock_health(
-            {"status": "connected", "scriptHash": _bridge_source_hash(bridge_dir / "bridge.js"),
-             "sendReadReceipts": False, "uptime": 230000.5})):
-            assert await self._reuse(adapter, bridge_dir / "bridge.js") is True
-
-        assert "uptime: 2d 15h" in capsys.readouterr().out
 
     @pytest.mark.asyncio
     async def test_restarts_bridge_when_allowlist_changed(self, tmp_path, monkeypatch, capsys):

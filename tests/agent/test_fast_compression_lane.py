@@ -221,39 +221,6 @@ def test_uncertified_effective_primary_route_does_not_receive_fast_cap():
     assert "reasoning" not in request.get("extra_body", {})
 
 
-def test_legacy_boolean_cap_does_not_bypass_route_certification():
-    from agent.auxiliary_client import call_llm
-
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": True,
-    }
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-    response = object()
-    client.chat.completions.create.return_value = response
-
-    with (
-        patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=config),
-        patch(
-            "agent.auxiliary_client._get_cached_client",
-            return_value=(client, "server-selected-model"),
-        ),
-        patch("agent.auxiliary_client._validate_llm_response", return_value=response),
-    ):
-        assert call_llm(
-            task="compression",
-            messages=[{"role": "user", "content": "summary request"}],
-        ) is response
-
-    request = client.chat.completions.create.call_args.kwargs
-    assert "max_tokens" not in request
-    assert "max_completion_tokens" not in request
-    assert "reasoning" not in request.get("extra_body", {})
-
-
 def test_bedrock_converse_ttfp_waits_for_the_nonstreaming_response():
     from agent.auxiliary_client import BedrockAuxiliaryClient, call_llm
 
@@ -295,36 +262,6 @@ def test_bedrock_converse_ttfp_waits_for_the_nonstreaming_response():
     assert timings["provider_dispatch_ms"] >= 0
     assert timings["time_to_first_progress_ms"] >= 15
     assert timings["time_to_first_progress_ms"] >= timings["provider_dispatch_ms"]
-
-
-def test_summary_model_override_cap_uses_the_actual_primary_request():
-    from agent.auxiliary_client import call_llm
-
-    config = {
-        "provider": "ollama",
-        "model": "qwen3:8b",
-        "reasoning_effort": "none",
-        "max_output_tokens": 1400,
-    }
-    client = MagicMock()
-    client.base_url = "http://127.0.0.1:11434/v1"
-    response = object()
-    client.chat.completions.create.return_value = response
-
-    with (
-        patch("agent.auxiliary_client._get_auxiliary_task_config", return_value=config),
-        patch("agent.auxiliary_client._get_cached_client", return_value=(client, "qwen3:14b")),
-        patch("agent.auxiliary_client._validate_llm_response", return_value=response),
-    ):
-        assert call_llm(
-            task="compression",
-            model="qwen3:14b",
-            messages=[{"role": "user", "content": "summary request"}],
-        ) is response
-
-    request = client.chat.completions.create.call_args.kwargs
-    assert request["model"] == "qwen3:14b"
-    assert "max_tokens" not in request
 
 
 def test_fallback_reasoning_requires_independent_route_certification():

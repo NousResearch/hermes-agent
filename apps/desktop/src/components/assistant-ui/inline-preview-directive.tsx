@@ -1,14 +1,22 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { requestComposerSubmit } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
+import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
 import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
+import { inlinePreviewFileScope } from '@/lib/inline-preview-scope'
+import { agentIsHere } from '@/lib/local-file'
 import { localPreviewTarget } from '@/lib/local-preview'
+import { deferNetworkPreview } from '@/lib/media'
+import { isContainedPath } from '@/lib/path-compare'
+
+import { markReaderInput } from './thread/use-thread-resize-pin'
 
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
@@ -41,10 +49,12 @@ import { localPreviewTarget } from '@/lib/local-preview'
  * `data-hermes-send` on any clickable element) routes the prompt through the
  * composer's send path as a user turn typed `display_kind=hidden`: the agent
  * wakes and the durable row exists (context, resume, audit via the DB), but
- * no bubble renders — the widget updating is the visible response. Token-
- * gated, length-capped, throttled to human speed. Nothing is lost silently:
- * `send()` resolves a delivery ack, and an over-length, throttled, or
- * undeliverable intent resolves `{ ok: false, error }` instead of being
+ * no bubble renders — the widget updating is the visible response. It is
+ * always a turn: text shaped like a slash command is not run as one. Token-
+ * gated, length-capped, throttled to human speed, and taken only right after
+ * the person clicked or typed (#168852). Nothing is lost silently:
+ * `send()` resolves a delivery ack, and an over-length, throttled, unprompted
+ * or undeliverable intent resolves `{ ok: false, error }` instead of being
  * truncated or dropped behind the widget's back (#118973).
  *
  * Non-HTML targets and remote gateways (no local file access) fall back to
@@ -78,6 +88,7 @@ export function directiveFrameHeight(raw: string | undefined): number | null {
 const SIZE_MESSAGE_TYPE = 'hermes-inline-preview-size'
 const INTENT_MESSAGE_TYPE = 'hermes-inline-preview-intent'
 const INTENT_ACK_MESSAGE_TYPE = 'hermes-inline-preview-intent-ack'
+const WHEEL_MESSAGE_TYPE = 'hermes-inline-preview-wheel'
 
 /** Prompt length cap for a widget intent — a sentence, not a payload dump.
  *  Over-length intents are REJECTED back to the widget, never truncated: a
@@ -91,7 +102,7 @@ export const INTENT_THROTTLE_MS = 1000
  *  `timeout` (the parent acks synchronously; this only fires if it's gone). */
 const INTENT_ACK_TIMEOUT_MS = 5000
 
-export type IntentError = 'invalid' | 'too_long' | 'throttled' | 'undelivered'
+export type IntentError = 'invalid' | 'no_user_activity' | 'too_long' | 'throttled' | 'undelivered'
 
 /** What `hermes.send()` resolves to inside the frame. `ok` means the prompt
  *  was handed to the owning composer's send path — not that the agent has
@@ -285,11 +296,32 @@ export function measurementScript(token: string): string {
   )
 }
 
+/** The script that tells the transcript which way the reader wheels over the frame. The browser
+ *  scrolls the chat for a wheel the page does not use, but the event itself stays in the frame, so
+ *  a chat parked at its end took that scroll for a layout change and jumped back (#176426). Not
+ *  passive: the browser then scrolls only after this ran, so the report arrives before the scroll. */
+export function wheelScript(token: string): string {
+  return (
+    '<script>addEventListener("wheel",function(e){if(e.isTrusted&&e.deltaY)parent.postMessage({type:' +
+    JSON.stringify(WHEEL_MESSAGE_TYPE) +
+    ',token:' +
+    JSON.stringify(token) +
+    ',up:e.deltaY<0},"*")},{capture:true,passive:false})</script>'
+  )
+}
+
+/** Which way a wheel report scrolls, or null unless it is our type with our token. */
+export function wheelDirectionFromMessage(data: unknown, token: string): 'down' | 'up' | null {
+  const message = (typeof data === 'object' ? data : null) as { token?: unknown; type?: unknown; up?: unknown } | null
+
+  return message?.type === WHEEL_MESSAGE_TYPE && message.token === token ? (message.up === true ? 'up' : 'down') : null
+}
+
 /** Assemble the srcdoc: theme prelude first (so the page's own styles win),
- *  then the measuring + intent scripts before `</body>` when present so they
+ *  then the measuring, intent and wheel scripts before `</body>` when present so they
  *  run after the page's own markup, appended otherwise. */
 export function withInlineChrome(doc: string, token: string, prelude: string): string {
-  const script = measurementScript(token) + intentScript(token)
+  const script = measurementScript(token) + intentScript(token) + wheelScript(token)
   const bodyClose = /<\/body\s*>/i.exec(doc)
   const framed = bodyClose ? doc.slice(0, bodyClose.index) + script + doc.slice(bodyClose.index) : doc + script
 
@@ -357,6 +389,13 @@ function InlineHtmlFrame({
 }) {
   const view = useSessionView()
   const cwd = useStore(view.$cwd)
+  // Which chat owns this widget's file: the read must go to the gateway that
+  // served THIS chat, not the window's primary connection (a local chat can be
+  // open in a window pointed at a remote gateway, and its HTML lives here).
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  // A stored chat keeps its id across a reconnect; its runtime id does not, and must not re-read the file.
+  const draftRuntimeId = storedId ? null : runtimeId
   // The widget belongs to THIS transcript's chat: a tile's widget must send to
   // its own composer, never to whichever sibling chat the bus calls active.
   const composerTarget = useComposerScope().target
@@ -372,14 +411,19 @@ function InlineHtmlFrame({
   const [failed, setFailed] = useState(false)
   const [measured, setMeasured] = useState<number | null>(null)
 
+  const frame = useRef<HTMLIFrameElement>(null)
+
   // One token per mount: the message listener only trusts reports from the
   // document THIS mount injected, so two previews in one transcript (or a
   // hostile page inventing messages) can't move each other's frames.
   const token = useMemo(() => Math.random().toString(36).slice(2), [])
 
   // Resolve against THIS session's cwd (the file was written by its agent).
+  // Only a file inside that workspace renders live unasked; any other path
+  // gets the card, so the user chooses to open a page from elsewhere.
   const resolved = localPreviewTarget(file, cwd || undefined)
-  const path = resolved?.path ?? null
+  const candidate = resolved?.path
+  const path = candidate && cwd && isContainedPath(cwd, candidate) ? candidate : null
 
   useEffect(() => {
     // Wait for turn settle: mid-stream the file is often mid-write, and a
@@ -390,30 +434,50 @@ function InlineHtmlFrame({
 
     let alive = true
 
-    void Promise.resolve(readDesktopFileText(path))
-      .then(result => {
-        if (!alive) {
-          return
-        }
+    // Name the chat's own gateway. Without a scope, fsRoute() falls back to the
+    // window's primary connection, so a widget from a chat served by another
+    // gateway (or by this computer while the window is remote) reads a disk the
+    // file isn't on and degrades to the attachment card.
+    void (async () => {
+      const scope = await inlinePreviewFileScope(storedId, draftRuntimeId, resolveSessionOwner)
 
-        if (!result || isReadFileErrorResult(result)) {
-          setFailed(true)
+      // Owner resolution is a registry round trip: don't issue the read for a
+      // frame that has already unmounted or been replaced.
+      if (!alive) {
+        return
+      }
 
-          return
-        }
+      // A network share is dialed from this computer only when the user opens it.
+      if (deferNetworkPreview(path) && agentIsHere({ connectionId: scope?.owner?.connectionId, sessionId: scope?.sessionId })) {
+        setFailed(true)
 
-        if (result.binary || !result.text) {
-          setFailed(true)
-        } else {
-          setDoc(result.text)
-        }
-      })
-      .catch(() => alive && setFailed(true))
+        return
+      }
+
+      const result = await readDesktopFileText(path, scope, { automatic: true, workspaceRoot: cwd })
+
+      if (!alive) {
+        return
+      }
+
+      if (!result || isReadFileErrorResult(result) || result.binary || !result.text) {
+        setFailed(true)
+
+        return
+      }
+
+      setDoc(result.text)
+      setFailed(false)
+    })().catch(() => {
+      if (alive) {
+        setFailed(true)
+      }
+    })
 
     return () => {
       alive = false
     }
-  }, [path, streaming])
+  }, [cwd, draftRuntimeId, path, storedId, streaming])
 
   useEffect(() => {
     // Human-speed gate on widget intents. A closure local, not state: it's
@@ -421,6 +485,21 @@ function InlineHtmlFrame({
     let lastIntentAt = 0
 
     const onMessage = (event: MessageEvent) => {
+      // Sandboxed origins all serialize as "null", so identify the sender by its window.
+      const source = frame.current?.contentWindow
+
+      if (!source || event.source !== source) {
+        return
+      }
+
+      const wheel = wheelDirectionFromMessage(event.data, token)
+
+      if (wheel) {
+        markReaderInput(frame.current?.closest('[data-slot="aui_thread-viewport"]'), wheel)
+
+        return
+      }
+
       const decision = evaluateIntent(event.data, token, Date.now(), lastIntentAt)
 
       if (decision !== null) {
@@ -428,6 +507,12 @@ function InlineHtmlFrame({
 
         if (decision.kind === 'reject') {
           ack = decision.ack
+        } else if (navigator.userActivation?.isActive !== true) {
+          // The intent becomes a user turn that shows no bubble, so a person has
+          // to be behind it. A click or key press in the frame makes this window
+          // active for a few seconds; the page's own load, timers and scripted
+          // clicks do not (#168852).
+          ack = { error: 'no_user_activity', ok: false }
         } else {
           lastIntentAt = Date.now()
           // Off-screen: the prompt reaches the agent as a normal user turn
@@ -443,9 +528,7 @@ function InlineHtmlFrame({
         // Reply only to the sender that proved it holds this mount's token.
         // The ack carries status, never app data; '*' because the sandboxed
         // frame's origin is opaque.
-        const source = event.source as Window | null
-
-        if (decision.id !== null && source) {
+        if (decision.id !== null) {
           source.postMessage(intentAckMessage(token, decision.id, ack), '*')
         }
 
@@ -499,9 +582,14 @@ function InlineHtmlFrame({
           style={{ height }}
         />
       ) : (
-        <span className="relative block w-full transition-[height] duration-200" style={{ height }}>
+        <span className="group/frame relative block w-full transition-[height] duration-200" style={{ height }}>
+          <ShowInFolder
+            className="absolute right-2 top-2 z-10 rounded-full border border-border/70 bg-background/80 opacity-0 shadow-sm backdrop-blur transition-opacity focus-visible:opacity-100 group-hover/frame:opacity-100"
+            path={path}
+          />
           <PreviewDocumentFrame
             className="absolute inset-0 size-full border-0 bg-transparent"
+            frameRef={frame}
             loading="lazy"
             sandbox="allow-scripts"
             srcDoc={framedDoc}

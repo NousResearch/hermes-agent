@@ -15,7 +15,22 @@ import unittest
 from typing import Any, Callable, cast
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from tools.code_execution_tool import _sandbox_tools_for, generate_hermes_tools_module
+
+
+@pytest.mark.parametrize("first", ["tools.code_execution_rpc", "tools.code_kernel", "tools.code_kernel_remote"])
+def test_execute_code_registered_after_sandbox_import(first):
+    # Discovery runs once per interpreter, so each import order needs a fresh process.
+    probe = """
+import importlib, sys
+importlib.import_module(sys.argv[1])
+import tools.schemas
+from tools.registry import registry
+assert 'execute_code' in registry.get_all_tool_names(), 'execute_code not registered'
+"""
+    subprocess.run([sys.executable, "-c", probe, first], check=True, timeout=30)
 
 
 def _mock_handle_function_call(function_name, function_args, task_id=None, user_task=None):
@@ -254,6 +269,137 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
 
+    @pytest.mark.platforms("posix")  # AF_UNIX socket pair
+    def test_uds_surrogate_tool_result_keeps_persistent_rpc_connection_alive(self):
+        from tools.code_execution_rpc import _rpc_server_loop
+
+        server_connection, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        client_socket.settimeout(10)  # a server that stopped answering fails the read instead of hanging it
+        server_sock = MagicMock(spec=socket.socket)
+        server_sock.accept.return_value = (server_connection, ("peer", 0))
+        stop_event = threading.Event()
+        tool_call_counter = [0]
+        responses = iter((
+            json.dumps({"output": "\udcff"}, ensure_ascii=False),
+            json.dumps({"output": "still alive"}),
+        ))
+
+        def dispatch(_tool_name, _tool_args):
+            return next(responses)
+
+        server_thread = threading.Thread(
+            target=_rpc_server_loop,
+            args=(server_sock, "test-task", [], tool_call_counter, 10,
+                  frozenset({"terminal"}), stop_event, self._RPC_TOKEN),
+            kwargs={"dispatch": dispatch},
+            daemon=True,
+        )
+
+        with server_connection, client_socket:
+            server_thread.start()
+            client = client_socket.makefile("rwb")
+            try:
+                for expected in ("\udcff", "still alive"):
+                    client.write((json.dumps({
+                        "token": self._RPC_TOKEN,
+                        "tool": "terminal",
+                        "args": {},
+                    }) + "\n").encode("utf-8"))
+                    client.flush()
+                    self.assertEqual(json.loads(client.readline())["output"], expected)
+            finally:
+                try:
+                    client_socket.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                client.close()
+                stop_event.set()
+                server_sock.close()
+                server_thread.join(timeout=5)
+
+        self.assertFalse(server_thread.is_alive())
+
+    def _serve_raw_lines(self, dispatched):
+        """``(client file, close)`` on the production server loop, for raw request lines."""
+        from tools.code_execution_rpc import _rpc_server_loop
+
+        server_connection, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        client_socket.settimeout(10)
+        server_sock = MagicMock(spec=socket.socket)
+        server_sock.accept.return_value = (server_connection, ("peer", 0))
+        stop_event = threading.Event()
+
+        def dispatch(tool_name, tool_args):
+            dispatched.append((tool_name, tool_args))
+            return json.dumps({"output": "served"})
+
+        server_thread = threading.Thread(
+            target=_rpc_server_loop,
+            args=(server_sock, "test-task", [], [0], 10, frozenset({"terminal"}), stop_event, self._RPC_TOKEN),
+            kwargs={"dispatch": dispatch}, daemon=True,
+        )
+        server_thread.start()
+        client = client_socket.makefile("rwb")
+
+        def close():
+            stop_event.set()
+            for end in (client_socket, server_connection):
+                try:
+                    end.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            client.close()
+            client_socket.close()
+            server_thread.join(timeout=5)
+            server_connection.close()
+            self.assertFalse(server_thread.is_alive())
+
+        return client, close
+
+    @pytest.mark.platforms("posix")  # AF_UNIX socket pair
+    def test_uds_request_that_cannot_carry_the_token_is_refused_and_the_connection_keeps_serving(self):
+        dispatched = []
+        client, close = self._serve_raw_lines(dispatched)
+        try:
+            # None of these can match the token: not an object, a token no UTF-8 text encodes, a non-text token,
+            # and JSON the parser itself gives up on (a number too long to convert, nesting too deep to
+            # parse or to print). Each is answered as an error, whichever step turned it down.
+            for line in (b"[1]", b"5", b"null", b'"terminal"', b'{"token": "\\ud800", "tool": "terminal", "args": {}}',
+                         b'{"token": ["test-rpc-token"], "tool": "terminal", "args": {}}',
+                         b"1" * 5000, b'{"token": ' + b"1" * 5000 + b"}",
+                         b"[" * 200_000 + b"]" * 200_000,
+                         b'{"token": ' + b"[" * 60_000 + b"]" * 60_000 + b"}"):
+                client.write(line + b"\n")
+                client.flush()
+                self.assertRegex(json.loads(client.readline()).get("error", ""), "Unauthorized|Invalid RPC request",
+                                 line[:60])
+            client.write((json.dumps({"token": self._RPC_TOKEN, "tool": "terminal", "args": {}}) + "\n").encode())
+            client.flush()
+            self.assertEqual(json.loads(client.readline()), {"output": "served"})
+        finally:
+            close()
+        self.assertEqual(dispatched, [("terminal", {})])
+
+    @pytest.mark.platforms("posix")  # AF_UNIX socket pair
+    def test_uds_unterminated_request_past_the_size_limit_is_answered_and_dropped(self):
+        dispatched = []
+        with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 4096):
+            client, close = self._serve_raw_lines(dispatched)
+            try:
+                # A terminated request at the limit is served.
+                padded = json.dumps({"token": self._RPC_TOKEN, "tool": "terminal", "args": {}}).encode().ljust(4096)
+                client.write(padded + b"\n")
+                client.flush()
+                self.assertEqual(json.loads(client.readline()), {"output": "served"})
+                # One that keeps growing without ending is refused before anything is parsed.
+                client.write(b"x" * 8192)
+                client.flush()
+                self.assertIn("too large", json.loads(client.readline()).get("error", ""))
+                self.assertEqual(client.readline(), b"")  # the server hung up
+            finally:
+                close()
+        self.assertEqual(dispatched, [("terminal", {})])
+
     def test_file_empty_and_nonoverlapping_grants_reject_both_tools(self):
         for enabled_tools in ([], ["vision_analyze"]):
             with self.subTest(enabled_tools=enabled_tools):
@@ -281,3 +427,46 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("mock output for: echo allowed", responses[0].get("output", ""))
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
+
+
+
+class TestScriptCallLogHidesSecrets(unittest.TestCase):
+    """The call log and ``tool_errors`` follow the rule of the script output they stand beside (#168092)."""
+
+    _TOKEN = "ghp_" + "Qz7" * 12
+
+    def _errors(self, error, enabled=True, command="ls"):
+        from tools.code_execution_rpc import _handle_rpc_request, tool_errors_since
+
+        log = []
+        with patch("agent.redact._REDACT_ENABLED", enabled):
+            _handle_rpc_request(
+                {"tool": "terminal", "args": {"command": command}}, allowed_tools=frozenset({"terminal"}),
+                tool_call_counter=[0], max_tool_calls=5, dispatch=lambda _name, _args: json.dumps({"error": error}),
+                tool_call_log=log, call_start=0.0, where="test")
+            self.assertNotIn(command, str(log))  # the arguments are not kept
+            return "".join(e["error"] for e in tool_errors_since(log))
+
+    def test_a_secret_is_hidden_wherever_the_length_limit_falls(self):
+        for pad in (0, *range(255, 300, 3)):
+            error = self._errors("y" * pad + " " + self._TOKEN)
+            self.assertNotIn(self._TOKEN[:9], error, pad)
+            self.assertTrue(error.startswith("y" * min(pad, 200)))
+
+    def test_a_secret_in_a_structured_error_is_hidden(self):
+        for before in ("\n", "\t", "\x1b[32m"):
+            for error in ({"message": f"denied {before}{self._TOKEN}"}, [{"detail": [f"denied {before}{self._TOKEN}"]}]):
+                shown = self._errors(error)
+                self.assertIn("denied", shown)
+                self.assertNotIn(self._TOKEN[:9], shown)
+
+    def test_a_failed_call_is_listed_when_its_whole_error_is_a_secret(self):
+        key = "-----BEGIN PRIVATE KEY-----\n" + "MIIEvQIBADANBgkq" * 40 + "\n-----END PRIVATE KEY-----"
+        error = self._errors(key)
+        self.assertTrue(error)
+        self.assertNotIn("MIIEvQIBADANBgkq", error)
+
+    def test_text_without_a_secret_and_an_opted_out_user_see_what_they_saw(self):
+        self.assertEqual(self._errors("e" * 20_000), "e" * 300)
+        self.assertEqual(self._errors({"code": 7, "why": "a\nb"}), str({"code": 7, "why": "a\nb"}))
+        self.assertEqual(self._errors(self._TOKEN, enabled=False), self._TOKEN)

@@ -5,7 +5,7 @@ import { getApiRequestConnection, listAllProfileSessions, listSidebarSessions, t
 import { cloudSignInRefusalOf } from '@/lib/browser-transport'
 import { sameCronSignature } from '@/lib/session-signatures'
 import {
-  allMessagingSessionSourceIds,
+  chatExcludedSessionSourceIds,
   isMessagingSource,
   LOCAL_SESSION_SOURCE_IDS,
   normalizeSessionSource
@@ -25,6 +25,7 @@ import {
 } from '@/store/layout'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
+import { $remoteLaunchPicture, onRemoteLaunchLiveSessions } from '@/store/remote-launch'
 import {
   $messagingSessions,
   $selectedStoredSessionId,
@@ -50,15 +51,18 @@ import {
   stampMessagingRowsWithListServer
 } from '@/store/session'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
-import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
+import { distinctChatCount, messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
+import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
+import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
   isSidebarSnapshotLive,
   isSidebarSnapshotPainted,
+  isSidebarSnapshotRow,
   markSidebarSnapshotLive,
   sidebarSnapshotScopeForProfile
 } from '@/store/sidebar-snapshot'
@@ -80,20 +84,6 @@ import {
   reconcileCoveredSlicePage,
   recordListSliceRefreshCommit
 } from './session-list-refresh-coverage'
-
-// The recents list is local-only: cron rows have their own section, kanban
-// dispatcher workers are read on the board, finite one-shot runs (`hermes -z`,
-// `chat -q`) are not conversations, and each messaging platform
-// (telegram, discord, …) is fetched separately into its own self-managed
-// sidebar section (refreshMessagingSessions). Excluding them here keeps
-// "Load more" paging through interactive local chats instead of
-// interleaving gateway threads that bury them. ACP rows are editor-driven
-// conversations: every editor wake mints an auto-titled row, so they would
-// bury local chats — and they were never ended before #118216, which also
-// kept prune/archive away from them.
-function sidebarExcludedSources(): string[] {
-  return ['acp', 'cron', 'kanban', 'oneshot', 'subagent', 'tool', ...allMessagingSessionSourceIds()]
-}
 
 // The messaging slice is the inverse: drop cron + every local source so only
 // external-platform conversations remain, then split per platform in the UI.
@@ -194,13 +184,13 @@ interface RefreshSnapshot {
 function openRefreshSnapshot(sessionProfile: string): RefreshSnapshot {
   const scope = sidebarSnapshotScopeForProfile(sessionProfile)
 
-  if (scope) {
+  if (scope && !$remoteLaunchPicture.get()) {
     ensureSidebarSnapshotForScope(scope)
   }
 
   return {
     live: scope !== null && isSidebarSnapshotLive(scope),
-    painted: scope !== null && isSidebarSnapshotPainted(scope),
+    painted: (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchPicture.get() !== null,
     scope
   }
 }
@@ -217,12 +207,12 @@ function retargetRefreshSnapshot(snapshot: RefreshSnapshot, sessionProfile: stri
 
   snapshot.scope = scope
 
-  if (scope) {
+  if (scope && !$remoteLaunchPicture.get()) {
     ensureSidebarSnapshotForScope(scope)
   }
 
   snapshot.live = scope !== null && isSidebarSnapshotLive(scope)
-  snapshot.painted = scope !== null && isSidebarSnapshotPainted(scope)
+  snapshot.painted = (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchPicture.get() !== null
 }
 
 /** Whether a refresh should arm the sidebar's loading flag: initial empty loads
@@ -298,11 +288,15 @@ function markSnapshotIfAuthoritative(args: {
   sessionProfile: string
   snapshot: RefreshSnapshot
 }): void {
-  if (args.snapshot.scope === null) {
+  if (args.errors?.length && (args.recentsSessions?.length ?? 0) === 0) {
     return
   }
 
-  if (args.errors?.length && (args.recentsSessions?.length ?? 0) === 0) {
+  if (args.snapshot.scope === null || sidebarSnapshotScopeForProfile(args.sessionProfile) === args.snapshot.scope) {
+    onRemoteLaunchLiveSessions()
+  }
+
+  if (args.snapshot.scope === null) {
     return
   }
 
@@ -372,7 +366,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
       return listAllProfileSessions(MESSAGING_SECTION_LIMIT, 1, 'exclude', 'recent', sessionProfile, {
-        excludeSources: MESSAGING_EXCLUDED_SOURCES
+        excludeSources: MESSAGING_EXCLUDED_SOURCES,
+        perConnection: true
       })
     }
 
@@ -462,7 +457,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         displayProfile === 'all' || normalizeProfileKey(s.profile) === displayProfile
 
       const inPlatform = (s: SessionInfo) => normalizeSessionSource(s.source) === platform && inProfile(s)
-      const loaded = $messagingSessions.get().filter(inPlatform).length
+      const loaded = distinctChatCount($messagingSessions.get().filter(inPlatform))
 
       // Same removal-race guard as the recents refresh: this page was read
       // before an archive could commit and can outlive the tombstone prune.
@@ -481,7 +476,8 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
         listServer = messagingListServerForFetch(sessionProfile, fetchConn)
 
         return listAllProfileSessions(loaded + SIDEBAR_SESSIONS_PAGE_SIZE, 1, 'exclude', 'recent', sessionProfile, {
-          source: platform
+          source: platform,
+          perConnection: true
         })
       }
 
@@ -514,7 +510,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingSessions(prev => {
         const previousInPlatform = prev.filter(inPlatform)
 
-        return [
+        return keepUnchangedRows(prev, [
           ...prev.filter(s => !inPlatform(s)),
           ...mergeSessionPage(
             previousInPlatform,
@@ -527,10 +523,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             }),
             sessionsToKeep(displayProfile)
           )
-        ]
+        ])
       })
 
-      const total = result.total ?? incoming.length
+      const incomingCount = distinctChatCount(incoming)
+      const total = result.total ?? incomingCount
 
       // The all-profiles total spans every profile; each profile's share, stored under the key a
       // concrete scope reads, says whose agent the unloaded chats page into (HADESK-268).
@@ -545,7 +542,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingPlatformTotals(prev => ({
         ...prev,
         ...Object.fromEntries(shares),
-        [requestKey]: Math.max(total, incoming.length)
+        [requestKey]: Math.max(total, incomingCount)
       }))
     },
     [profileScope]
@@ -646,7 +643,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
           return listSidebarSessions({
             recentsProfile: sessionProfile,
             recentsLimit: limit,
-            recentsExclude: sidebarExcludedSources(),
+            recentsExclude: chatExcludedSessionSourceIds(),
             cronLimit: CRON_SECTION_LIMIT,
             messagingLimit: MESSAGING_SECTION_LIMIT,
             messagingExclude: MESSAGING_EXCLUDED_SOURCES
@@ -728,15 +725,26 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
             const merged = dropRemovalRaced(
-              mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)),
+              // Rows saved by an earlier launch outlive the picture they came from when the first list
+              // fails or is superseded. Only a row this launch listed may stay for being pinned or open,
+              // or an unsent chat, which no list ever names.
+              mergeSessionPage(
+                prev.filter(row => isOpenDraftRow(row) || (!snapshot.painted && !isSidebarSnapshotRow(row))),
+                incoming,
+                new Set([...sessionsToKeep(sessionProfile), ...prev.filter(isOpenDraftRow).map(row => row.id)])
+              ),
               removalSnapshot
             )
             carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)
-            const next = keepLandedPortalMemberships(merged, membershipEpoch)
+            const next = keepUnchangedRows(previous, keepLandedPortalMemberships(merged, membershipEpoch))
 
             committedRecents = next
 
-            return sameCronSignature(prev, next) ? prev : next
+            // Even a display-identical live row must replace a provisional snapshot row.
+            return sameCronSignature(previous, next) &&
+              previous.every((row, index) => isSidebarSnapshotRow(row) === isSidebarSnapshotRow(next[index]))
+              ? previous
+              : next
           })
           recordSessionWindows(recents.sessions, limit, recentsErrors ?? [], fetchConn)
           recordListSliceRefreshCommit('recents', {
@@ -938,8 +946,11 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       watchSidebarFetchProfile(
         () => profileScopeRef.current,
         () => {
-          void refreshSessions()
-          void refreshMessagingSessions()
+          // refreshSessions() already publishes recents, cron, and messaging for the selected bot;
+          // only fall back to refreshMessagingSessions() if the combined refresh fails.
+          void refreshSessions().catch(() => {
+            void refreshMessagingSessions()
+          })
         }
       ),
     [refreshMessagingSessions, refreshSessions]

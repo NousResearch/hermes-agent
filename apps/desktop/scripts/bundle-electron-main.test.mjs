@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 
 import { afterAll, beforeAll, expect, test } from 'vitest'
 
-import { bundleElectronMain } from './bundle-electron-main.mjs'
+import { bundleElectronMain, electronOutputs } from './bundle-electron-main.mjs'
 
 const repo = resolve(import.meta.dirname, '../../..')
 let root
@@ -33,7 +33,7 @@ beforeAll(async () => {
       process.exit(0)
     }
     // Externals the bundle leaves to Electron's node_modules. Stub each with
-    // every name the bundle (and its split chunks) imports from it; only app.exit is ever called.
+    // every name the bundle (and its split chunks) imports from it. Plain Node never becomes ready.
     const distDir = dirname(${JSON.stringify(bundle)})
     const bundleFiles = [${JSON.stringify(bundle)}, ...readdirSync(distDir)
       .filter(name => name.startsWith('electron-chunk-') && name.endsWith('.mjs'))
@@ -47,7 +47,7 @@ beforeAll(async () => {
       }
       names.delete('')
       return [...names].map(name => name === 'app'
-        ? 'export const app = { exit: code => { if (process.env.HERMES_TEST_PRINT_MAIN_REACHED) console.log(JSON.stringify({ reachedMain: true, code })); process.exit(code) }, getPath: () => process.env.HERMES_HOME || "/tmp", setPath: () => {}, setName: () => {}, requestSingleInstanceLock: () => false }'
+        ? 'export const app = { exit: code => { if (process.env.HERMES_TEST_PRINT_MAIN_REACHED) console.log(JSON.stringify({ reachedMain: true, code })); process.exit(code) }, getPath: () => process.env.HERMES_HOME || "/tmp", setPath: () => {}, setName: () => {}, requestSingleInstanceLock: () => false, whenReady: () => new Promise(() => {}) }'
         : 'export const ' + name + ' = {}').join('\\n') + '\\nexport default {}'
     }
     const externals = new Set(['electron', 'node-pty', 'get-windows'])
@@ -88,12 +88,6 @@ function launch(env, config, extraEnv = {}) {
 
 test('the bundled entry relaunches native Wayland sessions with the wayland ozone platform', () => {
   expect(launch({ XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' })).toEqual({
-    relaunched: ['.', '--ozone-platform=wayland']
-  })
-})
-
-test('the bundled entry keeps the WSLg Wayland relaunch', () => {
-  expect(launch({ WSL_DISTRO_NAME: 'Ubuntu', WAYLAND_DISPLAY: 'wayland-0', DISPLAY: ':0' })).toEqual({
     relaunched: ['.', '--ozone-platform=wayland']
   })
 })
@@ -157,4 +151,21 @@ test('the bundled entry splits main/lazy chunks at dist/ depth, emits compact de
     'module.exports = { appId: "com.nousresearch.hermes", appNamePascal: "Hermes", artifactNamePascal: "Hermes", displayName: "Hermes", token: null }\n'
   )
   expect(launch({}, undefined, { HERMES_TEST_PRINT_MAIN_REACHED: '1' })).toEqual({ reachedMain: true, code: 0 })
+})
+
+// Every window loads these preloads with `sandbox: true`. A sandboxed preload's `require` resolves
+// only electron, events, timers and url: anything else (a node builtin such as fs or path, or a
+// package left external) throws before contextBridge runs, and the app boots into "Desktop IPC
+// bridge is unavailable" with nothing on screen saying why.
+test('the bundled preloads require only modules a sandboxed preload can load', () => {
+  const sandboxed = new Set(['electron', 'events', 'timers', 'url'])
+
+  for (const name of [electronOutputs.preload, electronOutputs.previewGuestPreload]) {
+    const text = readFileSync(join(root, 'dist', name), 'utf8')
+    const required = [...text.matchAll(/\brequire\(\s*(["'`])([^"'`]+)\1\s*\)/g)].map(match => match[2])
+
+    expect(required, `${name} reaches the bridge through electron`).toContain('electron')
+    expect(required.filter(module => !sandboxed.has(module)), name).toEqual([])
+    expect(/\brequire\(\s*[^"'`\s)]/.test(text), `${name} has a computed require`).toBe(false)
+  }
 })

@@ -138,7 +138,6 @@ def _whatsapp_bridge_dependencies_current(bridge_dir) -> bool:
 
 def _whatsapp_install_bridge(bridge_dir) -> bool:
     """Step 4 of ``hermes whatsapp``: ``npm install`` the bridge when needed. False = stop."""
-    from hermes_constants import find_node_executable, with_hermes_node_path
     from utils import env_int
     if _whatsapp_bridge_dependencies_current(bridge_dir):
         print("✓ Bridge dependencies already installed")
@@ -146,15 +145,8 @@ def _whatsapp_install_bridge(bridge_dir) -> bool:
     print("\n→ Installing WhatsApp bridge dependencies (this can take a few minutes)...")
     import pm
 
-    npm = find_node_executable("npm")
     try:
-        env = with_hermes_node_path()
-        if npm is None:
-            env = pm.ensure("npm", explicit=True).env
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "npm binary is missing after preparation")
-            npm = str(installed.binary)
+        npm, env = pm.npm_command(explicit=True)
         result = subprocess.run(
             [npm, "install", "--no-fund", "--no-audit", "--progress=false"],
             cwd=str(bridge_dir), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
@@ -312,14 +304,14 @@ def cmd_whatsapp_cloud(args):
 
 def cmd_slack(args):
     """``hermes slack <subcommand>``; ``manifest`` prints or writes a Slack app manifest with
-    every gateway command registered as a first-class slash."""
+    the most-used gateway commands registered as first-class slashes (Slack's 25-per-app cap)."""
     sub = getattr(args, "slack_command", None)
     if sub in {None, ""}:
         _err("usage: hermes slack <subcommand>\n"
              "\n"
              "subcommands:\n"
-             "  manifest   Generate a Slack app manifest with every gateway\n"
-             "             command registered as a native slash\n"
+             "  manifest   Generate a Slack app manifest with the most-used\n"
+             "             commands as native slashes (rest via /hermes)\n"
              "\n"
              "Run `hermes slack manifest -h` for details.")
         return 1

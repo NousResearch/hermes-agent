@@ -17,7 +17,7 @@ import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile } from '@/store/agent-plugins'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
-import { $fleetRoster } from '@/store/fleet-roster'
+import { $fleetRoster, agentBackendProfile } from '@/store/fleet-roster'
 import { $activeGatewayProfile, $profiles, defaultAgentDisplayName, ensureGatewayProfile } from '@/store/profile'
 
 import { gatewayLabel } from '../chat/sidebar/gateway-group-model'
@@ -49,7 +49,11 @@ import {
 import type { EditorCopy } from './settings-copy'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { AgentSettingsEditor, useAgentSettingsLabels } from './settings-editor'
-import { AgentInstructionsDraftContext, AgentInstructionsSettings } from './settings-general'
+import {
+  AgentInstructionsDraftContext,
+  AgentInstructionsSettings,
+  EMPTY_AGENT_INSTRUCTIONS_DRAFT
+} from './settings-general'
 import { agentConnectorsHref, isAgentConnectorsLink } from './settings-routes'
 
 interface AgentSettingsViewProps extends SettingsPageProps {
@@ -252,7 +256,7 @@ function AgentSettingsContent({
   }
 
   function discardAndGo() {
-    instructions?.[1](current => ({ ...current, error: '', revision: current.revision, saving: false, text: null }))
+    instructions?.[1](current => ({ ...EMPTY_AGENT_INSTRUCTIONS_DRAFT, revision: current.revision }))
 
     // Replay the blocked navigation first: it owns its own native history call and must run before
     // any state update tears the guarded entry down. Only a pure breadcrumb falls through here.
@@ -283,9 +287,7 @@ function AgentSettingsContent({
       name: owner.profile,
       connectionId,
       connectionLabel: gateway,
-      targetProfile:
-        roster?.agents.find(agent => agent.connectionId === connectionId && agent.profile === owner.profile)
-          ?.targetProfile || owner.profile,
+      targetProfile: agentBackendProfile(owner, roster) ?? owner.profile,
       sourceScoped: true
     })
     requestComposerFocus()

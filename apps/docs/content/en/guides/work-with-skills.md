@@ -26,10 +26,12 @@ hermes skills list
 
 This shows a compact list with names and descriptions:
 
+This example includes optional skills. Install `ascii-art` and `excalidraw` before trying those commands.
+
 ```
 ascii-art         Generate ASCII art using pyfiglet, cowsay, boxes...
 arxiv             Search and retrieve academic papers from arXiv...
-github-pr-workflow Full PR lifecycle — create branches, commit...
+github            GitHub via gh CLI: PRs, issues, reviews, repos, auth.
 plan              Plan mode — inspect context, write a markdown...
 excalidraw        Create hand-drawn style diagrams using Excalidraw...
 ```
@@ -64,7 +66,7 @@ Every installed skill is automatically a slash command. Just type its name:
 # Load a skill and give it a task
 /ascii-art Make a banner that says "HELLO WORLD"
 /plan Design a REST API for a todo app
-/github-pr-workflow Create a PR for the auth refactor
+/github Create a PR for the auth refactor
 
 # Just the skill name (no task) loads it and lets you describe what you need
 /excalidraw
@@ -133,7 +135,7 @@ skill_view("superpowers:writing-plans")
 skill_view("writing-plans")
 ```
 
-Plugin skills are **not** listed in the system prompt and don't appear in `skills_list`. They're opt-in — load them explicitly when you know a plugin provides one. When loaded, the agent sees a banner listing sibling skills from the same plugin.
+While the plugin is enabled, its skills appear in `skills_list` and in the system prompt under their `plugin:skill` name, unless their `platforms`, `environments` or `requires_apps` fields don't match this machine and setup. Conditions under `metadata.hermes`, such as `requires_tools`, hide a skill from the system prompt only. When loaded, the agent sees a banner listing sibling skills from the same plugin.
 
 For how to ship skills in your own plugin, see [Build a Hermes Plugin → Bundle skills](../developer-guide/plugins/index.md#bundle-skills).
 

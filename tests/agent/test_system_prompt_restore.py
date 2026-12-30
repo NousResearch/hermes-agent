@@ -136,6 +136,28 @@ class TestSurfaceSwitch:
         _restore_or_build_system_prompt(agent, None, [{"role": "user", "content": "hi"}])
         assert agent._surface_switch_note.startswith(f"{_SURFACE_SWITCH_NOTE_PREFIX}tui{_SURFACE_NAME_END}")
 
+    def test_the_note_leaves_out_tools_the_restored_array_cannot_reach(self):
+        """A file-only terminal chat has no ``tool_call``; the Desktop's build does, until the restore."""
+        from agent.tool_snapshot import tool_pin_version
+        from tools.schemas import get_tool_definitions
+        own = get_tool_definitions(enabled_toolsets=["file"], quiet_mode=True)
+        joined = ["catalog", "desktop_ui", "file", "project"]
+        db = MagicMock()
+        db.get_session.return_value = {
+            "system_prompt": self._stored("cli"), "tool_names": json.dumps({"version": tool_pin_version(), "tools": own})}
+        agent = _make_agent(session_db=db)
+        agent.platform, agent._reply_surface = "cli", "desktop"
+        agent.enabled_toolsets, agent.disabled_toolsets = joined, None
+        agent._tool_snapshot_selection = None
+        agent.tools = get_tool_definitions(enabled_toolsets=joined, quiet_mode=True)
+        agent.valid_tool_names = {t["function"]["name"] for t in agent.tools}
+        assert "tool_call" in agent.valid_tool_names
+        agent._platform_hint_overrides = None
+        agent._surface_switch_note = agent._gateway_turn_context_notes = ""
+        _restore_or_build_system_prompt(agent, None, [{"role": "user", "content": "hi"}])
+        assert [t["function"]["name"] for t in agent.tools] == [t["function"]["name"] for t in own]
+        assert "desktop" in agent._surface_switch_note and "desktop_preview" not in agent._surface_switch_note
+
     def test_not_restaged_once_the_transcript_carries_it(self):
         # The note is stamped into the byte-stable api_content sidecar, and the gateway
         # builds a fresh AIAgent per turn — without the dedup every turn would add a copy.
@@ -211,7 +233,7 @@ class TestSurfaceSwitch:
 
         agent = self._restore(stored="desktop", current="tui")
         staged = agent._surface_switch_note
-        assert _merge_gateway_notes(agent, [{"role": "user", "content": "hi"}], 0, "") == staged
+        assert _merge_gateway_notes(agent, [{"role": "user", "content": "hi"}], 0, "", "") == staged
         assert consume_surface_switch_note(agent) == ""
 
 

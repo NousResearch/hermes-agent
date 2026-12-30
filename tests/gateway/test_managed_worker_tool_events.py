@@ -30,11 +30,12 @@ def test_worker_tool_frames_publish_the_in_process_payload(tmp_path):
         db.admissions.admit(epoch=epoch, principal_id='human', session_id='s', request_id='r', payload={'text': 'go'})
         row = admission_row(db.admissions.claim(epoch=epoch, session_id='s'))
         authority._stamp_claim(SimpleNamespace(session_id='s'), live, row)  # the drain's claim stamp
-        frames, observed = [], []
+        frames, observed, progress = [], [], []
         live.event_stream.observers.add(frames.append)
         authority.api_observers = {row['admission_id']: [{
             'tool_start_callback': lambda *a: observed.append(('start', a)),
-            'tool_complete_callback': lambda *a: observed.append(('complete', a))}]}
+            'tool_complete_callback': lambda *a: observed.append(('complete', a)),
+            'tool_progress_callback': lambda event, *_a, **kw: progress.append((event, kw.get('tool_call_id')))}]}
 
         args = {'command': 'echo OUT; exit 3', 'timeout': 10}
         result = '{"output": "OUT", "exit_code": 3, "error": null}'
@@ -51,6 +52,8 @@ def test_worker_tool_frames_publish_the_in_process_payload(tmp_path):
         assert complete['tool_id'] == 'call-1' and complete['context'] and complete['is_error'] is True
         assert complete['result'] == result and complete['args'] == args
         assert observed == [('start', ('call-1', 'terminal', args)), ('complete', ('call-1', 'terminal', args, result))]
+        # Progress-only observers (the session chat stream) can pair parallel same-name calls by id.
+        assert progress == [('tool.started', 'call-1'), ('tool.completed', 'call-1')]
         # Anything else (the retired id/name-only shape included) is not a tool frame.
         assert not publish_worker_tool_event(authority, 's', row['generation'],
                                              {'type': 'tool.start', 'tool_call_id': 'x', 'name': 'terminal'})

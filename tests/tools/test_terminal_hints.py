@@ -18,6 +18,11 @@ class TestAnnotateFailureBasics:
         assert "126" in annotate_failure("./run.sh", 126, "")
         assert "timeout" in annotate_failure("sleep 999", 124, "")
 
+    def test_timeout_hint_warns_that_completed_work_was_not_undone(self):
+        hint = annotate_failure("python3 send_reminders.py customers.csv", 124, "sent 1/500\nsent 2/500")
+        assert "background=true" in hint  # the re-run advice for read/build commands stays
+        assert "was not undone" in hint and "instead of re-running all of it" in hint
+
     def test_unknown_failure_returns_none(self):
         assert annotate_failure("./x", 1, "some unrecognized error") is None
 
@@ -154,6 +159,17 @@ class TestMaskedSuccess:
             "FAILED tests/test_x.py::test_y - AssertionError\n= 3 failed in 1.2s\n",
         )
         assert hint is not None
+
+    @pytest.mark.parametrize("failure", ["1 failed", "0 failed, 1 error", "0 failed, 1 file CRASHED"])
+    def test_runner_summary_survives_later_success(self, failure):
+        line = f"=== Summary: 2 files, 3 tests passed, {failure}; FAILED: 1 of 2 files (100% complete) in 0.5s (2 workers) ==="
+        cmd = "scripts/run_tests.sh tests/test_a.py; echo done"
+        hint = annotate_masked_success(cmd, "progress\n" * 600 + line + "\ndone")
+        assert hint and "reported" in hint and "exit_code" in hint
+        for quoted in ('bash "scripts/run_tests.sh" tests/a.py; echo done', "scripts/run_tests.sh; echo done"):
+            assert annotate_masked_success(quoted, line) == hint
+        assert not annotate_masked_success("cat test.log; echo done", line)
+        assert not annotate_masked_success(cmd, "=== Summary: 2 files, 3 tests passed, 0 failed (100% complete) in 0.5s (2 workers) ===")
 
     def test_bare_command_not_flagged(self):
         # No pipe, no ||: exit 0 with error-looking output is not our call.

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { expect, test, vi } from 'vitest'
 import { batchSignBinaries } from './batch-sign-binaries.mjs'
 import { ensureWindowsBundleTools } from './windows-bundle-tools.mjs'
-import { createPayloadSignCache, peContentHash, verifySignedPayloads } from './payload-sign-cache.mjs'
+import { createPayloadSignCache, hashPeFile, peContentHash, verifySignedPayloads } from './payload-sign-cache.mjs'
 import { readSecurityDirectory } from './sanitize-pe-signatures.mjs'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -90,40 +90,6 @@ test.runIf(process.platform === 'win32')('native verification binds cached bytes
     expect(await verifySignedPayloads(files, publisher)).toEqual(new Set([files[0]]))
   } finally { f.cleanup() }
 }, 30000)
-
-test('resolvePreparedPackaging reuses job-prepared packager manifest before cold downloads', () => {
-  const f = fixture()
-  try {
-    expect(resolvePreparedPackaging({})).toBeNull()
-    expect(resolvePreparedPackaging({
-      HERMES_PREPARED_PACKAGING: '/tmp/explicit/prepared.json',
-      HERMES_PREPARED_TARGET: 'win32-x64',
-    })).toEqual({ prepared: '/tmp/explicit/prepared.json', target: 'win32-x64' })
-
-    const runnerTemp = path.join(f.root, 'runner-temp')
-    const jobDir = path.join(runnerTemp, 'desktop-job')
-    const packagerManifest = path.join(jobDir, 'packager', 'prepared.json')
-    fs.mkdirSync(path.dirname(packagerManifest), { recursive: true })
-    fs.writeFileSync(packagerManifest, '{"schema":1}')
-    fs.writeFileSync(path.join(jobDir, 'prepared.json'), JSON.stringify({
-      schema: 1,
-      packager: packagerManifest,
-      request: { target: 'win32-x64' },
-    }))
-    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toEqual({
-      prepared: packagerManifest,
-      target: 'win32-x64',
-    })
-
-    // Missing or malformed packager manifest falls back to null.
-    fs.rmSync(packagerManifest)
-    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toBeNull()
-    fs.writeFileSync(path.join(jobDir, 'prepared.json'), '{not-json')
-    expect(resolvePreparedPackaging({ RUNNER_TEMP: runnerTemp })).toBeNull()
-  } finally {
-    f.cleanup()
-  }
-})
 
 test.runIf(process.platform === 'win32')('catalog trust cannot mask the embedded signature', async () => {
   const f = fixture()
@@ -319,5 +285,28 @@ test('uncached scripts (.ps1) bypass the PE cache but are still verified on publ
     expect(warmSigned).toEqual([script])
     expect(fs.readFileSync(pyd)).toEqual(signatureBytes(pydInput))
     expect(fs.readFileSync(addon)).toEqual(signatureBytes(addonInput))
+  } finally { f.cleanup() }
+})
+
+test('hashPeFile matches peContentHash and raw sha256 for unsigned, signed, and non-PE inputs', async () => {
+  const f = fixture()
+  try {
+    const unsigned = path.join(f.root, 'unsigned.exe')
+    const signed = path.join(f.root, 'signed.exe')
+    const nonPe = path.join(f.root, 'note.txt')
+    const raw = pe(13)
+    const signedBytes = signatureBytes(raw)
+    fs.writeFileSync(unsigned, raw)
+    fs.writeFileSync(signed, signedBytes)
+    fs.writeFileSync(nonPe, 'not a pe')
+
+    const u = await hashPeFile(unsigned)
+    const s = await hashPeFile(signed)
+    const n = await hashPeFile(nonPe)
+    expect(u).toEqual({ content: peContentHash(unsigned), fileHash: hash(raw) })
+    expect(s).toEqual({ content: peContentHash(signed), fileHash: hash(signedBytes) })
+    expect(s.content).toBe(u.content)
+    expect(s.fileHash).not.toBe(u.fileHash)
+    expect(n).toEqual({ content: null, fileHash: null })
   } finally { f.cleanup() }
 })

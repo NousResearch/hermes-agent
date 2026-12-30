@@ -15,6 +15,7 @@ import {
   rowHoldingChat,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
+import { registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activePresetId,
@@ -46,6 +47,7 @@ import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-c
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -127,11 +129,21 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
     }
   })
 
+  // A saved deck keeps the dragged panel width as its first tool's override;
+  // applying it writes that override back, which `absorb` folds in again.
+  const stopPresetSizes = registerPresetSizeSource(tree => {
+    const width = $developerToolPanelWidth.get()
+    const tool = allPaneIds(tree).find(isTool)
+
+    return $portalShell.get() && width !== null && tool ? { [tool]: { width } } : {}
+  })
+
   return () => {
     stopWidth()
     stopStates()
     stopShell()
     stopReset()
+    stopPresetSizes()
   }
 }
 
@@ -536,6 +548,17 @@ function rememberHidden(chat: null | string, panel: HiddenPanel): void {
 const toolOpen = (id: string): boolean =>
   toolOpenState(id) ?? (!$hiddenTreePanes.get().has(id) && !$dismissedPanes.get().has(id))
 
+/** Whether the toggle hid this pane in the focused chat and nothing has shown the side there since.
+ *  Coming back to that chat re-selects its preview tabs, and that passive re-select must leave the
+ *  side hidden: Hide means closed for the chat while its tabs stay open. Show, or an explicit open
+ *  of the page, brings it back. Redesign only: classic has no such toggle, and its explicit opens
+ *  reveal through the same re-select, so a record left from the redesign must not hold them. */
+export function hiddenByPanelToggle(paneId: string): boolean {
+  const hidden = hiddenByToggle.get($focusedStoredSessionId.get())
+
+  return $portalShell.get() && Boolean(hidden?.tools.includes(paneId))
+}
+
 /** A chat's stored id changed (a new chat's first send, or a compression rotation): what the toggle
  *  hid there goes with it, and the old key no longer holds it. */
 export function moveHiddenPanel(from: null | string, to: string): void {
@@ -651,7 +674,7 @@ export function toggleDeveloperToolPanel(): boolean {
   const shown = shownTools()
 
   if (shown.length === 0) {
-    showSidePanel()
+    asPanelRestore(showSidePanel)
   } else {
     hideSidePanel(shown)
   }

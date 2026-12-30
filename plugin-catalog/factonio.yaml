@@ -1,34 +1,39 @@
 name: factonio
 repo: https://github.com/omnim-ai/factonio
-sha: 7255ca819bc2f8367ebe90f05aa69dbedcd827f9
-description: "Phase-based software factory for GitHub repositories: Define, optional Design (pure-Hermes default, optional Claude Design), isolated worktree Build, and parallel Verify (Code Check + Behavior Check) with per-phase model routing, a tick Watchdog, and Desktop metrics UI. Disclosure — runs git, gh (with your full environment), the optional claude CLI, and repository check/test commands; repository commands from `.factonio/` run only after you approve their exact command list with `hermes factonio harness approve` or the dashboard, and again whenever it changes, with a minimal environment. Reads and pushes branches and opens and merges PRs through your existing gh login; under the default `ask` policy each merge or publish needs your approval in an interactive session. Stores trail.db and run artifacts under HERMES_HOME/plugin-data/factonio/. An explicit `hermes factonio init` (never run on load, hook or tool call) creates an isolated `factonio` worker profile with approvals.mode: off, leaving your active profile's approvals unchanged, and `--apply-config` updates root Kanban dispatch settings."
+sha: 1dd42ab2001653e820db777133d9358c82c7193e
+description: "Automated software engineering workflow for GitHub, GitLab, and local Git repositories focused on software engineering best practices to produce well-designed, maintainable code across both new and existing workspaces. Drives each task through Define (architecture, specs, acceptance contract, and hidden holdout checks), optional Design (pure-Hermes default, optional Claude Design), isolated parallel git-worktree Build, zero-LLM Mechanical Verification (project harness, formal specs, and CI pre-gate), and isolated cross-model Verify (Code Check + Behavior Check behind an information barrier) with bounded retries, per-phase model routing, a stall Watchdog, an append-only Decision Trail, and a Hermes Desktop workflow UI. Disclosure — runs git, gh or glab (pinned via GITLAB_HOST, with your full environment), the optional claude CLI (only when `design_provider: claude-design` is configured), optional formal backends (`quint` or opt-in `tlc`), and repository check/test commands; repository commands from `.factonio/` (including opt-in `mise` or `devcontainer` Env Runners, with `initializeCommand` refused) run only after you approve their exact command list with `hermes factonio harness approve` or the dashboard, and again whenever it changes, with a minimal environment. Reads and pushes branches and opens and merges PRs/MRs through your existing gh/glab login (or lands locally on local Git workspaces); under the default `ask` policy each merge or publish needs your approval in an interactive session. Stores repos.json, trail.db, run artifacts, and per-repo work/cache directories under HERMES_HOME/plugin-data/factonio/. Linux and macOS (WSL2 on Windows; native Windows is unsupported). An explicit `hermes factonio init` (never run on load, hook or tool call) creates an isolated `factonio` worker profile with approvals.mode: off, leaving your active profile's approvals unchanged, and `--apply-config` updates root Kanban dispatch settings."
 maintainer: tozes
 tier: community
 category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/omnim-ai/factonio#readme
-version: "0.4.2"
-image: https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/social-preview.png
+version: "0.5.2"
+image: https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/dashboard.png
-  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/sidebar.png
-  - https://raw.githubusercontent.com/omnim-ai/factonio/7255ca819bc2f8367ebe90f05aa69dbedcd827f9/docs/images/settings.png
-platforms: []
+  - https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/workflow-1-define-design.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/workflow-2-parallel-build.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/workflow-3-isolated-verify.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/workflow-4-behavior-catch.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/workflow-5-bounded-retry.png
+  - https://raw.githubusercontent.com/omnim-ai/factonio/1dd42ab2001653e820db777133d9358c82c7193e/docs/images/workflow-6-merged-drawer.png
+platforms:
+  - linux
+  - macos
 capabilities:
   provides_tools:
     - factonio_add_repo
     - factonio_update_repo
     - factonio_start
     - factonio_spawn_design
-    - factonio_spawn_implement
+    - factonio_spawn_build
     - factonio_spawn_verify
     - factonio_status
-    - factonio_pr_gate
-    - factonio_merge_pr
-    - factonio_publish_pr
+    - factonio_change_gate
+    - factonio_land_change
+    - factonio_publish_change
     - factonio_log_decision
     - factonio_bootstrap_verify
-    - factonio_restack_pr
+    - factonio_restack_change
     - factonio_evaluate_panel
     - factonio_spawn_arena
     - factonio_evaluate_arena

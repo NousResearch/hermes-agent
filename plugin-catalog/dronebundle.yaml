@@ -1,0 +1,19 @@
+name: dronebundle
+title: DroneBundle
+repo: https://github.com/DroneBundle/dronebundle-mcp
+sha: "5af26b7ebd8f36d5e1dca495c7676d37db209455"
+version: "1.2.0"
+description: "Run your drone operation from chat, and check for free whether you can fly at a place. Two hosted MCP servers. dronebundle has 89 tools for projects, jobs, flights, pilots, equipment, maintenance and safety: 66 that look things up and 23 that make changes. You sign in with your own DroneBundle account (OAuth) and the tools see only what that account can see. dronebundle-airspace has one read-only tool, check_airspace, and needs no account, no API key and no payment. Disclosure — Hermes connects only to api.dronebundle.com and sends it your tool inputs, such as the place and time you ask about. The 23 write tools create and update records in your workspace. Both servers are marked untrusted, so Hermes asks before running their tools and by default refuses them in unattended runs. No code runs locally: no scripts, hooks or background processes. The tools are served by the remote servers and can change without a new pin. The airspace check is a planning aid: pilots still check NOTAMs and their national authority before flying."
+maintainer: DroneBundle
+tier: community
+category: tools
+docs_url: https://dronebundle.com/ai-connectors
+requires_hermes: ">=1.0.0"
+readme: true
+known_issues:
+  - "The airspace check works right after installing. The other tools need a DroneBundle account: sign in once with `hermes mcp login dronebundle`."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

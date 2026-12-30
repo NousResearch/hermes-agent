@@ -1,5 +1,5 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
-import { pluginWsPath } from '../../shared/src/plugin-ws-path'
+import { pluginSocketPathFor, pluginWsPath } from '../../shared/src/plugin-ws-path'
 
 import type { mintLocalGatewayTicket } from './local-gateway';
 import { type GatewayEndpoint, localGatewayDial } from './local-gateway'
@@ -41,15 +41,15 @@ interface ResolvedBackend {
 export function createPluginWsUrlHandler(deps: {
   ensureBackend: (profile: unknown) => Promise<ResolvedBackend>
   ensureRegistryBackend: (connectionId: unknown, profile: unknown) => Promise<ResolvedBackend>
-  forgetLocalGatewayDescriptor: (profile: unknown) => Promise<void> | void
+  forgetLocalGatewayDescriptor: (profile: unknown, request: undefined, failed: unknown) => Promise<void> | void
   forgetRegistryLocalGatewayDescriptor: (connectionId: unknown, profile: unknown, failed?: unknown) => Promise<void> | void
   launchHome: string
   mint?: typeof mintLocalGatewayTicket
   prepare: (origin: string, path: string, ticket: string, webContentsId: number) => string
 }) {
   return async (request: PluginWsUrlRequest, webContentsId: number): Promise<PluginWsUrlReply> => {
-    const path = pluginWsPath(request?.pluginId, request?.path)
     const { connectionId, profile } = request
+    const path = pluginSocketPathFor(pluginWsPath(request?.pluginId, request?.path), profile)
     const ensure = () => (connectionId ? deps.ensureRegistryBackend(connectionId, profile) : deps.ensureBackend(profile))
 
     if (!(await ensure()).gatewayEndpoint) {
@@ -59,7 +59,7 @@ export function createPluginWsUrlHandler(deps: {
     try {
       return await localGatewayDial({
         ensure,
-        forget: failed => (connectionId ? deps.forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed) : deps.forgetLocalGatewayDescriptor(profile)),
+        forget: failed => (connectionId ? deps.forgetRegistryLocalGatewayDescriptor(connectionId, profile, failed) : deps.forgetLocalGatewayDescriptor(profile, undefined, failed)),
         launchHome: deps.launchHome,
         mint: deps.mint,
         prepare: (baseUrl, ticket) => deps.prepare(baseUrl, path, ticket, webContentsId),

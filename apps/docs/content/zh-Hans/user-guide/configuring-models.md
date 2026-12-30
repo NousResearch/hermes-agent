@@ -15,6 +15,9 @@ Hermes 使用两类模型槽位：
 [Nous Portal](./features/tool-gateway.md) 在单一订阅下提供 300+ 个模型。全新安装后，运行 `hermes setup --portal` 即可登录并一键将 Nous 设为提供商。使用 `hermes portal info` 查看当前配置。
 :::
 
+
+若只需要短时间加速，可用 `/fast auto` 在每轮开始的 `agent.fast_auto_seconds` 秒内加速，或用 `/fast cold` 只在没有历史对话的第一轮使用这个窗口。窗口结束后新请求恢复正常速度。
+
 ## Models 页面
 
 打开仪表板，点击侧边栏中的 **Models**。页面分为两个区域：
@@ -147,7 +150,7 @@ Hermes 仅列出具有有效凭据的提供商。检查侧边栏中的 **Keys** 
 
 1. **是否启动了新会话？** 现有聊天不会重新读取配置。
 2. **`provider` 是否设置为非 `auto` 的值？** 若字段显示 `auto`，该任务仍在使用主模型。点击 **Change** 选择实际的提供商。
-3. **提供商是否已认证？** 若将 `minimax` 分配给某任务但没有 MiniMax API key，该任务将回退到 openrouter 默认值，并在 `agent.log` 中记录警告。
+3. **提供商是否已认证？** 若将 `minimax` 分配给某任务但没有 MiniMax API key，Hermes 不会自行切换到其他提供商。如果你为该任务配置了 `fallback_chain`，Hermes 会尝试它；否则该任务会失败，并报错 `Provider 'minimax' is set in config.yaml but no API key was found. Set the MINIMAX_API_KEY environment variable, or switch to a different provider with hermes model.`。请添加凭据、声明 `fallback_chain`（参见[备用提供商](./features/fallback-providers.md)），或为该任务选择其他提供商。
 
 ### 我选择了模型，但 Hermes 切换了提供商
 
@@ -177,7 +180,7 @@ model_aliases:
     model: claude-sonnet-4.6
     provider: anthropic
   grok:
-    model: grok-4
+    model: grok-4.6
     provider: x-ai
 ```
 
@@ -185,7 +188,7 @@ model_aliases:
 
 ```bash
 hermes config set model.aliases.fav anthropic/claude-opus-4.6
-hermes config set model.aliases.grok x-ai/grok-4
+hermes config set model.aliases.grok x-ai/grok-4.6
 ```
 
 然后在聊天中使用 `/model fav` 或 `/model grok`。用户别名会覆盖内置短名称（`sonnet`、`kimi`、`opus` 等）。完整参考请见[自定义模型别名](../reference/slash-commands.md#custom-model-aliases)。
@@ -238,4 +241,4 @@ curl -X POST -H "Content-Type: application/json" -H "X-Hermes-Session-Token: $TO
   http://localhost:PORT/api/model/set
 ```
 
-session token 在启动时注入仪表板 HTML，每次服务器重启后轮换。如需对运行中的仪表板编写脚本，可从浏览器开发者工具中获取（`window.__HERMES_SESSION_TOKEN__`）。
+session token 每次服务器重启后轮换，除非你自行提供：用 `HERMES_DASHBOARD_SESSION_TOKEN=<token>`（或 `file:<path>`）启动仪表板，即可用已知 token 编写脚本。仪表板页面不再包含该 token。

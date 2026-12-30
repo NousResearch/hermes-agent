@@ -18,9 +18,13 @@ after a model is downloaded.
 
 Local Models is on by default in the desktop app on macOS, Windows, and Linux
 (x64 and arm64), on every release channel. On other platforms, launch the app
-with `--local` to show it. A runtime can already be bundled; its absence
-triggers the managed-tool install path, not an arbitrary latest llama.cpp
-download.
+with `--local` to show it. Desktop bundles leave llama.cpp out of the base
+installer (matching source installs) so users do not download unused GPU
+backends up front; installing from **Settings → Providers → Local Models** or
+Quickstart fetches only the pinned build for your hardware into PM's writable
+tools store, not an arbitrary latest llama.cpp download. On Windows 11 with
+Smart App Control enforced, upstream unsigned llama.cpp downloads can be
+blocked until signed Windows runtime archives are hosted.
 
 Use **Pause** and **Resume** on engine installs, engine updates, catalog models,
 Hugging Face downloads, and quickstart. Paused jobs remain visible when you
@@ -145,6 +149,24 @@ builds, headless CLI machines), see
 [Run Hermes Locally with Ollama](../guides/local-ollama-setup.md) and
 [Run Local LLMs on Mac](../guides/local-llm-on-mac.md).
 
+### Comparing two local servers
+
+Wondering whether another server (an MLX server on a Mac, say) beats the
+managed llama-server on your machine? The repository ships an opt-in
+comparison harness in
+[`evals/local_inference_compare`](https://github.com/NousResearch/hermes-agent/tree/main/evals/local_inference_compare).
+It sends the same vision, tool-call and text cases to each local server with
+matched model, quantization and sampling settings, and records first-token
+time for cold and warm runs, the server's peak memory, and every failed case.
+Memory and restart readiness count only for a PID that itself owns the
+server's loopback listener; any other PID leaves that evidence missing.
+It refuses mismatched setups, non-local addresses, proxies and redirects,
+sends nothing until you pass `--run`, and never changes your Hermes settings.
+A candidate is only reported as clearing the bar when memory, cold timings and
+the servers' context windows were all measured; missing evidence counts as
+insufficient, not as a pass. No Apple hardware
+results have been published from it yet.
+
 ## Configuration
 
 The managed runtime is controlled by the `local_runtime` section of
@@ -157,7 +179,8 @@ local_runtime:
                      # The desktop "Use" button sets this automatically.
   backend: auto      # auto | cuda | metal | vulkan | hip | cpu
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
-                        # yourself (the default probe is :8080 only)
+                        # yourself (probe order: :8080, these ports, then
+                        # :9931, llama-server's default in current builds)
 ```
 
 Running `llama-server` yourself on a fixed port works with the same

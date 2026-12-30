@@ -10,7 +10,6 @@ import { afterEach, test } from 'vitest'
 
 import {
   classifyHyprlandDispatchReply,
-  hudOverlayCommands,
   parseHudHyprlandClient,
   promoteHudOnHyprland,
   resetHyprlandDispatchSyntax
@@ -66,20 +65,6 @@ test('ignores a payload that is not the client list or has the wrong title', () 
   assert.equal(parseHudHyprlandClient('not json', TITLE), null)
   assert.equal(parseHudHyprlandClient('{}', TITLE), null)
   assert.equal(parseHudHyprlandClient(JSON.stringify([hudClient({ title: 'other' })]), TITLE), null)
-})
-
-test('legacy float is setfloating (idempotent), not togglefloating', () => {
-  const commands = hudOverlayCommands(ADDRESS, 'float')
-
-  assert.equal(commands.legacy, 'dispatch setfloating address:0x55d1')
-  assert.equal(commands.lua, 'dispatch hl.dsp.window.float({ action = "enable", window = "address:0x55d1" })')
-})
-
-test('lua pin uses enable so a second promote does not unpin', () => {
-  const commands = hudOverlayCommands(ADDRESS, 'pin')
-
-  assert.equal(commands.legacy, 'dispatch pin address:0x55d1')
-  assert.equal(commands.lua, 'dispatch hl.dsp.window.pin({ action = "enable", window = "address:0x55d1" })')
 })
 
 test('skips compositors that are not Hyprland', async () => {

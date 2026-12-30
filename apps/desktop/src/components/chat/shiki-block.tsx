@@ -1,154 +1,85 @@
 'use client'
 
 /**
- * The ONLY static importer of shiki (and through it the multi-MB shiki
- * language/theme/wasm bundle). Every consumer reaches this module through
+ * The lazy code-block highlighter. Every consumer reaches this module through
  * `React.lazy(() => import('./shiki-block'))` — see `LazyShiki` in
- * shiki-highlighter.tsx — so the shiki chunk stays entirely off the
- * cold-start path and loads on the first highlighted code block instead.
+ * shiki-highlighter.tsx — so the highlighter (highlight-engine.ts and its
+ * WebAssembly lexer) stays off the cold-start path and loads on the first
+ * highlighted code block instead.
  *
  * Do NOT import this module statically from anything the entry graph
  * reaches, or the chunk moves back into boot.
  *
- * Unlike the previous pass-through of `react-shiki`'s component, this module
- * is cache-aware: highlighted output is stored in a module-level LRU cache
- * keyed by (theme scope, language, code), so a REMOUNT of an unchanged code
- * block (the warm-session-switch path of #95595) paints the cached HTML
- * synchronously and never re-tokenizes. Only cache misses run shiki, and
- * misses are debounced so a streaming block settles before the heavy work
- * starts.
+ * Highlighted output is stored in a module-level LRU cache keyed by (scope,
+ * language, code), so a REMOUNT of an unchanged code block (the
+ * warm-session-switch path of #95595) paints the cached HTML synchronously
+ * and never re-tokenizes. Misses are debounced so a streaming block settles
+ * before the work starts.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { bundledLanguages, getSingletonHighlighter } from 'shiki'
-import type { BundledLanguage, BundledTheme, Highlighter } from 'shiki'
-import { createOnigurumaEngine } from 'shiki/engine/oniguruma'
 
-import { highlightScope, SHIKI_NO_COLOR_REPLACEMENTS, SHIKI_THEME } from '@/components/chat/shiki-config'
+import { highlightToHtml } from '@/components/chat/highlight-engine'
+import { highlightScope, type HighlightTheme, SHIKI_THEME } from '@/components/chat/shiki-config'
 import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 
 import { PlainShiki } from './shiki-plain'
 
-/** Same debounce react-shiki's `delay` used to throttle highlight work with. */
+/** Debounce before a cache miss is highlighted, so streaming blocks settle first. */
 const HIGHLIGHT_DELAY_MS = 120
 
 export interface CachedShikiBlockProps {
   language: string
   code: string
   /** Theme override; defaults to the shared SHIKI_THEME. */
-  theme?: { dark: string; light: string }
-  /** Color replacements; defaults to none (the chat passes its own). */
-  colorReplacements?: Record<string, Record<string, string>>
+  theme?: HighlightTheme
 }
 
-function isLoadableLanguage(language: string): boolean {
-  return language === 'text' || language in bundledLanguages
+interface Highlighted {
+  key: string
+  html: string
 }
 
-let highlighterPromise: Promise<Highlighter> | null = null
-let loadedThemes = new Set<string>([SHIKI_THEME.dark, SHIKI_THEME.light])
+function cachedHighlight(key: string): Highlighted | null {
+  const html = highlightCache.get(key)
 
-/**
- * Lazily-created shiki singleton, mirroring react-shiki's full bundle: only
- * the languages actually seen are loaded into it (the singleton is created
- * with the first block's language, later ones are `loadLanguage`d on demand;
- * override themes are `loadTheme`d the same way). Unknown languages are left
- * unloaded and fall through to shiki's plain-text handling, as before.
- */
-async function highlightToHtml(
-  language: string,
-  code: string,
-  theme: { dark: string; light: string },
-  colorReplacements: Record<string, Record<string, string>>
-): Promise<string> {
-  if (!highlighterPromise) {
-    highlighterPromise = getSingletonHighlighter({
-      // Only bundled languages are ever passed here (isLoadableLanguage
-      // guards both call sites), so the cast is safe.
-      langs: isLoadableLanguage(language) ? [language as BundledLanguage] : [],
-      themes: [SHIKI_THEME.dark, SHIKI_THEME.light],
-      engine: createOnigurumaEngine(import('shiki/wasm'))
-    })
-  }
-
-  const highlighter = await highlighterPromise
-
-  if (isLoadableLanguage(language) && !highlighter.getLoadedLanguages().includes(language)) {
-    await highlighter.loadLanguage(language as BundledLanguage)
-  }
-
-  const missingThemes = [theme.dark, theme.light].filter(name => !loadedThemes.has(name))
-
-  if (missingThemes.length > 0) {
-    await highlighter.loadTheme(...(missingThemes as BundledTheme[]))
-    missingThemes.forEach(name => loadedThemes.add(name))
-  }
-
-  return highlighter.codeToHtml(code, {
-    lang: language,
-    themes: { dark: theme.dark, light: theme.light },
-    defaultColor: 'light-dark()',
-    colorReplacements
-  })
+  return html === undefined ? null : { key, html }
 }
 
-function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
+export default function CachedShikiBlock({ language, code, theme = SHIKI_THEME }: CachedShikiBlockProps) {
+  const cacheKey = useMemo(() => highlightCacheKey(highlightScope(theme), language, code), [language, code, theme])
 
-/** Never let a highlight failure blank a block — degrade to escaped plain text. */
-function plainTextHtml(code: string): string {
-  return `<pre class="shiki" style="background-color:transparent;margin:0"><code>${escapeHtml(code)}</code></pre>`
-}
+  const [highlighted, setHighlighted] = useState<Highlighted | null>(() => cachedHighlight(cacheKey))
 
-export default function CachedShikiBlock({ language, code, theme, colorReplacements }: CachedShikiBlockProps) {
-  const themeConfig = theme ?? SHIKI_THEME
-  const replacements = colorReplacements ?? SHIKI_NO_COLOR_REPLACEMENTS
-
-  const cacheKey = useMemo(
-    () => highlightCacheKey(highlightScope(themeConfig, replacements), language, code),
-    [language, code, replacements, themeConfig]
-  )
-
-  const [html, setHtml] = useState<string | null>(() => highlightCache.get(cacheKey) ?? null)
+  // Paint HTML only under the key it was made for. New props re-render this
+  // same instance, and a cache miss keeps the old state through the debounce:
+  // painting it would show the previous code (or theme) in this block.
+  const html = highlighted?.key === cacheKey ? highlighted.html : (highlightCache.get(cacheKey) ?? null)
 
   useEffect(() => {
-    let cancelled = false
-
     // Cache hit — no highlighter work at all. This is the warm-switch path:
     // the previous visit already rendered this block, so paint it again.
-    const cached = highlightCache.get(cacheKey)
+    const cached = cachedHighlight(cacheKey)
 
-    if (cached !== undefined) {
-      setHtml(cached)
+    if (cached) {
+      setHighlighted(cached)
 
       return
     }
 
     const timer = window.setTimeout(() => {
-      highlightToHtml(language, code, themeConfig, replacements)
-        .then(result => {
-          if (cancelled) {
-            return
-          }
+      try {
+        const result = highlightToHtml(language, code, theme)
 
-          highlightCache.set(cacheKey, result)
-          setHtml(result)
-        })
-        .catch(error => {
-          if (cancelled) {
-            return
-          }
-
-          console.error('shiki highlight failed; rendering plain code', error)
-          setHtml(plainTextHtml(code))
-        })
+        highlightCache.set(cacheKey, result)
+        setHighlighted({ key: cacheKey, html: result })
+      } catch (error) {
+        // Never let a highlight failure blank a block: keep the plain render.
+        console.error('code highlight failed; rendering plain code', error)
+      }
     }, HIGHLIGHT_DELAY_MS)
 
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [cacheKey, code, language, replacements, themeConfig])
+    return () => window.clearTimeout(timer)
+  }, [cacheKey, code, language, theme])
 
   if (html === null) {
     // Keep the same pre/code geometry during the debounce. An empty render

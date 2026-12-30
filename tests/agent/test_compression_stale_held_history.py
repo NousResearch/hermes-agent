@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.compaction.persistence.store import commit_compaction
+from gateway.run import _build_gateway_agent_history, _wrap_current_message_with_observed_context
 from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import StoreContention
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -202,7 +203,7 @@ def _refusal(status, message):
     return error
 
 
-def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal):
+def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, *, separate=None):
     """One turn whose first request is refused; another holder's compaction commits while it is in flight.
     Returns ``(result, request bodies, live rows, summary calls of the turn)``."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
@@ -213,7 +214,17 @@ def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal):
         {"role": role, "content": f"{role} message {i} {FILLER}"}
         for i in range(10) for role in ("user", "assistant")))
     winner, agent = _agent(store, sid), _agent(store, sid)
-    before = _loaded(store, sid)
+    if separate is not None:
+        seed_messages(store, sid, {"role": "user", "content": "[Alex] lunch at noon", "observed": True})
+        if not separate:
+            seed_messages(store, sid, {"role": "assistant", "content": "noted"})
+        winner.context_compressor.protect_last_n = 6
+    before = history = _loaded(store, sid)
+    question = "the new question"
+    if separate is not None:
+        prompt = "observed Telegram group context may be provided in a separate context-only block"
+        history, context = _build_gateway_agent_history(before, channel_prompt=prompt if separate else None)
+        question = _wrap_current_message_with_observed_context(question, context)
     bodies = []
 
     def provider(**request):
@@ -238,12 +249,25 @@ def _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal):
                 patch("agent.title_generator.maybe_auto_title", return_value=None), \
                 patch.object(agent, "_cleanup_task_resources"), \
                 patch("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0):
-            result = agent.run_conversation("the new question", conversation_history=before)
+            result = agent.run_conversation(question, conversation_history=history)
         rows = [str(row["content"]) for row in transcript_rows(store, sid)]
     finally:
         winner.close()
         agent.close()
     return result, bodies, rows, summary.call_count
+
+
+@pytest.mark.parametrize("separate", [True, False])
+def test_adoption_preserves_observed_context(tmp_path, monkeypatch, separate):
+    refusal = _refusal(400, "prompt is too long: 1200000 tokens > 1000000 maximum")
+    result, bodies, _, _ = _turn_overtaken_by_a_commit(tmp_path, monkeypatch, refusal, separate=separate)
+    assert result["completed"] and len(bodies) == 2
+    assert any("FIRST SUMMARY" in text for text in bodies[1])
+    for body in bodies:
+        text = "\n".join(body)
+        assert text.count("[Alex] lunch at noon") == 1
+        if separate:
+            assert text.index("[Observed Telegram group context") < text.index("[Alex] lunch at noon")
 
 
 @pytest.mark.parametrize("refusal", [

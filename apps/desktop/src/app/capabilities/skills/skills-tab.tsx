@@ -257,7 +257,7 @@ function ScopedSkillsTab({
     setSkillEditor(null)
   }, [])
 
-  const { question, requestClose } = useDiscardQuestion({
+  const { askFirst, question, requestClose } = useDiscardQuestion({
     active: skillEditor !== null,
     editorApi,
     isDirty: () => skillEditor !== null && skillDraft !== skillEditor.original,
@@ -361,6 +361,12 @@ function ScopedSkillsTab({
           return true
         }}
         onDetailExit={closeSkillEditor}
+        onDetailLeave={leave =>
+          askFirst(() => {
+            closeSkillEditor()
+            leave()
+          })
+        }
         onDrilldownChange={onDrilldownChange}
         onQueryChange={onQueryChange}
         profile={profile}

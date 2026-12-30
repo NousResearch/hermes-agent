@@ -173,6 +173,26 @@ describe('ProfilesView', () => {
     expect(screen.queryByText(missing)).toBeNull()
   })
 
+  it('asks before another agent or closing the page drops unsaved SOUL.md text', async () => {
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true), makeProfile(NAMED_PROFILE)])
+    vi.mocked(getProfileSoul).mockClear()
+    const onClose = vi.fn()
+    await act(async () => void render(<ProfilesView onClose={onClose} />))
+    fireEvent.change(screen.getByLabelText('SOUL.md'), { target: { value: '# Mine' } })
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(await screen.findByRole('button', { name: en.common.cancel }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByLabelText<HTMLTextAreaElement>('SOUL.md').value).toBe('# Mine')
+
+    const rows = screen.getAllByRole('button', { name: NAMED_PROFILE })
+    fireEvent.click(rows.find(button => !button.hasAttribute('aria-haspopup'))!)
+    expect(getProfileSoul).not.toHaveBeenCalledWith(NAMED_PROFILE)
+    fireEvent.click(await screen.findByRole('button', { name: en.previewDraft.discardConfirm }))
+    await waitFor(() => expect(getProfileSoul).toHaveBeenLastCalledWith(NAMED_PROFILE))
+  })
+
   it('names a profile whose delete did not finish, with the commands that finish or keep it', async () => {
     const message =
       "Deletion of profile 'gone' did not finish: /home/user/.hermes/profiles/gone still holds its files. " +

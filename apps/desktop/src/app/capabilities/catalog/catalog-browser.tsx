@@ -113,6 +113,8 @@ interface CatalogBrowserProps {
   onDetailEscape?: () => boolean
   /** Called when the detail dialog closes or the selected catalog entry changes. */
   onDetailExit?: () => void
+  /** Asked before a control closes the detail or shows another entry: calls `leave`, now or once the user agrees. */
+  onDetailLeave?: (leave: () => void) => void
   renderInstalledDetail?: (entry: CatalogEntry, inDialog?: boolean) => ReactNode
   /** Returning `false` suppresses both the action slot and the uninstalled Install fallback. */
   renderInstalledAction?: (entry: CatalogEntry, surface?: 'detail' | 'item') => ReactNode | false
@@ -1174,6 +1176,39 @@ function useDetailExitOnChange(entryId: string | undefined, onDetailExit?: () =>
   )
 }
 
+/** `change`, run through `ask` (the browser's `onDetailLeave`). Stable while `change` is. */
+function useAskFirst<Args extends unknown[]>(ask: CatalogBrowserProps['onDetailLeave'], change: (...args: Args) => void) {
+  const askRef = useRef(ask)
+  askRef.current = ask
+
+  return useCallback(
+    (...args: Args) => (askRef.current ? askRef.current(() => change(...args)) : change(...args)),
+    [change]
+  )
+}
+
+interface DetailControls {
+  changeOpen: (open: boolean) => void
+  drill: (value: string) => void
+  open: (entry: CatalogEntry) => void
+  select: (id: string | null) => void
+  toggleTag: (value: string | null) => void
+}
+
+/** The controls that can end an edit in the detail, each asking first. */
+function useLeaveControls(ask: CatalogBrowserProps['onDetailLeave'], inDialog: boolean, controls: DetailControls): DetailControls {
+  // In the dialog a chip closes the detail; Classic's list keeps it, and its editor, beside the new results.
+  const askInDialog = inDialog ? ask : undefined
+
+  return {
+    changeOpen: useAskFirst(ask, controls.changeOpen),
+    drill: useAskFirst(askInDialog, controls.drill),
+    open: useAskFirst(ask, controls.open),
+    select: useAskFirst(ask, controls.select),
+    toggleTag: useAskFirst(askInDialog, controls.toggleTag)
+  }
+}
+
 // A merged skills category folds several raw feed keys; drilling it selects all of them so
 // the menu checkbox, drill trail and one-click clear describe the same canonical category.
 function useSkillCategoryGrouping(
@@ -1205,7 +1240,7 @@ function hidesDetailOnClose(inDialog: boolean): boolean {
 
 function CatalogDetailOverlay({
   details,
-  onEscapeKeyDown,
+  onEscape,
   onOpenChange,
   onSelect,
   open,
@@ -1213,7 +1248,7 @@ function CatalogDetailOverlay({
   selected
 }: {
   details: ReactNode
-  onEscapeKeyDown?: (event: KeyboardEvent) => void
+  onEscape?: () => boolean
   onOpenChange: (open: boolean) => void
   onSelect: (id: string) => void
   open: boolean
@@ -1226,7 +1261,11 @@ function CatalogDetailOverlay({
 
   return (
     <CatalogDetailDialog
-      onEscapeKeyDown={onEscapeKeyDown}
+      onEscapeKeyDown={event => {
+        if (onEscape?.()) {
+          event.preventDefault()
+        }
+      }}
       onOpenChange={onOpenChange}
       onSelect={onSelect}
       open={open}
@@ -1342,6 +1381,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   renderDetailPane,
   onDetailEscape,
   onDetailExit,
+  onDetailLeave,
   renderInstalledDetail,
   renderInstalledAction,
   installedOnly,
@@ -1462,7 +1502,6 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const { grouping, resolveCategoryValues, chooseCategoryValue } = useSkillCategoryGrouping(redesign, kind, categories, chooseCategory)
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
-  const pageOrder = filtered
   const currentKey = catalogFilterKey(facets, deferredQuery, sort)
 
   const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
@@ -1470,19 +1509,20 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 
-  const handleQueryChange = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
+  const setQuery = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
+  const handleQueryChange = useAskFirst(onDetailLeave, setQuery)
 
-  const searchFor = useCallback(
+  const showSearch = useCallback(
     (value: string) => {
-      handleQueryChange(value)
+      setQuery(value)
       setLimit(PAGE_SIZE)
       setSelectedId(null)
       closeDetailSurface()
     },
-    [closeDetailSurface, handleQueryChange]
+    [closeDetailSurface, setQuery]
   )
+  const searchFor = useAskFirst(onDetailLeave, showSearch)
 
-  const restoreQuery = handleQueryChange
   const { active, back, closed, drill, reset } = useCatalogDrilldown({
     currentKey,
     enabled: twoRow,
@@ -1491,7 +1531,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     onActiveChange: onDrilldownChange,
     onChoose: chooseCategory,
     onRestoreFacets: restore,
-    onRestoreQuery: restoreQuery,
+    onRestoreQuery: setQuery,
     onRestoreSort: setSort,
     query: query ?? '',
     resolveValues: resolveCategoryValues,
@@ -1511,7 +1551,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const clearFilters = () => {
     reset()
-    handleQueryChange('')
+    setQuery('')
     filters.clear()
     setSort('auto')
   }
@@ -1585,6 +1625,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     ),
     [drill, entryAction, openEntry, searchFor, toggleTag]
   )
+  const ends = { changeOpen: handleDetailOpenChange, drill, open: openEntry, select: setSelectedId, toggleTag }
+  const leave = useLeaveControls(onDetailLeave, inDialog, ends)
   const details = selected ? (
     <CatalogDetail
       action={entryAction(selected, true, 'detail')}
@@ -1592,18 +1634,18 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       entry={selected}
       kind={kind}
       management={renderInstalledDetail?.(selected, inDialog)}
-      onCategory={drill}
-      onRelated={entry => setSelectedId(entry.id)}
+      onCategory={leave.drill}
+      onRelated={entry => leave.select(entry.id)}
       onSearch={searchFor}
-      onTag={toggleTag}
+      onTag={leave.toggleTag}
       related={related}
     />
   ) : null
 
-  const toggleView = () => {
+  const toggleView = useAskFirst(onDetailLeave, () => {
     handleDetailOpenChange(false)
     $catalogCardView.set(!savedCardView)
-  }
+  })
 
   if (agentLayout) {
     return (
@@ -1625,11 +1667,11 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         notice={notice}
         onClear={clearFilters}
         onDetailEscape={onDetailEscape}
-        onDetailOpenChange={handleDetailOpenChange}
+        onDetailOpenChange={leave.changeOpen}
         onMore={() => setLimit(value => value + PAGE_SIZE)}
         onQueryChange={handleQueryChange}
         onRetry={() => void refetch()}
-        onSelect={setSelectedId}
+        onSelect={leave.select}
         pending={isPending}
         query={query}
         renderAction={entryAction}
@@ -1709,15 +1751,11 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 />
                 <CatalogDetailOverlay
                   details={details}
-                  onEscapeKeyDown={event => {
-                    if (onDetailEscape?.()) {
-                      event.preventDefault()
-                    }
-                  }}
-                  onOpenChange={handleDetailOpenChange}
-                  onSelect={setSelectedId}
+                  onEscape={onDetailEscape}
+                  onOpenChange={leave.changeOpen}
+                  onSelect={leave.select}
                   open={showCatalogDetail(detailOpen, detailSuppressed)}
-                  order={pageOrder}
+                  order={filtered}
                   selected={selected}
                 />
               </>
@@ -1733,9 +1771,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
                 limit={limit}
                 moreSources={<ProviderMoreButton labels={sources} more={visibleSourceMore(facets, sourceMore)} />}
                 onCategory={chooseCategoryValue}
-                onCloseDetail={() => handleDetailOpenChange(false)}
+                onCloseDetail={() => leave.changeOpen(false)}
                 onMore={loadMore}
-                onOpen={openEntry}
+                onOpen={entry => (entry.id === selected.id ? openEntry(entry) : leave.open(entry))}
                 onSearch={searchFor}
                 onTag={filters.toggleTag}
                 pane={renderDetailPane?.(selected)}

@@ -293,6 +293,30 @@ describe('HADESK-420: Hermes Market skill detail lock toggle and Edit visibility
     expect(dialog.querySelector('.capability-markdown')).not.toBeNull()
   })
 
+  it('asks before the dialog X or the next skill drops unsaved SKILL.md text, then does what was asked', async () => {
+    await renderMarketSkills()
+    fireEvent.click(await screen.findByRole('button', { name: 'path-simulation' }))
+    const dialog = await screen.findByRole('dialog', { name: 'path-simulation' })
+    const edit = () => fireEvent.click(within(dialog).getByRole('button', { name: TRANSLATIONS.en.skills.edit }))
+    const editor = () => within(dialog).findByRole<HTMLTextAreaElement>('textbox', { name: 'SKILL.md editor' })
+    const { discardConfirm, discardTitle } = TRANSLATIONS.en.previewDraft
+
+    const answer = async (name: string) =>
+      fireEvent.click(within(await screen.findByRole('dialog', { name: discardTitle })).getByRole('button', { name }))
+
+    edit()
+    fireEvent.change(await editor(), { target: { value: 'typed' } })
+    fireEvent.click(dialog.querySelector('[data-catalog-detail-close]')!)
+    await answer(TRANSLATIONS.en.common.cancel)
+    expect((await editor()).value).toBe('typed')
+
+    fireEvent.click(within(dialog).getByRole('button', { name: TRANSLATIONS.en.ui.pagination.next }))
+    await answer(discardConfirm)
+    expect(await screen.findByRole('dialog', { name: 'arxiv' })).toBeTruthy()
+    expect(screen.queryByRole('textbox', { name: 'SKILL.md editor' })).toBeNull()
+    expect(editLearningNode).not.toHaveBeenCalled()
+  })
+
   it('keeps Agent → Skills enable switch + lock toggle without an inert header lock glyph', async () => {
     await renderMarketSkills({ embedded: true, fixedMode: 'skills', fixedProfile: 'default' })
 

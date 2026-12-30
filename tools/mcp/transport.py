@@ -1473,11 +1473,26 @@ def _portable_mcp_servers(safe_servers: dict[str, dict], rejected: frozenset[str
     from tools.mcp.policy import CONFIG_KEYS
     carried_keys = (*CONFIG_KEYS, "trust")
     try:
-        from hermes_cli.config import load_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
+        from hermes_cli.config import load_config, read_raw_config  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.mcp_config import apply_portable_server_overrides  # health: allow PLC0415 -- lazy CLI import avoids circular startup import
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
-        discover_plugins()
-        portable = _render_portable_mcp_servers(get_plugin_manager().get_portable_mcp_servers())
+        from hermes_cli import mcp_startup  # health: allow PLC0415 -- phase timing only
+        manager = get_plugin_manager()
+        if not (manager._discovered and manager._sweep_finished):
+            # A profile's first plugin sweep is the slow half of a cold config load (seconds), and
+            # the only thing this function takes from it is plugin-declared portable MCP servers.
+            # The manifest probe answers that without loading plugins: when no enabled plugin
+            # declares one, the sweep can only find none, so leave it to whichever consumer needs
+            # plugins first.
+            try:
+                declares_portable = manager.has_enabled_portable_mcp(read_raw_config() or {})
+            except Exception:
+                declares_portable = True  # conservative: sweep as before
+            if not declares_portable:
+                return
+        with mcp_startup.discovery_phase("plugins"):
+            discover_plugins()  # a profile's first plugin sweep; the slow half of a cold config load
+        portable = _render_portable_mcp_servers(manager.get_portable_mcp_servers())
         user_cfg = load_config() if portable else {}
         replaced = {n: c for n, c in portable.items() if n in safe_servers and n not in rejected}
         for name, cfg in replaced.items():

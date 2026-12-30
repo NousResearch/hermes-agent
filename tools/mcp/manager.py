@@ -676,8 +676,15 @@ def discover_mcp_tools(allowed_mcp_names: Optional[list[str]] = None) -> list[st
 
 
 def _discover_mcp_tools(allowed_mcp_names: Optional[list[str]]) -> list[str]:
-    with _owner_secret_scope():
-        servers = _config._load_mcp_config()
+    if not mcp_startup._has_configured_mcp_servers():
+        # Raw-config probe first: no ``mcp_servers`` entry and no enabled plugin declares a
+        # portable server. Loading the config would load this profile's plugins only to find an
+        # empty list (seconds per profile; the boot pass runs beside the gateway's start).
+        logger.debug("No MCP servers configured")
+        return []
+    with mcp_startup.discovery_phase("config"):
+        with _owner_secret_scope():
+            servers = _config._load_mcp_config()
     if not servers:
         logger.debug("No MCP servers configured")
         return []
@@ -691,20 +698,30 @@ def _discover_mcp_tools(allowed_mcp_names: Optional[list[str]]) -> list[str]:
         if not servers:
             logger.debug("No MCP servers in --toolsets filter; skipping MCP load entirely")
             return []
-    if not _conn._ensure_mcp_sdk():
+    servers = {name: cfg for name, cfg in servers.items() if mcp_server_enabled(cfg)}
+    if not servers:
+        # Nothing to connect: don't take the cross-process discovery lock (another process
+        # discovering this profile may hold it for minutes) or hand disabled entries to
+        # registration.
+        logger.debug("All configured MCP servers are disabled -- skipping MCP tool discovery")
+        return []
+    with mcp_startup.discovery_phase("sdk"):
+        sdk_ready = _conn._ensure_mcp_sdk()
+    if not sdk_ready:
         logger.debug("MCP SDK not available -- skipping MCP tool discovery")
         return []
-    cookie = _acquire_discovery_lock_with_retry()
+    with mcp_startup.discovery_phase("lock"):
+        cookie = _acquire_discovery_lock_with_retry()
     try:
         if mcp_startup.discovery_stopped():  # its config may be stale: a successor's servers are not its to judge
             raise InterruptedError("this discovery was stopped before it connected")
         with _store.lock:
             keys = {name: _resolve_server_key(name) for name in servers}
             new_server_names = [name for name, cfg in servers.items()
-                                if keys[name] not in _store.servers and keys[name] not in _store.connecting
-                                and mcp_server_enabled(cfg)]
+                                if keys[name] not in _store.servers and keys[name] not in _store.connecting]
             prior_lazy = set(_store.lazy_configs)
-        tool_names = register_mcp_servers(servers)
+        with mcp_startup.discovery_phase("connect"):
+            tool_names = register_mcp_servers(servers)
         if new_server_names:
             with _store.lock:
                 lazy_now = [n for n in new_server_names if keys[n] in _store.lazy_configs]

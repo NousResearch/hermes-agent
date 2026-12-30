@@ -435,10 +435,11 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `SMS_HOME_CHANNEL_NAME` | Display name for the SMS home channel |
 | `EMAIL_ADDRESS` | Email address for the Email gateway adapter |
 | `EMAIL_PASSWORD` | Password or app password for the email account |
-| `EMAIL_IMAP_HOST` | IMAP hostname for the email adapter |
+| `EMAIL_IMAP_HOST` | IMAP hostname for the email adapter (required unless `EMAIL_MODE=send_only`) |
 | `EMAIL_IMAP_PORT` | IMAP port |
 | `EMAIL_SMTP_HOST` | SMTP hostname for the email adapter |
 | `EMAIL_SMTP_PORT` | SMTP port |
+| `EMAIL_MODE` | Email adapter mode. Set to `send_only` for outbound SMTP without IMAP polling |
 | `EMAIL_ALLOWED_USERS` | Comma-separated email addresses allowed to message the bot |
 | `EMAIL_AUTHSERV_ID` | Exact authserv-id on the receiving server's topmost `Authentication-Results` header; required unless sender authentication is disabled (`EMAIL_TRUST_FROM_HEADER=true`) |
 | `EMAIL_HOME_ADDRESS` | Default recipient for proactive email delivery |

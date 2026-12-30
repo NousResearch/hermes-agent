@@ -35,6 +35,7 @@ from gateway.config import Platform, PlatformConfig
 from utils import is_truthy_value
 from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
+from .gateway_env import is_email_send_only
 
 logger = logging.getLogger(__name__)
 
@@ -226,12 +227,14 @@ def _imap_payload(data: Any) -> Optional[bytes]:
 
 
 def check_email_requirements() -> bool:
-    """True when all email settings are present and non-blank (blank keys left by an abandoned setup must not enable the platform).
+    """True when SMTP credentials are present and non-blank.
 
-    Treats blank/whitespace-only values as missing so an abandoned setup that left empty ``EMAIL_*`` keys in
-    ``.env`` does not enable the platform (#40715).
+    Address + password + SMTP is enough for the adapter to be available.
+    Runtime enablement still requires IMAP unless send-only mode is explicitly
+    selected (``EMAIL_MODE=send_only`` or ``platforms.email.mode: send_only``).
+    Blank/whitespace-only values count as missing so an abandoned setup that
+    left empty ``EMAIL_*`` keys in ``.env`` does not enable the platform (#40715).
     """
-    # IMAP is optional: address + password + SMTP enables send-only mode (no inbox poll).
     return all(_get_secret(name, "").strip() for name in ("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_SMTP_HOST"))
 
 
@@ -493,6 +496,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._smtp_security = _normalize_security(setting("EMAIL_SMTP_SECURITY", "smtp_security"), default="tls" if self._smtp_port == 465 else "starttls")
         self._smtp_tls_verify = tls_verify("EMAIL_SMTP_TLS_VERIFY", "smtp_tls_verify")
         self._poll_interval = _esecret_int("EMAIL_POLL_INTERVAL", 15)
+        self._send_only = is_email_send_only(extra)
         self._skip_attachments = extra.get("skip_attachments", False)  # platforms.email.skip_attachments
         # Require an authenticated From: domain (SPF/DKIM/DMARC) before trusting it for authorization
         # (GHSA-rxqh-5572-8m77). Default ON; opt out via require_authenticated_sender: false / EMAIL_TRUST_FROM_HEADER=true.
@@ -617,34 +621,28 @@ class EmailAdapter(BasePlatformAdapter):
                               f"SMTP connection to {self._smtp_host} failed: {e}", retryable=True)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
-        """Connect to the IMAP server and start polling for new messages."""
+        """Connect to SMTP, and to IMAP unless send-only mode is explicit."""
         # Validate up front so a missing host is an actionable config error, not IMAP4_SSL("") raising ``[Errno 8]``.
-        required = (("EMAIL_ADDRESS", self._address), ("EMAIL_PASSWORD", self._password), ("EMAIL_SMTP_HOST", self._smtp_host))
+        required = [("EMAIL_ADDRESS", self._address), ("EMAIL_PASSWORD", self._password), ("EMAIL_SMTP_HOST", self._smtp_host)]
+        if not self._send_only:
+            required.append(("EMAIL_IMAP_HOST", self._imap_host))
         if missing := [name for name, value in required if not value]:
             message = f"Not configured — missing {', '.join(missing)}. Set it via `hermes gateway setup` (env) or platforms.email in config.yaml."
             # Non-retryable: a blank-but-present env var used to drive an indefinite retry loop that leaked until OOM.
             return self._fail("[Email] %s", message, "email_missing_configuration", message, retryable=False)
-        # Send-only mode — no inbox poll. A blank IMAP host is a deliberate
-        # config choice, not the #40715 retry loop (we never call IMAP4_SSL("")).
-        if not (self._imap_host or "").strip():
-            if not self._probe_smtp():
-                return False
-            logger.info(
-                "[Email] SMTP-only mode for %s (IMAP poll disabled; outbound only)",
-                self._address,
-            )
-            self._running = True
-            self._poll_task = None
-            print(f"[Email] Connected as {self._address} (SMTP-only)")
-            return True
-        if not self._probe_imap(is_reconnect) or not self._probe_smtp():
+        if (not self._send_only and not self._probe_imap(is_reconnect)) or not self._probe_smtp():
             return False
-        if self._require_authenticated_sender and not self._authserv_id and self._address not in EmailAdapter._missing_pin_warned:
+        if not self._send_only and self._require_authenticated_sender and not self._authserv_id and self._address not in EmailAdapter._missing_pin_warned:
             EmailAdapter._missing_pin_warned.add(self._address)
             logger.warning("[Email] %s: %s.%s", self._address, _MISSING_AUTHSERV_REASON, _MISSING_AUTHSERV_HINT)
         self._running = True
-        self._poll_task = asyncio.create_task(self._poll_loop())
-        print(f"[Email] Connected as {self._address}")
+        if self._send_only:
+            self._poll_task = None
+            logger.info("[Email] Send-only mode active; IMAP polling disabled.")
+            print("[Email] Connected (send-only)")
+        else:
+            self._poll_task = asyncio.create_task(self._poll_loop())
+            print(f"[Email] Connected as {self._address}")
         self._wire_plugin_handlers(None)  # plugin-registered native handlers
         return True
 
@@ -1021,11 +1019,18 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
 
 
 def _is_connected(config) -> bool:
-    """Connected when an address is configured (PlatformConfig.extra or EMAIL_ADDRESS)."""
-    if (getattr(config, "extra", {}) or {}).get("address"):
-        return True
-    import hermes_cli.gateway as gateway_mod
-    return bool((gateway_mod.get_env_value("EMAIL_ADDRESS") or "").strip())
+    """Connected when credentials match the resolved Email mode.
+
+    SMTP credentials are always required. IMAP is required unless send-only
+    mode is explicitly selected. A blank IMAP host without that opt-in is
+    incomplete, matching ``connect()``.
+    """
+    extra = getattr(config, "extra", {}) or {}
+    address = str(extra.get("address") or _get_secret("EMAIL_ADDRESS", "") or "").strip()
+    password = str(_get_secret("EMAIL_PASSWORD", "") or extra.get("password") or "").strip()
+    smtp = str(extra.get("smtp_host") or _get_secret("EMAIL_SMTP_HOST", "") or "").strip()
+    imap = str(extra.get("imap_host") or _get_secret("EMAIL_IMAP_HOST", "") or "").strip()
+    return bool(address and password and smtp and (is_email_send_only(extra) or imap))
 
 
 # System-prompt platform hint (PlatformEntry.platform_hint); cached-prompt bytes, keep stable.
@@ -1047,10 +1052,10 @@ def register(ctx) -> None:
         target_ref_syntax_fn=regex_stripped_parser(_SEND_TARGET_RE),
         standalone_send=StandaloneSendPolicy(text_direct=True),
         name="email", label="Email", adapter_factory=EmailAdapter, check_fn=check_email_requirements, is_connected=_is_connected,
-        dashboard_description="Talk to Hermes through email. SMTP is required; IMAP is optional (omit it for send-only).",
+        dashboard_description="Talk to Hermes through an IMAP/SMTP mailbox. Set EMAIL_MODE=send_only for outbound-only delivery.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/",
-        dashboard_env_vars=("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"),
-        dashboard_required_env=("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_SMTP_HOST"),
+        dashboard_env_vars=("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST", "EMAIL_MODE"),
+        dashboard_required_env=("EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_IMAP_HOST", "EMAIL_SMTP_HOST"),
         required_env=["EMAIL_ADDRESS", "EMAIL_PASSWORD", "EMAIL_SMTP_HOST"],
         install_hint="Email uses the Python stdlib (smtplib/imaplib) — no extra deps", cron_deliver_env_var="EMAIL_HOME_ADDRESS", standalone_sender_fn=_standalone_send,
         max_message_length=50_000, pii_safe=True, emoji="📧", allow_update_command=True,

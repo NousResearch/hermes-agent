@@ -29,6 +29,10 @@ optional_env:
     description: "IMAP host for inbound polling (e.g. imap.gmail.com)"
     prompt: "IMAP host"
     password: false
+  - name: EMAIL_MODE
+    description: "Set to send_only for outbound SMTP without IMAP polling"
+    prompt: "Email mode (send_only for outbound only)"
+    password: false
   - name: EMAIL_ALLOWED_USERS
     description: "Comma-separated email addresses allowed to talk to the bot"
     prompt: "Allowed users (comma-separated)"

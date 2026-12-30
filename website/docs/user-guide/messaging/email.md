@@ -24,8 +24,27 @@ This is separate from the bundled [Himalaya email skill](../skills/bundled/email
 ## Prerequisites
 
 - **A dedicated email account** for your Hermes agent (don't use your personal email)
-- **IMAP enabled** on the email account
+- **IMAP enabled** on the email account (not required for send-only mode)
 - **An app password** if using Gmail or another provider with 2FA
+
+For outbound-only cron and system delivery, IMAP is optional. Configure SMTP
+credentials and explicitly select send-only mode; Hermes will verify SMTP but
+will not connect to or poll an inbox. A blank IMAP host without this setting
+is still treated as incomplete configuration.
+
+```bash
+EMAIL_ADDRESS=hermes@gmail.com
+EMAIL_PASSWORD=abcd efgh ijkl mnop
+EMAIL_SMTP_HOST=smtp.gmail.com
+EMAIL_MODE=send_only
+```
+
+```yaml
+platforms:
+  email:
+    enabled: true
+    mode: send_only
+```
 
 ### Gmail Setup
 
@@ -225,8 +244,9 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 |----------|----------|---------|-------------|
 | `EMAIL_ADDRESS` | Yes | — | Agent's email address |
 | `EMAIL_PASSWORD` | Yes | — | Email password or app password |
-| `EMAIL_IMAP_HOST` | Yes | — | IMAP server host (e.g., `imap.gmail.com`) |
+| `EMAIL_IMAP_HOST` | Yes, unless send-only | — | IMAP server host (e.g., `imap.gmail.com`). Required for two-way mail. |
 | `EMAIL_SMTP_HOST` | Yes | — | SMTP server host (e.g., `smtp.gmail.com`) |
+| `EMAIL_MODE` | No | — | Set to `send_only` to enable outbound-only delivery. Matching YAML key: `platforms.email.mode: send_only`. |
 | `EMAIL_IMAP_PORT` | No | `993` | IMAP server port |
 | `EMAIL_SMTP_PORT` | No | `587` | SMTP server port |
 | `EMAIL_POLL_INTERVAL` | No | `15` | Seconds between inbox checks |

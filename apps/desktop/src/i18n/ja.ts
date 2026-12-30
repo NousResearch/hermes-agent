@@ -3917,7 +3917,8 @@ export const jaOverrides = {
     page: {
       copyPageUrl: 'ページの URL をコピー',
       inspectElement: '要素を調査'
-    }
+    },
+    searchWeb: text => `Google で「${text}」を検索`
   },
 
   assistant: {

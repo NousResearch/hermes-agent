@@ -4955,7 +4955,8 @@ export const en: Translations = {
     page: {
       copyPageUrl: 'Copy page URL',
       inspectElement: 'Inspect element'
-    }
+    },
+    searchWeb: text => `Search Google for “${text}”`
   },
 
   assistant: {

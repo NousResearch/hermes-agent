@@ -486,14 +486,15 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [beside, preview, scrollNode])
 
   const openSearch = useCallback(
-    ({ query: text, tab: kind, view }: SavedSearch) => {
+    ({ browse: saved, query: text, tab, view }: SavedSearch) => {
       closePreview()
       setView(view)
-      setTab(kind)
+      setBrowse(saved)
+      setTab(tab)
       setSearchText(text)
       setPages({ all: 1, image: 1, file: 1, link: 1 })
     },
-    [closePreview, setTab, setView]
+    [setTab, closePreview, setView]
   )
 
   const openChat = useCallback(
@@ -659,7 +660,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             title={t.simplifiedAgents.library}
           >
             {search}
-            <SavedMenu onSearch={openSearch} search={{ query: searchText, tab }} />
+            <SavedMenu onSearch={openSearch} search={{ browse, query: searchText, tab }} />
             {refresh}
           </PageStickyBar>
           {(items.length > 0 || browse !== initialBrowse) && (

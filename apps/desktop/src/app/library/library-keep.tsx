@@ -38,6 +38,7 @@ import {
   newKeepId,
   renameCollection,
   sameSearch,
+  type SavedBrowse,
   type SavedSearch,
   setInCollection,
   setListed
@@ -45,6 +46,7 @@ import {
 
 import type { ArtifactFilter, ArtifactRecord } from '../artifacts/artifact-utils'
 
+import { activeFilters } from './library-browse'
 import { useLibraryCopy } from './library-copy'
 import { type LibraryKeepCopy, useLibraryKeepCopy } from './library-keep-copy'
 import { type CollectionDraft, type LibraryKeepView, useLibraryKeepContext } from './use-library-keep'
@@ -164,8 +166,8 @@ export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
 // ── The page's Saved menu ──────────────────────────────────────────────────
 
 interface SavedMenuProps {
-  /** What the search field and tab say now; its query is '' when nothing is typed. */
-  search: { query: string; tab: ArtifactFilter }
+  /** What the search field, tab and browse filters say now; query is '' when none is typed. */
+  search: { browse: SavedBrowse; query: string; tab: ArtifactFilter }
   onSearch: (search: SavedSearch) => void
 }
 
@@ -173,10 +175,10 @@ function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: L
   const copy = useLibraryKeepCopy()
   const { tabs } = useLibraryCopy()
   const { apply, keep } = view
-  const current = { query: search.query.trim(), tab: search.tab, view: view.view }
+  const current = { browse: search.browse, query: search.query.trim(), tab: search.tab, view: view.view }
   const saved = keep.searches.find(entry => sameSearch(entry, current))
 
-  if (!current.query && !keep.searches.length) {
+  if (!current.query && activeFilters(current.browse) === 0 && !keep.searches.length) {
     return null
   }
 
@@ -206,7 +208,7 @@ function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: L
           {copy.removeSearch}
         </DropdownMenuItem>
       ) : (
-        current.query && (
+        (current.query || activeFilters(current.browse) > 0) && (
           <DropdownMenuItem
             onSelect={() =>
               apply(now =>

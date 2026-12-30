@@ -53,7 +53,27 @@ export interface LibraryCollection {
 /** Which part of the Library is shown: everything, one of the built-in lists, or a collection. */
 export type LibraryView = 'all' | 'favorites' | 'hidden' | 'recent' | `collection:${string}`
 
+/** How a saved search browses the Library: layout, order, date range and source filters. */
+export interface SavedBrowse {
+  chat: string
+  connection: string
+  days: string
+  profile: string
+  sort: string
+  view: 'grouped' | 'grid' | 'list'
+}
+
+export const DEFAULT_SAVED_BROWSE: SavedBrowse = {
+  chat: '',
+  connection: '',
+  days: '',
+  profile: '',
+  sort: 'newest',
+  view: 'grouped'
+}
+
 export interface SavedSearch {
+  browse: SavedBrowse
   id: string
   query: string
   tab: ArtifactFilter
@@ -112,6 +132,25 @@ type Raw = Record<string, unknown>
 
 const isRaw = (value: unknown): value is Raw => typeof value === 'object' && value !== null && !Array.isArray(value)
 const isText = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+
+/** A search saved before browse filters existed reads as the default browse. */
+function decodeBrowse(raw: unknown): SavedBrowse {
+  if (!isRaw(raw)) {
+    return DEFAULT_SAVED_BROWSE
+  }
+
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  const view = raw.view
+
+  return {
+    chat: text(raw.chat),
+    connection: text(raw.connection),
+    days: text(raw.days),
+    profile: text(raw.profile),
+    sort: text(raw.sort) || DEFAULT_SAVED_BROWSE.sort,
+    view: view === 'grouped' || view === 'list' || view === 'grid' ? view : DEFAULT_SAVED_BROWSE.view
+  }
+}
 
 function decodeList(raw: unknown): KeepList {
   return isRaw(raw)
@@ -202,7 +241,13 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
     records: decodeRecords(raw.records),
     searches: decodeArray(raw.searches, entry =>
       isText(entry.id) && isText(entry.query) && isText(entry.view) && ARTIFACT_FILTERS.includes(entry.tab as never)
-        ? { id: entry.id, query: entry.query, tab: entry.tab as ArtifactFilter, view: entry.view as LibraryView }
+        ? {
+            browse: decodeBrowse(entry.browse),
+            id: entry.id,
+            query: entry.query,
+            tab: entry.tab as ArtifactFilter,
+            view: entry.view as LibraryView
+          }
         : null
     )
   }
@@ -329,7 +374,7 @@ function dropDeletedChats(owner: string, keep: LibraryKeep): LibraryKeep {
       const key = keepKey(connectionId, item)
 
       if (doomed.has(key) && !isDeleted({ connectionId, item })) {
-        records[key] = { connectionId, item }
+        records[key] = storedRecord(connectionId, item)
         doomed.delete(key)
       }
     }
@@ -534,28 +579,42 @@ export const newKeepId = () => `${Date.now().toString(36)}${Math.random().toStri
 const without = (list: KeepList, key: string): KeepList =>
   Object.fromEntries(Object.entries(list).filter(([entry]) => entry !== key))
 
-function withRecord(keep: LibraryKeep, connectionId: string, item: ArtifactRecord): LibraryKeep {
-  // An inline image's bytes stay in its chat, but its chat and identity stay here: the lists can
-  // say it is missing, and deleting its chat still takes it away.
+/** The record a list keeps for an item: the item itself, or only its chat when its bytes (its
+ *  value, href, id or label) are too large to store. A large inline image stays cleanable this way
+ *  even when another chat keeps it after a delete, and never writes its bytes. */
+function storedRecord(connectionId: string, item: ArtifactRecord): KeptRecord {
   const key = keepKey(connectionId, item)
-  const large = item.value.length > MAX_STORED_VALUE_CHARS || item.href.length > MAX_STORED_VALUE_CHARS
-  // The item's own id and name can carry those bytes too, so only its lists key and chat stay.
-  const marker: ArtifactRecord = {
-    href: '',
-    id: key,
-    kind: item.kind,
-    label: '',
-    profile: item.profile,
-    sessionId: item.sessionId,
-    sessionTitle: '',
-    timestamp: item.timestamp,
-    value: ''
-  }
-  const record: KeptRecord = large
-    ? { connectionId, item: marker, valueOmitted: true }
-    : { connectionId, item }
+  const large =
+    item.value.length > MAX_STORED_VALUE_CHARS ||
+    item.href.length > MAX_STORED_VALUE_CHARS ||
+    item.id.length > MAX_STORED_VALUE_CHARS ||
+    item.label.length > MAX_STORED_VALUE_CHARS
 
-  return { ...keep, records: { ...keep.records, [key]: record } }
+  if (!large) {
+    return { connectionId, item }
+  }
+
+  return {
+    connectionId,
+    item: {
+      href: '',
+      id: key,
+      kind: item.kind,
+      label: '',
+      profile: item.profile,
+      sessionId: item.sessionId,
+      sessionTitle: '',
+      timestamp: item.timestamp,
+      value: ''
+    },
+    valueOmitted: true
+  }
+}
+
+function withRecord(keep: LibraryKeep, connectionId: string, item: ArtifactRecord): LibraryKeep {
+  const key = keepKey(connectionId, item)
+
+  return { ...keep, records: { ...keep.records, [key]: storedRecord(connectionId, item) } }
 }
 
 /** Put an item in a built-in list, or take it out. */
@@ -651,7 +710,10 @@ export const collectionNameTaken = (keep: LibraryKeep, name: string, exceptId?: 
 export const sameSearch = (left: Omit<SavedSearch, 'id'>, right: Omit<SavedSearch, 'id'>): boolean =>
   left.query.trim().toLowerCase() === right.query.trim().toLowerCase() &&
   left.tab === right.tab &&
-  left.view === right.view
+  left.view === right.view &&
+  (Object.keys(DEFAULT_SAVED_BROWSE) as Array<keyof SavedBrowse>).every(
+    key => left.browse[key] === right.browse[key]
+  )
 
 // ── Reading the lists ──────────────────────────────────────────────────────
 

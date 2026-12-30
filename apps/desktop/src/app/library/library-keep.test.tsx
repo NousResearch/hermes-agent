@@ -11,6 +11,9 @@ import { $shellChoice } from '@/store/shell-variant'
 
 import { LibraryPage } from './library-page'
 
+// Radix Select scrolls its highlighted option into view; jsdom has no layout.
+Element.prototype.scrollIntoView ??= () => undefined
+
 const chat = (sessionId: string, files: string[]): IndexedChat => ({
   connectionId: 'local',
   items: files.map((value, index) => ({
@@ -188,6 +191,24 @@ it('makes a collection from an item and shows only what is in it', async () => {
   expect(file('notes.txt')).toBeTruthy()
   expect(file('brief.txt')).toBeNull()
   expect(Object.values($libraryKeep.get().local.records).map(record => record.item.profile)).toEqual(['studio'])
+})
+
+it('a saved search brings back the browse filters it was saved with', async () => {
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.click(screen.getByRole('combobox', { name: 'Any date' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Past 7 days' }))
+  fireEvent.change(screen.getByLabelText('Search files'), { target: { value: 'brief' } })
+
+  await pickSaved('menuitem', /^Save this search/)
+  expect(within(screen.getByRole('combobox', { name: 'Any date' })).getByText('Past 7 days')).toBeTruthy()
+
+  // Another date, then the saved search puts the saved one back.
+  fireEvent.click(screen.getByRole('combobox', { name: 'Any date' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Past 24 hours' }))
+  await pickSaved('menuitemcheckbox', /brief/)
+
+  expect(within(screen.getByRole('combobox', { name: 'Any date' })).getByText('Past 7 days')).toBeTruthy()
 })
 
 it('runs a saved search over what the Library holds now', async () => {

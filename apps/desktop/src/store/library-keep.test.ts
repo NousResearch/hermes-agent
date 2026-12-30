@@ -2,6 +2,8 @@
 import { afterEach, expect, it } from 'vitest'
 
 import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
+import { chatKey, type IndexedChat, type ItemIndexSnapshot } from '@/app/artifacts/item-index-snapshot'
+import { $itemIndex, _resetItemIndexForTests } from '@/store/item-index'
 
 import { announceAgentChange } from './agent-change'
 import {
@@ -10,6 +12,7 @@ import {
   addCollection,
   addRecent,
   decodeLibraryKeep,
+  DEFAULT_SAVED_BROWSE,
   EMPTY_LIBRARY_KEEP,
   forgetDeletedChat,
   forgetLibraryKeep,
@@ -19,6 +22,7 @@ import {
   MAX_RECENT_ITEMS,
   removeCollection,
   restoreCollection,
+  sameSearch,
   setInCollection,
   setListed,
   updateLibraryKeep
@@ -43,6 +47,7 @@ const NOTHING_INDEXED = { chats: {}, items: [], keys: new Map<string, string>() 
 
 afterEach(() => {
   window.localStorage.clear()
+  _resetItemIndexForTests()
   _resetLibraryKeepForTests()
 })
 
@@ -136,7 +141,7 @@ it('brings a deleted collection back with its items and searches', () => {
 
   apply(addCollection({ id: 'c', items: {}, name: 'Launch' }))
   apply(setInCollection('c', 'studio', record('/out/brief.md'), true))
-  apply(keep => ({ ...keep, searches: [{ id: 's', query: 'brief', tab: 'file', view: 'collection:c' }] }))
+  apply(keep => ({ ...keep, searches: [{ browse: DEFAULT_SAVED_BROWSE, id: 's', query: 'brief', tab: 'file', view: 'collection:c' }] }))
   const before = $libraryKeep.get().studio
 
   apply(removeCollection('c'))
@@ -202,4 +207,70 @@ it('removing a connection leaves nothing kept about it in any connection lists',
   expect(keepKey('studio', theirs) in keeper('local').records).toBe(false)
   expect(keepKey('local', mine) in keeper('local').favorites).toBe(true)
   expect(window.localStorage.getItem('hermes:library-keep:v1:studio')).toBeNull()
+})
+
+it('keeps only a marker when another chat keeps a deleted chat’s huge inline image', () => {
+  const value = `data:image/png;base64,${'A'.repeat(5000)}`
+  const gone = { ...record(value, { kind: 'image' }), sessionId: 'gone' }
+  const alive = { ...record(value, { kind: 'image' }), sessionId: 'alive' }
+  const other: IndexedChat = {
+    connectionId: 'studio',
+    items: [alive],
+    key: chatKey('studio', 'design', 'alive'),
+    lastActive: 1000,
+    marker: '1:1',
+    profile: 'design',
+    sessionId: 'alive',
+    title: 'Still here',
+    updatedAt: 1000
+  }
+
+  const snapshot: ItemIndexSnapshot = { chats: { [other.key]: other }, checkedAt: 1000, removed: {} }
+
+  $itemIndex.set({ studio: { snapshot, refreshing: false, error: null, failures: [] } })
+  updateLibraryKeep('studio', setListed('favorites', 'studio', gone, true))
+
+  forgetDeletedChat(['gone'], (connectionId, profile) => connectionId === 'studio' && profile === 'design')
+
+  const keep = $libraryKeep.get().studio
+  const key = keepKey('studio', gone)
+
+  expect(key in keep.favorites).toBe(true)
+  expect(keep.records[key]).toMatchObject({ valueOmitted: true })
+  expect(JSON.stringify(decodeLibraryKeep(window.localStorage.getItem(KEY)))).not.toContain('AAAA')
+  expect(JSON.stringify(keep)).not.toContain('AAAA')
+  expect(itemsInView(keep, 'favorites', NOTHING_INDEXED)).toMatchObject({ items: [], missing: 1 })
+})
+
+it('a saved search remembers its browse filters, and older ones read the default browse', () => {
+  const browse = { ...DEFAULT_SAVED_BROWSE, days: '7', profile: 'design' }
+
+  updateLibraryKeep('studio', keep => ({
+    ...keep,
+    searches: [{ browse, id: 's', query: 'brief', tab: 'file', view: 'all' }]
+  }))
+  _resetLibraryKeepForTests()
+  loadLibraryKeep('studio')
+
+  expect($libraryKeep.get().studio.searches[0].browse).toEqual(browse)
+  expect(sameSearch($libraryKeep.get().studio.searches[0], { browse, query: 'brief', tab: 'file', view: 'all' })).toBe(
+    true
+  )
+  expect(
+    sameSearch($libraryKeep.get().studio.searches[0], {
+      browse: { ...browse, days: '' },
+      query: 'brief',
+      tab: 'file',
+      view: 'all'
+    })
+  ).toBe(false)
+
+  window.localStorage.setItem(
+    KEY,
+    JSON.stringify({ searches: [{ id: 'old', query: 'x', tab: 'link', view: 'all' }] })
+  )
+  _resetLibraryKeepForTests()
+  loadLibraryKeep('studio')
+
+  expect($libraryKeep.get().studio.searches[0].browse).toEqual(DEFAULT_SAVED_BROWSE)
 })

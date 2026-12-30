@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, webContents } from 'electron'
 
 import { notePreviewNavClaim } from './browser-nav-gestures'
 import { acceptPreviewCertificate, watchPreviewGuestCertificates } from './preview-guest-certificates'
+import { readPreviewGuestFrame } from './preview-guest-frames'
 import { notePreviewGuestHidden } from './preview-guest-offscreen'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
@@ -75,5 +76,9 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
 
   ipcMain.handle('hermes:preview-certificate:accept', (event, webContentsId: unknown) =>
     acceptPreviewCertificate(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined)
+  )
+
+  ipcMain.handle('hermes:preview-guest-frame:read', (event, webContentsId: unknown, steps: unknown, code: unknown) =>
+    readPreviewGuestFrame(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, steps, code)
   )
 }

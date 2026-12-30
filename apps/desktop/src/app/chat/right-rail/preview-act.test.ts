@@ -814,6 +814,114 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     }
   })
 
+  it('types into a field inside an open shadow root once the click focused it', async () => {
+    document.body.innerHTML = '<shop-form></shop-form>'
+    const root = document.querySelector('shop-form')!.attachShadow({ mode: 'open' })
+    root.innerHTML = '<textarea id="comment"></textarea>'
+    const field = root.querySelector('textarea')!
+
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 40,
+      height: 40,
+      left: 0,
+      right: 40,
+      top: 0,
+      width: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    })
+
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      callback(0)
+
+      return 1
+    })
+
+    // Stands in for Chromium: the real click focuses the field and is seen by
+    // the page's pointerdown witness.
+    const send = vi.fn((event: { type: string }) => {
+      if (event.type === 'mouseDown') {
+        field.focus()
+        field.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }))
+      }
+    })
+
+    const tabId = openBrowserTab()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        const raw = new Function('return ' + code)()
+
+        return types.isPromise(raw) ? await raw : raw
+      })
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#comment', text: 'hi' })
+
+      expect(result.success).toBe(true)
+      expect(keyEvents(send).filter(event => event.type === 'char')).toHaveLength(2)
+    } finally {
+      raf.mockRestore()
+      rect.mockRestore()
+      document.body.replaceChildren()
+      delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+    }
+  })
+
+  it('reports a hidden target as the problem, and the page as live, when it stays off-screen', async () => {
+    document.body.innerHTML = '<button id="far">Far</button>'
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 5000,
+      height: 40,
+      left: 100,
+      right: 140,
+      top: 4960,
+      width: 40,
+      x: 100,
+      y: 4960,
+      toJSON: () => ({})
+    })
+
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      callback(0)
+
+      return 1
+    })
+
+    const send = vi.fn()
+    const tabId = openBrowserTab()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        const raw = new Function('return ' + code)()
+
+        return types.isPromise(raw) ? await raw : raw
+      })
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    try {
+      const result = await actOnActivePreview({ kind: 'click', selector: '#far' })
+
+      expect(result.success).toBe(false)
+      expect(result.error).toContain('That target is hidden')
+      // An agent driving this from a chat that is not on screen read the old
+      // bare "still off-screen" as "the pane is parked" and gave up on a pane
+      // that had just answered it. The error has to rule that out.
+      expect(result.error).toContain('page itself is live and answering')
+      expect(result.error).toContain('not the browser pane')
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      raf.mockRestore()
+      rect.mockRestore()
+      document.body.replaceChildren()
+      delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+    }
+  })
+
   it('reports history verbs with no pane to drive', async () => {
     expect((await actOnActivePreview({ kind: 'reload' })).error).toContain('open_preview')
   })

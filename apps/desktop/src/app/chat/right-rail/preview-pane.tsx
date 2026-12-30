@@ -79,7 +79,7 @@ import {
 import { usePreviewConsoleResize } from './preview-console-resize'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
-import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
+import { usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewFileActions, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { guestId, usePreviewGuestOffscreen } from './preview-guest-offscreen'
@@ -87,6 +87,7 @@ import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { watchPreviewPageUse } from './preview-page-hold'
+import { readPreviewPageText } from './preview-page-text'
 import { pageRectInPane, usePageZoom } from './preview-page-zoom'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
@@ -962,12 +963,12 @@ export function PreviewPane({
       }
 
       const text = await withPreviewDeadline(
-        signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
+        signal => readPreviewPageText(webview, signal),
         lifetime.signal
       )
 
       return {
-        text: typeof text === 'string' ? text : '',
+        text,
         ...guestPage(webview)
       }
     })

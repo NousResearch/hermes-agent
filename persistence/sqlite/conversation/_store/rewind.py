@@ -11,6 +11,7 @@ from persistence.sqlite.conversation._store.messages import (
     get_messages_as_conversation, rewind_to_message,
 )
 from persistence.sqlite.conversation._store.mutation_transcript import rewind_in_transaction
+from session_rules.machinery_kind import is_plugin_notice
 
 
 _HISTORY_CHANGED = "session history changed before the rewind could be persisted"
@@ -64,8 +65,9 @@ def retain_refused_turn_for_display(
     whole turn (the target user row and every later active row) is soft-deleted as ``/undo`` does, and in the
     SAME write transaction the target row is re-surfaced into the display projection (``compacted = 1``)
     tagged ``content_refused`` with *notice* in its display metadata; ``active`` stays 0. Targets
-    ``boundary_row_id`` when it is an active user row, else the newest user turn. Returns True when a turn
-    was retained, False when there was nothing to retain."""
+    ``boundary_row_id`` when it is an active user row, else the newest user turn. A plugin notice's row
+    (``is_plugin_notice``) is rewound the same way but not re-surfaced: no person was shown its text. Returns
+    True when a turn was retained, False when there was nothing to retain."""
     plan = _plan_refused_retention(holder, session_id, boundary_row_id)
     if plan is None:
         return False
@@ -76,11 +78,13 @@ def retain_refused_turn_for_display(
             holder, conn, session_id, target_row_id,
             preserve_compaction_handoff=preserve_handoff, expected_active_ids=expected_active_ids)
         row = conn.execute(
-            "SELECT display_metadata FROM messages WHERE id = ? AND session_id = ?",
+            "SELECT display_kind, display_metadata FROM messages WHERE id = ? AND session_id = ?",
             (target_row_id, session_id)).fetchone()
         if row is None:
             return False
         meta = _decode_display_metadata(row["display_metadata"]) or {}
+        if is_plugin_notice(row["display_kind"], meta):
+            return True
         meta[CONTENT_REFUSED_METADATA_KEY] = {"notice": notice}
         conn.execute(
             "UPDATE messages SET compacted = 1, display_kind = ?, display_metadata = ? "

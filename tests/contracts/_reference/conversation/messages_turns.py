@@ -17,6 +17,7 @@ from persistence.conversation.messages import (
     UserTurnRewind,
 )
 from persistence.core.identity import MessageId, SessionId
+from session_rules.machinery_kind import is_plugin_notice
 
 from . import _turn_policy as policy
 from .messages_base import MessageBase
@@ -147,6 +148,10 @@ class MessageTurnsMixin(MessageBase):
                 return False
             target_row_id, preserve_handoff, expected_active_ids = int(plan.target_row_id), plan.scaffold is not None, plan.expected_active_ids
         _rewound, _scaffold, target = self._rewind_rows(scope, session_id, target_row_id, expected_active_ids, preserve_handoff=preserve_handoff)
+        # A plugin notice's text was never shown to a person, so it is rewound but not shown again.
+        if is_plugin_notice(target.message.display_kind, target.message.display_metadata):
+            self._bump_transcript_revision(scope, session_id)
+            return True
         # The rewound target is shown again as compacted history; the model never reads it.
         metadata = dict(target.message.display_metadata or {})
         metadata[CONTENT_REFUSED_METADATA_KEY] = {"notice": notice}

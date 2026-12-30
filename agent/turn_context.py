@@ -26,7 +26,7 @@ from agent.memory_context import TurnRecall, compose_user_api_content, sanitize_
 from agent.turn_api_content_backfill import backfill_committed_api_content as _backfill_committed_api_content
 from agent.turn_api_content_backfill import restamp_turn_row as _restamp_turn_row
 from agent.memory_provider import is_trivial_prompt
-from session_rules.machinery_kind import effective_machinery_kind
+from session_rules.machinery_kind import effective_machinery_kind, is_plugin_notice_row
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
@@ -290,6 +290,8 @@ def _maybe_title_session_at_turn_start(
             if isinstance(msg, dict) and msg.get("role") == "user":
                 user_text = flatten_message_text(msg.get("content")).strip()
                 shows_media = _content_has_images(msg.get("content")) or has_audio_or_video([msg])
+                if is_plugin_notice_row(msg):
+                    return  # a machine notice is never a session's name: the session list would show it
                 metadata = msg.get("display_metadata")
                 if isinstance(metadata, dict) and isinstance(metadata.get("title_preview"), str):
                     title_preview = metadata["title_preview"]

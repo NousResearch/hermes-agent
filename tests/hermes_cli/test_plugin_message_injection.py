@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import hermes_yaml as yaml
+import pytest
 
 import hermes_cli.plugins as plugins_mod
 from agent import secret_scope
@@ -344,3 +345,57 @@ def test_origin_injection_never_lands_in_the_attached_cli():
 
     assert context.inject_message("x", origin=ORIGIN) is False
     assert cli._pending_input.empty() and cli._interrupt_queue.empty()
+
+
+KEY = "agent:main:telegram:dm:42"
+
+
+def test_hidden_display_kind_reaches_the_gateway_host_and_nothing_else_changes(tmp_path, monkeypatch):
+    _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
+    context, manager = _context()
+    injector = MagicMock(return_value=True)
+    manager.set_gateway_message_injector(object(), injector)
+
+    assert context.inject_message("wake up", session_key=KEY, display_kind="hidden") is True
+    assert context.inject_message("wake up", origin=ORIGIN, display_kind="hidden") is True
+    assert context.inject_message("wake up", session_key=KEY) is True  # omitted: the call every host always saw
+    keyed_hidden, origin_hidden, keyed_default = (call.kwargs for call in injector.call_args_list)
+    assert keyed_hidden == {"session_key": KEY, "plugin_home": manager.home_path, "content": "wake up",
+                            "plugin_id": "notify-plugin", "display_kind": "hidden"}
+    assert origin_hidden["display_kind"] == "hidden" and origin_hidden["origin"] == ORIGIN
+    assert "display_kind" not in keyed_default
+
+
+@pytest.mark.parametrize("bad", ["visible", "", "HIDDEN", 0, False, ["hidden"]])
+def test_an_unknown_display_kind_is_refused_before_anything_is_queued(tmp_path, monkeypatch, caplog, bad):
+    """Validated before the REPL shortcut and before any host: the warning names the plugin and the value,
+    never the prompt."""
+    _write_plugin_config(tmp_path, monkeypatch, {"allow_gateway_injection": True})
+    context, manager = _context()
+    injector = MagicMock(return_value=True)
+    manager.set_gateway_message_injector(object(), injector)
+
+    with caplog.at_level("WARNING", logger="hermes_cli.plugins"):
+        assert context.inject_message("SECRET PROMPT", session_key=KEY, display_kind=bad) is False
+        assert context.inject_message("SECRET PROMPT", origin=ORIGIN, display_kind=bad) is False
+        cli = SimpleNamespace(_agent_running=False, _pending_input=SimpleQueue(), _interrupt_queue=SimpleQueue())
+        manager._cli_ref = cli
+        assert context.inject_message("SECRET PROMPT", display_kind=bad) is False
+    injector.assert_not_called()
+    assert cli._pending_input.empty() and cli._interrupt_queue.empty()
+    assert len(caplog.records) == 3 and all(
+        "notify-plugin" in r.getMessage() and repr(bad) in r.getMessage() and "only 'hidden'" in r.getMessage()
+        and "SECRET" not in r.getMessage() for r in caplog.records)
+
+
+def test_the_classic_repl_cannot_hide_a_prompt_so_it_refuses(caplog):
+    context, manager = _context()
+    cli = SimpleNamespace(_agent_running=False, _pending_input=SimpleQueue(), _interrupt_queue=SimpleQueue())
+    manager._cli_ref = cli
+
+    with caplog.at_level("WARNING", logger="hermes_cli.plugins"):
+        assert context.inject_message("SECRET PROMPT", display_kind="hidden") is False
+    assert cli._pending_input.empty() and cli._interrupt_queue.empty()
+    assert "REPL" in caplog.text and "SECRET" not in caplog.text
+    assert context.inject_message("visible", display_kind=None) is True  # None keeps the REPL's behaviour
+    assert cli._pending_input.get_nowait() == "visible"

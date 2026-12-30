@@ -1,10 +1,7 @@
 import { useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog, fireOptimistic } from '@/app/learning/archive-skill-confirm-dialog'
-import { CodeEditor } from '@/components/chat/code-editor'
-import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,6 +14,8 @@ import { notifyError } from '@/store/notifications'
 import { evictStarmapNode, loadStarmapGraph } from '@/store/starmap'
 
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
+
+import { LearningNodeEditDialog, type LearningNodeEditing } from './learning-node-edit-dialog'
 
 export interface NodeMenuTarget {
   id: string
@@ -32,11 +31,9 @@ interface NodeContextMenuProps {
   target: NodeMenuTarget | null
 }
 
-interface EditState {
-  content: string
-  id: string
-  label: string
-}
+type EditState = LearningNodeEditing
+
+const EDIT_LABELS = { cancel: 'Cancel', save: 'Save', saving: 'Saving…', title: (label: string) => `Edit ${label}` }
 
 /** Right-click actions for a star-map node: edit (modal) or delete (confirm). */
 export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextMenuProps) {
@@ -155,35 +152,16 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
         </DropdownMenu>
       ) : null}
 
-      <Dialog onOpenChange={value => !value && !saving && setEditing(null)} open={Boolean(editing)}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Edit {editing?.label}</DialogTitle>
-          </DialogHeader>
-          <div className="h-80">
-            {editing && (
-              <CodeEditor
-                filePath={noun === 'skill' ? 'SKILL.md' : 'memory.md'}
-                framed
-                initialValue={editing.content}
-                key={editing.id}
-                onCancel={() => !saving && setEditing(null)}
-                onChange={content => setEditing(prev => (prev ? { ...prev, content } : prev))}
-                onSave={() => void save()}
-              />
-            )}
-          </div>
-          {error ? <p className="text-xs text-destructive">{error}</p> : null}
-          <DialogFooter>
-            <Button disabled={saving} onClick={() => setEditing(null)} type="button" variant="ghost">
-              Cancel
-            </Button>
-            <Button disabled={saving} onClick={() => void save()}>
-              {saving ? 'Saving…' : 'Save'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <LearningNodeEditDialog
+        editing={editing}
+        error={error}
+        filePath={noun === 'skill' ? 'SKILL.md' : 'memory.md'}
+        labels={EDIT_LABELS}
+        onCancel={() => setEditing(null)}
+        onChange={content => setEditing(prev => (prev ? { ...prev, content } : prev))}
+        onSave={() => void save()}
+        saving={saving}
+      />
 
       {deleting?.kind === 'skill' ? (
         <ArchiveSkillConfirmDialog

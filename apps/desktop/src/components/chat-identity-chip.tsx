@@ -20,13 +20,15 @@ import { useI18n } from '@/i18n'
 import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
-import { $activeConnectionId } from '@/store/connections'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { $profiles } from '@/store/profile'
+import { $profiles, $profilesSource } from '@/store/profile'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
@@ -36,7 +38,9 @@ function useCoreAgentIdentity(sessionId: string): ChatHeaderIdentity | null {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const sessions = useStore($sessions)
-  const activeConnectionId = useStore($activeConnectionId)
+  const profilesConnectionId = useStore($profilesSource)
+  const meta = useStore($botMeta)
+  const registry = useStore($connectionsRegistry)
   const agentCount = chatAgentCount(profiles, roster)
 
   return useMemo(() => {
@@ -44,10 +48,19 @@ function useCoreAgentIdentity(sessionId: string): ChatHeaderIdentity | null {
       return null
     }
 
-    const agent = resolveChatAgent({ activeConnectionId, profiles, roster, sessionId, sessions })
+    const agent = resolveChatAgent({
+      browserHost: isBrowserHostedDesktop() ? window.location.host : '',
+      meta,
+      profiles,
+      profilesConnectionId,
+      registry,
+      roster,
+      sessionId,
+      sessions
+    })
 
     return agent ? { connectionId: agent.connectionId ?? undefined, profile: agent.profile, title: agent.title } : null
-  }, [activeConnectionId, agentCount, profiles, roster, sessionId, sessions])
+  }, [agentCount, meta, profiles, profilesConnectionId, registry, roster, sessionId, sessions])
 }
 
 /** The chat's own id/title and the identity that owns it, contributed or core. */

@@ -331,26 +331,29 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 // Source changes can keep the same profile name (default → default), including
 // direct agent activations that never run the connection-switch wipe. The
 // first published descriptor adopts whatever list is already loaded; a null
-// descriptor is a reconnect blip and keeps the current owner (setConnection).
-let profileListOwner: null | string = null
+// descriptor is a reconnect blip and keeps the current owner (setConnection), so
+// `$profiles` always describes this source, whatever `$connection` says.
+export const $profilesSource = atom<null | string>(null)
 
 $connection.subscribe(connection => {
   const source = profileListSource(connection)
 
-  if (source === null || source === profileListOwner) {
+  if (source === null || source === $profilesSource.get()) {
     return
   }
 
-  const adopting = profileListOwner === null
-  profileListOwner = source
+  if ($profilesSource.get() === null) {
+    $profilesSource.set(source)
 
-  if (adopting) {
     return
   }
 
   invalidateProfileListFetches()
-  $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
-  $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  batch(() => {
+    $profilesSource.set(source)
+    $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+    $unfinishedProfileDeletes.set($unfinishedDeletesByConnection.get().get(source) ?? NO_UNFINISHED_DELETES)
+  })
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────

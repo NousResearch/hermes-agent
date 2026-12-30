@@ -86,6 +86,21 @@ export async function renameProfile(
   return renamed
 }
 
+/** Set (or clear, with `''`) an agent's presentation-only display name. The id, its folder and its
+ *  wrapper scripts stay as they are, so nothing keyed by the id needs to move. */
+export function setProfileDisplayName(
+  name: string,
+  displayName: string,
+  scope?: ProfileScope
+): Promise<{ display_name: string; name: string; ok: boolean; path: string }> {
+  return hermesApi<{ display_name: string; name: string; ok: boolean; path: string }>({
+    ...profileOwnerScoped(scope),
+    path: `/api/profiles/${encodeURIComponent(name)}`,
+    method: 'PATCH',
+    body: { display_name: displayName }
+  })
+}
+
 export async function deleteProfile(name: string, scope?: ProfileScope): Promise<{ ok: boolean; path: string }> {
   const normalized = name.trim()
   const scopedProfile = scope && typeof scope === 'object' ? scope.profile?.trim() : undefined

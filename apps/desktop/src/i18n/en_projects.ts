@@ -58,6 +58,15 @@ export const enProjects: Translations['sidebar']['projects'] = {
   startWorkFailed: 'Could not create worktree',
   worktreeStaleBackend:
     'Update the Hermes backend to create worktrees over this remote connection — it predates the git worktree API.',
+  worktreeInputsHeading: 'Inputs from .worktreeinclude',
+  worktreeInputCopy: 'copy',
+  worktreeInputLink: 'link',
+  worktreeInputSensitive: 'May hold credentials: skipped unless you check it',
+  worktreeInputsMissing: paths =>
+    `This worktree is missing inputs listed in .worktreeinclude: ${paths}. Tests there may fail until you add them.`,
+  worktreeInputExposes: paths => `Held back while ${paths} stays unchecked`,
+  worktreeInputsFailed: paths => `Could not be placed (the worktree was created without them): ${paths}`,
+  worktreeInputsReview: paths => `Not copied because they may hold credentials (approve them to include): ${paths}`,
   lowDiskTitle: 'Not enough disk space for a new worktree',
   lowDiskBody: (free, need) =>
     `A new worktree needs ${need} free on this disk and only ${free} is left. Free space with \`hermes worktree prune --emergency\`, or set \`worktree_min_free_gb: 0\` in config.yaml to turn this check off.`,

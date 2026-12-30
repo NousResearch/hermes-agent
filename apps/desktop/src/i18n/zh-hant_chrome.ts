@@ -171,6 +171,15 @@ export const zhHantChrome = {
       baseBranchNone: '未找到分支',
       startWorkFailed: '無法建立工作樹',
       worktreeStaleBackend: '請更新 Hermes 後端以在此遠端連線上建立工作樹 —— 該後端早於 git 工作樹 API。',
+      worktreeInputsHeading: '.worktreeinclude 中的輸入',
+      worktreeInputCopy: '複製',
+      worktreeInputLink: '連結',
+      worktreeInputSensitive: '可能包含憑證：除非勾選，否則略過',
+      worktreeInputsMissing: paths =>
+        `此工作樹缺少 .worktreeinclude 中列出的輸入：${paths}。補齊之前，其中的測試可能失敗。`,
+      worktreeInputExposes: paths => `在勾選 ${paths} 之前保留`,
+      worktreeInputsFailed: paths => `無法放置（工作樹已在缺少它們的情況下建立）：${paths}`,
+      worktreeInputsReview: paths => `可能包含憑證，未複製（核准後才會包含）：${paths}`,
       lowDiskTitle: '磁碟空間不足，無法建立新工作樹',
       lowDiskBody: (free, need) =>
         `新工作樹需要此磁碟上有 ${need} 可用空間，但只剩 ${free}。請用 \`hermes worktree prune --emergency\` 釋放空間，或在 config.yaml 中設定 \`worktree_min_free_gb: 0\` 關閉此檢查。`,

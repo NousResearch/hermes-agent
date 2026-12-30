@@ -59,6 +59,16 @@ export const frProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'Impossible de créer le worktree',
   worktreeStaleBackend:
     'Mettez à jour le backend Hermes pour créer des worktrees depuis Desktop — votre backend est plus ancien que cette application (Paramètres → Mises à jour → Backend).',
+  worktreeInputsHeading: 'Entrées de .worktreeinclude',
+  worktreeInputCopy: 'copier',
+  worktreeInputLink: 'lier',
+  worktreeInputSensitive: 'Peut contenir des identifiants : ignoré sauf si vous le cochez',
+  worktreeInputsMissing: paths =>
+    `Ce worktree n’a pas les éléments listés dans .worktreeinclude : ${paths}. Les tests peuvent y échouer tant que vous ne les ajoutez pas.`,
+  worktreeInputExposes: paths => `Retenu tant que ${paths} n’est pas coché`,
+  worktreeInputsFailed: paths => `Impossible de les placer (le worktree a été créé sans eux) : ${paths}`,
+  worktreeInputsReview: paths =>
+    `Non copiés car ils peuvent contenir des identifiants (approuvez-les pour les inclure) : ${paths}`,
   lowDiskTitle: 'Espace disque insuffisant pour un nouveau worktree',
   lowDiskBody: (free, need) =>
     `Un nouveau worktree a besoin de ${need} libres sur ce disque et il ne reste que ${free}. Libérez de l’espace avec \`hermes worktree prune --emergency\`, ou mettez \`worktree_min_free_gb: 0\` dans config.yaml pour désactiver cette vérification.`,

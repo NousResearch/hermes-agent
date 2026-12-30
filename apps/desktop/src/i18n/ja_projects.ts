@@ -54,6 +54,16 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'ワークツリーを作成できませんでした',
   worktreeStaleBackend:
     'このリモート接続でワークツリーを作成するには Hermes バックエンドを更新してください — git ワークツリー API 以前のバージョンです。',
+  worktreeInputsHeading: '.worktreeinclude の入力',
+  worktreeInputCopy: 'コピー',
+  worktreeInputLink: 'リンク',
+  worktreeInputSensitive: '認証情報を含む可能性があります：チェックしない限りスキップされます',
+  worktreeInputsMissing: paths =>
+    `このワークツリーには .worktreeinclude に記載された入力がありません: ${paths}。追加するまでテストが失敗する可能性があります。`,
+  worktreeInputExposes: paths => `${paths} がチェックされるまで保留`,
+  worktreeInputsFailed: paths => `配置できませんでした（worktree はこれらなしで作成されました）：${paths}`,
+  worktreeInputsReview: paths =>
+    `認証情報を含む可能性があるためコピーしていません（含めるには承認してください）: ${paths}`,
   lowDiskTitle: '新しいワークツリーに必要なディスク容量が足りません',
   lowDiskBody: (free, need) =>
     `新しいワークツリーにはこのディスクに ${need} の空きが必要ですが、残りは ${free} です。\`hermes worktree prune --emergency\` で空きを作るか、config.yaml に \`worktree_min_free_gb: 0\` を設定してこのチェックを無効にしてください。`,

@@ -1,0 +1,31 @@
+{
+  "_comment": "Shared by tests/hermes_cli/test_worktree_security.py and apps/desktop/electron/worktree-includes.test.ts: both include planners must agree.",
+  "sensitive": [
+    ".env",
+    ".env.local",
+    "config/prod.env",
+    ".envrc",
+    "certs/server.pem",
+    "deploy.key",
+    "id_rsa",
+    "id_ed25519.pub",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+    "gcp-credentials.json",
+    "app/secrets.yaml",
+    ".aws",
+    ".ssh/config"
+  ],
+  "not_sensitive": [
+    "local.cfg",
+    "settings.json",
+    "node_modules",
+    ".venv",
+    "fixtures/sample.db",
+    "models/tokenizer.json",
+    "environment.md",
+    "keys.txt.md"
+  ]
+}

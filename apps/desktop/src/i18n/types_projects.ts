@@ -55,6 +55,14 @@ export interface SidebarProjectsTranslations {
   baseBranchNone: string
   startWorkFailed: string
   worktreeStaleBackend: string
+  worktreeInputsHeading: string
+  worktreeInputCopy: string
+  worktreeInputLink: string
+  worktreeInputSensitive: string
+  worktreeInputsMissing: (paths: string) => string
+  worktreeInputExposes: (paths: string) => string
+  worktreeInputsFailed: (paths: string) => string
+  worktreeInputsReview: (paths: string) => string
   lowDiskTitle: string
   lowDiskBody: (free: string, need: string) => string
   lowDiskFree: string

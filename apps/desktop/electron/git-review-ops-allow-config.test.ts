@@ -1,36 +1,44 @@
-import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
-import { test, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
-const calls = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+import { fileDiffVsHead, gitFor, repoStatus, reviewCommit, reviewList, reviewStage } from './git-review-ops'
 
-vi.mock('simple-git', () => ({
-  simpleGit: (options: Record<string, unknown>) => {
-    calls.push(options)
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'allow-config-'))
 
-    const api = { env: () => api }
+afterEach(() => {
+  vi.restoreAllMocks()
+  fs.rmSync(dir, { force: true, recursive: true })
+})
 
-    return api
-  }
-}))
+it("authorizes the app's own git settings and nothing else", async () => {
+  const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe' })
+  git('init', '-q')
+  git('config', 'user.name', 'Test')
+  git('config', 'user.email', 'test@example.com')
+  // A repository whose own filter and hook names the reads pin off by name.
+  git('config', 'filter.lfs.clean', 'cat')
+  git('config', 'filter.lfs.required', 'true')
+  git('config', 'hook.lint.command', 'true')
+  git('config', 'hook.lint.event', 'pre-commit')
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'one\n')
 
-test('every config key the rail pins is authorized through simpleGit allowConfig', async () => {
-  const { gitFor } = await import('./git-review-ops')
+  const warned = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined)
+  const unlisted = () => warned.mock.calls.map(([message]) => String(message)).filter(text => text.includes('simple-git'))
 
-  gitFor(process.cwd(), 'git')
+  await reviewStage(dir, 'notes.md', 'git')
+  await reviewCommit(dir, 'Add notes', false, 'git')
+  fs.writeFileSync(path.join(dir, 'notes.md'), 'two\n')
+  expect(await repoStatus(dir, 'git')).toMatchObject({ files: [expect.objectContaining({ path: 'notes.md' })] })
+  expect((await reviewList(dir, 'uncommitted', '', 'git')).files).toHaveLength(1)
+  expect(await fileDiffVsHead(dir, 'notes.md', 'git')).toContain('+two')
+  expect(unlisted()).toEqual([])
 
-  assert.equal(calls.length, 1)
-  const [options] = calls
-  const allowConfig = options.allowConfig as string[]
-  const config = options.config as string[]
-
-  assert.ok(Array.isArray(allowConfig), 'simpleGit must be given allowConfig')
-  assert.ok(config.length > 0)
-  for (const entry of config) {
-    const key = entry.split('=')[0].trim()
-    assert.ok(allowConfig.includes(key), `${key} is pinned as -c but not listed in allowConfig`)
-  }
-  for (const key of ['core.alternateRefsCommand', 'diff.suppressBlankEmpty']) {
-    assert.ok(allowConfig.includes(key), `${key} must be authorized`)
-  }
+  // The guard still refuses a program setting the app never sets, and still names an unknown one.
+  await expect(gitFor(dir, 'git').raw(['-c', 'diff.external=true', 'status'])).rejects.toThrow(/diff.external/i)
+  await gitFor(dir, 'git').raw(['-c', 'hermes.unknown=true', 'status'])
+  expect(unlisted()).toEqual([expect.stringContaining('hermes.unknown')])
 })

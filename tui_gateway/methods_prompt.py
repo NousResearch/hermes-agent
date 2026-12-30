@@ -1111,6 +1111,10 @@ def _(rid, params: dict) -> dict:
         label="image", empty_msg="image is empty")
     if err is not None:
         return err
+    # The name alone must not make a file an image: the provider refuses the turn that carries it.
+    from agent.image_routing import _sniff_mime_from_bytes, _transcode_to_png
+    if _sniff_mime_from_bytes(img_bytes) is None and _transcode_to_png(img_bytes) is None:
+        return _err(rid, 4017, "data is not an image")
     filename = str(params.get("filename", "") or "")
     ext_hint = str(params.get("ext", "") or "").strip().lower()
     if ext_hint and not ext_hint.startswith("."):

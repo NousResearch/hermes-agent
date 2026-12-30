@@ -55,11 +55,14 @@ def _stage(directory, params):
         raise AuthorityRefusal('invalid_params') from exc
     if not data:
         raise AuthorityRefusal('invalid_params')
+    # The name alone must not make a file an image: the provider refuses the turn that carries it.
+    from agent.image_routing import _sniff_mime_from_bytes, _transcode_to_png
+    if _sniff_mime_from_bytes(data) is None and _transcode_to_png(data) is None:
+        raise AuthorityRefusal('invalid_params')
     hint = params.get('ext', '').strip().lower().lstrip('.')
     ext = _sniff_image_ext(data, params.get('filename') or (f'x.{hint}' if hint else ''))
     if ext == '.bmp' and data.startswith(b'BM'):
         # Clients offer BMP, but admission takes only the types every provider accepts.
-        from agent.image_routing import _transcode_to_png
         data, ext = _transcode_to_png(data), '.png'
         if data is None:
             raise AuthorityRefusal('invalid_params')

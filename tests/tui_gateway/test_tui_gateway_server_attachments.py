@@ -106,6 +106,39 @@ def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     assert resp["error"]["code"] == 4017
 
 
+@pytest.mark.parametrize("name", [{}, {"filename": "shot.png"}, {"ext": "jpg"}])
+def test_image_attach_bytes_rejects_non_image_bytes(monkeypatch, tmp_path, name):
+    """Neither the ``.png`` fallback nor the client's name makes arbitrary bytes an image."""
+    import base64
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    session = _session()
+    monkeypatch.setitem(server._sessions, "abx7", session)
+
+    resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
+        "session_id": "abx7", "content_base64": base64.b64encode(b"not an image").decode(), **name}})
+    assert resp["error"]["code"] == 4017
+    assert not session.get("attached_images")
+    assert not (tmp_path / "images").exists()
+
+
+def test_image_attach_bytes_accepts_an_image_only_the_decoder_recognises(monkeypatch, tmp_path):
+    """BigTIFF has a signature the magic table does not list; it attached before the check and still does."""
+    import base64
+    import io
+    from PIL import Image
+    _attach_bytes_cli(monkeypatch)
+    monkeypatch.setattr(sys.modules["cli"], "_IMAGE_EXTENSIONS", {".tif"})
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setitem(server._sessions, "abx8", _session())
+    raw = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(raw, format="TIFF", big_tiff=True)
+
+    resp = server.handle_request({"id": "1", "method": "image.attach_bytes", "params": {
+        "session_id": "abx8", "content_base64": base64.b64encode(raw.getvalue()).decode(), "filename": "scan.tif"}})
+    assert resp["result"]["attached"] is True
+
+
 def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
     monkeypatch.setattr(server, "_hermes_home", tmp_path)

@@ -60,6 +60,8 @@ async def test_upload_is_authorized_private_staging_not_legacy_execution(tmp_pat
             assert denied['error']['message'] == reason, denied
         for changes in [{'session_id': ''}, {'session_id': ['s']}, {'profile_home': str(tmp_path)},
                         {'content_base64': 'not base64'}, {'content_base64': ''},
+                        {'content_base64': base64.b64encode(b'not an image').decode()},
+                        {'content_base64': base64.b64encode(b'not an image').decode(), 'filename': ''},
                         {'content_base64': base64.b64encode(b'x' * (25 * 1024 * 1024 + 1)).decode()},
                         {'filename': 'bad.bmp'}, {'filename': 'bad.svg'},
                         {'content_base64': base64.b64encode(b'BMbad').decode(), 'filename': ''}]:

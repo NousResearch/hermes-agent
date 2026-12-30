@@ -379,12 +379,14 @@ def runs_store_launcher(home: Path, task_name: str) -> bool:
     from an install outside the package: its update must not take auto-start over from the Store app."""
     if is_packaged_program(_python()):
         return False
-    registered, _command = _registered_launcher_info(home, task_name)
-    if registered is None:
-        return False
+    launcher, _command = _registered_launcher_info(home, task_name)
+    if launcher is None:  # a task Windows does not describe: judge the files it may run
+        base = home / "gateway-service" / _w()._sanitize_filename(task_name)
+        launcher = next((path for suffix in (LAUNCHER_SUFFIX, ".vbs")
+                         if (path := base.with_name(base.name + suffix)).exists()), base)
     try:
-        text = launcher_text(read_definition(registered))
-        if registered.name.lower().endswith(LAUNCHER_SUFFIX):
+        text = launcher_text(read_definition(launcher))
+        if launcher.name.lower().endswith(LAUNCHER_SUFFIX):
             alias = parse_launcher_spec(text).requires
         else:
             guard = _VBS_ALIAS_GUARD.search(text)

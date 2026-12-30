@@ -87,8 +87,9 @@ def test_store_reconcile_preserves_working_unpackaged_legacy_vbs_without_spec(st
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["spec", "vbs"])
+@pytest.mark.parametrize("described", [True, False], ids=["described", "undescribed"])
 @pytest.mark.parametrize("alias_on", [True, False])
-def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, monkeypatch, tmp_path, drifted, legacy, alias_on):
+def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, monkeypatch, tmp_path, legacy, alias_on, described):
     """A script install and the Store app share one home: a script update used to rewrite the Store app's
     launcher files and then replace its task."""
     from hermes_cli import update_launch_files
@@ -115,18 +116,20 @@ def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, m
     monkeypatch.setattr(gateway, "get_python_path", lambda: str(tmp_path / "hermes-agent" / "venv" / "Scripts" / "python.exe"))
     monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
-    monkeypatch.setattr(gateway_windows, "_query_scheduled_task_xml", lambda _name: xml)
+    monkeypatch.setattr(gateway_windows, "_query_scheduled_task_xml", lambda _name: xml if described else None)
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
     replaced = []
     monkeypatch.setattr(gateway_windows, "reconcile_scheduled_task", replaced.append)
+    monkeypatch.setattr(migrate_win, "task_state", lambda _name: "enabled")
     monkeypatch.setattr(gateway_windows, "reconcile_autostart_launchers", lambda: ([], []))
 
     update_launch_files._refresh_windows_launcher_scripts()
 
     after = {path.name: path.read_bytes() for path in cmd.parent.iterdir()}
     assert (after == before) is alias_on
-    assert replaced == ([] if alias_on else [name])
+    assert replaced == ([] if alias_on or not described else [name])
 
 
 def _script_install(store, monkeypatch, tmp_path, python_exists=True):

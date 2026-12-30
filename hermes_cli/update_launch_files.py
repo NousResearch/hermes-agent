@@ -132,8 +132,8 @@ def _refresh_windows_launcher_scripts() -> None:
     task_starts = True
     if gateway_windows.is_task_registered() and task_foreign is None:
         task_name = gateway_windows.get_task_name()
-        task_starts = migrate_win.task_state(task_name) == "enabled"
         gateway_windows.reconcile_scheduled_task(task_name)
+        task_starts = migrate_win.task_state(task_name) == "enabled" and gateway_windows.autostart_problem() is None
     # Beside a task that does not start at sign-in, a Startup entry may be the one that works.
     if task_foreign is None and startup_foreign is None and task_starts:
         done, warnings = gateway_windows.reconcile_autostart_launchers()

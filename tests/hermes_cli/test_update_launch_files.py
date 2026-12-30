@@ -163,6 +163,7 @@ def test_windows_launcher_scripts_are_rewritten_when_their_contents_drift(tmp_pa
 @pytest.mark.parametrize("resume", [False, True])
 @pytest.mark.parametrize("foreign_task_msg,foreign_startup_msg,task_state_val,expected_events", [
     (None, None, "enabled", ["task:Hermes_Gateway_work", "autostart"]),
+    (None, None, "blocked", ["task:Hermes_Gateway_work"]),
     ("runs HERMES_HOME=C:\\other", None, "enabled", []),
     (None, "runs HERMES_HOME=C:\\other", "enabled", ["task:Hermes_Gateway_work"]),
     # reconcile_scheduled_task keeps such a task itself; a Startup entry may be the one that works.
@@ -190,7 +191,8 @@ def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
     monkeypatch.setattr(
         migrate_win, "foreign_startup_entry", lambda _h: events.append("check-startup") or foreign_startup_msg
     )
-    monkeypatch.setattr(migrate_win, "task_state", lambda _n: task_state_val)
+    monkeypatch.setattr(migrate_win, "task_state", lambda _n: "enabled" if task_state_val == "blocked" else task_state_val)
+    monkeypatch.setattr(gateway_windows, "autostart_problem", lambda: "needs VBScript" if task_state_val == "blocked" else None)
 
     if resume:
         from types import SimpleNamespace

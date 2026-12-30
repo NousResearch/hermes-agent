@@ -26,13 +26,14 @@ the Startup-folder login item ``hermes gateway install`` writes without administ
 from __future__ import annotations
 
 import contextlib
+import html
 import functools
 import logging
 import os
 import re
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Optional
 
@@ -1094,11 +1095,16 @@ def foreign_task(home) -> Optional[str]:
     xml = w._query_scheduled_task_xml(w.get_task_name())
     if not xml:
         return "cannot be read (Task Scheduler did not return its definition), so whose home it runs is unknown"
+    xml = html.unescape(xml)  # a path with "&" is registered as "&amp;"
     return _foreign_definition(xml, home, _TASK_COMMAND.findall(xml))
 
 
 def foreign_startup_entry(home) -> Optional[str]:
     """:func:`foreign_task` for the Startup-folder login item, which is named after the profile only too."""
+    return next(_foreign_startup_entries(home), None)
+
+
+def _foreign_startup_entries(home) -> Iterator[str]:
     from hermes_cli import gateway_windows as w
     from hermes_cli.gateway_runtime_service_identity import Unverified, launcher_text, read_definition
     from hermes_cli.gateway_service_owner import service_definition_homes
@@ -1115,21 +1121,20 @@ def foreign_startup_entry(home) -> Optional[str]:
             else:
                 definition = launcher_text(raw)
         except (OSError, ValueError, Unverified):
-            return f"{entry} cannot be read, so whose home it runs is unknown"
+            yield f"{entry} cannot be read, so whose home it runs is unknown"
+            continue
         # a legacy .cmd entry sets HERMES_HOME itself; a task's XML is no launcher and names none
         if (why := _foreign_definition(definition, home, homes=service_definition_homes(definition))) is not None:
-            return f"{entry} {why}"
-    return None
+            yield f"{entry} {why}"
 
 
 def other_home_autostart(home) -> Optional[str]:
     """Which registration provably runs another home, else None. Unlike the checks above, one that cannot
     be read does not count: ``doctor --fix`` must still clear a leftover entry whose launcher is gone."""
     from hermes_cli import gateway_windows as w
-    for label, why in ((f"Scheduled Task {w.get_task_name()}", foreign_task(home)), ("", foreign_startup_entry(home))):
-        if why is not None and _OTHER_HOME in why:
-            return f"{label} {why}".strip()
-    return None
+    task = foreign_task(home)
+    reasons = [*([f"Scheduled Task {w.get_task_name()} {task}"] if task else []), *_foreign_startup_entries(home)]
+    return next((why for why in reasons if _OTHER_HOME in why), None)
 
 
 _OTHER_HOME = "runs HERMES_HOME="

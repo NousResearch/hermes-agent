@@ -5,6 +5,7 @@ import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from xml.sax.saxutils import escape
 
 import pytest
 
@@ -611,24 +612,27 @@ def test_reconcile_warns_when_legacy_entry_cannot_be_removed(monkeypatch, tmp_pa
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_startup_entry", lambda _home: None)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "_foreign_startup_entries", lambda _home: iter(()))
     f = Finding()
     doctor_platform._check_windows_gateway_autostart(True, f)
     assert f.fixed == 0 and len(f.manual_issues) == 1
 
 
-@pytest.mark.parametrize("reason, kept", [("runs HERMES_HOME=/other", True), ("cannot be read, so whose home it runs is unknown", False)])
-def test_doctor_keeps_another_homes_login_item_and_clears_a_dead_leftover(monkeypatch, tmp_path, reason, kept):
+@pytest.mark.parametrize("cmd_home, kept", [("other", True), ("mine", False)])
+def test_doctor_keeps_another_homes_login_item_and_clears_a_dead_leftover(monkeypatch, tmp_path, cmd_home, kept):
+    """The unreadable ``.lnk`` in front must not hide whose home the legacy ``.cmd`` behind it runs."""
     import sys
     from hermes_cli import doctor_platform
     from hermes_cli.doctor_report import Finding
 
     startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
+    (startup / "Hermes_Gateway_alice.lnk").write_bytes(b"not a shortcut")
+    (startup / "Hermes_Gateway_alice.vbs").unlink()
+    (startup / "Hermes_Gateway_alice.cmd").write_text(f'set "HERMES_HOME={tmp_path / cmd_home}"\r\n', encoding="utf-8")
     before = sorted(p.name for p in startup.iterdir())
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
-    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path / "mine")
     monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
-    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_startup_entry", lambda _home: f"entry {reason}")
     monkeypatch.setattr(sys, "platform", "win32")
 
     f = Finding()
@@ -826,18 +830,18 @@ def test_scheduled_task_drift_flags_an_s4u_principal():
 
 
 @pytest.mark.parametrize("enabled, launcher_home, replaced", [
-    ("true", "own", True), ("false", "own", False), ("true", "other", False)])
+    ("true", "R&D", True), ("false", "R&D", False), ("true", "other", False)])
 def test_automatic_repair_replaces_only_this_homes_enabled_task(monkeypatch, tmp_path, enabled, launcher_home, replaced):
     """``gateway start`` repairs every legacy task; the template enables it, and the task name does not say
     whose home it runs."""
-    home = tmp_path / "own"
+    home = tmp_path / "R&D"
     svc = home / "gateway-service"
     svc.mkdir(parents=True)
     vbs = svc / "Hermes_Gateway.vbs"
     vbs.write_text(f'env.Item("HERMES_HOME") = "{tmp_path / launcher_home}"\r\n', encoding="utf-16")
     xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", svc / "Hermes_Gateway.cmd", r"PC\me")
     command, arguments = xml.split("<Command>")[1].split("</Command>")[0], xml.split("<Arguments>")[1].split("</Arguments>")[0]
-    xml = xml.replace(command, "wscript.exe").replace(arguments, f'//B //Nologo "{vbs}"')
+    xml = xml.replace(command, "wscript.exe").replace(arguments, f'//B //Nologo "{escape(str(vbs))}"')
     head, settings = xml.split("<AllowStartOnDemand>")
     xml = head + "<AllowStartOnDemand>" + settings.replace("<Enabled>true", f"<Enabled>{enabled}")
     created = []

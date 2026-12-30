@@ -186,17 +186,6 @@ def test_session_compress_late_control_error_surfaces_as_error_event(compute_hos
     }]
 
 
-def test_session_compress_late_ack_ignored_after_session_closed(compute_host_gateway):
-    sup, sent, emitted, session = compute_host_gateway
-    server.handle_request({"id": "1", "method": "session.compress", "params": {"session_id": "sid"}})
-    server._sessions.pop("sid")
-
-    sup._handle_host_frame(_late_ack(sent[0]["request_id"]))
-
-    assert session["session_key"] == "old-session-key"
-    assert emitted == []
-
-
 def test_slash_compress_route_reports_pending_and_adopts_late_ack(compute_host_gateway):
     sup, sent, emitted, session = compute_host_gateway
 

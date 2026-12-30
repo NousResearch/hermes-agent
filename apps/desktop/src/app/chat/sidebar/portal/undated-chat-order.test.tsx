@@ -1,15 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { StableNavigateProvider } from '@/app/stable-navigate'
+import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { SimplifiedSessionList } from '../simplified-session-list'
+
 import { byChatActivity, orderAgentChats } from './agent-chat-order'
+
+const noop = () => {}
 
 const chat = (id: string, last_active?: number) =>
   makeSessionInfo({ id, last_active, started_at: last_active } as Partial<SessionInfo>)
 
 const ids = (rows: SessionInfo[]) => rows.map(row => row.id)
+
+afterEach(cleanup)
 
 describe('a chat with no date', () => {
   // Older gateways list such chats. Compared as NaN they split the dated chats around them.
@@ -22,6 +32,30 @@ describe('a chat with no date', () => {
 
       expect(ids(rows.toSorted(byChatActivity(new Map())))).toEqual(['newest', 'z-middle', 'oldest', 'm-undated'])
     }
+  })
+
+  it('is listed without an age instead of taking the sidebar down', () => {
+    render(
+      <MemoryRouter>
+        <StableNavigateProvider>
+          <RootTooltipProvider>
+            <SimplifiedSessionList
+              activeSessionId={null}
+              ambiguousIds={new Set()}
+              onArchiveSession={noop}
+              onBranchSession={noop}
+              onDeleteSession={noop}
+              onResumeSession={noop}
+              onUpdate={noop}
+              pinnedIds={new Set()}
+              sessions={[{ ...chat('undated'), title: 'Seed swap list' }]}
+            />
+          </RootTooltipProvider>
+        </StableNavigateProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.getByRole('button', { name: 'Seed swap list' })).toBeTruthy()
   })
 })
 

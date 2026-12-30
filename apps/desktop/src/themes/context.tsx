@@ -345,10 +345,8 @@ function applyChosenFont(root: HTMLElement, chatFontFamily: string) {
   }
 }
 
-// Optional typography knobs. They are the ONLY vars applyTheme may paint
-// inline conditionally: styles.css declares the same fallbacks on :root, so
-// a theme that stops providing one must drop the inline value — otherwise
-// the previous skin's size/leading/tracking sticks across a switch (#41766).
+// As with Portal tokens, remove missing inline overrides so the :root fallbacks
+// in styles.css take effect instead of retaining the previous skin's typography (#41766).
 function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypography>) {
   for (const [key, cssVar] of Object.entries(TYPOGRAPHY_KNOB_VARS) as [keyof typeof TYPOGRAPHY_KNOB_VARS, string][]) {
     const value = typo[key]

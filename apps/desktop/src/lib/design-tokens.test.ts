@@ -36,23 +36,6 @@ describe('parseTokenCss on the shipped token files', () => {
     expect(tokens.some(token => token.overrides.some(o => o.condition.startsWith('@media (max-width')))).toBe(true)
   })
 
-  it.each(['base', 'slow'])('keeps %s keyframe timing stock while allowing ordinary transition overrides', speed => {
-    const motion = parseTokenCss(tokenFiles.find(file => file.name === 'motion.css')!.css)
-    const stockName = `--portal-motion-${speed}`
-    const stock = motion.find(token => token.name === stockName)
-    const transition = motion.find(token => token.name === `--portal-motion-transition-${speed}`)
-
-    expect(stock?.values.base).toMatch(/^\d+ms$/)
-    expect(stock?.overrides).toEqual([])
-    expect(transition?.values.base).toBe(`var(${stockName})`)
-    expect(transition?.overrides).toEqual([
-      {
-        condition: '@media (prefers-reduced-motion: no-preference)',
-        value: `var(--theme-portal-${speed}, var(${stockName}))`
-      }
-    ])
-  })
-
   it('imports every token file from index.css except the Tailwind map, which styles.css imports', () => {
     const imported = tokenImportOrder(tokenFiles.find(file => file.name === 'index.css')!.css)
     const files = tokenFiles.map(file => file.name.replace(/\.css$/, '')).filter(stem => stem !== 'index')

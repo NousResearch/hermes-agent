@@ -41,9 +41,13 @@ def reset_reused_thread_state() -> None:
     if context is not None:
         context.set_interrupt(False, tid)  # clears the bit, its reason and a pending yield
     sudo = sys.modules.get("terminal_backends.sudo")
-    if sudo is not None:
-        with sudo._sudo_password_cache_lock:
-            sudo._sudo_password_cache.pop(f"thread:{tid}", None)
+    # A module in sys.modules may be MID-IMPORT, so `is not None` is not a readiness test: the lock is
+    # defined lower in that file, and a circular import can land us here before it exists.
+    lock = getattr(sudo, "_sudo_password_cache_lock", None) if sudo is not None else None
+    cache = getattr(sudo, "_sudo_password_cache", None) if sudo is not None else None
+    if lock is not None and cache is not None:
+        with lock:
+            cache.pop(f"thread:{tid}", None)
     for module_name, attr in _PER_TURN_THREAD_LOCALS:
         local = getattr(sys.modules.get(module_name), attr, None)
         if local is not None:

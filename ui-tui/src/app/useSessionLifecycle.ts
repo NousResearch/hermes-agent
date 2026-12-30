@@ -820,8 +820,9 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               // a viewer is attached); an idle one is closed as before. Read before resetSession and the
               // patch below replace the view's sid and busy flag.
               const previousSid = getUiState().sid
-              const leavesBusy = Boolean(previousSid && previousSid !== r.session_id && getUiState().busy)
-              const previousSubscription = releasedOnLeave(previousSid, canonicalSubscriptions.current, previousSid !== r.session_id)
+              const switching = previousSid !== r.session_id
+              const closesPrevious = switching && !getUiState().busy
+              const previousSubscription = releasedOnLeave(previousSid, canonicalSubscriptions.current, switching)
 
               resetSession()
               setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
@@ -857,11 +858,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               cancelResumeScrollRef.current?.()
               cancelResumeScrollRef.current = scheduleResumeScrollToBottom(scrollRef)
 
-              if (!leavesBusy && previousSid && previousSid !== r.session_id) {
+              if (closesPrevious) {
                 void closeSession(previousSid)
               }
 
-              adoptAttachment(r, previousSid, previousSubscription, !leavesBusy)
+              adoptAttachment(r, previousSid, previousSubscription, closesPrevious)
             })
             .catch(async (e: Error) => {
               if (flight !== attachmentFlight.current) {

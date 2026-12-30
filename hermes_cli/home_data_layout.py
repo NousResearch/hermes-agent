@@ -13,6 +13,10 @@ PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
 # may not be able to read) and a volume's lost+found/. Backups and clone-all leave them out; imports skip them.
 HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
 
+# What ``hermes sessions migrate-store`` keeps beside state.db: the backup, the work areas and the retired files
+# (``persistence/sqlite_v2/migrate/_layout.py``). They hold the profile's chats, so a full clone leaves them out.
+KEPT_STORE_PREFIXES = ("state.db.pre-v2-", "state.db.v2-", "state.db.rollback-staging")
+
 # Frozen copies of provider plugins that Hermes processes import from (``providers.plugin_reload``), as path parts
 # relative to the Hermes root: one directory per process, live or left by a crash, rebuilt from ``plugins/``.
 PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")

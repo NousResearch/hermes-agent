@@ -5,28 +5,25 @@ of it; a one-statement read of ``state.db`` takes none."""
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict
 from typing import Any, Callable, Optional
 
-from persistence.core.identity import JsonValue
-from persistence.gateway import hosted_rooms as _bounds  # the owed-revoke bounds live on the contract module
+from persistence import JsonValue
+from persistence.gateway import hosted_rooms as _bounds  # the owed-revoke bounds, read at each call
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, HostedPlacement, HostedRoomError, OwedRevokesFullError, RemoteRunIdentity,
-    RemoteRunReceipt, RoomGrantClaims, RoomLinkRecord, RoomNotFoundError, grant_digest, room_grant_hard_expiry,
+    RemoteRunReceipt, RoomGrantClaims, RoomLinkRecord, grant_digest, room_grant_hard_expiry,
 )
-from session_rules.hosted_rooms import (
-    _claim_values, _validate_members, clock as _now, repin_peer_member, room_grant_scope_key,
-)
+from session_rules.hosted_rooms import _claim_values, clock as _now, room_grant_scope_key
 
 from .. import sql_registry
 from .._backend import SQLiteV2Store, register_repository, translated
 from ._hosted_common import ROOM_DELETE
 from ._hosted_store import HostedConnection, HostedFiles, HostedRow, probe
 from ._hosted_work import capture_transition_locked
-from .hosted_rooms import _DROP_EXPIRED_HELD, _SET_MEMBERS, _room_row
+from .hosted_rooms import _DROP_EXPIRED_HELD, _room_row
 
 __all__ = ["SQLiteV2HostedRoomPeerRepository"]
 
@@ -43,7 +40,7 @@ _REMOTE_RUN_IDENTITY_COLUMNS = (
     "target_profile", "task_id", "execution_generation")
 _LINK_COLUMNS = (
     "room_id", "member_id", "target_url", "target_profile", "grant", "catalog_json", "cancellation_scope_id",
-    "trace_id", "transport_security", "status", "updated_at", "connection_id")
+    "trace_id", "transport_security", "status", "updated_at")
 _REMOTE_RUN_WHERE = " AND ".join(f"{column}=?" for column in _REMOTE_RUN_IDENTITY_COLUMNS)
 _LIVE_RESERVATION_WHERE = "WHERE room_id=? AND target_profile=? AND expires_at>? AND revoked_at IS NULL"
 
@@ -101,8 +98,6 @@ _UPSERT_LINK = _q("link.upsert", "hot write", f"""INSERT INTO hosted_room_links(
     {', '.join(f'{column}=excluded.{column}' for column in _LINK_COLUMNS[2:])}""")
 _LINK_STATUS = _q("link.status", "hot write",
                   "UPDATE hosted_room_links SET status=?, updated_at=? WHERE room_id=? AND member_id=?")
-_ROOM_MEMBERS = _q("room.members", "hot read",
-                   "SELECT members_json, disbanded_at FROM hosted_rooms WHERE room_id=?")
 _DELETE_LINKS = ROOM_DELETE["hosted_room_links"]
 _ROOM_LINKS = _q("link.room", "hot read",
                  "SELECT member_id, target_url, grant FROM hosted_room_links WHERE room_id=?")
@@ -206,7 +201,7 @@ class SQLiteV2HostedRoomPeerRepository:
     # ── writes ──────────────────────────────────────────────────────────────
 
     def upsert_room_link_record(self, *, placement: HostedPlacement, record: RoomLinkRecord, max_links: int,
-                                hold_replaced: bool = False, repin_member: bool = False) -> None:
+                                hold_replaced: bool = False) -> None:
         """Insert or replace the member's link, refusing a new link once ``max_links`` are stored; with
         ``hold_replaced`` a replaced grant that outlives the new one is held as an owed revoke. The new grant's held
         row goes, and the file holding the grant is then owner-only."""
@@ -222,13 +217,6 @@ class SQLiteV2HostedRoomPeerRepository:
                     now=_now(None), held=True)
             conn.execute(_UPSERT_LINK, tuple(getattr(record, column) for column in _LINK_COLUMNS))
             conn.execute(_FORGET_HELD_GRANT, (record.room_id, record.member_id, grant_digest(record.grant)))
-            if repin_member:
-                room = conn.execute(_ROOM_MEMBERS, (record.room_id,)).fetchone()
-                if room is None or room["disbanded_at"] is not None:
-                    raise RoomNotFoundError("hosted room not found")
-                members = repin_peer_member(json.loads(room["members_json"]), record)
-                if members is not None:
-                    conn.execute(_SET_MEMBERS, (_validate_members(members)[1], record.room_id))
         self._write(placement, write)
         if os.name == "posix":
             with contextlib.suppress(OSError):

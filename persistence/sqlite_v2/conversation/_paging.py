@@ -25,11 +25,9 @@ from session_rules.turns import (
     HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, describe_skill_invocation, project_compaction_message_for_display,
     steer_display_text, user_originated_turn_view,
 )
-from session_rules.typed_ask import typed_ask_view
 
-from .. import sql_registry
-from ._messages_joins import mark_live_replies
-from ._messages_reads import continuation_chain, copy_spans, count_view, display_chain, message_session
+from .. import _lineage, sql_registry
+from ._messages_reads import copy_spans, count_view, message_session
 from ._messages_rows import (
     NO_LIMIT, SEQ_MAX, Row, carried_to, load_ids, load_page, load_seqs, on_display, twin_positions,
 )
@@ -38,7 +36,7 @@ from ._parts import CONTENT_SLOT, PREVIEW_CHARS
 from ._payloads import fetch_bodies
 
 __all__ = [
-    "fetch_bodies", "is_plain_tool_output", "later_prompts", "read_display_message", "read_page", "read_prompt_page", "read_rows",
+    "fetch_bodies", "later_prompts", "read_display_message", "read_page", "read_prompt_page", "read_rows",
     "read_timeline", "recall_rows", "recall_walk",
 ]
 
@@ -210,10 +208,12 @@ def present(conn: Any, rows: list[Row], *, preview: Optional[int],
 
 # ------------------------------------------------------------------ pages
 
-def _resume_chain(conn: Any, session_id: str, *, display: bool = True) -> tuple[str, list[str]]:
-    """The session and its resume lineage (its continuation ancestors and itself, oldest first); with ``display`` as a
-    read that only shows messages walks it, across an overflow reset too."""
-    return session_id, (display_chain if display else continuation_chain)(conn, session_id)
+def _resume_chain(conn: Any, session_id: str) -> tuple[str, list[str]]:
+    """The session and its resume lineage (its continuation ancestors and itself, oldest first)."""
+    chain = list(_lineage.lineage_session_ids(conn, session_id))
+    if session_id in chain:
+        chain = chain[:chain.index(session_id) + 1]
+    return session_id, chain or [session_id]
 
 
 def _check_cursor(cursor: TranscriptCursor, names: Sequence[str]) -> None:
@@ -242,7 +242,6 @@ def _next_cursor(request: TranscriptRead, oldest: Row, root: str) -> TranscriptC
 def _served(conn: Any, rows: list[Row], request: TranscriptRead, view: str) -> list[TranscriptRow]:
     if view == "display":
         live_uids(conn, rows)
-        mark_live_replies(conn, rows)
     return present(conn, rows, preview=request.tool_preview_chars, extra_whole=request.extra_whole_tool_names)
 
 
@@ -312,14 +311,6 @@ def twin_snapshot(request: TranscriptRead) -> bool:
     return bool(request.include_lineage) or request.view is TranscriptView.ALL
 
 
-_KEPT_TOOL_NAMES = frozenset({"", *WHOLE_CARD_TOOL_NAMES})
-
-
-def is_plain_tool_output(row: Row) -> bool:
-    """``TranscriptRead.omit_tool_outputs``: a tool result no card consumes."""
-    return row.role == "tool" and (row.cells.get("tool_name") or "") not in _KEPT_TOOL_NAMES
-
-
 def read_page(conn: Any, session_id: str, request: TranscriptRead) -> TranscriptPage:
     """See ``MessageRepository.read_transcript_page``."""
     view = _VIEW[request.view]
@@ -331,25 +322,12 @@ def read_page(conn: Any, session_id: str, request: TranscriptRead) -> Transcript
     if cursor is not None:
         _check_cursor(cursor, [session_id])
     after = _after_seq(conn, session_id, int(request.after_id)) if request.after_id is not None else 0
-    if request.omit_tool_outputs:
-        rows = [r for r in load_items(conn, session_id, view=view, latest=request.latest, after=after, limit=NO_LIMIT,
-                                      offset=0, full=request.tool_preview_chars is None, **_cursor_args(cursor))
-                if not is_plain_tool_output(r)]
-        off = 0 if cursor is not None else int(request.offset)
-        if request.latest:
-            end = max(0, len(rows) - off)
-            start = 0 if request.limit is None else max(0, end - int(request.limit))
-            rows, has_more = rows[start:end], start > 0
-        else:
-            has_more = request.limit is not None and (off + int(request.limit)) < len(rows)
-            rows = rows[off:] if request.limit is None else rows[off:off + int(request.limit)]
-    else:
-        limit = NO_LIMIT if request.limit is None else int(request.limit) + 1
-        rows = load_items(conn, session_id, view=view, latest=request.latest, after=after, limit=limit,
-                          offset=int(request.offset), full=request.tool_preview_chars is None, **_cursor_args(cursor))
-        has_more = request.limit is not None and len(rows) > int(request.limit)
-        if has_more:
-            rows = rows[1:] if request.latest else rows[:-1]
+    limit = NO_LIMIT if request.limit is None else int(request.limit) + 1
+    rows = load_items(conn, session_id, view=view, latest=request.latest, after=after, limit=limit,
+                      offset=int(request.offset), full=request.tool_preview_chars is None, **_cursor_args(cursor))
+    has_more = request.limit is not None and len(rows) > int(request.limit)
+    if has_more:
+        rows = rows[1:] if request.latest else rows[:-1]
     next_cursor = _next_cursor(request, rows[0], rows[0].session_id) if request.latest and has_more and rows else None
     return TranscriptPage(rows=tuple(_served(conn, rows, request, view)), has_more=has_more, next_cursor=next_cursor)
 
@@ -357,7 +335,7 @@ def read_page(conn: Any, session_id: str, request: TranscriptRead) -> Transcript
 def _lineage_page(conn: Any, session_id: str, request: TranscriptRead, view: str) -> TranscriptPage:
     """A page over the resume lineage, its segments read in order (newest first for a ``latest`` page) and each only
     as far as the page needs; a cursor bounds the segment holding its row and drops the newer ones."""
-    resolved, chain = _resume_chain(conn, session_id, display=view == "display")
+    resolved, chain = _resume_chain(conn, session_id)
     cursor = request.before_cursor
     bounds: dict[str, dict[str, int]] = {}
     segments = list(chain)
@@ -375,24 +353,6 @@ def _lineage_page(conn: Any, session_id: str, request: TranscriptRead, view: str
     want = None if request.limit is None else int(request.limit) + 1
     full = request.tool_preview_chars is None
     rows: list[Row] = []
-    if request.omit_tool_outputs:
-        for sid in (reversed(segments) if request.latest else segments):
-            bound = bounds.get(sid, {})
-            got = [r for r in load_items(conn, sid, view=view, latest=request.latest, limit=NO_LIMIT, offset=0,
-                                         full=full, **bound) if not is_plain_tool_output(r)]
-            rows = got + rows if request.latest else rows + got
-            if want is not None and len(rows) >= skip + want:
-                break
-        if request.latest:
-            end = max(0, len(rows) - skip)
-            start = 0 if request.limit is None else max(0, end - int(request.limit))
-            page, has_more = rows[start:end], start > 0
-        else:
-            has_more = request.limit is not None and (skip + int(request.limit)) < len(rows)
-            page = rows[skip:] if request.limit is None else rows[skip:skip + int(request.limit)]
-        next_cursor = _next_cursor(request, page[0], chain[0]) if request.latest and has_more and page else None
-        return TranscriptPage(rows=tuple(_served(conn, page, request, view)), has_more=has_more,
-                              next_cursor=next_cursor)
     for sid in (reversed(segments) if request.latest else segments):
         bound = bounds.get(sid, {})
         if skip > 0:
@@ -434,10 +394,9 @@ _SYNTHETIC_PROMPT = re.compile(
 )
 
 
-def prompt_text(row: Row, *, sidecar: bool = False, typed: bool = False) -> str:
+def prompt_text(row: Row, *, sidecar: bool = False) -> str:
     """What the user wrote in a stored user row, ``""`` when it is no human prompt (legacy ``timeline._prompt_text``,
-    main f539b361289). ``sidecar``: also read the words of a steer row that holds them only in its ``api_content``.
-    ``typed``: an image turn's ask as typed, for a preview."""
+    main f539b361289). ``sidecar``: also read the words of a steer row that holds them only in its ``api_content``."""
     cells = row.cells
     if row.role != "user":
         return ""
@@ -451,8 +410,6 @@ def prompt_text(row: Row, *, sidecar: bool = False, typed: bool = False) -> str:
     content = message.get("content")
     if display_kind == STEER_DISPLAY_KIND:               # the user's words, not the marker wrapping them
         content = steer_display_text({"content": content, "api_content": cells.get("api_content") if sidecar else None})
-    elif typed:
-        content = (typed_ask_view(message) or message).get("content")
     if isinstance(content, list):
         content = " ".join(part if isinstance(part, str) else part.get("text", "")
                            for part in content if isinstance(part, (str, dict)))
@@ -463,7 +420,7 @@ def prompt_text(row: Row, *, sidecar: bool = False, typed: bool = False) -> str:
 
 def prompt_preview(row: Row) -> str:
     """The timeline preview of a user row, ``""`` when it is no human prompt."""
-    text = " ".join(prompt_text(row, typed=True).split())
+    text = " ".join(prompt_text(row).split())
     return text if len(text) <= 120 else text[:119].rstrip() + "\u2026"
 
 

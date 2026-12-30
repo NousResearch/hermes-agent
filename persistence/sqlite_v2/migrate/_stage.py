@@ -117,6 +117,7 @@ def create_files(layout: Layout, source: Path, *, now: float) -> bool:
             Path(f"{layout.staged(name)}{suffix}").unlink(missing_ok=True)
     store_id, created_at, generation = store_identity(source, now)
     for name in V2_FILES:
+        os.close(os.open(layout.staged(name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))  # as the legacy store
         with closing(sqlite3.connect(str(layout.staged(name)), isolation_level=None)) as conn:
             _ddl.initialize(conn, name, store_id=store_id, now=created_at, file_generation=generation,
                             begin=lambda conn=conn: _begin(conn))

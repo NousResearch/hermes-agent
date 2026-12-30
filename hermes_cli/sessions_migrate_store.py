@@ -17,6 +17,11 @@ from typing import Any, Iterator
 
 _ROLLBACK_MODES = ("restore", "reverse")
 
+# A run stopped between the replace of state.db and the write of the setting leaves a store the configured provider
+# cannot open; the re-run finishes it.
+_RESUME = ("re-run the same command to resume (see --status). If the run stopped in the middle of its switch, Hermes "
+           "cannot open its sessions until then.")
+
 _ROLLBACK_HELP = """Choose how to go back to the legacy store:
   hermes sessions migrate-store --rollback restore
       Put the verified backup taken before the migration back, byte for byte. Everything written since the
@@ -60,6 +65,23 @@ def write_provider(name: str) -> None:
     section["provider"] = name
     atomic_config_write(path, data)
     fsync_directory(path.parent)
+
+
+def require_provider_writable(home: Path) -> None:
+    """Refuse before any file moves when ``persistence.provider`` cannot be written, or would not take effect."""
+    import os
+
+    from hermes_cli.config import get_config_path, require_writable_config
+    from hermes_cli.config_store import check_key_write_locks
+
+    check_key_write_locks(home, sets=["persistence.provider"])
+    path = get_config_path()
+    require_writable_config(path)
+    real = Path(os.path.realpath(path))
+    if not os.access(real.parent, os.W_OK):
+        raise PermissionError(f"{path} cannot be replaced: {real.parent} is not writable")
+    if os.name == "nt" and real.exists() and not os.access(real, os.W_OK):  # Windows never replaces a read-only file
+        raise PermissionError(f"{path} cannot be replaced: {real} is marked read-only")
 
 
 @contextmanager
@@ -168,6 +190,7 @@ def cmd_migrate_store(args) -> int:
     confirm, outcome = _confirmer(args)
     progress = _MigrateProgress()
     try:
+        require_provider_writable(home)
         if rollback == "restore":
             report = engine.rollback_restore(home, confirm=confirm, progress=progress, write_provider=write_provider,
                                              reserve=reserve, backup=getattr(args, "backup", None))
@@ -179,7 +202,7 @@ def cmd_migrate_store(args) -> int:
                                     reserve=reserve)
     except KeyboardInterrupt:
         progress.close()
-        print("\nInterrupted. Nothing is lost and the store in use is complete; re-run the same command to resume.")
+        print(f"\nInterrupted. Nothing is lost; {_RESUME}")
         return 130
     except engine.MigrationRefused as exc:
         progress.close()
@@ -187,12 +210,11 @@ def cmd_migrate_store(args) -> int:
         return 1
     except engine.MigrationFailed as exc:
         progress.close()
-        print(f"migrate-store failed: {exc}\nThe store in use is unchanged; re-run the same command to resume.")
+        print(f"migrate-store failed: {exc}\nTo go on, {_RESUME}")
         return 1
     except Exception as exc:  # health: allow BLE001 -- every failure is reported and exits 1, never a traceback
         progress.close()
-        print(f"migrate-store failed: {type(exc).__name__}: {exc}\n"
-              "The store in use is complete; re-run the same command to resume (see --status).")
+        print(f"migrate-store failed: {type(exc).__name__}: {exc}\nTo go on, {_RESUME}")
         return 1
     progress.close()
     if report.get("status") == "cancelled":

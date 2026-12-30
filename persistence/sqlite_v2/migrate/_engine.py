@@ -215,6 +215,7 @@ def migrate(home: Path | str, *, confirm: Callable[[str], bool] = lambda _t: Tru
         return _resume_switched(layout, led, progress=progress, write_provider=write_provider, reserve=reserve)
     _preflight.check_provider(layout.home, provider_of, "sqlite")
     _preflight.legacy_store(layout.state_db)
+    _preflight.wal_usable(layout.home)
     if families := _stage.unsupported(layout.state_db):
         raise MigrationRefused("unsupported", (
             f"{layout.state_db} holds data this migrator does not carry yet: {', '.join(families)}"))
@@ -222,8 +223,10 @@ def migrate(home: Path | str, *, confirm: Callable[[str], bool] = lambda _t: Tru
     size = layout.state_db.stat().st_size
     copied = (_preflight.outdated(layout.state_db) is not None
               or _preflight.drift(layout.state_db, layout.home) is not None
-              or _preflight.backfill_unfinished(layout.state_db))
-    _preflight.check_disk(layout.home, size, _preflight.HEADROOM + (_preflight.COPY_HEADROOM if copied else 0))
+              or _preflight.backfill_unfinished(layout.state_db)
+              or _preflight.parent_gone(layout.state_db))
+    if not _done(led, "P1"):  # a resumed run already holds its backup and most of its files
+        _preflight.check_disk(layout.home, size, _preflight.HEADROOM + (_preflight.COPY_HEADROOM if copied else 0))
     if not confirm(_plan_text(layout, size)):
         return {"status": "cancelled"}
     with reserve(layout.home):
@@ -232,6 +235,7 @@ def migrate(home: Path | str, *, confirm: Callable[[str], bool] = lambda _t: Tru
         point("P0:holders")
         _preflight.require_quiet_wal(layout.state_db)
         point("P0:quiet")
+        layout.rollback_json.unlink(missing_ok=True)  # the home holds a legacy store again: any rollback is over
         if finished:
             _move_aside(layout, siblings=False)
         if led is not None:
@@ -247,14 +251,17 @@ def migrate(home: Path | str, *, confirm: Callable[[str], bool] = lambda _t: Tru
 
 
 def _normalised_copy(layout: Layout, backup: Path) -> Optional[str]:
-    """When ``backup`` is older than this Hermes's schema, lacks a declared table or column, or main's message-uid
-    backfill has not finished on it, copy it to ``Layout.source_copy`` and run main's open-time upkeep there (the live
-    store and the backup are never opened writable). Returns what it repaired."""
+    """When ``backup`` is older than this Hermes's schema, lacks a declared table or column, main's message-uid
+    backfill has not finished on it, or a session names a parent that is gone, copy it to ``Layout.source_copy`` and
+    bring it up to date there (``_preflight.normalise``; the live store and the backup are never opened writable).
+    Returns what it repaired."""
     reason = _preflight.outdated(backup, immutable=True)
     if reason is None:
         reason = _preflight.drift(backup, layout.home, immutable=True)
     if reason is None and _preflight.backfill_unfinished(backup, immutable=True):
         reason = "message_uid backfill unfinished"
+    if reason is None and _preflight.parent_gone(backup, immutable=True):
+        reason = "a session's parent is gone"
     if layout.source_copy.parent.exists():
         shutil.rmtree(layout.source_copy.parent)
     if reason is None:
@@ -343,9 +350,6 @@ def _switch_and_report(layout: Layout, led: dict[str, Any], checks: Optional[dic
                        write_provider: Callable[[str], None]) -> dict[str, Any]:
     if not _done(led, "P7"):
         progress({"phase": "P7", "label": "Switching"})
-        sw = _ledger.read(layout.switch_json) or {}
-        if sw.get("state") in (None, "planned"):
-            _preflight.check_disk(layout.home, layout.state_db.stat().st_size, _preflight.SWITCH_HEADROOM)
         _switch.forward(layout, checks=checks, source=led["source"], identity_of=_preflight.identity,
                         write_provider=write_provider)
         _mark(layout, led, "P7")
@@ -401,6 +405,8 @@ def _rollback_record(layout: Layout, mode: str) -> Optional[dict[str, Any]]:
     record = _ledger.read(layout.rollback_json)
     if record is None or record.get("state") == "done":
         return None
+    if record.get("mode") != mode and record.get("state") in ("planned", "staged"):  # nothing was switched yet
+        return None
     if record.get("mode") != mode:
         raise MigrationRefused("changed", (
             f"a rollback by {record.get('mode')} is in progress ({layout.rollback_json}); re-run that one"))
@@ -455,7 +461,7 @@ def rollback_restore(home: Path | str, *, confirm: Callable[[str], bool] = lambd
             raise MigrationRefused("no_backup", f"no backup is recorded in {layout.migration_json}; pass --backup")
         backup_dir = layout.home / led["backup"]["dir"]
     manifest = _backup.verify(backup_dir)
-    if record is None:
+    if record is None or record["state"] in ("planned", "staged"):  # the later writes are still in use: ask again
         held = _preflight.legacy_row_counts(backup_dir / "state.db")
         lost = _preflight.v2_row_counts(layout.state_db)
         text = (f"Restore {backup_dir / 'state.db'} over the sqlite-v2 store in {layout.home}.\n"
@@ -471,6 +477,7 @@ def rollback_restore(home: Path | str, *, confirm: Callable[[str], bool] = lambd
         _preflight.check_holders([staging])
         if record is None or record["state"] == "planned":
             if record is None:
+                shutil.rmtree(layout.rollback_work, ignore_errors=True)  # of a reverse stopped before it switched
                 at = _clock()
                 record = {"mode": "restore", "state": "planned", "at": at,
                           "backup": os.path.relpath(backup_dir, layout.home), "manifest_sha256": manifest["sha256"],
@@ -527,6 +534,7 @@ def rollback_reverse(home: Path | str, *, confirm: Callable[[str], bool] = lambd
         if record is None or record["state"] == "planned":
             _refuse_uncarried(layout, record)
             if record is None:
+                layout.rollback_staging.unlink(missing_ok=True)  # of a restore stopped before it switched
                 at = _clock()
                 record = {"mode": "reverse", "state": "planned", "at": at,
                           "retired": _free_dir(layout.retired_dir, at).name}
@@ -567,6 +575,10 @@ def rollback_reverse(home: Path | str, *, confirm: Callable[[str], bool] = lambd
             record = {**record, "state": "staged", "staged_sha256": _ledger.sha256_file(target)}
             _ledger.write(layout.rollback_json, record)
             point("RV:staged")
+        if _reverse_stale(layout, record, target):
+            raise MigrationRefused("changed", (
+                f"{layout.state_db} was written while the legacy store was rebuilt; nothing was switched. Stop every "
+                "Hermes process using this profile, then re-run to rebuild it with those writes"))
         staged = record["staged_sha256"]
         record = _switch.reverse(layout, layout.rollback_json, record, staging=target,
                                  retired=layout.home / record["retired"], write_provider=write_provider,

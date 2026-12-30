@@ -325,6 +325,24 @@ class TestReportDatabaseJournalModes:
         assert db.read_bytes() == db_bytes
 
 
+@pytest.mark.parametrize("reason", ["configured delete", "cross-VM filesystem", "network filesystem"])
+def test_a_sqlite_v2_store_is_told_the_way_out_of_wal_that_it_has(tmp_path, capsys, monkeypatch, reason):
+    """sqlite-v2 refuses ``set-journal-mode delete``: it runs only in WAL, so the way out is back to the current store.
+    Another database of the profile keeps the ordinary advice."""
+    (tmp_path / "config.yaml").write_text("persistence:\n  provider: sqlite-v2\n", encoding="utf-8")
+    for name in ("state.db", "projects.db"):
+        _make_db(tmp_path / name, journal_mode="WAL")
+    monkeypatch.setattr("sqlite_support.resolve_journal_mode", lambda: "delete" if reason == "configured delete" else "wal")
+    monkeypatch.setattr("sqlite_support.path_on_cross_vm_fs", lambda _path: reason == "cross-VM filesystem")
+    monkeypatch.setattr("sqlite_support._path_on_network_fs", lambda _path: reason == "network filesystem")
+
+    doctor_platform._report_database_journal_modes(tmp_path, (3, 51, 3))
+
+    store, other = capsys.readouterr().out.split("projects.db is in WAL mode")
+    assert "hermes sessions migrate-store --rollback reverse" in store and "set-journal-mode" not in store
+    assert f"hermes sessions set-journal-mode delete --db {tmp_path / 'projects.db'}" in other
+
+
 class TestConfiguredDeleteNeverApplied:
     """#111729: a database still in WAL while ``database.journal_mode: delete`` is configured is a
     WARNING naming the unapplied setting (the runtime never live-downgrades and logs that once per

@@ -14,8 +14,10 @@ from pathlib import Path
 import pytest
 
 from persistence.sqlite._schema_ddl import SCHEMA_VERSION
+from persistence.sqlite_v2 import _ddl
 from persistence.sqlite_v2.migrate import MigrationRefused, _engine, _preflight, _stage
 from persistence.sqlite_v2.migrate._layout import Layout
+from sqlite_support import WalUnsupportedError
 from tests.persistence_sqlite_v2.migrate import kill_wrapper as kw
 
 
@@ -106,6 +108,22 @@ def test_refuses_without_disk_headroom(home, monkeypatch):
     with pytest.raises(MigrationRefused) as exc:
         _migrate(home)
     assert exc.value.reason == "disk" and "1.55" in exc.value.detail
+    _untouched(home, before)
+
+
+def test_refuses_where_a_sqlite_v2_store_cannot_run(home, monkeypatch):
+    """Step 1's check refuses the new files where WAL is off or unsafe: asked first, before the backup is made."""
+    asked = []
+
+    def refuse(path):
+        asked.append(Path(path).parent)
+        raise WalUnsupportedError("database.journal_mode is delete in config.yaml")
+
+    monkeypatch.setattr(_ddl, "refuse_unsafe_wal", refuse, raising=False)
+    before = kw.canonical(home / "state.db")
+    with pytest.raises(MigrationRefused) as exc:
+        _migrate(home)
+    assert exc.value.reason == "wal" and "journal_mode is delete" in exc.value.detail and asked == [home]
     _untouched(home, before)
 
 
@@ -207,3 +225,37 @@ def test_an_older_store_migrates_from_its_normalised_private_copy(home):
     assert kw.read_json(Layout(home).checks_json)["all_pass"] is True
     [backup] = Layout(home).backups()
     assert kw.sha(backup / "state.db") == digest and kw.provider(home) == "sqlite-v2"
+
+
+def test_a_session_whose_parent_is_gone_migrates_and_is_listed(home):
+    """Main hides such a session, although it lists one whose parent it deleted itself. The link is cleared on the
+    private copy, so the session is listed after the migration, a delegate's stays hidden, and the backup keeps its
+    bytes."""
+    gone = (("plain", "{}"), ("branch", '{"_branched_from": "gone"}'), ("worker", '{"_delegate_from": "gone"}'))
+    with closing(sqlite3.connect(home / "state.db", isolation_level=None)) as conn:
+        for at, (sid, config) in enumerate(gone):
+            conn.execute("INSERT INTO sessions(id, source, started_at, parent_session_id, model_config)"
+                         " VALUES (?, 'cli', ?, 'gone', ?)", (f"gone-{sid}", 1_795_000_000.0 + at, config))
+            conn.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)",
+                         (f"gone-{sid}", f"{sid} question", 1_795_000_000.0 + at))
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    listed = ("import persistence_assembly as pa\n"
+              "from persistence.conversation.sessions import SessionQuery, SessionWindow\n"
+              "with pa.open_persistence(pa.profile_scope(), eager=True) as store:\n"
+              "    print(sorted(str(e.session.session_id) for e in store.sessions.list_sessions(\n"
+              "        SessionQuery(), SessionWindow(limit=200)) if str(e.session.session_id).startswith('gone-')))\n")
+
+    def shown() -> str:
+        return subprocess.run([sys.executable, "-c", listed], cwd=str(kw.REPO), capture_output=True, text=True, check=True,
+                              env={**os.environ, "HERMES_HOME": str(home)}).stdout.strip()
+
+    assert shown() == "['gone-branch']"
+    with closing(sqlite3.connect(home / "state.db", isolation_level=None)) as conn:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    digest = kw.sha(home / "state.db")
+    done = kw.run(home, {})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert kw.read_json(Layout(home).migration_json)["normalised"] == "a session's parent is gone"
+    assert shown() == "['gone-branch', 'gone-plain']"
+    [backup] = Layout(home).backups()
+    assert kw.sha(backup / "state.db") == digest

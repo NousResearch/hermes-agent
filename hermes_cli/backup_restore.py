@@ -37,7 +37,7 @@ from hermes_cli.home_data_layout import external_lands_on_proxy_token
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
-from persistence_assembly import open_store_admin
+from persistence_assembly import _provider_for_home, open_store_admin
 from sqlite_support import read_only_db_uri
 from hermes_cli.config_backend import drop_other_access, nixos_manages_config_mode
 from utils import (
@@ -58,6 +58,12 @@ SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 def _is_store_file(path: Path) -> bool:
     """Whether *path* names a file the storage backend owns, as given or once resolved."""
     return path.name in _STORE_FILE_NAMES or path.resolve().name in _STORE_FILE_NAMES
+
+
+def owner_store_admin(path: Path, *, read_only: bool = True):
+    """The store admin of the store file *path*, by the provider of the profile whose folder holds it: one command (an
+    update, a full backup, an import) also handles the files of profiles on the other provider."""
+    return open_store_admin(path, read_only=read_only, provider=_provider_for_home(path.parent))
 
 
 def _foreign_db_holder_pids(db_path: Path) -> Optional[list[int]]:
@@ -211,7 +217,7 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
     store admin, which carries the runtime-epoch floor and the ``before_store_publish`` hook.
     """
     if _is_store_file(dst):
-        admin = open_store_admin(dst, read_only=False)
+        admin = owner_store_admin(dst, read_only=False)
         return not isinstance(admin, AdminUnsupported) and admin.restore_from(
             src, before_publish=_before_store_publish.get())
     from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance
@@ -235,7 +241,7 @@ def _safe_restore_db(src: Path, dst: Path) -> bool:
 def _restore_destination_epoch(dst: Path) -> int:
     """The runtime epoch a restore over the store file *dst* keeps, read by its store admin: 0 for a missing file or
     epoch row; ``OSError`` pointing at transcript salvage when it cannot be read."""
-    admin = open_store_admin(dst)
+    admin = owner_store_admin(dst)
     if isinstance(admin, AdminUnsupported):
         raise OSError(f"{admin.capability} is unsupported by the {admin.backend_kind} storage backend; "
                       f"refusing in-place restore of {dst}")
@@ -906,7 +912,7 @@ def _count_session_rows(path: Path) -> Optional[tuple[int, int]]:
     """
     if not path.is_file():
         return None
-    admin = open_store_admin(path)
+    admin = owner_store_admin(path)
     return None if isinstance(admin, AdminUnsupported) else admin.session_row_counts()
 
 

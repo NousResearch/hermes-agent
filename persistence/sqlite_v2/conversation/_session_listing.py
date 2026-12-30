@@ -450,9 +450,9 @@ def _matches(graph: Graph, node: Node, query: Any, exclude_children: bool) -> bo
     workspace = getattr(query, "workspace_key", None)
     if workspace and not in_workspace(node, workspace):
         return False
-    if query.min_message_count > 0 and not any(graph.by_id[m]["has_min"] == 1 for m in graph.chain_members(node.id)) \
-            and not (query.min_message_count <= 1 and (is_voice_chat(node) or node["has_min"] == 2)):
-        return False        # a voice-only chat, or one whose only message is kept from the model, clears the 1 floor
+    if query.min_message_count > 0 and not any(graph.by_id[m]["has_min"] for m in graph.chain_members(node.id)) \
+            and not (query.min_message_count <= 1 and is_voice_chat(node)):   # a voice-only chat clears the 1 floor
+        return False
     if query.archived_only:
         return node.archived
     return query.include_archived or not node.archived
@@ -511,7 +511,7 @@ def _projected(root: Row, tip: Row) -> Row:
     turn clock is the running conversation's (main bf36de2f71f)."""
     merged = Row(root)
     for key in ("id", "next_start", "ended_at", "end_reason", "model", "usage_model", "system_prompt", "cwd",
-                "git_branch", "git_repo_root", "turn_started_at", "lease_revision", "lease_generation"):
+                "git_branch", "git_repo_root", "turn_started_at"):
         merged[key] = tip[key]
     merged["prompt_sha256"] = tip.get("prompt_sha256", tip["system_prompt_sha256"])   # the prompt it carries
     merged._decoded = root._decoded                                                   # the root's config, decoded
@@ -558,13 +558,10 @@ def _entries(repo: SQLiteV2SessionRepository, conn: Any, graph: Graph, picks: Se
         digests = listed_digests(row)
         record = build_record(row, resolve_pin=False, loader=loader, known=known, digests=digests,
                               listed_prompt=prompts.of(digests[0]))
-        surfaced_node = graph.by_id.get(pick.surfaced)
-        last_active = surfaced_node.last_active() if surfaced_node is not None else None
-        unread = (surfaced_node.unread() if surfaced_node is not None
-                  else (record.last_read_at is not None and float(record.last_read_at) == 0.0))
+        last_active = graph.by_id[pick.surfaced].last_active() if pick.surfaced in graph else None
         out.append(SessionListEntry(
             session=record, preview=previews.get(pick.surfaced, ""),
-            unread=unread,
+            unread=record.last_read_at is not None and (last_active or record.started_at) > record.last_read_at,
             last_active=last_active, lineage_root_id=SessionId(pick.root_id) if pick.root_id else None,
             lineage_ids=tuple(SessionId(s) for s in pick.lineage_ids),
             continuation_kind="compression" if pick.root_id else None, compact=compact,
@@ -930,9 +927,9 @@ def search_sessions(repo: SQLiteV2SessionRepository, *, sources: Optional[Sequen
         def launched(rows: list[Node]) -> list[Node]:
             if not skip_launch_stubs:
                 return rows
-            empty = [n.id for n in rows if n["has_min"] != 1]
+            empty = [n.id for n in rows if not n["has_min"]]
             turned = {r[0] for r in conn.execute(_TURNS_OF, (json.dumps(empty),)).fetchall()} if empty else set()
-            return [n for n in rows if n["has_min"] == 1 or n.id in turned]
+            return [n for n in rows if n["has_min"] or n.id in turned]
         if window.limit is not None:
             candidates = _stream(conn, graph, recent=True, want=window.offset + int(window.limit), admit=admit,
                                  refine=launched, min_messages=minimum, key=lambda n: n.last_active())
@@ -1337,8 +1334,7 @@ def picker_session_facts(repo: SQLiteV2SessionRepository, root_ids: Sequence[Any
         roots={SessionId(s): PickerRoot(cwd=found[str(s)]["cwd"], git_repo_root=found[str(s)]["git_repo_root"])
                for s in root_ids if str(s) in found},
         segments={SessionId(s): PickerSegment(preview=previews.get(s, ""), git_branch=found[s]["git_branch"],
-                                              pinned=bool(found[s]["pinned"]), last_active=found[s].last_active(),
-                                              unread=found[s].unread(), last_read_at=found[s]["last_read_at"])
+                                              pinned=bool(found[s]["pinned"]), last_active=found[s].last_active())
                   for s in segments},
         last_replies={SessionId(s): _shown_reply(texts.get(s)) for s in replies})
 
@@ -1504,16 +1500,14 @@ def roster_sessions(repo: SQLiteV2SessionRepository, *, owner_user_id: Optional[
         # The canonical Bot Chat lists its head: the FIFO owning the turn (the receipt proves membership; the title
         # only selects a member) and that owner's current transcript.
         head_root: Optional[Node] = None
-        canonical_earlier: tuple[SessionId, ...] = ()
         if canonical_ok and canonical is not None:
-            from ..authority._bindings_lineage import earlier_chat_segments, lineage_owner
+            from ..authority._bindings_lineage import lineage_owner
             from .lineage import current_segments_in
 
             head = BotChatHead.resolve(SessionId(canonical.id), lambda sid: SessionId(lineage_owner(conn, str(sid))),
                                        lambda ids: current_segments_in(conn, [str(i) for i in ids]))
             head_root = graph.get(str(head.owner)) or canonical
             tips[canonical.id] = str(head.tip)
-            canonical_earlier = tuple(SessionId(s) for s in earlier_chat_segments(conn, head_root.id, str(head.tip)))
         tip_ids = list(dict.fromkeys(tips.values()))
         lines = dict(conn.execute(_LAST_LINES, (json.dumps(tip_ids),)).fetchall()) if tip_ids else {}
         tip_rows = {row["id"]: row for row in read_rows(conn, tip_ids)}
@@ -1530,8 +1524,7 @@ def roster_sessions(repo: SQLiteV2SessionRepository, *, owner_user_id: Optional[
                  if listed is canonical else target["title"] or "")
         return RosterSession(id=SessionId(root.id), resolved_id=SessionId(tip_id), title=title,
                              root_title=root["title"] or "", preview=text[:80] + "..." if len(text) > 80 else text,
-                             started_at=target.started, last_active=target.activity_or_start(), message_count=count,
-                             earlier_ids=canonical_earlier if listed is canonical else ())
+                             started_at=target.started, last_active=target.activity_or_start(), message_count=count)
 
     canonical_session = summary_of(canonical) if canonical_ok and canonical is not None else None
     last_session = None

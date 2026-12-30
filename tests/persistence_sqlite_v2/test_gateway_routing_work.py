@@ -20,7 +20,7 @@ from persistence.authority.subagents import (
 from persistence.gateway.hosted_rooms import HostedTaskIdentity
 from persistence.sqlite_v2.gateway import hosted_room_driver as driver_module
 from persistence.sqlite_v2.gateway import hosted_rooms as hosted_rooms_module
-from tests.persistence_sqlite_v2.test_gateway_coordination_work import (
+from tests.persistence_sqlite_v2.test_gateway_coordination_work import (  # noqa: F401  (fixtures)
     DEAD, MEMBERS, OWNER, _clean, cost, home, raw, store,
 )
 

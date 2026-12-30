@@ -33,8 +33,9 @@ def read(path: Path) -> Optional[dict[str, Any]]:
 
 
 def fsync_file(path: Path) -> None:
-    """fsync one file's content."""
-    fd = os.open(path, os.O_RDONLY)
+    """fsync one file's content (O_RDWR: Windows refuses to flush a read-only descriptor; O_BINARY: opened as text for
+    writing, Windows cuts a final 0x1A off the file)."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     try:
         os.fsync(fd)
     finally:

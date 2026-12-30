@@ -228,7 +228,9 @@ def step_delegations(ctx: Ctx) -> dict[str, int]:
         INSERT INTO main.delegations ({_DELEGATION_COLUMNS})
         SELECT delegation_id, CASE WHEN owner_execution_id IN (SELECT id FROM main.runs) THEN owner_execution_id END,
                parent_session_id, origin_session, origin_session_id, origin_ui_session_id, state, delivery_state,
-               delivery_attempts, delivery_claim, delivery_claimed_at, delivered_at, owner_pid, owner_started_at,
+               delivery_attempts, delivery_claim, delivery_claimed_at,
+               CASE WHEN delivery_state = 'delivered' THEN COALESCE(delivered_at, completed_at, updated_at)
+                    ELSE delivered_at END, owner_pid, owner_started_at,
                task_json, event_json, result_json, dispatched_at, completed_at, updated_at
         FROM old.async_delegations ORDER BY delegation_id""")
     counts = {
@@ -319,6 +321,16 @@ def meta_key(ctx: Ctx, rows: list[tuple[int, str, Optional[str]]], rowid: int, k
     """Carry one ledger-family key; the counter it bumps, or None when ``key`` is no ledger family."""
     if key.startswith(lg.RESULT_PREFIX):
         return _result(ctx, key, rowid, at)
+    if value is not None and key.startswith(lg.API_DECLARED_PREFIX):
+        _receipt(ctx, lg.DECLARED_KEY + key[len(lg.API_DECLARED_PREFIX):], "declared_key", at, session=value)
+        return "state_meta_receipts"
+    kept = next((p for p in lg.KEPT_RECEIPTS if key.startswith(p)), None)
+    if value is not None and kept is not None:
+        (receipt, kind), name, row = lg.KEPT_RECEIPTS[kept], key[len(kept):], lg.decoded(value)
+        row = row if isinstance(row, dict) else {}
+        _receipt(ctx, receipt + name, kind, _number(row.get("retired_at")) or at, digest=row.get("adoption_digest"),
+                 session=name if kind in ("bind", "deferred_pick") else row.get("session_id"), result=value)
+        return "state_meta_receipts"
     if not key.startswith(lg.CARRIED_PREFIXES):
         return None
     if value is None:

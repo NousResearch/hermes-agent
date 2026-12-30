@@ -172,8 +172,9 @@ def _setup_v2_other_version(home, _mp):
         _restamp(home / name)
 
 
-def _setup_unsupported(home, _mp):
-    prefix = next(iter(UNSUPPORTED_KEY_FAMILIES))
+def _setup_unsupported(home, mp):
+    prefix = "gateway.test_family.v1."
+    mp.setitem(UNSUPPORTED_KEY_FAMILIES, prefix, "test_family")
     with closing(sqlite3.connect(home / "state.db", isolation_level=None)) as conn:
         conn.execute("INSERT INTO state_meta (key, value) VALUES (?, 'x')", (prefix + "k",))
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")

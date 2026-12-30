@@ -35,8 +35,11 @@ def _write_new_session(v2_dir) -> None:
     try:
         store = backend.open(scope)
         store.sessions.create(NewSession(session_id=SessionId("after"), source="cli", model="m-new"))
-        store.messages.append(SessionId("after"), NewMessage(role="user", content="aftercanary question"))
-        store.messages.append(SessionId("after"), NewMessage(role="assistant", content="aftercanary answer"))
+        question = store.messages.append(SessionId("after"), NewMessage(role="user", content="aftercanary question"))
+        answer = store.messages.append(SessionId("after"), NewMessage(role="assistant", content="aftercanary answer"))
+        store.messages.set_reaction(SessionId("after"), answer, "👍", author="user")
+        assert [r.emoji for r in store.messages.take_unseen_reactions(SessionId("after"))] == ["👍"]
+        store.messages.set_reaction(SessionId("after"), question, "🎉", author="user")
         store.usage.queue_usage(SessionId("after"), UsageDelta(
             tokens=TokenCounts(input_tokens=5), api_call_count=1,
             route=BillingRoute(model="m-new", billing_provider="prov", billing_base_url="", billing_mode="api")))
@@ -95,6 +98,21 @@ def test_a_session_written_after_the_migration_reads_back_through_the_legacy_pro
                                                    ("assistant", "aftercanary answer")]
 
 
+def test_the_agent_is_told_only_of_the_reactions_it_was_not_told_of_before(reversed_store, tmp_path):
+    from persistence.sqlite import SQLiteBackend
+
+    _v2_dir, target = reversed_store
+    shutil.copyfile(target, tmp_path / "state.db")
+    scope = persistence_assembly.profile_scope(home=tmp_path)
+    backend = SQLiteBackend({scope.hermes_home_key: tmp_path / "state.db"})
+    try:
+        messages = backend.open(scope).messages
+        assert [r.emoji for r in messages.take_unseen_reactions(SessionId("after"))] == ["🎉"]
+        assert messages.take_unseen_reactions(SessionId("re")) == ()
+    finally:
+        backend.close()
+
+
 def test_the_rebuilt_store_holds_the_original_rows_and_keys(migrated, reversed_store):
     backup, _layout = migrated
     _v2_dir, target = reversed_store
@@ -119,6 +137,20 @@ def test_api_bindings_written_after_the_migration_read_back_through_the_legacy_p
     with closing(sqlite3.connect(target)) as conn:
         [stored] = conn.execute("SELECT value FROM state_meta WHERE key = 'gateway.api.binding.v1.api-1'").fetchone()
     assert json.loads(stored)["declared_key"] == "conv-1"
+
+
+@pytest.mark.parametrize("configured", ["wal", "delete"])
+def test_the_rebuilt_store_takes_the_journal_mode_the_current_store_would(reversed_store, tmp_path, monkeypatch, configured):
+    """Where WAL is off or unsafe the current store keeps its file out of it, and never takes one out that is in it."""
+    import sqlite_support
+
+    v2_dir, _target = reversed_store
+    monkeypatch.setattr(sqlite_support, "resolve_journal_mode", lambda: configured)
+    _reverse.reverse_build(v2_dir, tmp_path / "state.db", now=NOW)
+    with closing(sqlite3.connect(tmp_path / "state.db")) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == configured
+    report = _checks.run_reverse_checks(v2_dir, tmp_path / "state.db")
+    assert report["all_pass"], json.dumps(_failures(report), indent=1, default=str)
 
 
 def test_a_native_turn_tombstone_renders_back_to_its_legacy_key(reversed_store):

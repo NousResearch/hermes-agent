@@ -8,11 +8,14 @@ refusal raises ``MigrationRefused`` before anything of the migration is written.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable
+
+from sqlite_support import WalUnsupportedError
 
 from .. import _ddl
 from ._layout import V2_FILES
@@ -21,15 +24,16 @@ from .errors import MigrationRefused
 __all__ = [
     "COPY_HEADROOM", "HEADROOM", "SWITCH_HEADROOM", "application_id", "backfill_unfinished", "check_disk",
     "check_holders", "check_provider", "check_v2_holders", "connect_ro", "drift", "finish_uid_backfill", "header",
-    "identity", "is_v2", "legacy_row_counts", "legacy_store", "normalise", "outdated", "require_quiet_wal", "v2_admin",
+    "identity", "is_v2", "legacy_row_counts", "legacy_store", "normalise", "outdated", "parent_gone", "require_quiet_wal",
+    "v2_admin",
     "v2_current", "v2_files",
-    "v2_row_counts", "v2_store", "wal_empty",
+    "v2_row_counts", "v2_store", "wal_empty", "wal_usable",
 ]
 
 # backup 1.0 + sqlite-v2 files 0.45 + work.db 0.1, as multiples of the source; the switch keeps the legacy inode alive in legacy/.
 HEADROOM = 1.55
-# A source older than this Hermes's schema, or lacking a declared table or column, also needs its private normalised
-# copy.
+# A source older than this Hermes's schema, lacking a declared table or column, or holding a session whose parent is
+# gone also needs its private normalised copy.
 COPY_HEADROOM = 1.0
 SWITCH_HEADROOM = 1.05
 _SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -64,7 +68,7 @@ def connect_ro(path: Path, *, immutable: bool = False) -> sqlite3.Connection:
 
 def _wal_size(path: Path) -> int:
     try:
-        return Path(f"{path}-wal").stat().st_size
+        return Path(f"{os.path.realpath(path)}-wal").stat().st_size  # beside a linked store's target
     except FileNotFoundError:
         return 0
 
@@ -111,6 +115,18 @@ def legacy_store(state_db: Path) -> int:
             f"{state_db} is at schema version {version}; this Hermes reads legacy stores up to version "
             f"{SCHEMA_VERSION}. Migrate it with the Hermes that wrote it"))
     return int(version)
+
+
+def wal_usable(home: Path) -> None:
+    """Refuse where the current store would keep a new file out of WAL (the configuration, the folder or this SQLite):
+    a sqlite-v2 store has no other journal mode, so creating its files would be refused after the backup was made."""
+    # ``_ddl`` gains the check with step 1's fix; without it the creation of the files decides, as before.
+    refuse = getattr(_ddl, "refuse_unsafe_wal", None)
+    try:
+        if refuse is not None:
+            refuse(home / V2_FILES[0])
+    except WalUnsupportedError as exc:
+        raise MigrationRefused("wal", f"{exc}. Nothing was changed; this profile stays on its current store") from exc
 
 
 def outdated(state_db: Path, *, immutable: bool = False) -> str | None:
@@ -255,14 +271,29 @@ def drift(state_db: Path, home: Path, *, immutable: bool = False) -> str | None:
 
 def normalise(home: Path) -> None:
     """One legacy writer open and close of ``home/state.db``: main's open-time schema additions and upkeep, then its
-    message-uid backfill run to the end. Only ever run on the migration's private copy (``Layout.source_copy``),
-    never on the live store."""
+    message-uid backfill run to the end and each link to a session that is gone cleared, as main clears it when it
+    deletes a parent or recovers a store. Only ever run on the migration's private copy (``Layout.source_copy``), never
+    on the live store."""
     import persistence_assembly
 
     with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=home), eager=True):
         pass
     persistence_assembly.close_all_stores()
     finish_uid_backfill(home / "state.db")
+    with closing(sqlite3.connect(str(home / "state.db"), isolation_level=None)) as conn:
+        conn.execute(f"UPDATE sessions SET parent_session_id = NULL WHERE {_PARENT_GONE}")
+
+
+# A session whose parent row is gone, the link still set (an older release left it). Main hides one without a branch or
+# reset marker; sqlite-v2 cannot store the link, so the session is shown, as main shows one whose parent it deletes.
+_PARENT_GONE = ("parent_session_id IS NOT NULL AND NOT EXISTS"
+                " (SELECT 1 FROM sessions p WHERE p.id = sessions.parent_session_id)")
+
+
+def parent_gone(state_db: Path, *, immutable: bool = False) -> bool:
+    """Whether a session of ``state_db`` names a parent the store no longer holds."""
+    with closing(connect_ro(state_db, immutable=immutable)) as conn:
+        return conn.execute(f"SELECT 1 FROM sessions WHERE {_PARENT_GONE} LIMIT 1").fetchone() is not None
 
 
 def backfill_unfinished(state_db: Path, *, immutable: bool = False) -> bool:
@@ -294,7 +325,7 @@ def finish_uid_backfill(state_db: Path) -> None:
 
 
 def wal_empty(path: Path) -> bool:
-    wal = Path(f"{path}-wal")
+    wal = Path(f"{os.path.realpath(path)}-wal")  # SQLite keeps it beside a linked store's target
     return not wal.exists() or wal.stat().st_size == 0
 
 

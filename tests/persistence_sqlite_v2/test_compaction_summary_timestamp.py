@@ -13,13 +13,13 @@ from typing import Any
 
 import pytest
 
-from agent.compaction.persistence.store import commit_compaction, coverage_for_commit
+from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
 from agent.message_metadata import INFLIGHT_TASK_RESTATEMENT
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
-from tests.persistence_sqlite_v2.test_stmt_budgets import store
+from tests.persistence_sqlite_v2.test_stmt_budgets import store  # noqa: F401 -- the sqlite-v2 store fixture
 
 SID = SessionId("sess1")
 CHILD = SessionId("sess1-child")

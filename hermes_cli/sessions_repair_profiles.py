@@ -206,7 +206,8 @@ class RepairPlan:
         db = session.db(store)
         crossed = db.find_crossed_profile_sessions(store.profile)
         moving: set[str] = set()
-        held = _ledgered_lineages([r for r in crossed["foreign"] if self._would_move(store, r)])
+        strays = [r for r in crossed["foreign"] if self._would_move(store, r)]
+        held = {**_ledgered_lineages(strays), **self._other_provider(store, strays)}
         for row in crossed["foreign"]:
             if row["id"] in held:
                 moving.add(row["id"])  # neither relabelled nor severed in place: it is a stray
@@ -246,6 +247,19 @@ class RepairPlan:
                 return False
             return self.legacy_main == "move" and self.routing_store is not None
         return row["key_profile"] in self.claimed
+
+    def _other_provider(self, store: Store, strays: list[dict[str, Any]]) -> dict[str, str]:
+        """Stray rows whose owning profile keeps its sessions under another storage provider, each with the reason it
+        stays put: a chat is exported in its own store's form, which the other store cannot take in."""
+        from persistence_assembly import _provider_for_home
+        here, held = _provider_for_home(store.home), {}
+        for row in strays:
+            there = _provider_for_home(self.by_profile[row["key_profile"]].home)
+            if there != here:
+                held[row["id"]] = (
+                    f"the {store.profile} profile stores its sessions with {here}, {row['key_profile']} with {there}; "
+                    "bring both to the same store with `hermes -p <profile> sessions migrate-store`, then rerun")
+        return held
 
     def _plan_foreign_row(self, store: Store, row: dict[str, Any], moving: set[str]) -> None:
         key_profile, sid = row["key_profile"], row["id"]

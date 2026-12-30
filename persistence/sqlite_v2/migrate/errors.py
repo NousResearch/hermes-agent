@@ -8,7 +8,7 @@ __all__ = ["REASONS", "MigrationFailed", "MigrationRefused"]
 # Every reason a migration or rollback is refused before it switches anything.
 REASONS = frozenset({
     "held", "wrong_provider", "not_legacy", "not_v2", "schema", "disk", "checks_failed", "no_store",
-    "unsupported", "no_backup", "backup_mismatch", "changed",
+    "unsupported", "no_backup", "backup_mismatch", "changed", "wal",
 })
 
 
@@ -24,4 +24,5 @@ class MigrationRefused(Exception):
 
 
 class MigrationFailed(Exception):
-    """A step failed after the backup: nothing was switched, and a rerun resumes from the last durable marker."""
+    """A step failed after the backup, and a rerun resumes from the last durable marker; or a rollback has switched and
+    the file now in use is not the one it checked."""

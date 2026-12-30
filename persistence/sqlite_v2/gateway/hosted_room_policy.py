@@ -20,7 +20,7 @@ from typing import Any, Callable
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
 from session_rules.hosted_rooms import MAX_LOG_LIMIT, compact_json
-from session_rules.hosted_tasks import seen_through, validate_task_input
+from session_rules.hosted_tasks import validate_task_input
 
 from .. import sql_registry
 from .._backend import SQLiteV2Store, register_repository, translated
@@ -164,7 +164,7 @@ _TASK_EVENTS = _q("task_events", "hot read", f"""SELECT {EVENT_COLUMNS} FROM hos
                          "event_id=?)")
 _LATEST_USER = _q("latest_user", "hot read", f"""SELECT {EVENT_COLUMNS} FROM hosted_room_events
     WHERE room_id=? AND kind='message.user' AND json_extract(payload_json, '$.thread_id')=?
-      AND seq>=? ORDER BY seq DESC LIMIT ? + 0""")
+    ORDER BY seq DESC LIMIT 1""")
 _COMPLETED = _q("completed", "maintenance",
                 "SELECT discussion_event_id FROM hosted_room_policy_threads WHERE room_id=? AND completed=1")
 _DROP_COMPLETED = _q("completed.drop", "maintenance",
@@ -306,7 +306,7 @@ def _apply_discussion_event(conn: HostedConnection, event: Mapping[str, Any], pa
     if task_id:
         conn.execute(_PUBLISH, (room_id, task_id, kind, execution_generation, seq))
     member_id = _text(payload, "member_id")
-    seen_through_seq = seen_through(str(kind), payload)
+    seen_through_seq = int(payload.get("seen_through_seq") or 0)
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(conn, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
@@ -526,8 +526,9 @@ class SQLiteV2HostedRoomPolicyRepository:
                 if source_event["kind"] != "message.user" or not thread_id:
                     raise PolicyProjectionError("admitted task source is not a user discussion")
                 # Supersession remains authoritative after the display projection compacts.
-                for later in conn.execute(_LATEST_USER, (room_id, thread_id, source_event_seq, capacity)):
-                    events[int(later["seq"])] = event_from_row(later)
+                latest = conn.execute(_LATEST_USER, (room_id, thread_id)).fetchone()
+                if latest is not None:
+                    events[int(latest["seq"])] = event_from_row(latest)
                 for event in published:
                     events[int(event["seq"])] = event
                 return _with_historical_rosters(conn, room_id, [events[seq] for seq in sorted(events)])

@@ -4,6 +4,7 @@ CLI entry runs in a subprocess through ``kill_wrapper``."""
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,14 @@ def test_failure_exits_1_and_names_the_resume(home):
     assert done.returncode == 1, done.stdout + done.stderr
     assert "injected failure" in done.stdout and "re-run the same command to resume" in done.stdout
     assert kw.provider(home) == "sqlite" and kw.invariant(home) == []
+
+
+def test_a_failure_inside_the_switch_says_the_store_does_not_open_yet(home):
+    """The store is replaced and the setting is not written: the message must not call the store in use complete."""
+    done = kw.run(home, {"kind": "raise", "target": "hermes_cli.sessions_migrate_store:write_provider"})
+    assert done.returncode == 1 and kw.store_kind(home / "state.db") == "v2" and kw.provider(home) == "sqlite"
+    assert "cannot open its sessions until then" in done.stdout and "complete" not in done.stdout, done.stdout
+    assert kw.run(home, {}).returncode == 0 and kw.provider(home) == "sqlite-v2"
 
 
 def test_failed_checks_exit_1(home):
@@ -82,6 +91,21 @@ def test_bad_rollback_mode_and_status_exit_codes(home):
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     shown = kw.run(home, {"argv": [*PLAIN, "--help"]})
     assert shown.returncode == 0 and "--rollback" in shown.stdout
+
+
+@pytest.mark.platforms("windows")
+def test_a_config_marked_read_only_is_refused_before_anything_is_written(home):
+    """Windows refuses to replace such a file, so the setting could not be written after the store has switched."""
+    config = home / "config.yaml"
+    config.write_text("model: x\n", encoding="utf-8")
+    config.chmod(stat.S_IREAD)
+    try:
+        done = kw.run(home, {})
+        assert done.returncode == 1 and "marked read-only" in done.stdout, done.stdout + done.stderr
+        _nothing_written(home)
+    finally:
+        config.chmod(stat.S_IREAD | stat.S_IWRITE)
+    assert kw.run(home, {}).returncode == 0
 
 
 def test_dispatcher_does_not_open_the_store_first(home, monkeypatch):

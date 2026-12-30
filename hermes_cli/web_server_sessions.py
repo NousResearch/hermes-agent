@@ -449,7 +449,7 @@ def _open_session_db_at_path(db_path: Path, *, read_only: bool):
             # an unowned store up once under its runtime lock, refuse by name when a gateway
             # owns it. Never destructive: additive DDL only, no repair from browse.
             try:
-                open_store_admin(db_path, read_only=False).reconcile_drift_for_browse()
+                open_store_admin(profile_scope(home=db_path.parent), read_only=False).reconcile_drift_for_browse()
             except DeclarativeDrift as drift:
                 _log.warning("session store at %s is behind SCHEMA_SQL: %s", db_path, drift)
                 raise HTTPException(status_code=503, detail=str(drift)) from drift

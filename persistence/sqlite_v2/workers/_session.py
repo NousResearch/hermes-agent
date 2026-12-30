@@ -758,9 +758,7 @@ def _history(holder: Any, conn: Any, sid: str, payload: Any) -> dict[str, Any]:
     request = ConversationRequest(view=view, include_lineage=payload["include_ancestors"],
                                   repair_alternation=payload["repair_alternation"],
                                   include_row_ids=payload["include_row_ids"])
-    # The model's own history: it stops at an overflow reset, which only the reads that show messages cross.
-    messages = _ReceiptStore(holder, conn).messages._conversation(SessionId(payload["target"]), request,
-                                                                  across_overflow=False)
+    messages = _ReceiptStore(holder, conn).messages.read_conversation(SessionId(payload["target"]), request)
     return {"messages": [message.as_openai_message() for message in messages]}
 
 
@@ -970,7 +968,6 @@ HANDLERS: dict[str, Handler] = {
     "compression.cooldown.clear": _cooldown_clear,
     "compression.fallback": _counter("compaction_fallback_streak"),
     "compression.ineffective": _counter("compaction_ineffective_count"),
-    "compression.count": _counter("compaction_count"),
     "compression.recovery": _counter("compaction_recovery_deadline"),
     "compression.watermark": _watermark, "compression.reopen": _reopen, "compression.boundary": _boundary,
     "compression.context": _context, "compression.lineage": _lineage_view, "compression.history": _history,

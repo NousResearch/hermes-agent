@@ -10,15 +10,18 @@ rolls forward from the recorded state.
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .._ddl import STAMPS
 from .._holder import JOURNAL_SIZE_LIMIT
 from . import _ledger
 from ._layout import V2_FILES, Layout
-from ._preflight import check_holders, check_v2_holders, is_v2, wal_empty
+from ._preflight import check_holders, check_v2_holders, connect_ro, is_v2, wal_empty
 from .errors import MigrationRefused
 
 __all__ = [
@@ -89,8 +92,8 @@ def _drop_staged_sidecars(layout: Layout) -> None:
 def _preconditions(layout: Layout, checks: Optional[dict[str, Any]], source: dict[str, Any],
                    identity_of: Callable[[Path], dict[str, Any]]) -> dict[str, str]:
     """Refuse unless the checks passed on these exact staged files, the live store is unchanged since the backup,
-    nothing holds either side, every WAL is empty and neither sibling name is taken in the home. Returns the fresh
-    staged fingerprint."""
+    nothing holds either side and every WAL is empty; sets sqlite-v2's leftover siblings aside. Returns the fresh staged
+    fingerprint."""
     if not checks or not checks.get("all_pass"):
         raise MigrationRefused("checks_failed", "the post-migration checks did not pass (CHECKS.json); not switching")
     staged = {name: layout.staged(name) for name in V2_FILES}
@@ -109,10 +112,49 @@ def _preconditions(layout: Layout, checks: Optional[dict[str, Any]], source: dic
     for path in (layout.state_db, *staged.values()):
         if not wal_empty(path):
             raise MigrationRefused("held", f"{path}-wal is not empty; nothing was switched")
-    taken = [name for name in SIBLINGS if layout.live(name).exists()]
-    if taken:
-        raise MigrationRefused("changed", f"{', '.join(taken)} already exist in {layout.home}; nothing was switched")
+    _set_leftovers_aside(layout)
     return fresh
+
+
+def _stamp(path: Path) -> Optional[int]:
+    """The file's application_id, asked through SQLite: a young sqlite-v2 file can hold it only in its WAL."""
+    try:
+        with closing(connect_ro(path)) as conn:
+            return conn.execute("PRAGMA application_id").fetchone()[0]
+    except sqlite3.DatabaseError:
+        return None
+
+
+def _set_leftovers_aside(layout: Layout) -> None:
+    """Beside a legacy store the sibling names are leftovers of an earlier sqlite-v2 store (an import put an older backup
+    over it); they are kept, out of the way of the new files. A file that is not sqlite-v2's own is refused."""
+    taken = [name for name in SIBLINGS if layout.live(name).exists()]
+    if not taken:
+        return
+    if any(_stamp(layout.live(name)) != STAMPS[name].application_id for name in taken):
+        raise MigrationRefused("changed", f"{', '.join(taken)} already exist in {layout.home}; nothing was switched")
+    check_holders([layout.live(name) for name in taken])
+    at = time.time()
+    while layout.retired_dir(at).exists():  # named by the second: never into another rollback's folder
+        at += 1
+    aside = layout.retired_dir(at)
+    aside.mkdir(parents=True)
+    for name in taken:
+        for suffix in ("", *SIDECARS):
+            path = Path(f"{layout.live(name)}{suffix}")
+            if path.exists():
+                os.replace(path, aside / path.name)
+    _ledger.fsync_directory(layout.home)
+
+
+def _link_or_copy(path: Path, dst: Path) -> None:
+    """Keep ``path`` under ``dst`` too: a hard link, else a synced copy (no ``os.link`` on Termux; exFAT and some SMB
+    shares refuse links)."""
+    try:
+        os.link(path, dst)
+    except (OSError, AttributeError):
+        shutil.copy2(path, dst)
+        _ledger.fsync_file(dst)
 
 
 def forward(layout: Layout, *, checks: Optional[dict[str, Any]], source: dict[str, Any],
@@ -135,7 +177,7 @@ def forward(layout: Layout, *, checks: Optional[dict[str, Any]], source: dict[st
         if link.exists() and not os.path.samefile(link, layout.state_db):
             link.unlink()
         if not link.exists():
-            os.link(layout.state_db, link)
+            _link_or_copy(layout.state_db, link)
         _ledger.fsync_directory(layout.legacy)
         record = _write(layout, "linked", record)
         _point("P7:linked")
@@ -200,7 +242,7 @@ def reverse(layout: Layout, ledger: Path, record: dict[str, Any], *, staging: Pa
         if link.exists() and not os.path.samefile(link, layout.state_db):
             link.unlink()
         if not link.exists():
-            os.link(layout.state_db, link)
+            _link_or_copy(layout.state_db, link)
         _move_sidecars(layout.state_db, retired)
         _ledger.fsync_directory(retired)
         record = {**record, "state": "linked"}

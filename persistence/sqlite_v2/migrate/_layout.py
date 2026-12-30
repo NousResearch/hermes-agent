@@ -75,8 +75,8 @@ class Layout:
 
     @property
     def source_copy(self) -> Path:
-        """The private copy of the backup that main's open-time schema additions bring up to date, made only when
-        the source lacks a declared table or column; the migration then reads it instead of the backup."""
+        """The private copy of the backup that ``_preflight.normalise`` brings up to date, made only when the source
+        needs it (``_engine._normalised_copy``); the migration then reads it instead of the backup."""
         return self.work / "source" / "state.db"
 
     def backup_dir(self, at: float) -> Path:

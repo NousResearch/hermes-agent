@@ -108,11 +108,13 @@ def step_segments(ctx: Ctx) -> dict[str, int]:
                   AND {_chain_child('k')})""")
     c.execute("UPDATE w.seg SET sess = seg_id, ord = 0, tip = 1")
     p = "k.parent_session_id"
-    # A delegate marker is a delegation before anything else; a parent link with no marker is a continuation.
+    # A marker naming the parent decides first. A compression copied its chat's config to the next session, so a marker
+    # naming another session under a compressed parent is inherited, and the link is a continuation.
     c.execute(f"""UPDATE w.seg SET link_kind = (SELECT CASE
                     WHEN {_jx('k.model_config', '$._delegate_from')} = {p} THEN 'delegation'
                     WHEN {_jx('k.model_config', '$._branched_from')} = {p} THEN 'branch'
                     WHEN {_jx('k.model_config', '$._reset_from')} = {p} THEN 'reset'
+                    WHEN (SELECT end_reason FROM old.sessions WHERE id = {p}) = 'compression' THEN 'continuation'
                     WHEN {_jx('k.model_config', '$._delegate_from')} IS NOT NULL THEN 'delegation'
                     WHEN {_branch_child('k')} THEN 'branch'
                     WHEN {_reset_child('k')} THEN 'reset'

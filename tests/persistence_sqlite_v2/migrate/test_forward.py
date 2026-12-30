@@ -230,14 +230,16 @@ def test_the_first_branch_message_reads_back_after_the_remap(forked):
     assert entries[1]["lin-branch"] == entries[0]["lin-branch"]
 
 
-def test_a_store_holding_an_uncarried_family_is_refused_before_anything_is_written(tmp_path):
+def test_a_store_holding_an_uncarried_family_is_refused_before_anything_is_written(tmp_path, monkeypatch):
     from persistence.sqlite_v2.migrate import _stage
+    from persistence.sqlite_v2.migrate._fwd_families import UNSUPPORTED_KEY_FAMILIES
 
+    monkeypatch.setitem(UNSUPPORTED_KEY_FAMILIES, "gateway.test_family.v1.", "test_family")
     home = conftest.legacy_home(tmp_path)
     with closing(sqlite3.connect(home / "state.db")) as conn:
-        conn.execute("INSERT INTO state_meta(key, value) VALUES ('gateway.deferred_pick.v1.x', '{}')")
+        conn.execute("INSERT INTO state_meta(key, value) VALUES ('gateway.test_family.v1.x', '{}')")
         conn.commit()
-    assert _stage.unsupported(Path(home / "state.db")) == ["deferred_pick"]
+    assert _stage.unsupported(Path(home / "state.db")) == ["test_family"]
 
 
 def test_the_projections_are_built_by_p4_alone(tmp_path, monkeypatch):
@@ -378,3 +380,29 @@ def test_prune_rewrite_with_equal_api_content_migrates_without_ordinal_collision
         api = Api(legacy_db, layout.staged("state.db"), stack)
         rows = api.v2.messages.read_transcript(SessionId("s1"), TranscriptRead(view=TranscriptView.ACTIVE))
     assert len(rows) == 1 and rows[0].content == "pruned body" and rows[0].api_content == "pruned body"
+
+
+@pytest.mark.parametrize(("marker", "kind"), [("_branched_from", "branch"), ("_delegate_from", "delegation")])
+def test_a_compressed_branch_or_worker_stays_one_conversation(tmp_path, marker, kind):
+    """A compression copied the chat's marker to the next session; it names the chat's origin, not that parent."""
+    home = conftest.legacy_home(tmp_path)
+    config = json.dumps({marker: "cb-a"})
+    with closing(sqlite3.connect(home / "state.db")) as conn:
+        conn.executemany("INSERT INTO sessions(id, source, started_at, parent_session_id, model_config, ended_at,"
+                         " end_reason) VALUES (?, 'cli', ?, ?, ?, ?, ?)",
+                         [("cb-a", 1.0, None, None, None, None), ("cb-b", 2.0, "cb-a", config, 3.0, "compression"),
+                          ("cb-c", 3.0, "cb-b", config, 4.0, "compression"), ("cb-d", 4.0, "cb-c", config, None, None)])
+        conn.executemany("INSERT INTO messages(session_id, role, content, timestamp) VALUES (?, 'user', ?, ?)",
+                         [(sid, f"question in {sid}", at) for sid, at in (("cb-b", 2.0), ("cb-c", 3.0), ("cb-d", 4.0))])
+        conn.commit()
+    backup, layout = conftest.stage(home)
+    links = _rows(layout.staged("state.db"), "SELECT session_id, kind, from_session_id FROM links"
+                                             " WHERE session_id LIKE 'cb-%' ORDER BY 1")
+    assert [tuple(row) for row in links] == [("cb-b", kind, "cb-a"), ("cb-c", "continuation", "cb-b"),
+                                             ("cb-d", "continuation", "cb-c")]
+    with ExitStack() as stack:
+        api = Api(backup, layout.staged("state.db"), stack)
+        whole = TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True)
+        old, new = ([row.content for row in side.messages.read_transcript(SessionId("cb-d"), whole)]
+                    for side in (api.legacy, api.v2))
+    assert new == old == ["question in cb-b", "question in cb-c", "question in cb-d"]

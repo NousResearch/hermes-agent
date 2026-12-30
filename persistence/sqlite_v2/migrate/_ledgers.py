@@ -13,8 +13,9 @@ reads its fact from a typed home. The typed homes:
 - ``gateway.mutation.v1.<fingerprint>``: a ``mutation`` receipt at the same key (digest, canonical result).
 - ``gateway.local_policy.v1:<owner>``: a ``create`` receipt at ``create:<owner>``, the text verbatim.
 - ``gateway.retired_session.v1.<id>``: a ``retired_session`` receipt at ``retired_session:<id>``.
-- ``gateway.api.binding.v1.<id>`` and ``gateway.api.conversation.v1.<key>``: the provider's ``bind:<id>`` and
-  ``declared_key:<key>`` receipts, rendered back by the reverse (a legacy store holding them is not migrated forward).
+- ``gateway.api.conversation.v1.<key>``: the provider's ``declared_key:<key>`` receipt.
+- ``KEPT_RECEIPTS``: families whose value is the receipt's ``result_json`` as it is (API bindings, queued replacements,
+  deferred picks, retired media and spillover files); a retired worker's too, unless the provider wrote the tombstone.
 
 ``gateway.local_legacy.v1:*``, ``gateway.history_control.v1.*`` and ``gateway.retired_route.v1.*`` are read from
 ``state_meta`` by the provider and stay there verbatim.
@@ -27,12 +28,15 @@ from typing import Any, Iterable, Iterator, Optional
 
 from persistence.core.canonical import canonical_dumps
 from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX, API_DECLARED_PREFIX
+from persistence.sqlite.authority._runtime import REPLACEMENT_PREFIX
+from persistence.sqlite.authority._runtime_picks import DEFERRED_PICK_PREFIX
+from persistence.sqlite.conversation._store.media import PREFIX as MEDIA_PREFIX, SPILLOVER_PREFIX
 from persistence.sqlite.conversation._store.terminal import (
-    ADMISSION_PREFIX, IDENTITY_PREFIX, RESULT_PREFIX, identity_key)
+    ADMISSION_PREFIX, IDENTITY_PREFIX, RESULT_PREFIX, WORKER_PREFIX, identity_key)
 
 __all__ = [
     "ADMISSION_PREFIX", "API_BINDING_PREFIX", "API_DECLARED_PREFIX", "BIND_KEY", "CARRIED_KINDS", "CARRIED_PREFIXES",
-    "CREATE_KEY", "DECLARED_KEY", "IDENTITY_PREFIX", "LOCAL_POLICY_PREFIX", "MUTATION_PREFIX",
+    "CREATE_KEY", "DECLARED_KEY", "IDENTITY_PREFIX", "KEPT_RECEIPTS", "LOCAL_POLICY_PREFIX", "MUTATION_PREFIX",
     "RESULT_PREFIX", "RETIRED_KEY", "RETIRED_PREFIX", "TOMBSTONE_KEY", "decoded", "identity_entry", "legacy_entries",
     "local_receipt", "mutation_receipt", "mutation_value", "retired_receipt", "tombstone", "tombstone_record",
 ]
@@ -49,7 +53,15 @@ RETIRED_KEY = "retired_session:"
 BIND_KEY = "bind:"
 DECLARED_KEY = "declared_key:"
 # The receipt kinds :func:`legacy_entries` renders back to a legacy key.
-CARRIED_KINDS = ("turn_tombstone", "mutation", "create", "retired_session", "bind", "declared_key")
+CARRIED_KINDS = ("turn_tombstone", "mutation", "create", "retired_session", "bind", "declared_key", "replacement",
+                 "deferred_pick", "retired_media", "retired_spillover", "run_tombstone")
+#: legacy key prefix -> (receipt key prefix, kind) of the families kept value for value.
+KEPT_RECEIPTS = {
+    API_BINDING_PREFIX: (BIND_KEY, "bind"), REPLACEMENT_PREFIX: ("replacement:", "replacement"),
+    DEFERRED_PICK_PREFIX: ("deferred_pick:", "deferred_pick"), MEDIA_PREFIX: ("retired_media:", "retired_media"),
+    SPILLOVER_PREFIX: ("retired_spillover:", "retired_spillover"), WORKER_PREFIX: ("run_tombstone:", "run_tombstone"),
+}
+_KEPT_KINDS = {kind: (receipt, legacy) for legacy, (receipt, kind) in KEPT_RECEIPTS.items()}
 _TOMBSTONE_FIELDS = ("admission_id", "request_id", "principal_id", "target_session_id")
 
 
@@ -125,6 +137,18 @@ def retired_receipt(value: Optional[str]) -> Optional[dict[str, Any]]:
     return fence if isinstance(fence, dict) else None
 
 
+def _retired_worker(row: Any, text: str) -> str:
+    """The legacy value of a ``run_tombstone`` receipt: its own text when it came from there, else the provider's record
+    under the legacy names (sqlite-v2 keeps no owner epoch, and nothing reads one from a retired worker)."""
+    record = json.loads(text)
+    if "execution_id" in record:
+        return text
+    return json.dumps({"execution_id": record["id"], "session_id": row["session_id"], "owner_epoch": 0,
+                       "adoption_digest": row["digest"],
+                       **{k: record.get(k) for k in ("kind", "generation", "status", "last_sequence", "retired_at")},
+                       "receipts": [{**r, "result_json": None} for r in record.get("receipts") or ()]})
+
+
 # ── sqlite-v2 rendered back ──
 
 
@@ -157,8 +181,9 @@ def legacy_entries(receipts: Iterable[Any], skip: frozenset[str] = frozenset()) 
             rendered = text if text is not None else json.dumps(
                 {"retired_at": row["created_at"], **({"expires": True} if row["expiring"] else {})})
             out.append((RETIRED_PREFIX + key[len(RETIRED_KEY):], rendered))
-        elif kind == "bind" and key.startswith(BIND_KEY) and text is not None:
-            out.append((API_BINDING_PREFIX + key[len(BIND_KEY):], text))
+        elif kind in _KEPT_KINDS and text is not None:
+            receipt, legacy = _KEPT_KINDS[kind]
+            out.append((legacy + key[len(receipt):], _retired_worker(row, text) if kind == "run_tombstone" else text))
         elif kind == "declared_key" and key.startswith(DECLARED_KEY) and row["session_id"] is not None:
             out.append((API_DECLARED_PREFIX + key[len(DECLARED_KEY):], row["session_id"]))
         yield from (entry for entry in out if entry[0] not in skip)

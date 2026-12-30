@@ -30,15 +30,7 @@ _USAGE_COLUMNS = ("session_id", "entry", "at", "model", "billing_provider", "bil
                   "cost_status", "cost_source", "pricing_version")
 
 # Key families whose typed home this migrator does not build: a store holding any is refused.
-UNSUPPORTED_KEY_FAMILIES = {
-    "gateway.terminal_worker.v1.": "terminal_receipts",
-    "gateway.api.binding.v1.": "api_binding",
-    "gateway.api.conversation.v1.": "api_conversation",
-    "gateway.deferred_pick.v1.": "deferred_pick",
-    "gateway.queued_replacement.v1.": "queued_replacement",
-    "gateway.media.retired.v1.": "media_retired",
-    "gateway.spillover.retired.v1.": "spillover_retired",
-}
+UNSUPPORTED_KEY_FAMILIES: dict[str, str] = {}
 # Legacy index bookkeeping and finished cursors sqlite-v2 derives or no longer needs.
 _DROPPED = frozenset({"message_uid_backfill_id", "legacy_refusal_repair_session_cursor",
                       "legacy_refusal_repair_scanned", "legacy_refusal_repair_pending"})

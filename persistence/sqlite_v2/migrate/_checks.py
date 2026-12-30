@@ -3,9 +3,11 @@
 ``run_checks(backup, staged)`` compares the legacy backup with the staged sqlite-v2 files; ``run_reverse_checks(v2_dir,
 legacy)`` compares a sqlite-v2 store with the legacy file a reverse migration wrote from it. Both are read-only and
 independent of the migrator's ``work.db``: each side is what its own provider presents through its repositories (the
-contract), plus plain SQL over the files for set facts, so a check never trusts the mapping it checks. Every check
-returns pass, counts and up to five examples; a check that raises fails with the error as its example. The checks
-hold one session's rows at a time.
+contract), plus plain SQL over the files for set facts. Four checks share a helper with the migration, so they cannot
+find a mistake in it: M6 (``_reverse.attribution``), M7 (``_fwd_plan.DISPLAY_CELLS``), M15 (``_ledgers``) and M16
+(``_fwd_rows``). On a store of more than ``_TRANSCRIPT_SAMPLE`` sessions M4, M7, M9 and M1's counts per session read the
+sessions ``_sample`` picks; M10 searches sampled words on every store. Every check returns pass, counts and up to five
+examples; a check that raises fails with the error as its example. The checks hold one session's rows at a time.
 
 Named differences (fields a migration recomputes, never compared): the row id and session id of a stored row (its
 place: a folded segment's rows live in their session), the session counters the provider derives (N7
@@ -34,7 +36,7 @@ from ..ddl.state import (
 from ..admin import _integrity
 from ..authority._subagents import OWED_IN_RECORD, record_columns
 from . import _ledgers as lg
-from ._check_sides import Api, LegacySide, V2Side, connect_ro
+from ._check_sides import Api, LegacySide, V2Side, connect_ro, with_seen
 from ._reverse import ATTRIBUTION_COLUMNS, attribution
 
 __all__ = ["CHECK_NAMES", "run_checks", "run_reverse_checks"]
@@ -75,7 +77,9 @@ _TYPED_KEYS = frozenset({"store_instance_id", "store_created_at_utc", "db_file_g
                          "message_uid_backfill_id", "legacy_refusal_repair_session_cursor",
                          "legacy_refusal_repair_scanned", "legacy_refusal_repair_pending"})
 _TYPED_PREFIXES = ("prompt_refresh.epoch:", "gateway.viewer_close.v1:", "fts_", *lg.CARRIED_PREFIXES,
-                   lg.API_BINDING_PREFIX, lg.API_DECLARED_PREFIX)
+                   *lg.KEPT_RECEIPTS, lg.API_DECLARED_PREFIX)
+# Keys a fresh legacy store writes itself: a store made on sqlite-v2 has none of them to give back.
+_SEEDED_KEYS = frozenset({"message_uid_backfill", "legacy_refusal_repair", "sessions_list_revision"})
 
 
 class _Sides:
@@ -93,6 +97,13 @@ def _result(name: str, fn: Callable[[], Result]) -> dict[str, Any]:
     return {"name": name, "pass": bool(ok), "counts": counts, "examples": list(examples)[:_EXAMPLES]}
 
 
+def _unset(key: str, old: Any, new: Any) -> bool:
+    """Named difference: a cell a release before March 2026 (or an import) left NULL beside token counts reads back as
+    its empty value; the model is the name main's own usage upkeep gave the row."""
+    return old is None and new == {"estimated_cost_usd": 0.0, "billing_provider": "", "billing_base_url": "",
+                                   "billing_mode": "", "model": "unknown"}.get(key, old)
+
+
 def _close(a: Any, b: Any) -> bool:
     if a is None or b is None:
         return a is b
@@ -103,8 +114,9 @@ def _close(a: Any, b: Any) -> bool:
 
 
 def c0_v2(backup: Path, staged: Path) -> Result:
-    """The backup still hashes to its manifest (the one quick_check ran when it was taken); per staged file the stamp
-    of ``_ddl.STAMPS``, WAL, and the declared schema whole; on state.db, every prefix's prompt and tools body held."""
+    """The backup still hashes to its manifest (over 128 MiB only its size is compared; the hash and the one quick_check
+    were taken with it); per staged file the stamp of ``_ddl.STAMPS``, WAL, and the declared schema whole; on state.db,
+    every prefix's prompt and tools body held."""
     faults: list[str] = []
     manifest = Path(backup).parent / "MANIFEST.json"
     if manifest.exists():
@@ -147,7 +159,8 @@ def _prefix_bodies(conn: Any) -> list[str]:
 
 
 def c0_legacy(legacy: Path) -> Result:
-    """The legacy file: quick_check, foreign_key_check empty, the schema version this Hermes writes, WAL."""
+    """The legacy file: quick_check, foreign_key_check empty, the schema version this Hermes writes, and a journal mode
+    main's open leaves a store in (rollback journal where it avoids WAL)."""
     from persistence.sqlite._schema_ddl import SCHEMA_VERSION
 
     faults: list[str] = []
@@ -160,7 +173,7 @@ def c0_legacy(legacy: Path) -> Result:
         version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
         if version != SCHEMA_VERSION:
             faults.append(f"schema_version:{version}")
-        if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+        if conn.execute("PRAGMA journal_mode").fetchone()[0] not in ("wal", "delete"):
             faults.append("journal_mode")
     return not faults, {"faults": len(faults)}, faults
 
@@ -172,8 +185,10 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=repr, ensure_ascii=False)
 
 
-def _cells(row: Any) -> str:
+def _cells(row: Any, announced: Any = frozenset()) -> str:
     wire = row.as_wire_row()
+    if "display_metadata" in wire:
+        wire["display_metadata"] = with_seen(wire["display_metadata"], int(row.id), announced)
     return _canonical({k: v for k, v in wire.items() if k not in _ROW_PLACE})
 
 
@@ -216,8 +231,9 @@ class _Walk:
         self.rows[1] += len(new)
         if len(old) != len(new):
             self.bad["M1"].append(f"{session_id}:rows:{len(old)}!={len(new)}")
+        announced = s.v2.announced(session_id)
         for a, b in zip(old, new):
-            if _cells(a) != _cells(b):
+            if _cells(a) != _cells(b, announced):
                 self.bad["M4"].append(f"{session_id}:{a.message_uid}")
             fa, fb = _flags(a), _flags(b)
             if fa != fb and not (a.message_uid in self.x_uids and fb == (0, 0)):
@@ -231,10 +247,10 @@ class _Walk:
             self.bad["M8"].append(f"{sid}:missing:{old is None}/{new is None}")
             return
         for key in _USAGE_FIELDS:
-            if getattr(old, key) != getattr(new, key):
+            if getattr(old, key) != getattr(new, key) and not _unset(key, getattr(old, key), getattr(new, key)):
                 self.bad["M6"].append(f"{sid}:{key}")
         for key in _COST_FIELDS:
-            if not _close(getattr(old, key), getattr(new, key)):
+            if not _close(getattr(old, key), getattr(new, key)) and not _unset(key, getattr(old, key), getattr(new, key)):
                 self.bad["M6"].append(f"{sid}:{key}")
         for key in ("parent_session_id", "lineage_kind", "end_reason", "started_at", "ended_at"):
             if getattr(old, key) != getattr(new, key):
@@ -244,7 +260,7 @@ class _Walk:
                 self.bad["M8"].append(f"{sid}:tip")
         a, b = old.as_session_row(), new.as_session_row()
         for key in sorted(set(a) | set(b)):
-            if key not in _SESSION_NAMED and a.get(key) != b.get(key):
+            if key not in _SESSION_NAMED and a.get(key) != b.get(key) and not _unset(key, a.get(key), b.get(key)):
                 self.bad["M13"].append(f"{sid}:{key}")
 
     def results(self, s: _Sides) -> dict[str, Callable[[], Result]]:
@@ -708,7 +724,8 @@ def m14_state_meta(s: _Sides) -> Result:
         if _typed(key) or value is None:
             continue
         verbatim += 1
-        if door.get(key) != value:
+        held = door.get(key)
+        if held != value and not (held is None and key in _SEEDED_KEYS):
             bad.append(f"value:{key}")
     for (key,) in s.v2.table("SELECT key FROM state_meta"):
         if key not in keys:
@@ -774,7 +791,7 @@ def m15_ledgers(s: _Sides) -> Result:
     """The authority ledgers: each live admission as its turn (columns, the session of its target segment, its result
     inline or by sha); each typed tombstone as its receipt (columns, the legacy value kept, its result); each implied
     identity, mutation and creation receipt in its typed home, any other value of those families verbatim; each
-    delegation column for column."""
+    delegation by 12 of its 20 columns (not its owner, its delivery claim and time, or its origin session ids)."""
     bad: list[str] = []
     counts = {"turns": 0, "tombstones": 0, "receipts": 0, "delegations": 0}
     meta = {r[0]: r[1] for r in s.legacy.table("SELECT key, value FROM state_meta WHERE key LIKE 'gateway.%'")}
@@ -850,11 +867,12 @@ def m15_ledgers(s: _Sides) -> Result:
         counts["receipts"] += 1
         if not typed:
             bad.append(f"ledger:{key}")
-    # API bindings exist only on the sqlite-v2 side's own writes: each renders back to its legacy key.
-    for key, value in lg.legacy_entries([r for r in receipts.values() if r["kind"] in ("bind", "declared_key")]):
-        counts["receipts"] += 1
-        if meta.get(key) != value:
-            bad.append(f"ledger:{key}")
+    # The families kept value for value: the same keys and values on both sides.
+    kept = {kind for _receipt, kind in lg.KEPT_RECEIPTS.values()} | {"declared_key"}
+    held = dict(lg.legacy_entries([r for r in receipts.values() if r["kind"] in kept]))
+    old = {k: v for k, v in meta.items() if k.startswith((*lg.KEPT_RECEIPTS, lg.API_DECLARED_PREFIX)) and v is not None}
+    counts["receipts"] += len(old)
+    bad += [f"ledger:{key}" for key in sorted(set(held) | set(old)) if held.get(key) != old.get(key)]
     if s.legacy.has_table("async_delegations"):
         old = sorted(tuple(r) for r in s.legacy.table(
             "SELECT delegation_id, parent_session_id, origin_session, state, delivery_state, delivery_attempts,"

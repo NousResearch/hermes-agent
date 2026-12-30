@@ -10,13 +10,13 @@ and claim each row guarded on its previous owner stamp.
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any, Optional
 
 from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER, OBLIGATION_MAX_ATTEMPTS, OBLIGATION_MAX_ROWS, OBLIGATION_RECONNECTED_MARKER,
     OBLIGATION_RETENTION_SECONDS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, FailedObligationRow, OwnerStamp,
-    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error, is_peer_wait,
+    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error,
 )
 
 from .. import sql_registry
@@ -123,8 +123,10 @@ _OWNERS = sql_registry.declare(
 )
 _PENDING_SESSIONS = sql_registry.declare(
     "obligations.pending_sessions", "maintenance",
-    """SELECT session_key, created_at, last_error FROM deliveries
+    """SELECT DISTINCT session_key FROM deliveries
        WHERE platform IS NOT NULL AND state IN ('pending', 'sending', 'failed')""",
+    reason="the distinct session keys of the undelivered obligation rows: " + _BOUNDED,
+    expect="deliveries_obligations",
 )
 
 
@@ -232,14 +234,12 @@ class DeliveryObligationVerbs:
             return ()                                 # every row belongs to a live gateway: nothing to read or claim
 
         def actionable(row: Sequence[Any]) -> bool:
-            """Whether the sweep would write ``row``: a dead owner's row it abandons, or one it may send on or adopt."""
-            platform, state, attempts, created_at, owner_pid, owner_started_at, adapter_profile, last_error = (
-                row[2], row[6], row[7], row[8], row[9], row[10], row[11], row[12])
+            """Whether the sweep would write ``row``: a dead owner's row it abandons, or one it may send on."""
+            platform, attempts, created_at, owner_pid, owner_started_at, adapter_profile = (
+                row[2], row[7], row[8], row[9], row[10], row[11])
             if RecordedOwner(pid=owner_pid, started_at=owner_started_at) not in dead_owners:
                 return False
             if attempts >= OBLIGATION_MAX_ATTEMPTS or (at - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
-                return True
-            if state == "failed" and is_peer_wait(last_error):
                 return True
             return not ((deliverable_platforms is not None and platform not in deliverable_platforms)
                         or (deliverable_targets is not None and (platform, adapter_profile) not in deliverable_targets))
@@ -259,22 +259,18 @@ class DeliveryObligationVerbs:
                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (at - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(_ABANDON, (at, oid))
                     continue
-                peer_wait = state == "failed" and is_peer_wait(last_error)
-                if not peer_wait and (
-                        (deliverable_platforms is not None and platform not in deliverable_platforms)
+                if ((deliverable_platforms is not None and platform not in deliverable_platforms)
                         or (deliverable_targets is not None
                             and (platform, adapter_profile) not in deliverable_targets)):
                     continue  # no adapter this boot: claiming would spend an attempt on a no-op
                 flood_row = state == "failed" and is_flood_error(last_error)
-                not_before = flood_not_before(updated_at, last_error) if flood_row else None
-                if peer_wait or (not_before is not None and at < not_before):
-                    # Still inside the platform's wait or waiting for peer: adopt without spending an attempt.
+                if flood_row and at < flood_not_before(updated_at, last_error):
+                    # Still inside the platform's wait: adopt the dead owner's row without spending an attempt.
                     if conn.execute(_ADOPT, (pid, started, oid, owner_pid)).rowcount:
                         claimed.append(ClaimedObligation(
                             obligation_id=oid, session_key=session_key, platform=platform, chat_id=chat_id,
                             thread_id=thread_id, content=content, profile=adapter_profile or "default",
-                            attempts=attempts, adopted=True, not_before=not_before,
-                            held_since=created_at if peer_wait else None))
+                            attempts=attempts, adopted=True, not_before=flood_not_before(updated_at, last_error)))
                     continue
                 # Every claim starts a send, so the row leaves 'pending'/'failed' for 'sending' in the same CAS; a
                 # claimed flood row also drops its stale refusal.
@@ -313,7 +309,7 @@ class DeliveryObligationVerbs:
                     continue
                 if (updated_at, last_error, attempts) != (item.updated_at, item.last_error, item.attempts):
                     continue  # changed since the candidate read
-                if item.drop or attempts >= OBLIGATION_MAX_ATTEMPTS or (at - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
+                if attempts >= OBLIGATION_MAX_ATTEMPTS or (at - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(_ABANDON_OWNED, (at, oid, owner_pid, owner_started_at))
                     continue
                 if at < item.not_before:
@@ -346,18 +342,15 @@ class DeliveryObligationVerbs:
             return ()
         expected_profile = _expected_profile(profile)
         rows = self._obligation_read(lambda conn: conn.execute(_FAILED_ON, (platform,)).fetchall())
-        return tuple(RetryCandidate(obligation_id=oid, updated_at=updated_at, last_error=last_error, attempts=attempts,
-                                    session_key=session_key, chat_id=chat_id, created_at=created_at)
-                     for (oid, session_key, _platform, chat_id, _thread, _content, attempts, created_at, owner_pid,
+        return tuple(RetryCandidate(obligation_id=oid, updated_at=updated_at, last_error=last_error, attempts=attempts)
+                     for (oid, _key, _platform, _chat, _thread, _content, attempts, _created, owner_pid,
                           owner_started_at, last_error, adapter_profile, updated_at, _routing) in rows
                      if adapter_profile == expected_profile and owner_pid == owner.pid
                      and owner_started_at == owner.started_at)
 
-    def list_pending_obligation_sessions(self, *, turn_starts: Optional[Mapping[str, float]] = None) -> frozenset[str]:
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
         """The distinct session keys with an obligation ``pending``, ``attempting`` or ``failed``; the obligation rows
         live in ``deliveries``, which every v2 store holds. The probe keeps the handle's own lock wait, not the
         ledgers'."""
         rows = read(self._store, lambda conn: conn.execute(_PENDING_SESSIONS).fetchall())
-        starts = turn_starts or {}
-        return frozenset(key for key, created_at, last_error in rows
-                         if not (is_peer_wait(last_error) and created_at < starts.get(key, 0.0)))
+        return frozenset(key for (key,) in rows)

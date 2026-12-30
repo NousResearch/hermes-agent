@@ -85,3 +85,18 @@ def test_switch_refuses_when_a_sibling_name_is_taken(home):
     assert "(changed)" in done.stdout and "payloads.db" in done.stdout
     assert kw.provider(home) == "sqlite" and kw.store_kind(home / "state.db") == "legacy"
     assert (home / "payloads.db").read_bytes() == b"someone else's file"
+
+
+def test_leftovers_of_an_earlier_sqlite_v2_store_do_not_block_a_migration(home, tmp_path):
+    """An import of an older backup puts the legacy store back and leaves the sqlite-v2 siblings beside it."""
+    legacy = (home / "state.db").read_bytes()
+    assert kw.run(home, {}).returncode == 0
+    old = (home / "payloads.db").read_bytes()
+    (home / "state.db").write_bytes(legacy)
+    kw.write_config(home, "sqlite")
+    import shutil
+    shutil.rmtree(Layout(home).work)
+    done = kw.run(home, {})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert kw.provider(home) == "sqlite-v2" and kw.store_kind(home / "state.db") == "v2"
+    assert old in [p.read_bytes() for p in home.glob("state.db.v2-retired-*/payloads.db")]

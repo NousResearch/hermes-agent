@@ -398,6 +398,23 @@ class TestCreateProfile:
         assert not (profile_dir / "backend_migration").exists()
         assert (profile_dir / "config.yaml").exists()
 
+    def test_clone_all_does_not_carry_the_sources_kept_store_backups(self, profile_env):
+        """``hermes sessions migrate-store`` keeps the old store beside state.db: it is the source's history too."""
+        from persistence.sqlite_v2.migrate._layout import Layout
+
+        default_home = profile_env / ".hermes"
+        (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
+        layout = Layout(default_home)
+        for folder in (layout.backup_dir(0.0), layout.work, layout.rollback, layout.retired_dir(0.0)):
+            folder.mkdir()
+            (folder / "state.db").write_bytes(b"old chats")
+        layout.rollback_staging.write_bytes(b"old chats")
+
+        profile_dir = create_profile("coder", clone_all=True, no_alias=True)
+
+        assert (profile_dir / "config.yaml").exists()
+        assert [p for p in profile_dir.rglob("*") if p.is_file() and p.read_bytes() == b"old chats"] == []
+
     def test_clone_all_does_not_inherit_the_source_screen_or_browser_process_artifacts(self, profile_env):
         """A clone keeps browser data, never the source's screen or Chromium runtime files."""
         default_home = profile_env / ".hermes"

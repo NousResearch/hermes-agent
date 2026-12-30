@@ -16,7 +16,7 @@ from persistence.sqlite_v2.authority._admissions_rows import physical_target, ru
 from persistence.sqlite_v2.ddl.state import receipt_typed
 from persistence import AuthorityRefusal
 from persistence.core.errors import FenceStale, UnknownExecution
-from tests.persistence_sqlite_v2.test_admissions_v2 import (
+from tests.persistence_sqlite_v2.test_admissions_v2 import (  # noqa: F401  (fixtures)
     _clean_registry, adm, admit, backend, counted, epoch, home, raw, retire, run, session, store,
 )
 

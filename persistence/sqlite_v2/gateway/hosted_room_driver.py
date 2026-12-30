@@ -180,35 +180,6 @@ _CHANGE_ROWS = _q("change_rows", "user read", f"""SELECT r.room_id, r.next_seq, 
                          "order of the task tuples); the unary + keeps the status index, so the sort is of the shown "
                          "tasks and no walk of the room's retained ones through the primary key",
                   expect="SCAN r")
-_CHANGE_ROWS_ONE = _q("change_rows.one", "user read", f"""SELECT r.room_id, r.next_seq, r.revision,
-    t.task_id, t.status, t.execution_generation, t.cancel_generation
-    FROM hosted_rooms AS r LEFT JOIN hosted_room_driver_tasks AS t
-      ON t.room_id=r.room_id AND t.{_IN_STATUSES}
-    WHERE r.room_id=? AND r.disbanded_at IS NULL ORDER BY +t.task_id""",
-                      reason=f"{_ONE_ROOM_TASKS}, in the shown statuses, sorted by task_id",
-                      expect="TEMP B-TREE FOR ORDER BY")
-_UNPUBLISHED_TASKS = _q(
-    "unpublished", "user read",
-    f"""SELECT t.* FROM hosted_room_driver_tasks t
-    WHERE t.room_id=? AND t.status IN ('deferred', 'settled', 'failed', 'cancelled')
-      AND NOT EXISTS (
-          SELECT 1 FROM hosted_room_policy_publications p
-          WHERE p.room_id=t.room_id AND p.task_id=t.task_id
-            AND ((t.status='deferred' AND p.kind='turn.deferred'
-                  AND p.execution_generation=t.execution_generation)
-              OR (t.status!='deferred' AND p.kind IN ('turn.settled', 'turn.failed', 'turn.cancelled'))))
-    {_TASK_ORDER}""",
-    reason=_ONE_ROOM_TASKS,
-    expect="TEMP B-TREE FOR ORDER BY",
-)
-_UNPUBLISHED_TASKS_NO_PUB = _q(
-    "unpublished.no_pub", "user read",
-    f"""SELECT t.* FROM hosted_room_driver_tasks t
-    WHERE t.room_id=? AND t.status IN ('deferred', 'settled', 'failed', 'cancelled')
-    {_TASK_ORDER}""",
-    reason=_ONE_ROOM_TASKS,
-    expect="TEMP B-TREE FOR ORDER BY",
-)
 
 
 # ------------------------------------------------------------------ row helpers
@@ -743,21 +714,6 @@ class SQLiteV2HostedRoomDriverRepository:
         return self._read(placement, lambda conn: tuple(
             task_from_row(row) for row in _tasks_in_order(conn, room_id, status)), snapshot=False)
 
-    def task_by_id(self, *, placement: HostedPlacement, room_id: str,
-                   task_id: str) -> Optional[Mapping[str, JsonValue]]:
-        def read(conn: HostedConnection) -> Optional[dict[str, Any]]:
-            row = conn.execute(_SELECT_TASK, (room_id, task_id)).fetchone()
-            return task_from_row(row) if row is not None else None
-        return self._read(placement, read)
-
-    def unpublished_tasks(self, *, placement: HostedPlacement,
-                          room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
-        def read(conn: HostedConnection) -> tuple[dict[str, Any], ...]:
-            has_pub = conn.execute(TABLE_PRESENT, ("hosted_room_policy_publications",)).fetchone() is not None
-            stmt = _UNPUBLISHED_TASKS if has_pub else _UNPUBLISHED_TASKS_NO_PUB
-            return tuple(task_from_row(row) for row in conn.execute(stmt, (room_id,)))
-        return self._read(placement, read)
-
     def room_task_summary(self, *, placement: HostedPlacement, room_id: str,
                           statuses: Collection[str]) -> tuple[Mapping[str, int], tuple[Mapping[str, JsonValue], ...]]:
         """Counts per status and the tasks in ``statuses``, from one read snapshot."""
@@ -771,8 +727,7 @@ class SQLiteV2HostedRoomDriverRepository:
         return counts, tuple(task_from_row(row) for row in rows)
 
     def room_change_rows(self, *, placement: HostedPlacement,
-                         statuses: Collection[str] = SHOWN_TASK_STATUSES,
-                         room_id: Optional[str] = None) -> Mapping[str, RoomChangeRows]:
+                         statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
         """Every live room's ``(next_seq, revision)`` with its tasks in ``statuses`` as sorted
         ``(task_id, status, execution_generation, cancel_generation)``."""
         statuses_json = _statuses_json(statuses)
@@ -782,14 +737,12 @@ class SQLiteV2HostedRoomDriverRepository:
             if self._store.read_only and conn.execute(TABLE_PRESENT, ("hosted_rooms",)).fetchone() is None:
                 return {}
             rooms: dict[str, tuple[int, int, list[tuple[Any, ...]]]] = {}
-            rows = (conn.execute(_CHANGE_ROWS, (statuses_json,)) if room_id is None
-                    else conn.execute(_CHANGE_ROWS_ONE, (statuses_json, room_id)))
-            for row in rows:
+            for row in conn.execute(_CHANGE_ROWS, (statuses_json,)):
                 _, _, tasks = rooms.setdefault(row[0], (row[1], row[2], []))
                 if row[3] is not None:
                     tasks.append(tuple(row)[3:])
-            return {rid: RoomChangeRows(next_seq, revision, tuple(tasks))  # sorted by _CHANGE_ROWS (V2GC-N3)
-                    for rid, (next_seq, revision, tasks) in rooms.items()}
+            return {room_id: RoomChangeRows(next_seq, revision, tuple(tasks))  # sorted by _CHANGE_ROWS (V2GC-N3)
+                    for room_id, (next_seq, revision, tasks) in rooms.items()}
         if self._store.read_only and placement == "shared" and not self._files.path(placement).is_file():
             return {}
         return self._read(placement, read)

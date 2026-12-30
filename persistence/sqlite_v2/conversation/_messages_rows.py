@@ -275,9 +275,7 @@ _BOUND = """b(s, i) AS MATERIALIZED (SELECT
                   ON c.session_id = o.session_id AND c.legacy_uid = o.legacy_uid
               WHERE o.id = :cursor_id AND o.session_id = (SELECT v FROM r)
                 AND EXISTS (SELECT 1 FROM hid h WHERE o.seq BETWEEN h.from_seq AND h.to_seq)
-                AND NOT EXISTS (SELECT 1 FROM hid h WHERE c.seq BETWEEN h.from_seq AND h.to_seq)
-                AND (:view != 'display' OR NOT EXISTS (
-                    SELECT 1 FROM parts p WHERE p.message_id = c.id AND p.ordinal = 4 AND p.audience = 'model'))),
+                AND NOT EXISTS (SELECT 1 FROM hid h WHERE c.seq BETWEEN h.from_seq AND h.to_seq)),
              (SELECT o.seq FROM messages o WHERE o.id = :cursor_id AND o.session_id = (SELECT v FROM r)), :before),
     CASE WHEN :cursor_id > 0 AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.id = :cursor_id
                                              AND o.session_id = (SELECT v FROM r))

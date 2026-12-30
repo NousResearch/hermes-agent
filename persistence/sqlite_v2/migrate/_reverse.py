@@ -3,7 +3,8 @@
 The target is created by the legacy holder itself (``persistence.sqlite._holder.StoreHolder``, which runs main's
 ``_init_schema``), so its DDL, FTS layout, stamps and seeds are main's; then it is switched to ``journal_mode=DELETE``
 and written by resumable steps on ``_runner.run`` with the ledger ``work.db`` beside it, so a kill mid-step rolls the
-step back and a rerun resumes (``step_hook`` is the same seam as the forward steps). A last legacy open sets WAL.
+step back and a rerun resumes (``step_hook`` is the same seam as the forward steps). It ends in the journal mode main
+chose when it created the file: WAL, unless the configuration, the folder or this SQLite rules it out.
 
 Every conversation is read through the sqlite-v2 provider's own repositories (``_check_sides.Api``), never through the
 forward migrator's work tables:
@@ -52,7 +53,7 @@ from typing import Any, Callable, Optional
 from persistence.conversation.sessions import SESSION_ROW_COLUMNS
 
 from . import _ledgers as lg
-from ._check_sides import Api, V2Side
+from ._check_sides import Api, V2Side, with_seen
 from ._fwd_ledgers import RESULT_CHUNK
 from ._fwd_plan import FORK_AFTER
 from ._fwd_rows import remapped_result
@@ -126,14 +127,14 @@ def _text_cell(value: Any) -> Any:
     return json.dumps(value)
 
 
-def _message_row(ctx: Ctx, row: Any, first_by_uid: dict[Any, bytes]) -> dict[str, Any]:
+def _message_row(ctx: Ctx, row: Any, first_by_uid: dict[Any, bytes], announced: set[Any]) -> dict[str, Any]:
     from persistence.sqlite.conversation._store.messages import _encode_content, _encode_display_metadata
 
     wire = row.as_wire_row()
     out = {key: value for key, value in wire.items() if key in _columns(ctx, "messages") and key != "id"}
     out["content"] = _encode_content(row.content)
     out["tool_calls"] = _text_cell(row.tool_calls)
-    out["display_metadata"] = _encode_display_metadata(row.display_metadata)
+    out["display_metadata"] = _encode_display_metadata(with_seen(row.display_metadata, int(row.id), announced))
     out["_compressed_summary"] = 1 if row.compressed_summary else 0
     out["display_identity"] = legacy_display_identity(out, first_by_uid)
     return out
@@ -341,10 +342,11 @@ def _conversations(ctx: Ctx, lo: int, hi: int) -> dict[str, int]:
         _insert(ctx.conn, "sessions", _session_row(ctx, record))
         sessions += 1
         first_by_uid: dict[Any, bytes] = {}
+        announced = _v2(ctx).announced(sid)
         ids: dict[int, int] = {}
         written: list[tuple[Any, dict[str, Any]]] = []
         for row in api.messages.read_transcript(SessionId(sid), TranscriptRead(view=TranscriptView.ALL)):
-            cells = _message_row(ctx, row, first_by_uid)
+            cells = _message_row(ctx, row, first_by_uid, announced)
             ids[int(row.id)] = _insert(ctx.conn, "messages", cells)
             written.append((row, cells))
             messages += 1
@@ -357,13 +359,18 @@ def _conversations(ctx: Ctx, lo: int, hi: int) -> dict[str, int]:
 def _hosted(ctx: Ctx) -> dict[str, int]:
     """The hosted-room rows into main's hosted tables (its plain layout, ``ensure_shared``), by the columns both hold;
     nothing is created when no hosted table holds a row."""
+    from persistence.sqlite.gateway import _hosted_work
+
     from ..gateway._hosted_schema import TABLE_COLUMNS, ensure_shared
 
     v2, rows = _v2(ctx), 0
-    present = [name for name in TABLE_COLUMNS if v2.has_table(name) and v2.table(f'SELECT EXISTS(SELECT 1 FROM "{name}")')[0][0]]
+    present = [name for name in (*TABLE_COLUMNS, _hosted_work.SOURCE_TABLE)
+               if v2.has_table(name) and v2.table(f'SELECT EXISTS(SELECT 1 FROM "{name}")')[0][0]]
     if not present:
         return {"hosted_room_rows": 0}
     ensure_shared(ctx.conn)
+    if _hosted_work.SOURCE_TABLE in present:  # the tasks' work records, whose tables main creates on their own
+        _hosted_work.initialize(ctx.conn)
     for name in present:
         target = {r[1] for r in ctx.conn.execute(f'PRAGMA main.table_info("{name}")')}
         data = v2.table(f'SELECT * FROM "{name}" ORDER BY rowid')
@@ -747,10 +754,12 @@ def _create(target: Path, work: Path) -> None:
         Path(f"{target}{suffix}").unlink(missing_ok=True)
     _legacy_open(target)
     with closing(sqlite3.connect(str(target), isolation_level=None)) as conn:
+        wal = conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"  # main's choice for a new file here
         conn.execute("PRAGMA journal_mode = DELETE")
     with closing(open_work(work)) as conn:
-        conn.execute("INSERT INTO steps(name, status, finished) VALUES (?, 'done', 0)"
-                     " ON CONFLICT(name) DO UPDATE SET status = 'done'", (CREATE_STEP,))
+        conn.execute("INSERT INTO steps(name, status, finished, counts) VALUES (?, 'done', 0, ?)"
+                     " ON CONFLICT(name) DO UPDATE SET status = 'done', counts = excluded.counts",
+                     (CREATE_STEP, json.dumps({"wal": int(wal)})))
 
 
 def _connect(target: Path, work: Path) -> sqlite3.Connection:
@@ -782,8 +791,9 @@ def reverse_build(v2_dir: Path, target: Path, *, now: float, chunk: int = 20_000
         for (counts,) in conn.execute("SELECT counts FROM w.steps WHERE counts IS NOT NULL"):
             for key, value in json.loads(counts).items():
                 totals[key] = totals.get(key, 0) + value
-    with closing(sqlite3.connect(str(target), isolation_level=None)) as conn:
-        conn.execute("PRAGMA journal_mode = WAL")
+    if totals["wal"]:
+        with closing(sqlite3.connect(str(target), isolation_level=None)) as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
     _legacy_open(target)
     totals["steps"] = [record["step"] for record in records if not record.get("skipped")]
     return totals

@@ -294,3 +294,34 @@ def test_a_reverse_whose_checks_fail_leaves_restore_open(home, monkeypatch):
     done = kw.run(home, {"argv": RESTORE})
     assert done.returncode == 0, done.stdout + done.stderr
     assert kw.sha(home / "state.db") == manifest["sha256"] and kw.provider(home) == "sqlite"
+
+
+def test_a_stopped_restore_asks_again_and_leaves_reverse_open(home, tmp_path):
+    """Nothing is switched while the backup is copied: the user may still choose the rollback that keeps later writes."""
+    stopped = kw.run(home, {"kind": "point", "target": "R:copying", "signal": "INT", "argv": RESTORE})
+    assert stopped.returncode == 130, stopped.stdout + stopped.stderr
+    other = kw.copy_home(home, tmp_path / "other" / "home")
+    unanswered = kw.run(home, {"argv": RESTORE[:-1]})
+    assert unanswered.returncode == 1 and kw.store_kind(home / "state.db") == "v2", unanswered.stdout
+    done = kw.run(other, {"argv": REVERSE})
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_write_after_the_reverse_checks_is_refused_not_left_behind(home, monkeypatch):
+    from persistence.sqlite_v2.migrate.errors import MigrationRefused
+
+    def point(name: str) -> None:
+        if name == "RV:staged":
+            with closing(sqlite3.connect(home / "state.db")) as conn:
+                conn.execute("UPDATE sessions SET title = 'late' WHERE id = 'rw'")
+                conn.commit()
+
+    monkeypatch.setattr(_engine, "point", point)
+    with pytest.raises(MigrationRefused) as refused:
+        _engine.rollback_reverse(home, write_provider=lambda name: kw.write_config(home, name),
+                                 reserve=lambda _home: nullcontext(), provider_of=kw.provider)
+    assert refused.value.reason == "changed" and kw.store_kind(home / "state.db") == "v2"
+    done = kw.run(home, {"argv": REVERSE})
+    assert done.returncode == 0, done.stdout + done.stderr
+    with closing(sqlite3.connect(home / "state.db")) as conn:
+        assert conn.execute("SELECT title FROM sessions WHERE id = 'rw'").fetchone() == ("late",)

@@ -20,7 +20,7 @@ from hermes_constants import (
     archived_tombstone_name, display_hermes_home, named_profile_is_live, restoring_profile_homes,
 )
 from persistence.core.admin import AdminUnsupported
-from persistence_assembly import open_store_admin, profile_scope, store_exists
+from persistence_assembly import profile_scope, store_exists
 from sqlite_support import RETIRED_GENERATION_DIR_SUFFIX, is_zeroed_sqlite_file
 
 from agent.provider_media import GENERATED_SUBDIR
@@ -56,6 +56,7 @@ from hermes_cli.backup_restore import (
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
+    owner_store_admin,
     restore_refusal,
 )
 
@@ -382,7 +383,7 @@ def _snapshot_db(src: Path, dst: Path) -> bool:
     with ``_safe_copy_db``; False, with *dst* removed, when none can be made."""
     if not _is_store_file(src):
         return _safe_copy_db(src, dst)
-    admin = open_store_admin(src)
+    admin = owner_store_admin(src)
     return not isinstance(admin, AdminUnsupported) and admin.backup_to(dst)
 
 
@@ -412,7 +413,7 @@ def _write_zip_entries(
         try:
             warn_legacy_backup_file(abs_path)
             sandbox = sandbox_location(abs_path, rel_path.parts)
-            if abs_path.suffix == ".db":
+            if abs_path.suffix == ".db" and not any(p.startswith("state.db.pre-v2-") for p in rel_path.parts):
                 with sandbox_db_copy(sandbox, out_path.parent) if sandbox else nullcontext(abs_path) as source:
                     size = _zip_sqlite_snapshot(zf, source, rel_path, out_path)
                 if size is None:
@@ -891,7 +892,11 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     results = ResultRestore(hermes_root)
-    for member in sorted(members, key=lambda name: result_home(archive_parts_or_empty(name.removeprefix(prefix))) is not None):
+    # A store is written by the provider its config.yaml names, and a sqlite-v2 state.db needs its payloads.db: the config
+    # goes first and state.db last, whatever order the backup listed them in.
+    order = {"config.yaml": 0, "state.db": 2}
+    for member in sorted(members, key=lambda name: (result_home(archive_parts_or_empty(name.removeprefix(prefix))) is not None,
+                                                    order.get(name.rpartition("/")[2], 1))):
         # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
@@ -1478,6 +1483,19 @@ def quick_snapshot_dir(snapshot_id: str, hermes_home: Optional[Path] = None) -> 
     return snap_dir
 
 
+def _snapshot_of_other_store(files, snap_dir: Path, home: Path) -> bool:
+    """Whether the snapshot would leave the home's store under the other provider: its state.db and config.yaml belong to
+    a profile that was later migrated, or taken back."""
+    from persistence.sqlite_v2.migrate._preflight import application_id, is_v2
+    from persistence_assembly import _provider_for_home
+
+    live = home / "state.db"
+    if not live.is_file() or application_id(live) is None or not {"state.db", "config.yaml"} & set(files):
+        return False  # no store in use, or an empty file that the snapshot is to repair
+    snap_v2 = is_v2(snap_dir / "state.db") if "state.db" in files else _provider_for_home(snap_dir) == "sqlite-v2"
+    return snap_v2 != is_v2(live)
+
+
 def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
     """Restore state from a quick snapshot while ``home`` is reserved."""
     from gateway.runtime_ownership import exclusive_maintenance
@@ -1512,6 +1530,10 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
         # both partially roll back the profile and report a refused DB as success.
         if not _snapshot_epochs_restorable(meta.get("files", {}), _entry_paths):
             return False
+        if _snapshot_of_other_store(meta.get("files", {}), snap_dir, home):
+            logger.error("Snapshot %s was taken on the other session store; nothing was restored. Change this profile's "
+                         "store first with `hermes sessions migrate-store` (or its --rollback)", snapshot_id)
+            return False
 
         restored = 0
         auth_restore_failed = False
@@ -1534,6 +1556,8 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
             dst.parent.mkdir(parents=True, exist_ok=True)
             if _restore_snapshot_entry(rel, src, dst):
                 restored += 1
+            elif rel == "state.db":
+                return False
             elif rel == "auth.json":
                 auth_restore_failed = True
 

@@ -394,27 +394,37 @@ def search_catalog(query: str) -> list[PluginCatalogEntry]:
 _SCP_URL_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:owner/repo
 
 
-def _normalize_repo(url: str) -> str:
+def _normalize_repo(url: str, *, loose: bool = False) -> str:
     """Canonical ``host/path`` for a repo URL: scheme, user, ``www.``, ``.git`` and trailing slashes are
     spelling, not identity — the kill list must match ``git@github.com:Evil/Bad.git`` when it names
-    ``https://github.com/evil/bad``. So are the spellings a git host resolves to the same repository:
-    a root-dot host, ``//`` and dot segments, percent-escapes (in a real URL: an scp-style path is sent as
-    written), a query or a fragment."""
+    ``https://github.com/evil/bad``.
+
+    *loose* also merges what a git host usually resolves to the same repository: a root-dot host, ``//`` and
+    dot segments, percent-escapes (in a real URL: an scp-style path is sent as written), a repeated ``.git``,
+    a query or a fragment on an scp-style path. Another server may keep a different repository there: use it to
+    refuse a plugin, never to take one for a reviewed catalog entry."""
     import posixpath
     from urllib.parse import unquote, urlsplit
     text = url.strip()
     scp = _SCP_URL_RE.match(text)
     if scp:
-        host, path = scp.group(1), re.split(r"[?#]", scp.group(2), maxsplit=1)[0]
+        host, path = scp.group(1), scp.group(2)
+        if loose:
+            path = re.split(r"[?#]", path, maxsplit=1)[0]
     else:
         try:
             parts = urlsplit(text) if "://" in text else None
         except ValueError:  # a malformed URL (``https://[bad``) is compared as plain text
             parts = None
-        host, path = (unquote(parts.hostname or ""), unquote(parts.path)) if parts else ("", text)
-    host = host.lower().rstrip(".").removeprefix("www.")
-    path = posixpath.normpath("/" + path).strip("/").lower()
-    while path.endswith(".git"):
+        host, path = (parts.hostname or "", parts.path) if parts else ("", text)
+        if loose and parts:
+            host, path = unquote(host), unquote(path)
+    host = host.lower()
+    if loose:
+        host, path = host.rstrip("."), posixpath.normpath("/" + path)
+    host = host.removeprefix("www.")
+    path = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    while loose and path.endswith(".git"):
         path = path.removesuffix(".git").rstrip("/")
     return f"{host}/{path}" if host else path
 
@@ -474,10 +484,10 @@ def match_removed(
     if not candidate:
         return None
     text = candidate.strip()
-    text_repo = _normalize_repo(text)
+    text_repo = _normalize_repo(text, loose=True)
     for entry in entries:
         if text.casefold() == entry.name.casefold() or (
-            entry.repo and text_repo == _normalize_repo(entry.repo)
+            entry.repo and text_repo == _normalize_repo(entry.repo, loose=True)
         ):
             return entry
     return None

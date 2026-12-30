@@ -392,6 +392,11 @@ TWO_ROWS = "removed:\n- name: bad\n  repo: https://github.com/o/bad\n  reason: r
     # Released versions match a name exactly, so a respelled one no longer refuses the plugin there.
     (TWO_ROWS.replace("name: bad", "name: Bad"), ["name bad"]),
     (TWO_ROWS.replace("https://github.com/o/bad", "git@github.com:O/Bad.git"), []),  # the same repo
+    # Only this version and later read these as the same repo.
+    *[(TWO_ROWS.replace("https://github.com/o/bad", url), ["repo github.com/o/bad"]) for url in (
+        "https://github.com./o/bad", "https://github.com/o//bad", "https://github.com/x/../o/bad",
+        "https://github.com/o/%62ad", "https://github%2ecom/o/bad", "https://github.com/o/bad.git.git",
+        "git@github.com:o/bad.git?ref=main", "'git@github.com:o/bad#readme'")],
 ])
 def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch, head, gated):
     """The list is what stops an install of a pulled plugin; adding to it stays open to everyone."""
@@ -403,8 +408,8 @@ def test_taking_a_plugin_off_the_removal_list_needs_a_named_approval(monkeypatch
     assert _status(monkeypatch, fetch, posted) == ("failure" if gated else "success")
 
 
-def test_a_repo_url_is_read_as_hermes_reads_it():
-    """The gate carries its own copy of the rule, since it runs without the rest of the checkout."""
+def test_a_repo_url_is_read_as_every_released_hermes_reads_it():
+    """The gate carries its own copy of the strict rule, since it runs without the rest of the checkout."""
     urls = [f"{pad}{start}{host}{sep}{path}{end}{pad}"
             for start, sep in (("https://", "/"), ("http://", ":8443/"), ("ssh://git@", "/"), ("git@", ":"), ("", ":"),
                                ("", "/"), ("https://[", "/"))

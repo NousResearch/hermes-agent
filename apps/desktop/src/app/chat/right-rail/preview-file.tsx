@@ -74,6 +74,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { usePreviewEditKey } from './preview-edit-key'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { useLeaveEdit } from './preview-leave-edit'
 import { MarkdownSpan } from './preview-math'
 import { type SaveRequest, useQueuedSave } from './preview-queued-save'
 import { EditorPlaceBox, editorStart, readingPlace, type ReadingPlace, RestoreReadingPlace } from './preview-reading-place'
@@ -1407,7 +1408,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setSelfReload(n => n + 1)
   }
 
-  const cancelEdit = () => {
+  const leaveEdit = useLeaveEdit({ editing, label: target.label, savingRef, tabId }, () => {
     setSaveError(null)
     setConflict(false)
 
@@ -1417,7 +1418,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     } else {
       setEditing(false)
     }
-  }
+  })
 
   const discardAndReload = () => {
     setConflict(false)
@@ -1442,7 +1443,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
     const savePath = filePath
     const closedMeanwhile = () => !editingRef.current && filePathRef.current === savePath
-    let closedByThisSave = false
+    let editor: 'closed' | 'open' | 'unsaved' = 'unsaved'
     setWritingPath(savePath)
 
     try {
@@ -1471,6 +1472,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         return
       }
 
+      editor = 'open'
       baselineRef.current = outcome.writtenDraft
       setSavedEdit(editorKey)
       setConflict(false)
@@ -1480,7 +1482,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       // the write request was in flight, so those keystrokes are never dropped.
       if (!stayOpen && draftRef.current === outcome.writtenDraft) {
         // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
-        closedByThisSave = true
+        editor = 'closed'
         flushSync(() => {
           setDirty(false)
           closeAndReload()
@@ -1509,9 +1511,11 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
 
       // Cancel came first: what is on disk now is only known from a new read.
-      if (!closedByThisSave && closedMeanwhile()) {
+      if (editor !== 'closed' && closedMeanwhile()) {
         closeAndReload()
       }
+
+      leaveEdit.saveAnswered(editor === 'open' && filePathRef.current === savePath)
     }
   }
 
@@ -1527,7 +1531,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       <div className="flex h-full flex-col overflow-hidden bg-transparent" key="editor">
         <EditHeader
           dirty={dirty}
-          onCancel={cancelEdit}
+          onCancel={leaveEdit.requestLeave}
           onSave={() => void saveEdit({ stayOpen: false })}
           saved={savedEdit === editorKey}
           saving={saving}
@@ -1536,17 +1540,19 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <SaveError reason={saveError} />
         <EditorPlaceBox place={placeRef}>
           <CodeEditor
+            apiRef={leaveEdit.editorApi}
             filePath={filePath}
             key={editorKey}
             {...resumablePreviewEditor(tabId, draftRef.current)}
-            onCancel={cancelEdit}
-            onChange={handleEditorChange}
+            onCancel={leaveEdit.requestLeave}
+            onChange={value => handleEditorChange(leaveEdit.typedOn(value))}
             onSave={() => void saveEdit({ stayOpen: true })}
             onSaveAndClose={() => void saveEdit({ stayOpen: false })}
             startAt={editorStart(placeRef)}
             wrap={wrapsLongLines(sourceLanguage)}
           />
         </EditorPlaceBox>
+        {leaveEdit.question}
       </div>
     )
   }

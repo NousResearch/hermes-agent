@@ -1,7 +1,7 @@
 name: new-chat-profile
 title: New Chat Profile
 repo: https://github.com/DedSecer/hermes-new-chat-profile
-sha: 04b039edef8d553cc4b138f615249c4e2c00d46d
+sha: af2d2e636611907e1dfe1f940c825ccefbe1afa0
 description: >-
   Profile and Project switchers for new chats and empty sessions in Hermes Desktop.
   Shows the active profile and a Project chooser on fresh drafts (chat.empty and
@@ -12,14 +12,14 @@ description: >-
 maintainer: DedSecer
 tier: community
 category: desktop
-version: "0.2.0"
-requires_hermes: ">=1.0.0"
+version: "0.2.1"
+requires_hermes: ">=1.0.4"
 docs_url: https://github.com/DedSecer/hermes-new-chat-profile#readme
-image: https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/preview.png
+image: https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/af2d2e636611907e1dfe1f940c825ccefbe1afa0/docs/preview.png
 screenshots:
-  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/preview.png
-  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/profile-picker.png
-  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/04b039edef8d553cc4b138f615249c4e2c00d46d/docs/project-picker.png
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/af2d2e636611907e1dfe1f940c825ccefbe1afa0/docs/preview.png
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/af2d2e636611907e1dfe1f940c825ccefbe1afa0/docs/profile-picker.png
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/af2d2e636611907e1dfe1f940c825ccefbe1afa0/docs/project-picker.png
 readme: true
 platforms: []
 capabilities:

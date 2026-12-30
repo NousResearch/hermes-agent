@@ -18,7 +18,7 @@ from pathlib import Path
 from agent.skill_utils import DIST_SWAP_DIR
 from tools.builtin.files.fuzzy import (
     _PRECISE_STRATEGIES, _SIMILARITY_TIER, _find_spans, fuzzy_find_and_replace)
-from tools.skill_manager_guards import _is_path_redirect
+from tools.skill_manager_guards import _is_path_redirect, agent_created_cap
 from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
@@ -377,6 +377,14 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
     names, err = _validate_batch_ops(operations, default_name, tool_error, _smt)
     if err is not None:
         return err
+    # One cap check for the batch's total creates, its lock held through commit or rollback.
+    with agent_created_cap(sum(op["action"] == "create" for op in operations)) as cap_refusal:
+        if cap_refusal is not None:
+            return json.dumps(cap_refusal, ensure_ascii=False)
+        return _apply_validated_batch(operations, names, task_id, session_id, _smt, tool_error)
+
+
+def _apply_validated_batch(operations, names, task_id, session_id, _smt, tool_error) -> str:
     if not _smt._skill_gate_bypass.get():
         # Approval gate for the WHOLE batch as one pending write.
         def _staging(wa):
@@ -463,6 +471,12 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)
             else:
                 shutil.rmtree(snap_root, ignore_errors=True)
+    # The records are written only now, on commit, so a create the cap could not count is undone here.
+    for nm in [names[i] for i, op in enumerate(operations) if op["action"] == "create"]:
+        if _smt._cap_record_missing(nm):
+            undone = _smt._undo_uncounted_create(nm)
+            undone["error"] += " The batch's other operations were kept."
+            return json.dumps(undone, ensure_ascii=False)
     # utf-8-sig + errors="replace": SKILL.md files are user-authored and sometimes carry a Notepad BOM or
     # stray non-UTF-8 bytes. Pinning UTF-8 with replacement keeps skill_view deterministic across platforms
     # — falling back to the machine locale (cp1252/GBK) would make the same skill render differently per

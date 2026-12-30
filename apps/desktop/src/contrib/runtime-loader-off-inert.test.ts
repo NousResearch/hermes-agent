@@ -550,6 +550,7 @@ describe('a standalone plugin the user switched off, with nothing remembered abo
   it.each([
     ['its folder has that name', 'alpha', pluginSource('alpha')],
     ['the text declares that id', 'folder', pluginSource('alpha')],
+    ['its export has no spaces', 'folder', pluginSource('alpha').replace('default {', 'default{')],
     [
       'a constant holds that id',
       'folder',
@@ -575,6 +576,15 @@ describe('a standalone plugin the user switched off, with nothing remembered abo
     expect(g.__register).toEqual(['alpha'])
     expect(rows().alpha).toMatchObject({ status: 'loaded' })
     expect(store.$pluginDecisions.get().alpha).toBe(true)
+  })
+
+  it('loads when its id only starts with the switched-off one', async () => {
+    saveChoices({ notes: false })
+    folders = { plus: { source: pluginSource('notes-plus').replace('id: "notes-plus"', 'id: "notes" + "-plus"') } }
+
+    await launch()
+
+    expect(g.__register).toEqual(['notes-plus'])
   })
 
   it('loads when the switched-off id only appears in a contribution, a string or a comment', async () => {
@@ -896,8 +906,10 @@ describe('the other ways a plugin reaches the loader', () => {
   })
 })
 
+/** A plugin whose id only its module can tell. */
+const computed = (id: string) => pluginSource(id).replace(`id: "${id}"`, `id: ['${id}'].join('')`)
+
 describe('what uninstalling a plugin that is off clears', () => {
-  const computed = (id: string) => pluginSource(id).replace(`id: "${id}"`, `id: ['${id}'].join('')`)
   const rowOf = (folder: string) => Object.values(rows()).find(row => row.file === fileOf(folder))!
   const revoke = () => vi.mocked(window.hermesDesktop.pluginFiles!.revoke)
   const uninstall = (folder: string) => loader.uninstallDiskPlugin(rowOf(folder).id, async () => ({ ok: true }))

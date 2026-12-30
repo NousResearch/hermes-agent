@@ -20,6 +20,8 @@ purpose and every turn answers with a message like:
 This page is the guide that message links to. Nothing is lost when you see it; the
 refusal exists precisely so nothing gets lost.
 
+When opening a missing or damaged `state.db`, Hermes waits up to 5 seconds per attempt for the quarantine lock. If another process needs longer to finish recovery, set `sessions.quarantine_lock_timeout` to a positive number of seconds in the database owner's `config.yaml`. This changes how long each acquisition waits; Hermes still refuses to quarantine a database without the lock.
+
 ## The fix in three steps
 
 1. **Quit every Hermes process on that agent.** Desktop app, gateway, dashboard, cron:

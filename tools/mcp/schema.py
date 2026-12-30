@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, List, Optional
 from utils.text import strip_tool_metadata_text, strip_unicode_tags
+from tools.mcp.config_values import configured_args
 from tools.mcp.models import _MISSING, _exc_str, _parse_boolish, exact_mcp_identifier, mcp_field
 
 logger = logging.getLogger("tools.mcp.client")
@@ -495,13 +496,13 @@ def config_fingerprint(config: dict) -> str:
     tools_filter = config.get("tools") or {}
     payload = {
         "command": config.get("command"),
-        "args": config.get("args") or [],
+        "args": configured_args(config),  # as the server gets them; a raw date is not JSON and fails every server's discovery
         "url": config.get("url"),
         "transport": config.get("transport"),
         "tools_include": sorted(tools_filter.get("include") or []),
         "tools_exclude": sorted(tools_filter.get("exclude") or []),
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=repr)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

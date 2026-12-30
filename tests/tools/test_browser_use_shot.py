@@ -325,6 +325,46 @@ def test_a_takeover_during_the_call_keeps_the_persons_tab(
     assert {c["method"] for c in calls} == set(methods) - {"Target.activateTarget"}
 
 
+def test_a_takeover_during_the_call_leaves_no_capture_behind(run_exec, local_session, monkeypatch):
+    """The result is discarded: a takeover ends the call's captures too, whenever in the call it came."""
+    session, _ = local_session(display=":37")
+    earlier, _, _ = run_exec(True, code="print(capture_screenshot())", session=session)
+    # after the script ran, before the fence looks again
+    monkeypatch.setattr(bu_cli, "_record_driven_tab", lambda env, task_id: lease.acquire("viewer"))
+
+    result, _, calls = run_exec(True, code="capture_screenshot()\nprint(capture_screenshot())", session=session)
+
+    assert result.get("code") == "human_has_control", result
+    assert [c["method"] for c in calls].count("Page.captureScreenshot") >= 3  # one earlier, two in this call
+    assert _captures(_shot_folder()) == [os.path.basename(earlier["screenshot_path"])]
+    assert list(_staging().iterdir()) == []
+
+
+@pytest.mark.parametrize("handed_back", [False, True], ids=["still-held", "handed-back"])
+@pytest.mark.parametrize("setup", [{"display": ":37"}, {"display": ":37", "user_data_dir": "/pinned"}],
+                         ids=["bot-desktop", "pinned-profile"])
+def test_a_capture_taken_after_a_takeover_never_enters_the_cache(
+        run_exec, local_session, monkeypatch, tmp_path, setup, handed_back):
+    """It may show their password, and a sandbox or a file sync can read the cache before the call ends."""
+    session, _ = local_session(**setup)
+
+    def take_over(env, task_id):
+        lease.acquire("viewer")
+        if handed_back:
+            lease.release("viewer")
+    monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", take_over)
+    seen = tmp_path / "seen.json"
+    code = (f"import json, os\nshot = capture_screenshot()\n"
+            f"open({str(seen)!r}, 'w').write(json.dumps([shot, os.listdir({str(_shot_folder())!r})]))")
+
+    result, _, _ = run_exec(True, code=code, session=session)
+
+    assert result.get("code") == "human_has_control", result
+    shot, cached = json.loads(seen.read_text())
+    assert os.path.isfile(shot) and Path(shot).parent != _shot_folder()
+    assert cached == []
+
+
 def test_the_harness_reads_the_lease_as_hermes_does(tmp_path):
     path = lease._path(None)
     assert bu_shot._agent_has_screen(str(path)) and not lease.human_holds()  # no file yet

@@ -392,8 +392,9 @@ def _own_dirs(*paths: str) -> bool:
     return all(os.path.isdir(p) and not _is_link(p) for p in paths)
 
 
-def _collect_shots(places: _ShotPlaces) -> list[str]:
-    """The captures this call made, from its list, which then goes; the cache is trimmed too."""
+def _collect_shots(places: _ShotPlaces, discard: bool = False) -> list[str]:
+    """The captures this call made, from its list, which then goes; the cache is trimmed too. *discard* removes
+    them instead: a person took over the screen during the call, so they may show what that person was typing."""
     if not (places.folder and places.staging and places.log):
         return []
     names: list[str] = []
@@ -404,7 +405,15 @@ def _collect_shots(places: _ShotPlaces) -> list[str]:
         os.remove(places.log)
     if _own_dirs(places.folder, places.staging):  # checked again: a link put there since must not be followed
         _trim_shot_cache(places.folder, places.staging)
-    return [os.path.join(places.folder, name) for name in names if SHOT_NAME.fullmatch(name)]
+    shots = [os.path.join(places.folder, name) for name in names if SHOT_NAME.fullmatch(name)]
+    if not discard:
+        return shots
+    for path in shots:
+        try:
+            os.remove(path)
+        except OSError as e:
+            logger.warning("browser_exec: could not remove %s, captured during a takeover: %s", path, e)
+    return []
 
 
 def _old_entries(folder: str, name: re.Pattern, before: float) -> list[tuple[float, str]]:
@@ -1304,7 +1313,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # renders; only on a cloud or Bot Desktop browser are tabs brought to the front (tools/browser_use_shot.py).
     places = _shot_places()
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
-                          pins=pins, shot_dir=places.folder, shot_log=places.log)
+                          pins=pins, shot_dir=places.folder, shot_log=places.log, fenced=bot_desktop_browser)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
                          or _backend_cache_key(task_id, session, sidecar=local_sidecar))
 
@@ -1380,7 +1389,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         dispatched = dispatch()
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
-    published = _collect_shots(places)
+    published = _collect_shots(places, discard=dispatched.get("code") == "human_has_control")
     if "proc" not in dispatched:
         if "error_result" in dispatched:
             return dispatched["error_result"]

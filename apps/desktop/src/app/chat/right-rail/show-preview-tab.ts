@@ -1,5 +1,6 @@
-import { $routeOverlayOpen, $workspaceIsPage, NEW_CHAT_ROUTE } from '@/app/routes'
+import { $routeOverlayOpen, $workspaceIsPage, NEW_CHAT_ROUTE, sessionRoute } from '@/app/routes'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
+import { sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
 import { selectRightRailTab } from '@/store/layout'
 import {
   $dockedVisiblePreviewTabs,
@@ -26,13 +27,17 @@ import { openSession, type OpenSessionNavigate } from '../../open-session'
 /** How long the chat of the tab may take to open before the click is forgotten. */
 const OPEN_MS = 15_000
 
-function openChat(sessionId: string, navigate: OpenSessionNavigate): void {
-  const ownerRoute = sessionOwnerRouteFromRow(
-    ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId))
-  )
+const ownerOf = (sessionId: string) =>
+  sessionOwnerRouteFromRow(ownerLookupSessionRows().find(row => sessionMatchesStoredId(row, sessionId)))
 
-  requestSessionResume(sessionId, ownerRoute)
-  openSession(sessionId, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
+/** Back from Settings or another full page to the chat under it: opening a chat that is on screen
+ *  already only fronts it, and the page would stay. */
+function leaveFullPage(navigate: OpenSessionNavigate): void {
+  const selected = $selectedStoredSessionId.get()
+
+  if ($workspaceIsPage.get() || $routeOverlayOpen.get()) {
+    navigate(selected ? sessionRoute(selected, sessionRouteOwnerForWindow(ownerOf(selected))) : NEW_CHAT_ROUTE)
+  }
 }
 
 /** The tab's chat has no saved id yet, so nothing can open it: show the page once it has one, unless
@@ -79,16 +84,16 @@ export function showPreviewTab(tabId: string, navigate: OpenSessionNavigate): vo
   const inView = $dockedVisiblePreviewTabs.get().some(item => item.id === tabId)
   const sessionId = currentSessionId(tab.sessionId)
 
-  const selected = $selectedStoredSessionId.get()
+  if (tab.pinned && inView) {
+    // Beside the chat on screen already.
+    leaveFullPage(navigate)
+  } else if (sessionId) {
+    const ownerRoute = ownerOf(sessionId)
 
-  if (tab.pinned && inView && selected) {
-    // A pin is beside the chat on screen already, at most under a full page.
-    if ($workspaceIsPage.get() || $routeOverlayOpen.get()) {
-      openChat(selected, navigate)
-    }
-  } else if (sessionId && !(tab.pinned && inView)) {
+    leaveFullPage(navigate)
     rememberActiveTab(sessionId, tab.id)
-    openChat(sessionId, navigate)
+    requestSessionResume(sessionId, ownerRoute)
+    openSession(sessionId, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
   } else if (inView) {
     // Its new chat: already there, at most under a full page.
     navigate(NEW_CHAT_ROUTE)

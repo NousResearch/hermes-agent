@@ -37,17 +37,26 @@ afterEach(() => {
   $pendingRuntimeByTab.set(new Map())
 })
 
-it('shows a pinned page beside the chat on screen, and leaves that chat only for its full page', () => {
+it('shows a pinned page beside the chat on screen, and closes a full page over that chat', () => {
   mocks.tab = { id: 'url:pin', pinned: true, sessionId: 'chat-a' }
   mocks.docked.set([mocks.tab])
 
   showPreviewTab('url:pin', navigate)
-  expect(mocks.open).not.toHaveBeenCalled()
+  expect(navigate).not.toHaveBeenCalled()
 
   $routeOverlayOpen.set(true)
   showPreviewTab('url:pin', navigate)
-  expect(mocks.open).toHaveBeenCalledExactlyOnceWith('chat-b', navigate, 'in-place', expect.anything())
-  expect(navigate).not.toHaveBeenCalled()
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/chat-b')
+  expect(mocks.open).not.toHaveBeenCalled()
+})
+
+it("closes Settings also when the page's own chat is the one under it", () => {
+  mocks.tab = { id: 'url:own', sessionId: 'chat-b' }
+  mocks.docked.set([mocks.tab])
+  $routeOverlayOpen.set(true)
+
+  showPreviewTab('url:own', navigate)
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/chat-b')
 })
 
 it('waits for the chat of a page that is still being created, unless the user moves on', () => {

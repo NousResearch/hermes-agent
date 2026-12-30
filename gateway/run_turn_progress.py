@@ -322,12 +322,9 @@ class GatewayTurnProgressMixin:
         from gateway.warning_notifications import render_notification
         status = kwargs.get("status")
         try:
-            from agent.subagents.spawn import SUBAGENT_FAILURE_STATUSES, format_subagent_failure_line
+            from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, format_subagent_complete_failure
             if status in SUBAGENT_FAILURE_STATUSES and ctx._run_still_current():
-                line = format_subagent_failure_line(
-                    kwargs.get("goal"), status, error=kwargs.get("summary") or preview,
-                    duration_seconds=kwargs.get("duration_seconds"), failure_reason=kwargs.get("failure_reason"),
-                )
+                line = format_subagent_complete_failure(kwargs.get("goal"), preview, kwargs)
                 render_notification(
                     lambda: self._schedule(self._runner._deliver_platform_notice(ctx.source, line), "subagent failure notice scheduling error"),
                     platform=ctx.source.platform, user_config=ctx.user_config)

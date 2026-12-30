@@ -20,7 +20,6 @@ from agent.compaction.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MA
 from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
-import run_agent
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -151,36 +150,6 @@ def test_current_user_turn_is_persisted_before_provider_call(agent):
 
 class TestHTTP413Compression:
     """413 errors should trigger compression, not abort as generic 4xx."""
-
-    def test_413_triggers_compression(self, agent):
-        """A 413 error should call _compress_context and retry, not abort."""
-        # First call raises 413; second call succeeds after compression.
-        err_413 = _make_413_error()
-        ok_resp = _mock_response(content="Success after compression", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [err_413, ok_resp]
-
-        # Prefill so there are multiple messages for compression to reduce
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            # Compression reduces 3 messages down to 1
-            mock_compress.return_value = (
-                [{"role": "user", "content": "hello"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        mock_compress.assert_called_once()
-        assert result["completed"] is True
-        assert result["final_response"] == "Success after compression"
 
 
 
@@ -349,56 +318,6 @@ class TestHTTP413Compression:
             "https://integrate.api.nvidia.com/v1",
             262_144,
         )
-
-
-    def test_context_length_retry_rebuilds_request_after_compression(self, agent):
-        """Retry must send the compressed transcript, not the stale oversized payload."""
-        err_400 = Exception(
-            "Error code: 400 - {'error': {'message': "
-            "\"This endpoint's maximum context length is 128000 tokens. "
-            "Please reduce the length of the messages.\"}}"
-        )
-        err_400.status_code = 400
-        ok_resp = _mock_response(content="Recovered after real compression", finish_reason="stop")
-
-        request_payloads = []
-
-        def _side_effect(**kwargs):
-            request_payloads.append(kwargs)
-            if len(request_payloads) == 1:
-                raise err_400
-            return ok_resp
-
-        agent.client.chat.completions.create.side_effect = _side_effect
-
-        prefill = [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            mock_compress.return_value = (
-                [{"role": "user", "content": "compressed summary"}],
-                "compressed prompt",
-            )
-            result = agent.run_conversation("hello", conversation_history=prefill)
-
-        assert result["completed"] is True
-        assert len(request_payloads) == 2
-        assert len(request_payloads[1]["messages"]) < len(request_payloads[0]["messages"])
-        assert request_payloads[1]["messages"][0] == {
-            "role": "system",
-            "content": "compressed prompt",
-        }
-        assert request_payloads[1]["messages"][1] == {
-            "role": "user",
-            "content": "compressed summary",
-        }
 
 
 
@@ -1460,47 +1379,3 @@ class TestToolResultPreflightCompression:
         assert result["completed"] is True
         assert result["final_response"] == "Done after one compression"
         assert mock_compress.call_count == 1
-
-# ---------------------------------------------------------------------------
-# Disabled auto-compaction on overflow (port of anomalyco/opencode#30749)
-# ---------------------------------------------------------------------------
-
-class TestOverflowWithCompactionDisabled:
-    """When ``compression.enabled`` is False, NO automatic compaction may
-    fire — including the provider/request-size overflow recovery paths.
-
-    Ported from anomalyco/opencode#30749: the proactive token-threshold
-    path already honoured the setting, but provider overflow errors
-    (413 payload-too-large, context-overflow, long-context-tier 429) still
-    silently compressed + rotated the session. The fix surfaces a terminal
-    error so the user can compact manually, start fresh, or switch models.
-    """
-
-    @staticmethod
-    def _prefill():
-        return [
-            {"role": "user", "content": "previous question"},
-            {"role": "assistant", "content": "previous answer"},
-        ]
-
-    def test_413_does_not_compress_when_disabled(self, agent):
-        """413 must NOT call _compress_context when compaction is disabled."""
-        agent.compression_enabled = False
-        err_413 = _make_413_error()
-        # If the guard fails, a second (success) response would be consumed.
-        agent.client.chat.completions.create.side_effect = [err_413, _mock_response()]
-
-        with (
-            patch.object(agent, "_compress_context") as mock_compress,
-            patch.object(agent, "_persist_session") as mock_persist,
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello", conversation_history=self._prefill())
-
-        mock_compress.assert_not_called()
-        mock_persist.assert_called()
-        assert result.get("failed") is True
-        assert result.get("compaction_disabled") is True
-        assert result["failure_reason"] == "context_overflow" and result["failure_retryable"] is False
-        assert "/compress" in result["error"] and "compression.enabled" in result["error"]

@@ -91,7 +91,6 @@ def _run_build(agent):
             summarize_user_message_for_log=lambda s: s,
             set_session_context=lambda _sid: None,
             set_current_write_origin=lambda _o: None,
-            ra=lambda: type("R", (), {"_set_interrupt": lambda *a, **k: None})(),
         )
 
 
@@ -161,7 +160,6 @@ class TestTurnContextOverflowWarning:
                 summarize_user_message_for_log=lambda s: s,
                 set_session_context=lambda _sid: None,
                 set_current_write_origin=lambda _o: None,
-                ra=lambda: type("R", (), {"_set_interrupt": lambda *a, **k: None})(),
             )
         assert agent._warnings == []
 

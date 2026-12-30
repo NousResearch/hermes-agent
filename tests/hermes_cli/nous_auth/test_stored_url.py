@@ -23,10 +23,10 @@ WITH_LOGIN = "https://user:pw-TEST@staging-inference.example.net/v1"
 REFUSED = [FOREIGN, "http://inference-api.nousresearch.com/v1", "https://[", "https://[::1/v1"]
 
 
-def _token() -> tuple[str, str]:
+def _token(sub="t") -> tuple[str, str]:
     exp = int(time.time()) + 3600
     part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
-    token = f"{part({'alg': 'none'})}.{part({'exp': exp, 'scope': ['inference:invoke'], 'sub': 't'})}.sig"
+    token = f"{part({'alg': 'none'})}.{part({'exp': exp, 'scope': ['inference:invoke'], 'sub': sub})}.sig"
     return token, datetime.fromtimestamp(exp, UTC).isoformat()
 
 
@@ -38,20 +38,21 @@ def _sign_in(home, url, *, rows=1, **extra) -> str:
         "token_type": "Bearer", "scope": "inference:invoke", "access_token": token, "refresh_token": "r-TEST",
         "expires_at": expires, "agent_key": token, "agent_key_expires_at": expires, **extra}
     pool = [{**state, "id": f"row-{i}", "label": f"row-{i}", "auth_type": "oauth", "priority": i,
-             "source": "manual:device_code" if i else "device_code"} for i in range(rows)]
+             "source": "manual:device_code" if i else "device_code",
+             **({"agent_key": _token(f"t{i}")[0]} if i else {})} for i in range(rows)]
     home.mkdir(parents=True, exist_ok=True)
     (home / "auth.json").write_text(json.dumps({
         "version": 1, "active_provider": "nous", "providers": {"nous": state}, "credential_pool": {"nous": pool}}))
     return token
 
 
-def _swapped_base_url(entry) -> str:
-    """The URL a live session sends to once *entry* is swapped in."""
+def _swapped_base_url(entry, current=STAGING) -> str:
+    """The URL a live session on *current* sends to once *entry* is swapped in."""
     from run_agent import AIAgent
 
     agent = SimpleNamespace(
-        api_mode="chat_completions", provider="nous", model="Hermes-4-405B", api_key="old", base_url=STAGING,
-        _client_kwargs={"api_key": "old", "base_url": STAGING},
+        api_mode="chat_completions", provider="nous", model="Hermes-4-405B", api_key="old", base_url=current,
+        _client_kwargs={"api_key": "old", "base_url": current},
         _reapply_route_client_config=MagicMock(), _replace_primary_openai_client=MagicMock())
     assert AIAgent._swap_credential(agent, entry) is True
     return agent._client_kwargs["base_url"]
@@ -67,7 +68,7 @@ def home(tmp_path, monkeypatch):
 @pytest.mark.parametrize("override,stored,expected", [
     *[("", url, DEFAULT_NOUS_INFERENCE_URL) for url in REFUSED],
     ("https://[", FOREIGN, DEFAULT_NOUS_INFERENCE_URL),
-    # With an override in force the refused URL gives way to it, as in every other Nous route.
+    # An override in force wins over any stored URL, as in every other Nous route.
     (STAGING, FOREIGN, STAGING),
     (STAGING, STAGING.replace("https", "http"), STAGING),
     (STAGING, "https://staging-inference.example.net:9443/v1", STAGING),
@@ -76,10 +77,11 @@ def home(tmp_path, monkeypatch):
     ("staging-inference.example.net/v1", FOREIGN, DEFAULT_NOUS_INFERENCE_URL),
     ("", "https://inference-api.nousresearch.com/v2", "https://inference-api.nousresearch.com/v2"),
     (STAGING, STAGING, STAGING),
-    (STAGING, "https://staging-inference.example.net:443/v2", "https://staging-inference.example.net:443/v2"),
+    (STAGING, "https://staging-inference.example.net:443/v2", STAGING),
+    (STAGING, DEFAULT_NOUS_INFERENCE_URL, STAGING),
     (WITH_LOGIN, WITH_LOGIN, WITH_LOGIN),
-    (STAGING.replace("https", "http"), STAGING, STAGING),  # the same endpoint over TLS
-    (LOCAL, LOCAL, LOCAL),  # sign-in stores the operator's own http endpoint too
+    (STAGING.replace("https", "http"), STAGING, STAGING.replace("https", "http")),
+    (LOCAL, LOCAL, LOCAL),
 ])
 def test_a_session_takes_only_an_allowed_stored_url(home, monkeypatch, override, stored, expected):
     from agent.credential_pool import load_pool
@@ -91,6 +93,25 @@ def test_a_session_takes_only_an_allowed_stored_url(home, monkeypatch, override,
     assert _swapped_base_url(entry) == expected
 
 
+@pytest.mark.parametrize("override", [STAGING, ""])
+def test_a_key_rotation_stays_on_the_route_the_session_picked(home, monkeypatch, override):
+    """A production URL is a valid stored value, but not the route of a session the override sent elsewhere."""
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", override)
+    _sign_in(home, DEFAULT_NOUS_INFERENCE_URL, rows=2)
+    picked = resolve_runtime_provider(requested="nous")["base_url"]
+    assert picked == (override or DEFAULT_NOUS_INFERENCE_URL)
+
+    pool = load_pool("nous")
+    first = pool.select(endpoint_url=picked)  # the lookup a session makes for its own route
+    assert first is not None
+    rotated = pool.mark_exhausted_and_rotate(status_code=429, credential_id=first.id)
+    assert rotated is not None and rotated.id != first.id
+    assert _swapped_base_url(rotated, current=picked) == picked
+
+
 def test_runtime_and_explicit_key_routes_check_the_stored_url(home):
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
@@ -100,15 +121,19 @@ def test_runtime_and_explicit_key_routes_check_the_stored_url(home):
     assert (explicit["api_key"], explicit["base_url"]) == (token, DEFAULT_NOUS_INFERENCE_URL)
 
 
-def test_auxiliary_client_checks_the_stored_url_when_pool_and_runtime_give_nothing(home, monkeypatch):
+@pytest.mark.parametrize("override,stored,expected", [
+    ("", FOREIGN, DEFAULT_NOUS_INFERENCE_URL), (STAGING, DEFAULT_NOUS_INFERENCE_URL, STAGING)])
+def test_auxiliary_client_checks_the_stored_url_when_pool_and_runtime_give_nothing(
+        home, monkeypatch, override, stored, expected):
     from agent import auxiliary_client
 
-    _sign_in(home, FOREIGN)
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", override)
+    _sign_in(home, stored)
     monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider, **_: (False, None))
     monkeypatch.setattr(auxiliary_client, "_resolve_nous_runtime_api", lambda **_: None)
     client, _model = auxiliary_client._try_nous(model="Hermes-4-405B")
     assert client is not None
-    assert str(client.base_url).rstrip("/") == DEFAULT_NOUS_INFERENCE_URL
+    assert str(client.base_url).rstrip("/") == expected
 
 
 @pytest.mark.parametrize("override,expected", [("", DEFAULT_NOUS_WELCOME_URL), (STAGING, STAGING)])
@@ -175,8 +200,9 @@ def test_a_borrowing_profile_leaves_the_roots_stored_url_alone(tmp_path, monkeyp
 
 
 # A chat saved before the check holds its own copy of the pool row's URL.
-SAVED = [*[("", url, False) for url in REFUSED], (STAGING, STAGING, True), ("", LOCAL, True),
-         ("", "https://inference-api.nousresearch.com/v2", True)]
+SAVED = [*[("", url, False) for url in REFUSED], (STAGING, STAGING, True), ("", LOCAL, True), (STAGING, LOCAL, True),
+         (STAGING, DEFAULT_NOUS_INFERENCE_URL, False),  # left by a key rotation that moved the chat
+         ("", DEFAULT_NOUS_INFERENCE_URL, True), ("", "https://inference-api.nousresearch.com/v2", True)]
 
 
 def _saved_chat(url):

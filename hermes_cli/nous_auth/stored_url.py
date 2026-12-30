@@ -18,9 +18,10 @@ def usable_inference_url(state: Mapping[str, Any]) -> str:
     """The ``inference_base_url`` of *state* (a stored sign-in or pool row), ``""`` when it has none.
 
     Login and refresh check the URL a Portal response names, but one saved before they did would
-    keep receiving the bearer until the next refresh. A URL that is neither on a production host nor
-    on the origin (host and port) of the profile's ``NOUS_INFERENCE_BASE_URL`` gives that override
-    instead, or the production default without one.
+    keep receiving the bearer until the next refresh. The profile's ``NOUS_INFERENCE_BASE_URL`` wins
+    over any stored URL, as it does when a session first picks its route: otherwise a key rotation
+    would move a session on a staging host to production. Without one, a URL that is not on a
+    production host gives the production default.
 
     Checked where a request takes its destination, never written back: profiles that share the root
     sign-in have different overrides, and a borrowed row is saved into the root's own file.
@@ -37,19 +38,17 @@ def usable_inference_url(state: Mapping[str, Any]) -> str:
         if origin and (origin[0] == "https" or origin[1] not in _ALLOWED_NOUS_INFERENCE_HOSTS):
             return stored
         override = ""
-    own = _http_origin(override)
-    if origin and _allowed(origin, own):
-        return stored
+    if _http_origin(override):
+        return override.rstrip("/")
+    if origin and origin[0] == "https" and origin[1] in _ALLOWED_NOUS_INFERENCE_HOSTS:
+        return stored  # any port: the host is Nous's own, and sign-in stores what the Portal names there
     from hermes_cli.anon_auth import is_guest_state
-    if own:
-        default = override.rstrip("/")
-    else:  # a guest never falls back to the paid host, which refuses an anonymous JWT
-        default = DEFAULT_NOUS_WELCOME_URL if is_guest_state(state) else DEFAULT_NOUS_INFERENCE_URL
+    # A guest never falls back to the paid host, which refuses an anonymous JWT.
+    default = DEFAULT_NOUS_WELCOME_URL if is_guest_state(state) else DEFAULT_NOUS_INFERENCE_URL
     if stored not in _reported:  # read many times per turn
         _reported.add(stored)
         # The raw value, never a re-parse of it: ``urlparse`` raises on some (``https://[``).
-        logger.warning("nous: stored inference URL %.120r is not allowed, using %s", stored,
-                       "NOUS_INFERENCE_BASE_URL" if own else default)
+        logger.warning("nous: stored inference URL %.120r is not allowed, using %s", stored, default)
     return default
 
 
@@ -60,11 +59,3 @@ def _http_origin(url: str) -> tuple[str, str, int] | None:
     except ValueError:  # ``https://[``
         return None
     return origin if origin[0] in ("http", "https") else None
-
-
-def _allowed(origin: tuple[str, str, int], own: tuple[str, str, int] | None) -> bool:
-    if origin[0] == "https" and origin[1] in _ALLOWED_NOUS_INFERENCE_HOSTS:
-        return True  # any port: the host is Nous's own, and sign-in stores what the Portal names there
-    # The operator's http endpoint may be stored as https (443 for 80, else the same port).
-    return origin == own or (own is not None and own[0] == "http"
-                             and origin == ("https", own[1], 443 if own[2] == 80 else own[2]))

@@ -430,8 +430,11 @@ def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str
     key = str(provider or "").strip().lower()
     pconfig = PROVIDER_REGISTRY.get(key)
     url = str(base_url or "").strip().rstrip("/")
-    if pconfig is None or not url or url == (pconfig.inference_base_url or "").rstrip("/"):
+    if pconfig is None or not url:
         return False
+    if url == (pconfig.inference_base_url or "").rstrip("/"):
+        # Under NOUS_INFERENCE_BASE_URL the production URL was left by a key rotation that moved the chat there.
+        return key == "nous" and usable_inference_url({"inference_base_url": url}) != url
     if any(url == (other.inference_base_url or "").rstrip("/") for other in PROVIDER_REGISTRY.values()):
         return True
     if key == "nous":

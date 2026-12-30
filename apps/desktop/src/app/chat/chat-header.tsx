@@ -6,13 +6,7 @@ import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { cn } from '@/lib/utils'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $profiles } from '@/store/profile'
-import {
-  $cronSessions,
-  $messagingSessions,
-  $sessions,
-  $unlistedSessionOwnerRows,
-  sessionPinId
-} from '@/store/session'
+import { $cronSessions, $messagingSessions, $sessions, $unlistedSessionOwnerRows, sessionPinId } from '@/store/session'
 import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $botChatScopes, knownOwnerForSession, type SessionTileWorkspaceScope } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'

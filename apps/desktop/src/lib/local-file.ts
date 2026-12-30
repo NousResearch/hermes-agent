@@ -82,7 +82,9 @@ export function agentIsHere({
 export async function settledOrigin(origin: FileOrigin): Promise<FileOrigin> {
   const { connectionId, sessionId } = origin
 
-  return agentIsHere(origin) && (!connectionId || connectionId === LOCAL_CONNECTION_ID) && (await chatRunsElsewhere({ sessionId }))
+  return agentIsHere(origin) &&
+    (!connectionId || connectionId === LOCAL_CONNECTION_ID) &&
+    (await chatRunsElsewhere({ sessionId }))
     ? { ...origin, elsewhere: true }
     : origin
 }

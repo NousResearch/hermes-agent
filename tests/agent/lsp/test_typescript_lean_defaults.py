@@ -1,5 +1,5 @@
-"""typescript-language-server starts without the syntax-only tsserver or typingsInstaller, and a
-user's ``initialization_options`` override single options, not the whole ``tsserver`` object."""
+"""typescript-language-server starts without the syntax-only tsserver, and a user's
+``initialization_options`` override single options, not the whole ``tsserver`` object."""
 
 import pytest
 
@@ -21,10 +21,9 @@ def _init(tmp_path, monkeypatch, overrides, trusted):
 def test_one_configured_option_keeps_the_builtin_ones(tmp_path, monkeypatch, trusted):
     init = _init(tmp_path, monkeypatch, {"tsserver": {"logVerbosity": "terse"}}, trusted)
     pin = {} if trusted else {"path": "/hermes/sdk"}  # an untrusted checkout's own SDK never loads
-    assert init == {"tsserver": {"useSyntaxServer": "never", "logVerbosity": "terse", **pin},
-                    "disableAutomaticTypingAcquisition": True}
+    assert init == {"tsserver": {"useSyntaxServer": "never", "logVerbosity": "terse", **pin}}
 
 
 def test_configured_options_win_over_the_builtin_ones(tmp_path, monkeypatch):
-    chosen = {"tsserver": {"useSyntaxServer": "auto"}, "disableAutomaticTypingAcquisition": False}
+    chosen = {"tsserver": {"useSyntaxServer": "auto"}, "disableAutomaticTypingAcquisition": True}
     assert _init(tmp_path, monkeypatch, chosen, True) == chosen

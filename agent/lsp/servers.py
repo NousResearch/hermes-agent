@@ -347,8 +347,8 @@ def _spawn_typescript(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
     bin_path = _find_binary(ctx, "typescript", ("typescript-language-server",), "typescript-language-server")
     if bin_path is None:
         return None
-    # Hermes only asks for diagnostics, so the default second, syntax-only tsserver and the
-    # typingsInstaller (npm @types downloads) are dead weight: 4 processes -> 2.
+    # Hermes only asks for diagnostics, which the default second, syntax-only tsserver never answers.
+    # Automatic typings stay on: checked JavaScript without local @types needs them.
     tsserver: dict[str, Any] = {"useSyntaxServer": "never"}
     if not ctx.trusted:
         sdk = _typescript_sdk_dir(_node_modules_trees(bin_path, None))
@@ -356,7 +356,7 @@ def _spawn_typescript(root: str, ctx: ServerContext) -> Optional[SpawnSpec]:
             _warn_once("ts-untrusted", _TS_UNTRUSTED_MSG)
             return None
         tsserver["path"] = sdk
-    base = {"tsserver": tsserver, "disableAutomaticTypingAcquisition": True}
+    base = {"tsserver": tsserver}
     return _make_spec(root, ctx, "typescript", [bin_path, "--stdio"], base, seed=True)
 
 

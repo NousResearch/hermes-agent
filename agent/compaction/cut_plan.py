@@ -1,7 +1,7 @@
 """Pure compaction cut-planning primitives (rows → boundaries, no I/O).
 
 Owns the deterministic transcript boundary and anchor scans used by ``ContextCompressor`` and by
-``agent.compaction.policy.plan_compaction_cut`` (whose ``CutPlanFact`` is the cut's value type):
+``agent.compaction._cut_planner.plan_compaction_cut`` (whose ``CutPlanFact`` is the cut's value type):
 
 - ``align_boundary_forward``: push a compress-start index past orphan tool results.
 - ``align_boundary_backward``: pull a compress-end index back so an ``assistant(tool_calls)``

@@ -49,6 +49,8 @@ export const deApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `${agent} auf ${machine} diesen Computer nutzen lassen?`,
     askBody:
       'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. „Nicht erlauben“ schaltet das für diesen Agenten aus; auf seiner Seite kannst du es wieder einschalten.',
+    askBodyUnsaved:
+      'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. Deine Antwort wird nicht gespeichert: „Erlauben“ gilt für diesen Chat, „Nicht erlauben“ nur für diese Anfrage.',
     allow: 'Erlauben',
     deny: 'Nicht erlauben',
     askFailed: 'Deine Antwort konnte nicht gespeichert werden'

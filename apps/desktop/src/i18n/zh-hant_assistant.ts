@@ -388,6 +388,8 @@ export const zhHantAssistant = {
         askTitle: (agent, machine) => `允許 ${machine} 上的 ${agent} 使用這台電腦嗎？`,
         askBody:
           '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。選擇「不允許」會為該代理關閉此功能；之後可在它的頁面重新開啟。',
+        askBodyUnsaved:
+          '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。你的回答不會儲存：「允許」適用於此聊天，「不允許」僅適用於本次請求。',
         allow: '允許',
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
@@ -621,7 +623,12 @@ export const zhHantAssistant = {
         cronjob: { done: 'Cron 工作', pending: '正在安排 Cron 工作', pendingAction: '正在安排' },
         edit_file: { done: '已編輯檔案', pending: '正在編輯檔案', pendingAction: '正在編輯' },
         execute_code: { done: '已執行程式碼', pending: '正在撰寫腳本', pendingAction: '正在撰寫腳本' },
-        image_generate: { done: '已生成圖片', pending: '正在生成圖片', pendingAction: '正在生成' },
+        image_generate: {
+          done: '已生成圖片',
+          failed: '未能生成圖片',
+          pending: '正在生成圖片',
+          pendingAction: '正在生成'
+        },
         list_files: { done: '已列出檔案', pending: '正在列出檔案', pendingAction: '正在列出' },
         memory: { done: '已儲存至記憶', pending: '正在儲存至記憶', pendingAction: '正在儲存' },
         patch: { done: '已修補檔案', pending: '正在修補檔案', pendingAction: '正在修補' },

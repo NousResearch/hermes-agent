@@ -268,6 +268,21 @@ the one command that remains. Push with `--force-with-lease` rather than a
 bare `--force`: the lease refuses to overwrite a branch someone else pushed
 in the meantime, so a concurrent update is reported instead of discarded.
 
+**A CONSENT PROMPT THAT TIMES OUT IS NOT CONSENT, AND RE-ISSUING THE SAME
+COMMAND IS NOT THE WAY TO GET IT.** When a destructive command is gated
+behind an approval prompt, a timeout means the command did not run — not
+that it ran, and not that the answer will differ next time. Re-running the
+identical command hoping for a second approval is itself a violation of the
+gate: the gate is there precisely because the outcome is irreversible, so a
+session that cannot obtain consent must leave the prepared state intact and
+report it, not keep re-asking until something answers. The same rule covers
+rephrasing the same destructive action — a different flag order, a
+different remote, or a wrapper around the same effect is the same outcome
+reached by another route, and the gate covers the outcome rather than the
+spelling. **Stop at the first unconsented destructive action, and hand back
+the prepared branch, its local head, the remote head it diverges from, and
+the one command that remains.**
+
 **Re-run every gate AFTER the rebase, not before it.** The base moved, so
 the branch now sits on different code: each gate layer measures against
 the new base, and a rebase can invalidate files the repo DERIVES from its
@@ -405,6 +420,13 @@ merges but a required check has not passed.** A real conflict reports
 the state is BLOCKED — for an `action_required` PR the blocker is the
 approval gate, and clearing it is the maintainer's action, not yours.
 
+**`mergeable: UNKNOWN` is a TRANSIENT computing state, not a verdict.**
+GitHub computes mergeability asynchronously, so a query issued right after
+a push can return UNKNOWN for a while before it settles to MERGEABLE or
+CONFLICTING. Re-query it rather than reading UNKNOWN as a conflict — and
+never report a PR's merge state from a single UNKNOWN reading, because the
+number that matters (CONFLICTING) has not been established yet.
+
 ### A PR Body Describes the Branch's FINAL State
 
 A PR body is a description of the diff a reviewer will read, so any later
@@ -522,10 +544,12 @@ Then `read_file` the job logs under `ci-logs/` (`search_files` for `error|FAILED
 After identifying the issue, use file tools (`patch`, `write_file`) to fix it:
 
 ```bash
-git add <fixed_files>
-git commit -m "fix: resolve CI failure in <check_name>"
+git add -- <fixed_files>
+git commit -m "fix: resolve CI failure in <check_name>" -- <fixed_files>
 git push
 ```
+
+During a merge, cherry-pick or rebase, stage the resolved files by name and finish with `git -c core.editor=true merge --continue` (or `cherry-pick` / `rebase`) instead: Git refuses named files on `git commit` there.
 
 ### Step 3: Verify
 
@@ -538,7 +562,7 @@ When asked to auto-fix CI, follow this loop:
 1. Check CI status → identify failures
 2. Read failure logs → understand the error
 3. Use `read_file` + `patch`/`write_file` → fix the code
-4. `git add . && git commit -m "fix: ..." && git push`
+4. `git add -- <fixed_files> && git commit -m "fix: ..." -- <fixed_files> && git push` (only the files you fixed, never `git add .`)
 5. Wait for CI → re-check status
 6. Repeat if still failing (up to 3 attempts, then ask the user)
 

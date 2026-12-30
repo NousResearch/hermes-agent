@@ -393,6 +393,145 @@ class TestCliApprovalUi:
 
 
 
+    @pytest.mark.parametrize("command, description, cut", [
+        ("\n".join(f"rm f{i}" for i in range(11)), "recursive delete", True),
+        ("rm -rf build", "\n".join(f"reason {i}" for i in range(14)), True),
+        ("rm -rf build", "recursive delete", False),
+    ])
+    def test_show_full_command_prints_what_the_panel_cuts(self, command, description, cut):
+        """The panel cut a short command of many lines, or a long description, with no way to read the
+        rest (#77764). The full view is offered for those and prints both above the panel, escaped."""
+        import shutil as _shutil
+
+        command += " \x1b[8mhidden"
+        printed, rendered = [], []
+        cli = _make_cli_stub()
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((60, 20))), \
+                patch("cli._cprint", side_effect=printed.append):
+            thread = threading.Thread(target=cli._approval_callback, args=(command, description), daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            state = cli._approval_state
+            assert ("view" in state["choices"]) is cut
+            if cut:
+                state["selected"] = state["choices"].index("view")
+                cli._handle_approval_selection()
+            rendered = "".join(text for _style, text in cli._get_approval_display_fragments())
+            above = "\n".join(printed)
+            state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert t("cli.tui.approval_deny") in rendered
+        if cut:
+            assert all(line in above for line in [*command.split("\n")[:-1], *description.split("\n")])
+            assert "\x1b[8m" not in above
+            assert "above" in rendered and "/logs" not in rendered
+
+    def test_a_cut_command_never_looks_complete(self):
+        """In a short pane the panel showed only "echo ok" of a command whose next line deletes files."""
+        from hermes_cli.cli_approval_panel import approval_panel_layout
+
+        for show_full in (False, True):
+            for rows in range(6, 20):
+                state = {"command": "echo ok\n" * 9 + "rm -rf /tmp/x", "description": "recursive delete",
+                         "choices": ["once", "session", "always", "deny"], "show_full": show_full}
+                shown = approval_panel_layout(state, rows).body_rows
+                assert "rm -rf /tmp/x" in shown or "…" in "".join(shown), (rows, shown)
+
+    @pytest.mark.parametrize("command", ["git status", "\n".join(["pwd"] * 8), "echo " + "x" * 3000],
+                             ids=["short", "many-lines", "long"])
+    @pytest.mark.parametrize("size", [(80, 12), (80, 17), (80, 18), (80, 20), (80, 24), (32, 18), (40, 20)])
+    def test_a_cut_description_always_says_so(self, command, size):
+        """At 80x18 the "Show full command" row took the description's last row: the panel showed neither
+        the reason for the prompt nor that there was one. Checked on open and again after the full view."""
+        import shutil as _shutil
+        from hermes_cli.cli_render import _cells
+
+        reasons = [f"reason {i}" for i in range(12)]
+        cli = _make_cli_stub()
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size(size)), patch("cli._cprint"):
+            thread = threading.Thread(target=cli._approval_callback, args=(command, "\n".join(reasons)), daemon=True)
+            thread.start()
+            wait_until(lambda: cli._approval_state is not None, what="the approval panel")
+            state = cli._approval_state
+            opened = "".join(text for _style, text in cli._get_approval_display_fragments())
+            offered = list(state["choices"])
+            state["selected"] = offered.index("view")
+            cli._handle_approval_selection()
+            expanded = "".join(text for _style, text in cli._get_approval_display_fragments())
+            state["response_queue"].put("deny")
+            thread.join(timeout=2)
+        assert offered == ["once", "session", "always", "deny", "view"]
+        for panel, choices in ((opened, 5), (expanded, 4)):
+            lines = panel.splitlines()
+            last_choice = max(i for i, line in enumerate(lines) if f"{choices}. " in line)
+            below = " ".join(line.strip("│ ") for line in lines[last_choice + 1:])
+            assert all(f"{n}. " in panel for n in range(1, choices + 1))
+            assert any(said in f"{lines[0]} {below}" for said in ("… (description truncated", "… (choose")), panel
+            assert len({_cells(line) for line in lines}) == 1, panel  # the borders stay aligned
+
+    def test_the_full_view_row_does_not_push_out_a_description_that_fits(self):
+        """A one-line reason at 80x18 disappeared for the row that offers to show it."""
+        import shutil as _shutil
+
+        cli = _make_cli_stub()
+        cli._approval_state = {"command": "git status", "description": "publishes the branch", "selected": 0,
+                               "choices": ["once", "session", "always", "deny", "view"], "response_queue": queue.Queue()}
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((80, 18))):
+            lines = "".join(text for _style, text in cli._get_approval_display_fragments()).splitlines()
+        assert any("publishes the branch" in line for line in lines) and len(lines) <= 12
+
+    @pytest.mark.parametrize("command, reason", [
+        ("pwd\n" * 7 + "echo END", "reason"), ("git status", "\n".join(f"reason {i}" for i in range(8)))],
+        ids=["command", "description"])
+    def test_shrinking_an_open_panel_offers_the_full_text(self, command, reason):
+        """The choice was added only on opening: a window made smaller cut the text with no way to read it."""
+        import shutil as _shutil
+
+        cli = _make_cli_stub()
+        event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock(), current_buffer=_FakeBuffer()))
+        decisions = ["once", "session", "always", "deny"]
+        with patch("cli.shutil.get_terminal_size") as size, patch("cli._cprint") as printed:
+            def draw(rows):
+                size.return_value = _shutil.os.terminal_size((80, rows))
+                return "".join(text for _style, text in cli._get_approval_display_fragments())
+
+            size.return_value = _shutil.os.terminal_size((80, 28))
+            answers = []
+            thread = threading.Thread(target=lambda: answers.append(cli._approval_callback(command, reason)), daemon=True)
+            thread.start()
+            state = wait_until(lambda: cli._approval_state, what="the approval panel")
+            assert "Show full command" not in draw(28) and state["choices"] == decisions
+            state["selected"] = 3
+            size.return_value = _shutil.os.terminal_size((80, 18))
+            cli._tui_make_approval_number_handler(4)(event)  # 5, before the smaller window is drawn
+            assert cli._approval_state is state and state["selected"] == 3 and not printed.called
+
+            shrunk = draw(18)
+            assert "❯ 4. Deny" in shrunk and "5. Show full command" in shrunk
+            assert state["choices"] == [*decisions, "view"]
+            assert "5. Show full command" in draw(28)  # growing keeps it
+            draw(18)
+            assert state["choices"] == [*decisions, "view"]
+
+            cli._tui_make_approval_number_handler(4)(event)
+            assert printed.call_count == 1 and all(line in printed.call_args.args[0]
+                                                   for line in (command.splitlines()[-1], reason.splitlines()[-1]))
+            assert "Show full command" not in draw(18) + draw(14) and state["choices"] == decisions
+            cli._tui_make_approval_number_handler(3)(event)
+            thread.join(timeout=5)
+        assert answers == ["deny"]
+
+    def test_shrinking_a_schedule_card_adds_no_choice(self):
+        """Its body is the description, which has its own notice and its own way to scrollback."""
+        import shutil as _shutil
+
+        cli = _make_cli_stub()
+        cli._approval_state = {"command": "<cronjob_manage>", "description": "remind me\n" * 30, "kind": "schedule",
+                               "choices": ["once", "deny"], "selected": 0, "response_queue": queue.Queue()}
+        with patch("cli.shutil.get_terminal_size", return_value=_shutil.os.terminal_size((80, 18))):
+            cli._get_approval_display_fragments()
+        assert cli._approval_state["choices"] == ["once", "deny"]
+
     def test_approval_display_truncates_giant_command_in_view_mode(self):
         """If the user hits /view on a massive command, choices still render.
 

@@ -122,8 +122,10 @@ export interface KeybindActionMeta {
    *  editable target (the composer) has focus, beyond the global combo-safety
    *  policy in `actionAllowedInInput`. Bare/shift-only rebinds never qualify,
    *  so a text key stays typing-safe (#71627). `never`: no combo fires while an
-   *  editable target has focus, not even a primary-modifier chord. */
-  editableTargetPolicy?: 'modified' | 'never'
+   *  editable target has focus, not even a primary-modifier chord. `composer`: like
+   *  `modified`, but only in a chat's message box; a terminal, a search field or the
+   *  editor of an earlier message keeps its own Alt chords (Alt+D erases a word). */
+  editableTargetPolicy?: 'composer' | 'modified' | 'never'
 }
 
 // Positional switch slots for *named* profiles: ⌘1…⌘9 for profiles 1-9, then
@@ -185,12 +187,12 @@ const SESSION_SLOT_ACTIONS: KeybindActionMeta[] = Array.from({ length: SESSION_S
   browserTabUnboundAction(`session.slot.${i + 1}`, 'session', [`ctrl+${i + 1}`], { macBrowserTabKeepsNative: true })
 )
 
-// An Alt chord the user gives one of these runs from the composer too. Not on macOS: Option+letter
+// An Alt chord the user gives one of these runs from the message box too. Not on macOS: Option+letter
 // types a character there (⌥⇧A is Å), so with the cursor in text it stays text; ⌘ and ⌃ chords
 // always run.
 const altChordWhileTyping: Pick<KeybindActionMeta, 'editableTargetPolicy'> = isMacPlatform()
   ? {}
-  : { editableTargetPolicy: 'modified' }
+  : { editableTargetPolicy: 'composer' }
 
 export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   // ── Composer ─────────────────────────────────────────────────────────────
@@ -504,8 +506,10 @@ function comboHasNonShiftModifier(combo: string): boolean {
  *  `editableTargetPolicy` gate that `actionAllowedInInput` consults. Only a
  *  combo with a real modifier qualifies — a bare or shift-only rebind stays
  *  with the input so it can never hijack typing. */
-export function keybindActionAllowedInEditableTarget(id: string, combo: string): boolean {
-  return keybindAction(id)?.editableTargetPolicy === 'modified' && comboHasNonShiftModifier(combo)
+export function keybindActionAllowedInEditableTarget(id: string, combo: string, inMessageBox = false): boolean {
+  const policy = keybindAction(id)?.editableTargetPolicy
+
+  return (policy === 'modified' || (policy === 'composer' && inMessageBox)) && comboHasNonShiftModifier(combo)
 }
 
 /** True when the action never fires while an editable target has focus. */

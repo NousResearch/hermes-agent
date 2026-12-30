@@ -233,6 +233,11 @@ class TestLifecycle:
         # The OpenAI API-key rung arrives as provider=custom with no codex model_providers id: codex's own
         # provider takes the bare slug, as openai-codex does.
         assert thread_start_params(provider="custom", requested_provider="openai", model="openai/gpt-5.4")["model"] == "gpt-5.4"
+        # A delegated child (``delegation.provider``) and ``/model`` carry the configured name itself in
+        # ``provider``: ``custom:<name>``, or the bare key the ``/model`` picker offers.
+        for provider in ("custom:my-gateway", "my-gateway"):
+            assert thread_start_params(provider=provider, requested_provider=provider, model="gpt-5.4") == {
+                **base, "modelProvider": "my-gateway", "model": "gpt-5.4"}
 
     def test_named_provider_is_also_the_app_server_launch_provider(self):
         """codex 0.166/0.167 reject turn/start when the thread's provider differs from the one the

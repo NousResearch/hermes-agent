@@ -10,6 +10,7 @@ import { $previewTabs, closeRightRail } from '@/store/preview'
 
 import {
   __resetLinkTitleCache,
+  CachedLinkTitlesOnly,
   ExternalLink,
   fetchLinkTitle,
   hostPathLabel,
@@ -347,7 +348,15 @@ describe('external link helpers', () => {
     const url =
       'https://www.getyourguide.com/culebra-island-l145468/from-fajardo-full-day-cordillera-islands-catamaran-tour-t19894/'
 
-    render(<PrettyLink href={url} />)
+    const { rerender } = render(
+      <CachedLinkTitlesOnly.Provider value={true}>
+        <PrettyLink href={url} />
+      </CachedLinkTitlesOnly.Provider>
+    )
+    expect(bridge).not.toHaveBeenCalled()
+    expect(screen.getByTitle(url).textContent).toBe('From Fajardo Full Day Cordillera Islands Catamaran Tour')
+    rerender(<PrettyLink href={url} />)
+    expect(bridge).toHaveBeenCalledTimes(1)
 
     const link = screen.getByTitle(url)
     await waitFor(() => {

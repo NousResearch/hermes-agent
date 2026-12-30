@@ -332,22 +332,30 @@ def _passthrough_save_restore(names: Iterable[str]) -> tuple[list[str], list[str
     return save, restore
 
 
-# Forced (not defaulted) in every agent shell without a tty: an inherited ``EDITOR=vim`` is exactly the hang these
-# prevent. ``false``, never ``true``: an editor that "succeeds" would approve an unread rebase plan or reuse an old commit
-# message, while git's refusal names the -m / -F options. GIT_EDITOR outranks core.editor/VISUAL/EDITOR, and
-# GIT_SEQUENCE_EDITOR outranks sequence.editor.
-NONINTERACTIVE_GIT_ENV = {
-    "GIT_EDITOR": "false", "GIT_SEQUENCE_EDITOR": "false", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
-
-
-# A user who already chose a do-nothing editor meant it: `git rebase --continue` and `git commit --amend` run on it.
-_NOOP_GIT_EDITORS = ("true", ":")
+# Every agent shell without a tty refuses a git editor instead of hanging on it. A do-nothing editor the user or the
+# command chose (core.editor, VISUAL, EDITOR, ``git -c``) is honoured, so ``git rebase --continue`` works for them; any
+# other fails, and git's error names the -m / -F options. Never a blanket ``true``: it would approve a rebase plan nobody
+# read. Git runs the value through sh, only when it needs an editor and inside the repository, so it reads the live config.
+_NOOP_EDITOR = "true|:|*/true"
+_GIT_EDITOR = (
+    'no_terminal_for_editor(){ case "$(git config core.editor || echo "${VISUAL:-${EDITOR-}}")" in '
+    f'{_NOOP_EDITOR}) ;; *) false ;; esac; }}; no_terminal_for_editor')
+_GIT_SEQUENCE_EDITOR = (  # git falls back to GIT_EDITOR for the rebase plan
+    'no_terminal_for_plan(){ case "$(git config sequence.editor)" in '
+    f"""{_NOOP_EDITOR}) ;; '') eval "$GIT_EDITOR" '"$@"' ;; *) false ;; esac; }}; no_terminal_for_plan""")
+_NONINTERACTIVE_GIT_EDITORS = {"GIT_EDITOR": _GIT_EDITOR, "GIT_SEQUENCE_EDITOR": _GIT_SEQUENCE_EDITOR}
+_NONINTERACTIVE_GIT_PROMPTS = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never"}
+_NONINTERACTIVE_GIT_EXPORTS = "; ".join(
+    [f'case "${{{k}-}}" in {_NOOP_EDITOR}) ;; *) {k}={shlex.quote(v)} ;; esac; export {k}'
+     for k, v in _NONINTERACTIVE_GIT_EDITORS.items()]
+    + ["export " + " ".join(f"{k}={v}" for k, v in _NONINTERACTIVE_GIT_PROMPTS.items())])
 
 
 def noninteractive_git_env(inherited: Mapping[str, str]) -> dict[str, str]:
-    """*inherited* plus NONINTERACTIVE_GIT_ENV; its own do-nothing ``GIT_EDITOR`` stays."""
-    editor = inherited.get("GIT_EDITOR")
-    return {**inherited} | NONINTERACTIVE_GIT_ENV | ({"GIT_EDITOR": editor} if editor in _NOOP_GIT_EDITORS else {})
+    """*inherited* with the settings above; a do-nothing editor it already names stays."""
+    editors = {k: v for k, v in _NONINTERACTIVE_GIT_EDITORS.items()
+               if not re.fullmatch(r"true|:|.*/true", inherited.get(k) or "")}
+    return {**inherited, **editors, **_NONINTERACTIVE_GIT_PROMPTS}
 
 
 def _wrap_command_script(
@@ -363,8 +371,8 @@ def _wrap_command_script(
     ``source`` stdout goes to /dev/null because macOS bash 3.2 / some Homebrew builds echo
     ``declare -x`` lines when sourcing. AI_AGENT/HERMES_AGENT advertise the harness to remote
     backends (whose env is not inherited); ``${VAR:-default}`` never clobbers an outer harness.
-    GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. NONINTERACTIVE_GIT_ENV
-    comes after the snapshot so a persisted ``export GIT_EDITOR=vim`` cannot bring the editor hang
+    GIT_PAGER/PAGER=cat stop pager-happy tools hanging a PTY-backed command. The git exports
+    come after the snapshot so a persisted ``export GIT_EDITOR=vim`` cannot bring the editor hang
     back; ``GIT_EDITOR=... git commit`` on the command itself still wins. The env re-dump
     uses the same mktemp+mv atomic publish as the bootstrap and chains ``mv`` on the dump
     succeeding so a failed dump never replaces a good snapshot. ``umask 077`` is applied after
@@ -399,8 +407,7 @@ def _wrap_command_script(
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
-        f'case "${{GIT_EDITOR-}}" in {"|".join(_NOOP_GIT_EDITORS)}) ;; *) GIT_EDITOR=false ;; esac; export GIT_EDITOR '
-        + " ".join(f"{k}={v}" for k, v in NONINTERACTIVE_GIT_ENV.items() if k != "GIT_EDITOR"),
+        _NONINTERACTIVE_GIT_EXPORTS,
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         _cd_with_fallback(quoted_cwd, cwd_fallback_marker),
         f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"

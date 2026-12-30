@@ -195,22 +195,28 @@ def test_bare_git_commit_aborts_instead_of_opening_the_inherited_editor(tmp_path
 
 @pytest.mark.platforms("posix")
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
-def test_a_do_nothing_editor_the_user_set_still_continues_a_rebase(tmp_path, monkeypatch):
-    """``GIT_EDITOR=true`` is how unattended git already runs: ``commit --amend`` must not start failing on it."""
-    from terminal_backends.environment_session_env import noninteractive_git_env
+@pytest.mark.parametrize("choice", ["GIT_EDITOR", "EDITOR", "core.editor", "-c"])
+def test_a_do_nothing_editor_the_user_chose_still_amends(tmp_path, monkeypatch, choice):
+    """Unattended git setups name ``true`` in any of git's places; those commands must not start failing. A real
+    editor in the same place is refused."""
     from terminal_backends.local import LocalEnvironment
 
-    monkeypatch.setenv("GIT_EDITOR", "true")
+    for name in ("GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "VISUAL", "EDITOR"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "none"))
     env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
     git = "git -c user.email=a@b.invalid -c user.name=a"
     try:
-        env.execute(f"git init -q; echo x > f; git add f; {git} commit -qm one; echo y > f; git add f")
-        result = env.execute(f"{git} commit --amend -q")
-        assert result["returncode"] == 0, result["output"]
+        env.execute(f"git init -q; for n in 1 2 3; do echo $n > f; git add f; {git} commit -qm $n; done; echo y > f; git add f")
+        for editor, ok in (("vim", False), ("true", True)):
+            setup, flag = {"-c": ("", f"-c core.editor={editor}"), "core.editor": (f"git config core.editor {editor}; ", "")}.get(
+                choice, (f"export {choice}={editor}; ", ""))
+            result = env.execute(f"{setup}{git} {flag} commit --amend -q")
+            assert (result["returncode"] == 0) is ok, result["output"]
+        plan = env.execute(f"{git} {flag} rebase -q -i --autosquash HEAD~2")
+        assert plan["returncode"] == 0, plan["output"]  # git reads the plan editor from the same choice
     finally:
         env.cleanup()
-    assert noninteractive_git_env({"GIT_EDITOR": "true"})["GIT_EDITOR"] == "true"
-    assert noninteractive_git_env({"GIT_EDITOR": "vim"})["GIT_EDITOR"] == "false"
 
 
 class TestAtomicSnapshotWrite:

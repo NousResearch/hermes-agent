@@ -52,9 +52,11 @@ DAYBREAK_MODEL_IDS: frozenset[str] = frozenset(
 #: xAI Responses — Grok 4.6+ accepts xhigh; older Grok tops out at high.
 XAI_GROK46_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 XAI_LEGACY_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
-#: Grok 4.7: the 4.6 ladder, but only a chosen effort is sent. Unset keeps xAI's default
+#: Grok 4.7 and later: the 4.6 ladder, but only a chosen effort is sent. Unset keeps xAI's default
 #: (``high``) instead of the transport's ``medium``, and a rejected level is retried without the field (#121796).
-_GROK_CHOSEN_EFFORT_RE = re.compile(r"grok-4\.7(?:-|$)")
+#: xAI documents xhigh for "grok-4.6 and later" (docs.grok.com/developers/model-capabilities/text/reasoning).
+#: One minor digit under 4: grok-4.20 predates grok-4.3 and rejects the field, as non-reasoning variants do.
+_GROK_CHOSEN_EFFORT_RE = re.compile(r"grok-(?:4\.[7-9]|[5-9](?:\.\d+)?)(?:-(?!.*non-?reasoning)|$)")
 
 #: Actual Computer relays (SGLang/vLLM).
 ACTUAL_RELAY_EFFORTS: tuple[str, ...] = ("none", "low", "medium", "high", "max")
@@ -233,7 +235,7 @@ def openai_narrow_ladder(model: Optional[str]) -> Optional[tuple[str, ...]]:
 
 
 def is_grok_chosen_effort_model(model: Optional[str]) -> bool:
-    """A Grok 4.7 id (``vendor/`` stripped) that takes a chosen effort on :data:`XAI_GROK46_EFFORTS`.
+    """A Grok 4.7+ or 5+ id (``vendor/`` stripped) that takes a chosen effort on :data:`XAI_GROK46_EFFORTS`.
     Kept apart from ``is_grok_46_family``, which also gates Priority Processing."""
     name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
     return _GROK_CHOSEN_EFFORT_RE.match(name) is not None

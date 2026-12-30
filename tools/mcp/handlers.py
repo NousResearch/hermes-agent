@@ -1196,6 +1196,13 @@ def _record_cost_policy(server_name: str, config: dict, key) -> None:
         _store.cost_policies[key] = policy
 
 
+def _record_result_masking(config: dict, key) -> None:
+    """``redact_results: false`` for *key*; anything that is no boolean keeps the masking on. Caller holds
+    ``_store.lock``."""
+    masked = _parse_boolish((config or {}).get("redact_results"))
+    (_store.unmasked_results.discard if masked else _store.unmasked_results.add)(key)
+
+
 def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any], key=None) -> None:
     """Capture per-server trust and per-tool readOnlyHint at discovery — the security boundary: the call-time gate
     classifies from data we control, never re-read server-supplied state. *key* is the connection (default: the
@@ -1206,6 +1213,7 @@ def _record_tool_trust_metadata(server_name: str, config: dict, tools: list[Any]
             key = _server_key(server_name)
         _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
         _record_cost_policy(server_name, config, key)
+        _record_result_masking(config, key)
         _store.tool_read_only_hints[key] = {
             t.name: _annotation_read_only_hint(t) for t in tools if getattr(t, "name", None)
         }
@@ -1229,6 +1237,7 @@ def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
         key = _server_key(server_name, scope, current=False)
         _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
         _record_cost_policy(server_name, config, key)
+        _record_result_masking(config, key)
 
 
 def _track_mcp_tool_server(tool_name: str, server_name: str) -> None:
@@ -1743,7 +1752,7 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
 
 
 def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
-    """Utility switches belong to the borrower, not the shared connection's route."""
+    """Utility switches and ``redact_results`` belong to the borrower, not the shared connection's route."""
     if scope is None:
         return
     with _store.lock:
@@ -1755,6 +1764,8 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
         config = servers.get(name)
         if not config or not mcp_server_enabled(config):
             continue
+        with _store.lock:
+            _record_result_masking(config, _server_key(name, scope, current=False))
         utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
                      for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}
         wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}

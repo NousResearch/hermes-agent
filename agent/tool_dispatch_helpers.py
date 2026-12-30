@@ -29,6 +29,7 @@ from agent.redact_secret_sources import redact_secret_source_values
 from agent.redaction.tool_results import mask_key_shapes
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.context import acting_for_tid, bound_call_abandoned
+from tools.mcp.models import keeps_raw_results
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.registry import registry
 from tools.results import (
@@ -625,9 +626,12 @@ _UNMASKED_SHIPPED_TOOLS = frozenset({
 
 def _needs_key_masking(name: str) -> bool:
     """Whether a result of *name* is text no redactor has seen: from an MCP server's tool, a plugin's, a name the
-    registry does not know (a ``tool_call`` batch, a memory provider's tool) or ``_UNMASKED_SHIPPED_TOOLS``."""
+    registry does not know (a ``tool_call`` batch, a memory provider's tool) or ``_UNMASKED_SHIPPED_TOOLS``.
+    An MCP server the user set ``redact_results: false`` for is exempt."""
     entry = registry.get_entry(name) if name else None
-    return entry is None or name in _UNMASKED_SHIPPED_TOOLS or not registry.is_builtin(entry)
+    if entry is not None and keeps_raw_results(entry.toolset):
+        return False
+    return entry is None or name in _UNMASKED_SHIPPED_TOOLS or _is_untrusted_tool(name) or not registry.is_builtin(entry)
 
 
 def _normalize_tool_call_id(tool_call_id: Any) -> Any:
@@ -657,7 +661,7 @@ def make_tool_result_message(
     untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
-    content = _redact_secret_source_content(content, key_shapes=untrusted or _needs_key_masking(name))
+    content = _redact_secret_source_content(content, key_shapes=untrusted_source is not None or _needs_key_masking(name))
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

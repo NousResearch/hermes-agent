@@ -327,15 +327,28 @@ def post_callback(url: str, body: bytes, headers: dict, *, localhost_mode: bool,
         return response.status_code  # the peer's body is never read: only the status matters
 
 
+_AUDIT_SCAN_CHARS = 2000
+
+
+def _audit_summary(text: str) -> str:
+    """The first 500 characters of *text*, masked before the clip: a token cut at the limit would no longer
+    match its pattern. Only the start is scanned, because the scrub is slow on some repeated text and a peer
+    may send 1 MB. The scan ends at a word break near its limit, so that it cuts no token either."""
+    if len(text) > _AUDIT_SCAN_CHARS:
+        tail = _AUDIT_SCAN_CHARS - 200  # a longer last word is kept: it is no short token, and may be the message
+        cut = max(text.rfind(ws, tail, _AUDIT_SCAN_CHARS) for ws in " \n")
+        text = text[:cut if cut >= 0 else _AUDIT_SCAN_CHARS]
+    return redact_for_egress(text, urls=True)[:500]
+
+
 def audit(direction: str, peer: str, task_id: str, summary: str) -> None:
     """Append an audit record (direction: inbound | outbound | push). Never raises.
 
-    Inbound text arrives here as the peer sent it, so credentials are masked like in the other logs,
-    before the clip: a token cut at the limit would no longer match its pattern."""
+    Inbound text arrives here as the peer sent it, so credentials are masked like in the other logs."""
     try:
         from hermes_constants import get_hermes_home, mkdir_under_hermes_home
         rec = {"ts": time.time(), "direction": direction, "peer": peer, "task_id": task_id,
-               "summary": redact_for_egress(summary or "", urls=True)[:500]}
+               "summary": _audit_summary(summary or "")}
         with (mkdir_under_hermes_home(get_hermes_home()) / "a2a_audit.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception:

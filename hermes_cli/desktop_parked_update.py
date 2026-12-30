@@ -118,6 +118,13 @@ def update_waits(desktop_dir: Path) -> bool:
     return _parked_is_current(desktop_dir)
 
 
+def ready_line(desktop_dir: Path, ready: str, source_mode: bool = False) -> str:
+    """*ready*, the line saying the app in ``release/`` is good to go, unless a newer one waits."""
+    if source_mode or not update_waits(desktop_dir):
+        return ready
+    return "✓ The new Hermes Desktop is built and installs after the app quits"
+
+
 def settle_parked_update(desktop_dir: Path, update_env: Optional[dict] = None) -> bool:
     """True when a parked pack makes a build unnecessary: installed now, or kept while the Desktop
     still runs. The caller holds the desktop build lock."""

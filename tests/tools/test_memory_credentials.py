@@ -86,3 +86,11 @@ def test_a_setting_named_after_a_credential_stays_readable(setting):
     f"VAULT_SECRET_ID={SECRET}", f"DB_PASSWORD_PROD={SECRET}", f"COSMOS_PRIMARY_KEY={SECRET}", f"AUTH_HEADER={SECRET}"])
 def test_a_credential_in_an_assignment_is_still_masked(pair):
     assert SECRET not in mask_credentials(pair)
+
+
+@pytest.mark.parametrize("user", ["svc_build_2025", "john.smith123", "a1b2c3d4e5f6a7b8c9d0e1f2"])
+def test_an_ssh_user_name_stays_readable_and_a_token_in_its_place_does_not(user):
+    note = f"Deploy with ssh://{user}@build.example.com and ssh://ghp_{SECRET}@git.example.com"
+    shown = mask_credentials(note)
+    assert f"ssh://{user}@build.example.com" in shown and SECRET not in shown
+    assert SECRET not in mask_credentials(f"ssh://{user}:{SECRET}@build.example.com")

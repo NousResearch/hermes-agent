@@ -324,36 +324,38 @@ _OPS = st.lists(st.one_of(
 
 
 class _Agent:
-    """The attributes ``preflight_flow`` keeps the overflow streak on today."""
+    """A host with the session identity ``preflight_flow`` stamps turn bookkeeping with."""
 
     def __init__(self) -> None:
         self.session_id: Any = None
         self._session_reset_epoch = 0
-        self._overflow_deferral_streak = 0
-        self._overflow_deferral_session: Any = None
-        self._overflow_cooldown_resend: Any = None
 
 
 @_EXAMPLES
 @given(ops=_OPS)
 def test_the_deferral_streak_reads_as_preflight_flow_reads_it(ops) -> None:
+    """``preflight_flow`` keeps the streak on the agent's own ``CompactionTurnState`` (no loose attributes):
+    its reads and its progress reset agree with an independent value driven through the same operations."""
+    from agent.compaction.turn.admission import compaction_turn_state
+
     state, agent = CompactionTurnState(), _Agent()
     for op in ops:
         if op[0] == "defer":
             _, stamp, storage_block = op
             agent.session_id, agent._session_reset_epoch = stamp
             state.note_overflow_deferral(stamp, storage_block=storage_block)
-            agent._overflow_deferral_streak = state.overflow_deferral_streak
-            agent._overflow_deferral_session = state.overflow_deferral_session
+            compaction_turn_state(agent).note_overflow_deferral(stamp, storage_block=storage_block)
         elif op[0] == "progress":
             state.note_overflow_progress()
             preflight_flow.note_overflow_progress(agent)
-            assert agent._overflow_deferral_streak == state.overflow_deferral_streak == 0
-            assert agent._overflow_cooldown_resend is state.overflow_cooldown_resend is None
+            owned = compaction_turn_state(agent)
+            assert owned.overflow_deferral_streak == state.overflow_deferral_streak == 0
+            assert owned.overflow_cooldown_resend is state.overflow_cooldown_resend is None
         else:
             _, stamp = op
             agent.session_id, agent._session_reset_epoch = stamp
             assert state.deferral_streak(stamp) == preflight_flow._overflow_deferral_streak(agent)
+    assert not any(name.startswith("_overflow_") for name in vars(agent))
 
 
 @_EXAMPLES

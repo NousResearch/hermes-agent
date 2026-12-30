@@ -68,6 +68,13 @@ export const $portalPinnedSectionHeight = persistentAtom<null | number>(
   Codecs.json(sanitizePinnedHeight)
 )
 
+/** Only the view follows activity. Keep the stored pin order for a switch back to Manual. */
+export const $portalPinnedByActivity = persistentAtom(
+  'hermes.desktop.portalSidebar.pinnedByActivity.global.v1',
+  false,
+  Codecs.bool
+)
+
 /** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the
  *  age. On by default; only an explicit 'false' hides them, so a stray stored value never does,
  *  and the default encodes as removal. */

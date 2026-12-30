@@ -327,6 +327,9 @@ export class AppInstallerStrategy {
     let downloading = this.preparing !== null
     const feed = this.deps.feed
 
+    // Reading the feed downloads its descriptor, so this is the download step until the installer's turn.
+    opts?.onStep?.('fetch')
+
     if (this.preparing) {
       await this.preparing.catch(() => null)
     }
@@ -354,10 +357,19 @@ export class AppInstallerStrategy {
       {
         teardown: this.deps.teardownBundledBackend,
         restore: this.deps.restoreBundledBackend,
+        onStep: opts?.onStep,
         emitProgress: this.deps.emitUpdateProgress,
         relaunch: {
-          register: (): Promise<RelaunchRegistration> =>
-            this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff),
+          register: async (): Promise<RelaunchRegistration> => {
+            const registration = await this.deps.registerPendingRelaunch(this.deps.appVersion, stagedHandoff)
+
+            // From here the waiter installs a staged package whenever Hermes exits, even during teardown.
+            if (stagedHandoff && registration.automatic) {
+              opts?.onStep?.('install')
+            }
+
+            return registration
+          },
           onManual: (): void => {
             automaticRelaunch = false
             this.deps.emitUpdateProgress({

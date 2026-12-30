@@ -28,6 +28,7 @@ vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarma
 const { applyDesktopOverlay, buildDesktopOverlay } = await import('./profile-share')
 const { $profileColors, setProfileColor } = await import('./profile')
 const { modePref, skinPref } = await import('@/themes/context')
+const { __resetBackendSkinSync, activateConnectionSkins, ingestBackendSkin } = await import('@/themes/backend-sync')
 const { $userThemes } = await import('@/themes/user-themes')
 const { $layoutTree } = await import('@/components/pane-shell/tree/store')
 const { getApiRequestConnection } = await import('@/hermes')
@@ -65,6 +66,34 @@ describe('buildDesktopOverlay', () => {
     expect(overlay.profileColor).toBe('#e91e63')
     // Built-in skin → no bundled theme definitions.
     expect(overlay.themes).toBeUndefined()
+  })
+
+  it("exports the skin the agent's own gateway chose, not a namesake's on another gateway", () => {
+    try {
+      activateConnectionSkins('homelab')
+      ingestBackendSkin({ name: 'mono' }, { apply: false, connectionId: 'homelab', profile: 'glam' })
+
+      expect(buildDesktopOverlay('glam').skin).toBe('mono')
+      expect(buildDesktopOverlay('glam', 'homelab').skin).toBe('mono')
+      expect(buildDesktopOverlay('glam', 'local').skin).toBe(skinPref.resolve('glam'))
+    } finally {
+      __resetBackendSkinSync()
+    }
+  })
+
+  it('exports the name of a skin its gateway switched to before it was ever opened', () => {
+    const neon = { name: 'agent-neon', colors: { background: '#262335', ui_accent: '#ff7edb', banner_text: '#f4eee4' } }
+
+    try {
+      ingestBackendSkin(neon, { apply: false, background: true, profile: 'glam' })
+      expect(buildDesktopOverlay('glam').skin).toBe('agent-neon')
+
+      // A pick whose theme was removed since is not a skin the archive carries.
+      skinPref.override('glam', 'removed-theme')
+      expect(buildDesktopOverlay('glam').skin).toBe(skinPref.resolve('some-unassigned'))
+    } finally {
+      __resetBackendSkinSync()
+    }
   })
 
   it('bundles the full definition of a non-built-in skin', () => {
@@ -248,6 +277,9 @@ describe('runExportProfileFlow', () => {
     const { $notifications } = await import('./notifications')
     $notifications.set([])
     vi.mocked(getApiRequestConnection).mockReturnValue(active)
+    // The agent on screen is a namesake on a third machine: its skin stays out of this archive.
+    activateConnectionSkins('homelab')
+    ingestBackendSkin({ name: 'mono' }, { apply: false, connectionId: 'homelab', profile: 'glam' })
     const selectSavePath = vi.fn()
 
     const downloadArchive = vi.fn(async (..._args: unknown[]) => {
@@ -267,6 +299,8 @@ describe('runExportProfileFlow', () => {
         extraFiles: { 'desktop.json': expect.any(String) },
         title: expect.any(String)
       })
+      const { extraFiles } = downloadArchive.mock.calls[0]![1] as { extraFiles: Record<string, string> }
+      expect(JSON.parse(extraFiles['desktop.json']!).skin).toBe(skinPref.resolve('glam'))
       expect(selectSavePath).not.toHaveBeenCalled()
       expect($notifications.get()).toMatchObject([
         { kind: 'success', message: 'C:\\Users\\Example\\agent.tar.gz' }
@@ -279,6 +313,7 @@ describe('runExportProfileFlow', () => {
       vi.mocked(getApiRequestConnection).mockReturnValue(null)
       Reflect.deleteProperty(window, 'hermesDesktop')
       $notifications.set([])
+      __resetBackendSkinSync()
     }
   })
 })

@@ -378,9 +378,15 @@ def persisted_user_metadata_for_event(event: Any) -> dict:
     return {**display_metadata_for_event(event), **admission_submission(event)}
 
 
+# A link up to its last ASCII letter, digit or slash: ``看过https://example.com/a吗？`` keeps its question mark.
+_LINK_RE = re.compile(r"https?://[!-~]*[A-Za-z0-9/]", re.IGNORECASE)
+
+
 def may_be_question(text: str) -> bool:
     """Whether group text carries a question mark of any script, so it may be asking the bot. Greek writes
-    it as ``;``. Adapters call text chatter (``reply_expected`` False) only when this is False."""
+    it as ``;``. One inside a link (``?si=…``) asks nothing. Adapters call text chatter (``reply_expected``
+    False) only when this is False."""
+    text = _LINK_RE.sub(" ", text)
     marks = ("QUESTION", "INTERROBANG")
     return "?" in text or any(
         any(mark in unicodedata.name(ch, "") for mark in marks) for ch in text if not ch.isascii()

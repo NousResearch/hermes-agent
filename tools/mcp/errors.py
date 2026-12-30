@@ -30,6 +30,7 @@ from agent.retry_utils import parse_retry_after_seconds
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
 from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
+from tools.mcp.unsent_calls import RPC_NOT_SENT
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
@@ -212,6 +213,14 @@ def _tools_call_id(request):
         return None
     rid = body.get("id") if isinstance(body, dict) and body.get("method") in _TRACKED_RPC_METHODS else None
     return rid if isinstance(rid, (int, str)) else None
+
+
+def _note_rpc_not_sent(request) -> None:
+    """The SDK folds a refused connection into the ``-32000 Connection closed`` it also raises for an answer lost
+    mid-call, so only the transport can still tell the two apart."""
+    statuses = _TOOL_CALL_STATUSES.get()
+    if statuses is not None and (rid := _tools_call_id(request)) is not None:
+        statuses[rid] = RPC_NOT_SENT
 
 
 async def _clear_prior_rpc_status(request) -> None:
@@ -544,7 +553,11 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
             self._inner = inner
 
         async def handle_async_request(self, request):
-            response = await self._inner.handle_async_request(request)
+            try:
+                response = await self._inner.handle_async_request(request)
+            except (httpx_mod.ConnectError, httpx_mod.ConnectTimeout, httpx_mod.PoolTimeout):
+                _note_rpc_not_sent(request)
+                raise
             declared = response.headers.get("content-length")
             with contextlib.suppress(ValueError):
                 if declared is not None and int(declared) > limit:

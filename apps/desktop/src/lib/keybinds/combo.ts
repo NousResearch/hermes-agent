@@ -333,6 +333,20 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
+// Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
+// the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
+const CODE_EDITOR_COMBOS = new Set(['mod+/'])
+
+export function codeEditorClaimsCombo(target: EventTarget | null, combo: string): boolean {
+  return CODE_EDITOR_COMBOS.has(combo) && target instanceof Element && target.closest('.cm-editor') != null
+}
+
+/** `combo` spelled with the character it types, as CodeMirror reads it. Several layouts type "/"
+ *  with Shift (Czech Shift+ú arrives as `mod+shift+[`, the previous-agent chord): here it is `mod+/`. */
+export function typedCombo(event: KeyboardEvent, combo: string): string {
+  return event.shiftKey && PUNCTUATION_KEYS.has(event.key) ? combo.replace(/shift\+[^+]+$/, event.key) : combo
+}
+
 const INPUT_SAFE_ACTIONS = new Set([
   'composer.modelPicker',
   'composer.voice',

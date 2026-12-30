@@ -15,6 +15,8 @@ import pytest
 from agent.compaction.conversation_compression import compress_context
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
+from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+from tests.e2e.core.compaction._helpers import assert_db_recoverable, db_rows
 from tests.fixtures.storage_seed import seed_session
 from tools.results import pruned_archive_refs
 
@@ -86,3 +88,45 @@ def test_a_batch_joined_to_the_summary_on_reload_survives_the_next_compaction(ho
     assert json.dumps(rows).count("## Goal") == 1, "the old summary was kept beside the new one"
     if text:
         assert text in json.dumps(rows)
+
+
+@pytest.mark.parametrize("text", ["", "Reading one more.", "Reading one more.\n"])
+def test_a_row_that_carried_the_old_summary_loses_only_that_summary(home, text):
+    """The first compaction merges its summary into the kept tool call; the second carries the call without it."""
+    with open_persistence(profile_scope(home=Path(home))) as db:
+        seed_session(db, SID, "cli", model="test/model")
+    _compact(home, [{"role": "user", "content": "read them"}, *_round("call_a", chars=20_000),
+                    *_round("call_b1", "call_b2", "call_b3"), *_round("call_k", chars=2000, text=text),
+                    {"role": "assistant", "content": "first pages read"}, {"role": "user", "content": "read the rest"},
+                    *_round("call_c", chars=2000)])
+    _compact(home, _round("call_d", chars=2000))
+
+    rows = db_rows(home / "state.db", SID)
+    kept_call = [r for r in rows if "call_k" in (r["tool_calls"] or "")]
+    live = [r for r in kept_call if r["active"]]
+    assert ["## Goal" in r["content"] for r in kept_call] == [False, True, False], "setup: the call never held a summary"
+    assert [r["content"] for r in live] == [text.strip()]
+    assert_db_recoverable(rows, [], "after the second compaction")
+
+    (summary,) = [r for r in rows if r["active"] and "## Goal" in r["content"]]
+    carrier = kept_call[1]
+    empty_handoff = f"{SUMMARY_PREFIX}\n\n{_SUMMARY_END_MARKER}"
+    unmerged_gone = [r for r in rows if r is not kept_call[0]]
+    losses = {
+        "the call": [{**r, "tool_calls": None} if r is live[0] else r for r in unmerged_gone],
+        "the summary": [r for r in rows if r is not summary],
+        "the summary, its flag left behind": [
+            {**r, "_compressed_summary": 1} if r is live[0] else r for r in rows if r is not summary],
+        "the newer summary": [{**r, "id": carrier["id"] - 1} if r is summary else r for r in rows],
+        "the newer summary's body": [{**r, "content": empty_handoff} if r is summary else r for r in rows],
+        "a summary a tool result carried": [
+            {**r, "role": "tool", "tool_calls": None} if r is carrier else r for r in rows if r is not summary],
+    }
+    if text:
+        losses["the words"] = [{**r, "content": ""} if r is live[0] else r for r in unmerged_gone]
+        losses["the words, quoted by the summary"] = [
+            {**r, "_compressed_summary": 1, "content": summary["content"].replace("## Goal", f"{text} ## Goal", 1)}
+            if r is live[0] else r for r in unmerged_gone]
+    for lost in losses.values():
+        with pytest.raises(AssertionError, match="was retired"):
+            assert_db_recoverable(lost, [], "loss")

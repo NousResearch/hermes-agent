@@ -129,6 +129,7 @@ export function TreeSplit({
   root,
   rootRow,
   topEdge = false,
+  bottomEdge = false,
   leftEdge = false,
   rightEdge = false
 }: {
@@ -136,6 +137,7 @@ export function TreeSplit({
   root?: boolean
   rootRow?: boolean
   topEdge?: boolean
+  bottomEdge?: boolean
   leftEdge?: boolean
   rightEdge?: boolean
 }) {
@@ -524,6 +526,7 @@ export function TreeSplit({
       )
 
       const restoreStyles = () => {
+        document.documentElement.removeAttribute('data-sessions-fold-preview')
         styleSnapshots.forEach(([el, style]) => {
           if (style === null) {
             el.removeAttribute('style')
@@ -610,6 +613,9 @@ export function TreeSplit({
           const { element, zoneItem } = sashTracks[fold.index]
           element.style.minWidth = '0px'
           zoneItem.style.minWidth = '0px'
+          if (element.querySelector('[data-zone-pane="sessions"]')) {
+            document.documentElement.setAttribute('data-sessions-fold-preview', '')
+          }
         }
       }
 
@@ -959,6 +965,7 @@ export function TreeSplit({
         const partner = collapsed ? -1 : seamPartner(i)
         const absorbs = i === absorberIndex
         const trackTop = topEdge && (horizontal || i === visibleOrder[0])
+        const trackBottom = bottomEdge && (horizontal || i === visibleOrder[visibleOrder.length - 1])
 
         return (
           <div
@@ -981,6 +988,7 @@ export function TreeSplit({
             {!narrowCollapsed && (
               <SplitVisibleContext.Provider value={parentSplitVisible && !collapsed}>
                 <TreeNode
+                  bottomEdge={trackBottom}
                   leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                   node={child}
                   parentAxis={axis}

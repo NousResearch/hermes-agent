@@ -75,9 +75,14 @@ def _sql_starts_with(expression: str, prefixes: tuple[str, ...]) -> str:
     return "(" + " OR ".join(f"SUBSTR({trimmed}, 1, {len(p)}) = {_sql_literal(p)}" for p in prefixes) + ")"
 
 
+def _sql_boundary(marker: str) -> str:
+    """*marker* as the boundary ``session_rules.summary_markers`` reads: behind a blank line, so a quote stays data."""
+    return f"CHAR(10) || CHAR(10) || {_sql_literal(marker)}"
+
+
 def _sql_after_marker(marker: str) -> str:
-    """``m.content`` after the first occurrence of *marker*."""
-    return f"SUBSTR(m.content, INSTR(m.content, {_sql_literal(marker)}) + {len(marker)})"
+    """``m.content`` after the first boundary *marker*."""
+    return f"SUBSTR(m.content, INSTR(m.content, {_sql_boundary(marker)}) + {len(marker) + 2})"
 
 
 # Match the opening sentence of every prefix ever stored ("... into the summary below"), so a message that merely
@@ -94,12 +99,12 @@ _PREVIEW_STANDALONE_SUMMARY_SQL = _sql_starts_with("m.content", _PREVIEW_SUMMARY
 _PREVIEW_MERGED_AFTER_SQL = _sql_after_marker(_MERGED_SUMMARY_DELIMITER)
 
 
-_PREVIEW_MERGED_SUMMARY_SQL = (f"(INSTR(m.content, {_sql_literal(_MERGED_SUMMARY_DELIMITER)}) > 0"
+_PREVIEW_MERGED_SUMMARY_SQL = (f"(INSTR(m.content, {_sql_boundary(_MERGED_SUMMARY_DELIMITER)}) > 0"
     f" AND {_sql_starts_with(_PREVIEW_MERGED_AFTER_SQL, _PREVIEW_SUMMARY_PREFIXES)})")
 
 
 _PREVIEW_MERGED_PRIOR_SQL = _sql_trim_whitespace(
-    f"SUBSTR(m.content, 1, INSTR(m.content, {_sql_literal(_MERGED_SUMMARY_DELIMITER)}) - 1)")
+    f"SUBSTR(m.content, 1, INSTR(m.content, {_sql_boundary(_MERGED_SUMMARY_DELIMITER)}) - 1)")
 
 
 _PREVIEW_MERGED_PRIOR_LTRIMMED_SQL = _sql_ltrim_whitespace(_PREVIEW_MERGED_PRIOR_SQL)
@@ -118,7 +123,7 @@ _PREVIEW_FORCE_USER_REMAINDER_SQL = _sql_after_marker(_SUMMARY_END_MARKER)
 # A display_kind="hidden" row is model-facing scaffolding the gateway never paints; the preview must not paint it either.
 _PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') <> 'hidden'"
     f" AND ((NOT {_PREVIEW_STANDALONE_SUMMARY_SQL} AND NOT {_PREVIEW_MERGED_SUMMARY_SQL})"
-    f" OR ({_PREVIEW_STANDALONE_SUMMARY_SQL} AND INSTR(m.content, {_sql_literal(_SUMMARY_END_MARKER)}) > 0"
+    f" OR ({_PREVIEW_STANDALONE_SUMMARY_SQL} AND INSTR(m.content, {_sql_boundary(_SUMMARY_END_MARKER)}) > 0"
     f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_FORCE_USER_REMAINDER_SQL)}) > 0)"
     f" OR ({_PREVIEW_MERGED_SUMMARY_SQL}"
     f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL)}) > 0)))")

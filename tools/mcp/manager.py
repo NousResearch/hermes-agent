@@ -28,6 +28,7 @@ from tools.mcp import runtime as _lifecycle
 from tools.mcp import runtime as _loop
 from tools.mcp import runtime as _runtime
 from tools.mcp import transport as _config
+from tools.mcp.config_values import configured_args
 from tools.mcp.models import (
     MCPRuntimeStore,
     _caller_policy_key,
@@ -43,6 +44,8 @@ from tools.mcp.models import (
 )
 from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.server_icons import extract_server_icons
+from tools.mcp.unsent_calls import KNOWN_DOWN_WAIT_SEC, wake_while_refused
 from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
@@ -495,7 +498,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     N-process spawn burst (RAM/CPU spike, EMFILE risk) on every backend boot.
     """
     stdio_specs = [
-        (cfg["command"], cfg.get("args", []))
+        (cfg["command"], configured_args(cfg))
         for cfg in new_servers.values()
         if isinstance(cfg, dict) and cfg.get("command")
     ]
@@ -877,10 +880,19 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return bool(server_name and _caller_policy_key(server_name) in _store.parallel_safe)
 
 
-def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
+def get_mcp_status(
+    configured: Optional[dict[str, dict]] = None,
+    *,
+    include_runtime: bool = True,
+    include_icons: bool = False,
+) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
     status (connected / disabled / connecting / failed / lazy / configured) and error for failed.
     Reads cached runtime state only; never connects.
+
+    ``include_icons`` is opt-in: advertised ``icon_url`` / ``icon_url_dark`` rows inflate a
+    status payload, so only the desktop MCP page asks for them. Session info and the local
+    inventory keep the compact shape.
 
     ``lazy`` is a registered-but-not-spawned server (``lazy: true``, tools from the schema
     cache): its tools are callable and the process starts on first use. Reporting it as
@@ -929,6 +941,16 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             entry["error"] = connect_errors[name]
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
+        if include_icons and enabled and server is not None:
+            # Retain advertised icons across idle retention and reconnects: `initialize_result`
+            # outlives the live session so chat rows keep their icon.
+            init_result = getattr(server, "initialize_result", None)
+            if init_result is not None:
+                icon_url, icon_url_dark = extract_server_icons(init_result)
+                if icon_url:
+                    entry["icon_url"] = icon_url
+                if icon_url_dark:
+                    entry["icon_url_dark"] = icon_url_dark
         entry["needs_auth"] = bool(server is not None and not live and server._auth_park is not None)
         if server is not None and not live and server._header_auth_park is not None:
             entry["credentials_rejected"] = True
@@ -1075,7 +1097,7 @@ def _profile_parked_scope():
         _parked_profile_fallback.reset(token)
 
 
-def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
+def try_revive_parked_tool(tool_name: str, *, timeout: float = KNOWN_DOWN_WAIT_SEC) -> Optional[str]:
     """Revive a transiently parked MCP server on demand when *tool_name* belonged to it.
 
     Returns ``None`` if *tool_name* does not match a parked server visible in the active scope
@@ -1111,6 +1133,7 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
             return refusal
         breaker = _check_circuit_breaker(server_name)
         if breaker is not None:
+            wake_while_refused(server)
             return _unwrap_tool_error_message(breaker)
         reconnected = _loop._wake_if_disconnected_and_wait(
             server_name,
@@ -1125,8 +1148,9 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
                 return refusal
             _models._bump_server_error(server_name)
             return (
-                f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
-                f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+                f"Failed: MCP server '{server_name}' is unreachable: it stays disconnected after several attempts. The "
+                f"call was not sent and nothing ran there. Hermes tries again with the next call. Do NOT retry "
+                f"immediately: go on without this server, or ask the user to check it."
             )
         _models._reset_server_error(server_name)
     from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle

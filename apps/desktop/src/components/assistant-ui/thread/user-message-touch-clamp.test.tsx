@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { $touchPointer } from '@/lib/touch-interaction'
+import { $promptPinned } from '@/store/prompt-pin'
 
 import {
   assistantMessage,
@@ -74,11 +75,15 @@ function renderTouchThread() {
 
 beforeEach(() => {
   window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  // These tests exercise the sticky clamp, which only exists while prompts are pinned: opt in
+  // explicitly, since an unset choice leaves compact viewports unpinned.
+  $promptPinned.set(true)
   $touchPointer.set(true)
 })
 
 afterEach(() => {
   cleanup()
+  $promptPinned.set(null)
   $touchPointer.set(false)
   $widthClass.set('wide')
   delete window.document.documentElement.dataset.hermesDesktopHost

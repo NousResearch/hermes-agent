@@ -175,13 +175,13 @@ def test_stopping_an_idle_agent_leaves_the_next_turn_on_its_thread_alone():
     """Pooled gateway threads run one agent's turn after another's."""
     idle, busy = _Agent(), _Agent()
     try:
-        _bind_interrupt_scope(idle, lambda: run_agent)
+        _bind_interrupt_scope(idle)
         idle.interrupt("late message")  # lands after the turn settled, before it closed
         _close_turn(idle, None, admitted=False)
         assert idle._interrupt_requested, "the agent keeps it for its next turn"
         assert not context.is_interrupted(), "the thread does not"
 
-        _bind_interrupt_scope(busy, lambda: run_agent)
+        _bind_interrupt_scope(busy)
         idle.hard_interrupt()
         idle.clear_interrupt()
         assert not context.is_interrupted()

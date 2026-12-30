@@ -280,6 +280,9 @@ async def test_group_reply_expectation_from_bridge_addressing_and_ambiguity():
         (_group_message("متى الاجتماع؟"), None),
         (_group_message("Πότε είναι η συνάντηση;"), None),
         (_group_message("done; see you at noon"), False),
+        (_group_message("check this out https://youtu.be/dQw4w9WgXcQ?si=abc123"), False),
+        (_group_message("thoughts on https://youtu.be/x?si=abc?"), None),
+        (_group_message("看过https://example.com/a?b=1吗？"), None),
         (_group_message("@447700900123 can you help?", mentionedIds=["447700900123@s.whatsapp.net"]), False),
         (_group_message("what did @447700900123 say?", mentionedIds=["447700900123@s.whatsapp.net"]), None),
         (_group_message("agreed?", quotedParticipant="447700900123@s.whatsapp.net", hasQuotedMessage=True), False),
@@ -325,3 +328,14 @@ async def test_merged_whatsapp_group_turn_retains_addressed_reply_expectation():
     turn_ctx.reply_expected = pending["group"].reply_expected
     await runner._run_agent_deliver_first_response(turn_ctx, None, result, result, None)
     assert "silence marker" in runner._deliver_queued_first_response.await_args.args[0]
+
+
+def test_bot_phone_digits_wake_only_as_a_typed_mention_token():
+    """Numbers that merely contain the bot's digits (orders, invoices, emails) are not mentions."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    for body in ("Order 15551230000 is ready", "Invoice 9915551230000001", "order@15551230000.example",
+                 "@15551230000abc"):
+        assert adapter._should_process_message(_group_message(body)) is False, body
+    for body in ("@15551230000 status", "Please (@+15551230000), help", "hi @15551230000.", "_@15551230000 help_",
+                 "请@15551230000帮我看看", "Thanks.@15551230000", "@15551230000.please check"):
+        assert adapter._should_process_message(_group_message(body)) is True, body

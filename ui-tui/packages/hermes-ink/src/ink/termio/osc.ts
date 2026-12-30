@@ -318,11 +318,13 @@ export async function setClipboard(text: string): Promise<ClipboardResult> {
 // Cached after first attempt so repeated mouse-ups skip the probe chain.
 let linuxCopy: 'wl-copy' | 'xclip' | 'xsel' | null | undefined
 
-/** Per-tool copy arguments: wl-copy reads stdin, xclip/xsel need clipboard flags. */
+/** Per-tool copy arguments: all read stdin, xclip/xsel need clipboard flags. Without `--type`
+ *  wl-copy guesses a MIME type from the content and offers a copied PEM certificate or key only
+ *  as application/x-pem-file, which other apps cannot paste as text. */
 function linuxCopyArgs(tool: 'wl-copy' | 'xclip' | 'xsel'): string[] {
   switch (tool) {
     case 'wl-copy':
-      return []
+      return ['--type', 'text/plain']
 
     case 'xclip':
       return ['-selection', 'clipboard']
@@ -339,7 +341,7 @@ async function probeLinuxCopy(): Promise<'wl-copy' | 'xclip' | 'xsel' | null> {
   // 'exit' fires on the immediate child's exit — what we actually care about.
   const opts = { useCwd: false, timeout: 500, resolveOnExit: true }
 
-  const r = await execFileNoThrow('wl-copy', [], opts)
+  const r = await execFileNoThrow('wl-copy', linuxCopyArgs('wl-copy'), opts)
 
   if (r.code === 0) {
     return 'wl-copy'

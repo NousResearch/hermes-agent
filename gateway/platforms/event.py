@@ -55,8 +55,9 @@ def fit_name_component(prefix: str, name: str) -> str:
 
     Inbound display names are unbounded (percent-encoded CJK triples their size), and an
     oversized component raises ENAMETOOLONG on write, dropping the attachment. The stem is cut
-    on a codepoint boundary; an extension of up to 32 bytes is kept for MIME/preview checks."""
-    name = re.sub("[\ud800-\udfff]", "_", name)  # a malformed header's lone surrogate cannot be encoded
+    on a codepoint boundary; an extension of up to 32 bytes is kept for MIME/preview checks.
+    Path syntax becomes ``_``: a separator leaves the folder, and a colon opens a hidden stream on NTFS."""
+    name = re.sub(r"[\ud800-\udfff/\\:\x00]", "_", name)  # a malformed header's lone surrogate cannot be encoded
     stem, dot, ext = name.rpartition(".")
     if not stem or len(ext.encode()) > 32:
         stem, dot, ext = name, "", ""
@@ -260,6 +261,9 @@ class MessageEvent:
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     # Adapter tick owner for completion if setup ends before session resolution.
     _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # A tick of a /loop saved without a route: the operator set it in the CLI, so its skill command needs no
+    # permission from the chat's lists. An init field, so a copy keeps it.
+    _operator_loop: bool = field(default=False, kw_only=True, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)

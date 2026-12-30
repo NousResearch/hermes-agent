@@ -216,13 +216,23 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         loop = self._loop
         if loop is None:
             return _fail("supervisor loop is not running")
+
+        async def _answer() -> bool:
+            # A native answer names no dialog: sent after this one closed, it goes to whichever is open now.
+            with self._state_lock:
+                if self._pending_dialogs.get(dialog.id) is not dialog:
+                    return False
+            await self._handle_dialog_cdp(dialog, accept=(action == "accept"), prompt_text=prompt_text or "")
+            return True
+
         try:
-            coro = self._handle_dialog_cdp(dialog, accept=(action == "accept"), prompt_text=prompt_text or "")
-            _schedule(coro, loop, timeout=timeout)
+            answered = _schedule(_answer(), loop, timeout=timeout)
         except _LoopUnavailable as e:
             return _fail(str(e))
         except Exception as e:
             return _err(e)
+        if not answered:
+            return _fail(f"dialog {dialog.id} closed before it could be answered")
         return {"ok": True, "dialog": dialog.to_dict()}
 
     def evaluate_runtime(self, expression: str, *, return_by_value: bool = True,

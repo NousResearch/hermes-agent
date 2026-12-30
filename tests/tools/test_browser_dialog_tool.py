@@ -63,6 +63,9 @@ class _Browser:
         self._event("Page.javascriptDialogOpening",
                     {"type": "confirm", "message": "Delete host db-7?", **({"url": source} if source else {})})
 
+    def close_native(self) -> None:
+        self._event("Page.javascriptDialogClosed", {"result": False, "userInput": ""})
+
     def open_bridge(self, source: str | None) -> None:
         query = urlencode({"kind": "confirm", "message": "Delete host db-7?"})
         self._event("Fetch.requestPaused", {"requestId": "R1", "frameId": "never-seen-frame", "request": {
@@ -108,3 +111,25 @@ def test_dialog_is_answered_only_for_a_page_the_guard_allows(monkeypatch, browse
     if not answered:
         assert "private or internal address" in result["error"]
         assert len(browser.supervisor.snapshot().pending_dialogs) == 1
+
+
+def test_an_answer_never_reaches_the_dialog_that_replaced_the_checked_one(monkeypatch, browser):
+    """A native answer names no dialog. The public page's dialog closes while its address is looked up and a
+    private page opens the next one: that one gets no answer."""
+    def slow_lookup(url: str) -> bool:
+        browser.close_native()
+        browser.open_native(PRIVATE)
+        wait_until(lambda: [d.source_url for d in browser.supervisor.snapshot().pending_dialogs] == [PRIVATE],
+                   timeout=5, what="the second dialog replaced the first")
+        return False
+
+    monkeypatch.setattr(browser_url_policy, "eval_ssrf_guard_active", lambda: True)
+    monkeypatch.setattr(browser_url_policy, "url_blocked", slow_lookup)
+    browser.open_native(PUBLIC)
+    _wait_open(browser)
+
+    result = json.loads(browser_dialog("accept", task_id=TASK))
+
+    assert result == {"success": False, "error": "dialog d-1 closed before it could be answered"}
+    assert browser.answers == []
+    assert [d.id for d in browser.supervisor.snapshot().pending_dialogs] == ["d-2"]

@@ -128,6 +128,7 @@ import {
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
   insertComposerContentsAtCaret,
+  leavePasteToComposition,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -1001,17 +1002,12 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    // IME composition (Windows/TSF): self-inserting into a live composition
-    // breaks it — the following compositionend commits the *pasted* text in
-    // place of the user's preedit, so every mid-composition paste nets two
-    // copies and the preedit is lost (#179701; same failure class as the
-    // ProseMirror report linked there). `ClipboardEvent` carries no
-    // composition flag, so `composingRef.current` (maintained by
-    // useComposerComposing — the same signal the Enter guard uses) is the
-    // only signal available here. Let the text land natively instead:
-    // compositionend's flushCompositionToDraft() already syncs the DOM into
-    // the draft, and the image/file paths above never touch the text DOM.
-    if (composingRef.current) {
+    // A paste big enough to become a file never touches the editor, so it may run mid-composition.
+    const attachesAsFile = Boolean(onAttachPastedText) && shouldConvertPasteToAttachment(pastedText)
+
+    if (composingRef.current && !attachesAsFile) {
+      leavePasteToComposition(event.currentTarget)
+
       return
     }
 
@@ -1042,7 +1038,7 @@ export const ChatBar = memo(function ChatBar({
     // attachment can't be created (missing bridge, write failure) so the
     // paste is never lost; a paste rejected as too large is dropped after the
     // error toast rather than flooding the editor.
-    if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
+    if (onAttachPastedText && attachesAsFile) {
       const editor = event.currentTarget
       const pastedSessionKey = activeQueueSessionKeyRef.current
 

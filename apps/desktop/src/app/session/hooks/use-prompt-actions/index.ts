@@ -176,6 +176,19 @@ async function attachFileWithLocalReadFallback(
   }
 }
 
+const readsFromLibrary = (attachment: ComposerAttachment) => Boolean(attachment.libraryRevision)
+
+/** Whether the gateway gets the file's bytes rather than a path it can open itself. */
+const sendsBytes = (
+  attachment: ComposerAttachment,
+  remote: boolean,
+  ...path: Parameters<typeof attachmentPathNeedsUpload>
+): boolean => remote || readsFromLibrary(attachment) || attachmentPathNeedsUpload(...path)
+
+/** A Library file is read through the chat that lists it, any other file from this computer. */
+const readFileBytes = (attachment: ComposerAttachment, path: string, sendsTo: string): Promise<null | string> =>
+  readsFromLibrary(attachment) ? libraryChipDataUrl(attachment, sendsTo) : readFileDataUrlForAttach(path)
+
 /**
  * Stage one file/image attachment into the session workspace and return the
  * attachment rewritten with the gateway-side ref. Attachments upload their
@@ -226,9 +239,7 @@ export async function uploadComposerAttachment(
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
-  const uploadBytes =
-    !stagedUpload &&
-    (Boolean(attachment.libraryRevision) || remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
+  const uploadBytes = !stagedUpload && sendsBytes(attachment, remote, path, backendCwd, terminalBackend)
 
   if (isMediaAttachmentKind(attachment.kind)) {
     return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
@@ -254,9 +265,7 @@ export async function uploadComposerAttachment(
       if (attachment.kind === 'image') {
         imagePayload = await readImageForRemoteAttach(path)
       } else {
-        fileDataUrl = attachment.libraryRevision
-          ? await libraryChipDataUrl(attachment, storedSessionId ?? opts.sessionId)
-          : await readFileDataUrlForAttach(path)
+        fileDataUrl = await readFileBytes(attachment, path, storedSessionId ?? opts.sessionId)
       }
     } catch (err) {
       throw friendlyRemoteAttachError(err, label)
@@ -343,7 +352,7 @@ export async function uploadComposerAttachment(
 
 /** Whether a send must still stage this attachment into `liveSessionId`. */
 export const needsStaging = (attachment: ComposerAttachment, liveSessionId: string): boolean =>
-  Boolean(attachment.path || attachment.libraryRevision) && attachment.attachedSessionId !== liveSessionId
+  Boolean(attachment.path || readsFromLibrary(attachment)) && attachment.attachedSessionId !== liveSessionId
 
 interface PromptActionsOptions {
   activeSessionId: string | null

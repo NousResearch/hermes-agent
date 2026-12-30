@@ -18,7 +18,8 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
-from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY, _HERMES_CONFIG_SET_GUARD_KEYS
+from approval.detection.config_set import (
+    _HERMES_CONFIG_SET_APPROVAL_POLICY, _HERMES_CONFIG_SET_GUARD_KEYS, is_lone_guard_setting_change)
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
     _PIPE_PATH_PREFIX_RE,
@@ -955,7 +956,8 @@ _PS_QUOTED_SCRIPT_LAUNCHERS = frozenset({
 # matches one of them needs consent for it even when its first, verb-level rule is already approved.
 # The two `hermes config set` rules are here for the same reason: they change the guards themselves, so
 # no other rule's saved approval (nor each other's) may cover them in a chained command. Nor may theirs
-# cover the rest of the command: they are the first match only when no other rule matches.
+# cover the rest of the command: they are the first match only when no other rule matches, or when the
+# other match is just the wrapper of that one change (`bash -lc '...'`, is_lone_guard_setting_change).
 _CONFIG_SET_DESCRIPTIONS = frozenset({
     "hermes config set approval settings",
     "hermes config set security or hook settings",
@@ -1945,12 +1947,12 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
 
 def detect_dangerous_command(command: str) -> tuple:
     """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match; a
-    ``hermes config set`` rule counts only when nothing else matches (``_CONFIG_SET_DESCRIPTIONS``)."""
+    ``hermes config set`` rule counts only when the command does nothing else or nothing else matches."""
     try:
         with _parser_budget.parser_budget(command):
             matches = _iter_dangerous_descriptions(command)
             description = next(matches, None)
-            if description in _CONFIG_SET_DESCRIPTIONS:
+            if description in _CONFIG_SET_DESCRIPTIONS and not is_lone_guard_setting_change(command):
                 description = next((d for d in matches if d not in _CONFIG_SET_DESCRIPTIONS), description)
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION

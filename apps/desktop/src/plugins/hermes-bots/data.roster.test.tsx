@@ -26,6 +26,8 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { shouldRetryQuery } from '@/lib/query-client'
+
 import {
   $botMeta,
   $lastRoster,
@@ -761,7 +763,7 @@ describe('a stalled profiles.list cannot pin the spinner forever', () => {
     hostMock.state.connectionId.get.mockReturnValue('local')
     hostMock.request.mockRejectedValue(new Error('state.db is locked'))
 
-    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: shouldRetryQuery, retryDelay: 0 } } })
 
     const wrapper = ({ children }: { children: ReactNode }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -772,7 +774,7 @@ describe('a stalled profiles.list cannot pin the spinner forever', () => {
     await waitFor(() => expect(result.current.isError).toBe(true), { timeout: 5000 })
 
     expect(result.current.isLoading).toBe(false)
-    expect(hostMock.request.mock.calls.length).toBeGreaterThan(1)
+    expect(hostMock.request).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -184,18 +184,16 @@ describe('roster polling cadence and event/focus freshness', () => {
   })
 
   it.each([
-    { pollMs: ROSTER_POLL_VISIBLE_MS, gaps: [33_000, 63_000, 63_000] },
-    { pollMs: 5_000, gaps: [8_000, 13_000, 23_000, 43_000, 63_000, 63_000] }
-  ])('backs off failed $pollMs ms polls across retries and resets on recovery', async ({ pollMs, gaps }) => {
-    const client = new QueryClient({ defaultOptions: { queries: { refetchIntervalInBackground: true } } })
+    { pollMs: ROSTER_POLL_VISIBLE_MS, gaps: [30_000, 60_000, 60_000] },
+    { pollMs: 5_000, gaps: [5_000, 10_000, 20_000, 40_000, 60_000, 60_000] }
+  ])('asks a timed-out gateway once per backed-off $pollMs ms poll and resets on recovery', async ({ pollMs, gaps }) => {
+    const client = new QueryClient({ defaultOptions: queryClient.getDefaultOptions() })
     const options = rosterQueryOptions('local', { pollMs })
     const observer = new QueryObserver(client, options)
     const starts: number[] = []
     let offline = true
     hostMock.request.mockImplementation(async () => {
-      if (client.getQueryState(options.queryKey)?.fetchFailureCount === 0) {
-        starts.push(Date.now())
-      }
+      starts.push(Date.now())
 
       if (offline) {
         throw new Error('gateway timed out')
@@ -212,12 +210,10 @@ describe('roster polling cadence and event/focus freshness', () => {
     }
 
     try {
-      // Each failed poll includes two retries (1 s + 2 s) before its interval starts.
       for (const gap of gaps) {
         await expectNextPoll(gap)
       }
 
-      await vi.advanceTimersByTimeAsync(3_000)
       offline = false
       await expectNextPoll(60_000)
       await expectNextPoll(pollMs)
@@ -227,7 +223,6 @@ describe('roster polling cadence and event/focus freshness', () => {
       await expectNextPoll(gaps[0])
       await expectNextPoll(gaps[1])
 
-      await vi.advanceTimersByTimeAsync(3_000)
       const beforeHide = starts.length
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
       await vi.advanceTimersByTimeAsync(120_000)

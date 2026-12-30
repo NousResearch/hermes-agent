@@ -40,13 +40,13 @@ STATIC_EXT = re.compile(r"\.(js|css|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|mp4|ma
 HIDDEN = "[hidden]"
 _SECRET = (r"token|secret|passw(?:or)?d|passphrase|passcode|pwd|credential|authorization|cookie|csrf|xsrf|jwt"
            r"|signature|session(?:[_-]?(?:id|key))?|hmac|verifier|client_assertion"
-           r"|(?:api|app|access|private|auth|token|client|consumer|subscription|signing|encryption)[_-]?key")
+           r"|(?:api|app(?:lication)?|access|private|auth|token|client|consumer|subscription|signing|encryption)[_-]?key")
 # A query/JSON/form field that holds a credential. Anchored at the end: token_count is not one.
 SECRET_FIELD = re.compile(
-    rf"(?:{_SECRET}|auth|otp|mfa|sid|sig|pin|(?:^|[^a-z])pass|(?:passw|secret)[\w-]*)"
+    rf"(?:{_SECRET}|auth|otp|mfa|(?:one[_-]?time|verification|(?:two|2)[_-]?factor|2fa)[_-]?code|sid|sig|pin|(?:^|[^a-z])pass|(?:passw|secret)[\w-]*)"
     r"s?(?:[_-]?(?:value|string|id|hash|code|pem)|[\[_-]?v?\d+)?\]*(?:\[\])?$", re.IGNORECASE)
 # Broader on purpose: a header matched here is hidden AND saved, so the client loses nothing.
-LOGIN_HEADER = re.compile(rf"{_SECRET}|auth|session|key|sign|sid$", re.IGNORECASE)
+LOGIN_HEADER = re.compile(rf"{_SECRET}|auth|otp|mfa|session|key|sign|sid$", re.IGNORECASE)
 # Credentials inside a longer string: a URL query, a GraphQL document, a scheme prefix.
 SECRET_TEXT = re.compile(
     rf"((?:{_SECRET})[\w-]{{0,12}}[\"']?\s{{0,3}}[:=]\s{{0,3}}|\b(?:key|sig|sid|code|auth|pass)="

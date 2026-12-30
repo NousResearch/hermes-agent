@@ -208,6 +208,9 @@ def test_client_signs_in_from_the_login_file_also_without_the_recording(tmp_path
     {"response": '"%s"'},
     {"response": '{"password": "%s", "password": null}'},
     {"response": '{"app_key": "%s", "otp_code": "%s", "code_verifier": "%s"}'},
+    {"response": '{"applicationKey": "%s", "client_key": "%s", "one_time_code": "%s", "private_key_pem": "%s"}'},
+    {"post": ("application/x-www-form-urlencoded", "verification_code=%s&2fa_code=%s&mfa=%s&hmac=%s")},
+    {"headers": {"X-GitHub-OTP": "%s"}},
     {"query": [("tokens[0]", "%s")]},
     {"response": '<input name="csrf" value="%s">'},
 ], ids=lambda case: next(iter(case)))

@@ -564,6 +564,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         *,
         persist: bool = True,
         failure_reason: Optional[str] = None, bench: bool = False,
+        refresh_retry_at: Optional[float] = None,
     ) -> PooledCredential:
         normalized_error = _normalize_error_context(error_context, (entry.access_token, entry.refresh_token, entry.agent_key))
         # Permanent OAuth failures become STATUS_DEAD, not STATUS_EXHAUSTED: otherwise a revoked credential re-enters
@@ -573,6 +574,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         terminal = entry.last_status == STATUS_DEAD or (
             not bench and self._is_terminal_auth_failure(status_code, normalized_error))
         _kind, reset_at, updated_extra = bench_fields(entry.extra, status_code, normalized_error, failure_reason)
+        # A refresh wait is diagnostic, not the pool's own eligibility deadline.
+        if refresh_retry_at is not None:
+            updated_extra["refresh_retry_at"] = refresh_retry_at
+        elif self.provider == "openai-codex":
+            updated_extra.pop("refresh_retry_at", None)
         return self._adopt(
             entry,
             persist=persist,

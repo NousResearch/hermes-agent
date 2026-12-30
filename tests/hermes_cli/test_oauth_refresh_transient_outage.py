@@ -101,6 +101,27 @@ def test_token_endpoint_503_is_a_retryable_outage_not_a_logout(
     assert _preflight_check_provider_key({"id": "j1", "provider": "anthropic", "model": "claude-sonnet-4-5"}, {}) is None
 
 
+def test_local_dns_backoff_is_not_a_server_retry_hint(expired_anthropic_login, monkeypatch):
+    import socket
+    import urllib.error
+    from unittest.mock import Mock
+
+    from agent.credential_pool_refresh_failure import TRANSIENT_REFRESH_BENCH_SECONDS
+    from hermes_cli.model_switch_providers import temporary_provider_failure
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    offline = Mock(side_effect=urllib.error.URLError(socket.gaierror("DNS unavailable")))
+    monkeypatch.setattr("urllib.request.urlopen", offline)
+    for _ in range(2):
+        with pytest.raises(AuthError) as error:
+            resolve_runtime_provider(requested="anthropic")
+        assert error.value.retry_after == TRANSIENT_REFRESH_BENCH_SECONDS  # internal backoff only
+        message = temporary_provider_failure(error.value)
+        assert "network error" in message and "retry" in message.lower()
+        assert f"{TRANSIENT_REFRESH_BENCH_SECONDS}s" not in message
+    assert offline.called
+
+
 def _expired_jwt() -> str:
     def part(data):
         return base64.urlsafe_b64encode(json.dumps(data).encode()).decode().rstrip("=")

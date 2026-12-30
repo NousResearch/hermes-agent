@@ -377,6 +377,8 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
             assert ("429" in str(err.value)) == (retry_status in (429, "refresh-429"))
             if retry_status == 429:
                 assert err.value.retry_after and err.value.retry_after > 0
+            if retry_status == "refresh-429":
+                assert 0 < err.value.retry_after <= 60  # token endpoint, not the days-old quota window
     assert rotations == ["rf-old"]
     expected = [old] if retry_status == "refresh-429" else [old, fresh]
     assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {token}" for token in expected]

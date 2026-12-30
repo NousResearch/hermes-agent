@@ -1619,8 +1619,7 @@ def _openrouter_mirror_base_url() -> str:
 
 
 def _resolve_switch_credentials(st: _Switch) -> Optional[ModelSwitchResult]:
-    """COMMON PATH part 1: credentials, direct-alias endpoint override, and the api_mode for the
-    final (provider, base_url) before validation."""
+    """COMMON PATH part 1: resolve credentials, direct-alias endpoint and API mode before validation."""
     st.provider_label = _switch_provider_label(st)
     st.api_key, st.base_url = st.current_api_key, st.current_base_url
     resolve = _creds_for_switched_provider if st.provider_changed or st.explicit_provider else _creds_for_current_provider

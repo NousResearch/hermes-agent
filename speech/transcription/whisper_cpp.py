@@ -65,8 +65,8 @@ def whisper_cpp_command() -> str | None:
 
 def ensure_whisper_cpp_models(model_name: str) -> None:
     if model_name != "base":
-        raise ValueError("Windows ARM64 whisper.cpp currently supports stt.local.model: base; "
-                         f"requested {model_name!r}")
+        raise ValueError(f"Whisper {model_name!r} is not available on Windows ARM64, only 'base' is. Use the default "
+                         "local engine instead: `hermes config set stt.local.model tinyasr`")
     from pm.downloader import Download, Source
 
     destination = _model_dir()

@@ -190,7 +190,12 @@ function publish(row: DesktopRegistryConnection, result: MachineVersion, target:
   const stored = $machineVersions.get()[row.id]
 
   // A background probe that could not reach a cold machine does not erase what it said when asked.
-  if (!interactive && result.state === 'unknown' && stored?.state === 'known' && answeredTargets.get(row.id) === target) {
+  if (
+    !interactive &&
+    result.state === 'unknown' &&
+    stored?.state === 'known' &&
+    answeredTargets.get(row.id) === target
+  ) {
     return
   }
 
@@ -325,7 +330,10 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
 }
 
 /** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
-function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
+function probeOpenedMachines(
+  next: Readonly<Record<string, ConnectionSocketState>>,
+  previous: Readonly<Record<string, ConnectionSocketState>>
+) {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
     if (isAgentToolsOnlyConnection(row)) {
       continue
@@ -442,7 +450,11 @@ export function updateAllPlan(
   return {
     rows,
     run: rows.flatMap(({ connection, version }) =>
-      version?.state === 'known' && version.behind && version.updatable && !version.blocker && !isCloudMachineRow(connection)
+      version?.state === 'known' &&
+      version.behind &&
+      version.updatable &&
+      !version.blocker &&
+      !isCloudMachineRow(connection)
         ? [connection]
         : []
     )

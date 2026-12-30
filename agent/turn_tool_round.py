@@ -63,7 +63,7 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
 def _count_refused_round(agent: Any, tool_name: str) -> None:
     """End a turn that keeps calling tools its request turned off. Counted per round, not per call:
     a batch gets one chance to read the refusal, whatever its size."""
-    if getattr(agent, "_turn_tools_disabled", False) is not True:
+    if not agent._turn_tools_disabled:
         return
     agent._refused_tool_rounds += 1
     if agent._refused_tool_rounds >= _MAX_REFUSED_TOOL_ROUNDS:

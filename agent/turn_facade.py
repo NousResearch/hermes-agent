@@ -66,6 +66,7 @@ class TurnFacadeMixin:
 
     _adopted_turn: list[dict] | None = None
     _turn_origin: str | None = None  # Review forks set this before starting their turn.
+    _turn_tools_disabled: bool = False  # the request said ``tool_choice: "none"``; set by every turn
 
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,

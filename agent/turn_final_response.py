@@ -261,7 +261,7 @@ def finish_text_response(
     )
 
     # A turn whose request turned tools off is never asked to call one: its text is the answer.
-    _tools_disabled = getattr(agent, "_turn_tools_disabled", False) is True
+    _tools_disabled = agent._turn_tools_disabled
     _ack_mode = intent_ack_continuation_mode(agent)
     # Said-continue-but-stopped guard: no tool calls but the short reply TAILS with an
     # announced next action. Reuses the SAME bounded continuation counter (max 2 per turn).

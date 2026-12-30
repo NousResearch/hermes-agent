@@ -357,7 +357,7 @@ def test_the_loop_hands_the_turns_recall_state_to_the_post_tool_gate(monkeypatch
                             _deduplicate_tool_calls=lambda c: c, _cap_delegate_task_calls=lambda c: c,
                             _flush_messages_to_session_db=lambda *_a: True, stream_delta_callback=None,
                             _execute_tool_calls=lambda _m, msgs, *_a: msgs.append({"role": "tool", "tool_call_id": "c1", "content": "ok"}),
-                            _tool_guardrail_halt_decision=None, _incremental_persistence_failed=False, _stream_needs_break=False,
+                            _tool_guardrail_halt_decision=None, _turn_tools_disabled=False, _incremental_persistence_failed=False, _stream_needs_break=False,
                             iteration_budget=SimpleNamespace(refund=lambda: None))
     recall = TurnRecall()
     state = SimpleNamespace(

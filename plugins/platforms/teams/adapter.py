@@ -87,6 +87,7 @@ from gateway.platforms._shared import (
     coerce_port, extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     request_never_left, seed_extra_from_env as _seed_extra_from_env, send_error
 )
+from plugins.platforms.teams.streaming import IN_PLACE, TeamsStreamingMixin
 
 logger = logging.getLogger(__name__)
 
@@ -565,7 +566,7 @@ def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
     return body
 
 
-class TeamsAdapter(BasePlatformAdapter):
+class TeamsAdapter(TeamsStreamingMixin, BasePlatformAdapter):
     """Microsoft Teams adapter using the microsoft-teams-apps SDK."""
     # Answers /p/<profile>/... on the default listener for a served secondary (shared_ingress).
     serves_profile_prefix: bool = True
@@ -596,6 +597,7 @@ class TeamsAdapter(BasePlatformAdapter):
         # prompt id → (command preview, reason, card kind) for the resolved card; button data carries only the
         # id, because a copy per button can push a long non-ASCII command past Teams' ~28 KB card cap.
         self._approval_previews: dict[str, tuple[str, str, str]] = {}
+        self._init_streaming()
 
     @staticmethod
     def _parse_require_mention(config) -> bool:
@@ -763,6 +765,8 @@ class TeamsAdapter(BasePlatformAdapter):
         media: list = [m for m in [await self._cache_attachment(a) for a in attachments] if m]
         media_kinds = [kind for _, _, kind in media]  # media items are (path, media_type, kind)
         msg_type = next((t for kind, t in _MEDIA_KIND_PRECEDENCE if kind in media_kinds), MessageType.TEXT)
+        if conv_id and msg_id:
+            self._remember_context(conv_id, msg_id, ctx)
         await self.handle_message(MessageEvent(
             text=text, source=source, message_type=msg_type, message_id=msg_id,
             media_urls=[path for path, _, _ in media], media_types=[mt for _, mt, _ in media]))
@@ -854,7 +858,7 @@ class TeamsAdapter(BasePlatformAdapter):
     def _remember_sent(self, result: Any) -> None:
         """Track an outbound activity id (bounded deque) for the require_mention reply exemption."""
         sent_id = getattr(result, "id", None)
-        if isinstance(sent_id, str) and sent_id:
+        if isinstance(sent_id, str) and sent_id and sent_id not in self._sent_ids:
             self._sent_ids.append(sent_id)
 
     @staticmethod
@@ -966,9 +970,12 @@ class TeamsAdapter(BasePlatformAdapter):
         if not self._app:
             return SendResult(success=False, error="Teams app not initialized")
         last_message_id = None
+        context = (metadata or {}).get(IN_PLACE)
         for chunk in self.truncate_message(self.format_message(content)):
             try:
-                if reply_to and reply_to.isdigit() and reply_to != "0":
+                if context:
+                    result = await context.send(chunk)
+                elif reply_to and reply_to.isdigit() and reply_to != "0":
                     try:
                         result = await self._app.reply(chat_id, reply_to, chunk)
                     except Exception as reply_err:

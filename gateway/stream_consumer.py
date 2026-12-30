@@ -600,7 +600,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     async def _finalize_boundary_stream(self, _reason: str) -> bool:
         """Close the open native stream at a boundary; send() the pre-prompt text if that
         fails.  False only when both finalize and the fallback send failed."""
-        finalize_text = self._clean_for_display(self._accumulated, self._grow_only) or self._boundary_placeholder
+        # A prefix-stable stream shows nothing until it has text, so there is no bubble to fill.
+        finalize_text = (self._clean_for_display(self._accumulated, self._grow_only)
+                         or ("" if self._grow_only else self._boundary_placeholder))
         try:
             if await self._send_frame(finalize_text, finalize=True):
                 logger.debug("%s boundary: finalized stream (chat=%s, turn=%s)",

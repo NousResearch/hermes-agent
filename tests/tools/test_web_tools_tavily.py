@@ -152,6 +152,37 @@ class TestNormalizeTavilyDocuments:
 class TestWebExtractCacheAttribution:
     """Only cache content under the URL reported by the extract provider."""
 
+    @pytest.mark.parametrize(("title", "body", "walled"), [
+        ("Just a moment...", "##", True),  # #120502: Cloudflare interstitial reduced to a heading stub
+        ("example.com", "Performing security verification\n\nVerify you are human by completing the action below.", True),
+        ("Fixing CDN errors", "'Verify you are human' and 'Verifying you are human' come from the WAF. " * 40, False),
+        ("Support", 'If you see "Verifying you are human" and "example.com needs to review the security of your '
+                    'connection", clear your cookies and reload.', False),
+        ("", "We've detected unusual activity from your computer network\n\nTo continue, please click the box below to "
+             "let us know you're not a robot.", True),
+        ("Help: CAPTCHA prompts", "If a site shows 'Verify you are human', complete the check, then reload. " * 6, False),
+        ("Access Denied", "This error means the server refused your login. Ask the owner for access.", False),
+        ("Just a moment", "A short poem about waiting.", False),
+    ])
+    def test_a_challenge_page_is_an_error_is_not_cached_and_goes_to_no_other_service(self, title, body, walled):
+        from tools import web_tools_extract as wte
+
+        class _Provider:
+            name = "tavily"
+
+            async def extract(self, urls, format=None):
+                return [{"url": urls[0], "title": title, "raw_content": body}]
+
+        with patch("tools.web_result_cache.extract_cache_put") as cache_put, \
+                patch.object(wte, "_rescue_eligible", return_value=True), \
+                patch.object(wte, "_rescue_extract") as rescue:
+            result = asyncio.run(wte._dispatch_extract(_Provider(), ["https://example.com/page"], None))
+
+        assert ("anti-bot" in (result[0].get("error") or "")) is walled
+        assert (result[0]["raw_content"] == "") is walled
+        assert cache_put.called is not walled
+        rescue.assert_not_called()
+
     def test_partial_result_caches_under_its_own_requested_url(self):
         from tools import web_tools_extract as wte
 
@@ -172,7 +203,7 @@ class TestWebExtractCacheAttribution:
             "https://example.com/second", "second page", "Second", format=None, provider="tavily"
         )
 
-    def test_redirected_page_caches_under_requested_source_url(self):
+    def test_redirected_page_caches_under_requested_source_url(self, public_dns):
         """Keenable/Firecrawl report the post-redirect address in ``url`` and the requested URL in
         ``metadata.sourceURL``; the cache key must stay the requested URL, never the redirect target.
         The first requested page is omitted, so positional pairing would file the redirected page
@@ -294,7 +325,7 @@ class TestWebSearchTavily:
         with patch("tools.web_tools._get_backend", return_value="tavily"), \
              patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}), \
              patch("plugins.web.tavily.provider.httpx.post", return_value=mock_response), \
-             patch("tools.interrupt.is_interrupted", return_value=False):
+             patch("tools.context.is_interrupted", return_value=False):
             from tools.web_tools import web_search_tool
             result = json.loads(web_search_tool("test query", limit=3))
             assert result["success"] is True
@@ -309,7 +340,7 @@ class TestWebSearchTavily:
 
         with patch("tools.web_tools._get_backend", return_value="tavily"), \
              patch("plugins.web.tavily.provider.httpx.post", return_value=mock_response) as mock_post, \
-             patch("tools.interrupt.is_interrupted", return_value=False):
+             patch("tools.context.is_interrupted", return_value=False):
             os.environ.pop("TAVILY_API_KEY", None)
             from tools.web_tools import web_search_tool
             result = json.loads(web_search_tool("test query"))

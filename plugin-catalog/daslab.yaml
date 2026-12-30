@@ -1,0 +1,18 @@
+name: daslab
+title: Daslab
+repo: https://github.com/mirkokiefer/daslab-plugin
+sha: 3601e95cd050726f04eca3e7c6ad07d486667e55
+version: "1.0.0"
+description: "Connect Hermes to Daslab worlds and scenes through Daslab's Streamable HTTP MCP server (https://daslab.run/mcp): shared multiplayer live tables, custom UI views, durable CellScript schedules, signed human-in-the-loop approvals for outbound sends and payments, and 1,400+ enterprise integrations. Bundles a portable workflow skill teaching scene discovery, table queries, job delegation, and approval handoffs. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code, executables, or telemetry; every MCP call goes over HTTPS to daslab.run/mcp using the user's own Daslab OAuth or Bearer credentials (none bundled). The package marks the server untrusted in Hermes, and Daslab holds outbound sends and payments server-side until a signed-in scene member approves. The remote tool set is served dynamically at runtime per scene and is not covered by the pinned sha."
+maintainer: mirkokiefer
+tier: community
+category: tools
+docs_url: https://github.com/mirkokiefer/daslab-plugin
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

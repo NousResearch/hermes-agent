@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const STORAGE_KEY = 'hermes.desktop.keybinds'
@@ -24,7 +26,7 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
 
   it('keeps stored overrides for plugin actions that register after boot', async () => {
     // A plugin-action rebind saved by an earlier session. The plugin has not
-    // registered yet at boot, so the id is unknown to `allKeybindActions()`.
+    // registered yet at boot, so the id is unknown to `keybindActionCatalog()`.
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ 'demo.late': ['mod+alt+l'] }))
 
     const { bindingsFor } = await import('./keybinds')
@@ -97,6 +99,43 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     setBinding('session.new', ['mod+2'])
     expect(conflictsFor('session.new', 'mod+2')).toContain('profile.switch.2')
     expect(conflictsFor('profile.switch.2', 'mod+2')).toContain('session.new')
+  })
+
+  it('runs an action the user put on a chord before any shipped default there', async () => {
+    const { $comboIndex, conflictsFor, resetBinding, setBinding } = await import('./keybinds')
+    const { useKeybindHint } = await import('@/lib/keybinds/use-keybind-hint')
+
+    const { result } = renderHook(() => useKeybindHint('view.editPreview'))
+    expect(result.current).toMatch(/E$/)
+
+    act(() => setBinding('keybinds.openPanel', ['mod+e']))
+    expect($comboIndex.get().get('mod+e')).toEqual(['keybinds.openPanel', 'view.editPreview'])
+    // The Edit button stops naming a chord that no longer edits, and both rows report the clash.
+    expect(result.current).toBeNull()
+    expect(conflictsFor('keybinds.openPanel', 'mod+e')).toEqual(['view.editPreview'])
+    expect(conflictsFor('view.editPreview', 'mod+e')).toEqual(['keybinds.openPanel'])
+
+    // Two shipped defaults keep their order.
+    expect($comboIndex.get().get('mod+n')).toEqual(['agents.new', 'session.new'])
+
+    act(() => resetBinding('keybinds.openPanel'))
+    expect(result.current).toMatch(/E$/)
+  })
+
+  it('keeps the shipped order for a saved binding that still lists the default', async () => {
+    const { $comboIndex, conflictsFor, setBinding } = await import('./keybinds')
+
+    setBinding('session.new', ['mod+n', 'mod+alt+y'])
+    setBinding('profile.switch.1', ['ctrl+1', 'mod+alt+u'])
+
+    // New agent answers first on the Agents page, and tab numbers before profiles.
+    expect($comboIndex.get().get('mod+n')).toEqual(['agents.new', 'session.new'])
+    expect($comboIndex.get().get('mod+1')?.slice(0, 2)).toEqual(['view.tabSlot.1', 'profile.switch.1'])
+    expect(conflictsFor('session.new', 'mod+n')).toEqual([])
+
+    // The chord it was really moved to is the user's.
+    setBinding('session.new', ['mod+n', 'mod+e'])
+    expect($comboIndex.get().get('mod+e')).toEqual(['session.new', 'view.editPreview'])
   })
 
   it('treats Backspace and Delete during capture as a cleared binding', async () => {

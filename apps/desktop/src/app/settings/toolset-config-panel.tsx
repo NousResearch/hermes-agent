@@ -9,14 +9,12 @@ import {
   getActionStatus,
   getToolsetConfig,
   getToolsetModels,
-  pollOAuthSession,
   type ProfileScope,
   revealEnvVar,
   runToolsetPostSetup,
   selectToolsetModel,
   selectToolsetProvider,
-  setEnvVar,
-  startOAuthLogin
+  setEnvVar
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, Loader2, Save, Terminal } from '@/lib/icons'
@@ -36,6 +34,8 @@ import type {
 import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './env-var-actions-menu'
 import { prettyName } from './helpers'
 import { Pill } from './primitives'
+import { type SettingsOwner, useSettingsOwner } from './profile-scope'
+import { ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 import { VoiceProviderFields } from './voice-provider-fields'
 
 interface ToolsetConfigPanelProps {
@@ -63,10 +63,28 @@ const MODEL_CATALOG_TOOLSETS = new Set(['image_gen', 'video_gen'])
  */
 function useOptionalNavigate(): null | ReturnType<typeof useNavigate> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useNavigate()
   } catch {
     return null
   }
+}
+
+/** Settings → API Keys for the key's owner. A pinned agent page carries its agent and machine, so the
+ *  link lands on that agent's keys instead of the window's active agent's. */
+function apiKeysTarget(key: string, owner: SettingsOwner | undefined): string {
+  const query = new URLSearchParams({ tab: 'keys', key })
+
+  if (owner) {
+    query.set('agentProfile', owner.profile)
+    query.set('panel', 'settings')
+
+    if (owner.connectionId) {
+      query.set('connection', owner.connectionId)
+    }
+  }
+
+  return `${SETTINGS_ROUTE}?${query}`
 }
 
 function providerConfigured(provider: ToolProvider, envState: Record<string, boolean>): boolean {
@@ -78,25 +96,63 @@ function providerConfigured(provider: ToolProvider, envState: Record<string, boo
 }
 
 /**
- * Resolve the readiness pill state for a provider row. Prefers the honest
- * server-computed `status` (keys ∧ Nous entitlement ∧ post-setup install
- * state). Older backends don't send `status` — fall back to the legacy
- * env-var heuristic, mapped onto the same state space (`ready` /
- * `needs_keys`), so the pill still renders against an outdated runtime.
+ * Resolve the readiness pill state for a provider row. The server-computed
+ * `status` (keys ∧ Nous entitlement ∧ post-setup install state) is
+ * authoritative on load: it resolves credential aliases the panel cannot see
+ * (a working `OPENAI_API_KEY` satisfies the voice row's display key) and
+ * optional entries (keyless tiers). A strict `env_vars.every(is_set)` check
+ * would wrongly veto that Ready.
+ *
+ * Only an explicit key edit in this panel overrides the server, because
+ * `envState` is patched locally without a refetch: saving the last missing key
+ * must flip `needs_keys` → `ready`, and clearing a set key must drop `ready`.
+ * Older backends don't send `status` — fall back to the legacy env-var
+ * heuristic, mapped onto the same state space (`ready` / `needs_keys`).
  */
-function providerStatus(provider: ToolProvider, envState: Record<string, boolean>): ToolProviderStatus {
+function providerStatus(
+  provider: ToolProvider,
+  envState: Record<string, boolean>,
+  editedKeys: Record<string, boolean> = {}
+): ToolProviderStatus {
   if (provider.status) {
-    // Env-var edits patch envState locally without a refetch — a stale
-    // server `status` must not keep saying "needs keys" (or "ready") after
-    // the user just saved (or cleared) a key in this panel.
-    if (provider.env_vars.length > 0) {
-      return provider.env_vars.every(ev => envState[ev.key]) ? 'ready' : 'needs_keys'
+    const edited = provider.env_vars.filter(ev => editedKeys[ev.key])
+
+    // No local edit (or no key to edit) → trust the server as-is.
+    if (edited.length === 0) {
+      return provider.status
     }
 
-    return provider.status
+    // `needs_auth` / `needs_setup` are not key-driven; a key edit cannot fix
+    // a missing sign-in or an uninstalled backend.
+    if (provider.status !== 'ready' && provider.status !== 'needs_keys') {
+      return provider.status
+    }
+
+    // Clearing a key the panel showed as set is the one local edit that must
+    // regress a server-ready row — the stale status would keep claiming Ready.
+    if (provider.status === 'ready') {
+      return edited.some(ev => !envState[ev.key]) ? 'needs_keys' : 'ready'
+    }
+
+    return provider.env_vars.every(ev => envState[ev.key]) ? 'ready' : 'needs_keys'
   }
 
   return providerConfigured(provider, envState) ? 'ready' : 'needs_keys'
+}
+
+/**
+ * Whether a web provider row serves a capability right now. The managed
+ * "Nous Subscription" row and the BYOK Firecrawl rows resolve to the same
+ * backend name, so the server's `*_via_nous` flag decides which one is lit.
+ */
+function capabilityServedBy(provider: ToolProvider, backend: null | string | undefined, viaNous?: boolean): boolean {
+  if (provider.managed_nous_feature) {
+    return Boolean(viaNous)
+  }
+
+  // Rows sharing a backend name (cloud vs self-hosted Firecrawl) are told apart by the server's
+  // is_active, which knows which one's credential is set.
+  return Boolean(provider.web_backend && backend === provider.web_backend && !viaNous && provider.is_active)
 }
 
 interface EnvVarFieldProps {
@@ -105,13 +161,16 @@ interface EnvVarFieldProps {
   onSaved: (key: string) => void
   onCleared: (key: string) => void
   profile?: ProfileScope
+  /** Open the key input straight away (a provider the user just picked that still needs it). */
+  defaultEditing?: boolean
 }
 
-function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarFieldProps) {
+export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaultEditing = false }: EnvVarFieldProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets
   const navigate = useOptionalNavigate()
-  const [editing, setEditing] = useState(false)
+  const owner = useSettingsOwner()
+  const [editing, setEditing] = useState(defaultEditing)
   const [value, setValue] = useState('')
   const [revealed, setRevealed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -120,7 +179,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
   // deep-link param keys-settings consumes to scroll + flash this key's card.
   // No-op when there is no router (embedded outside Settings, e.g. a plugin
   // dialog): the "Manage keys" affordance simply doesn't navigate there.
-  const openInKeys = () => navigate?.(`${SETTINGS_ROUTE}?tab=keys&key=${encodeURIComponent(envVar.key)}`)
+  const openInKeys = () => navigate?.(apiKeysTarget(envVar.key, owner))
 
   async function handleSave() {
     if (!value) {
@@ -218,7 +277,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
         )}
 
         {editing && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Input
               autoFocus
               className="min-w-52 flex-1 font-mono"
@@ -227,12 +286,12 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
               type={envVar.default ? 'text' : 'password'}
               value={value}
             />
+            <Button onClick={() => setEditing(false)} size="sm" variant="text">
+              {t.common.cancel}
+            </Button>
             <Button disabled={busy || !value} onClick={() => void handleSave()} size="sm">
               {busy ? <Loader2 className="size-3.5 animate-spin" /> : <Save />}
               {t.common.save}
-            </Button>
-            <Button onClick={() => setEditing(false)} size="sm" variant="text">
-              {t.common.cancel}
             </Button>
           </div>
         )}
@@ -243,7 +302,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
 
 interface PostSetupRunnerProps {
   toolset: string
-  /** The provider's post_setup hook key (e.g. "camofox", "ddgs"). */
+  /** The provider's post_setup hook key (e.g. "lightpanda", "ddgs"). */
   postSetupKey: string
   /** True when the server reports the install side-effect already satisfied
    *  (provider status === 'ready') — renders the resting "Installed" state
@@ -266,7 +325,13 @@ interface PostSetupRunnerProps {
  * "Installed" pill plus a small "Re-run setup" text button, so clicking
  * around the panel doesn't look like it keeps reinstalling.
  */
-function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete, profile }: PostSetupRunnerProps) {
+export function PostSetupRunner({
+  toolset,
+  postSetupKey,
+  installed = false,
+  onComplete,
+  profile
+}: PostSetupRunnerProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets
   const [running, setRunning] = useState(false)
@@ -274,7 +339,7 @@ function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete,
   // Guard against overlapping polls / state updates after unmount.
   const activeRef = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     return () => {
       activeRef.current = false
@@ -441,8 +506,7 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
       })
 
     return () => void (cancelled = true)
-  }, [toolset, providerName, profile])
-
+  }, [toolset, providerName, isActiveBackend, profile])
   const pick = async (modelId: string) => {
     setSaving(modelId)
 
@@ -470,7 +534,7 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
     return null
   }
 
-  const selected = catalog.current ?? catalog.default
+  const selected = isActiveBackend ? (catalog.current ?? catalog.default) : null
 
   return (
     <div className="grid gap-1.5">
@@ -481,9 +545,8 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
       {!isActiveBackend && <p className="px-0.5 text-[0.68rem] text-muted-foreground">{copy.modelInactiveHint}</p>}
       <div className="grid gap-1">
         {catalog.models.map(model => {
-          const isSelected = selected === model.id
+          const isSelected = selected !== null && selected === model.id
           const isDefault = catalog.default === model.id
-
           return (
             <button
               aria-pressed={isSelected}
@@ -534,21 +597,12 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   const [expandedProvider, setExpandedProvider] = useState<string | null>(null)
   // Live per-key set/unset state, seeded from the endpoint then patched locally.
   const [envState, setEnvState] = useState<Record<string, boolean>>({})
+  // Keys the user explicitly saved/cleared in THIS panel. The server status is
+  // authoritative otherwise, but a local edit has no refetch behind it.
+  const [editedEnvKeys, setEditedEnvKeys] = useState<Record<string, boolean>>({})
   // Default-provider selection and a user click race just after config arrives:
   // a stale initialization effect must never replace an explicit choice.
   const providerChoiceClaimedRef = useRef(false)
-  // Guard the Nous Portal sign-in poll loop against unmount/state updates.
-  const mountedRef = useRef(true)
-
-  // eslint-disable-next-line no-restricted-syntax -- mount flag guarding an async poll loop, not an atom mirror
-  useEffect(() => {
-    mountedRef.current = true
-
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
   const refresh = useCallback(async () => {
     setLoading(true)
 
@@ -564,12 +618,26 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
       }
 
       setEnvState(seeded)
+      // Fresh server status supersedes every local override.
+      setEditedEnvKeys({})
     } catch (err) {
       notifyError(err, copy.failedLoad)
     } finally {
       setLoading(false)
     }
   }, [copy.failedLoad, toolset, profile])
+
+  const handleOAuthApproved = useCallback(async () => {
+    await refresh()
+    onConfiguredChange?.()
+  }, [onConfiguredChange, refresh])
+
+  const { oauthPending, signInWithOAuth } = useToolsetOAuth({
+    copy,
+    onApproved: handleOAuthApproved,
+    profile,
+    toolset
+  })
 
   useEffect(() => {
     void refresh()
@@ -582,7 +650,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // first fully-configured provider, else the first provider. Without this the
   // panel highlighted the first keyless provider (e.g. Nous Portal) even when
   // the user had already selected another (e.g. DuckDuckGo).
-  // eslint-disable-next-line no-restricted-syntax -- one-shot provider-choice claim flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot provider-choice claim flag, not an atom mirror
   useEffect(() => {
     if (providerChoiceClaimedRef.current || expandedProvider || providers.length === 0) {
       return
@@ -633,7 +701,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
           kind: 'warning',
           title: copy.nousAuthNeededTitle,
           message: copy.nousAuthNeededMessage(provider.name),
-          action: { label: copy.nousAuthSignIn, onClick: () => void signInToNousPortal() }
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInWithOAuth('nous') }
         })
 
         return
@@ -648,76 +716,9 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     }
   }
 
-  // Drive the existing Nous Portal OAuth device-code flow (the same session
-  // machinery onboarding uses: start → open verification URL → poll), then
-  // refetch the toolset config so is_active / status flip once entitled.
-  async function signInToNousPortal() {
-    try {
-      const start = await startOAuthLogin('nous', profile)
-
-      if (start.flow !== 'device_code') {
-        notifyNousAuthFailed(`unexpected flow: ${start.flow}`)
-
-        return
-      }
-
-      const url = start.verification_url
-
-      if (window.hermesDesktop?.openExternal) {
-        try {
-          await window.hermesDesktop.openExternal(url)
-        } catch {
-          window.open(url, '_blank', 'noopener,noreferrer')
-        }
-      } else {
-        window.open(url, '_blank', 'noopener,noreferrer')
-      }
-
-      // Poll until the device-code session resolves (~5s cadence, bounded).
-      for (let attempt = 0; attempt < 120 && mountedRef.current; attempt += 1) {
-        await new Promise(resolve => window.setTimeout(resolve, 5000))
-
-        if (!mountedRef.current) {
-          return
-        }
-
-        const polled = await pollOAuthSession('nous', start.session_id, profile)
-
-        if (polled.status === 'approved') {
-          notify({ kind: 'success', title: copy.nousAuthDoneTitle, message: copy.nousAuthDoneMessage })
-          await refresh()
-          onConfiguredChange?.()
-
-          return
-        }
-
-        if (polled.status !== 'pending') {
-          notifyNousAuthFailed(polled.error_message || `Sign-in ${polled.status}`)
-
-          return
-        }
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        notifyNousAuthFailed(err instanceof Error ? err.message : String(err))
-      }
-    }
-  }
-
-  // Plain failure copy with the raw poll status under Details and a one-click
-  // retry of the same sign-in flow (desktop-26).
-  function notifyNousAuthFailed(detail: string) {
-    notify({
-      kind: 'error',
-      title: copy.nousAuthFailed,
-      message: copy.nousAuthFailedMessage,
-      detail,
-      action: { label: copy.nousAuthTryAgain, onClick: () => void signInToNousPortal() }
-    })
-  }
-
   function patchEnv(key: string, isSet: boolean) {
     setEnvState(c => ({ ...c, [key]: isSet }))
+    setEditedEnvKeys(c => ({ ...c, [key]: true }))
     onConfiguredChange?.()
   }
 
@@ -725,19 +726,24 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     setSelecting(provider.name)
 
     try {
-      await selectToolsetProvider(toolset, provider.name, capability, profile)
-      // Mirror the backend write locally so the Search:/Extract: badges track
-      // the new per-capability backend without a refetch.
-      setCfg(current =>
-        current
-          ? {
-              ...current,
-              ...(capability === 'search'
-                ? { active_search_backend: provider.web_backend ?? provider.name }
-                : { active_extract_backend: provider.web_backend ?? provider.name })
-            }
-          : current
-      )
+      const result = await selectToolsetProvider(toolset, provider.name, capability, profile)
+
+      if (result.needs_nous_auth) {
+        notify({
+          kind: 'warning',
+          title: copy.nousAuthNeededTitle,
+          message: copy.nousAuthNeededMessage(provider.name),
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInWithOAuth('nous') }
+        })
+        await refresh()
+
+        return
+      }
+
+      // Refetch rather than mirror: whether the capability now rides the Nous
+      // Tool Gateway or the user's own key is resolved server-side (the
+      // managed and BYOK Firecrawl rows share one web_backend).
+      await refresh()
       notify({
         kind: 'success',
         title: copy.selectedTitle,
@@ -774,6 +780,9 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     return <p className="px-1 py-3 text-xs text-muted-foreground">{copy.noProviders}</p>
   }
 
+  // The gateway route is labelled with the managed row's own (server-provided) name.
+  const managedRowName = providers.find(p => p.managed_nous_feature)?.name
+
   return (
     <div className="grid gap-2">
       {toolset === 'web' && cfg.active_search_backend !== undefined && (
@@ -781,17 +790,25 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
         // (web.search_backend / web.extract_backend) — show which backend
         // each capability resolves to right now.
         <div className="flex flex-wrap items-center gap-2 px-1">
-          <Pill>{copy.webSearchActive(cfg.active_search_backend || copy.webCapabilityUnset)}</Pill>
-          <Pill>{copy.webExtractActive(cfg.active_extract_backend || copy.webCapabilityUnset)}</Pill>
+          <Pill>
+            {copy.webSearchActive(
+              (cfg.search_via_nous && managedRowName) || cfg.active_search_backend || copy.webCapabilityUnset
+            )}
+          </Pill>
+          <Pill>
+            {copy.webExtractActive(
+              (cfg.extract_via_nous && managedRowName) || cfg.active_extract_backend || copy.webCapabilityUnset
+            )}
+          </Pill>
         </div>
       )}
       {providers.map(provider => {
         const isExpanded = expandedProvider === provider.name
         const isBackendActive = provider.is_active || cfg?.active_provider === provider.name
-        const status = providerStatus(provider, envState)
+        const status = providerStatus(provider, envState, editedEnvKeys)
         const webCaps = toolset === 'web' ? (provider.capabilities ?? []) : []
-        const isSearchBackend = Boolean(provider.web_backend && cfg.active_search_backend === provider.web_backend)
-        const isExtractBackend = Boolean(provider.web_backend && cfg.active_extract_backend === provider.web_backend)
+        const isSearchBackend = capabilityServedBy(provider, cfg.active_search_backend, cfg.search_via_nous)
+        const isExtractBackend = capabilityServedBy(provider, cfg.active_extract_backend, cfg.extract_via_nous)
 
         return (
           <div className="overflow-hidden rounded-xl bg-background/60" key={provider.name}>
@@ -882,7 +899,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                     )}
                   </div>
                 )}
-                {provider.requires_nous_auth && (
+                {provider.requires_nous_auth && status === 'needs_auth' && (
                   <p className="text-[0.72rem] text-muted-foreground">{copy.nousIncluded}</p>
                 )}
                 {provider.env_vars.length === 0 ? (
@@ -900,12 +917,22 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                   ))
                 )}
                 {provider.post_setup && (
-                  <PostSetupRunner
-                    installed={provider.status === 'ready'}
-                    onComplete={() => void refresh()}
+                  <ToolsetPostSetupAction
+                    fallback={
+                      <PostSetupRunner
+                        installed={provider.status === 'ready'}
+                        onComplete={() => void refresh()}
+                        postSetupKey={provider.post_setup}
+                        profile={profile}
+                        toolset={toolset}
+                      />
+                    }
+                    oauthPending={oauthPending}
+                    onSignIn={(oauthProvider, label) => void signInWithOAuth(oauthProvider, label)}
                     postSetupKey={provider.post_setup}
-                    profile={profile}
-                    toolset={toolset}
+                    providerName={provider.name}
+                    providerStatus={status}
+                    signInLabel={copy.nousAuthSignIn}
                   />
                 )}
                 {toolset === 'tts' && provider.tts_provider && (

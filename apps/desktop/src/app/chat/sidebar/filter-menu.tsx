@@ -67,7 +67,11 @@ import { $projectTree } from '@/store/projects'
 import type { PullRequestBucket } from '@/store/pull-requests'
 import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
-import { $sessionsHaveCost } from '@/store/sidebar-archive'
+import {
+  $sidebarEffectiveHideMessaging,
+  $sidebarMessagingEligible,
+  applySidebarHideMessagingChange
+} from '@/store/sidebar-messaging'
 
 interface Option<T extends string = string> {
   /** A status dot's full className, from the row's own vocabulary. */
@@ -113,6 +117,51 @@ function OptionRadio({ option }: { option: Option }) {
   )
 }
 
+function useSidebarHideMessagingState(filtersActive: boolean, viewCustomized: boolean) {
+  const messagingEligible = useStore($sidebarMessagingEligible)
+  const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+
+  return {
+    hasActiveFilter: filtersActive || hideMessaging,
+    hideMessaging,
+    isCustomized: viewCustomized || hideMessaging,
+    messagingEligible
+  }
+}
+
+function resetClassicSidebarView(): void {
+  applySidebarHideMessagingChange(false, 'menu')
+  resetSidebarView()
+}
+
+function HideMessagingFilterOption({
+  hideMessaging,
+  label,
+  sourceLabel,
+  visible
+}: {
+  hideMessaging: boolean
+  label: string
+  sourceLabel: string
+  visible: boolean
+}) {
+  if (!visible) {
+    return null
+  }
+
+  return (
+    <>
+      <DropdownMenuSeparator />
+      <DropdownMenuLabel>{sourceLabel}</DropdownMenuLabel>
+      <OptionCheckbox
+        checked={hideMessaging}
+        onCheck={() => applySidebarHideMessagingChange(!hideMessaging, 'menu')}
+        option={{ id: 'hide-messaging', label }}
+      />
+    </>
+  )
+}
+
 export function SidebarFilterMenu({ className }: { className?: string }) {
   const { t } = useI18n()
   const f = t.sidebar.filter
@@ -131,7 +180,6 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
     { icon: 'add', id: 'created', label: f.created },
     { icon: 'pulse', id: 'status', label: f.status },
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
-    { icon: 'credit-card', id: 'cost', label: f.cost },
     { icon: 'list-ordered', id: 'manual', label: f.manual }
   ]
 
@@ -139,7 +187,6 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
     { icon: 'clock', id: 'updated', label: f.updated },
     { icon: 'comment', id: 'preview', label: f.preview },
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
-    { icon: 'credit-card', id: 'cost', label: f.cost },
     { icon: 'git-pull-request', id: 'pr', label: f.pr },
     { icon: 'account', id: 'profile', label: f.profile }
   ]
@@ -176,10 +223,13 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   const showArchived = useStore($sidebarShowArchived)
   const filtersActive = useStore($sidebarFiltersActive)
   const viewCustomized = useStore($sidebarViewCustomized)
+  const { hasActiveFilter, hideMessaging, isCustomized, messagingEligible } = useSidebarHideMessagingState(
+    filtersActive,
+    viewCustomized
+  )
   const nodeOpen = useStore($sidebarWorkspaceNodeOpen)
   const listGroupIds = useStore($sidebarListGroupIds)
   const projects = useStore($projectTree)
-  const hasCost = useStore($sessionsHaveCost)
   const unreadIds = useStore($unreadFinishedSessionIds)
   // PR state comes from `gh` on whichever machine holds the checkout — Electron
   // locally, the gateway's REST mirror remotely. Resolved per render, not once
@@ -207,22 +257,11 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
 
   const groupingLabel = groupings.find(option => option.id === grouping)?.label
 
-  // Two options are conditional: dragging a row is what picks manual, so it
-  // only appears as a way back out once there's a hand-picked order to leave;
-  // and cost is hidden until some session actually reports spend.
-  const orderings = ORDERINGS.filter(option => {
-    if (option.id === 'manual') {
-      return ordering === 'manual'
-    }
-
-    return option.id !== 'cost' || hasCost || ordering === 'cost'
-  })
+  // Dragging a row is what picks manual, so it only appears as a way back out
+  // once there's a hand-picked order to leave.
+  const orderings = ORDERINGS.filter(option => option.id !== 'manual' || ordering === 'manual')
 
   const rowMetaOptions = ROW_META.filter(option => {
-    if (option.id === 'cost') {
-      return hasCost || rowMeta.includes('cost')
-    }
-
     // Preview is a card line; the one-line row has nowhere to put it.
     if (option.id === 'preview') {
       return cardRows
@@ -242,7 +281,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
             // Active filters read as "this control is engaged", the same way the
             // open menu does — never as an accent, which the sidebar reserves
             // for a session that is actually doing something.
-            filtersActive && 'bg-(--ui-control-active-background) text-foreground opacity-100'
+            hasActiveFilter && 'bg-(--ui-control-active-background) text-foreground opacity-100'
           )}
           size="icon-xs"
           type="button"
@@ -435,9 +474,18 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
             option={{ id: 'archived', label: f.archived }}
           />
 
+          <HideMessagingFilterOption
+            hideMessaging={hideMessaging}
+            label={f.hideMessagingChats}
+            sourceLabel={f.source}
+            visible={messagingEligible}
+          />
+
           {/* One way back rather than two near-identical ones: this drops the
               grouping and sort too, which "clear filters" left behind. */}
-          {viewCustomized && <DropdownMenuItem onSelect={resetSidebarView}>{f.resetToDefaults}</DropdownMenuItem>}
+          {isCustomized && (
+            <DropdownMenuItem onSelect={resetClassicSidebarView}>{f.resetToDefaults}</DropdownMenuItem>
+          )}
         </DropdownMenuGroup>
 
         <DropdownMenuSeparator />

@@ -1,0 +1,22 @@
+name: hermes-catalog-redesign
+title: "Catalog Redesign"
+repo: https://github.com/apoapostolov/hermes-agent-awesome-plugins
+sha: 676f443b31741df4c7a046bed72885319aa2c63e
+subdir: public/catalog-redesign
+description: "Wide one-row-per-item catalog for skills, plugins, connectors and tools, with hover previews and a sliding detail panel. Disclosure — downloads the public Hermes plugin and skill lists from nousresearch.github.io and keeps a copy in Hermes' data folder; plugin pictures load from the sites that host them, normally GitHub. Turning a skill off on this page moves its folder to `skills/.archive`, and turning it on moves it back. \"Update all\" runs `hermes plugins update` for each plugin that has an update. If one Hermes backend serves several profiles, the catalog and skill archive work only for the profile it was started with."
+requires_hermes: ">=0.22.0"
+maintainer: apoapostolov
+tier: community
+category: desktop
+docs_url: https://github.com/apoapostolov/hermes-agent-awesome-plugins/tree/main/public/catalog-redesign
+image: https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/676f443b31741df4c7a046bed72885319aa2c63e/public/catalog-redesign/docs/hero.png
+screenshots:
+  - https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/676f443b31741df4c7a046bed72885319aa2c63e/public/catalog-redesign/docs/screenshot-settings.png
+  - https://raw.githubusercontent.com/apoapostolov/hermes-agent-awesome-plugins/676f443b31741df4c7a046bed72885319aa2c63e/public/catalog-redesign/docs/screenshot.png
+version: "1.0.22"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

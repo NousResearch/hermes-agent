@@ -29,7 +29,7 @@ test('runBootstrap bails immediately when the signal is already aborted', async 
   const controller = new AbortController()
   controller.abort()
 
-  const events = []
+  const events: Array<{ type: string; error?: string }> = []
 
   const result = await runBootstrap({
     installStamp: null,
@@ -44,7 +44,7 @@ test('runBootstrap bails immediately when the signal is already aborted', async 
   // Cancelled before any install script is spawned.
   assert.deepEqual(result, { ok: false, cancelled: true })
   assert.ok(
-    events.some(ev => ev.type === 'failed' && /cancelled/i.test(ev.error)),
+    events.some(ev => ev.type === 'failed' && /cancelled/i.test(ev.error ?? '')),
     'should emit a cancelled failure event'
   )
 })
@@ -159,7 +159,7 @@ test('resolveInstallScript downloads fallback stamps by branch instead of zero c
     fs.mkdirSync(path.dirname(cached), { recursive: true })
     fs.writeFileSync(cached, 'stale branch installer\n')
 
-    const refs = []
+    const refs: string[] = []
 
     const result = await resolveInstallScript({
       installStamp: { commit: ZERO_COMMIT, branch: 'main' },
@@ -194,7 +194,7 @@ test('resolveInstallScript refreshes the live branch for an existing checkout', 
     fs.mkdirSync(path.dirname(cached), { recursive: true })
     fs.writeFileSync(cached, 'stale installer\n')
 
-    const refs = []
+    const refs: string[] = []
 
     const result = await resolveInstallScript({
       installStamp: { commit, branch: 'main' },
@@ -229,7 +229,7 @@ test('resolveInstallScript refreshes an immutable-pin cache on a fresh install',
     fs.mkdirSync(path.dirname(cached), { recursive: true })
     fs.writeFileSync(cached, 'stale installer\n')
 
-    const refs = []
+    const refs: string[] = []
 
     const result = await resolveInstallScript({
       installStamp: { commit, branch: 'main' },

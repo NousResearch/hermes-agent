@@ -61,28 +61,59 @@ class _GateAuthError(RuntimeError):
     an infrastructure blip to retry."""
 
 
+# Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
+# dropped from the launcher's env for a routed child; only _GH_GITHUB_LOGIN_KEYS come back.
+_GH_LOGIN_KEYS = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_HOST",
+    "GH_CONFIG_DIR",
+)
+# Every call here targets github.com (`--hostname github.com`, github.com PR URLs), where gh
+# ignores the enterprise token vars and GH_HOST. So only these are re-added from the profile, and
+# only these prove a login: an enterprise-only profile must still get the fail-closed pin below,
+# or gh falls through to the launcher's ~/.config/gh/hosts.yml for github.com.
+_GH_GITHUB_LOGIN_KEYS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR")
+# Not a login, but gh cannot reach github.com without them where the profile's .env sets them
+# (a proxy in .env is documented; a routed child loses the launcher's .env copy).
+_GH_TRANSPORT_KEYS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy",
+                      "http_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+
+
 def _gh_env(profile_home: str | None) -> dict[str, str] | None:
     """Child env for ``gh``: the card's profile identity when one is resolvable.
 
     The completion boundary runs in the worker (assignee), the CLI, or a
     reviewer/dispatcher turn, so an ambient ``gh`` login is whichever process
-    happened to call it (#122689). ``served_profile_child_env(inherit_credentials=True)``
-    is the seam for "this child acts for that profile": it scrubs the launch
-    profile's credential residue and overlays the target profile's own
-    ``GH_TOKEN``/``GH_CONFIG_DIR`` (its ``.env`` + external secret sources).
+    happened to call it (#122689). gh needs only its own login, so the env keeps
+    the provider scrub — ``served_profile_child_env(inherit_credentials=False)``,
+    its "caller re-adds the few keys the child needs" contract — and re-adds
+    exactly gh's github.com login keys (``_GH_GITHUB_LOGIN_KEYS``) from the target profile's own secret scope
+    instead of overlaying the whole scope (#134669: the gh child never needs
+    the assignee's provider keys or adapter secrets).
     ``None`` keeps the ambient env — unassigned cards behave exactly as before.
     """
     if not profile_home:
         return None
-    from tools.environments.local import _is_routed_home, hermes_subprocess_env, served_profile_child_env
-    base = hermes_subprocess_env(inherit_credentials=True)
+    from agent.secret_scope import build_profile_secret_scope
+    from terminal_backends.local import _is_routed_home, hermes_subprocess_env, served_profile_child_env
+    base = hermes_subprocess_env(inherit_credentials=False)
     routed = _is_routed_home(profile_home)
     if routed:
-        # gh's config dir decides which login `gh api` uses, yet it is a path, not a
-        # credential, so no scrub list sees it; the target's own value is overlaid from its .env.
-        base.pop("GH_CONFIG_DIR", None)
-    env = served_profile_child_env(base=base, target_home=profile_home, inherit_credentials=True)
-    if routed and not (env.keys() & {"GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"}):
+        # The launcher's own gh login must not reach the child: GH_TOKEN/GITHUB_TOKEN are
+        # already scrubbed by hermes_subprocess_env, but the enterprise trio (GH_HOST,
+        # GH_/GITHUB_ENTERPRISE_TOKEN) is on no strip list, and a surviving ambient token
+        # would reach the child (#122689, the GHE case). The target's own github.com login keys
+        # are re-added from its secret scope below.
+        for key in _GH_LOGIN_KEYS:
+            base.pop(key, None)
+    env = served_profile_child_env(base=base, target_home=profile_home, inherit_credentials=False)
+    scope = build_profile_secret_scope(Path(profile_home))
+    env.update((key, scope[key]) for key in _GH_GITHUB_LOGIN_KEYS if scope.get(key))
+    env.update((key, scope[key]) for key in _GH_TRANSPORT_KEYS if key in scope)  # NO_PROXY= clears
+    if routed and not (env.keys() & set(_GH_GITHUB_LOGIN_KEYS)):
         # HOME/XDG_CONFIG_HOME are still the launch process's: without a login of its own the
         # child would fall through to ~/.config/gh/hosts.yml — the ambient login. Pin gh's config
         # to a profile-owned dir so it fails "not logged in" (exit 4 -> auth) instead.
@@ -121,9 +152,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         repo, number = match[1], int(match[2])
         receipt["pr_url"] = url
         owner, name = repo.split("/")
-        query = '''{repository(owner:%s,name:%s){pullRequest(number:%d){headRefOid baseRefName state
-            baseRef{branchProtectionRule{requiredStatusChecks{context app{databaseId}}}}}}}''' % (
-                json.dumps(owner), json.dumps(name), number)
+        query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefName state\n            baseRef{{branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
@@ -154,19 +183,28 @@ def collect_acceptance(contract: str, published_pr: str | None,
         statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
                                                        paginate=True, profile_home=profile_home) for s in page]
         outcomes = []
+        workflows: dict | None = None  # read only when a required check has several runs
         for context, app_id in sorted(required, key=str):
             matching = [r for r in runs if r["name"] == context and
                         (app_id in (None, -1) or r["app"]["id"] == app_id)]
-            # A legacy status can satisfy an unpinned context, but never a check pinned to an app.
-            legacy = [s for s in statuses if s["context"] == context] if app_id in (None, -1) else []
-            selected = matching + ([max(legacy, key=lambda s: s["id"])] if legacy else [])
+            # Status APIs expose an actor, not the originating integration ID.
+            observed = [s for s in statuses if s["context"] == context]
+            latest = max(observed, key=lambda s: s["id"]) if observed else None
+            if len(matching) > 1 and workflows is None:
+                workflows = _suite_workflows(repo, sha, profile_home)
+            selected = _newest_per_workflow(matching, workflows or {}) + ([latest] if latest and app_id in (None, -1) else [])
             if not selected:
-                outcomes.append("missing")
-                receipt["checks"].append({"name": context, "classification": "missing", "head_sha": sha})
+                if latest and app_id is not None and app_id != -1:
+                    outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
+                else:
+                    outcomes.append("missing")
+                    receipt["checks"].append({"name": context, "classification": "missing", "head_sha": sha})
             for check in selected:
                 is_run = "conclusion" in check
                 outcome = check.get("conclusion") if is_run else check["state"]
                 classification = _classify(check, sha, outcome, is_run)
+                if classification == "failure" and is_run and _suite_cancelled(check, repo, profile_home):
+                    classification = "pending"
                 outcomes.append(classification)
                 receipt["checks"].append({"name": context, "id": check["id"],
                     "url": check.get("html_url") or check.get("target_url"),
@@ -177,7 +215,9 @@ def collect_acceptance(contract: str, published_pr: str | None,
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):
             receipt.update(classification="stale", detail="PR head/base changed while collecting evidence; retry.")
             return receipt
-        receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
+        first = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
+        # Waiting never clears a real failure, so one is named ahead of a check still pending.
+        receipt["classification"] = "failure" if first == "pending" and "failure" in outcomes else first
         receipt["ok"] = receipt["classification"] == "success"
         return receipt
     except _GateAuthError as exc:
@@ -192,9 +232,77 @@ def collect_acceptance(contract: str, published_pr: str | None,
         return receipt
 
 
+def _record_unverifiable_status(receipt: dict, status: dict, sha: str, app_id: int) -> str:
+    """Retain observed status evidence without treating an actor as an App."""
+    classification = "unverifiable_app"
+    receipt["checks"].append({
+        "name": status["context"], "id": status["id"], "url": status.get("target_url"),
+        "head_sha": sha, "classification": classification,
+        "conclusion": status["state"], "required_app_id": app_id,
+    })
+    receipt["detail"] = (
+        "A required context exists as a commit status, but GitHub's status API does not "
+        "expose its originating GitHub App ID; the configured app pin cannot be verified."
+    )
+    receipt["recovery"] = (
+        "Obtain authoritative GitHub App attribution before retrying completion; "
+        "do not remove the source pin or force completion. Use kanban_block to retain "
+        "the task and workspace while this native capability is unavailable."
+    )
+    return classification
+
+
+# A failed optional read (one that only refines evidence already in hand).
+_READ_ERRORS = (_GateAuthError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
+
+
+def _suite_workflows(repo: str, sha: str, profile_home: str | None) -> dict:
+    """Check suite id -> the (workflow, trigger) that owns it, for this head's Actions runs.
+    A suite absent here (another app's, or the listing failed) has no known workflow."""
+    try:
+        pages = _api(f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100",
+                     paginate=True, profile_home=profile_home)
+        return {r["check_suite_id"]: (r["workflow_id"], r["event"]) for page in pages for r in page["workflow_runs"]}
+    except _READ_ERRORS:
+        return {}
+
+
+def _newest_per_workflow(runs: list, workflows: dict) -> list:
+    """Keep the newest same-name run of each workflow and trigger (#122688).
+
+    ``filter=latest`` dedupes only within a check suite, so a re-triggered workflow
+    leaves the superseded suite's cancelled run on the same head. Two workflows of one
+    app can publish the same check name, and a manual run does not replace a pull request's,
+    so the app alone never supersedes; a run whose workflow is unknown is always kept.
+    Newest is the highest id (creation order, the order concurrency cancels by): a run
+    cancelled while queued gets timestamps later than the replacement that cancelled it.
+    """
+    newest: dict = {}
+    for run in sorted(runs, key=lambda r: r["id"]):
+        newest[workflows.get((run.get("check_suite") or {}).get("id"), run["id"])] = run
+    return list(newest.values())
+
+
+def _suite_cancelled(run: dict, repo: str, profile_home: str | None) -> bool:
+    """A gate job (``needs:`` + ``if: always()``) fails when the run it waits on is cancelled.
+    Its suite then concludes ``cancelled``: the replacement run has not reported yet, so the
+    card waits (``pending``) instead of telling the worker to fix a failure that never ran.
+    Classification only; acceptance still needs a green newest run. A failed lookup keeps the
+    failure already observed."""
+    suite_id = (run.get("check_suite") or {}).get("id")
+    if not suite_id:
+        return False
+    try:
+        return _api(f"repos/{repo}/check-suites/{suite_id}", profile_home=profile_home).get("conclusion") == "cancelled"
+    except _READ_ERRORS:
+        return False
+
+
 def _classify(check: dict, sha: str, outcome: str | None, is_run: bool) -> str:
     if check.get("head_sha", check.get("sha")) != sha:
         return "stale"
     if is_run and check.get("status") != "completed":
         return "pending"
+    if outcome is None:
+        return "infra"
     return {"success": "success", "failure": "failure", "error": "infra", "pending": "pending"}.get(outcome, "infra")

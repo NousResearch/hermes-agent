@@ -37,7 +37,7 @@ import { providerWaitText, setSessionFinishing, setSessionModelThinking, setSess
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { $sessionStates } from '@/store/session-states'
+import { $focusedRuntimeId, $sessionStates } from '@/store/session-states'
 import { lightDesktopMessagingCompletion } from '@/store/session-unread'
 import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
@@ -97,7 +97,8 @@ function surfaceBillingBlock(ctx: GatewayEventContext, sessionId: string, raw: u
 
   void checkBillingRecovery(sessionId)
 
-  if (ctx.isActiveEvent) {
+  // A chat open in its own tab is in front too: the toast would cover its banner's Dismiss.
+  if (ctx.isActiveEvent || sessionId === $focusedRuntimeId.get()) {
     return
   }
 

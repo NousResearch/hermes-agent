@@ -486,5 +486,68 @@ class TestRemotePerCallSpillE2E(RemoteKernelBase):
         self.assertEqual(os.stat(os.path.dirname(spill)).st_mode & 0o777, 0o700)
 
 
+class TestMalformedCellProtocolHandling(RemoteKernelBase):
+    """Malformed request and response files must not busy-spin the remote runner,
+    block idle self-reaping, or crash host-side polling into double execution."""
+
+    def test_runner_quarantines_corrupt_and_nondict_requests_and_self_reaps(self):
+        import subprocess
+        import tempfile
+        from tools.code_kernel import RUNNER_CELL_SOURCE
+        from tools.code_kernel_remote import REMOTE_KERNEL_RUNNER_SOURCE
+
+        with tempfile.TemporaryDirectory(prefix="hermes_remkernel_bad_") as kdir:
+            cells = os.path.join(kdir, "cells")
+            os.makedirs(cells, mode=0o700)
+            runner_path = os.path.join(kdir, "runner.py")
+            with open(runner_path, "w", encoding="utf-8") as f:
+                f.write(REMOTE_KERNEL_RUNNER_SOURCE.format(
+                    capture_limit=65536,
+                    idle_exit=1,
+                    cell_source=RUNNER_CELL_SOURCE,
+                ))
+            with open(os.path.join(cells, "cell_req_000001.json"), "w", encoding="utf-8") as f:
+                f.write("{corrupt-json")
+            with open(os.path.join(cells, "cell_req_000002.json"), "w", encoding="utf-8") as f:
+                f.write("null")
+            with open(os.path.join(cells, "cell_req_000003.json"), "w", encoding="utf-8") as f:
+                json.dump({"id": "000003", "code": "print('still-alive')"}, f)
+
+            env = dict(os.environ, HERMES_KERNEL_DIR=kdir)
+            proc = subprocess.run(
+                [sys.executable, runner_path],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(os.path.exists(os.path.join(cells, "cell_req_000001.json.bad")))
+            self.assertTrue(os.path.exists(os.path.join(cells, "cell_req_000002.json.bad")))
+            res_path = os.path.join(cells, "cell_res_000003.json")
+            self.assertTrue(os.path.exists(res_path))
+            with open(res_path, encoding="utf-8") as f:
+                res = json.load(f)
+            self.assertEqual(res["status"], "ok")
+            self.assertEqual(res["stdout"], "still-alive\n")
+
+    def test_nondict_and_deeply_nested_cell_result_return_protocol_error(self):
+        from tools.code_kernel_remote import _run_remote_cell
+
+        for raw_body in ("null", "[]", "123", "[" * 2000 + "]" * 2000):
+            env = ScriptedEnv([
+                ("cat ", lambda _c, b=raw_body: {"output": b, "returncode": 0}),
+                ("rm -f", lambda _c: {"output": "", "returncode": 0}),
+            ])
+            kernel = RemoteKernel(
+                env=env, env_type="ssh", kernel_dir="/tmp/k",
+                pid="4242", rpc_token="tok", owner="t1",
+            )
+            status, payload = _run_remote_cell(kernel, "print(1)", timeout=5)
+            self.assertEqual(status, "protocol-error", raw_body[:32])
+            self.assertEqual(payload, {})
+
+
 if __name__ == "__main__":
     unittest.main()

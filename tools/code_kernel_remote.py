@@ -61,25 +61,47 @@ IDLE_EXIT_SECONDS = {idle_exit}
 def main():
     execution_count = 0
     last_activity = time.time()
+    bad_attempts = dict()
     while True:
         pending = sorted(
             f for f in os.listdir(CELLS)
             if f.startswith("cell_req_") and f.endswith(".json")
         )
         if not pending:
+            bad_attempts.clear()
             if time.time() - last_activity > IDLE_EXIT_SECONDS:
                 return  # self-reap: nobody is talking to us anymore
             time.sleep(0.2)
             continue
+        progressed = False
         for name in pending:
             req_path = os.path.join(CELLS, name)
             try:
                 with open(req_path, "r", encoding="utf-8") as f:
                     request = json.load(f)
+                if not isinstance(request, dict):
+                    raise ValueError("cell request must be a JSON object")
             except Exception:
-                # Partially-written request (ship in progress): retry next tick.
+                # Partially-written request (ship in progress): retry a few ticks,
+                # then quarantine so a permanently corrupt file cannot busy-spin at
+                # 100% CPU or block IDLE_EXIT_SECONDS self-reaping.
+                attempts = bad_attempts.get(name, 0) + 1
+                if attempts < 5:
+                    bad_attempts[name] = attempts
+                    continue
+                bad_attempts.pop(name, None)
+                try:
+                    os.replace(req_path, req_path + ".bad")
+                except OSError:
+                    try:
+                        os.remove(req_path)
+                    except OSError:
+                        pass
+                progressed = True
                 continue
+            bad_attempts.pop(name, None)
             os.remove(req_path)
+            progressed = True
             last_activity = time.time()
             execution_count += 1
             payload, _ = run_cell(request, execution_count)
@@ -93,6 +115,10 @@ def main():
             os.replace(tmp, os.path.join(CELLS, res_name))
             if payload["status"] == "exit":
                 return
+        if not progressed:
+            if time.time() - last_activity > IDLE_EXIT_SECONDS:
+                return
+            time.sleep(0.2)
 
 
 if __name__ == "__main__":
@@ -359,8 +385,10 @@ def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str
         if body:
             try:
                 payload = json.loads(body)
+                if not isinstance(payload, dict):
+                    raise ValueError("cell result must be a JSON object")
                 status = payload.get("status", "error")
-            except ValueError:
+            except (ValueError, RecursionError):
                 payload, status = {}, "protocol-error"
             try:
                 kernel.sh(f"rm -f {q_cells}/{q_res}", timeout=10)

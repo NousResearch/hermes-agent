@@ -213,6 +213,74 @@ def test_a_display_backfill_counts_the_removed_steers_it_walks(store, folded):
     assert store.messages.read_transcript(SESSION, _DISPLAY_128) == unbounded
 
 
+CHILD = SessionId("deadline-session-continued")
+
+
+def _lineage(store, *, content: str, parent: str = "hello") -> None:
+    """SESSION, holding *parent*, compressed into CHILD, whose one visible row is *content*."""
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET content = ? WHERE session_id = ?", (parent, SESSION)))
+    store.sessions.end(SESSION, "compression")
+    store.sessions.create(NewSession(session_id=CHILD, source="cli", parent_session_id=SESSION))
+    store.messages.append(CHILD, NewMessage(role="user", content=content, timestamp=5.0))
+
+
+def _removed(store, session_id, *, content: str, kind=None, identity=None, sidecars=(None, None, None)) -> None:
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "INSERT INTO messages (session_id, role, content, timestamp, active, compacted, display_kind, display_identity, "
+        "tool_calls, display_metadata, api_content) VALUES (?, 'user', ?, 3.0, 0, 0, ?, ?, ?, ?, ?)",
+        (session_id, content, kind, identity, *sidecars)))
+
+
+def _lineage_display(max_bytes=None) -> TranscriptRead:
+    return TranscriptRead(view=TranscriptView.DISPLAY, include_lineage=True, max_bytes=max_bytes)
+
+
+@pytest.mark.parametrize("segment", [SESSION, CHILD])
+def test_a_lineage_display_read_counts_the_removed_steer_it_loads(store, reading, folded, segment):
+    _lineage(store, content="second")
+    _removed(store, segment, content="y" * 4096, kind=STEER_DISPLAY_KIND, identity=b"k")
+    folded.clear()
+    for limit in (128, 4106):
+        with pytest.raises(TranscriptTooLarge) as refused:
+            reading.read_transcript(CHILD, _lineage_display(limit))
+        assert (refused.value.byte_count, folded) == (4107, [])
+    rows = reading.read_transcript(CHILD, _lineage_display(4107))
+    assert [row.content for row in rows] == ["hello", "second"]
+    assert rows == reading.read_transcript(CHILD, _lineage_display())
+
+
+def test_a_lineage_display_read_of_an_unindexed_tip_is_admitted_once_for_all_it_loads(store, folded):
+    _lineage(store, parent="p" * 64, content="t" * 8)
+    _removed(store, CHILD, content="y" * 64, kind=STEER_DISPLAY_KIND)
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET display_order = NULL, display_identity = NULL WHERE session_id = ?", (CHILD,)))
+    missing = _missing_slots(store)
+    folded.clear()
+    with pytest.raises(TranscriptTooLarge) as refused:
+        store.messages.read_transcript(CHILD, _lineage_display(100))
+    assert (refused.value.byte_count, folded) == (136, [])
+
+    rows = store.messages.read_transcript(CHILD, _lineage_display(136))
+    assert [row.content for row in rows] == ["p" * 64, "t" * 8]
+    assert sum(folded) <= 136
+    # Like the unbounded read, it does not use the tip's index, so it does not build it.
+    assert _missing_slots(store) == missing
+    assert rows == store.messages.read_transcript(CHILD, _lineage_display())
+
+
+@pytest.mark.parametrize(("identity", "counted"), [(None, 11 + 4096 + 2 + 7 + 5), (b"k", 11 + 2 + 7)])
+def test_a_removed_row_counts_only_the_columns_a_lineage_display_read_loads(store, reading, identity, counted):
+    """Its content and api content are loaded when no display identity was stored for it; its tool calls and
+    display metadata always are."""
+    _lineage(store, content="second")
+    _removed(store, SESSION, content="y" * 4096, identity=identity, sidecars=("[]", '{"a":1}', "wire!"))
+    with pytest.raises(TranscriptTooLarge) as refused:
+        reading.read_transcript(CHILD, _lineage_display(counted - 1))
+    assert refused.value.byte_count == counted
+    assert reading.read_transcript(CHILD, _lineage_display(counted)) == reading.read_transcript(CHILD, _lineage_display())
+
+
 @contextmanager
 def _connection_held(holder):
     """*holder*'s own connection in use by a read on another thread."""

@@ -57,7 +57,7 @@ from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
-from ._store.transcript_paging import get_messages_page, transcript_body_bytes
+from ._store.transcript_paging import get_messages_page, reads_display_index, transcript_body_bytes
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
@@ -627,7 +627,8 @@ class SQLiteMessageRepository:
         """The page ``_read_page`` returns, its byte count and its rows read in one generation. A display index
         missing a slot is backfilled as an unbounded read does, but outside that generation, which would not see it,
         and after the count, since it loads the bodies; then both are read again. The backfill counts the rows it
-        walks against the same limit in its own write."""
+        walks against the same limit in its own write. A display read across a lineage uses no index, so its one
+        count covers all it loads."""
         holder = self._store.holder()
         backfill = request.view is TranscriptView.DISPLAY and not holder.reads_only()
         for _ in range(_BOUNDED_READ_ATTEMPTS):
@@ -641,7 +642,9 @@ class SQLiteMessageRepository:
                                                    include_ancestors=request.include_lineage)
                     if stored > request.max_bytes:
                         raise TranscriptTooLarge(session_id, stored, request.max_bytes)
-                if not backfill or stored_reads.transcript_display_index_complete(holder, session_id):
+                if not backfill or not reads_display_index(
+                        holder, session_id, view=request.view, include_ancestors=request.include_lineage
+                ) or stored_reads.transcript_display_index_complete(holder, session_id):
                     return self._read_page(session_id, request)
             with _refusals(holder, session_id):
                 backfill = _ensure_display_order(holder, session_id, deadline=deadline, max_bytes=request.max_bytes)

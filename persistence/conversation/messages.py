@@ -1017,8 +1017,9 @@ class TranscriptRead:
     ``max_bytes`` refuses the read with ``TranscriptTooLarge`` when the view's stored body bytes (content, tool
     calls and the text sidecars, summed across the lineage when ``include_lineage``) exceed it; it is counted
     before any row loads, so it bounds whole-view reads only (no ``limit``, ``offset``, ``after_id`` or
-    ``before_cursor``). A ``DISPLAY`` read that first has to index a legacy session also walks its removed steer
-    rows, and refuses when those rows and the view together exceed it. ``deadline_s`` bounds the whole read and raises ``TranscriptReadTimedOut`` past it.
+    ``before_cursor``). A ``DISPLAY`` read counts the removed rows it has to load to tell which messages were
+    taken back, too: across a lineage what it reads of each of them, and in one session its removed steers while
+    a legacy session is first indexed. ``deadline_s`` bounds the whole read and raises ``TranscriptReadTimedOut`` past it.
     A read with either sees one generation of the store.
     """
 

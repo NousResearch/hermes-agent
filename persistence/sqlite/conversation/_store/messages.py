@@ -1490,6 +1490,9 @@ _REMOVED_IDENTITY_COLUMNS = (
     f"CASE WHEN display_identity IS NULL OR display_kind = '{STEER_DISPLAY_KIND}' THEN api_content END AS api_content")
 
 
+_REMOVED_ROWS_CLAUSE = " AND active = 0 AND compacted = 0"
+
+
 def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], conn=None, *, since: int = 0) -> list[Any]:
     """*rows* (ordered by id) merged with the identities of *session_ids*' removed rows (``active=0,
     compacted=0``), which ``_dedupe_display_generations(drop_removed=True)`` needs only to hide a copy, never
@@ -1497,7 +1500,7 @@ def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], c
     does a steer row, keyed again: one stored before its sidecar was keyed holds the prompt's identity).
     *conn*: read on the caller's transaction, else on a read of its own (*holder* is a store holder or a
     worker's compression view). *since*: only rows from that id on."""
-    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, f" AND active = 0 AND compacted = 0 AND id >= {int(since)}")
+    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, f"{_REMOVED_ROWS_CLAUSE} AND id >= {int(since)}")
     removed = fetch_rows(conn, sql, tuple(session_ids)) if conn is not None else holder._read_all(sql, tuple(session_ids))
     return sorted([*rows, *removed], key=lambda row: row["id"]) if removed else list(rows)
 

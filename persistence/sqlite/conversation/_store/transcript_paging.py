@@ -16,6 +16,8 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.legacy_display import legacy_display_page_with_cursor
 from persistence.sqlite.conversation._store.lineage_tail import read_lineage_tail_page, slice_lineage_rows
 from persistence.sqlite.conversation._store.messages import (
+    _REMOVED_IDENTITY_COLUMNS,
+    _REMOVED_ROWS_CLAUSE,
     _active_clause,
     _dedupe_display_generations,
     _display_rows_from_conn,
@@ -24,7 +26,11 @@ from persistence.sqlite.conversation._store.messages import (
     _resume_lineage_ids,
     _row_to_message_dict,
 )
-from persistence.sqlite.conversation._store.messages_sql import ROW_BODY_BYTES_SQL, _lineage_rows_sql
+from persistence.sqlite.conversation._store.messages_sql import (
+    REMOVED_ROW_BODY_BYTES_SQL,
+    ROW_BODY_BYTES_SQL,
+    _lineage_rows_sql,
+)
 from persistence.sqlite.conversation._store.sql_common import _in_one_read
 from persistence.sqlite.conversation._store.stored_reads import (
     _transcript_cursor_slot,
@@ -38,17 +44,35 @@ from persistence.sqlite.conversation._store.tool_preview import (
 )
 
 
+def _transcript_session_ids(holder: StoreHolder, session_id: str, *, view: TranscriptView,
+                            include_ancestors: bool) -> list[str]:
+    return (_resume_lineage_ids(holder, session_id, display=view is TranscriptView.DISPLAY)
+            if include_ancestors else [session_id])
+
+
+def reads_display_index(holder: StoreHolder, session_id: str, *, view: TranscriptView, include_ancestors: bool) -> bool:
+    """Whether the read pages a stored display index: a display read of one session. One across a lineage
+    dedupes the rows themselves (``_read_lineage_page``)."""
+    return view is TranscriptView.DISPLAY and len(
+        _transcript_session_ids(holder, session_id, view=view, include_ancestors=include_ancestors)) == 1
+
+
 def transcript_body_bytes(holder: StoreHolder, session_id: str, *, view: TranscriptView,
                           include_ancestors: bool) -> int:
     """The stored body bytes of every row *view* selects in the session (and its resume lineage with
     *include_ancestors*), summed in SQL without loading a body. A display view counts each archived
-    generation it may dedupe away, so the count is an upper bound of what the read returns."""
-    session_ids = (_resume_lineage_ids(holder, session_id, display=view is TranscriptView.DISPLAY)
-                   if include_ancestors else [session_id])
+    generation it may dedupe away, so the count is an upper bound of what the read returns. Across a lineage it
+    also counts what ``_display_set`` loads of the removed rows, through the same projection."""
+    session_ids = _transcript_session_ids(holder, session_id, view=view, include_ancestors=include_ancestors)
     active_clause = _active_clause(view is TranscriptView.ALL, view is TranscriptView.DISPLAY)
     sql = (f"SELECT COALESCE(SUM({ROW_BODY_BYTES_SQL}), 0) FROM messages "
            f"WHERE session_id IN ({', '.join('?' for _ in session_ids)}){active_clause}")
-    row = holder._read_one(sql, tuple(session_ids))
+    params = tuple(session_ids)
+    if view is TranscriptView.DISPLAY and len(session_ids) > 1:
+        removed = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, _REMOVED_ROWS_CLAUSE)
+        sql = f"SELECT ({sql}) + (SELECT COALESCE(SUM({REMOVED_ROW_BODY_BYTES_SQL}), 0) FROM ({removed}))"
+        params *= 2
+    row = holder._read_one(sql, params)
     return int(row[0]) if row is not None else 0
 
 
@@ -265,8 +289,7 @@ def get_messages_page(
             else (TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE)
         )
     active_clause = _active_clause(include_inactive, include_compacted)
-    session_ids = (_resume_lineage_ids(holder, session_id, display=effective_view is TranscriptView.DISPLAY)
-                   if include_ancestors else [session_id])
+    session_ids = _transcript_session_ids(holder, session_id, view=effective_view, include_ancestors=include_ancestors)
     _validate_page_args(
         after_id=after_id, latest=latest, offset=offset,
         include_compacted=include_compacted, include_ancestors=include_ancestors,

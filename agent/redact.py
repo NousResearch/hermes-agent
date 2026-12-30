@@ -17,7 +17,7 @@ from urllib.parse import unquote_plus
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
-from agent.redact_command_segments import _command_segments
+from agent.redact_command_segments import _command_segments, path_words
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
@@ -1710,8 +1710,8 @@ def _command_reads_secret_file(command: str | None) -> bool:
     .env)``, unresolved variable paths) are not detected, matching ``is_env_dump_command``."""
     if not command or not isinstance(command, str):
         return False
-    for seg in _command_segments(command):
-        tokens = seg.split()  # not shlex: it mangles Windows paths (``C:\Users\...\.env``)
+    segments = _command_segments(command)
+    for tokens in [words for seg in segments for words in (seg.split(), path_words(seg))]:
         if not tokens:
             continue
         reader = tokens[0].rsplit("/", 1)[-1].lower()

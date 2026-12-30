@@ -273,3 +273,21 @@ def test_docker_values(home, key, value):
 def test_store_locations(home, name):
     text = json.dumps({"refresh_token": VALUE})
     assert _output(_store(home, name, text)) == json.dumps({"refresh_token": MASK}, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("command", [
+    r'cat "C:\Users\ana\AppData\Roaming\GitHub CLI\hosts.yml"',
+    r"cat 'C:\Users\ana\AppData\Roaming\GitHub CLI\hosts.yml'",
+    r'Get-Content -Path:"C:\Users\ana\AppData\Roaming\GitHub CLI\hosts.yml"',
+    r'grep oauth_token "C:\Users\ana\AppData\Roaming\GitHub CLI\hosts.yml"',
+    r"cat /c/Users/ana/AppData/Roaming/GitHub\ CLI/hosts.yml",
+    'cat ~/"AppData/Roaming/GitHub CLI"/hosts.yml',
+    r"type C:\Users\ana\.env",
+])
+def test_terminal_path_with_space(command):
+    assert VALUE not in redact_terminal_output(f"oauth_token: {VALUE}", command)
+
+
+def test_terminal_pattern_with_space():
+    text = f"oauth_token: {VALUE}"
+    assert redact_terminal_output(text, 'grep "~/AppData/Roaming/GitHub CLI/hosts.yml" app.py') == text

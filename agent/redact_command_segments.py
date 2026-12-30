@@ -1,5 +1,15 @@
 """Quote-aware pipeline/sequence splitting for agent.redact's command classifiers (moved from agent.redact)."""
 
+import re
+
+_WORD_RE = re.compile(r"""(?:"[^"]*"|'[^']*'|\\[ ]|[^\s"'])+""")
+
+
+def path_words(segment: str) -> list[str]:
+    """Words with a quoted or ``\\ ``-escaped space kept inside. Any other backslash is a Windows
+    path separator, so not shlex."""
+    return [re.sub(r"[\"']", "", word).replace("\\ ", " ") for word in _WORD_RE.findall(segment)]
+
 
 def _command_segments(command: str) -> list[str]:
     """Pipeline/sequence segments, split only on unquoted ``| ; &`` so an

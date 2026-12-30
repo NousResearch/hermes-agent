@@ -17,6 +17,7 @@ from approval.detection.git_options import _GIT_PUSH_ARGS
 from approval.detection.patterns import _CMDPOS, _RE_FLAGS, _SCAN_INCOMPLETE_DESCRIPTION, _lower_preserving_flags
 from approval.detection.wrappers import hardline_detection_variants
 
+
 def _legacy_git_anchored_push() -> str:
     """Build the anchored git-push matcher when cached v0.23.6 git_options lacks _GIT_ANCHORED_PUSH."""
     parens = r'\([^()\n]*\)'
@@ -29,7 +30,7 @@ def _legacy_git_anchored_push() -> str:
     valued = "-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env|--attr-source"
 
     def _opt(w: str) -> str:
-        return (rf'\s+(?:(?:{valued})\s+{w}|(?!{no_val}\s)(?:--[^\s=;|&"\'`$]++|-[^\s;|&"\'`$-])\s+'
+        return (rf'\s+(?:(?:{valued})\s+{w}|(?!{no_val}\s)(?:--[^\s=;|&"`$]++|-[^\s;|&"`$-])\s+'
                 rf'(?!-|(?:push|reset|clean|branch)\s){w}(?=\s+-)|-(?:{w}|(?=\s)))')
 
     opt = _opt(word)
@@ -44,6 +45,14 @@ GH_PR_MERGE_DESCRIPTION = "gh pr merge (merges a pull request)"
 GH_API_WRITE_DESCRIPTION = "gh api write (POST/PUT/PATCH/DELETE or GraphQL mutation)"
 GH_RELEASE_DESCRIPTION = "gh release create/delete"
 GH_RELEASE_EDIT_DESCRIPTION = "gh release edit (changes a published release)"
+GH_PR_WRITE_DESCRIPTION = "gh pr comment/create/edit/close/reopen/review/ready/new (writes to a PR)"
+GH_ISSUE_WRITE_DESCRIPTION = "gh issue create/comment/edit/close/reopen/delete/transfer/new (writes to an issue)"
+GH_REPO_WRITE_DESCRIPTION = "gh repo edit/delete/archive/rename (writes repo settings)"
+GH_LABEL_WRITE_DESCRIPTION = "gh label create/delete/edit (writes labels)"
+GH_SECRET_VAR_WRITE_DESCRIPTION = "gh secret/variable set/delete/remove (writes secrets/variables)"
+GH_GIST_WRITE_DESCRIPTION = "gh gist create/edit/delete/new (writes gists)"
+GH_WORKFLOW_RUN_DESCRIPTION = "gh workflow run (triggers a workflow)"
+GH_RUN_WRITE_DESCRIPTION = "gh run rerun/cancel (writes run state)"
 GIT_PUSH_DEFAULT_BRANCH_DESCRIPTION = "git push to main/master (default branch)"
 GIT_PUSH_ALL_DESCRIPTION = "git push --all/--mirror (includes the default branch)"
 
@@ -65,7 +74,7 @@ _PUSH_DRY_RUN = r'(?!' + _ARGS + r'(?<!\s-o)(?<!--push-option)\s(?:--dry-run|-n)
 # Push arguments as shell words. An option that takes a value consumes it (`-o main` is not a branch),
 # so the destination is read only from refspecs: the words after the repository (the first plain word,
 # or `--repo`'s value). `git push main feature-x` pushes feature-x to a remote named main.
-_WORD = r"""(?:[^\s;&|<>()'"#]|'[^']*'|"(?:[^"\\]|\\.)*")++"""
+_WORD = r"""(?:[^\s;&|<>()'"#]|'[^']*'|"(?:[^"\\]|\\.)*)++"""
 _VALUE_OPT = r'(?:-o|--push-option|--repo|--receive-pack|--exec)'
 # A redirection is not an argument: the shell drops it, so `git push origin 2>/dev/null main` pushes main.
 # A word never starts with a redirection's fd number (`2>x` reads one way only, so the scan stays linear).
@@ -87,9 +96,17 @@ _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
-    (_GH + r'release' + _GH_OPTS + r'(?:create|delete)\b', GH_RELEASE_DESCRIPTION),
+    (_GH + r'pr' + _GH_OPTS + r'(?:comment|create|edit|close|reopen|review|ready|new)\b', GH_PR_WRITE_DESCRIPTION),
+    (_GH + r'release' + _GH_OPTS + r'(?:create|delete|new)\b', GH_RELEASE_DESCRIPTION),
     # Its own key: an allowlisted create/delete does not let a job publish a draft or retag a release.
     (_GH + r'release' + _GH_OPTS + r'edit\b', GH_RELEASE_EDIT_DESCRIPTION),
+    (_GH + r'issue' + _GH_OPTS + r'(?:create|comment|edit|close|reopen|delete|transfer|new)\b', GH_ISSUE_WRITE_DESCRIPTION),
+    (_GH + r'repo' + _GH_OPTS + r'(?:edit|delete|archive|rename)\b', GH_REPO_WRITE_DESCRIPTION),
+    (_GH + r'label' + _GH_OPTS + r'(?:create|delete|edit)\b', GH_LABEL_WRITE_DESCRIPTION),
+    (_GH + r'(?:secret|variable)' + _GH_OPTS + r'(?:set|delete|remove)\b', GH_SECRET_VAR_WRITE_DESCRIPTION),
+    (_GH + r'gist' + _GH_OPTS + r'(?:create|edit|delete|new)\b', GH_GIST_WRITE_DESCRIPTION),
+    (_GH + r'workflow' + _GH_OPTS + r'run\b', GH_WORKFLOW_RUN_DESCRIPTION),
+    (_GH + r'run' + _GH_OPTS + r'(?:rerun|cancel)\b', GH_RUN_WRITE_DESCRIPTION),
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),

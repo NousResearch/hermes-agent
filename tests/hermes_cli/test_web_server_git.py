@@ -328,6 +328,39 @@ def test_revert_restores_both_ends_of_a_staged_rename_and_preserves_recreated_so
         assert (repo / "a.txt").read_text(encoding="utf-8") == "case-recreated\n"
 
 
+@pytest.mark.parametrize("target", ["foo", None])
+def test_revert_flattened_rename(client, repo, target):
+    folder = repo / "foo"
+    folder.mkdir()
+    (folder / "foo").write_text("original", encoding="utf-8")
+    _git(repo, "add", "foo/foo")
+    _git(repo, "commit", "-qm", "nested")
+    (folder / "foo").rename(repo / "temp")
+    folder.rmdir()
+    (repo / "temp").rename(folder)
+    _git(repo, "add", "-A", "--", "foo")
+    result = client.post("/api/git/review/revert", json={"path": str(repo), "file": target})
+    assert result.status_code == 200, result.text
+    assert (folder / "foo").read_text(encoding="utf-8") == "original"
+    assert _staged_names(repo) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directory symlink privileges")
+def test_revert_preserves_symlink_at_rename_parent(client, repo):
+    parent = repo / "run"
+    parent.mkdir()
+    (parent / "a").write_text("original", encoding="utf-8")
+    _git(repo, "add", "run/a")
+    _git(repo, "commit", "-qm", "nested")
+    _git(repo, "mv", "run/a", "a")
+    parent.rmdir()
+    (repo / "other").mkdir()
+    parent.symlink_to("other", target_is_directory=True)
+    result = client.post("/api/git/review/revert", json={"path": str(repo), "file": "a"})
+    assert parent.is_symlink()
+    assert result.status_code == 400
+
+
 def test_revert_all_keeps_ignored_children_of_replaced_file(client, repo):
     (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
     entry = repo / "conf"

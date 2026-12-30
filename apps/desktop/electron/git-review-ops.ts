@@ -682,13 +682,30 @@ async function resolveStagedRenameSourcesForRevert(
     .map(({ src }) => src)
 }
 
-async function assertRenameSourcesUnobstructed(top: string, sources: string[]): Promise<void> {
+async function assertRenameSourcesUnobstructed(
+  top: string,
+  sources: string[],
+  selected: ReadonlySet<string>
+): Promise<void> {
   for (const src of sources) {
-    try {
-      await fs.lstat(path.join(top, src))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-        throw new Error(`Cannot restore renamed source "${src}": path parent is obstructed`)
+    const parts = src.split('/')
+
+    for (let i = 1; i < parts.length; i += 1) {
+      const parent = parts.slice(0, i).join('/')
+
+      if (selected.has(parent)) {
+        break // The staged destination itself will be removed.
+      }
+
+      try {
+        if (!(await fs.lstat(path.join(top, parent))).isDirectory()) {
+          throw new Error(`Cannot restore renamed source "${src}": path parent is obstructed`)
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          break
+        }
+        throw error
       }
     }
   }
@@ -726,7 +743,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
     : cwd
 
   if (renameSources.length > 0) {
-    await assertRenameSourcesUnobstructed(top, renameSources)
+    await assertRenameSourcesUnobstructed(top, renameSources, new Set(stagedBefore))
   }
 
   // Unstage first: `checkout` cannot restore a staged new file (it is not in
@@ -761,7 +778,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
         remainingAdditions.push(topLiteralPathspec(entry))
       }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code ?? '')) {
         throw error
       }
     }

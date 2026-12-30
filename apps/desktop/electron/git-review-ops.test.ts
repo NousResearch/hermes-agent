@@ -1241,6 +1241,40 @@ test('revert restores both ends of a staged rename without overwriting a recreat
   }
 })
 
+test.each(['foo', null])('revert flattened rename: %s', async target => {
+  const dir = makeRepo()
+  const folder = path.join(dir, 'foo')
+  const nested = path.join(folder, 'foo')
+  const temp = path.join(dir, 'temp')
+
+  fs.mkdirSync(folder)
+  fs.writeFileSync(nested, 'original')
+  execFileSync('git', ['add', 'foo/foo'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'nested'], { cwd: dir })
+  fs.renameSync(nested, temp)
+  fs.rmdirSync(folder)
+  fs.renameSync(temp, folder)
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  await reviewRevert(dir, target, 'git')
+  assert.equal(fs.readFileSync(nested, 'utf8'), 'original')
+  assert.deepEqual(revertStatus(dir), [])
+})
+
+test('revert all skips vanished children beneath a restored file', async () => {
+  const dir = makeRepo()
+  const mod = path.join(dir, 'mod')
+
+  fs.writeFileSync(mod, 'original')
+  execFileSync('git', ['add', 'mod'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'file'], { cwd: dir })
+  fs.unlinkSync(mod)
+  fs.mkdirSync(mod)
+  fs.writeFileSync(path.join(mod, 'index'), 'nested')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  await reviewRevert(dir, null, 'git')
+  assert.equal(fs.readFileSync(mod, 'utf8'), 'original')
+})
+
 test('revert all keeps ignored children of a replaced file', async () => {
   const dir = makeRepo()
   const entry = path.join(dir, 'conf')

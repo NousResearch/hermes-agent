@@ -466,14 +466,14 @@ def _resolve_staged_rename_sources_for_revert(
     ]
 
 
-def _assert_rename_sources_unobstructed(top: Path, sources: list[str]) -> None:
+def _assert_rename_sources_unobstructed(top: Path, sources: list[str], selected: set[str]) -> None:
     for src in sources:
-        try:
-            os.lstat(top / src)
-        except FileNotFoundError:
-            continue
-        except NotADirectoryError as exc:
-            raise RuntimeError(f"A file prevents restoring {src}") from exc
+        for parent in reversed(Path(src).parents):
+            if parent.as_posix() in selected:
+                break  # The staged destination itself will be removed.
+            entry = top / parent
+            if entry.is_symlink() or (entry.exists() and not entry.is_dir()):
+                raise RuntimeError(f"A file prevents restoring {src}")
 
 
 def _entry_exists_on_disk(path: Path) -> bool:
@@ -496,7 +496,7 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     rename_sources = _resolve_staged_rename_sources_for_revert(cwd, file_path, set(staged_before))
     top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).rstrip("\r\n") or cwd) if (rename_sources or staged_before) else Path(cwd)
     if rename_sources:
-        _assert_rename_sources_unobstructed(top, rename_sources)
+        _assert_rename_sources_unobstructed(top, rename_sources, set(staged_before))
     # Unstage first: ``checkout`` cannot restore a staged new file (it is not in HEAD)
     # and ``clean`` skips whatever the index holds, so reverting one did nothing. A
     # repository without commits just ends with an empty index.

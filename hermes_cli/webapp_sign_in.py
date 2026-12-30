@@ -165,13 +165,21 @@ def revoke_native(request: Request, login: str, token: str, access_token: str) -
     with _records_lock:
         records = _loaded(home)
         # Access can outlast refresh; either may identify the same login.
-        for candidate in (token, access_token):
-            record = records.get(_digest(candidate))
-            if record and login and record.login == login:
-                for key in [k for k, r in records.items() if r.login == record.login]:
-                    del records[key]
-                return record.login, home is None or _write(home / RECORD_PATH, records)
-        return None, False
+        matched = {
+            record.login
+            for candidate in (token, access_token)
+            if candidate and (record := records.get(_digest(candidate))) and record.login
+        }
+        if login:
+            target = login if login in matched else None
+        else:
+            # Fail closed if both tokens were sent and point to different logins.
+            target = next(iter(matched)) if len(matched) == 1 else None
+        if not target:
+            return None, False
+        for key in [k for k, r in records.items() if r.login == target]:
+            del records[key]
+        return target, home is None or _write(home / RECORD_PATH, records)
 
 
 def access_token_works_alone(request: Request, token: str) -> bool:

@@ -799,3 +799,48 @@ def test_native_logout_when_access_outlasts_refresh(gated, monkeypatch, clock):
     assert result.json() == {"revoked": True}
     _refused_alone(gated, access, refresh)
     assert client.get("/api/auth/me", headers=_bearer(other)).status_code == 200
+
+
+def test_native_logout_by_token_alone_ends_only_that_login_across_renewal_and_restart(gated, monkeypatch):
+    """Step 1 (#175975): logout with no login_id ends the token's login — including tokens
+    issued by a concurrent renewal in another process and open sockets — while another login
+    (e.g. a fresh sign-in) stays active across a restart."""
+    first = _native_app_password_sign_in(gated)
+    other = _native_app_password_sign_in(gated)
+    _restart(gated, monkeypatch)
+    client = gated.browser()
+    renewed = _renew(gated, first[1]).json()
+    headers = _bearer(renewed["access_token"])
+    ticket = client.post("/api/auth/ws-ticket", headers=headers).json()["ticket"]
+    root = "ws://hermes.lan:9120/api"
+    with client.websocket_connect(f"{root}/ws?ticket={ticket}") as chat, \
+            client.websocket_connect(f"{root}/events?channel=other&token={other[0]}") as kept:
+        assert _close_code(chat, 0.2) is None
+        # Even using the pre-renewal refresh token with no login_id ends the whole renewed login.
+        response = client.post("/auth/native/logout", json={"token": first[1]})
+        assert response.status_code == 200 and response.json() == {"revoked": True}
+        assert client.post("/auth/native/logout", json={"token": first[1]}).json() == {"revoked": False}
+        assert _close_code(chat) == 4401
+        assert _close_code(kept, 0.2) is None
+    _restart(gated, monkeypatch)
+    _refused_alone(gated, *first)
+    _refused_alone(gated, renewed["access_token"], renewed["refresh_token"])
+    assert client.get("/api/auth/me", headers=_bearer(other[0])).status_code == 200
+    assert _renew(gated, other[1]).status_code == 200
+
+
+def test_native_logout_without_login_id_fails_closed_on_mismatched_tokens(gated):
+    """Without login_id, mismatched refresh/access tokens from two logins revoke neither, while a
+    valid access_token alone still revokes its login when refresh_token is expired or absent."""
+    first = _native_app_password_sign_in(gated, details=True)
+    second = _native_app_password_sign_in(gated, details=True)
+    client = gated.browser()
+    mixed = {"token": first["refresh_token"], "access_token": second["access_token"]}
+    assert client.post("/auth/native/logout", json=mixed).json() == {"revoked": False}
+    assert _renew(gated, first["refresh_token"]).status_code == 200
+    assert _renew(gated, second["refresh_token"]).status_code == 200
+
+    fallback = {"token": "expired-or-unknown-refresh", "access_token": first["access_token"]}
+    assert client.post("/auth/native/logout", json=fallback).json() == {"revoked": True}
+    _refused_alone(gated, first["access_token"], first["refresh_token"])
+    assert _renew(gated, second["refresh_token"]).status_code == 200

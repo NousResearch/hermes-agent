@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import threading
 import time
 import urllib.request
 from dataclasses import dataclass, field, fields, replace
@@ -25,11 +24,6 @@ NousAccountInfoSource = Literal["jwt", "account_api", "inference_key", "none", "
 TOOL_COVERAGE_CATEGORIES = ("firecrawl", "fal", "fal-video", "openai-audio", "browser-use", "modal")
 
 _ACCOUNT_INFO_CACHE_TTL = 60
-_account_info_cache: tuple[str, float, NousPortalAccountInfo] | None = None
-_ACCOUNT_INFO_CACHE_LOCK = threading.Lock()
-# Who ``_account_info_cache`` belongs to (portal + JWT user/org), for ``cached_nous_portal_account_info``:
-# that read must survive a token refresh, which changes the cache key above.
-_account_info_identity: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -356,10 +350,7 @@ def _no_paid_access_message(
 
 def reset_nous_portal_account_info_cache() -> None:
     """Forget every account read: the short-lived account-info cache and the reads ``session.usage`` shares."""
-    global _account_info_cache, _account_info_identity
-    READS.invalidate()
-    _account_info_cache = None
-    _account_info_identity = None
+    READS.reset()
 
 
 def get_nous_portal_account_info(*, force_fresh: bool = False, min_jwt_ttl_seconds: int = 60) -> NousPortalAccountInfo:
@@ -412,23 +403,19 @@ def nous_policy_present() -> Optional[bool]:
 
 
 def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPortalAccountInfo]:
-    """The account snapshot in the 60s cache, or None when empty/expired. Never a fresh fetch, never raises —
+    """The account snapshot in the 60s cache, or None when empty, expired or overtaken by a newer read or a
+    confirmed account change (``READS``). Never a fresh fetch, never raises —
     for UI chrome that must not add a round trip (the pickers) after a flow has already fetched the account.
     ``any_age`` returns the last snapshot even past the TTL, for callers that read only the plan's shape
     (window or not, featured models), which rarely changes."""
     try:
-        with _ACCOUNT_INFO_CACHE_LOCK:
-            cached, identity = _account_info_cache, _account_info_identity
-        if cached is None:
-            return None
-        _, cached_at, info = cached
+        max_age = None if any_age else _ACCOUNT_INFO_CACHE_TTL
         # Expiry first: it is free, while the identity check reads the auth store.
-        if not any_age and (time.monotonic() - cached_at) >= _ACCOUNT_INFO_CACHE_TTL:
+        if READS.last(max_age=max_age) is None:
             return None
         # Another login, org or portal never reads this snapshot; a refreshed token for the same one does.
-        if identity is None or identity != _current_account_identity():
-            return None
-        return info
+        identity = _current_account_identity()
+        return READS.last(max_age=max_age, identity=identity) if identity is not None else None
     except Exception:
         logging.getLogger(__name__).debug("Cached Nous account info unreadable", exc_info=True)
         return None
@@ -531,8 +518,6 @@ def nous_policy_notice(*, removed: bool) -> str:
 
 
 def _fresh_account_info(state: dict[str, Any], force_fresh: bool, portal_base_url: Optional[str]) -> NousPortalAccountInfo:
-    global _account_info_cache, _account_info_identity
-
     try:
         from hermes_cli.auth import get_provider_auth_state, resolve_nous_access_token
 
@@ -542,19 +527,9 @@ def _fresh_account_info(state: dict[str, Any], force_fresh: bool, portal_base_ur
         digest = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
         cache_key = f"{portal_base_url or ''}:{digest}"
 
-        with _ACCOUNT_INFO_CACHE_LOCK:
-            if not force_fresh and _account_info_cache is not None:
-                cached_key, cached_at, cached_info = _account_info_cache
-                if cached_key == cache_key and (time.monotonic() - cached_at) < _ACCOUNT_INFO_CACHE_TTL:
-                    return cached_info
-
-        info = _info_from_fetched_account(access_token, refreshed_state, portal_base_url)
-        if info.source != "error":
-            identity = _account_identity(access_token, portal_base_url)
-            with _ACCOUNT_INFO_CACHE_LOCK:
-                _account_info_cache = (cache_key, time.monotonic(), info)
-                _account_info_identity = identity
-        return info
+        if not force_fresh and (cached := READS.last(max_age=_ACCOUNT_INFO_CACHE_TTL, cache_key=cache_key)) is not None:
+            return cached
+        return _info_from_fetched_account(access_token, refreshed_state, portal_base_url, cache_key=cache_key)
     except Exception as exc:
         return _error_info(error=exc, logged_in=bool(state.get("access_token")), failure=classify_billing_lookup_failure(exc),
                            portal_base_url=portal_base_url, account_tier=_coerce_str(state.get("account_tier")))
@@ -622,10 +597,12 @@ def _info_from_oauth_pool(
 
 
 def _info_from_fetched_account(
-    access_token: str, state: dict[str, Any], portal_base_url: Optional[str], *, stored_token_only: bool = False
+    access_token: str, state: dict[str, Any], portal_base_url: Optional[str], *, stored_token_only: bool = False,
+    cache_key: Optional[str] = None,
 ) -> NousPortalAccountInfo:
     """Call ``/api/oauth/account`` and normalize; empty or ``error`` payloads become error infos. An answer is
-    published to ``READS``, so a direct read also decides what ``session.usage`` may still serve."""
+    published to ``READS``, so a direct read also decides what ``session.usage`` may still serve. ``cache_key``
+    also makes it the snapshot ``cached_nous_portal_account_info`` reads."""
     generation = READS.begin()
     payload = _fetch_nous_account_info(access_token, portal_base_url)
     tier = _coerce_str(state.get("account_tier"))
@@ -640,7 +617,7 @@ def _info_from_fetched_account(
     info = _info_from_account_payload(payload, state=state, portal_base_url=portal_base_url)
     read = PortalRead(_account_identity(access_token, portal_base_url), stored_token_only, generation, _portal_content(info))
     info = replace(info, portal_read=read)
-    READS.publish(read, info)
+    READS.publish(read, info, cache_key=cache_key)
     return info
 
 

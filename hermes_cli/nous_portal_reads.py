@@ -3,6 +3,8 @@
 ``hermes_cli.nous_account`` stamps and publishes each answered account request here, whoever asked for it.
 ``hermes_cli.nous_billing`` invalidates here once the portal confirms a change. ``session.usage`` polls through
 ``PortalReads.poll``, so many sessions share one request and none is served a read that is known to be stale.
+``PortalReads.last`` is the one snapshot behind ``nous_account.cached_nous_portal_account_info``. One rule,
+``_overtaken``, decides under one lock what may be joined, kept and served.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from functools import partial
 from typing import Any, Callable, Optional
 
 _MAX_ACCOUNTS = 16
+_UNANSWERED = object()  # the content of a read in flight: it agrees with nothing
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,7 @@ class _Account:
 
 @dataclass(frozen=True)
 class _Running:
-    token: object
+    generation: int  # taken when it was started, so before its request was sent; also tells it from a later one
     began: float
     future: Future[Any]
 
@@ -56,19 +59,29 @@ class PortalReads:
         self._evicted = 0  # newest generation dropped for room: an older read must not bring its account back
         self._accounts: dict[str, _Account] = {}
         self._running: dict[tuple[str, bool], _Running] = {}
+        self._last: Optional[tuple[str, _Kept]] = None  # with its caller's cache key
 
     def begin(self) -> int:
         """The generation of a request that is about to be sent."""
         with self._lock:
-            self._generation += 1
-            return self._generation
+            return self._next_generation()
 
-    def publish(self, read: PortalRead, account: Any) -> None:
+    def _next_generation(self) -> int:
+        self._generation += 1
+        return self._generation
+
+    def publish(self, read: PortalRead, account: Any, *, cache_key: Optional[str] = None) -> None:
         """An account request was answered. A snapshot this shows to be out of date, in either read mode, goes.
-        One that says the same stays, so pollers in both modes do not keep evicting each other."""
+        One that says the same stays, so pollers in both modes do not keep evicting each other. With a
+        *cache_key* the answer also becomes ``last``, unless that is a later read of the same account."""
         with self._lock:
             if self._obsolete(read):
                 return
+            answer = _Kept(read, time.monotonic(), account)
+            if cache_key is not None:
+                last = self._last[1].read if self._last is not None else None
+                if last is None or last.identity != read.identity or last.generation < read.generation:
+                    self._last = (cache_key, answer)
             entry = self._accounts.get(read.identity)
             if entry is None:
                 entry = self._accounts[read.identity] = _Account(read)
@@ -77,7 +90,7 @@ class PortalReads:
                 entry.kept = {mode: kept for mode, kept in entry.kept.items() if kept.read.content == read.content}
             mine = entry.kept.get(read.stored_token_only)
             if mine is None or mine.read.generation < read.generation:
-                entry.kept[read.stored_token_only] = _Kept(read, time.monotonic(), account)
+                entry.kept[read.stored_token_only] = answer
             while len(self._accounts) > self.max_accounts:
                 oldest = min(self._accounts, key=lambda identity: self._accounts[identity].newest.generation)
                 self._evicted = max(self._evicted, self._accounts.pop(oldest).newest.generation)
@@ -86,9 +99,32 @@ class PortalReads:
         """The portal confirmed an account change. Nothing read before now is served, joined or kept. This covers
         every account: a change can reach other logins of the same organisation, and costs the rest one read."""
         with self._lock:
-            self._floor = self._generation
-            self._accounts.clear()
-            self._running.clear()
+            self._invalidate()
+
+    def reset(self) -> None:
+        """``invalidate``, and forget ``last`` too."""
+        with self._lock:
+            self._invalidate()
+            self._last = None
+
+    def _invalidate(self) -> None:
+        self._floor = self._generation
+        self._accounts.clear()
+
+    def last(self, *, max_age: Optional[float] = None, identity: Optional[str] = None,
+             cache_key: Optional[str] = None) -> Any:
+        """The last account published with a cache key, or None when it is not of *identity* or *cache_key*.
+        With *max_age* it must also have ended less than that many seconds ago and not be overtaken; without,
+        it is for callers that read only the plan's shape."""
+        with self._lock:
+            if self._last is None:
+                return None
+            key, kept = self._last
+            if (identity is not None and kept.read.identity != identity) or (cache_key is not None and key != cache_key):
+                return None
+            if max_age is not None and (time.monotonic() - kept.ended >= max_age or self._obsolete(kept.read)):
+                return None
+            return kept.account
 
     def is_obsolete(self, read: PortalRead) -> bool:
         """A confirmed change, or a later read that says something else, has overtaken *read*."""
@@ -96,17 +132,21 @@ class PortalReads:
             return self._obsolete(read)
 
     def _obsolete(self, read: PortalRead) -> bool:
-        if read.generation <= self._floor:
+        return self._overtaken(read.identity, read.generation, read.content)
+
+    def _overtaken(self, identity: str, generation: int, content: Any) -> bool:
+        if generation <= self._floor:
             return True
-        entry = self._accounts.get(read.identity)
+        entry = self._accounts.get(identity)
         if entry is None:
-            return read.generation < self._evicted
-        return read.generation < entry.newest.generation and read.content != entry.newest.content
+            return generation < self._evicted
+        return generation < entry.newest.generation and content != entry.newest.content
 
     def poll(self, identity: str, stored_token_only: bool, *, max_age: float, join_within: float,
              submit: Callable[[Callable[[], Any]], Future[Any]], read: Callable[[], Any]) -> tuple[Future[Any], bool]:
         """A snapshot that ended at most *max_age* seconds ago, else a read in flight that began within
-        *join_within*, else *read* started with *submit*. The flag says that another caller's read was joined."""
+        *join_within* and that no later read or confirmed change has overtaken, else *read* started with
+        *submit*. The flag says that another caller's read was joined."""
         key = (identity, stored_token_only)
         with self._lock:
             now = time.monotonic()
@@ -117,21 +157,22 @@ class PortalReads:
                 remembered.set_result(kept.account)
                 return remembered, False
             running = self._running.get(key)
-            if running is not None and now - running.began <= join_within:
+            if running is not None and now - running.began <= join_within \
+                    and not self._overtaken(identity, running.generation, _UNANSWERED):
                 return running.future, True
-            token = object()
+            generation = self._next_generation()
             # The worker finishes under this lock, so it cannot do that before the read is registered.
-            future = submit(partial(self._run, key, token, read))
-            self._running[key] = _Running(token, now, future)
+            future = submit(partial(self._run, key, generation, read))
+            self._running[key] = _Running(generation, now, future)
             return future, False
 
-    def _run(self, key: tuple[str, bool], token: object, read: Callable[[], Any]) -> Any:
+    def _run(self, key: tuple[str, bool], generation: int, read: Callable[[], Any]) -> Any:
         try:
             return read()
         finally:
             with self._lock:
                 running = self._running.get(key)
-                if running is not None and running.token is token:
+                if running is not None and running.generation == generation:
                     del self._running[key]
 
 

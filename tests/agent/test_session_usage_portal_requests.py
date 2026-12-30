@@ -615,7 +615,7 @@ class _Wire:
         hold, self.hold = self.hold, None
         self.requests.append((user, portal_base_url))
         if hold is not None:
-            hold.wait(10)
+            hold.wait(60)  # longer than any caller here waits: only the test lets it go
         return {"user": {"email": "probe@example.invalid"},
                 "paid_service_access": {"allowed": True, "subscription_credits_remaining": 0.0,
                                         "effective_at_ms": 1_000 + len(self.requests),  # moves with every request
@@ -889,6 +889,103 @@ def test_a_poll_after_a_confirmed_change_does_not_wait_for_a_read_from_before_it
     finally:
         release.set()
         poller.join(10)
+
+
+@MODES
+def test_session_usage_does_not_wait_for_a_read_that_a_newer_one_overtook(wire, monkeypatch, stored):
+    """The older read can stay unanswered for longer than the caller waits, and then no balance is shown."""
+    _persist_login(get_hermes_home(), "a")
+    (sid,) = _live_sessions(1, monkeypatch, "stored" if stored else "account")
+    poller, release = _start_held_poll(wire, stored=stored)
+    try:
+        wire.balances["a"] = 80.34
+        _fetch(10, stored_token_only=not stored)
+        assert "$80.34" in _credits_text(sid)  # the first read is still unanswered
+        assert len(wire.requests) == 3  # read in its own mode
+    finally:
+        release.set()
+        poller.join(10)
+    assert "$80.34" in _credits_text(sid)
+    assert len(wire.requests) == 3
+
+
+def test_pollers_that_pass_over_an_overtaken_read_share_one_new_read(wire, monkeypatch):
+    _persist_login(get_hermes_home(), "a")
+    waiting = _record_waiters(monkeypatch)
+    old_poller, release_old = _start_held_poll(wire, stored=True)
+    answers: list[float] = []
+    try:
+        wire.balances["a"] = 80.34
+        _fetch(10)
+        new_poller, release_new = _start_held_poll(wire, stored=True, answers=answers)
+        joiner = threading.Thread(name="joiner", target=lambda: answers.append(
+            _total(_fetch(10, stored_token_only=True, max_age=60))))
+        joiner.start()
+        wait_until(lambda: "joiner" in waiting, what="the joiner waits on the new read")
+        release_new.set()
+        new_poller.join(10)
+        joiner.join(10)
+        assert answers == [80.34, 80.34]  # the old read is still unanswered
+    finally:
+        release_old.set()
+        old_poller.join(10)
+    assert len(wire.requests) == 3
+
+
+@pytest.mark.parametrize("change", ["settled charge", "reset", None])
+def test_a_direct_read_that_ends_late_does_not_bring_the_old_account_snapshot_back(wire, billing, change):
+    """The pickers and the plan sync read the account snapshot, not what ``session.usage`` shares."""
+    answers: list[float] = []
+    release = wire.hold = threading.Event()
+    older = threading.Thread(target=lambda: answers.append(
+        _total(nous_account.get_nous_portal_account_info(force_fresh=True))))
+    older.start()
+    wait_until(lambda: wire.requests, what="the older read is on the wire")
+    wire.balances["a"] = 80.34
+    if change == "reset":
+        nous_account.reset_nous_portal_account_info_cache()
+    elif change:
+        billing(*CONFIRMED[change])
+    newer = nous_account.get_nous_portal_account_info(force_fresh=True)
+    release.set()
+    older.join(10)
+    assert answers == [30.34]  # its own caller asked before the change
+    assert nous_account.cached_nous_portal_account_info() is newer
+    assert nous_account.cached_nous_portal_account_info(any_age=True) is newer
+
+
+def test_a_direct_read_from_before_a_reset_leaves_no_account_snapshot(wire):
+    _persist_login(get_hermes_home(), "a")
+    release = wire.hold = threading.Event()
+    older = threading.Thread(target=lambda: nous_account.get_nous_portal_account_info(force_fresh=True))
+    older.start()
+    wait_until(lambda: wire.requests, what="the older read is on the wire")
+    nous_account.reset_nous_portal_account_info_cache()
+    release.set()
+    older.join(10)
+    assert nous_account.cached_nous_portal_account_info(any_age=True) is None
+
+
+def test_an_older_read_that_agrees_does_not_replace_the_newer_account_snapshot(wire):
+    _persist_login(get_hermes_home(), "a")
+    poller, release = _start_held_poll(wire)
+    newer = nous_account.get_nous_portal_account_info(force_fresh=True)
+    release.set()
+    poller.join(10)
+    assert nous_account.cached_nous_portal_account_info() is newer
+
+
+@pytest.mark.parametrize("overtaken_by", ["settled charge", "stored read"])
+def test_an_overtaken_account_snapshot_is_served_only_for_the_plans_shape(wire, billing, overtaken_by):
+    old = nous_account.get_nous_portal_account_info(force_fresh=True)
+    assert nous_account.cached_nous_portal_account_info() is old
+    wire.balances["a"] = 80.34
+    if overtaken_by == "stored read":
+        nous_account.stored_token_account_info()
+    else:
+        billing(*CONFIRMED[overtaken_by])
+    assert nous_account.cached_nous_portal_account_info() is None
+    assert nous_account.cached_nous_portal_account_info(any_age=True) is old
 
 
 @pytest.mark.parametrize(("method", "params", "answer"), [

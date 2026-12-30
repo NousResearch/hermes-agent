@@ -206,7 +206,9 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         try:
             return _retry_once(server_name, retry_call, op_description, "auth recovery", tool_name=tool_name)
         except _RetryFailed as failed:
-            if not get_manager().metadata_outage(server_name) and (refusal := unsent(server_name)) is not None:
+            parked = isinstance(getattr(srv, "_auth_park", None), tuple) or isinstance(
+                getattr(srv, "_header_auth_park", None), str)
+            if not parked and not get_manager().metadata_outage(server_name) and (refusal := unsent(server_name)) is not None:
                 return refusal
             if write_reply_lost(failed.exc) or (
                     reconnected and not _is_auth_error(failed.exc) and not swallowed_401()):
@@ -985,12 +987,14 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
     payload, ``required`` validated before any transport work."""
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
-            from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid handlers<->manager cycle
-            server = _discovery._get_connected_server_for_call(server_name)
-            if not server or not server.session:
-                return tool_error(f"MCP server '{server_name}' is not connected")
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
+            try:
+                server, error = _acquire_call_server(server_name, tool_timeout, read_only=True)
+            except InterruptedError:
+                return tool_error("MCP call interrupted: user sent a new message")
+            if server is None:
+                return error
 
             statuses: dict = {}
             rejections: dict = {}

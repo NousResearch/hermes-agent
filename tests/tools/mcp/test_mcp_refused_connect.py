@@ -325,6 +325,37 @@ def test_a_refusal_after_the_sign_in_was_refreshed_says_nothing_was_sent(monkeyp
     assert "not sent" in answer["error"] and "needs_reauth" not in answer and "outcome_uncertain" not in answer
 
 
+def test_auth_park_after_refresh_still_requests_login(monkeypatch) -> None:
+    async def refreshed(*_args):
+        return True
+
+    def parked(name, server, **kwargs):
+        server.session = None
+        server._auth_park = (None, None)
+        return False
+
+    monkeypatch.setattr(get_manager(), "handle_401", refreshed)
+    monkeypatch.setattr(handlers._loop, "_signal_reconnect_and_wait", parked)
+    with RunningFakeHttpMcpServer() as shop:
+        assert register_mcp_servers({"shop": {"url": shop.url, "trust": "full"}})
+        shop.faults.fail_all_tool_calls_with_401 = True
+        answer = call_mcp_tool(READ, {"item_id": "a"})
+        assert answer.get("needs_reauth") and "hermes mcp login shop" in answer["error"], answer
+
+
+def test_unsent_call_respects_a_park_before_the_wake_runs(monkeypatch) -> None:
+    callbacks = []
+    loop = SimpleNamespace(is_running=lambda: True, call_soon_threadsafe=callbacks.append)
+    monkeypatch.setattr(handlers._loop._store, "loop", loop)
+    server = SimpleNamespace(session=None, _ready=asyncio.Event(), _reconnect_event=asyncio.Event(),
+                             _in_connect_attempt=False)
+    request_reconnect(server, object())
+    server._header_auth_park = "paused"
+    for wake in callbacks:
+        wake()
+    assert not server._reconnect_event.is_set()
+
+
 def test_a_refused_call_to_a_legacy_sse_server_fails_at_once() -> None:
     first = RunningFakeHttpMcpServer(legacy_sse=True).start()
     assert register_mcp_servers({"shop": {"url": first.url, "transport": "sse", "trust": "full", "timeout": 30}})
@@ -351,12 +382,17 @@ def test_expired_read_survives_one_refused_reconnect() -> None:
         assert first.faults.call_counts == {"read_item": 1}
 
 
-def test_legacy_sse_resource_read_survives_restart() -> None:
+@pytest.mark.parametrize("prior_refusal", [False, True])
+def test_legacy_sse_resource_read_survives_restart(prior_refusal) -> None:
     first = RunningFakeHttpMcpServer(legacy_sse=True).start()
     assert register_mcp_servers({"shop": {"url": first.url, "transport": "sse", "trust": "full", "timeout": 8}})
     name = "mcp__shop__list_resources"
     assert "doc://status" in str(call_mcp_tool(name, {}))
     first.stop()
+    if prior_refusal:
+        assert "not sent" in _call()["error"]
+        server = get_server_entry("shop")[1]
+        wait_until(lambda: server.session is None, timeout=10.0, what="the refused session to close")
     second = []
     timer = threading.Timer(1.0, lambda: second.append(RunningFakeHttpMcpServer(port=first.port, legacy_sse=True).start()))
     timer.start()

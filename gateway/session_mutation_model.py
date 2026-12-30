@@ -80,6 +80,34 @@ def resolve_model_pick(**kwargs):
     return result
 
 
+def _pick_source(authority, live, old, payload):
+    """A chat may leave a removed provider, never run on it or silently adopt its replacement."""
+    from gateway.session_policy_credentials import recover_config_secrets
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    try:
+        config, current = _current_route(authority, live, old)
+    except AuthorityRefusal as exc:
+        target = (payload.get('provider') or '').strip()
+        if (exc.reason != 'launch_credentials_unavailable' or not old.config_secret_ref or old.credential_ref is not None
+                or old.ignore_user_config or old.followed_sections or old.source not in ('gui', 'tui', 'cli')
+                or target.lower() in ('', 'auto', 'custom')):
+            raise
+        # Recheck the original reference, including profile and endpoint bindings. Only the
+        # missing key of a deleted provider can be retired. All other refusals still apply.
+        remaining = recover_config_secrets(authority, old, for_provider_switch=True)
+        removed = getattr(remaining, 'removed_provider', None)
+        frozen = old.config()
+        provider = (frozen.get('model') or {}).get('provider') or ''
+        if (not removed or named_custom_provider_config_path(provider, frozen) != removed
+                or named_custom_provider_config_path(target, frozen) == removed
+                or _provider_key_slug(target) == _provider_key_slug(provider)):
+            raise
+        # Resolve against the owning profile only. Never probe the dead route, carry its key
+        # or URL, or offer other frozen-only entries as a replacement.
+        return {}, _Route(provider, old.model, '', ''), remaining
+    return config, current, None
+
+
 async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
@@ -89,7 +117,7 @@ async def prepare_model(authority, live, payload, prepared):
     reset = is_model_reset(payload)
     if reset and awaits_first_model(old):
         return await asyncio.to_thread(_freeze_configured_route, authority, old, prepared)
-    config, current = _current_route(authority, live, old)
+    config, current, remaining = _pick_source(authority, live, old, payload)
     if reset:
         payload = await asyncio.to_thread(_reset_payload, authority, old, current)
         if 'status' in payload:
@@ -114,7 +142,7 @@ async def prepare_model(authority, live, payload, prepared):
                           result.base_url, result.api_mode, 'payload.reasoning')
     # The configured default is the user's own choice: a reset is never held behind a cost ask.
     refusal = None if reset else await _selection_guard_refusal(
-        authority, live, payload, prepared['snapshot'], current, result)
+        authority, live, payload, prepared['snapshot'], current, result, recovering=remaining is not None)
     if refusal is not None:
         return refusal
     from gateway.session_policy_refresh import leave_trial_policy
@@ -122,6 +150,11 @@ async def prepare_model(authority, live, payload, prepared):
     # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
     old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
     frozen = old.config()
+    if remaining is not None:
+        from gateway.session_policy_credentials import retire_removed_provider
+        remaining = retire_removed_provider(frozen, remaining)
+        for key in (*ROUTE_BOUND_KEYS, 'headers', 'extra_headers'):
+            frozen['model'].pop(key, None)
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
         resolution, frozen, result.target_provider)
@@ -171,7 +204,9 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].pop('api_key_from', None)
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
-    secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
+    secrets = remaining
+    if secrets is None:
+        secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
     # The picked entry's private subtree is replaced whole: a key or header its current declaration
     # withdrew must not follow it to the new endpoint.
     # An unrelated entry the pick displaced carries its own secrets to its new index.
@@ -418,7 +453,7 @@ def _persisted_selection_context(authority, snapshot, current):
     return SelectionContext(context_tokens=tokens, current_model=current.model or None) if tokens else None
 
 
-async def _selection_guard_refusal(authority, live, payload, snapshot, current, result):
+async def _selection_guard_refusal(authority, live, payload, snapshot, current, result, *, recovering=False):
     """The shared selection-guard registry (cost, data-policy, large-context switch) runs before the
     commit. A flagged target is refused with ``status: confirmation_required`` and a ``confirm``
     token bound to the resolved target, the selection it replaces and the session revision; nothing
@@ -442,6 +477,15 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
         selection_warnings, result.new_model, provider=result.target_provider,
         base_url=result.base_url or current.base_url, api_key=switch_probe_key(result, current.api_key, current.base_url),
         model_info=result.model_info, selection_context=context)
+    if recovering:
+        from hermes_cli.model_selection_guards import SelectionWarning
+        warnings.append(SelectionWarning(
+            kind='removed_provider', title='Switch this chat to another provider?',
+            model=result.new_model, provider=result.target_provider,
+            message='The original provider is no longer configured. Continue this chat with '
+                    f'{result.target_provider}? When you next send a message, that provider may receive '
+                    'the chat history, including messages that failed to send. '
+                    'This will not change your profile or other chats.'))
     if not warnings:
         return None
     binding = {'target': [result.new_model, result.target_provider, normalize_route_base_url(result.base_url),

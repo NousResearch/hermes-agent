@@ -276,7 +276,8 @@ def spends_no_retry(conn, task_id, claim_lock, run_metadata) -> bool:
     previous = conn.execute(
         "SELECT metadata FROM task_runs r WHERE task_id = ? AND ended_at IS NOT NULL AND NOT EXISTS ("
         "SELECT 1 FROM task_events e WHERE e.task_id = r.task_id AND e.kind = 'unblocked' "
-        "AND e.created_at >= r.ended_at) ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+        "AND e.id > (SELECT MIN(id) FROM task_events WHERE run_id = r.id)) "
+        "ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
     count = kb._json_dict(previous['metadata']).get('gateway_interruptions') if previous else 0
     run_metadata['gateway_interruptions'] = (count if type(count) is int else 0) + 1
     return run_metadata['gateway_interruptions'] <= FREE_GATEWAY_INTERRUPTIONS

@@ -436,8 +436,9 @@ def test_a_refused_worker_is_charged_after_its_gateway_is_gone(board, monkeypatc
     assert (board.run(run_id)["outcome"], board.state("t_no")["consecutive_failures"]) == (outcome, failures)
 
 
+@pytest.mark.parametrize("clock_set_back", [0, 3600], ids=["same-second", "clock-set-back"])
 @pytest.mark.parametrize("shape", [dict(), dict(bound=False, expired=True)], ids=["crash-sweep", "expired-claim"])
-def test_a_card_that_loses_its_gateway_every_time_still_blocks(board, shape):
+def test_a_card_that_loses_its_gateway_every_time_still_blocks(board, shape, clock_set_back):
     """A card whose own work stops the gateway must not loop for ever. Its neighbours count alone too."""
     def failures():
         for tid in ("t_loop", "t_near", "t_next"):
@@ -448,11 +449,12 @@ def test_a_card_that_loses_its_gateway_every_time_still_blocks(board, shape):
         assert len(states) == 1
         return states.pop()
 
-    assert [failures() for _ in range(5)] == [("ready", 0)] * 3 + [("ready", 1), ("blocked", 2)]
+    until_blocked = [("ready", 0)] * 3 + [("ready", 1), ("blocked", 2)]
+    assert [failures() for _ in range(5)] == until_blocked
     for tid in ("t_loop", "t_near", "t_next"):
         assert kb.unblock_task(board.conn, tid)
-    board.conn.execute("UPDATE task_events SET created_at = created_at + 1 WHERE kind = 'unblocked'")
-    assert failures() == ("ready", 0)
+    board.conn.execute("UPDATE task_events SET created_at = created_at + ? WHERE kind = 'unblocked'", (clock_set_back,))
+    assert [failures() for _ in range(5)] == until_blocked  # a new count, by the order of events
 
 
 def test_an_interrupted_review_returns_to_its_reviewer(board):

@@ -15,13 +15,19 @@ afterEach(() => {
 })
 
 const press = (view: EditorView, key: string) =>
-  runScopeHandlers(view, new KeyboardEvent('keydown', { key, keyCode: key === 'Tab' ? 9 : 13 }), 'editor')
+  runScopeHandlers(view, new KeyboardEvent('keydown', { key: key.replace('Shift-', ''), keyCode: key === 'Enter' ? 13 : 9, shiftKey: key.startsWith('Shift-') }), 'editor')
 
 // `|` is the cursor in both columns.
 it.each<[string, string, string, string, string]>([
   ['Makefile recipe', 'Makefile', 'Tab', 'all:\n|', 'all:\n\t|'],
   ['Makefile mostly aligned with spaces', 'Makefile', 'Tab', 'A = 1 \\\n  2 \\\n  3\nall:\n|', 'A = 1 \\\n  2 \\\n  3\nall:\n\t|'],
   ['Makefile condition body', 'Makefile', 'Enter', 'ifeq (a,a)\n  B = 1|\nendif', 'ifeq (a,a)\n  B = 1\n  |\nendif'],
+  ['Makefile condition body, deeper', 'Makefile', 'Tab', 'all:\n\tx\nifeq (a,a)\n  B = 1|\nendif', 'all:\n\tx\nifeq (a,a)\n    B = 1|\nendif'],
+  ['Makefile condition body, back', 'Makefile', 'Shift-Tab', 'all:\n\tx\nifeq (a,a)\n    B = 1|\nendif', 'all:\n\tx\nifeq (a,a)\n  B = 1|\nendif'],
+  ['Makefile condition body, from the margin', 'Makefile.debug', 'Tab', 'all:\n\tx\nifeq (a,a)\n  B = 1\n|C = 2\nendif', 'all:\n\tx\nifeq (a,a)\n  B = 1\n  |C = 2\nendif'],
+  ['spaces in a Python file by tab', 'a.py', 'Enter', 'def a():\n\tx\ndef b():\n\ty\ndef c():\n    z|', 'def a():\n\tx\ndef b():\n\ty\ndef c():\n    z\n    |'],
+  ['a docstring quote in a comment', 'a.py', 'Enter', '# """\ndef a():\n    """A:\n      b\n    """\ndef c():\n    """A:\n      b\n    """\ndef d():|', '# """\ndef a():\n    """A:\n      b\n    """\ndef c():\n    """A:\n      b\n    """\ndef d():\n    |'],
+  ['YAML comments', 'a.yml', 'Tab', '# Example:\n#    a\n# b:\n    # c\nd:\n  e: 1\n|', '# Example:\n#    a\n# b:\n    # c\nd:\n  e: 1\n  |'],
   ['new Python file', 'new.py', 'Enter', 'def a():|', 'def a():\n    |'],
   ['Python method', 'a.py', 'Enter', 'class A:\n    def b(self):|', 'class A:\n    def b(self):\n        |'],
   ['Python by two', 'a.py', 'Enter', 'if a:\n  b()\nif c:|', 'if a:\n  b()\nif c:\n  |'],
@@ -33,6 +39,7 @@ it.each<[string, string, string, string, string]>([
   ['Python with aligned arguments', 'a.py', 'Enter', 'a = f(\n        1)\nb = f(\n        2)\ndef run():|\n    return 1', 'a = f(\n        1)\nb = f(\n        2)\ndef run():\n    |\n    return 1'],
   ['YAML with text blocks by four', 'a.yml', 'Tab', 'a: >\n    One:\n        x\n\n    two\nb: >-\n    Three\nserver:\n  host: h\n|', 'a: >\n    One:\n        x\n\n    two\nb: >-\n    Three\nserver:\n  host: h\n  |'],
   ['YAML lists', 'a.yml', 'Tab', '- a:\n    b: 1\n- a:\n    b: 1\n|', '- a:\n    b: 1\n- a:\n    b: 1\n  |'],
+  ['YAML keys beside a text block', 'a.yml', 'Tab', '- run: > # one\n      x\n  env:\n      M: t\n|', '- run: > # one\n      x\n  env:\n      M: t\n    |'],
   ['no evidence', 'a.json', 'Tab', '|', '  |']
 ])('indents the way the file does: %s', async (_name, filePath, key, before, after) => {
   let text = before.replace('|', '')

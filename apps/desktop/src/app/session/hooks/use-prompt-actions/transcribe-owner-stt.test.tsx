@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { hermesApiAs } from '@/api/client'
 import { transcribeAudio } from '@/hermes'
 import { STT_GATE_TIMEOUT_MS } from '@/lib/stt-gate'
+import type * as VoiceClientDirect from '@/lib/voice-client-direct'
 import { clearVoiceClientConfigCache, transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 
 import { actRender, Harness, type HarnessHandle } from './prompt-actions-harness'
@@ -22,7 +23,12 @@ vi.mock('@/api/client', async importOriginal => ({
   hermesApiAs: vi.fn()
 }))
 
-vi.mock('@/lib/voice-client-direct', { spy: true })
+// The real module by name: `{ spy: true }` can wrap another test file's mock in a shared worker.
+vi.mock('@/lib/voice-client-direct', async importOriginal => {
+  const actual = await importOriginal<typeof VoiceClientDirect>()
+
+  return { ...actual, transcribeAudioClientDirect: vi.fn(actual.transcribeAudioClientDirect) }
+})
 
 afterEach(() => {
   cleanup()

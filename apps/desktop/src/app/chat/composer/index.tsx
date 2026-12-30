@@ -428,7 +428,6 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   queueEdit: boolean
   replySessionKey: null | string | undefined
   sessionLoading: boolean
-  voiceStatus: 'idle' | 'recording' | 'transcribing'
 }): void {
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
@@ -450,7 +449,7 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
   // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
   // the queue too.
-  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy, state.voiceStatus)) {
+  if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy)) {
     event.preventDefault()
     triggerHaptic('cancel')
     void Promise.resolve(state.haltRun())
@@ -1439,8 +1438,7 @@ export const ChatBar = memo(function ChatBar({
         pendingReply,
         queueEdit: Boolean(queueEdit),
         replySessionKey,
-        sessionLoading,
-        voiceStatus
+        sessionLoading
       })
     }
   }
@@ -1491,6 +1489,7 @@ export const ChatBar = memo(function ChatBar({
         submitDraft()
       }
     },
+    queueEditRef,
     sessionId,
     sessionKey: activeQueueSessionKey,
     // Snapshot during render: the draft engine's layout effect consumes the
@@ -1501,12 +1500,11 @@ export const ChatBar = memo(function ChatBar({
   })
   cancelVoicePendingRef.current = cancelVoicePending
 
-  // Global Esc-to-cancel when the chat (not the composer input) has focus. A recording
-  // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).
+  // Global Esc-to-cancel when the chat (not the composer input) has focus: the
+  // Stop-button halt (parks the queue, ends a dictation).
   useComposerEscCancel({
     awaitingInput,
     busy: activeSwitchBusy(busy, sessionLoading),
-    dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
     onCancelReply: () => clearReplyTarget(replySessionKey),
     pendingReply,

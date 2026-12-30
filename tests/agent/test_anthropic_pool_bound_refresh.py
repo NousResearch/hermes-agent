@@ -24,7 +24,8 @@ from agent.credential_pool import STATUS_DEAD, CredentialPool, PooledCredential,
 from agent.credential_pool_bound_refresh import refresh_bound_entry
 from agent.runtime_scope import bind_profile_scope
 from hermes_cli.auth import (
-    _auth_store_lock, read_credential_pool, unsuppress_credential_source, write_credential_pool)
+    _auth_store_lock, read_credential_pool, suppress_credential_source, unsuppress_credential_source,
+    write_credential_pool)
 from run_agent import AIAgent
 
 
@@ -206,6 +207,31 @@ def test_borrowed_claude_code_entry_follows_its_own_file(pool, no_refresh_post, 
     assert agent.api_key == agent._anthropic_api_key == CLI
     assert agent._credential_pool_entry_id == "cli"
     agent._anthropic_client.close()
+
+
+@pytest.mark.parametrize("other_account", [False, True])
+def test_an_open_chat_stops_sending_a_disconnected_claude_code_login(pool, wire, no_refresh_post, other_account):
+    """Disconnect ends the use of the token the chat holds in memory; connecting again resumes the chat."""
+    unsuppress_credential_source("anthropic", "claude_code")
+    if not other_account:
+        write_credential_pool("anthropic", [], removed_ids=["first", "second"])
+    live = load_pool("anthropic")
+    agent = _agent(live, next(e.id for e in live.entries() if e.source == "claude_code"))
+    _send(agent)
+    suppress_credential_source("anthropic", "claude_code")
+    load_pool("anthropic")  # any other reader prunes the stored row
+    for _ in range(2):  # the turn's retry must not fall back to the token either
+        if other_account:
+            _send(agent)
+        else:
+            with pytest.raises(ValueError, match="disconnected in Hermes"):
+                _send(agent)
+    sent = [request.headers["Authorization"] for request in wire]
+    assert sent == [f"Bearer {CLI}"] + [f"Bearer {OTHER}"] * (2 if other_account else 0)
+    if not other_account:
+        unsuppress_credential_source("anthropic", "claude_code")
+        _send(agent)
+        assert wire[-1].headers["Authorization"] == f"Bearer {CLI}"
 
 
 @pytest.mark.parametrize("change", ["remove", "bench", "undated", "relogin", "disable", "peer_login_dead",

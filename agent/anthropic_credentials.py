@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional
 
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
+from agent.credential_persistence import fingerprint_secret_value
 from agent.secret_scope import get_secret as _get_secret
 
 logger = logging.getLogger(__name__)
@@ -321,7 +322,6 @@ def _append_spent_rotation_sidecar(source_path: Path, fingerprints: list) -> Non
 
 
 def _fingerprint(secret: Any) -> Optional[str]:
-    from agent.credential_persistence import fingerprint_secret_value
     value = str(secret or "").strip()
     return fingerprint_secret_value(value) if value else None
 
@@ -504,6 +504,17 @@ def _read_claude_code_credentials_from_file() -> Optional[dict[str, Any]]:
     return _claude_oauth_record(data, "claude_code_credentials_file") if data is not None else None
 
 
+_claude_code_token_fingerprints: set[str] = set()  # of every login token read below, by this process
+
+
+def claude_code_token_disconnected(token: Any) -> bool:
+    """*token* came from Claude Code's login and the user has since disconnected that login here. An open chat
+    holds the token in memory, where the pool row that named its source is already gone."""
+    from hermes_cli.auth import is_source_suppressed
+    return (fingerprint_secret_value(token) in _claude_code_token_fingerprints
+            and is_source_suppressed("anthropic", "claude_code"))
+
+
 def read_claude_code_credentials() -> Optional[dict[str, Any]]:
     """Read refreshable Claude Code OAuth credentials (Keychain and/or file). When both exist: prefer the only
     non-expired one (Claude Code 2.1.x refreshes one source but not the other), else the later ``expiresAt`` so a
@@ -517,6 +528,8 @@ def read_claude_code_credentials() -> Optional[dict[str, Any]]:
         return None
     kc_creds = _read_claude_code_credentials_from_keychain()
     file_creds = _read_claude_code_credentials_from_file()
+    _claude_code_token_fingerprints.update(
+        fp for creds in (kc_creds, file_creds) if creds and (fp := fingerprint_secret_value(creds.get("accessToken"))))
     if not (kc_creds and file_creds):
         return kc_creds or file_creds
     kc_valid, file_valid = is_claude_code_token_valid(kc_creds), is_claude_code_token_valid(file_creds)

@@ -5,6 +5,7 @@ import { canonicalApprovalPreview } from './canonical-group-approval'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod } from './canonical-group-capabilities'
 import type { CanonicalGroupRoute, CanonicalPendingAction } from './canonical-groups'
 import { fill } from './group-room-ui'
+import { notifyRoomFinished } from './room-finished-notify'
 
 /** What an open room last saw, for its row in the Bots list. */
 export interface CanonicalRoomLive { working: boolean; failed: boolean; needsYou: boolean }
@@ -14,12 +15,17 @@ export const $canonicalRoomLive = atom<Record<string, CanonicalRoomLive>>({})
 export const canonicalRoomLiveKey = ({ connectionId, profile }: CanonicalGroupRoute, roomId: string) =>
   JSON.stringify([connectionId, profile, roomId])
 
-export function publishCanonicalRoomLive(binding: CanonicalGroupRoute & { roomId: string }, live: CanonicalRoomLive): void {
+export function publishCanonicalRoomLive(binding: CanonicalGroupRoute & { roomId: string; roomName?: string }, live: CanonicalRoomLive): void {
   const key = canonicalRoomLiveKey(binding, binding.roomId)
   const current = $canonicalRoomLive.get()[key]
 
   if (current?.working !== live.working || current?.failed !== live.failed || current?.needsYou !== live.needsYou) {
     $canonicalRoomLive.set({ ...$canonicalRoomLive.get(), [key]: live })
+  }
+
+  // Only a run this window watched end: a room first seen idle (just opened) stays quiet.
+  if (current?.working && !live.working) {
+    notifyRoomFinished(key, binding.roomName, live)
   }
 }
 

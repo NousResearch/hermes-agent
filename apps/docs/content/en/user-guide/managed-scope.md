@@ -183,6 +183,10 @@ loudly and ignored — it never blocks startup, but the admin should check
   agent from setting a different value inside its own subprocess shell. v1 is a
   management-convenience boundary against a normal user, not an un-escapable
   sandbox.
+- **A pinned `approvals.deny` matches command text.** It has the limits described
+  under [User-Defined Deny Rules](./security.md#user-defined-deny-rules-approvalsdeny):
+  for example, it does not resolve a command name held in a shell variable. Use
+  it to stop mistakes, not to guarantee that a program cannot run.
 - **Variables the managed config names as credentials stay out of the agent's
   commands.** A variable that the managed `config.yaml` uses as a credential
   (`key_env`, a field such as `api_key: ${VAR}`, a remote MCP server header) is

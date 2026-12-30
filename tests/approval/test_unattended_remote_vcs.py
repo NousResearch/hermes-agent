@@ -32,6 +32,18 @@ REMOTE_WRITES = [
     "gh release delete-asset v1 app.zip -y", "gh release -R o/r delete-asset v1 a",
     "gh -R o/r release delete-asset v1 app.zip -y", "gh repo unarchive o/r --yes", "gh -R o/r repo unarchive -y",
     "gh run delete 123",
+    # A quoted option value before the verb is one word, spaces included.
+    "gh secret --env \"production us\" set TOKEN --body x", "gh secret --env 'production us' set TOKEN --body x",
+    "gh secret --env=\"production us east\" set TOKEN --body x", "gh secret --env production\\ us set TOKEN --body x",
+    "gh secret --env \"a & b\" delete TOKEN", "bash -c 'gh secret --env \"production us\" set TOKEN'",
+    "bash -c \"gh secret --env \\\"production us\\\" set TOKEN\"", "bash -c \"gh pr -R \\\"o/r\\\" merge 1\"",
+    # The text the rules read has its escapes removed; what looks like a quote then does not hide the verb.
+    "gh pr -t a\\\\ merge 5", "gh pr -t \"a\\\\\" merge 5 -b \"x\"", "cd x && gh pr -t it\\'s merge 5 -b 'x y'",
+    "cd x && gh pr -t 5\\\" merge 5 -b \"x y\"", "(gh pr -b it\\'s merge 5 -t 'a b')",
+    "cd x && gh pr -t it\\'s -b \"a b\" merge 5",
+    # A quoted value before the `graphql` endpoint does not hide a mutation.
+    "gh api -f query='mutation { a }' graphql", "gh api --jq '.data | keys' graphql -f query='mutation { a }'",
+    "gh api -H \"Accept: application/json; charset=utf-8\" graphql -f query='mutation { a }'",
     "gh api -X POST repos/o/r/merges", "gh api --method=DELETE repos/o/r/git/refs/heads/x",
     "gh api repos/o/r/issues -f title=x",
     "gh api graphql -f query='mutation { resolveReviewThread(input:{threadId:\"x\"}) { thread { id } } }'",
@@ -58,8 +70,7 @@ NOT_REMOTE_WRITES = [
     # `-R`'s value before the verb is a repository, also when its owner's name starts like a refused verb.
     "gh workflow -R run-llama/llama_index list", "gh release -R new-org/x view v1", "gh secret -R set-org/x list",
     "gh run -R cancel-org/x list", "gh issue -R delete/x list", "gh repo -R rename-me/x view",
-    "gh release -R delete-asset/x view v1", "gh release -R delete-org/x view v1",
-    "gh repo sync owner/fork",
+    "gh release -R delete-asset/x view v1", "gh release -R delete-org/x view v1", "gh repo sync owner/fork",
     "echo 'gh pr merge 5'", "git push origin feature-x", "git push -u origin fix/main-menu", "git push origin main-fix",
     "git push --dry-run origin main", "git pull origin main", "git checkout main", "grep -r 'git push origin main' docs",
     # A quoted GraphQL endpoint is still a read; a remote or option value named main is not a branch.
@@ -200,7 +211,7 @@ def test_cron_refuses_admin_subcommands_but_reviews_and_opens_pull_requests(monk
         for command in ("gh repo delete o/r --yes", "gh repo edit o/r --visibility public",
                         "gh secret set TOKEN --body x", "gh variable delete NAME", "gh issue delete 5 --yes",
                         "gh workflow run ci.yml", "gh run rerun 123", "gh release new v1.0",
-                        "gh release delete-asset v1 app.zip -y"):
+                        "gh release delete-asset v1 app.zip -y", "gh secret --env \"production us\" set TOKEN --body x"):
             result = check_all_command_guards(command, "local")
             assert result["approved"] is False and "approvals.cron_mode" in result["message"], command
         for command in ("gh pr review 5 --approve", "gh pr comment 5 --body ok", "gh pr create --fill",

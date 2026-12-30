@@ -119,6 +119,34 @@ def read_active_work(home: Optional[Path] = None) -> Optional[list]:
         return None
 
 
+def held_only_by_outlasting_processes(home: Optional[Path], pid: int, *, budget_s: float) -> bool:
+    """True when gateway *pid* is draining and everything it waits on is a watched background
+    process that has already run longer than the whole wait (``budget_s``): a server an agent left
+    running for hours or days. Such a unit will not finish inside the wait, so sitting it out only
+    delays the update: at the deadline the gateway is left running with its restart pending anyway.
+    Chat turns, cron runs, delegations, an exited process (its notice is about to be delivered) and
+    any unit without an age keep the full wait, as does a record this gateway did not write."""
+    try:
+        from gateway.status import read_runtime_status
+
+        record = read_runtime_status(home / "gateway_state.json" if home else None) or {}
+    except (ImportError, OSError, ValueError):
+        return False
+    work = record.get("active_work")
+    if record.get("pid") != pid or record.get("gateway_state") != "draining" or not isinstance(work, list) or not work:
+        return False
+
+    def _outlasts(unit: object) -> bool:
+        if not isinstance(unit, dict) or unit.get("kind") != "process" or unit.get("exited"):
+            return False
+        try:
+            return float(unit["elapsed_s"]) >= budget_s
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    return all(_outlasts(unit) for unit in work)
+
+
 def _tui_command(home: Optional[Path]) -> str:
     """The TUI command that opens *home*'s profile: a bare ``hermes`` opens the default one."""
     from hermes_constants import profile_name_for_home

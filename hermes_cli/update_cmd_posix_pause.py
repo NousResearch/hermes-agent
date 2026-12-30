@@ -612,7 +612,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     doing live work is left running with its restart pending (``_leave_running``) and the pause rolls
     back: the budget bounds this wait, never the gateway's work."""
     from hermes_cli import update_pause_record as pause_record
-    from hermes_cli.update_cmd_drain_report import drain_progress_reporter
+    from hermes_cli.update_cmd_drain_report import drain_progress_reporter, held_only_by_outlasting_processes
     if token.get("force"):
         from hermes_cli.update_cmd_force_stop import force_stop_gateways
         return force_stop_gateways(token, entries)
@@ -654,6 +654,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     print(f"  ⏳ Waiting up to {budget:.0f}s for in-flight turns on {_names(waiting)} to finish before the update...")
     ticks = [drain_progress_reporter(Path(e["home"]) if e.get("home") else None, budget_s=budget) for e in waiting]
     deadline = time.monotonic() + budget
+    outlasted = False
     while waiting and time.monotonic() < deadline:
         if is_cancel_requested():
             _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
@@ -661,6 +662,16 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
         for entry in [e for e in waiting if not _alive(e["pid"], e.get("ct"))]:
             waiting.remove(entry)
             _disarm(entry)
+        # Every gateway still waited on is held only by background processes older than this whole
+        # wait: none will finish inside it, so stop waiting now instead of at the deadline.
+        # Skip gateways that were already stopping so they finish exiting and disarm their supervisor.
+        if waiting and all(
+            e["pid"] in drained and str(e["pid"]) not in pre_stopping and e.get("home")
+            and held_only_by_outlasting_processes(Path(e["home"]), e["pid"], budget_s=budget)
+            for e in waiting
+        ):
+            outlasted = True
+            break
         for tick in ticks if waiting else ():
             tick()
         time.sleep(0.2)
@@ -675,6 +686,9 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
             _cancel_waiting_gateways(token, live, owned_pauses, adopted_restarts, pre_stopping)
             raise OwnerStillLive(f"{_names(live)} still running after {budget:.0f}s")
         _leave_running(token, live)
+        if outlasted:
+            raise PauseRefused(f"{_names(live)} is held only by background processes already running "
+                               f"longer than the {budget:.0f}s wait")
         raise PauseRefused(f"{_names(live)} still running live work past the {budget:.0f}s wait")
 
 

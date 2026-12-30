@@ -39,6 +39,7 @@ class _InboundMessage:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     users: int = 0
     touched: float = field(default_factory=time.monotonic)
+    origin: Optional[tuple[str, str]] = None
     accepted: bool = False
     attachment_deadline: float = 0.0
     retry_task: Any = None
@@ -319,6 +320,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                 current.record.clear()
                 current.record.update(merged)
                 current.accepted = current.accepted or held.accepted
+                current.origin = current.origin or held.origin
                 current.delivered.update(held.delivered)
                 for guid, cached in held.downloaded.items():
                     current.downloaded.setdefault(guid, cached)
@@ -413,6 +415,9 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                 hydrated = (await self._hydrate_inbound_record(message_id) if sender else
                             await self._hydrate_inbound_record(message_id, need_sender=True))
                 self._merge_inbound_record(record, hydrated)
+                if (not hydrated.get("chats") and self.client and message_id
+                        and self._has_pending_inbound_content(message_id)):
+                    self._schedule_inbound_retry(payload, state, message_id)
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 logger.warning("[bluebubbles] inbound hydration failed: %s", type(exc).__name__)
                 if message_id and self._has_pending_inbound_content(message_id):
@@ -425,6 +430,10 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         chat_id = self._canonical_session_chat_id(chat_guid, chat_identifier, sender, is_group)
         if not sender or not chat_id:
             return None
+        if state.origin is not None and state.origin != (chat_id, sender):
+            state.retry_payload = None
+            return None
+        state.origin = (chat_id, sender)
         if not is_group:
             self._remember_chat_guid(chat_id, chat_guid)
         return chat_guid, chat_id, chat_identifier, sender, is_group
@@ -476,6 +485,22 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         return voice_mention_gate_enabled(self.config.extra) and any(
             _is_voice_attachment(a) for a in record.get("attachments") or [] if isinstance(a, dict))
 
+    def _same_origin(self, state, payload):
+        guid, identifier, sender = self._resolve_chat_and_sender(payload, state.record)
+        if not guid or not sender:
+            return False
+        group = self._is_group_record(state.record, guid)
+        return state.origin == (self._canonical_session_chat_id(guid, identifier, sender, group), sender)
+
+    async def _media_still_allowed(self, state, payload, source, gated):
+        # Hydration or a concurrent update may change the sender, chat or caption.
+        await authorization_ready(self)
+        if (self._same_origin(state, payload) and self._allows_media(state.record, gated)
+                and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is True):
+            return True
+        state.retry_payload = None
+        return False
+
     async def _deliver_inbound_message(self, payload, state, message_id, route):
         from aiohttp import web
 
@@ -492,8 +517,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         pending = set()
         if has_attachments and authorized:
             await self._refresh_pending_attachments(state, message_id)
-            if not self._allows_media(record, gated):
-                state.retry_payload = None
+            if not await self._media_still_allowed(state, payload, source, gated):
                 return _ok()
             self._restore_admitted_content(state, message_id)
             prior = await admitted_attachments(self, source, message_id)
@@ -501,6 +525,8 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                 state.accepted = True
                 state.delivered.update(prior)
             urls, types, kind, collected, voice_paths = await self._collect_attachments(record, state=state)
+            if not await self._media_still_allowed(state, payload, source, gated):
+                return _ok()
             pending = {att["guid"] for att in record.get("attachments") or []
                        if isinstance(att, dict) and att.get("guid")} - state.delivered - collected
             if pending and time.monotonic() < state.attachment_deadline:
@@ -513,12 +539,14 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
 
         # A second webhook can enrich this same record during any await above.
         # Recheck policy and caption after download, before claiming this GUID.
-        if not self._allows_media(record, gated):
+        if not self._same_origin(state, payload) or not self._allows_media(record, gated):
             state.retry_payload = None
             return _ok()
         text = self._caption(record)
         if gated and not text and not state.accepted:
             if not await self._spoken_mention_matches(state, source, urls, voice_paths):
+                return _ok()
+            if not await self._media_still_allowed(state, payload, source, gated):
                 return _ok()
             kind = MessageType.VOICE
         elif gated:
@@ -560,6 +588,24 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         self._session_tasks[session_key].add_done_callback(release_if_cancelled)
         return started
 
+    async def _dispatch_until_admitted(self, event):
+        waiter = event._admission_waiter
+        if waiter is None or not event.get_command() or not self._active_sessions:
+            return await self.handle_message(event)
+        # An inline command can be rewritten into an ordinary queued turn. Its reply
+        # still belongs to the handler, but the webhook only needs the commit.
+        dispatch = asyncio.create_task(self.handle_message(event))
+        self._background_tasks.add(dispatch)
+        dispatch.add_done_callback(self._background_tasks.discard)
+        try:
+            await asyncio.wait((dispatch, waiter), return_when=asyncio.FIRST_COMPLETED)
+            if dispatch.done() or event._interrupt_accepted:
+                await dispatch
+        except asyncio.CancelledError:
+            if not waiter.done():
+                dispatch.cancel()
+            raise
+
     async def _admit_inbound_event(self, event, state, attachments, authorized):
         from aiohttp import web
 
@@ -571,7 +617,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         if getattr(self.gateway_runner, "session_authority", None) is not None:
             event._admission_waiter = asyncio.get_running_loop().create_future()
         try:
-            await self.handle_message(event)
+            await self._dispatch_until_admitted(event)
         finally:
             if event._admission_waiter is not None and event._admission_waiter.done():
                 event._gateway_accepted = event._admission_waiter.result()

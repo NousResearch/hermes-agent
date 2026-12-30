@@ -76,12 +76,10 @@ def admitted_attachments(runner, source, message_id):
         ids = envelope.get('provider_attachment_ids', ())
         if envelope.get('media') and not ids:
             return None  # cannot distinguish late from original media on older rows
-        if row.request_id != message_id and not seen.isdisjoint(ids):
-            return None
+        if row.request_id != message_id and (not ids or not seen.isdisjoint(ids)):
+            return None  # a supplemental revision must always advance
         seen.update(ids)
         row = admissions.find(request_id=f'{message_id}:edit:attachments:{len(seen)}', **scope)
-        if row is not None and not row.payload.get('native_text_v1', {}).get('provider_attachment_ids'):
-            return None  # a supplemental revision must always advance
     return seen
 
 

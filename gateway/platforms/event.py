@@ -215,7 +215,7 @@ class MessageEvent:
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     # Only providers with incremental attachment delivery populate these identifiers.
-    _provider_attachment_ids: tuple[str, ...] = field(default=(), repr=False, compare=False)
+    _provider_attachment_ids: tuple[str, ...] = field(default=(), kw_only=True, repr=False, compare=False)
     # A webhook may need the outcome of the FIFO write before it can retire a provider ID.
     _admission_waiter: Optional[asyncio.Future[bool]] = field(default=None, init=False, repr=False, compare=False)
     # A scheduled command may be cancelled before dispatch or while delivering its reply.

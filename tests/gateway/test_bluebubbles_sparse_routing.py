@@ -96,7 +96,8 @@ async def test_metadata_completion_admits_only_retained_content(pending):
 
 
 @pytest.mark.asyncio
-async def test_temporary_lookup_failure_recovers_without_another_webhook(monkeypatch):
+@pytest.mark.parametrize("status", [200, 503])
+async def test_temporary_lookup_failure_recovers_without_another_webhook(monkeypatch, status):
     from tests.gateway.bluebubbles_test_support import adapter, settle
     bb = adapter()
     admitted = []
@@ -104,7 +105,7 @@ async def test_temporary_lookup_failure_recovers_without_another_webhook(monkeyp
 
     def transport(request):
         if not ready:
-            return httpx.Response(503)
+            return httpx.Response(status, json={"data": {"chats": []}})
         return httpx.Response(200, json={"data": {"chats": _GROUP}})
 
     async def wait(delay):

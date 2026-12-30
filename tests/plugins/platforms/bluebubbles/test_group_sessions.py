@@ -1,5 +1,7 @@
 """BlueBubbles group messages keep the sender, policy and reply destination."""
+import asyncio
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -96,3 +98,90 @@ async def test_sparse_group_uses_complete_route_only(monkeypatch, sparse):
                      {"guid": "unsigned", "text": "Hermes hello", "chats": [{"guid": "any;+;team"}]}):
             await bb._handle_webhook(_FakeBlueBubblesRequest({"type": "updated-message", "data": data}))
     assert received == [("any;+;team", "alice@example.test", "hello")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["sender", "destination", "allowlist", "mention"])
+async def test_group_update_during_download_cannot_change_author_or_destination(monkeypatch, change):
+    bb = _make_adapter(monkeypatch, require_mention=True, send_read_receipts=False)
+    entered, release = asyncio.Event(), asyncio.Event()
+    allowed = True
+    bb.set_authorization_check(lambda *_: allowed)
+    data = {"guid": "one", "handle": {"address": "alice@example.test"}, "text": "Hermes hello",
+            "chats": [{"guid": "any;+;team", "style": 43}], "attachments": [{"guid": "photo"}]}
+
+    async def download(*args):
+        entered.set()
+        await release.wait()
+        return "/tmp/synthetic.jpg"
+
+    monkeypatch.setattr(bb, "_download_attachment", download)
+    monkeypatch.setattr(bb, "handle_message", AsyncMock())
+    original = _FakeBlueBubblesRequest({"type": "new-message", "data": data})
+    first = asyncio.create_task(bb._handle_webhook(original))
+    await asyncio.wait_for(entered.wait(), 5)
+    allowed = change != "allowlist"
+    if change == "sender":
+        data["handle"] = {"address": "bob@example.test"}
+    elif change == "destination":
+        data["chats"] = [{"guid": "any;+;other", "style": 43}]
+    elif change == "mention":
+        data["text"] = "for humans"
+    echo = _FakeBlueBubblesRequest({"type": "updated-message", "data": data})
+    second = asyncio.create_task(bb._handle_webhook(echo))
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(first, second)
+    # A denied sender can still reach the pairing path, without the attachment.
+    assert all(not call.args[0].media_urls for call in bb.handle_message.await_args_list)
+    assert not bb.holds_unadmitted_input()
+
+
+@pytest.mark.asyncio
+async def test_group_attachment_recovery_is_scoped_to_sender_and_chat(tmp_path, monkeypatch):
+    alice, bob = "alice@example.test", "bob@example.test"
+    group, other = "any;+;team", "any;+;other"
+    monkeypatch.setenv("BLUEBUBBLES_ALLOWED_USERS", f"{alice},{bob}")
+    monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="group-files")
+    seen = []
+
+    async def download(guid, metadata):
+        path = tmp_path / (guid + ".txt")
+        path.write_text(guid)
+        return str(path)
+
+    async def admit(event):
+        with native_callback(runner, event, get_hermes_home()):
+            await authority.admit_native(event)
+        seen.append((event.source.user_id, event.source.chat_id, event.text, event._provider_attachment_ids))
+
+    async def cold_delivery(sender, chat, *files):
+        bb = _make_adapter(monkeypatch, require_mention=True, send_read_receipts=False,
+                           group_sessions_per_user=False)
+        bb.gateway_runner = runner
+        runner.adapters[Platform.BLUEBUBBLES] = bb
+        runner._wire_adapter_handlers(bb)
+        monkeypatch.setattr(bb, "_download_attachment", download)
+        monkeypatch.setattr(bb, "handle_message", admit)
+        data = {"guid": "same-message", "text": "Hermes file", "handle": {"address": sender},
+                "chats": [{"guid": chat, "style": 43}],
+                "attachments": [{"guid": guid, "mimeType": "text/plain"} for guid in files]}
+        request = _FakeBlueBubblesRequest({"type": "updated-message", "data": data})
+        assert (await bb._handle_webhook(request)).status == 200
+
+    try:
+        await cold_delivery(alice, group, "original")
+        await cold_delivery(alice, group, "original", "late")
+        await cold_delivery(alice, group, "late", "original")
+        await cold_delivery(bob, group, "original")
+        await cold_delivery(alice, other, "original")
+        assert seen == [
+            (alice, group, "file", ("original",)),
+            (alice, group, "(attachment)", ("late",)),
+            (bob, group, "file", ("original",)),
+            (alice, other, "file", ("original",)),
+        ]
+    finally:
+        authority.persistence.close()

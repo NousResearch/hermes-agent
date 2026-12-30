@@ -27,7 +27,8 @@ Top-level command for managing agents. Running `hermes profile` without a subcom
 | `export` | Export an agent to a tar.gz archive. |
 | `import` | Import an agent from a tar.gz archive. |
 | `install` | Install an agent distribution from a git URL or local directory. See [Agent Distributions](../user-guide/profile-distributions.md). |
-| `update` | Re-pull a distribution-managed agent and re-apply its bundle. |
+| `update` | Re-pull a distribution-managed agent and re-apply its bundle. For an agent from Hermes Market, review the update first. |
+| `setup` | Review or retry the plugins of an agent from Hermes Market. |
 | `validate` | Check an agent package before submitting it to the Marketplace. |
 | `info` | Show distribution metadata for an agent (origin URL, commit, last update). |
 
@@ -473,6 +474,37 @@ directory and re-run.
 
 `config.yaml` is preserved by default to keep your local overrides.
 Pass `--force-config` to reset it to the distribution's shipped config.
+
+#### Agents from Hermes Market [#update-a-market-agent]
+
+For an agent you added from Hermes Market, the same command shows a review
+first: the old and new version, what changes, which of your edits are kept,
+and each changed routine before and after. It then asks:
+
+1. Whether to use the new source, if the agent now comes from another
+   repository. Its routines are then paused.
+2. Whether to keep each changed routine running, where you can choose. If you
+   say no, the update pauses it.
+3. Whether to apply the update.
+
+Every question defaults to no. The command needs an interactive terminal to
+apply an update. Without one, it prints the review and exits with status 1. It
+refuses `--yes` and `--force-config`. If the new version requires a plugin
+that is not ready, set that plugin up in Hermes Market first.
+
+### `hermes profile setup`
+
+```bash
+hermes profile setup <name>
+```
+
+Shows the plugins an agent from Hermes Market asks for and whether each one is
+ready. In a terminal, it offers to install or enable each plugin separately;
+the default is no. Without a terminal, it only reports.
+
+It covers plugins only. It lists missing plugin keys but does not ask for them;
+set those in the agent's **Keys** settings. The command exits with status 1
+when a required plugin is not ready.
 
 ### `hermes profile info`
 

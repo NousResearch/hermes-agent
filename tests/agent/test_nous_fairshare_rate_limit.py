@@ -51,10 +51,10 @@ def turn(tmp_path, monkeypatch):
                 {"index": 0, "finish_reason": "tool_calls" if tool_round else "stop", "delta": delta}]}
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
                                   text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
-        return httpx.Response(429, headers={"Retry-After": str(run.retry_after)}, json={
+        return httpx.Response(429, headers={"Retry-After": str(run.retry_after)}, content=json.dumps({
             **run.reset, "status": 429, "message": "This model is at its fair-share limit.", "reason": run.reason,
-            "retry_after": run.retry_after, "alternates": ["a/one:free", "b/two:free"],
-            "upgrade_url": "https://portal.example/upgrade"})
+            "retry_after": run.body_hint, "alternates": ["a/one:free", "b/two:free"],
+            "upgrade_url": "https://portal.example/upgrade"}))
 
     backoff = turn_api_error.compute_error_backoff
 
@@ -66,10 +66,11 @@ def turn(tmp_path, monkeypatch):
     monkeypatch.setattr(turn_api_error, "compute_error_backoff", no_sleep)
 
     def run(platform="desktop", retry_after=835, provider="nous", resets_in_seconds=None,
-            reason="rate_limited", tool_first=False, **kwargs):
+            reason="rate_limited", tool_first=False, body_hint=None, **kwargs):
         run.reason = reason
         run.tool_first = tool_first
         run.retry_after = retry_after
+        run.body_hint = retry_after if body_hint is None else body_hint
         run.reset = {} if resets_in_seconds is None else {"resets_in_seconds": resets_in_seconds}
         agent = AIAgent(provider=provider, model=LIMITED, base_url=NAMED, api_key=key, session_id="s", quiet_mode=True,
                         platform=platform, skip_context_files=True, skip_memory=True,
@@ -173,3 +174,11 @@ def test_an_interrupt_landing_on_the_cutoff_wins_over_it(turn, monkeypatch, corr
         assert (result["interrupted"], asked) == (True, [LIMITED])
     else:
         assert (result["final_response"], asked) == ("answered", [LIMITED, LIMITED])
+
+
+@pytest.mark.parametrize("body_hint", [float("inf"), 10**400], ids=["infinite", "huge"])
+@pytest.mark.parametrize("retry_after,attempts", [(835, 1), (20, 3)], ids=["cutoff", "exhausted"])
+def test_a_malformed_body_hint_does_not_replace_the_rate_limit_result(turn, retry_after, attempts, body_hint):
+    result, asked, waits = turn(retry_after=retry_after, body_hint=body_hint)
+    assert (asked, waits) == ([LIMITED] * attempts, [retry_after] * (attempts - 1))
+    assert (result["failure_reason"], result["failure_guidance"]) == ("rate_limit", GUIDANCE)

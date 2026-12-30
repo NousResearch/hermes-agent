@@ -73,3 +73,31 @@ def test_document_search_keeps_the_text_searchs_ignore_rules_and_makes_no_false_
         assert ("complete" in out) is (glob is not None)
         # "0 rows in 0 files" beside a document hit must not read as "nothing found".
         assert glob is None or "documents that match are listed separately" in out["complete"]
+
+
+def test_snippets_never_show_part_of_a_secret(tmp_path):
+    key = "MIIEowIBAAKCAQEA1234567890abcdefghijklmnopqrstuvwxyzBODYLINE111111"
+    _docx(tmp_path / "setup.docx", [
+        "Use the key sk-proj-" + "A1b2C3d4" * 24 + "TAILMARKER99", "Then save:",
+        "-----BEGIN RSA PRIVATE KEY-----", key, key[::-1], "-----END RSA PRIVATE KEY-----", "Ordinary HELLO line."])
+    for pattern, secret in (("TAILMARKER99", "A1b2C3d4A1b2C3d4"), ("BODYLINE111111", "MIIEowIBAAKCAQEA")):
+        out = search_tool(pattern=pattern, target="content", path=str(tmp_path))
+        assert "setup.docx" in out and secret not in out
+    assert "7: Ordinary HELLO line." in search_tool(pattern="HELLO", target="content", path=str(tmp_path))
+
+
+def test_one_unreadable_document_costs_only_itself(tmp_path, monkeypatch):
+    from tools.builtin.files import document_search
+    (tmp_path / "notes.txt").write_text("OATH here\n")
+    _docx(tmp_path / "good.docx", ["OATH too"])
+    _docx(tmp_path / "locked.docx", ["OATH locked"])
+    real = document_search.extract_document_bytes
+
+    def extract(data, path):
+        if "locked" in path:
+            raise RuntimeError("File 'word/document.xml' is encrypted")
+        return real(data, path)
+    monkeypatch.setattr(document_search, "extract_document_bytes", extract)
+    out = json.loads(search_tool(pattern="OATH", target="content", path=str(tmp_path), file_glob="!*.py"))
+    assert out["total_count"] == 1 and "good.docx" in out["document_matches"]
+    assert "locked.docx" in out["_documents_not_searched"]

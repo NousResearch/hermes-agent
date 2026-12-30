@@ -37,9 +37,10 @@ def test_servers_failing_side_by_side_each_quote_only_their_own_masked_output(he
         messages = {name: run.result() for name, run in runs.items()}
     for name, other in (("crash", "hang"), ("hang", "crash")):
         reason, _, output = messages[name].partition("\nThe server wrote:\n")
-        assert reason and output.count(f"  {name} cannot find module express") == 7, messages
-        assert f"{other} cannot" not in output and "starting MCP server" not in output
-        assert output.endswith("  Authorization: Bearer ***") and SECRET not in messages[name]
+        # The last 8 lines. A server that exits is started again until the time is up, which can cut its output anywhere.
+        assert reason and output.count(f"  {name} cannot find module express") in (7, 8), messages
+        assert f"{other} cannot" not in output and "starting MCP server" not in output and SECRET not in messages[name]
+    assert messages["hang"].endswith("  Authorization: Bearer ***")
 
 
 def test_a_server_that_printed_nothing_keeps_the_plain_error(hermes_home, tmp_path):

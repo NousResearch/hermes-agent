@@ -76,6 +76,14 @@ it('attaches the picked path in a sent message holding a stray backtick', () => 
   expect(pathifyRefs('don`t skip @src/a.ts or @file:`b c.ts`')).toBe('don`t skip @file:`src/a.ts` or @file:`b c.ts`')
 })
 
+it.each([
+  'Type `@file:` then run `ansible -e @vault/x.yml`',
+  'Type `@file:` then run ``ansible -e @vault/x.yml``',
+  'Type `@file:"` then run `ansible -e @vault/x.yml`'
+])('sends code behind a half-written reference as typed: %s', text => {
+  expect(pathifyRefs(text)).toBe(text)
+})
+
 it('leaves a paste literal behind a code span the draft has already opened', () => {
   const { editor } = spaceOn('install `')
 

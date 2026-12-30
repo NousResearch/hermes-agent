@@ -39,7 +39,11 @@ function sentCodeRanges(text: string, directives: readonly { end: number; start:
   let cursor = 0
 
   for (const { end, start } of directives) {
-    if (/^@\w+:[`"']/.test(text.slice(start, end))) {
+    const slice = text.slice(start, end)
+    const closedBacktick = /^@\w+:`[^`\n]+`$/.test(slice) && text[end] !== '`'
+    const closedQuote = /^@\w+:(?:"[^"\n]+"|'[^'\n]+')$/.test(slice)
+
+    if (closedBacktick || closedQuote) {
       prose += text.slice(cursor, start) + ' '.repeat(end - start)
       cursor = end
     }

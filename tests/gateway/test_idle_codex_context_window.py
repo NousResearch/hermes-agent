@@ -46,7 +46,7 @@ def test_standard_codex_alias_keeps_known_offline_window(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(('saved_url', 'config_change', 'expected'), [
     ('https://chatgpt.com/backend-api/codex', {}, 0),
-    ('https://proxy.example/codex', {}, 0),
+    ('https://proxy.example/codex', {}, 872_000),
     ('https://other.example/codex', {}, 0),
     ('https://chatgpt.com/backend-api/codex', {'context_length': 700_000}, 700_000),
 ])
@@ -59,5 +59,17 @@ def test_idle_codex_window_does_not_inherit_across_proxy_override(
     config = {'model': {'default': model, 'provider': 'openai-codex', **config_change}}
     row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
         'model': model, 'provider': 'openai-codex', 'base_url': saved_url, 'context_length': 872_000}})
-    # The offline meter treats environment URL overrides as uncertain, even when the saved URL matches.
+    # The environment address is the one the next turn calls: only the window saved there counts.
     assert _idle_lookup(config, model, row) == expected
+
+
+@pytest.mark.parametrize(('model', 'saved', 'expected'), [
+    ('gpt-6.3-astra', 372_000, 372_000),  # the account's window, not the built-in table's 272K
+    ('gpt-6.3-astra', None, 272_000),  # nothing saved: the table is the best answer
+])
+def test_a_standard_codex_chat_prefers_the_window_its_account_gave_it(tmp_path, monkeypatch, model, saved, expected):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    route = {'model': model, 'provider': 'openai-codex', 'base_url': 'https://chatgpt.com/backend-api/codex',
+             **({'context_length': saved} if saved else {})}
+    config = {'model': {'default': model, 'provider': 'openai-codex'}}
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == expected

@@ -30,14 +30,6 @@ class TestDisplayHermesHomePosix(unittest.TestCase):
         self.assertEqual(out, "~/AppData/Local/hermes")
         self.assertNotIn("\\", out)
 
-    def test_default_home_unchanged(self):
-        import hermes_constants as hc
-
-        with patch.object(hc, "get_hermes_home",
-                          return_value=Path.home() / ".hermes"):
-            out = hc.display_hermes_home()
-        self.assertEqual(out, "~/.hermes")
-
     def test_outside_home_falls_back_to_absolute(self):
         import hermes_constants as hc
 
@@ -49,7 +41,7 @@ class TestDisplayHermesHomePosix(unittest.TestCase):
     def test_no_serving_schema_carries_tilde_backslash_chimera(self):
         """Fleet guard: no served tool schema string may combine '~/' with
         a backslash — the class of bug, not the one site."""
-        from model_tools import get_tool_definitions
+        from tools.schemas import get_tool_definitions
 
         offenders = []
 

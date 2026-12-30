@@ -60,7 +60,7 @@ class _CaptureTransport:
         # No concrete fronted identities ⇒ fronts_platform is a no-op here.
         self._identities = []
 
-    def set_inbound_handler(self, h):  # noqa: D401
+    def set_inbound_handler(self, h):
         self._h = h
 
     async def send_outbound(self, action, *, platform=None):
@@ -205,21 +205,6 @@ async def test_send_typing_tags_egress_platform():
     assert t.sent_platform == "discord"
 
 
-# ── Phase 7 Unit 7d-B: terminal auth revocation → clean "relay disabled" ─────
-
-
-class _RevokedTransport:
-    """Transport stand-in that reports a terminal auth revocation (the
-    production WebSocketRelayTransport latches this after a 4401 close that
-    follows a successful handshake)."""
-
-    def __init__(self):
-        self.auth_revoked = True
-
-    def set_inbound_handler(self, h):  # noqa: D401
-        self._h = h
-
-
 # ─────────────── get_chat_info gated on supported_ops (Phase 1) ───────────────
 
 
@@ -229,7 +214,7 @@ class _ChatInfoTransport:
     def __init__(self):
         self.calls = []
 
-    def set_inbound_handler(self, h):  # noqa: D401
+    def set_inbound_handler(self, h):
         self._h = h
 
     async def get_chat_info(self, chat_id):
@@ -259,7 +244,7 @@ class _HangOnIdleTransport:
         self.go_idle_timeouts: list[float] = []
         self.disconnect_calls = 0
 
-    def set_inbound_handler(self, h):  # noqa: D401
+    def set_inbound_handler(self, h):
         self._h = h
 
     async def go_idle(self, timeout_s: float = 10.0):

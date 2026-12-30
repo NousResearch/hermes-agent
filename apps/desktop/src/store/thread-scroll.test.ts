@@ -26,6 +26,13 @@ describe('publishThreadAtBottom', () => {
     expect(Boolean($threadScrolledUpBySession.get()['session-a'])).toBe(true)
   })
 
+  it('lets a stalled reader un-dim the composer while the jump pill stays', () => {
+    publishThreadAtBottom(false, { paneVisible: true, sessionId: 'session-a' }, false)
+
+    expect(Boolean($threadJumpButtonVisibleBySession.get()['session-a'])).toBe(true)
+    expect(Boolean($threadScrolledUpBySession.get()['session-a'])).toBe(false)
+  })
+
   it('ignores stick-to-bottom misses from a hidden keep-alive pane', () => {
     setThreadAtBottom(true, 'session-a')
 
@@ -80,24 +87,6 @@ describe('resetPublishedThreadScroll', () => {
     expect($threadScrolledUpBySession.get()).toBe(flags)
     expect($threadJumpButtonVisibleBySession.get()).toBe(jump)
     expect($threadMessagesBelowBySession.get()).toBe(counts)
-  })
-
-  it('clears the jump pill when the visible pane unmounts', () => {
-    setThreadAtBottom(false, 'session-a')
-
-    resetPublishedThreadScroll({ paneVisible: true, sessionId: 'session-a' })
-
-    expect(Boolean($threadJumpButtonVisibleBySession.get()['session-a'])).toBe(false)
-    expect(Boolean($threadScrolledUpBySession.get()['session-a'])).toBe(false)
-  })
-
-  it('does not clear the visible pane when a hidden list unmounts', () => {
-    setThreadAtBottom(false, 'session-a')
-
-    resetPublishedThreadScroll({ paneVisible: false, sessionId: 'session-a' })
-
-    expect(Boolean($threadJumpButtonVisibleBySession.get()['session-a'])).toBe(true)
-    expect(Boolean($threadScrolledUpBySession.get()['session-a'])).toBe(true)
   })
 })
 

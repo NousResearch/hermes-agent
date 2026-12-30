@@ -15,12 +15,14 @@ import type {
   DesktopBootstrapState
 } from '@/global'
 import { useI18n } from '@/i18n'
+import { writeClipboardText } from '@/lib/clipboard'
 import { AlertCircle, ChevronDown, ChevronRight, Globe, iconSize, Loader2, Monitor } from '@/lib/icons'
 import { capitalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 
 import { localCardPresentation } from './desktop-install-local-card'
 import { FirstRunRemoteSetup } from './remote-setup/first-run'
+import { LightWelcome } from './remote-setup/light-welcome'
 
 /**
  * DesktopInstallOverlay
@@ -51,6 +53,12 @@ interface DesktopInstallOverlayProps {
   /** When false, the overlay never renders -- useful for dev when we want
    * to suppress it entirely. */
   enabled?: boolean
+}
+
+interface LocalStartState {
+  root: string | null
+  starting: boolean
+  error: string | null
 }
 
 interface StageRowProps {
@@ -292,6 +300,27 @@ function applyEvent(state: DesktopBootstrapState, ev: DesktopBootstrapEvent): De
   return state
 }
 
+function installProgress(state: DesktopBootstrapState, now: number) {
+  const stages = state.manifest?.stages || []
+  const currentStage = stages.find(s => state.stages[s.name]?.state === 'running')?.name
+
+  const completedCount = stages.filter(
+    s => state.stages[s.name]?.state === 'succeeded' || state.stages[s.name]?.state === 'skipped'
+  ).length
+
+  const totalCount = stages.length
+  const failed = Boolean(state.error)
+  // Count the running stage as half-done so the bar advances *during* a long
+  // stage instead of sitting frozen at the last completed step while its logs
+  // stream (e.g. "0 of 2" pinned at 0% for the whole first stage).
+  const progressUnits = completedCount + (!failed && currentStage ? 0.5 : 0)
+  const progressPct = totalCount > 0 ? Math.round((progressUnits / totalCount) * 100) : 0
+  const currentStartedAt = currentStage ? state.stages[currentStage]?.startedAt : null
+  const currentElapsed = typeof currentStartedAt === 'number' ? formatElapsed(now - currentStartedAt) : ''
+
+  return { stages, currentStage, completedCount, totalCount, failed, progressPct, currentElapsed }
+}
+
 export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayProps) {
   const { t } = useI18n()
   const copy = t.install
@@ -367,6 +396,26 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
     }
   }, [state.error])
 
+  // Escape dismisses a failed install the same way the footer's Close button
+  // does -- local-only, no resetBootstrap + reload. Scoped to the failed
+  // state so a running install is still only cancellable via its own button.
+  useEffect(() => {
+    if (!state.error) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setState(EMPTY_STATE)
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the failed/not-failed transition matters, not error text changes
+  }, [Boolean(state.error)])
+
   // The choice remains mounted while main hands off to local bootstrap. Once
   // a manifest/failure takes ownership (or a later repair presents a fresh
   // choice), this transient button state must not leak across phases — so it
@@ -374,11 +423,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
   // same root. Deriving it beats clearing it in an effect: the choice paints
   // as soon as the first snapshot commits, and a click landing before such an
   // effect flushed would have its error wiped before it ever rendered.
-  const [localStart, setLocalStart] = useState<{
-    root: string | null
-    starting: boolean
-    error: string | null
-  }>({ root: null, starting: false, error: null })
+  const [localStart, setLocalStart] = useState<LocalStartState>({ root: null, starting: false, error: null })
 
   const activeRoot = state.setupChoice?.activeRoot ?? null
   const forActiveRoot = localStart.root === activeRoot
@@ -388,29 +433,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
   // Mount logic: show whenever a bootstrap is in flight, completed-with-error,
   // or actively running with a manifest. Hide entirely after a successful
   // completion so the rest of the UI can take over.
-  const shouldShow = useMemo(() => {
-    if (!enabled) {
-      return false
-    }
-
-    if (state.active) {
-      return true
-    }
-
-    if (state.error) {
-      return true
-    }
-
-    if (state.unsupportedPlatform) {
-      return true
-    }
-
-    if (state.setupChoice) {
-      return true
-    }
-
-    return false
-  }, [enabled, state.active, state.error, state.setupChoice, state.unsupportedPlatform])
+  const shouldShow = enabled && Boolean(state.active || state.error || state.unsupportedPlatform || state.setupChoice)
 
   if (!shouldShow) {
     return null
@@ -421,6 +444,10 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
   }
 
   if (state.setupChoice) {
+    if (window.hermesDesktop?.remoteOnlyBackend) {
+      return <LightWelcome />
+    }
+
     const localState = state.setupChoice.local
     const localPres = localCardPresentation(localState)
 
@@ -522,7 +549,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
             <div className="mt-2 flex items-center gap-2">
               <Button
                 onClick={() => {
-                  void navigator.clipboard?.writeText(ups.installCommand).catch(() => {})
+                  void writeClipboardText(ups.installCommand).catch(() => {})
                 }}
                 size="sm"
                 variant="secondary"
@@ -560,25 +587,10 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
     )
   }
 
-  const stages = state.manifest?.stages || []
-  const currentStage = stages.find(s => state.stages[s.name]?.state === 'running')?.name
-
-  const completedCount = stages.filter(
-    s => state.stages[s.name]?.state === 'succeeded' || state.stages[s.name]?.state === 'skipped'
-  ).length
-
-  const totalCount = stages.length
-  const failed = Boolean(state.error)
+  const { stages, currentStage, completedCount, totalCount, failed, progressPct, currentElapsed } = installProgress(state, now)
   // Main writes a plain lead sentence and keeps the raw installer error after
   // "Details:" (electron/bootstrap-failure-copy.ts); show them as two lines.
   const [failureLead, failureDetail] = splitFailureDetails(state.error)
-  // Count the running stage as half-done so the bar advances *during* a long
-  // stage instead of sitting frozen at the last completed step while its logs
-  // stream (e.g. "0 of 2" pinned at 0% for the whole first stage).
-  const progressUnits = completedCount + (!failed && currentStage ? 0.5 : 0)
-  const progressPct = totalCount > 0 ? Math.round((progressUnits / totalCount) * 100) : 0
-  const currentStartedAt = currentStage ? state.stages[currentStage]?.startedAt : null
-  const currentElapsed = typeof currentStartedAt === 'number' ? formatElapsed(now - currentStartedAt) : ''
 
   return (
     <div className="fixed inset-0 z-(--z-setup) flex items-center justify-center bg-background/90 backdrop-blur-md p-4">
@@ -712,6 +724,9 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
                 <code className="font-mono text-(--ui-text-secondary)">%LOCALAPPDATA%\hermes\logs\</code>
               </span>
               <div className="flex gap-2">
+                <Button onClick={() => setState(EMPTY_STATE)} size="sm" variant="ghost">
+                  {t.common.close}
+                </Button>
                 <Button
                   onClick={() => void window.hermesDesktop?.revealLogs?.().catch(() => undefined)}
                   size="sm"
@@ -728,7 +743,7 @@ export function DesktopInstallOverlay({ enabled = true }: DesktopInstallOverlayP
                     const fullText = state.error ? `Error: ${state.error}\n\n${text}` : text
 
                     try {
-                      await navigator.clipboard.writeText(fullText)
+                      await writeClipboardText(fullText)
                       setCopied(true)
                       window.setTimeout(() => setCopied(false), 1500)
                     } catch {

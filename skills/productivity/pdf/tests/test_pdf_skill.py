@@ -17,6 +17,7 @@ def run(script: str, *args: str, expect: int = 0) -> subprocess.CompletedProcess
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / script), *args],
         capture_output=True, text=True, encoding="utf-8", env=env,
+        check=False,
     )
     assert proc.returncode == expect, f"{script} {args}: rc={proc.returncode}\n{proc.stderr}"
     return proc
@@ -121,11 +122,44 @@ def test_form_fill_unicode_roundtrip(form_pdf: Path, workdir: Path):
     assert fields["size"]["value"] == "large"
 
 
+def test_form_fill_flatten_removes_widgets(form_pdf: Path, workdir: Path):
+    values = workdir / "flat_values.json"
+    values.write_text(json.dumps({"surname": "Ada", "agree": True}),
+                      encoding="utf-8")
+    flattened = workdir / "flattened.pdf"
+    result = json.loads(run(
+        "pdf_fill_form.py", str(form_pdf), "--fields-json", str(values),
+        "-o", str(flattened), "--flatten").stdout)
+    assert result["flattened"] is True
+
+    from pypdf import PdfReader
+    reader = PdfReader(str(flattened))
+    assert reader.get_fields() in (None, {})
+    annots = reader.pages[0].get("/Annots", [])
+    assert all(ref.get_object().get("/Subtype") != "/Widget" for ref in annots)
+    assert "Ada" in (reader.pages[0].extract_text() or "")
+
+
+def test_form_fill_flatten_keeps_fields_left_out_of_the_json(form_pdf: Path, workdir: Path):
+    prefilled = workdir / "prefilled.pdf"
+    first = workdir / "first.json"
+    first.write_text(json.dumps({"surname": "KEEPME"}), encoding="utf-8")
+    run("pdf_fill_form.py", str(form_pdf), "--fields-json", str(first), "-o", str(prefilled))
+    partial = workdir / "partial.json"
+    partial.write_text(json.dumps({"agree": True}), encoding="utf-8")
+    flattened = workdir / "partial_flat.pdf"
+    run("pdf_fill_form.py", str(prefilled), "--fields-json", str(partial),
+        "-o", str(flattened), "--flatten")
+
+    from pypdf import PdfReader
+    assert "KEEPME" in (PdfReader(str(flattened)).pages[0].extract_text() or "")
+
+
 def test_merge_split_rotate(report_pdf: Path, workdir: Path):
     merged = workdir / "merged.pdf"
-    out = json.loads(run("pdf_merge.py", str(report_pdf), str(report_pdf),
-                         "-o", str(merged), "--bookmarks").stdout)
-    assert out["page_count"] == 4
+    proc = run("pdf_merge.py", str(report_pdf), str(report_pdf), "-o", str(merged), "--bookmarks")
+    assert json.loads(proc.stdout)["page_count"] == 4
+    assert proc.stderr == ""  # no pypdf deprecation warning
 
     part = workdir / "part.pdf"
     out = json.loads(run("pdf_split.py", str(merged), "--pages", "2-3",
@@ -134,6 +168,33 @@ def test_merge_split_rotate(report_pdf: Path, workdir: Path):
     meta = json.loads(run("pdf_read.py", str(part), "--meta").stdout)
     assert meta["page_count"] == 2
     assert all(p["rotation"] % 360 == 90 for p in meta["pages"])
+
+
+@pytest.fixture(scope="module", params=["stream", "array", "mixed"])
+def shared_content_pdf(request, workdir: Path) -> Path:
+    """Two pages sharing content: one stream, one array, or an array on page 1 whose stream is page 2's."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
+    writer = PdfWriter()
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    resources = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /F1 20 Tf 50 700 Td (SHAREDBODY) Tj ET")
+    first = writer.add_blank_page(595, 842)
+    first[NameObject("/Resources")] = resources
+    first.replace_contents(stream if request.param == "stream" else ArrayObject([stream]))
+    second = writer.add_blank_page(595, 842)
+    second[NameObject("/Resources")] = resources
+    shared = first.raw_get("/Contents")
+    second[NameObject("/Contents")] = shared.get_object()[0] if request.param == "mixed" else shared
+    out = workdir / f"shared_{request.param}.pdf"
+    with open(out, "wb") as fh:
+        writer.write(fh)
+    return out
 
 
 def test_watermark(report_pdf: Path, workdir: Path):
@@ -278,7 +339,7 @@ def test_form_layout_detects_problems(workdir: Path):
 def _raster_available() -> bool:
     import shutil
     try:
-        import pypdfium2  # noqa: F401
+        import pypdfium2
         return True
     except ImportError:
         return shutil.which("pdftoppm") is not None
@@ -355,6 +416,37 @@ def test_stamp_text_rotated_opacity(report_pdf: Path, workdir: Path):
     from pypdf import PdfReader
     text = PdfReader(str(out)).pages[0].extract_text()
     assert "DRAFT" in text
+
+
+@pytest.mark.parametrize(("pages", "expected"), [("1", [1, 0]), ("2", [0, 1]), ("1-2", [1, 1])])
+def test_stamp_leaves_pages_sharing_content_alone(
+        shared_content_pdf: Path, workdir: Path, pages: str, expected: list[int]):
+    out = workdir / f"stamp_{pages}_{shared_content_pdf.name}"
+    run("pdf_stamp.py", str(shared_content_pdf), "-o", str(out),
+        "--text", "ONLYMARK", "--x", "200", "--y", "400", "--pages", pages)
+    from pypdf import PdfReader
+    texts = [page.extract_text() for page in PdfReader(str(out)).pages]
+    assert [t.count("ONLYMARK") for t in texts] == expected
+    assert [t.count("SHAREDBODY") for t in texts] == [1, 1]
+    # A leaked stamp can extract as replacement glyphs, so compare the whole text.
+    assert all(t.strip() == "SHAREDBODY" for t, n in zip(texts, expected, strict=True) if n == 0)
+
+
+def test_stamp_marks_blank_pages_sharing_null_content_once(workdir: Path):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NullObject
+    writer = PdfWriter()
+    null = writer._add_object(NullObject())
+    for _ in range(2):
+        writer.add_blank_page(595, 842)[NameObject("/Contents")] = null
+    src, out = workdir / "shared_null.pdf", workdir / "stamp_shared_null.pdf"
+    with open(src, "wb") as fh:
+        writer.write(fh)
+    for pages, expected in (("1", [1, 0]), ("1-2", [1, 1])):
+        run("pdf_stamp.py", str(src), "-o", str(out), "--text", "ONLYMARK", "--x", "200", "--y", "400", "--pages", pages)
+        stamped = PdfReader(str(out)).pages
+        assert [p.extract_text().count("ONLYMARK") for p in stamped] == expected
+        assert [p.get_contents() is not None for p in stamped] == [bool(n) for n in expected]
 
 
 def test_stamp_image(report_pdf: Path, sample_image: Path, workdir: Path):

@@ -5,10 +5,10 @@ import { test, vi } from 'vitest'
 import { createBackendConnectionState } from './backend-connection-state'
 import { createFirstRunSetupGate } from './first-run-setup-gate'
 import {
-  createPrimaryRemoteConnection,
   FirstRunSetupResetError,
   runPrimaryBackendStartup
 } from './primary-backend-startup'
+import { createPrimaryRemoteConnection } from './primary-remote-startup'
 
 const bootstrapBackend = {
   activeRoot: '/tmp/hermes-home/hermes-agent',
@@ -49,6 +49,37 @@ test('primary remote descriptor preserves a resolved registry connection id', ()
   assert.equal(connection.mode, 'remote')
   assert.deepEqual(connection.logs, ['ready'])
   assert.equal(connection.isFullscreen, false)
+})
+
+test('primary remote descriptor keeps the gateway endpoint of an SSH connection attached to its host gateway', () => {
+  // Without it every REST call of that connection goes out with no ticket and the gateway answers 401.
+  const gatewayEndpoint = {
+    api_origin: 'http://127.0.0.1:41237',
+    authority_epoch: 1,
+    capabilities: ['session-authority-v1'],
+    instance_id: 'gw-1',
+    profile_id: '/home/dev/.hermes',
+    runtime_protocol: 1,
+    supervisor: 'none',
+    transport: 'ssh' as const
+  }
+
+  const connection = createPrimaryRemoteConnection(
+    {
+      authMode: 'native',
+      baseUrl: 'http://127.0.0.1:37263',
+      gatewayEndpoint,
+      remoteKind: 'ssh',
+      source: 'settings',
+      token: '',
+      wsUrl: 'ws://127.0.0.1:37263/api/ws?native_dial=unminted'
+    },
+    [],
+    {}
+  )
+
+  assert.equal(connection.authMode, 'native')
+  assert.deepEqual(connection.gatewayEndpoint, gatewayEndpoint)
 })
 
 test('primary remote descriptor preserves the gateway extra headers for REST calls', () => {

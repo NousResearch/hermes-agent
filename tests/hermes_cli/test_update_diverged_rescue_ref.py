@@ -81,3 +81,100 @@ def test_hermes_update_keeps_local_commit_behind_a_rescue_ref(
     out = capsys.readouterr().out
     _assert_reset_kept_local_commit(checkout, local_sha, out)
     assert "1 commit(s) not on origin/main" in out
+
+
+@pytest.fixture()
+def fast_forward_checkout(tmp_path):
+    """A checkout whose HEAD is strictly behind origin/main."""
+    upstream = tmp_path / "linear-upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    first = _commit(upstream, "shared.txt", "shared\n")
+    _commit(upstream, "upstream-only.txt", "upstream\n")
+
+    checkout = tmp_path / "linear-checkout"
+    _git(tmp_path, "clone", "-q", str(upstream), str(checkout))
+    _git(checkout, "reset", "-q", "--hard", first)
+    return checkout, first
+
+
+def test_live_index_lock_is_reported_without_false_divergence(
+        fast_forward_checkout, monkeypatch, capsys):
+    checkout, before = fast_forward_checkout
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+    (checkout / ".git" / "index.lock").touch()
+
+    with pytest.raises(SystemExit) as exc:
+        update_cmd._pull_updates(
+            GIT, "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False)
+
+    assert exc.value.code == 1
+    assert _git(checkout, "rev-parse", "HEAD").stdout.strip() == before
+    assert _rescue_refs(checkout) == {}
+    out = capsys.readouterr().out
+    assert "index.lock" in out
+    assert "HEAD is still an ancestor of origin/main" in out
+    assert "Local history has diverged" not in out
+    assert "Fast-forward not possible (history diverged)" not in out
+    assert "git reset --hard" not in out
+
+
+def test_operational_ff_failure_preserves_git_error_without_reset(
+        fast_forward_checkout, monkeypatch, capsys):
+    checkout, before = fast_forward_checkout
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+    real_git_run = update_cmd._git_run
+
+    def fail_merge(git_cmd, args, *rest, **kwargs):
+        if args[:2] == ["merge", "--ff-only"]:
+            return subprocess.CompletedProcess(
+                git_cmd + args, 128, stdout="",
+                stderr="fatal: unable to read tree: RPC failed; transfer closed")
+        return real_git_run(git_cmd, args, *rest, **kwargs)
+
+    monkeypatch.setattr(update_cmd, "_git_run", fail_merge)
+
+    with pytest.raises(SystemExit) as exc:
+        update_cmd._pull_updates(
+            GIT, "main", None, prompt_for_restore=False, gw_input_fn=None,
+            discard_local_changes=False, keep_stash=False)
+
+    assert exc.value.code == 1
+    assert _git(checkout, "rev-parse", "HEAD").stdout.strip() == before
+    assert _rescue_refs(checkout) == {}
+    out = capsys.readouterr().out
+    assert "RPC failed; transfer closed" in out
+    assert "HEAD is still an ancestor of origin/main" in out
+    assert "Local history has diverged" not in out
+    assert "git reset --hard" not in out
+
+
+def test_custom_branch_safety_tag_ignores_users_tag_signing(tmp_path, monkeypatch):
+    """A user's ``tag.gpgSign=true`` must not cost the custom-branch merge its recovery tag.
+
+    Signing turns ``git tag <name>`` into an annotated tag that asks an editor for its message:
+    headless that fails (tag silently missing), on a TTY the update hangs on an invisible editor.
+    """
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    _commit(upstream, "shared.txt", "shared\n")
+    checkout = tmp_path / "checkout"
+    _git(tmp_path, "clone", "-q", str(upstream), str(checkout))
+    _git(checkout, "checkout", "-q", "-b", "my-fork")
+    local_sha = _commit(checkout, "local-fix.txt", "local\n")
+    _commit(upstream, "upstream-only.txt", "upstream\n")
+    _git(checkout, "fetch", "-q")
+    for key, value in (("user.name", "t"), ("user.email", "t@example.invalid"), ("tag.gpgSign", "true")):
+        _git(checkout, "config", key, value)
+    monkeypatch.setenv("GIT_EDITOR", "false")  # an editor that never yields a message
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", checkout)
+
+    update_cmd._reconcile_diverged_checkout(GIT, "main", local_sha)
+
+    tags = _git(checkout, "tag", "-l", "pre-update-*").stdout.split()
+    assert len(tags) == 1, "the merge needs its recovery tag"
+    assert _git(checkout, "cat-file", "-t", tags[0]).stdout.strip() == "commit"  # lightweight
+    assert _git(checkout, "rev-parse", tags[0]).stdout.strip() == local_sha
+    assert _git(checkout, "merge-base", "--is-ancestor", "origin/main", "HEAD", check=False).returncode == 0

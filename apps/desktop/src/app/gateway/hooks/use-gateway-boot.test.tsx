@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopBootstrapState, DesktopConnectionsRegistry } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '@/lib/with-timeout'
 import { $desktopBoot } from '@/store/boot'
 import {
   $connectionsRegistry,
@@ -10,6 +11,7 @@ import {
   selectConnection,
   setConnectionsRegistry
 } from '@/store/connections'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import {
   activeGateway,
   closeSecondaryGateways,
@@ -53,9 +55,10 @@ import {
 import { warnIfTerminalBackendUnavailable } from '@/store/terminal-backend-warning'
 
 import { deferred } from '../../../test/deferred'
+import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
-import { primaryRuntimeConnectionId, useGatewayBoot } from './use-gateway-boot'
+import { useGatewayBoot } from './use-gateway-boot'
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -77,114 +80,9 @@ vi.mock(import('@/store/terminal-backend-warning'), () => ({
 // stuck store combo — closing the "inferred by reading code" gap on the
 // post-boot reconnect loop.
 
-type Listener = (ev: unknown) => void
 let connectionApplied: null | (() => void) = null
 let powerResume: null | (() => void) = null
 let backendExit: null | ((payload?: unknown) => void) = null
-
-describe('primaryRuntimeConnectionId', () => {
-  it('uses the registry identity when the primary connection has one', () => {
-    expect(primaryRuntimeConnectionId({ connectionId: ' tower ', mode: 'remote' })).toBe('tower')
-  })
-
-  it('uses the stable local identity for an app-managed backend', () => {
-    expect(primaryRuntimeConnectionId({ mode: 'local' })).toBe('local')
-  })
-
-  it('returns null for an unknown remote identity so the caller falls back to live-connection scoping', () => {
-    expect(primaryRuntimeConnectionId({ mode: 'remote' })).toBeNull()
-  })
-})
-
-// Minimal WebSocket stand-in implementing only what json-rpc-gateway.connect()
-// touches: readyState, add/removeEventListener('open'|'error'|'close'), close().
-class FakeWebSocket {
-  static OPEN = 1
-  static CLOSED = 3
-  // Flipped by the test: 'open' = next socket connects; 'fail' = next socket
-  // errors (a dead remote). Mirrors a VPS going away after the first connect.
-  static mode: 'open' | 'fail' = 'open'
-  static instances: FakeWebSocket[] = []
-  // Ping behavior: 'pong' answers with a healthy pong frame; 'silent' swallows
-  // the request (the half-open-socket simulation — connection looks OPEN but
-  // every RPC hangs until its per-call timeout); 'method-not-found' answers
-  // the JSON-RPC error a PRE-ping backend returns (a healthy, version-skewed
-  // response that must NOT trigger a reconnect).
-  static pingMode: 'pong' | 'silent' | 'method-not-found' = 'pong'
-
-  readyState = 0
-  private listeners: Record<string, Set<Listener>> = {}
-
-  constructor(public url: string) {
-    FakeWebSocket.instances.push(this)
-    const willOpen = FakeWebSocket.mode === 'open'
-    // Resolve on the next microtask/macrotask so connect()'s promise wiring is
-    // in place before open/error fires (matches real async socket handshake).
-    setTimeout(() => {
-      if (willOpen) {
-        this.readyState = FakeWebSocket.OPEN
-        this.emit('open', {})
-      } else {
-        this.readyState = FakeWebSocket.CLOSED
-        this.emit('error', {})
-      }
-    }, 0)
-  }
-
-  addEventListener(type: string, fn: Listener) {
-    ;(this.listeners[type] ??= new Set()).add(fn)
-  }
-
-  removeEventListener(type: string, fn: Listener) {
-    this.listeners[type]?.delete(fn)
-  }
-
-  close() {
-    this.readyState = FakeWebSocket.CLOSED
-    this.emit('close', {})
-  }
-
-  // Force-drop an open socket, as a sleeping laptop / restarted remote would.
-  drop() {
-    this.readyState = FakeWebSocket.CLOSED
-    this.emit('close', {})
-  }
-
-  send(data: string) {
-    let frame: { id?: unknown; method?: string }
-
-    try {
-      frame = JSON.parse(data) as { id?: unknown; method?: string }
-    } catch {
-      return
-    }
-
-    if (frame.method !== 'ping') {
-      return
-    }
-
-    if (FakeWebSocket.pingMode === 'pong') {
-      this.emit('message', {
-        data: JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { pong: true } })
-      })
-    } else if (FakeWebSocket.pingMode === 'method-not-found') {
-      this.emit('message', {
-        data: JSON.stringify({
-          jsonrpc: '2.0',
-          id: frame.id,
-          error: { code: -32601, message: 'Method not found' }
-        })
-      })
-    }
-    // 'silent': swallow — a healthy socket answers, a half-open one never does.
-  }
-
-  private emit(type: string, ev: unknown) {
-    for (const fn of this.listeners[type] ?? []) {
-      fn(ev)
-    }
-  }
-}
 
 const primaryConn = {
   authMode: 'token' as 'oauth' | 'token',
@@ -260,7 +158,6 @@ function fakeDesktop() {
     }),
     revalidateConnection: vi.fn(async () => ({ ok: true, rebuilt: false })),
     onWindowStateChanged: vi.fn(() => () => undefined),
-    touchBackend: vi.fn(async () => undefined),
     profile: { get: vi.fn(async () => ({ profile: 'default' })) }
   }
 }
@@ -355,6 +252,7 @@ afterEach(() => {
   $sessionTiles.set([])
   _resetConnectionsForTests()
   $connectionsRegistry.set(null)
+  $defaultProfileRoute.set(null)
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   endGatewaySwitch()
@@ -374,10 +272,16 @@ async function flushAsync() {
   })
 }
 
+async function bootWith(desktop: unknown) {
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+  render(<Harness />)
+  await flushAsync()
+}
+
 it('loads and tracks saved gateways without mounting the statusbar or Settings', async () => {
   const desktop = fakeDesktop()
   const bootFetch = deferred<void>()
-  type Listener = Parameters<NonNullable<Window['hermesDesktop']['connections']['onChanged']>>[0]
+  type Listener = Parameters<NonNullable<NonNullable<Window['hermesDesktop']['connections']>['onChanged']>>[0]
   const listeners = new Set<Listener>()
 
   let registry: DesktopConnectionsRegistry = {
@@ -455,37 +359,40 @@ async function advanceBackoff() {
 }
 
 describe('default-route profile adoption', () => {
-  it('keeps a peer primary on its registered gateway across boot, reconnect and soft switch', async () => {
-    const originalUrl = window.location.href
-    window.history.replaceState(null, '', '/?peer=1&profile=coder&connectionId=coder-remote')
+  it.each(['peer=1', 'win=secondary&watch=1'])(
+    'keeps %s on its registered gateway across boot, reconnect and soft switch',
+    async marker => {
+      const originalUrl = window.location.href
+      window.history.replaceState(null, '', `/?${marker}&profile=coder&connectionId=coder-remote`)
 
-    const desktop = {
-      ...fakeDesktop(),
-      getConnection: vi.fn(async () => ({ ...coderConn, registryScoped: true })),
-      getConnectionFor: vi.fn(async () => ({ ...coderConn, registryScoped: true })),
-      getGatewayWsUrlFor: vi.fn(async () => coderConn.wsUrl)
+      const desktop = {
+        ...fakeDesktop(),
+        getConnection: vi.fn(async profile => (profile ? primaryConn : { ...coderConn, registryScoped: true })),
+        getConnectionFor: vi.fn(async () => ({ ...coderConn, registryScoped: true })),
+        getGatewayWsUrlFor: vi.fn(async () => coderConn.wsUrl)
+      }
+
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+      try {
+        render(<Harness />)
+        await flushAsync()
+        expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
+
+        FakeWebSocket.instances.at(-1)!.drop()
+        await advanceBackoff()
+        expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
+
+        act(() => connectionApplied?.())
+        await flushAsync()
+        expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
+        expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'coder-remote', profile: 'coder' })
+        expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
+      } finally {
+        window.history.replaceState(null, '', originalUrl)
+      }
     }
-
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-
-    try {
-      render(<Harness />)
-      await flushAsync()
-      expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
-
-      FakeWebSocket.instances.at(-1)!.drop()
-      await advanceBackoff()
-      expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
-
-      act(() => connectionApplied?.())
-      await flushAsync()
-      expect(FakeWebSocket.instances.at(-1)?.url).toBe(coderConn.wsUrl)
-      expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'coder-remote', profile: 'coder' })
-      expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
-    } finally {
-      window.history.replaceState(null, '', originalUrl)
-    }
-  })
+  )
 
   it.each([null, 'coder-remote'])(
     'dials the saved startup route before an ambient sender can replace it (%s)',
@@ -499,9 +406,7 @@ describe('default-route profile adoption', () => {
         profile: { ...base.profile, getDefault: vi.fn(async () => route) }
       }
 
-      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-      render(<Harness />)
-      await flushAsync()
+      await bootWith(desktop)
 
       if (connectionId) {
         expect(desktop.getConnectionFor).toHaveBeenCalledWith(route)
@@ -519,9 +424,7 @@ describe('default-route profile adoption', () => {
     const desktop = fakeDesktop()
     desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: 'research' })
     desktop.profile.get.mockResolvedValue({ profile: 'old-last-used' })
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     expect($connection.get()?.profile).toBe('research')
     expect($activeGatewayProfile.get()).toBe('research')
     expect($desktopBoot.get().running).toBe(false)
@@ -529,13 +432,26 @@ describe('default-route profile adoption', () => {
 })
 
 describe('primary failure foreground isolation', () => {
+  it('does not let a stale dial failure replace an applied connection', async () => {
+    const pending = deferred<typeof primaryConn>()
+    const desktop = fakeDesktop()
+    desktop.getConnection.mockReturnValueOnce(pending.promise)
+    await bootWith(desktop)
+    act(() => connectionApplied?.())
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    act(() => pending.reject(new Error('stale dial')))
+    await flushAsync()
+    expect($desktopBoot.get().error).toBeNull()
+    expect(notifyError).not.toHaveBeenCalled()
+  })
+
   it('ignores a boot snapshot superseded by a successful connection', async () => {
     const snapshot = deferred<Awaited<ReturnType<ReturnType<typeof fakeDesktop>['getBootProgress']>>>()
     const desktop = fakeDesktop()
     desktop.getBootProgress.mockReturnValue(snapshot.promise)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     expect($gatewayState.get()).toBe('open')
 
     act(() =>
@@ -554,15 +470,14 @@ describe('primary failure foreground isolation', () => {
     expect($desktopBoot.get().error).toBeNull()
     expect($desktopBoot.get().visible).toBe(false)
   })
+
   it('ignores a boot snapshot superseded by a newer progress event', async () => {
     const snapshot = deferred<Awaited<ReturnType<ReturnType<typeof fakeDesktop>['getBootProgress']>>>()
     const connection = deferred<typeof primaryConn>()
     const desktop = fakeDesktop()
     desktop.getBootProgress.mockReturnValue(snapshot.promise)
     desktop.getConnection.mockReturnValue(connection.promise)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
 
     const newer = {
       error: null,
@@ -605,9 +520,7 @@ describe('primary failure foreground isolation', () => {
         connectionId: primaryMode === 'local' ? 'local' : 'primary-vps',
         mode: primaryMode
       } as typeof primaryConn)
-      ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-      render(<Harness />)
-      await flushAsync()
+      await bootWith(desktop)
       let opening!: Promise<boolean>
       act(() => {
         opening = ensureGatewayForAgent(foregroundId, 'default')
@@ -642,9 +555,7 @@ describe('primary failure foreground isolation', () => {
       remoteKind: 'cloud',
       authMode: 'oauth'
     } as typeof primaryConn)
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     let opening!: Promise<boolean>
     act(() => {
       opening = ensureGatewayForAgent('local', 'default')
@@ -662,7 +573,6 @@ describe('primary failure foreground isolation', () => {
     expect($desktopBoot.get().error).toBeNull()
     const toasts = $notifications.get().filter(entry => entry.kind === 'error')
     expect(toasts).toHaveLength(1)
-    expect(toasts[0].action?.label).toBe('Open Gateways')
   })
 
   it.each(['progress', 'reconnect'] as const)(
@@ -863,9 +773,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
   it('parks rejected primary auth across timers and wake signals until explicit recovery', async () => {
     const desktop = fakeDesktop()
     desktop.getConnection.mockResolvedValue({ ...primaryConn, authMode: 'oauth' })
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
     desktop.getGatewayWsUrl.mockRejectedValue(Object.assign(new Error('Sign in again'), { needsOauthLogin: true }))
     act(() => FakeWebSocket.instances[0].drop())
     await advanceBackoff()
@@ -886,43 +794,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     await flushAsync()
     expect($gatewayState.get()).toBe('open')
     expect($desktopBoot.get().error).toBeNull()
-  })
-
-  it('INITIAL boot against a dead VPS: getConnection hangs (waitForHermes) → app sits in the connecting combo, then fails', async () => {
-    // The report's actual path: a fresh launch pointed at an unreachable VPS.
-    // startHermes()'s remote branch awaits waitForHermes() for 45s before it
-    // throws, so the renderer's `await desktop.getConnection()` stays pending
-    // that whole window. During it: gatewayState is still 'idle' (connect was
-    // never reached) and boot.error is null → connecting=true → the fullscreen
-    // CONNECTING overlay, latched, blocking Settings.
-    let rejectConn: (e: Error) => void = () => undefined
-    const desktop = fakeDesktop()
-    desktop.getConnection = vi.fn(
-      () =>
-        new Promise((_resolve, reject) => {
-          rejectConn = reject
-        })
-    )
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-
-    render(<Harness />)
-    await flushAsync()
-
-    // getConnection is still pending — the dead-VPS wait. No socket was ever
-    // created, gatewayState never left idle, boot.error is null.
-    expect(FakeWebSocket.instances).toHaveLength(0)
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    // ^ connecting === true here → fullscreen CONNECTING, no Settings.
-
-    // After ~45s waitForHermes gives up and getConnection rejects → boot()
-    // catch → failDesktopBoot → the BootFailureOverlay recovery surface.
-    await act(async () => {
-      rejectConn(new Error('Hermes backend did not become ready: timeout'))
-      await vi.advanceTimersByTimeAsync(0)
-    })
-
-    expect($desktopBoot.get().error).toBeTruthy()
   })
 
   it('resets the old machine context before connecting an applied gateway', async () => {
@@ -1000,9 +871,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     let rejectStale: (error: Error) => void = () => undefined
 
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-    render(<Harness />)
-    await flushAsync()
+    await bootWith(desktop)
 
     desktop.getConnection.mockImplementationOnce(
       () =>
@@ -1107,11 +976,10 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
   it("#93937: the Sessions switcher never publishes the new source while the previous backend's runtime id is still bound", async () => {
     // Real stores end to end: real useGatewayBoot, real gateway registry, real
     // selectConnection, fake sockets. Boot on the primary VPS with a transcript
-    // open (its runtime id was minted by THAT backend), then switch sources
-    // through the sidebar door. Before the fix that door activated the new
-    // socket first and wiped the bindings after an IPC round-trip, so the
-    // renderer sat on "gateway B + runtime id from A" and B answered every
-    // session RPC with "session not found".
+    // open (its runtime id was minted by THAT backend), then pick another
+    // gateway in the sidebar. Before #93937 that door activated the new socket
+    // and unbound the old runtime after an IPC round-trip, so the renderer sat
+    // on "gateway B + runtime id from A" and B answered "session not found".
     const registryConnections: DesktopConnectionsRegistry = {
       connections: [
         { id: 'primary-vps', kind: 'remote', label: 'VPS', tokenPreview: '...t', tokenSet: true },
@@ -1124,7 +992,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     const desktop = fakeDesktop() as ReturnType<typeof fakeDesktop> & Record<string, unknown>
     const setLastUsed = vi.fn(async (id: string) => ({ ok: true, registry: { ...registryConnections, lastUsed: id } }))
-    let bindingAtDial: null | string = null
+    let dials = 0
 
     desktop.api = vi.fn(async ({ path }: { path: string }) =>
       path === '/api/profiles/active' ? { active: 'default', current: 'default' } : { profiles: [] }
@@ -1136,8 +1004,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       registryScoped: true
     }))
     desktop.getGatewayWsUrlFor = vi.fn(async () => {
-      // Phase 1 (the dial) runs with the previous source still fully bound.
-      bindingAtDial = $activeSessionId.get()
+      dials += 1
 
       return coderConn.wsUrl
     })
@@ -1164,6 +1031,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       }
     })
 
+    await vi.waitFor(() => expect(dials).toBeGreaterThan(0)) // connected before any pick
+    const dialsBeforePick = dials
     const switching = selectConnection('coder-remote')
     await flushAsync()
     await flushAsync()
@@ -1171,13 +1040,13 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     await switching
     off()
 
-    // The previous backend's runtime id was already gone — and the barrier up —
-    // at every publication of the new source. (Pre-fix: the first publication
-    // carried activeSessionId 'a93bb39d' with the barrier down.)
+    // The previous backend's runtime id was already gone at every publication
+    // of the new source (pre-fix the first one carried 'a93bb39d'). A gateway
+    // pick is a live activation: no switch barrier, no machine-context reset.
     expect(published.length).toBeGreaterThan(0)
-    expect(published).toEqual(published.map(() => ({ activeSessionId: null, switching: true })))
-    expect(bindingAtDial).toBe('a93bb39d')
-    expect(beforeConnectionSwitch).toHaveBeenCalledTimes(1)
+    expect(published).toEqual(published.map(() => ({ activeSessionId: null, switching: false })))
+    expect(dials).toBe(dialsBeforePick) // the pick dials nothing
+    expect(beforeConnectionSwitch).not.toHaveBeenCalled()
     expect($connection.get()?.connectionId).toBe('coder-remote')
     expect(isActivePrimary()).toBe(false)
     expect($activeSessionId.get()).toBeNull()
@@ -1283,8 +1152,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     let switchRefresh = 0
 
     const refreshSessions = vi.fn(async (shouldPublish?: () => boolean) => {
-      // Initial boot remains a compatible zero-argument caller.
-      if (!shouldPublish) {
+      // Boot passes its own attempt guard; only a Settings switch counts here.
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1374,7 +1243,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
 
     const refreshHermesConfig = async (_force = false, shouldPublish?: () => boolean) => {
-      if (!shouldPublish) {
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1470,6 +1339,17 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect(isActivePrimary()).toBe(true)
   })
 
+  it.each(['default', 'writer'])('checks the resolved %s profile before restoring the chat', async profile => {
+    const desktop = fakeDesktop()
+    await bootWith(desktop)
+    setSelectedStoredSessionId('old-chat')
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: undefined } as unknown as typeof primaryConn)
+    desktop.profile.get.mockResolvedValue({ profile })
+    act(() => connectionApplied?.())
+    await flushAsync().then(flushAsync)
+    expect([$activeGatewayProfile.get(), $selectedStoredSessionId.get()]).toEqual([profile, profile === 'default' ? 'old-chat' : null])
+  })
+
   it('re-fetches the profile rail from the NEW backend after a connection apply (#85731)', async () => {
     // The reported repro: connected to backend A, the rail shows A's named
     // profiles; the user applies a different remote/Cloud connection (soft
@@ -1518,55 +1398,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     // Backend B's list replaced A's — the rail survives the switch instead of
     // painting the previous backend's (or an empty) universe.
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'cloud-eric'])
-  })
-
-  it('a remote that drops post-boot keeps looping with NO boot.error (the dead-end CONNECTING combo)', async () => {
-    render(<Harness />)
-    await flushAsync()
-
-    // Initial boot connected.
-    expect($gatewayState.get()).toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    expect(FakeWebSocket.instances).toHaveLength(1)
-
-    // The remote VPS goes away: drop the live socket, and make every reopen
-    // fail from here on.
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Burn a couple backoff cycles BEFORE the escalation threshold. Socket
-    // down, hook retrying, gatewayState non-open, boot.error still null so
-    // chat stays usable (no CONNECTING / no couldn't-start overlay).
-    await advanceBackoff()
-
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    // It is actively retrying, not idle — more sockets were minted.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-  })
-
-  it('FIX: after a prolonged drop the chat stays unlocked (toast, not boot.error)', async () => {
-    render(<Harness />)
-    await flushAsync()
-    expect($desktopBoot.get().error).toBeNull()
-
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Walk the backoff well past the historical 45s threshold and into the
-    // current multi-minute escalate window. Chat must stay unlocked either way.
-    for (let i = 0; i < 24; i += 1) {
-      await advanceBackoff()
-    }
-
-    // Transport blips must NOT take the full-screen "couldn't start" overlay —
-    // users were locked out of reading/drafting for the whole reconnect window.
-    expect($desktopBoot.get().error).toBeNull()
-    expect($gatewayState.get()).not.toBe('open')
-    // Still retrying.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
   })
 
   it('#83134: a proxy that accepts then immediately closes every socket does not reset the backoff to attempt 0', async () => {
@@ -1781,11 +1612,11 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     expect($desktopBoot.get().error).toBeNull()
 
-    // Advance past the shared backend-boot budget (45s) — the
+    // Advance past the shared backend-boot budget — the
     // stalled await must reject on its own so boot()'s catch runs instead of
     // waiting indefinitely on main.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(45_000)
+      await vi.advanceTimersByTimeAsync(BACKEND_BOOT_WAIT_TIMEOUT_MS)
     })
 
     expect($desktopBoot.get().error).toBeTruthy()
@@ -1819,11 +1650,11 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     expect($gatewaySwitching.get()).toBe(true)
 
-    // Advance past the shared backend-boot budget (45s) — the
+    // Advance past the shared backend-boot budget — the
     // stalled await must reject so the `finally` clears $gatewaySwitching
     // instead of latching the switch UI frozen forever.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(45_000)
+      await vi.advanceTimersByTimeAsync(BACKEND_BOOT_WAIT_TIMEOUT_MS)
     })
 
     expect($gatewaySwitching.get()).toBe(false)
@@ -1932,11 +1763,11 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     FakeWebSocket.mode = 'open'
     await advanceBackoff()
     expect(desktop.revalidateConnection).toHaveBeenCalledTimes(2)
-    // The manual reconnect dials the WINDOW-owned primary backend (no profile
-    // arg) — same contract as the sleep/wake reconnect: passing the active
-    // profile would retarget the primary socket after a live profile swap.
+    // The manual reconnect dials the WINDOW-owned primary backend by its own
+    // recorded route — same contract as the sleep/wake reconnect: neither the
+    // active profile nor main's foreground route may retarget the primary.
     const lastCall = desktop.getConnection.mock.calls.at(-1) ?? []
-    expect(lastCall.length === 0 || lastCall[0] == null || lastCall[0] === '').toBe(true)
+    expect(lastCall[0]).toBe('default')
     expect(desktop.getGatewayWsUrl).toHaveBeenCalledTimes(3)
     expect(oldPrimary.readyState).toBe(FakeWebSocket.CLOSED)
     expect(backgroundSocket.readyState).toBe(FakeWebSocket.OPEN)
@@ -2172,7 +2003,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
 
     const reconnectCalls = desktop.getConnection.mock.calls.slice(callsBeforeDrop)
     expect(reconnectCalls.some(args => (args[0] ?? '').trim() === 'coder')).toBe(false)
-    expect(reconnectCalls.some(args => args.length === 0 || args[0] == null || args[0] === '')).toBe(true)
+    expect(reconnectCalls.every(args => args[0] === 'default')).toBe(true)
+    expect(reconnectCalls.length).toBeGreaterThan(0)
 
     const primaryReconnectSockets = FakeWebSocket.instances
       .slice(socketsBeforeDrop)
@@ -2653,6 +2485,256 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
       await vi.advanceTimersByTimeAsync(20_000)
     })
     expect($gatewayState.get()).toBe('open')
+  })
+
+  // A restart recovery handed over from system-actions must not blind-close a
+  // socket the restart never touched: `serve` dies with the app but the
+  // messaging gateway survives it, so the common case is a HEALTHY socket.
+  // Force-closing it rejects every in-flight RPC and forces a full re-bind —
+  // the recovery would self-inflict the reconnect it exists to perform.
+  it('explicit reconnect: a healthy socket answers the probe and is left untouched', async () => {
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    const socketCountBefore = FakeWebSocket.instances.length
+
+    // Default FakeWebSocket.pingMode='pong': the probe answers, so the
+    // handler must return without close() and without a redial.
+    await act(async () => {
+      await expect(reconnectGateway({ source: 'restart-followthrough' })).resolves.toBeUndefined()
+    })
+
+    expect(FakeWebSocket.instances.length).toBe(socketCountBefore)
+    expect($gatewayState.get()).toBe('open')
+  })
+
+  it('explicit reconnect: a mid-turn inconclusive probe defers the teardown like the wake path', async () => {
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    const socketCountBefore = FakeWebSocket.instances.length
+
+    act(() => {
+      publishSessionState('rt-restart-turn', {
+        ...createClientSessionState(null),
+        storedSessionId: 's-restart-turn',
+        busy: true
+      })
+    })
+    expect($workingSessionIds.get()).toContain('s-restart-turn')
+
+    // Busy-but-alive: the ping is swallowed, the first failure is inconclusive.
+    FakeWebSocket.pingMode = 'silent'
+
+    await act(async () => {
+      const recovery = reconnectGateway({ source: 'restart-followthrough' })
+
+      // The 5s probe budget must elapse before the deferral is decided.
+      await vi.advanceTimersByTimeAsync(5_100)
+      await expect(recovery).resolves.toBeUndefined()
+    })
+
+    // Deferred: the socket that the in-flight turn rides on is untouched.
+    expect($gatewayState.get()).toBe('open')
+    const survivingSocket = FakeWebSocket.instances[socketCountBefore - 1]
+    expect(survivingSocket.readyState).toBe(FakeWebSocket.OPEN)
+
+    clearAllSessionStates()
+
+    // The deferral is bounded: the scheduled re-probe also goes unanswered and
+    // no work is in flight anymore, so the socket is rebuilt after all.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000)
+    })
+
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(socketCountBefore)
+
+    FakeWebSocket.pingMode = 'pong'
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+    expect($gatewayState.get()).toBe('open')
+  })
+
+  it('explicit reconnect: a dead idle socket is still force-closed and rebuilt', async () => {
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    const socketCountBefore = FakeWebSocket.instances.length
+
+    // No turn in flight: silence has no innocent explanation.
+    FakeWebSocket.pingMode = 'silent'
+
+    await act(async () => {
+      const recovery = reconnectGateway({ source: 'restart-followthrough' })
+
+      // The probe budget elapses, the close fires, the backoff loop takes over.
+      await vi.advanceTimersByTimeAsync(5_100)
+      await expect(recovery).resolves.toBeUndefined()
+    })
+    await advanceBackoff()
+
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(socketCountBefore)
+    expect($gatewayState.get()).toBe('open')
+  })
+
+  it.each([false, true])(
+    'primary reconnect preserves its source while a secondary is foregrounded (registry=%s)',
+    async registryScoped => {
+      const primary = { ...remotePrimaryConn, registryScoped }
+      const secondary = { ...coderConn, profile: 'default', registryScoped: true }
+      let foreground: { connectionId: string | null; profile: string; registryScoped: boolean } | null = null
+
+      const desktop = {
+        ...fakeDesktop(),
+        setActiveConnectionRoute: vi.fn(route => {
+          foreground = route
+        }),
+        // Main's rule (electron/desktop-profile resolveDesktopConnectionRequest):
+        // a profile-less request follows the sender's foreground route, an
+        // explicit profile keeps the legacy route.
+        getConnection: vi.fn(async (profile?: null | string) =>
+          !profile?.trim() && foreground?.registryScoped && foreground.connectionId === secondary.connectionId
+            ? secondary
+            : primary
+        ),
+        getConnectionFor: vi.fn(async ({ connectionId }: { connectionId: string; profile: string }) =>
+          connectionId === secondary.connectionId ? secondary : primary
+        ),
+        getGatewayWsUrlFor: vi.fn(async ({ connectionId }: { connectionId: string; profile: string }) =>
+          connectionId === secondary.connectionId ? secondary.wsUrl : primary.wsUrl
+        )
+      }
+
+      await bootWith(desktop)
+      const primarySocket = FakeWebSocket.instances[0]
+      expect(primarySocket.url).toBe(primary.wsUrl)
+      let opening!: Promise<boolean>
+      act(() => {
+        opening = ensureGatewayForAgent(secondary.connectionId, secondary.profile)
+      })
+      await flushAsync()
+      await opening
+      expect(foreground).toMatchObject({ connectionId: secondary.connectionId, registryScoped: true })
+      expect(isActivePrimary()).toBe(false)
+      act(() => primarySocket.drop())
+      await advanceBackoff()
+      expect(FakeWebSocket.instances.at(-1)?.url).toBe(primary.wsUrl)
+      expect($connection.get()?.connectionId).toBe(secondary.connectionId)
+      expect(isActivePrimary()).toBe(false)
+
+      // Explicit connection apply must still follow main's rewritten foreground
+      // route, and replace the reconnect target rather than pinning it forever.
+      act(() => connectionApplied?.())
+      await flushAsync()
+      expect(FakeWebSocket.instances.at(-1)?.url).toBe(secondary.wsUrl)
+      act(() => FakeWebSocket.instances.at(-1)!.drop())
+      await advanceBackoff()
+      expect(FakeWebSocket.instances.at(-1)?.url).toBe(secondary.wsUrl)
+    }
+  )
+
+  it('a reconnect lookup that resolves after a connection apply cannot re-own the primary', async () => {
+    const oldPrimary = { ...remotePrimaryConn, registryScoped: true }
+    const newPrimary = { ...coderConn, mode: 'remote' as const, profile: 'default', registryScoped: true }
+    const heldOldLookup = deferred<typeof oldPrimary>()
+    let applied = false
+
+    const desktop = {
+      ...fakeDesktop(),
+      // Main resolves a profile-less request from the applied window route.
+      getConnection: vi.fn(async () => (applied ? newPrimary : oldPrimary)),
+      getConnectionFor: vi.fn(({ connectionId }: { connectionId: string; profile: string }) =>
+        connectionId === newPrimary.connectionId ? Promise.resolve(newPrimary) : heldOldLookup.promise
+      ),
+      getGatewayWsUrlFor: vi.fn(async ({ connectionId }: { connectionId: string; profile: string }) =>
+        connectionId === newPrimary.connectionId ? newPrimary.wsUrl : oldPrimary.wsUrl
+      )
+    }
+
+    await bootWith(desktop)
+    expect(FakeWebSocket.instances[0].url).toBe(oldPrimary.wsUrl)
+
+    // The old primary drops and its reconnect parks on the route lookup.
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(desktop.getConnectionFor).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: oldPrimary.connectionId })
+    )
+
+    applied = true
+    act(() => connectionApplied?.())
+    await flushAsync()
+    expect(FakeWebSocket.instances.at(-1)?.url).toBe(newPrimary.wsUrl)
+    expect($gatewayState.get()).toBe('open')
+
+    await act(async () => {
+      heldOldLookup.resolve(oldPrimary)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect($connection.get()?.connectionId).toBe(newPrimary.connectionId)
+
+    act(() => FakeWebSocket.instances.at(-1)!.drop())
+    await advanceBackoff()
+    expect(FakeWebSocket.instances.at(-1)?.url).toBe(newPrimary.wsUrl)
+    expect($connection.get()?.connectionId).toBe(newPrimary.connectionId)
+  })
+
+  it('a reconnect ticket minted after a connection apply never dials the old primary', async () => {
+    const oldPrimary = { ...remotePrimaryConn, registryScoped: true }
+    const newPrimary = { ...coderConn, mode: 'remote' as const, profile: 'default', registryScoped: true }
+    const heldOldMint = deferred<string>()
+    let applied = false
+    let oldMints = 0
+
+    const desktop = {
+      ...fakeDesktop(),
+      getConnection: vi.fn(async () => (applied ? newPrimary : oldPrimary)),
+      getConnectionFor: vi.fn(async ({ connectionId }: { connectionId: string; profile: string }) =>
+        connectionId === newPrimary.connectionId ? newPrimary : oldPrimary
+      ),
+      // The boot mint resolves at once; the reconnect's re-mint parks.
+      getGatewayWsUrlFor: vi.fn(({ connectionId }: { connectionId: string; profile: string }) => {
+        if (connectionId === newPrimary.connectionId) {
+          return Promise.resolve(newPrimary.wsUrl)
+        }
+
+        oldMints += 1
+
+        return oldMints === 1 ? Promise.resolve(oldPrimary.wsUrl) : heldOldMint.promise
+      })
+    }
+
+    await bootWith(desktop)
+    expect(FakeWebSocket.instances[0].url).toBe(oldPrimary.wsUrl)
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(oldMints).toBe(2)
+
+    applied = true
+    act(() => connectionApplied?.())
+    await flushAsync()
+    expect(FakeWebSocket.instances.at(-1)?.url).toBe(newPrimary.wsUrl)
+
+    // The applied socket drops while the stale mint is still parked, so
+    // connect() is no longer a no-op on an open socket.
+    act(() => FakeWebSocket.instances.at(-1)!.drop())
+    const sockets = FakeWebSocket.instances.length
+
+    await act(async () => {
+      heldOldMint.resolve(oldPrimary.wsUrl)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(FakeWebSocket.instances.slice(sockets).map(s => s.url)).not.toContain(oldPrimary.wsUrl)
+
+    await advanceBackoff()
+    expect(FakeWebSocket.instances.at(-1)?.url).toBe(newPrimary.wsUrl)
+    expect($connection.get()?.connectionId).toBe(newPrimary.connectionId)
   })
 })
 

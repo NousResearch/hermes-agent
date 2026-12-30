@@ -294,7 +294,7 @@ def _swap_staged_desktop_app(
     """Promote a VERIFIED staged pack over ``release/`` by two renames (live → ``.previous``, staged →
     live); a failure between them rolls back. Returns the live exe or None (live app kept). Never raises.
     ``held_by`` collects the named programs that blocked the swap (Windows cwd holders).
-    ``deferred``: a pack that waited for the app to quit; it is kept when it could not be installed."""
+    ``deferred``: a pack that waited for the app to quit. Kept if not installed; never stops a reopened app."""
     from hermes_cli.desktop_release_holders import take_consent
     from hermes_cli.update_receipt import _launcher_correlation_id
     release_dir = desktop_dir / "release"
@@ -317,11 +317,14 @@ def _swap_staged_desktop_app(
             # wait for it — only the update hand-offs do). Either way a renderer alive
             # past the rename below keeps fetching its old hashed chunks from disk and
             # dies on the next lazy import, so stop it on every platform (#109643).
-            stopped = _stop_desktop_processes_locking_build(desktop_dir, also_posix=True)
-            if stopped:
+            if deferred:
+                parked_update.refuse_running_desktop(desktop_dir)
+            elif stopped := _stop_desktop_processes_locking_build(desktop_dir, also_posix=True):
                 logger.info("stopped desktop processes before staged app promotion: %s", stopped)
             _move_live_app_aside(live_root, previous, held_by, consent)
         try:
+            if deferred:  # again: nothing can start from the moved app, so this look is final
+                parked_update.refuse_running_desktop(desktop_dir)
             _rename_riding_out_file_lock(staged_root, live_root)
         except OSError:
             if moved_aside:

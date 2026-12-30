@@ -158,3 +158,27 @@ def test_waiter_stops_after_one_failed_install(desktop_dir, parked_under_running
     assert desktop_parked_update._wait(desktop_dir) == 1
     assert tries.read_text(encoding="utf-8") == "x"
     assert desktop_parked_update.is_parked(desktop_dir)
+
+
+# Opened after the installer's own check, and after the check inside the swap.
+@pytest.mark.parametrize("step", ["_swap_staged_desktop_app", "_move_live_app_aside"])
+def test_app_reopened_just_before_the_swap_survives(desktop_dir, parked_under_running_desktop, monkeypatch, step):
+    _quit(parked_under_running_desktop)
+    reopened = []
+    real = getattr(main_desktop, step)
+
+    def reopen_first(*args, **kwargs):
+        reopened.append(_open_app(desktop_dir))
+        return real(*args, **kwargs)
+
+    try:
+        with monkeypatch.context() as racing:
+            racing.setattr(main_desktop, step, reopen_first)
+            assert desktop_parked_update._install_after_quit(desktop_dir) == desktop_parked_update._RETRY
+        assert reopened[0].poll() is None, "the installer stopped the reopened Desktop"
+        assert _installed(desktop_dir) == "OLD"
+    finally:
+        for app in reopened:
+            _quit(app)
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 0
+    assert _installed(desktop_dir) == "NEW"

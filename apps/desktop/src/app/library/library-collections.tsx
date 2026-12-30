@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { memo, useEffect, useState } from 'react'
 
 import { CopyButton } from '@/components/ui/copy-button'
@@ -9,10 +10,12 @@ import { fmtDayTime } from '@/lib/time'
 
 import { type ArtifactFilter, type ArtifactRecord, paginationItems } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
+import { $widthClass } from '../redesign/breakpoints'
 import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
+import { LibraryRowMenu } from './library-row-menu'
 import { ShowItemInFolder } from './show-item-in-folder'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
@@ -143,12 +146,21 @@ interface ItemTableProps {
 interface ItemTableRowProps {
   item: ArtifactRecord
   chat: IndexedChat | undefined
+  /** Below 640 the location column is hidden: a menu column carries its actions. */
+  compact: boolean
   copyPathLabel: string
   onOpen: (item: ArtifactRecord) => void
   onOpenChat: (item: ArtifactRecord) => void
 }
 
-const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onOpen, onOpenChat }: ItemTableRowProps) {
+const ItemTableRow = memo(function ItemTableRow({
+  chat,
+  compact,
+  copyPathLabel,
+  item,
+  onOpen,
+  onOpenChat
+}: ItemTableRowProps) {
   const link = item.kind === 'link'
 
   return (
@@ -195,12 +207,18 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
           <span className="library-chat-date">{formatItemTime(item.timestamp)}</span>
         </button>
       </td>
+      {compact && (
+        <td className="library-col-menu">
+          <LibraryRowMenu chat={chat} item={item} onOpenChat={onOpenChat} />
+        </td>
+      )}
     </tr>
   )
 })
 
 export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTableProps) {
   const copy = useLibraryCopy()
+  const compact = useStore($widthClass) === 'compact'
 
   return (
     <PageCard className="library-table-card">
@@ -211,12 +229,18 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
             <th className="library-col-name">{copy.columns.name}</th>
             <th className="library-col-location">{locationHeader(filter, copy)}</th>
             <th className="library-col-chat">{copy.columns.chat}</th>
+            {compact && (
+              <th className="library-col-menu">
+                <span className="sr-only">{copy.columns.actions}</span>
+              </th>
+            )}
           </tr>
         </thead>
         <tbody>
           {items.map(item => (
             <ItemTableRow
               chat={chatOfItem(chats, item)}
+              compact={compact}
               copyPathLabel={copy.copyPath}
               item={item}
               key={item.id}

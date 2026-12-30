@@ -524,7 +524,8 @@ import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } fr
 import {
   dispatchConnectionScopedProfileRename,
   prepareProfileRenameLifecycle,
-  profileRenameFromRequest
+  profileRenameFromRequest,
+  sendProfileRename
 } from './profile-rename-routing'
 import {
   applyRemoteProfileSessionOutcomes,
@@ -10417,6 +10418,7 @@ function prepareProfileRenameRequest(request) {
   return prepareProfileRenameLifecycle(request, {
     isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
     primaryProfileKey,
+    profileExists: profile => directoryExists(path.join(HERMES_HOME, 'profiles', profile)),
     reconnectPrimaryWindow: sendConnectionApplied,
     restartPrimaryBackend: () => startHermes().then(() => undefined),
     teardownPoolBackendAndWait,
@@ -14656,10 +14658,8 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     ? profileRename.routeProfile
     : resolveRouteProfile(tornDownProfile, apiRoute.backendProfile)
 
-  let response
-  let connection
-
-  try {
+  // A failed rename PATCH must not strand the app on the temporary primary: the old agent comes back.
+  const { connection, response } = await sendProfileRename(profileRename, () => {
     const timeoutMs = resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
     // Main's shared transport for every descriptor: configured headers, a native
@@ -14668,7 +14668,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
     // The redial reuses the original request's method/path: without them an
     // unscopable mutation's retry resolves the shared primary and writes in the
     // wrong profile (B2-15).
-    const sent = await sendProfileApiRequest({
+    return sendProfileApiRequest({
       body: request?.body,
       ensure: (targetProfile, ensureOpts) => ensureBackend(targetProfile, ensureOpts),
       fetch: (current, reqPath, fetchOpts) => {
@@ -14684,22 +14684,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
       timeoutMs,
       upload: request?.upload
     })
-
-    connection = sent.connection
-    response = sent.response
-  } catch (error) {
-    // A failed rename PATCH must not strand the app on the temporary primary:
-    // restore the original active profile and restart its backend.
-    if (profileRename) {
-      try {
-        await profileRename.rollback()
-      } catch (rollbackError) {
-        rememberLog(`Failed to restore primary profile after rename error: ${String(rollbackError)}`)
-      }
-    }
-
-    throw error
-  }
+  }, error => rememberLog(`Failed to restore primary profile after rename error: ${String(error)}`))
 
   try {
     desktopProfilePreferences.afterProfileRequest(null, request, response, connection.mode)
@@ -14739,9 +14724,18 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
         afterResponse: ({ connection, response }) =>
           desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode),
         connectionKind: connectionId => registryConnectionKind(connectionId),
-        dispatch: (routeProfile: null, scope: { thisDeviceOnly: boolean }) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile, mutatingProfile, scope),
+        dispatch: (routeProfile: 'default' | null, scope: { thisDeviceOnly: boolean }) => fetchRegistryApiRequest(request, registryConnectionId, routeProfile, mutatingProfile, scope),
         isValidProfileName: profile => PROFILE_NAME_RE.test(profile),
         logRollbackError: error => rememberLog(`Failed to restore primary profile after rename error: ${error}`),
+        isRemotePrimary: async (id, profile) => {
+          const descriptor = primaryProfilePin.booted === profile ? await backendConnectionState.getPromise()?.catch(() => null) : null
+
+          return Boolean(descriptor) && registrySourceOwnsPrimaryBackend(readAvailableConnections(), id, descriptor)
+        },
+        followRemotePrimary: (id, profile) => {
+          desktopProfilePreferences.rememberConnectionProfile(id, profile)
+          setActiveGatewayProfile(primaryProfilePin.pin(profile))
+        },
         prepareLocal: prepareProfileRenameRequest,
         teardownConnection: teardownConnectionScopedProfileBackend
       })

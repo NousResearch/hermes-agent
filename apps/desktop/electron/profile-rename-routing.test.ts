@@ -24,6 +24,7 @@ function lifecycleDeps(events: string[]): ProfileRenameLifecycleDeps {
   return {
     isValidProfileName: profile => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile),
     primaryProfileKey: () => 'primary-profile',
+    profileExists: profile => profile === 'primary-profile',
     reconnectPrimaryWindow: () => events.push('reconnect-primary-window'),
     restartPrimaryBackend: async () => {
       events.push('restart-primary-backend')
@@ -184,12 +185,15 @@ function registryRenameHarness(primaryProfile: string) {
 
       return { name: 'analyst' }
     },
+    followRemotePrimary: (connectionId, profile) => events.push(`follow:${connectionId}::${profile}`),
+    isRemotePrimary: async () => false,
     isValidProfileName: profile => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile),
     logRollbackError: error => events.push(`rollback-error:${String(error)}`),
     prepareLocal: localRequest =>
       prepareProfileRenameLifecycle(localRequest, {
         isValidProfileName: deps.isValidProfileName,
         primaryProfileKey: () => active,
+        profileExists: profile => existsSync(home(profile)),
         reconnectPrimaryWindow: () => events.push('reconnect'),
         restartPrimaryBackend: async () => {
           events.push(`restart:${active}`)
@@ -283,6 +287,26 @@ test('a failed registry-scoped PATCH restores the primary and releases the gate'
   }
 })
 
+test.each(['worker', 'default'])('a rename done on disk whose answer is lost is a rename (primary: %s)', async primary => {
+  const h = registryRenameHarness(primary)
+  const send = h.deps.dispatch
+
+  h.deps.dispatch = async (routeProfile, scope) => {
+    await send(routeProfile, scope)
+    throw new Error('Request timed out')
+  }
+
+  try {
+    const result = await dispatchConnectionScopedProfileRename(registryRename, h.deps)
+    assert.deepEqual(result, { connection: { mode: 'local' }, response: { name: 'analyst', ok: true, path: '' } })
+    assert.equal(h.active(), primary === 'worker' ? 'analyst' : 'default')
+    assert.equal(h.events.includes('active:worker') || h.events.includes('restart:worker'), false)
+    assert.equal(existsSync(h.home('worker')), false)
+  } finally {
+    h.cleanup()
+  }
+})
+
 test('a post-response failure never rolls back a rename the backend already made', async () => {
   const h = registryRenameHarness('worker')
   const failure = new Error('preference write failed')
@@ -316,7 +340,7 @@ test.each(['ssh', 'remote', 'cloud'])('%s rename stops only its connection scope
   }
 
   h.deps.dispatch = async (routeProfile, { thisDeviceOnly }) => {
-    assert.equal(routeProfile, null)
+    assert.equal(routeProfile, 'default', 'a null profile means the primary, which can be the agent being renamed')
     assert.equal(thisDeviceOnly, false)
     assert.equal(h.gate.blocks('worker'), true)
 

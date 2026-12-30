@@ -156,6 +156,32 @@ describe('migrateTilesForProfile', () => {
     })
   })
 
+  it.each(['studio', 'local'])('a rename on %s moves what this window remembers for that agent only', async machine => {
+    const { $connection, getRememberedSessionId, setConnection, setRememberedSessionId } = await import('@/store/session')
+    const { getLastFocusedChat, setLastFocusedChat } = await import('@/store/last-focused-chat')
+    const { migrateRemoteAgentTabs, migrateTilesForProfile } = await import('@/store/session-states')
+
+    const studio = (profile: string) =>
+      ({ baseUrl: 'https://studio.example', connectionId: 'studio', mode: 'remote', profile }) as NonNullable<
+        ReturnType<typeof $connection.get>
+      >
+
+    setConnection(studio('nora'))
+    setRememberedSessionId('chat', 'nora')
+    setLastFocusedChat('chat', { connection_id: 'studio', id: 'chat', profile: 'nora' })
+
+    if (machine === 'local') {
+      await migrateTilesForProfile('nora', 'nadia')
+    } else {
+      migrateRemoteAgentTabs({ connectionId: machine, from: 'nora', to: 'nadia' })
+      setConnection(studio('nadia'))
+    }
+
+    const profile = machine === 'local' ? 'nora' : 'nadia'
+    expect(getRememberedSessionId(profile)).toBe('chat')
+    expect(getLastFocusedChat()).toEqual({ id: 'chat', owner: { connectionId: 'studio', profile } })
+  })
+
   it.each(['rename', 'delete'] as const)('%s keeps frame journals scoped and revokes the old profile', async operation => {
     // Fresh module instances are intentional: these tests exercise persisted profile ownership.
     const metrics = await import('@/store/desktop-metrics')

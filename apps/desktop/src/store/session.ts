@@ -68,7 +68,7 @@ function composerSelectionKey(base: string): string | null {
 const LAST_SESSION_KEY = 'hermes.desktop.lastSessionId'
 const LAST_ROUTE_KEY = 'hermes.desktop.lastRoute'
 
-function profileNavigationKey(base: string, profile: string): string {
+function profileNavigationKey(base: string, profile: string, scope = activeConnectionScopeSuffix()): string {
   const key = profile.trim() || 'default'
 
   // Also carries the CONNECTION scope: the same profile name on a different
@@ -76,7 +76,7 @@ function profileNavigationKey(base: string, profile: string): string {
   // different gateways share this localStorage area — restoring one
   // gateway's remembered session under another navigates to a session that
   // backend has never seen (#77318).
-  return `${base}.profile.${encodeURIComponent(key)}${activeConnectionScopeSuffix()}`
+  return `${base}.profile.${encodeURIComponent(key)}${scope}`
 }
 
 // Discard legacy global keys once per tick. A module-level flag avoids
@@ -132,15 +132,21 @@ export function setRememberedSessionId(id: null | string, profile: string): void
 /** A renamed profile keeps its sessions, so the remembered session / route and
  *  every owner hint pointing at the old name move to the new one instead of
  *  routing the next open at a backend that no longer exists (#111868). */
-export function migrateRememberedNavigationForProfile(oldProfile: string, newProfile: string): void {
+export function migrateRememberedNavigationForProfile(
+  oldProfile: string,
+  newProfile: string,
+  // This device; another machine's keys end in a scope naming the machine and its agent.
+  scope = '',
+  newScope = scope
+): void {
   discardLegacyRememberedNavigation()
 
   for (const base of [LAST_SESSION_KEY, LAST_ROUTE_KEY]) {
-    const value = storedString(profileNavigationKey(base, oldProfile))
+    const value = storedString(profileNavigationKey(base, oldProfile, scope))
 
     if (value !== null) {
-      persistString(profileNavigationKey(base, newProfile), value)
-      persistString(profileNavigationKey(base, oldProfile), null)
+      persistString(profileNavigationKey(base, newProfile, newScope), value)
+      persistString(profileNavigationKey(base, oldProfile, scope), null)
     }
   }
 }

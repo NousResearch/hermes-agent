@@ -580,7 +580,8 @@ class PairingStore:
         home = self._home or get_hermes_home()
         try:
             with use_cron_store(home):
-                for job in list_jobs():
+                # Paused ones too: the scheduler lifts its own pause later, but only while that pause is unchanged.
+                for job in list_jobs(include_paused=True):
                     origin = job.get("origin")
                     if (not isinstance(origin, dict)  # older jobs can hold a plain provenance string
                             or str(origin.get("platform") or "").lower() != platform.lower()

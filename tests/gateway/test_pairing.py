@@ -541,7 +541,7 @@ class TestRevoke:
 
     def test_revoke_pauses_only_the_revoked_users_cron_jobs(self, tmp_path):
         """A revoked user's chat-scheduled jobs would otherwise keep running and delivering to them."""
-        from cron.jobs import create_job, list_jobs, use_cron_store
+        from cron.jobs import create_job, list_jobs, pause_job, use_cron_store
         from gateway.run import _command_origin_for_source
 
         home = tmp_path / "home"
@@ -550,12 +550,13 @@ class TestRevoke:
             store = PairingStore()
             store.approve_code("telegram", store.generate_code("telegram", "555", "Mallory"))
             create_job(prompt="digest", schedule="every 1h", name="legacy", origin="combined-digest")
-            for name, uid in (("mallory", "555"), ("owner", "999")):
+            for name, uid in (("mallory", "555"), ("held", "555"), ("owner", "999")):
                 source = SimpleNamespace(platform="telegram", chat_id=uid, user_id=uid)  # /blueprint, /suggestions
                 create_job(prompt="digest", schedule="every 1h", name=name, origin=_command_origin_for_source(source))
+            pause_job("held", reason="lost contact with its run")  # a pause the scheduler can lift by itself
             assert store.revoke("telegram", "555") is True
             states = {j["name"]: (j["enabled"], j.get("paused_reason")) for j in list_jobs(include_disabled=True)}
-        assert states["mallory"] == (False, "creator's telegram access was revoked")
+        assert states["mallory"] == states["held"] == (False, "creator's telegram access was revoked")
         assert states["owner"] == (True, None)
 
     def test_revoke_succeeds_when_the_cron_jobs_file_is_corrupt(self, tmp_path, caplog):

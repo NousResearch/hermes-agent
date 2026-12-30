@@ -67,7 +67,10 @@ def render(pptx_path, out_dir, prefix, dpi):
                 raise SystemExit(f"{os.path.basename(splitter)} failed: "
                                  f"{proc.stderr}")
 
-            images = sorted(glob.glob(staged_prefix + "-*.png"))
+            images = sorted(
+                os.path.join(staged, name)
+                for name in glob.glob("slide-*.png", root_dir=staged)
+            )
             if not images:
                 raise SystemExit(f"{os.path.basename(splitter)} produced no slide images")
             files = []

@@ -52,6 +52,16 @@ class PowerPointRenderTests(TestCase):
         self.assertEqual([Path(path).read_bytes() for path in old["files"][2:]], [b"old"] * 2)
         self.assertEqual(unrelated.read_bytes(), b"unrelated")
 
+    def test_render_into_directory_with_glob_metacharacters(self):
+        self.out_dir = self.out_dir / "report [v2]"
+        self.configure_splitter([(b"current",)])
+
+        result = self.renderer.render("deck.pptx", str(self.out_dir), "slide", 100)
+
+        expected = self.out_dir / "slide-1.png"
+        self.assertEqual(result, {"rendered": True, "files": [str(expected)]})
+        self.assertEqual(expected.read_bytes(), b"current")
+
     def test_successful_splitter_with_no_images_is_an_error(self):
         self.configure_splitter([()])
         self.out_dir.mkdir()

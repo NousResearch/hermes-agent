@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { en } from '@/i18n/en'
 import { previewDraft, prunePreviewDrafts } from '@/store/preview-edit'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { LocalFilePreview } from './preview-file'
 
@@ -36,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   prunePreviewDrafts(new Set())
+  $shellChoice.set(null)
   vi.unstubAllGlobals()
   Reflect.deleteProperty(Range.prototype, 'getClientRects')
 })
@@ -82,6 +84,19 @@ it('asks before Escape or Cancel drops typed text, and keeps the editor unless D
   cleanup()
   escape((await editing('')).contentDOM)
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it.each([true, false])('opens the question on Cancel, where Enter never discards (redesign %s)', async redesign => {
+  act(() => $shellChoice.set(redesign))
+  const view = await editing('typed ')
+  escape(view.contentDOM)
+  const cancel = within(await question()).getByRole('button', { name: en.common.cancel })
+  await waitFor(() => expect(cancel.matches(':focus')).toBe(true))
+
+  // The dialog's own key handler must leave Enter to the focused button.
+  expect(fireEvent.keyDown(cancel, { key: 'Enter' })).toBe(true)
+  expect(view.dom.isConnected).toBe(true)
+  expect(view.state.doc.toString()).toBe('typed on disk')
 })
 
 it.each(['saved', 'failed'])('waits for a running save before Escape leaves (write %s)', async result => {

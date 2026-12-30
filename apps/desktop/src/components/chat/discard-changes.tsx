@@ -26,6 +26,7 @@ export function DiscardChangesDialog({ label, onClose, onDiscard, open }: Discar
       onClose={onClose}
       onConfirm={onDiscard}
       open={open}
+      safeDefault
       title={t.previewDraft.discardTitle}
     />
   )

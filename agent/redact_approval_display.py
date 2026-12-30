@@ -355,10 +355,59 @@ def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int
     return shown
 
 
+_EMPTY_ASSIGNMENT_GATE_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*=\s")
+_ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*)=(.*)", re.DOTALL)
+_SHELL_TOKEN_RE = re.compile(
+    r"(?P<comment>(?<![^\s;|&()`])#[^\n]*)|(?P<heredoc><<)|(?P<end>[;|&()`\n])|(?P<blank>[ \t\r]+|\\\n)"
+    r"|(?P<word>(?:\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"|<(?!<)|[^\s;|&()`'\"\\<])+)", re.DOTALL)
+_NEXT_WORD_RE = re.compile(r"\s*(\S*)")
+_CPP_COMPILER_RE = re.compile(
+    r"(?:(?:~|\.{1,2})?/(?:.*/)?)?(?:[a-z0-9_]+(?:-[a-z0-9_]+)+-)?(?:g|c|clang)\+\+(?:-\d+)?", re.DOTALL)
+_PATH_START_RE = re.compile(r"(?:~|\.{1,2})/|/[^/]+/")
+_BEFORE_A_COMMAND = frozenset({"env", "sudo", "time", "nohup", "exec", "command", "if", "then", "else", "elif",
+                               "while", "until", "do", "{", "!"})
+
+
+def _is_secret_word(word: str, looks_like_key: Callable[[str], bool]) -> bool:
+    if assignment := _ASSIGNMENT_RE.match(word):
+        return looks_like_key(assignment.group(1))
+    word = word.lstrip("#").strip("'\"")
+    parts = word.split("/")
+    symbols = "!#^&" + ("" if _CPP_COMPILER_RE.fullmatch(word) else "+") + ("" if _PATH_START_RE.match(word) else "*?")
+    return any(symbol in word for symbol in symbols) or any(
+        looks_like_key(max(re.split(r"[-_.]", part), key=len))
+        or re.fullmatch(r"[A-Fa-f0-9]{16,}", re.sub(r"[-_.]", "", part)) is not None for part in parts)
+
+
+def write_out_empty_variables(command: str, looks_like_key: Callable[[str], bool]) -> str:
+    if not _EMPTY_ASSIGNMENT_GATE_RE.search(command):
+        return command
+    empty_ends: list[int] = []
+    starts_command, empty_end, pos = True, 0, 0
+    while (token := _SHELL_TOKEN_RE.match(command, pos)) and token.lastgroup != "heredoc":
+        text, pos = token.group(), token.end()
+        if token.lastgroup == "end":
+            following = _NEXT_WORD_RE.match(command, pos) if empty_end and text == "\n" else None
+            if following and not _is_secret_word(following.group(1), looks_like_key):
+                empty_ends.append(empty_end)
+            before = command[pos - 2:pos - 1]
+            subshell = text == "(" and (before in ("$", "<", ">") or starts_command and before in ("", *" \t\n;|&("))
+            starts_command, empty_end = subshell or text in ";|&\n", 0
+        elif token.lastgroup == "comment":
+            empty_end = 0 if _is_secret_word(text.split()[0], looks_like_key) else empty_end
+        elif token.lastgroup == "word":
+            if empty_end and starts_command and not _is_secret_word(text, looks_like_key):
+                empty_ends.append(empty_end)
+            assignment = _ASSIGNMENT_RE.fullmatch(text)
+            empty_end = pos if assignment and not assignment.group(2) else 0
+            starts_command = starts_command and bool(assignment or text in _BEFORE_A_COMMAND or text.startswith("-"))
+    return "''".join(command[a:b] for a, b in zip([0, *empty_ends], [*empty_ends, len(command)], strict=True))
+
+
 def redact_approval_display(text: str | None, *, force: bool = False, prose: bool = False, is_command: bool = False) -> str:
     """Secret redaction plus :func:`sanitize_command_for_display`, for every approval surface. Only a shell
     command (*is_command*, or tagged :class:`ShellCommand`) is read as shell, and it is masked once."""
-    from agent.redact import _redact_enabled, _redact_exact_values, redact_sensitive_text
+    from agent.redact import _looks_like_opaque_credential, _redact_enabled, _redact_exact_values, redact_sensitive_text
     if isinstance(text, ShellCommand) and text.masked:
         if not force or text.source is None:
             return ShellCommand(_redact_exact_values(text), masked=True, source=text.source)
@@ -368,6 +417,7 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
     if not (is_command or isinstance(text, ShellCommand)):
         return sanitize_command_for_display(redact_sensitive_text(str(text or ""), force=force), prose=prose)
     source, masked = str(text or ""), force or _redact_enabled()
-    shown = redact_shell_text(source, lambda t: redact_sensitive_text(t, force=force))
+    written_out = write_out_empty_variables(_redact_exact_values(source), _looks_like_opaque_credential)
+    shown = redact_shell_text(written_out, lambda t: redact_sensitive_text(t, force=force))
     return ShellCommand(sanitize_command_for_display(shown, prose=prose), masked=masked,
                         source=source if masked and not force else None)

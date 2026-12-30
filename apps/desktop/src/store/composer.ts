@@ -573,7 +573,8 @@ export function stashSessionDraft(scope: string | null | undefined, text: string
 
   draftsBySession.delete(key)
 
-  if (text.trim() || attachments.length > 0) {
+  // Typed line breaks alone are kept too (an emptied editor reads as '').
+  if (/[\S\n]/.test(text) || attachments.length > 0) {
     draftsBySession.set(key, cloneDraft({ attachments, text }))
   } else if (isFreshDraftScope(key)) {
     // The fresh draft was sent or emptied — a restore notice has nothing left

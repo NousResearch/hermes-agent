@@ -122,10 +122,18 @@ def test_the_kept_ends_of_a_long_password_do_not_cut_an_escape():
 
 
 @pytest.mark.parametrize("text", [
+    f"mysql -h $(cat /run/dbhost) -u root -p{S} db",
+    f"mysql -u $(whoami) -p{S} db",
+    f"mysql --host=$(hostname) -p{S} db",
+    f"mysql -h `cat /run/dbhost` -p{S} db",
+    f'mysql -u root -e "SELECT 1\nFROM t" -p{S} db',
+    f"mysql --user=x 2>/dev/null -p{S} db",
+    f"sshpass -P $(cat /tmp/p) -p {S} ssh host",
+    f"sshpass -P 'two\nlines' -p {S} ssh host",
     f"echo 'two\nlines'; echo 'x\nmysql -u root -p'){S}' db",
     f"the users' tool: mysql -u root -p'){S}' db",
 ])
-def test_a_password_after_other_quotes_is_masked(text):
+def test_a_password_after_other_quotes_a_substitution_or_a_redirect_is_masked(text):
     for out in _surfaces(text):
         assert S not in out, out
 
@@ -228,6 +236,10 @@ def test_an_all_digit_sshpass_password_is_masked():
     '["mysql", "-uroot", "-p" + password, "db"]',
     """["mysql", "-uroot", "-p'%s'" % pw, "db"]""",
     "mysql -u root -p'\", \"note\": \"it's\"}",
+    "find / -name mysql -uid 0 -print",
+    "find /var -name mysqldump -used 1 -path '*bin*'",
+    "grep -r mysql -h -pattern",
+    "ls -la mysql -h -print",
     'mysql -u root "-p mydb"',
     "Run 'cd /srv;\nmysql -u root -p' on the users' server.",
 ])
@@ -293,7 +305,7 @@ def test_prose_inside_json_inside_json_stays():
 def test_a_line_full_of_client_names_is_scanned_in_linear_time():
     start = time.perf_counter()
     for unit in ("mysql ", "mysql -u a ", '"mysql -p", ', "'sshpass -p ' ", "sshpass -v ", "mysql -p'a ", "mysql -p'a\\n", "\\n",
-                 "mysql -u a -p',a ", 'mysql -u a "-pa ', "'sshpass -p ', "):
+                 "mysql -u a -p',a ", 'mysql -u a "-pa ', "mysql -h $(a ", "mysql -u a <", "'sshpass -p ', "):
         redact_sensitive_text("mysql -p'" + unit * 10_000 + "-p x", force=True)
     redact_sensitive_text(f"sshpass -p{S} " + "\\" * 100_000, force=True)
     redact_sensitive_text("mysql -u root -p" + "\\" * 100_000 + "n", force=True)

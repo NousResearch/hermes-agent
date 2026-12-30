@@ -11,10 +11,15 @@ from collections.abc import Callable, Iterator
 
 _GAP = r"(?:[ \t\"',]|\\\r?\n|\\{3,}+n|\\++[\"'])++"  # between two words, also in JSON or in an argument list
 _CHAR = r"[^\s\"',;|&<>()`\\]"
-_QUOTED = r"\\*+(?:\"(?![\s,]|-p)[^\"\n]{0,300}+\"|'(?![\s,]|-p)[^'\n]{0,300}+')"
-_OPTION = (rf"-(?!p){_CHAR}*+{_QUOTED}?+"  # ``-uroot``, ``--user="a b"``
-           rf"(?:[ \t]++{_QUOTED}|{_GAP}(?!-){_CHAR}++)?+{_GAP}")  # ``-u root``
-_LOGIN = r"(?:-(?!user\b)[uhPS]|--(?:user|host|port|socket))"  # ``-user`` is an option of ``find``
+_CMD_SUB = r"(?:\$\([^()\n]{1,300}+\)|`[^`\n]{1,300}+`)"
+_QUOTED = r"\\*+(?:\"(?![\s,]|-p)[^\"]{0,300}+\"|'(?![\s,]|-p)[^']{0,300}+')"  # ``-uroot "-p…"``: the flag, not a value
+_ARG = rf"(?:{_CMD_SUB}|{_CHAR})++"
+_FLAG = r"-(?!p)(?:(?!\$\()[^\s\"',;|&<>()`\\])*+"
+_OPTION = (rf"(?:{_FLAG}(?:{_CMD_SUB}|{_QUOTED})?+"  # ``-uroot``, ``--user="a b"``, ``--host=$(hostname)``
+           rf"(?:[ \t]++(?:{_QUOTED}|{_CMD_SUB})|{_GAP}(?!-|\d*[<>]){_ARG})?+"  # ``-u root``, ``-h $(cat host)``
+           rf"|\d*[<>]{{1,2}}&?{_CHAR}++){_GAP}")  # ``2>/dev/null`` between options
+# ``-user``, ``-uid`` and ``-used`` are options of ``find``
+_LOGIN = r"(?:-(?!u(?:ser|id|sed)\b)[uhPS]|--(?:user|host|port|socket))"
 _QUOTE_RE = re.compile(r"\n|(?<!\\)(\\*+)([\"'])")
 # One shell word, or a quoted value that was cut. It ends before a quote, also an escaped one, and before a line break
 # spelled ``\n``.
@@ -26,11 +31,12 @@ _MYSQL_RE = re.compile(  # ``journalctl -u mysql`` names a unit
 )
 _SSHPASS_RE = re.compile(
     rf"(?:(?<![\w.-])|(?<=\\[nrt]))sshpass(?P<item>\\*[\"'])?{_GAP}(?:-v{_GAP})*+"
-    rf"(?:-P[ \t]*+(?:{_QUOTED}|{_CHAR}++){_GAP})?+(?P<flag>-p)"
+    rf"(?:-P[ \t]*+(?:{_QUOTED}|{_ARG}){_GAP})?+(?P<flag>-p)"
     # The next item of an argument list, when it is a string: ``["sshpass", "-p", password]`` holds no password.
     rf"(?(item)\\*[\"']\s*,\s*(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
 )
-_LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}")
+# With a value: ``ls mysql -h -print`` is no login
+_LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}(?:=?\\*[\"']?[^\s\"',\\=]|{_GAP}[^\s-])")
 # ``docker run mysql -p3306:3306``, ``nmap -p3306,33060``, ``kubectl logs mysql -p=true``
 _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
                       r"|(?:[\d.]+:|\[[\da-f:]+\]:)?\d+(?:-\d+)?:\d+(?:-\d+)?(?:/(?:tcp|udp))?")

@@ -843,9 +843,10 @@ The kanban board has two ways to handle a task you drop into the Triage column:
 
 **Auto (default)** — `kanban.auto_decompose: true`. The gateway-embedded dispatcher runs the **decomposer** on each tick, capped by `kanban.auto_decompose_per_tick` (default 3 tasks per tick) so a bulk-load of triage tasks doesn't burst-spend the auxiliary LLM. The decomposer uses the built-in decomposition prompt plus the `auxiliary.kanban_decomposer` model path, reads your installed agents + their descriptions, and asks the LLM to produce a JSON task graph: which tasks to spawn, who they go to, and which depend on which. The original triage task becomes the parent of every leaf in the graph, so it stays alive until the whole graph completes - and then promotes back to `ready` so its assignee (`kanban.orchestrator_profile`, else the assignee the task already had, else the active default agent) can judge completion and add more tasks if the work isn't done. This is the "drop a one-liner, walk away" flow.
 
-If `hermes pause` is still active when the model call returns, the gateway discards the reply and
-leaves the card in Triage without recording a failure. After `hermes resume`, the next eligible tick
-reads the card again and requests a fresh proposal. Running workers finish normally.
+The gateway discards a proposal if `hermes pause` is still active when the model replies, or if
+the card's title, body or assignee changed while it was waiting. This protects edits even if you
+already ran `hermes resume`. The card stays in Triage without a failure delay, and the next
+eligible tick requests a fresh proposal. Running workers finish normally.
 
 If automatic decomposition fails (the model is unreachable, or its reply is unusable), the card stays in Triage
 and the dispatcher waits before trying it again: 5 minutes, doubling up to one hour, even across a gateway

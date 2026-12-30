@@ -4,19 +4,30 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_triage.hold import is_loop_parked, release_loop_park
 
 
+class ProposalInput(NamedTuple):
+    """Card fields that determine the prompt and routing for automatic decomposition."""
+
+    title: str
+    body: Optional[str]
+    assignee: Optional[str]
+
+    def matches(self, row: sqlite3.Row) -> bool:
+        return self == (row["title"], row["body"], row["assignee"])
+
+
 def specify_triage_task(
     conn: sqlite3.Connection, task_id: str, *, title: Optional[str] = None,
     body: Optional[str] = None, assignee: Optional[str] = None, author: Optional[str] = None,
-    allow_loop_parked: bool = False,
+    allow_loop_parked: bool = False, expected: Optional[ProposalInput] = None,
 ) -> bool:
     """Update title/body/assignee (when given) and move ``triage -> todo`` in one
-    txn; False when not in triage. Lands in ``todo`` (not ``ready``) so parent
+    txn; False when no longer in triage or the proposal is stale. Lands in ``todo`` (not ``ready``) so parent
     gating still applies; the audit comment is written only when a field changed.
     A held card is refused unless ``allow_loop_parked``: the caller acts for a person who named it.
     """
@@ -29,6 +40,8 @@ def specify_triage_task(
             (task_id,),
         ).fetchone()
         if existing is None or (not allow_loop_parked and is_loop_parked(conn, task_id)):
+            return False
+        if expected is not None and not expected.matches(existing):
             return False
         sets: list[str] = ["status = 'todo'"]
         params: list[Any] = []

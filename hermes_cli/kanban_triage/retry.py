@@ -8,11 +8,15 @@ does not reset it. The card stays in triage and recovers by itself once the caus
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Optional
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_triage.promote import ProposalInput
+
+logger = logging.getLogger(__name__)
 
 FAILED_EVENT = "auto_decompose_failed"
 BACKOFF_BASE_SECONDS = 300
@@ -44,12 +48,19 @@ def without_deferred(task_ids: list[str]) -> list[str]:
     return due
 
 
-def record_failure(task_id: str, reason: str, *, retry: bool = True) -> Optional[dict]:
+def record_failure(task_id: str, reason: str, *, retry: bool = True,
+                   expected: Optional[ProposalInput] = None) -> Optional[dict]:
     """Store one failed attempt; ``retry=False`` waits for the card to change instead of for a time.
-    None when nothing is to be recorded: the card left triage, is held, or was refused a graph it does not
+    Record nothing if the card changed, left triage, is held, or was refused a graph it does not
     own because it had left triage for a moment."""
     with kbc.connect_closing() as conn, kb.write_txn(conn):
-        if kb._task_status(conn, task_id) != "triage" or kb.is_loop_parked(conn, task_id):
+        row = conn.execute(
+            "SELECT title, body, assignee FROM tasks WHERE id = ? AND status = 'triage'", (task_id,),
+        ).fetchone()
+        if row is None or kb.is_loop_parked(conn, task_id):
+            return None
+        if expected is not None and not expected.matches(row):
+            logger.info("kanban auto-decompose: discarded result for %s after a card edit", task_id)
             return None
         if not retry and not conn.execute(
             "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'decomposed' LIMIT 1", (task_id,),

@@ -395,7 +395,7 @@ class _KanbanDispatcher:
             return 0
         if not outcome.ok:
             if not outcome.paused:
-                _defer_failed_card(slug, tid, outcome.reason, retry=not outcome.has_graph)
+                _defer_failed_card(slug, tid, outcome.reason, retry=not outcome.has_graph, expected=outcome.source)
             return 0
         if outcome.fanout and outcome.child_ids:
             logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
@@ -404,15 +404,15 @@ class _KanbanDispatcher:
         return 1
 
 
-def _defer_failed_card(slug: str, tid: str, reason: str, *, retry: bool = True) -> None:
+def _defer_failed_card(slug: str, tid: str, reason: str, *, retry: bool = True, expected=None) -> None:
     """Record the failure on the card and say when it is tried again."""
     from hermes_cli.kanban_triage import retry as _retry
     try:
-        failure = _retry.record_failure(tid, reason, retry=retry)
+        failure = _retry.record_failure(tid, reason, retry=retry, expected=expected)
     except sqlite3.Error:
         logger.exception("kanban auto-decompose [%s]: could not record the failure of %s", slug, tid)
         return
-    if failure is None:  # left triage meanwhile
+    if failure is None:  # edited or left triage meanwhile
         return
     wait = f"next try in {int(failure['retry_at'] - time.time())}s" if retry else "waiting for the card to change"
     logger.warning("kanban auto-decompose [%s]: %s failed (attempt %d): %s; %s",

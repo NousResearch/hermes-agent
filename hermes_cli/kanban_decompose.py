@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from hermes_cli import kanban_db as kb
@@ -27,7 +27,7 @@ from hermes_cli.kanban_db_graph import decompose_triage_task
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import profiles as profiles_mod
 from hermes_cli.kanban_triage.hold import list_automatic_triage_ids
-from hermes_cli.kanban_triage.promote import specify_triage_task
+from hermes_cli.kanban_triage.promote import ProposalInput, specify_triage_task
 from hermes_cli.kanban_specify import (
     _call_aux, _extract_json_blob, _load_triage_task, _task_prompt_fields, _title_body,
 )
@@ -123,6 +123,8 @@ class DecomposeOutcome:
     new_title: Optional[str] = None
     has_graph: bool = False  # refused: this root already owns a child graph, so another graph cannot help
     paused: bool = False  # discarded by the dispatcher, eligible again on resume
+    # A failure belongs to the input the model saw, never to a later edit.
+    source: Optional[ProposalInput] = field(default=None, repr=False)
 
 
 def _profile_author() -> str:
@@ -224,6 +226,7 @@ def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
 
 def _apply_single(
     task: kb.Task, parsed: dict, routing: _Routing, author: str, *, allow_loop_parked: bool = False,
+    expected: Optional[ProposalInput] = None,
 ) -> DecomposeOutcome:
     """``fanout=false``: single-task spec promotion (same effect as specify)."""
     title_val, body_val = _title_body(parsed)
@@ -237,10 +240,10 @@ def _apply_single(
     with kbc.connect_closing() as conn:
         ok = specify_triage_task(
             conn, task.id, title=title_val, body=body_val, assignee=assignee_val, author=author,
-            allow_loop_parked=allow_loop_parked,
+            allow_loop_parked=allow_loop_parked, expected=expected,
         )
     if not ok:
-        return DecomposeOutcome(task.id, False, "task moved out of triage before promotion")
+        return DecomposeOutcome(task.id, False, "task changed or moved out of triage before promotion")
     return DecomposeOutcome(task.id, True, "single task (no fanout)", fanout=False, new_title=title_val)
 
 
@@ -280,6 +283,7 @@ def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[l
 
 def _apply_fanout(
     task_id: str, parsed: dict, routing: _Routing, author: str, *, allow_loop_parked: bool = False,
+    expected: Optional[ProposalInput] = None,
 ) -> DecomposeOutcome:
     raw_tasks = parsed.get("tasks") or []
     if not isinstance(raw_tasks, list) or not raw_tasks:
@@ -296,7 +300,7 @@ def _apply_fanout(
                 children=children,
                 author=author,
                 auto_promote=routing.auto_promote,
-                allow_loop_parked=allow_loop_parked,
+                allow_loop_parked=allow_loop_parked, expected=expected,
             )
     except ValueError as exc:
         return DecomposeOutcome(task_id, False, f"DB rejected graph: {exc}")
@@ -304,7 +308,7 @@ def _apply_fanout(
         logger.exception("decompose: DB error on task %s", task_id)
         return DecomposeOutcome(task_id, False, f"DB error: {type(exc).__name__}")
     if child_ids is None:
-        return DecomposeOutcome(task_id, False, "task already decomposed or moved out of triage", has_graph=True)
+        return DecomposeOutcome(task_id, False, "task already decomposed, changed or moved out of triage", has_graph=True)
     return DecomposeOutcome(
         task_id, True, f"decomposed into {len(child_ids)} children", fanout=True, child_ids=child_ids,
     )
@@ -327,6 +331,7 @@ def decompose_task(
     if task is None:
         return DecomposeOutcome(task_id, False, reason)
 
+    expected = ProposalInput(task.title, task.body, task.assignee) if can_apply is not None else None
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
         "decompose", task_id, aux_task="kanban_decomposer", system=_SYSTEM_PROMPT,
@@ -342,13 +347,19 @@ def decompose_task(
     if can_apply is not None and not can_apply():
         logger.info("kanban auto-decompose: discarded result for %s while paused", task_id)
         return DecomposeOutcome(task_id, False, "dispatch paused", paused=True)
+    # A pause may have ended before the reply arrived. Check the card in the same
+    # transaction that promotes it, creates children or records a failed attempt.
     if parsed is None:
-        return DecomposeOutcome(task_id, False, reason if raw is None else "LLM returned malformed JSON")
-
-    audit_author = author or _profile_author()
-    if not parsed.get("fanout"):
-        return _apply_single(task, parsed, routing, audit_author, allow_loop_parked=allow_loop_parked)
-    return _apply_fanout(task_id, parsed, routing, audit_author, allow_loop_parked=allow_loop_parked)
+        outcome = DecomposeOutcome(task_id, False, reason if raw is None else "LLM returned malformed JSON")
+    elif parsed.get("fanout"):
+        outcome = _apply_fanout(task_id, parsed, routing, author or _profile_author(),
+                                allow_loop_parked=allow_loop_parked, expected=expected)
+    else:
+        outcome = _apply_single(task, parsed, routing, author or _profile_author(),
+                                allow_loop_parked=allow_loop_parked, expected=expected)
+    if not outcome.ok:
+        outcome.source = expected
+    return outcome
 
 
 def list_triage_ids(*, tenant: Optional[str] = None) -> list[str]:

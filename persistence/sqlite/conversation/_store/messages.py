@@ -1072,7 +1072,12 @@ def _display_dedupe_key(holder: StoreHolder, row) -> tuple[Any, ...]:
 
 def _is_model_only_row(holder: StoreHolder, row) -> bool:
     """Python twin of :data:`DISPLAY_VISIBLE_SQL`."""
-    return bool((_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
+    meta = row["display_metadata"]
+    if not meta:
+        return False
+    if isinstance(meta, str) and MODEL_ONLY_DISPLAY_METADATA_KEY not in meta:
+        return False
+    return bool((_decode_display_metadata(meta) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
 _HASH_STEP = 2047
@@ -1186,7 +1191,11 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         slot = uid_groups.slot(row, members)
         if slot is None:
             continue
-        if uid_groups.lineage and slot and slot[0] == "uid" and uid_groups.groups[uid_groups.key(row)].count == 1:
+        # Every display key (including ``_stable_tool_key``) carries ``row["timestamp"]``, so a
+        # unique-uid row can hand off across segments only when another segment shares its timestamp.
+        if (uid_groups.lineage and slot and slot[0] == "uid"
+                and row["timestamp"] in uid_groups.shared_timestamps
+                and uid_groups.groups[(slot[1], slot[2])].count == 1):
             slot = uid_groups.handoff(row, slot, key or _display_dedupe_key(holder, row))
         key = slot or key or _display_dedupe_key(holder, row)
         # The summary carrier and a re-stated request fold onto their uid's first slot.

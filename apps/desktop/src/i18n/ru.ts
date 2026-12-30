@@ -4458,6 +4458,7 @@ export const ruOverrides = {
         execute_code: { done: 'Код выполнен', pending: 'Скриптинг', pendingAction: 'Скриптинг' },
         image_generate: {
           done: 'Изображение сгенерировано',
+          failed: 'Не удалось сгенерировать изображение',
           pending: 'Генерирую изображение',
           pendingAction: 'Генерирую'
         },

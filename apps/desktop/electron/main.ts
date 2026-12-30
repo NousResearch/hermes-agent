@@ -48,6 +48,7 @@ import {
 import type { BrowserWindowConstructorOptions, Session } from 'electron'
 
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
+import { createActiveWorkCache } from './active-work-cache'
 import { ExpectedApiNotFound } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
@@ -561,7 +562,6 @@ import {
   normalizeActiveWork,
   quitPromptFor,
   shouldGuardWindowClose,
-  turnsOnly,
   type ActiveWork,
   type UnsavedEditsAction
 } from './quit-guard'
@@ -15060,14 +15060,13 @@ const activeWork = createActiveWorkTracker()
 // per-webContents reports stay alongside it for the unsaved-edits checks below.
 const activeWorkByWebContents = new Map<number, ActiveWork>()
 
-// Synchronous, webContents-independent cache of the most recent active-work
-// summary we heard from *any* renderer. The per-webContents map above is
-// dropped the moment a webContents is destroyed (a stream can reload its
-// webContents mid-turn), so at quit time it can read empty even though a turn
-// is live. This cached value survives that and is what the quit guard falls
-// back to. It is only ever refreshed by real publishes, so an idle app
-// (count=0) clears it — no false positives after a turn ends.
-let lastActiveWorkSeen: ActiveWork = { count: 0, titles: [] }
+// Synchronous, webContents-independent cache of what each window last reported.
+// The map above is dropped when a webContents is destroyed (a stream can reload
+// mid-turn), so at quit time it can read empty even though a turn is live. This
+// cache survives that and is what the quit guard falls back to. Merging every
+// window means an idle window's `{ count: 0 }` cannot erase another window's
+// in-flight turn; it clears only when all windows are idle or long gone.
+const activeWorkCache = createActiveWorkCache()
 
 // Every window that hosts a chat surface (primary, session, instance). The
 // last-window close guard below is installed centrally for all of them.
@@ -15115,21 +15114,29 @@ ipcMain.on('hermes:active-work', (event, payload) => {
       updateStreamThrottleFromActiveWork()
     }
 
-    event.sender.once('destroyed', () => {
+    // Whichever fires first detaches the other, so crash/reload cycles on
+    // one webContents don't stack listeners.
+    const onDestroyed = (): void => {
+      event.sender.off('render-process-gone', onRendererGone)
       activeWork.destroyed(id)
       activeWorkByWebContents.delete(id)
+      activeWorkCache.forget(id)
       stopActivity()
-    })
-    event.sender.on('render-process-gone', () => {
+    }
+    const onRendererGone = (): void => {
+      event.sender.off('destroyed', onDestroyed)
       activeWork.rendererGone(id)
       activeWorkByWebContents.delete(id)
+      activeWorkCache.forget(id)
       stopActivity()
-    })
+    }
+    event.sender.once('destroyed', onDestroyed)
+    event.sender.on('render-process-gone', onRendererGone)
   }
 
   const work = normalizeActiveWork(payload)
   activeWorkByWebContents.set(id, work)
-  lastActiveWorkSeen = turnsOnly(work)
+  activeWorkCache.record(id, work)
 
   if (owner?.webContents === event.sender && event.senderFrame === event.sender.mainFrame) {
     streamThrottle.setVoiceActive(owner, payload?.voiceActive === true)
@@ -16617,7 +16624,10 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
     return true
   }
 
-  const work = mergeActiveWork([activeWork.forQuit(), lastActiveWorkSeen])
+  // The live-work registry can read empty at quit time even though a turn is
+  // live (a stream can reload its webContents mid-turn, dropping the entry
+  // before the guard runs), so merge in the cache across every window.
+  const work = mergeActiveWork([activeWork.forQuit(), activeWorkCache.current()])
 
   const prompt = quitPromptFor(work, isQuittingForHandoff, quitStopsBackendWork())
 

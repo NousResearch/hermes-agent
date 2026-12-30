@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useWindowMachineLabel } from '@/app/settings/machine-version'
@@ -154,9 +154,20 @@ const THIS_MACHINE = { connectionId: 'local', profile: null }
 function RunningWorkNotice() {
   const { t } = useI18n()
   const items = useStore($updateRunningWork)
+  const notice = useRef<HTMLDivElement>(null)
+  const shown = items.length > 0
 
-  return items.length > 0 ? (
-    <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+  // The next press confirms, and the pinned buttons are in view with or without this notice.
+  useEffect(() => {
+    if (shown) {
+      notice.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [shown])
+
+  return shown ? (
+    <div className="scroll-mb-28" ref={notice}>
+      <ActiveWorkNotice body={t.updates.wait.windowsAppBody} items={items} owner={THIS_MACHINE} ownerMode="local" />
+    </div>
   ) : null
 }
 
@@ -542,7 +553,7 @@ export function UpdatesOverlayIdleView({
 
       {preflight.notice}
 
-      <div className="grid gap-2">
+      <div className="sticky bottom-0 z-1 -my-3 grid gap-2 bg-(--ui-chat-bubble-background) py-3">
         <Button className="font-semibold" disabled={preflight.installDisabled} onClick={onInstall} size="lg">
           {idleInstallLabel(
             rollbackTag,

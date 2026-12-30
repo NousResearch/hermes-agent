@@ -1334,9 +1334,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         fetched before any request: its endpoints are used for a refresh, which carries the client's
         credentials. With PRM the issuer must name the advertised server in a shape the sign-in accepts (the
         server itself, either root slash, its origin from its own well-known URL, the Entra template).
-        Without PRM it must live on the resource's host (the device flow's no-PRM path checks no issuer, so
-        a device sign-in whose metadata names another host refreshes at the SDK's fallback endpoint once
-        that metadata is lost)."""
+        Without PRM it must live on the resource's host (the device flow's no-PRM path also takes an issuer on
+        another host that stands behind the endpoints, so a device sign-in whose metadata names another host
+        refreshes at the SDK's fallback endpoint once that metadata is lost)."""
         from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
         advertised, issuer = self.context.auth_server_url, str(metadata.issuer)
         if advertised:

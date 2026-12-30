@@ -1147,6 +1147,41 @@ async def _discover(client, provider):
     )
 
 
+def _origin(url) -> tuple[str, str | None, int | None]:
+    """Scheme, host and port of *url*, with the scheme's default port filled in and any userinfo left out."""
+    parts = urlparse(str(url))
+    port = parts.port if parts.port is not None else {"http": 80, "https": 443}.get(parts.scheme)
+    return parts.scheme, parts.hostname, port
+
+
+def _endpoints_on_issuer_origin(metadata) -> bool:
+    """Whether every endpoint a login or a later refresh uses is on the origin of the document's own issuer."""
+    endpoints = (getattr(metadata, f"{name}_endpoint", None)
+                 for name in ("authorization", "token", "registration", "device_authorization"))
+    return all(_origin(url) == _origin(metadata.issuer) for url in endpoints if url)
+
+
+async def _named_issuer_metadata(client, server_url, metadata, document_url):
+    """The metadata to use when no protected-resource metadata exists and the MCP host served *metadata*. An
+    issuer on another origin is the server the client gets bound to, so the endpoints must be that issuer's:
+    they are on its origin, or its own document lists them (Google's token host differs from its issuer).
+    The issuer is read as an advertised server, so this never looks up a third one."""
+    from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    issuer, served_from = _origin(metadata.issuer), _origin(document_url)
+    if issuer == served_from:
+        return metadata
+    mismatch = f"Authorization server metadata issuer mismatch: {document_url} names {metadata.issuer}"
+    if served_from[0] == "https" != issuer[0]:
+        raise OAuthFlowError(f"{mismatch}, which does not use https")
+    if _endpoints_on_issuer_origin(metadata):
+        return metadata
+    try:
+        return await _device_metadata(client, server_url, str(metadata.issuer))
+    except (RuntimeError, OAuthFlowError) as exc:
+        raise OAuthFlowError(f"{mismatch} with endpoints on another host, and that issuer's own metadata "
+                             f"could not be used: {exc}") from exc
+
+
 async def _device_metadata(client, server_url, auth_server_url):
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1167,6 +1202,8 @@ async def _device_metadata(client, server_url, auth_server_url):
                 and not entra_issuer_template_matches(metadata, expected)
             ):
                 raise OAuthFlowError(f"Authorization server metadata issuer mismatch: {metadata.issuer} != {expected}")
+        if not expected:
+            metadata = await _named_issuer_metadata(client, server_url, metadata, response.url)
         grants = metadata.grant_types_supported
         if grants is not None and DEVICE_GRANT not in grants:
             raise RuntimeError("Server does not advertise the device_code grant")

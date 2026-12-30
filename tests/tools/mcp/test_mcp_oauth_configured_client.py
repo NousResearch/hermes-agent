@@ -195,6 +195,37 @@ class _FlakyDiscoveryServer(_MovingAuthServer):
         return super()._handle(request)
 
 
+class _NamedIssuerServer(_MovingAuthServer):
+    """``_MovingAuthServer`` without PRM whose MCP host serves metadata naming ``ISSUER`` with every endpoint on
+    ``endpoints``. ``ISSUER`` publishes a document of its own while ``issuer_publishes``."""
+
+    ISSUER = "https://auth.other.example"
+
+    def __init__(self, *args, endpoints: str, issuer: str = ISSUER, issuer_publishes: bool = True, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.current, self.refresh_tokens = None, True
+        self.endpoints, self.issuer, self.issuer_publishes = endpoints, issuer, issuer_publishes
+        self.requests: list[tuple[str, str]] = []  # (host, path) of each request
+
+    def _handle(self, request):
+        url = urlsplit(str(request.url))
+        self.requests.append((url.netloc, url.path))
+        if url.path == "/mcp" and request.headers.get("authorization", "").startswith("Bearer at-"):
+            return self.httpx2.Response(200, json={"ok": True})
+        if url.path.startswith("/.well-known/") and url.netloc != "mcp.example.com" and not self.issuer_publishes:
+            return self.httpx2.Response(404)
+        response = super()._handle(request)
+        if url.netloc == "mcp.example.com" and url.path == "/.well-known/oauth-authorization-server":
+            own = "https://mcp.example.com"
+            document = {key: value.replace(own, self.endpoints) if isinstance(value, str) else value
+                        for key, value in response.json().items()}
+            return self.httpx2.Response(200, json={**document, "issuer": self.issuer})
+        return response
+
+    def hosts_asked(self) -> set[str]:
+        return {host for host, _path in self.requests}
+
+
 def test_configured_client_secret_is_never_sent_to_another_authorization_server(hermes_home, monkeypatch) -> None:
     """A configured ``oauth.client_id``/``client_secret`` signs in once with AS1. When the MCP server
     later names AS2, no ``/token`` POST to AS2 carries the secret (a new client is registered there):
@@ -615,26 +646,59 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
             srv.connect(srv.provider(flow=flow))
             assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), (name, state)
 
-    # A server without PRM whose own metadata names an issuer on another host is a device-flow shape too
-    # (that path checks no issuer): the configured client signs in there, again after an upgrade, and
+    # A server without PRM whose own metadata names an issuer on another host, with that issuer's
+    # endpoints, is a device-flow shape too: the configured client signs in there, again after an upgrade, and
     # refreshes (@BearHuddleston).
     for state in ("bound", "before_the_fix_then_login"):
-        srv = _MovingAuthServer(hermes_home, monkeypatch, name=f"refresh_device_no_prm_issuer_elsewhere_{state}")
-        srv.refresh_tokens, srv.current, srv.metadata_issuer = True, None, "https://auth.other.example"
+        srv = _NamedIssuerServer(hermes_home, monkeypatch, name=f"refresh_device_no_prm_issuer_elsewhere_{state}",
+                                 endpoints=_NamedIssuerServer.ISSUER)
         srv.device_login()
         if state != "bound":
             srv.forget_binding_as_before_the_fix()
             srv.device_login()
         srv.expire_tokens()
         srv.connect(srv.provider(flow="device"))
-        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (origin, "configured", True)), state
+        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (srv.ISSUER, "configured", True)), state
         assert HermesTokenStorage(srv.name).configured_client_issuer("configured") == "https://auth.other.example", state
 
     # That issuer is what the client is bound to: when the origin's metadata later names yet another host,
     # a device login there registers a client of its own and the configured secret stays home.
-    srv.metadata_issuer = "https://auth.third.example"
+    srv.issuer = srv.endpoints = "https://auth.third.example"
     srv.device_login()
-    assert srv.token_posts[-1] == (origin, "dcr-mcp.example.com", False)  # the mock serves every token endpoint on the origin
+    assert srv.token_posts[-1] == ("https://auth.third.example", "dcr-auth.third.example", False)
+
+
+@pytest.mark.parametrize("endpoints, reads_the_issuer", [
+    pytest.param("https://api.third.example", True, id="endpoints_on_a_third_host"),
+    pytest.param("https://auth.other.example:8443", True, id="endpoints_on_another_port"),
+    pytest.param("https://AUTH.other.example:443", False, id="endpoints_on_the_issuer")])
+def test_device_login_uses_the_endpoints_of_the_issuer_the_metadata_names(
+        hermes_home, monkeypatch, endpoints, reads_the_issuer) -> None:
+    """Without PRM the MCP host's metadata may name an issuer on another host. The login and its refresh go
+    to that issuer; its own document is read only when the endpoints are somewhere else."""
+    srv = _NamedIssuerServer(hermes_home, monkeypatch, endpoints=endpoints)
+    srv.device_login()
+    srv.expire_tokens()
+    srv.connect(srv.provider(flow="device"))
+    assert srv.grants[-1] == "refresh_token"
+    assert set(srv.token_posts) == {(srv.ISSUER, "configured", True)}
+    assert srv.hosts_asked() == {"mcp.example.com", "auth.other.example"}
+    assert any(path.startswith("/.well-known/") for host, path in srv.requests
+               if host == "auth.other.example") is reads_the_issuer
+    assert HermesTokenStorage(srv.name).configured_client_issuer("configured") == srv.ISSUER
+
+
+@pytest.mark.parametrize("server", [
+    pytest.param({"endpoints": "https://api.third.example", "issuer_publishes": False}, id="issuer_without_metadata"),
+    pytest.param({"endpoints": "http://auth.other.example", "issuer": "http://auth.other.example"}, id="plain_http_issuer")])
+def test_device_login_stops_when_the_named_issuer_does_not_confirm_the_endpoints(hermes_home, monkeypatch, server) -> None:
+    from mcp.client.auth.exceptions import OAuthFlowError
+    srv = _NamedIssuerServer(hermes_home, monkeypatch, **server)
+    with pytest.raises(OAuthFlowError, match="issuer mismatch"):
+        srv.device_login()
+    assert srv.token_posts == []
+    assert "api.third.example" not in srv.hosts_asked()
+    assert all(path == "/mcp" or path.startswith("/.well-known/") for _host, path in srv.requests)
 
 
 def test_configured_client_binding_is_never_replaced_by_evidence_from_a_concurrent_build(hermes_home, monkeypatch) -> None:

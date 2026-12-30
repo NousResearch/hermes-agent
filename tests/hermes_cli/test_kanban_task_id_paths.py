@@ -294,6 +294,36 @@ def test_dispatcher_records_refusal_and_continues(kanban_env: Path, tmp_path: Pa
     assert bad_task.last_failure_error and "workspace:" in bad_task.last_failure_error
 
 
+@pytest.mark.parametrize("log_offset", [None, 0])
+def test_dispatcher_continues_past_rate_limited_non_segment_id(
+    kanban_env: Path, tmp_path: Path, log_offset: int | None,
+) -> None:
+    """The rate-limit hold reads the last run's log; an id with no log path must not end the tick."""
+    bad_id = str(tmp_path / "rate-limited-outside")
+    ended_at = int(time.time()) - 10
+    spawned: list[str] = []
+
+    def _record_spawn(task, workspace, *, board=None):
+        spawned.append(task.id)
+        return 4242
+
+    with kbc.connect_closing(board="alpha") as conn:
+        _insert_raw_task(conn, bad_id, title="bad", priority=10)
+        with kb.write_txn(conn):
+            run_id = conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, started_at, ended_at) "
+                "VALUES (?, 'default', 'rate_limited', 'rate_limited', ?, ?)",
+                (bad_id, ended_at - 10, ended_at),
+            ).lastrowid
+            if log_offset is not None:
+                kb._append_event(conn, bad_id, "spawned", {"log_offset": log_offset}, run_id=run_id)
+        good_id = kb.create_task(conn, title="good", priority=1, assignee="default")
+        result = kbd.dispatch_once(conn, board="alpha", spawn_fn=_record_spawn)
+
+    assert (bad_id, "rate_limit_cooldown") in result.respawn_guarded
+    assert spawned == [good_id]
+
+
 def test_preservation_cleanup_works_for_non_segment_ids(kanban_env: Path, tmp_path: Path) -> None:
     """Preservation guard: passes on base by design.
 

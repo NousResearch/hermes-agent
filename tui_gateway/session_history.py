@@ -376,14 +376,18 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
 
 
 def _shown_display_metadata(display_kind: str | None, stored: Any) -> Any:
-    """A row's display metadata for the wire. A failed turn's error is masked here too: rows stored before URL
-    keys were masked still hold them."""
+    """A row's display metadata for the wire. A failed turn's error and its copy in ``error_surface`` are masked
+    here too: rows stored before URL keys were masked still hold them."""
     from session_rules.turns import FAILED_TURN_DISPLAY_KIND
     from tui_gateway.display_bounds import bounded_display_metadata
 
     metadata = bounded_display_metadata(stored)
-    if display_kind == FAILED_TURN_DISPLAY_KIND and isinstance(metadata, dict) and metadata.get("error"):
+    if display_kind != FAILED_TURN_DISPLAY_KIND or not isinstance(metadata, dict):
+        return metadata
+    if metadata.get("error"):
         metadata["error"] = safe_error_text(metadata["error"])
+    if isinstance(surface := metadata.get("error_surface"), dict) and surface.get("message"):
+        metadata["error_surface"] = {**surface, "message": safe_error_text(surface["message"])}
     return metadata
 
 

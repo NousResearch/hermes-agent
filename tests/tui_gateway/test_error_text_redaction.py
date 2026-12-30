@@ -148,11 +148,15 @@ def test_a_partly_answered_turn_keeps_the_text_of_the_model(client, session):
     assert BODY not in payload["error"]
 
 
-def _codex_failure(error):
+def _codex_failure(error, stopped=False):
     """The Codex runtime's result for a turn that raised: ``partial``, no ``failed``, the error inside the reply."""
     from agent.codex_runtime import _turn_result
-    return _turn_result((False, None), [], api_calls=0, completed=False, error=error,
+    return _turn_result((stopped, None), [], api_calls=0, completed=False, error=error,
                         final_response=f"Codex app-server turn failed: {error}. Use /model.")
+
+
+def _codex_failure_during_stop(error):
+    return _codex_failure(error, stopped=True)
 
 
 def _cut_off(error):
@@ -161,7 +165,7 @@ def _cut_off(error):
 
 
 @pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
-@pytest.mark.parametrize("build", [_codex_failure, _cut_off])
+@pytest.mark.parametrize("build", [_codex_failure, _codex_failure_during_stop, _cut_off])
 def test_an_error_inside_a_partial_reply_is_masked(client, session, monkeypatch, build, text):
     from agent import background_review, side_question
 
@@ -169,14 +173,68 @@ def test_an_error_inside_a_partial_reply_is_masked(client, session, monkeypatch,
     turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=receipts.append, receipt_committed=False)
     turn.result = result
     payload, _raw, status = server._complete_turn_payload(session, turn, None, 80)
+    stopped = bool(result.get("interrupted"))  # a stopped turn is not kept for resume
     fork = types.SimpleNamespace(run_conversation=lambda **_k: result)
     monkeypatch.setattr(background_review, "build_cache_parity_fork", lambda *_a, **_k: (fork, {}, False))
     monkeypatch.setattr(background_review, "release_cache_parity_fork", lambda *_a, **_k: None)
 
     shown = {"frame": str(payload), "receipt": str(receipts), "resume": str(session["inflight_turn"]),
              "background": server._final_response_text(result), "btw": side_question._answer_via_fork(None, "why?", [])}
-    assert status == "error" and all(text.split()[0] in value for value in shown.values()), shown
+    if stopped:
+        assert shown.pop("resume") == "None"
+    assert status == ("interrupted" if stopped else "error")
+    assert all(text.split()[0] in value for value in shown.values()), shown
     assert [where for where, value in shown.items() if BODY in value] == []
+
+
+def test_what_the_model_wrote_before_the_error_is_kept(client, session):
+    from agent.turn_recovery import _with_delivered_partial
+
+    answer = "Set API_KEY=your-key-goes-here, then open https://docs.test/a?code=intro"
+    reply, partial = _with_delivered_partial(f"The provider failed: {LEAK}", LEAK, answer)
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=None, receipt_committed=False)
+    turn.result = {"final_response": reply, "error": LEAK, "failed": True, "partial": partial}
+    payload, _raw, _status = server._complete_turn_payload(session, turn, None, 80)
+
+    assert payload["text"].startswith(f"{answer}\n\nThe provider failed: 401 for key") and BODY not in str(payload)
+
+
+@pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
+def test_the_error_card_text_hides_the_credential(client, session, text):
+    """``error_surface.message`` repeats the error for a refused request; Desktop shows it as the card's body."""
+    from agent.conversation_loop import _failed_turn_display_metadata
+
+    result = {"final_response": "", "error": text, "failed": True, "failure_reason": "persistent_rejected"}
+    turn = server._TurnRun(agent=None, one_turn_restore=None, terminal_callback=None, receipt_committed=False)
+    turn.result = result
+    payload, _raw, _status = server._complete_turn_payload(session, turn, None, 80)
+    stored = _failed_turn_display_metadata(types.SimpleNamespace(provider="p", model="m"), result)
+    old_row = {"role": "assistant", "content": "The turn failed.", "display_kind": "failed_turn",
+               "display_metadata": {"error": text, "error_surface": {"code": "persistent_rejected", "message": text}}}
+    (replayed,) = server._history_to_messages([old_row])
+
+    surfaces = {"live": payload["error_surface"], "resume": session["inflight_turn"]["error_surface"],
+                "stored": stored["error_surface"], "replayed": replayed["display_metadata"]["error_surface"]}
+    assert all(s["message"].startswith(text.split()[0]) for s in surfaces.values()), surfaces
+    assert [where for where, s in surfaces.items() if BODY in str(s)] == []
+    assert old_row["display_metadata"]["error_surface"]["message"] == text
+
+
+def test_a_stale_provider_card_hides_the_credential(client):
+    from agent.error_surface import build_error_surface_from_exception
+    from hermes_cli.auth import AuthError
+
+    surface = build_error_surface_from_exception(AuthError(LEAK, code="invalid_provider"))
+    assert surface["code"] == "invalid_provider" and surface["message"].startswith("401 for key")
+    assert BODY not in str(surface)
+
+
+@pytest.mark.parametrize("text", FORMS.values(), ids=FORMS.keys())
+def test_preview_restart_status_hides_the_credential(client, session, text):
+    server._preview_restart_callbacks("sid", "t1")["status_callback"]("lifecycle", f"API failed: {text}")
+    (frame,) = client.frames
+    assert frame["params"]["type"] == "preview.restart.progress"
+    assert frame["params"]["payload"]["text"].startswith("API failed: ") and BODY not in str(frame)
 
 
 def test_failed_side_agent_hides_the_credential(client, session):

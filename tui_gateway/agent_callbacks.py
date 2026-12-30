@@ -572,7 +572,7 @@ def _restart_status_factory(parent: str, progress):
         message = text if text is not None else kind
         if is_warning_status(kind, message) and not _agent_presentation_enabled(parent, diagnostic=True):
             return
-        progress(message)
+        progress(safe_error_text(message))
     return _restart_status
 
 

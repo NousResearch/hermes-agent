@@ -1202,14 +1202,11 @@ def _pause_mark(session: dict, status: str) -> dict:
     return {"paused": True} if status == "interrupted" and pause is True else {}
 
 
-def _safe_failed_reply(result: dict, raw: Any, status: str) -> Any:
-    from agent.turn_failure_copy import safe_failed_reply
-    return safe_failed_reply(result, raw) if status == "error" else raw
-
-
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
     """``(payload, raw, status)`` for message.complete; retains/clears the inflight turn and
     settles the hosted-room terminal receipt."""
+    from agent.turn_failure_copy import safe_failed_reply
+
     result, agent = st.result, st.agent
     # Advisory {layer, code, retryable} descriptor; computed before the retain so resume
     # replay carries the same one, and before the text so the fallback copy can use it.
@@ -1234,7 +1231,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     # The receipt verifies the stored row's body, which keeps the model's text as written;
     # only the delivered copy drops a silence marker.
     receipt = _persisted_turn_receipt(st, raw, status)
-    raw = _safe_failed_reply(result, raw, status)
+    raw = safe_failed_reply(result, raw)
     if _is_bot_mode_session(session):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}

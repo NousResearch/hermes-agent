@@ -171,6 +171,13 @@ def auth_kind(provider: Optional[str], agent: Any = None) -> str:
         return "api_key"
 
 
+def _shown_error(text: str) -> str:
+    """An error's own text as a client may show it: it can quote a request URL or key."""
+    from agent.redact import redact_for_egress
+
+    return redact_for_egress(text, urls=True, keep_phone_numbers=True)
+
+
 def _disk_full(candidate: Any) -> bool:
     try:
         from storage_errors import is_disk_full_error
@@ -256,7 +263,7 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             surface["free_model"] = True
     if reason in ("invalid_provider", "persistent_rejected") and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
-        surface["message"] = error_text
+        surface["message"] = _shown_error(error_text)
     if result.get("provider_missing") is True:
         # No provider was ever set up: a client offers setup, not a fix for a key nobody entered.
         surface["provider_missing"] = True
@@ -308,7 +315,7 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
         return _surface(LAYER_AUTH, auth_code, False, "anthropic", model)
     if auth_code == "invalid_provider":
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
-        surface["message"] = message
+        surface["message"] = _shown_error(message)
         return surface
     if auth_code == "no_provider_configured":
         return {**_surface(LAYER_AUTH, "auth_permanent", False, "", model), "provider_missing": True}

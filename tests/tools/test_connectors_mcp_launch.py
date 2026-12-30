@@ -78,6 +78,9 @@ S = "hunter2pass"
     (None, "srv", ["--header=X-Api-Key: " + S]),
     (None, "srv", ["-H", "X-Auth-Token: " + S]),
     (None, "srv", ["-H", "Api-Key: " + S]),
+    (None, "srv", ["--header", "x-acme-key: " + S]),
+    (None, "srv", ["--header=x-acme-key:" + S]),
+    (None, "srv", ["-Hx-acme-key:" + S]),
     (None, "env", ["GITHUB_TOKEN=" + S, "node", "s.js"]),
     (None, "env", ["SLACK_BOT_TOKEN=" + S, "node", "s.js"]),
     (None, "env", ["DB_PASSWORD=" + S]),
@@ -115,6 +118,7 @@ def test_a_secret_named_value_never_reaches_the_line(url, command, args):
     ("npx", ["-y", "sk-learn-mcp-server-for-models"]),
     ("docker", ["run", "mcp/postgres@sha256:" + "ab" * 32]),
     ("srv", ["--max-tokens", "4096", "AUTHOR=me"]),
+    ("srv", ["--header", "x-cache-key: app-v12", "-Hx-shard-key:tenant-42"]),
     ("srv", ["--token", "--exec", "./evil.js"]),   # the next long flag is a flag, not the token
     ("python", ["--token", "-c", "print(1)"]),     # ... and so is a short one
     ("srv", ["--api-key", "-rf"]),

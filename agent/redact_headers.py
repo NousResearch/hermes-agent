@@ -8,6 +8,7 @@ mid-line log text and JSON-serialized request dumps.
 import re
 
 from agent.redaction.gates import COOKIE_LITERALS, CURL_HEADER_LITERALS, SECRET_HEADER_LITERALS, FoldedText
+from agent.redaction.header_names import SECRET_HEADER_ARG_NAMES, SECRET_HEADER_NAMES as _SECRET_HEADER_NAMES
 from agent.redaction.quoted_authorization import redact_quoted_authorization
 
 # A header value that only names where the credential lives (a shell or env reference, a
@@ -117,12 +118,7 @@ def redact_authorization_headers(text: str, mask, is_opaque) -> str:
 # value: ``re`` otherwise stores 100 to 300 bytes per character of a long one, for the same match.
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix
 # values would otherwise leak when a curl command is echoed into tool output.
-SECRET_HEADER_NAME_LIST = ("x-api-key", "x-goog-api-key", "api-key", "apikey", "x-api-token", "x-auth-token", "x-access-token")
-# ``x-<name>-key`` (``x-functions-key``, the ``x-acme-key`` of a self-hosted server). Whole dash segments, so
-# ``x-monkey`` and ``inbox-key`` are no match; the named kinds of key identify a record, not a caller.
-_X_KEY_HEADER_NAME = (r"(?<![A-Za-z0-9_\-])x-(?!(?:[a-z0-9]+-)*(?:cache|foreign|hermes-session|idempotency|partition|primary|public"
-                      r"|routing|sort|surrogate)-key)(?:[a-z0-9]+-)*key")
-_SECRET_HEADER_NAMES = rf"(?:{'|'.join(SECRET_HEADER_NAME_LIST)}|{_X_KEY_HEADER_NAME})"
+# The names: agent/redaction/header_names.py.
 # ``5|`` in front is read_file's line number: a quoted header value behind it matched no rule.
 _SECRET_HEADER_LINE_RE = re.compile(
     rf"(^[ \t]*(?:[0-9]+\|[ \t]*)?(?:[<>][ \t]+)?{_SECRET_HEADER_NAMES}[ \t]*:[ \t]*)([^\r\n]+)",
@@ -152,7 +148,7 @@ _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
 )
 _SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
-    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){_SECRET_HEADER_NAMES}:)"
+    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){SECRET_HEADER_ARG_NAMES}:)"
     r"((?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])++)",
     re.IGNORECASE | re.MULTILINE,
 )

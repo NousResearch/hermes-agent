@@ -170,6 +170,9 @@ OPAQUE = "fakeAcmeKeyValue0123456789abcdef"
     "x-acme-key: {v}", "      x-acme-key: {v}", "X-Acme-Key: {v}", 'x-acme-key: "{v}"', "x-functions-key: {v}",
     "x-key: {v}", "x-amz-server-side-encryption-customer-key: {v}", '{{"x-acme-key": "{v}"}}',
     "curl -H 'x-acme-key: {v}' http://127.0.0.1:8000/mcp", 'curl -H "x-acme-key: {v}" http://127.0.0.1:8000/mcp',
+    "curl -Hx-functions-key:{v} https://example.com", "curl --header=x-acme-key:{v} https://example.com",
+    '{{"log": "GET /\\nx-acme-key: {v}"}}', '{{"x-acme-key": "{v}',
+    "x-public-key-encryption-key: {v}", '{{"x-primary-keystore-key": "{v}"}}', "curl -Hx-routing-key-auth-key:{v} https://example.com",
 ])
 def test_custom_key_headers_are_masked(template):
     text = template.format(v=OPAQUE)
@@ -194,6 +197,9 @@ def test_curl_verbose_output_masks_a_custom_key_header():
     "primary-key: id", "sort-key: name", "the api-key-rotation-key: guide", "hot-key: ctrl-k",
     "x-cache-key: /static/app.js?v=12", "x-idempotency-key: 7d3c1f0a", "x-amz-public-key: ssh-ed25519",
     "x-acme-key-id: 7d3c1f0a", "X-Hermes-Session-Key: agent:main:webui:dm:user-42", "max-key: 40", "prefix-x-key: a1", "x-acme-key: ${ACME_KEY}",
+    "x-kubernetes-patch-merge-key: name", "7|          x-kubernetes-patch-merge-key: name", "{x-kubernetes-patch-merge-key: name}",
+    '{"x-kubernetes-patch-merge-key": "name"}', '{"x-kubernetes-patch-merge-key": "na', "curl -Hx-shard-key:tenant-42 https://example.com",
+    "curl -H 'x-dedup-key: order-42' https://example.com", 'curl -H "x-shard-key: tenant-42" https://example.com',
 ])
 def test_other_key_words_and_references_stay(text):
     assert redact_sensitive_text(text, force=True) == text

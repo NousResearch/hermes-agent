@@ -25,6 +25,7 @@ SECRET_LINES = [
     f"WORKPROFILE agent.log password={V}", f"2026-12-11 INFO conn ok password={V} retries=3",
     f'cfg {{"api_key": "{V}", "token": "{V}"}}', f"login user=me pwd={V}",
     f"set password = '{V}'",
+    f"['--header', 'x-acme-key', '{V}']", f"--header x-acme-key {V}", f"{{'x-acme-key': '{V}'}}", f"x-acme-key: Bearer {V}",
 ]
 
 # Ordinary log text with a secret-ish word: the key is not a secret name (or the value is no
@@ -37,6 +38,8 @@ KEEP_LINES = [
     "token_budget: 9000", "PWD=/home/user/project", "token_count: 12 tokens=500", "tokenizer=cl100k",
     "secretary=bob", "pwd -P", "token_limit=4096",
     "input_tokens=10 output_tokens=20 cache_read_tokens=0", "secrets_dir=/run/secrets",
+    "['--header', 'x-cache-key', 'app-v12']", "--header x-shard-key tenant-42", "{'x-kubernetes-patch-merge-key': 'name'}",
+    "max-key=40",
 ]
 
 

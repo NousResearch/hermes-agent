@@ -12,7 +12,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import shell_hooks
-from agent.redact_headers import SECRET_HEADER_NAME_LIST
+from agent.redaction.header_names import SECRET_HEADER_NAME_LIST
 from hermes_cli import hooks as hooks_cli
 
 

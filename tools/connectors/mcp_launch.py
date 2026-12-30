@@ -28,7 +28,7 @@ import unicodedata
 from typing import Any, Optional
 
 from agent.redact import sanitize_command_for_display
-from agent.redact_headers import SECRET_HEADER_NAME_LIST
+from agent.redaction.header_names import SECRET_HEADER_ARG_NAMES
 
 # A flag or query name that says its value is secret, after camelCase/snake_case fold to kebab. The
 # word ends its segment (``--access-token``, ``--apikey``; not ``--tokenizer``, ``--max-tokens``),
@@ -69,10 +69,9 @@ _INLINE_CODE_FLAG_RE = re.compile(r"(-[ceEpr]|--eval|--print|--?command)(=?)(.*)
 _SECRET_ENV_RE = re.compile(r"TOKEN|SECRET|PASSW(?:OR)?D|API_?KEY|AUTH(?!OR(?!IZ))|CREDENTIAL|PRIVATE_?KEY",
                             re.IGNORECASE)
 # One header arg, alone or as ``--header=…`` / attached ``-H…``: the auth scheme stays, the value goes.
-_HEADER_NAMES = "|".join(sorted({"cookie", *SECRET_HEADER_NAME_LIST}, key=len, reverse=True))
 _SECRET_HEADER_ARG_RE = re.compile(
     rf"^((?:--header[=:]?|-H)?[ \t]*(?:(?:proxy-)?authorization[ \t]*:[ \t]*(?:(?:bearer|basic|token|digest)[ \t]+)?"
-    rf"|(?:{_HEADER_NAMES})[ \t]*:[ \t]*))(\S.*)$",
+    rf"|(?:cookie|{SECRET_HEADER_ARG_NAMES})[ \t]*:[ \t]*))(\S.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 _LONG_FLAG_RE = re.compile(r"--([^=:]+)([=:]?)")

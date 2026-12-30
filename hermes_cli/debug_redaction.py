@@ -10,7 +10,7 @@ from agent.redact import (
     _canonical_url_param_name,
     redact_sensitive_text,
 )
-from agent.redact_headers import SECRET_HEADER_NAME_LIST
+from agent.redaction.header_names import SECRET_HEADER_NAMES
 
 _REDACTED = "[REDACTED]"
 _EMAIL_ADDRESS_RE = re.compile(
@@ -59,9 +59,8 @@ _SENSITIVE_HEADER_NAMES = (
     "cookie",
     "set-cookie",
     "x-hermes-session-token",
-    *SECRET_HEADER_NAME_LIST,
 )
-_HEADER_NAME_PATTERN = "|".join(re.escape(name) for name in _SENSITIVE_HEADER_NAMES)
+_HEADER_NAME_PATTERN = "|".join([*map(re.escape, _SENSITIVE_HEADER_NAMES), SECRET_HEADER_NAMES])
 _QUOTED_HEADER_RE = re.compile(
     rf"(?P<prefix>['\"]?(?:{_HEADER_NAME_PATTERN})['\"]?\s*[:=]\s*)"
     r"(?P<quote>['\"])(?P<value>.*?)(?P=quote)",

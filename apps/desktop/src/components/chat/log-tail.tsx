@@ -121,6 +121,8 @@ export function LogTail({ className, emptyLabel, lines, search }: LogTailProps) 
           text={() => (lines ?? []).join('\n')}
         />
       </div>
+      {/* flex-1, not h-full: a percentage height ignores a max-height on the pane, so a long log
+          would stretch it and leave nothing to scroll. */}
       <div
         className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]"
         data-selectable-text="true"

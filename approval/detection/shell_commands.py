@@ -15,14 +15,13 @@ from typing import NamedTuple
 
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.parser_budget import _scan_shell
-from approval.detection.quoted_newlines import _heredoc_bodies
+from approval.detection.quoted_newlines import _HEREDOC_OPENER_RE, _heredoc_bodies
 
 # Depth of `bash -c` / `eval` / `su -c` / ssh strings followed inside one another.
 _MAX_CARRIED = 3
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_]\w*=)(.*)", re.DOTALL)
 # A pipeline launching one of these may run its heredoc body; any other body is that program's input.
 _RUNS_HEREDOC = frozenset({"sh", "bash", "zsh", "ksh", "dash", "ssh", "su", "runuser", "eval", "source", "xargs"})
-_LIST_SEPARATOR_RE = re.compile(r"&&|\|\||;")
 
 
 class ShellCommand(NamedTuple):
@@ -39,7 +38,7 @@ def read_shell(command: str, *, remote: bool = False) -> Iterator[tuple[str, lis
     also for what ssh sends to its host."""
     from approval.detection.patterns import _LINE_CONTINUATION_RE
 
-    text = _LINE_CONTINUATION_RE.sub(r"\1", expand_ansi_c_quotes(_drop_heredoc_input(command)))
+    text = _LINE_CONTINUATION_RE.sub(r"\1", expand_ansi_c_quotes(_drop_heredoc_input(command, remote)))
     frontier, seen = [text], {text}
     for depth in range(_MAX_CARRIED + 1):
         carried: list[str] = []
@@ -54,26 +53,64 @@ def read_shell(command: str, *, remote: bool = False) -> Iterator[tuple[str, lis
         frontier = carried
 
 
-def _drop_heredoc_input(command: str) -> str:
+def _drop_heredoc_input(command: str, remote: bool) -> str:
     """*command* without heredoc bodies that are some program's input (`git commit -F - <<EOF`,
-    `-m "$(cat <<'EOF'`). A body a
-    shell reads, or a file written here and run later in the same command, stays."""
+    `-m "$(cat <<'EOF'`). A body a shell reads, or a file written here and run later in the same
+    command, stays. What ssh reads never runs here, so it stays only with *remote*."""
     from approval.detection.fetch_exec import heredoc_scan_sources
     from approval.detection.patterns import _SHELL_NAMES_RE
 
     spans = _heredoc_bodies(command)
-    if not spans or command in heredoc_scan_sources(command, _SHELL_NAMES_RE)[1:]:
+    if not spans:
         return command
-    kept, cursor, runs = [], 0, False
+    file_runs = command in heredoc_scan_sources(command, _SHELL_NAMES_RE)[1:]
+    kept, cursor = [], 0
+    line, openers = "", iter(())
     for start, end in spans:
-        opener = command[command.rfind("\n", cursor, start - 1) + 1:start]
-        if "<<" in opener:  # else: a second body of the same line
-            pipeline = next(part for part in _LIST_SEPARATOR_RE.split(opener) if "<<" in part)
-            runs = any(launched.name in _RUNS_HEREDOC for launched in _commands(pipeline))
+        opener = command[command.rfind("\n", 0, start - 1) + 1:start]
+        if _HEREDOC_OPENER_RE.search(opener):  # else: a later body of the same line
+            line, openers = opener, _HEREDOC_OPENER_RE.finditer(opener)
+        opened = next(openers, None)
+        launched = list(_commands(_heredoc_pipeline(line, opened.start()))) if opened else []
+        sent_away = not remote and any(program.name == "ssh" for program in launched)
+        runs = (file_runs and not sent_away) or any(_runs_heredoc(program, remote) for program in launched)
         if not runs:
             kept.append(command[cursor:start])
             cursor = end
     return "".join(kept) + command[cursor:]
+
+
+def _heredoc_pipeline(line: str, opener: int) -> str:
+    """The pipeline of *line* around the `<<` at *opener*. A separator inside a closed quote is part of an
+    argument (`ssh host 'cd app; bash' <<EOF`); inside a quote the line leaves open it separates
+    (`-m "$(cd app; cat <<EOF`)."""
+    cuts: list[int] = []
+    quoted: list[int] = []
+    for kind, i, _, quote in _scan_shell(line, comments=True):
+        if kind == "quote":
+            quoted.clear()
+        elif kind == "char" and (line[i] == ";" or line[i:i + 2] in ("&&", "||")):
+            (quoted if quote else cuts).append(i)
+    cuts += quoted
+    first = max((cut for cut in cuts if cut < opener), default=0)
+    return line[first:min((cut for cut in cuts if cut > opener), default=len(line))].lstrip(";&|")
+
+
+def _runs_heredoc(command: ShellCommand, remote: bool) -> bool:
+    """Whether *command* may run its stdin as shell code. For ssh that is the host's login shell or a
+    shell the remote command starts, and it counts only with *remote*."""
+    from approval.detection.remote_power import _remote_command
+
+    if command.name != "ssh":
+        return command.name in _RUNS_HEREDOC
+    if not remote:
+        return False
+    sent = _remote_command(shlex.join(command.argv[1:]))
+    if not sent or "<<" in sent:  # no remote command, or the body is part of it (`ssh host "$(cat <<EOF`)
+        return True
+    launched = list(_commands(sent))
+    # A bare `sudo -i` is a login shell.
+    return not launched or any(program.name in _RUNS_HEREDOC | {"sudo", "doas"} for program in launched)
 
 
 def _commands(text: str, from_find: bool = False) -> Iterator[ShellCommand]:

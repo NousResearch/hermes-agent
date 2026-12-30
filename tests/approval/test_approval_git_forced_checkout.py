@@ -24,6 +24,8 @@ from approval.gate import detect_dangerous_command
     "git --no-pager switch -f main",
     "timeout 60 sudo -nu app git checkout -f",
     "ssh host 'cd app && git checkout -f'",
+    "ssh host <<'EOF'\ncd app\ngit checkout -f\nEOF",
+    "cat <<'EOF' | ssh host 'cd app && bash -s'\ngit checkout -f\nEOF",
     "find . -name .git -execdir git checkout -f \\;",
     "git commit -m \"$(git checkout -f)\"",
 ])
@@ -39,6 +41,9 @@ def test_destructive_git_forms_ask(command):
     "git push origin main # --prune old refs",
     "git fetch --all --prune",
     "git checkout -bf",
+    "ssh host 'git commit -F -' <<'EOF'\ngit checkout -f\nEOF",
+    "ssh host 'cd app; cat > notes.md' <<'EOF'\ngit push --mirror origin\nEOF",
+    "cat <<'EOF' | ssh host 'cat > notes.md'\ngit checkout -f\nEOF",
     "git checkout main && rm -f build.log",
     "git checkout-index -f -- app.py",
     "git switch --force-create tmp",

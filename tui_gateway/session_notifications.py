@@ -828,13 +828,11 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
     if stray and not _kb_reclaim_stray_subs(_kbn, slug, session_key, stray) and unreclaimed is not None:
         unreclaimed.append(slug)
     skip_boards = {key[0] for key in (delivery.get("skip_subs", ()) if delivery is not None else ())}
-    if rotated:
-        if slug in skip_boards:
-            if unreclaimed_rotated is not None:
-                unreclaimed_rotated.append(slug)
-        elif not _kb_reclaim_stray_subs(_kbn, slug, session_key, rotated, preserve_unseen=True):
-            if unreclaimed_rotated is not None:
-                unreclaimed_rotated.append(slug)
+    if rotated and (
+        slug in skip_boards
+        or not _kb_reclaim_stray_subs(_kbn, slug, session_key, rotated, preserve_unseen=True)
+    ) and unreclaimed_rotated is not None:
+        unreclaimed_rotated.append(slug)
     with contextlib.suppress(Exception):
         if _kbn.count_notify_subs(board=slug, platform="tui", chat_id=session_key) == 0:
             return []

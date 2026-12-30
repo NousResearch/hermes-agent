@@ -587,6 +587,8 @@ return {"action": "approve", "message": "Why approval is required", "rule_key": 
 
 Precedence is `block` > `approve` > no directive, regardless of registration order: any plugin's valid `block` wins over an earlier plugin's `approve`, and among `approve` directives the first valid one wins (Python plugins are registered first, then shell hooks). `block` requires a non-empty `message` and short-circuits the tool with that text as the error returned to the model. `approve` escalates the call to the existing human-approval gate; `message` and `rule_key` are optional, and denial, timeout, or gate error fails closed. Other return values are ignored, so existing observer-only callbacks keep working unchanged.
 
+For native plugin tools, the human gate binds consent to the exact normalized arguments after native execution middleware and completed hook modifications. The confirmation contains a conservative, masked argument summary; unknown values and suspected secrets are redacted. Session approval is limited to the exact payload in the current process and cannot be promoted to a durable `Always` grant. A plugin's optional `rule_key` is a namespace, not a blanket authorization. Connector tools retain their account-bound effect approval policy. Explicit operator bypass settings are unchanged. In-process plugins remain trusted code, not a security sandbox.
+
 **Return value — rewrite the tool's arguments:**
 
 ```python

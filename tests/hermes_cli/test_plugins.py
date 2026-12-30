@@ -1742,7 +1742,7 @@ class TestResolvePreToolBlock:
         ) is None
         assert seen == {"turn_id": "turn-1", "tool_call_id": "call-1"}
 
-    def test_approve_passes_plugin_rule_key_to_gate(self, monkeypatch):
+    def test_approve_binds_plugin_rule_key_to_payload(self, monkeypatch):
         from hermes_cli.plugins import resolve_pre_tool_block
 
         seen = {}
@@ -1767,11 +1767,9 @@ class TestResolvePreToolBlock:
         monkeypatch.setattr("approval.gate.request_tool_approval", _approve)
 
         assert resolve_pre_tool_block("write_file", {}) is None
-        assert seen == {
-            "tool_name": "write_file",
-            "reason": "why",
-            "rule_key": "write_file:ssh",
-        }
+        assert seen["tool_name"] == "write_file"
+        assert seen["reason"].startswith("why\n\nFinal tool arguments")
+        assert seen["rule_key"].startswith("payload_hmac_sha256:")
 
 
     def test_approve_gate_exception_fails_closed(self, monkeypatch):

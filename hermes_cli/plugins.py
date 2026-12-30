@@ -1521,8 +1521,19 @@ def _resolve_block_from_details(
                 turn_id=turn_id, tool_call_id=tool_call_id, session_id=session_id, tool_name=tool_name)
         effect = _connector_effect(tool_name, details, args)
         try:
-            result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
-                                           effect=effect)
+            from tools.connectors.gateway.names import is_connector_name
+
+            if is_connector_name(tool_name):
+                result = request_tool_approval(tool_name, details.message or "", rule_key=details.rule_key or tool_name,
+                                               effect=effect)
+            else:
+                from approval.plugin_payload import approval_payload, canonical_args
+
+                reason, rule_key = approval_payload(
+                    tool_name, details.rule_key or tool_name, details.message or "",
+                    canonical_args(args if args is not None else {}),
+                )
+                result = request_tool_approval(tool_name, reason, rule_key=rule_key, allow_permanent=False)
         finally:
             if approval_tokens is not None:
                 with suppress(Exception):
@@ -1545,11 +1556,47 @@ def _dispatch_pre_tool_call_hooks(
 ) -> tuple[Optional[str], Optional[dict[str, Any]]]:
     """Invoke ``pre_tool_call`` hooks once; return ``(block_message, modified_args)`` — the resolved
     block/approve message (``None`` to proceed) and merged ``modify`` args (``None`` if none)."""
-    details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
-    block_msg = _resolve_block_from_details(
-        details, tool_name, args=args,
-        **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
-    return (block_msg, details.modified_args)
+    block, modified, pending = _prepare_pre_tool_call_hooks_for_dispatch(tool_name, args, **hook_kwargs)
+    if pending is None:
+        return block, modified
+    effective = modified if modified is not None else (args if isinstance(args, dict) else {})
+    block, approved = _resolve_pending_pre_tool_approval(pending, tool_name, effective, **hook_kwargs)
+    return block, approved if block is None else modified
+
+
+def _prepare_pre_tool_call_hooks_for_dispatch(
+    tool_name: str, args: Optional[dict[str, Any]], **hook_kwargs: Any
+) -> tuple[Optional[str], Optional[dict[str, Any]], Optional[_PreToolCallDirective]]:
+    """Run hooks once; defer native approval until any remaining execution wrappers settle."""
+    try:
+        from tools.connectors.gateway.names import is_connector_name
+
+        details = _get_pre_tool_call_directive_details(tool_name, args, **hook_kwargs)
+        if details.action == "approve" and not is_connector_name(tool_name):
+            return None, details.modified_args, details
+        block = _resolve_block_from_details(
+            details, tool_name, args=args,
+            **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
+        return block, details.modified_args, None
+    except Exception:  # health: allow BLE001 -- an unresolved guard must not silently authorize a call
+        return f"BLOCKED: plugin approval gate failed for {tool_name}", None, None
+
+
+def _resolve_pending_pre_tool_approval(
+    details: _PreToolCallDirective, tool_name: str, args: dict[str, Any], **hook_kwargs: Any,
+) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+    """Coerce and detach before the prompt; only the exact snapshot may reach dispatch."""
+    try:
+        from approval.plugin_payload import canonical_args
+        from tools.arg_coercion import ApprovedToolArgs, coerce_tool_args
+
+        snapshot = canonical_args(coerce_tool_args(tool_name, json.loads(canonical_args(args))))
+        block = _resolve_block_from_details(
+            details, tool_name, args=json.loads(snapshot),
+            **{k: hook_kwargs.get(k, "") for k in ("turn_id", "tool_call_id", "session_id")})
+        return block, None if block is not None else ApprovedToolArgs(tool_name, snapshot)
+    except Exception:  # health: allow BLE001 -- block invalid snapshots and approval failures without logging payloads
+        return f"BLOCKED: plugin approval gate failed for {tool_name}", None
 
 
 def get_pre_verify_continue_message(

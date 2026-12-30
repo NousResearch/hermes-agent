@@ -22,8 +22,26 @@ from tools.schema_sanitizer import lift_root_union_properties, resolve_local_sch
 logger = logging.getLogger("model_tools")
 
 
+class ApprovedToolArgs(dict):
+    """Detached, already-coerced arguments bound to a native plugin approval."""
+
+    def __init__(self, tool_name: str, snapshot: str):
+        super().__init__(json.loads(snapshot))
+        self._tool_name = tool_name
+        self._snapshot = snapshot
+
+    def verify(self, tool_name: str) -> None:
+        from approval.plugin_payload import canonical_args
+
+        if tool_name != self._tool_name or canonical_args(self) != self._snapshot:
+            raise ValueError("Tool arguments changed after plugin approval")
+
+
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Coerce string-typed args to their JSON-Schema types; originals kept on failure."""
+    if isinstance(args, ApprovedToolArgs):
+        args.verify(tool_name)
+        return args
     if not args or not isinstance(args, dict):
         return args
 

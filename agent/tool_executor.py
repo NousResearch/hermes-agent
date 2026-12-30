@@ -643,8 +643,8 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
             middleware_trace=list(ref.trace),
         )
         return block_msg, (ref.args if modified_args is None else modified_args)
-    except Exception:
-        return None, ref.args
+    except Exception:  # health: allow BLE001 -- an unresolved pre-tool guard cannot authorize dispatch
+        return f"BLOCKED: plugin approval gate failed for {ref.name}", ref.args
 
 
 def _dispatch_authorized_once(
@@ -712,6 +712,19 @@ def _dispatch_authorized_once(
         return _blocked(block_body, block_error_type, guardrail_decision)
 
     def dispatch(args: dict[str, Any]) -> Any:
+        from tools.arg_coercion import ApprovedToolArgs
+
+        if isinstance(ref.args, ApprovedToolArgs):
+            try:
+                # SDK middleware cannot replace a native approved snapshot with an ordinary dict.
+                ref.args.verify(ref.name)
+                if args is not ref.args:
+                    from approval.plugin_payload import canonical_args
+                    if canonical_args(args) != canonical_args(ref.args):
+                        raise ValueError("Tool arguments changed after plugin approval")
+                args = copy.deepcopy(ref.args)
+            except (ValueError, TypeError):
+                return _blocked({"error": "Tool arguments changed after plugin approval"}, "plugin_block")
         state.dispatched = True
         ref.args = args
         from agent.terminal_approval_batch import prepare_current_terminal
@@ -727,7 +740,9 @@ def _dispatch_authorized_once(
             agent._iters_since_skill = 0
         _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
         if emit_tool_start and ref.name != "tool_call":
-            emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
+            emit_on_tool_start(agent, function_name=ref.name,
+                               function_args=copy.deepcopy(ref.args) if isinstance(ref.args, ApprovedToolArgs) else ref.args,
+                               effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
         from tools.mcp.elicitation import bound_form_asker
         with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
                 bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \

@@ -247,3 +247,25 @@ class TestRequestToolApproval:
         )
         res = request_tool_approval("computer_use", "click", rule_key="cua")
         assert res == {"approved": True, "message": None}
+
+
+def test_payload_approval_ignores_durable_grant_and_never_saves_always(monkeypatch):
+    monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
+    monkeypatch.setattr(tools_approval_context, "_is_gateway_approval_context", lambda: False)
+    monkeypatch.setattr(approval, "_approval_scope", lambda *a: "permanent")
+    monkeypatch.setattr(approval, "is_approved", lambda *a: True)
+    monkeypatch.setattr(approval, "approve_permanent", lambda *a: pytest.fail("durable grant written"))
+    answers = []
+    def prompt(*a, **kw):
+        assert kw["allow_permanent"] is False
+        answers.append(kw)
+        return "always"
+    monkeypatch.setattr(approval, "prompt_dangerous_approval", prompt)
+    monkeypatch.setattr(approval_prompt, "prompt_dangerous_approval", prompt)
+    monkeypatch.setattr(approval, "approve_session", lambda *a: None)
+    assert request_tool_approval("write_file", "reason", rule_key="exact", allow_permanent=False)["approved"]
+    assert len(answers) == 1
+    monkeypatch.setattr(approval, "_approval_scope", lambda *a: "session")
+    assert request_tool_approval("write_file", "reason", rule_key="exact", allow_permanent=False)["approved"]
+    assert len(answers) == 1

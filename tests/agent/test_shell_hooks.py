@@ -175,7 +175,12 @@ class TestCallbackSubprocess:
 
         monkeypatch.setattr("approval.gate.request_tool_approval", _gate)
         assert plugins.resolve_pre_tool_block("terminal", {"command": "rm"}) == "denied by human"
-        assert seen == [("terminal", "risky", "terminal:rm")]
+        assert len(seen) == 1
+        tool_name, reason, rule_key = seen[0]
+        assert tool_name == "terminal"
+        assert reason.startswith("risky\n\nFinal tool arguments")
+        assert '"command": "[REDACTED]"' in reason
+        assert rule_key.startswith("payload_hmac_sha256:")
 
     def test_matcher_regex_filters_callback(self, tmp_path, monkeypatch):
         """A matcher set to 'terminal' must not fire for 'web_search'."""

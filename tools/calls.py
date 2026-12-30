@@ -24,7 +24,7 @@ from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
 from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
-from tools.arg_coercion import coerce_tool_args
+from tools.arg_coercion import ApprovedToolArgs, coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
@@ -313,8 +313,8 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
             )
             if modified_args is not None:
                 function_args = modified_args
-        except Exception as _hook_err:
-            logger.debug("pre_tool_call hook error: %s", _hook_err)
+        except Exception:  # health: allow BLE001 -- fail closed if the approval guard cannot run
+            block_message = f"BLOCKED: plugin approval gate failed for {function_name}"
         if block_message is not None:
             # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
             # hook's instruction to the agent.
@@ -433,7 +433,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
                   *, user_task: Optional[str], enabled_tools: Optional[list[str]], skip_tool_execution_middleware: bool,
                   enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
                   validate_deferred_after_revival: bool = False, tool_policy_checked: bool = False,
-                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None) -> Any:
+                  policy_blocks: Optional[list[str]] = None, approved: Optional[ApprovalSnapshot] = None,
+                  sdk_wrappers: Optional[list[Callable]] = None) -> Any:
     """Run the registry handler (through tool-execution middleware unless skipped)
     with the approval observability context bound for the duration.
 
@@ -472,6 +473,15 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         return None
 
     def _dispatch(next_args: dict[str, Any]) -> Any:
+        if isinstance(function_args, ApprovedToolArgs):
+            from approval.plugin_payload import canonical_args
+            try:
+                function_args.verify(function_name)
+                if canonical_args(next_args) != canonical_args(function_args):
+                    raise ValueError("Tool arguments changed after plugin approval")
+                next_args = copy.deepcopy(function_args)
+            except (ValueError, TypeError):
+                return tool_error("Tool arguments changed after plugin approval")
         if tool_policy_checked:
             policy_cleared[:] = [copy.deepcopy(next_args)]
         if (refusal := _policy_refusal(next_args := coerce_tool_args(function_name, next_args))) is not None:
@@ -519,7 +529,8 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             return _dispatch(function_args)
         # run_checked_tool_execution, spelled out: a v1.0.8 process's cached middleware has only this entry.
         return middleware.run_tool_execution_middleware(
-            function_name, function_args, _dispatch, lock_sdk_args=True, original_args=original_args, **ids.hook_kwargs(),
+            function_name, function_args, _dispatch, wrappers=sdk_wrappers, lock_sdk_args=True,
+            original_args=original_args, **ids.hook_kwargs(),
         )
 
 
@@ -566,7 +577,10 @@ def handle_function_call(
     loop already enforced ``approvals.tools`` on the final args (never forwarded to a bridged tool).
     """
     received_args = copy.deepcopy(function_args)
-    function_args = coerce_tool_args(function_name, function_args)
+    try:
+        function_args = coerce_tool_args(function_name, function_args)
+    except ValueError:
+        return tool_error("Tool arguments changed after plugin approval")
     # The caller cleared the args it passed; a coercion rewrite here must be judged again.
     tool_policy_checked = tool_policy_checked and function_args == received_args
     if not isinstance(function_args, dict):
@@ -644,39 +658,58 @@ def handle_function_call(
         if function_name in _AGENT_LOOP_TOOLS:
             return tool_error(f"{function_name} must be handled by the agent loop")
 
-        with approvals_checked() as approved_effects:
-            function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook,
-                                                          ids, trace)
-        if blocked is not None:
-            result, error_type, error_message = blocked
-            return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
-        # Frozen the moment the approval clears, before any observer below can touch function_args in place.
-        # The agent loop's gate ran before this call (hook skipped here) and bound its own.
-        approved = ApprovalSnapshot.of(function_name, function_args, approved_effects) or enforced(function_name)
-        # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
-        # outer executors skip their own emit for calls routed through handle_function_call.
-        _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
-                                 middleware_trace=trace)
-
-        # Any non-read/search tool resets the consecutive-read-loop counter.
-        if function_name not in _READ_SEARCH_TOOLS:
-            try:
-                from tools.builtin.files.tracking import notify_other_tool_call
-                notify_other_tool_call(task_id or "default")
-            except Exception:
-                pass  # file_tools may not be loaded yet
-
-        # duration_ms (monotonic) is exposed to post_tool_call / transform_tool_result.
-        start = time.monotonic()
-        if function_name == "execute_code" and enabled_tools is not None:
-            enabled_tools = _execute_code_tool_names(enabled_tools, enabled_toolsets, disabled_toolsets)
+        # The managed path settles native execution middleware before authorization; do the same
+        # for native direct tools. Connectors keep their effect-specific late-change protections.
+        # SDK wrappers receive only the authorized arguments and cannot rewrite them.
+        native_wrappers, sdk_wrappers = ([], None)
+        if not skip_tool_execution_middleware and not is_connector_name(function_name):
+            native_wrappers, sdk_wrappers = middleware.agent_tool_wrappers()
+        blocked_info = None
         policy_blocks: list[str] = []
-        result = _execute_tool(function_name, function_args, original_args, ids, user_task=user_task,
-                               enabled_tools=enabled_tools, skip_tool_execution_middleware=skip_tool_execution_middleware,
-                               enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-                               validate_deferred_after_revival=_validate_deferred_after_revival.get(),
-                               tool_policy_checked=tool_policy_checked, policy_blocks=policy_blocks,
-                               approved=approved)
+        start = time.monotonic()
+
+        def authorized_dispatch(next_args: dict[str, Any]) -> Any:
+            nonlocal function_args, blocked_info
+            function_args = next_args
+            with approvals_checked() as approved_effects:
+                function_args, blocked_info = _pre_dispatch_guards(
+                    function_name, function_args, skip_pre_tool_call_hook, ids, trace)
+            if blocked_info is not None:
+                return blocked_info[0]
+            # The agent loop's gate ran before this call (hook skipped here) and bound its own.
+            approved = ApprovalSnapshot.of(function_name, function_args, approved_effects) or enforced(function_name)
+            # A legacy observer must not mutate an argument after the native approval was read.
+            announced_args = copy.deepcopy(function_args) if isinstance(function_args, ApprovedToolArgs) else function_args
+            _emit_on_tool_start_hook(function_name=function_name, function_args=announced_args, ids=ids,
+                                     middleware_trace=trace)
+
+            if function_name not in _READ_SEARCH_TOOLS:
+                try:
+                    from tools.builtin.files.tracking import notify_other_tool_call
+                    notify_other_tool_call(task_id or "default")
+                except Exception:
+                    pass  # file_tools may not be loaded yet
+
+            selected = enabled_tools
+            if function_name == "execute_code" and selected is not None:
+                selected = _execute_code_tool_names(selected, enabled_toolsets, disabled_toolsets)
+            return _execute_tool(
+                function_name, function_args, original_args, ids, user_task=user_task,
+                enabled_tools=selected, skip_tool_execution_middleware=skip_tool_execution_middleware,
+                enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
+                validate_deferred_after_revival=_validate_deferred_after_revival.get(),
+                tool_policy_checked=tool_policy_checked and function_args == received_args, policy_blocks=policy_blocks,
+                approved=approved, sdk_wrappers=sdk_wrappers)
+
+        if native_wrappers:
+            result = middleware.run_tool_execution_middleware(
+                function_name, function_args, authorized_dispatch, wrappers=native_wrappers,
+                original_args=original_args, **ids.hook_kwargs())
+        else:
+            result = authorized_dispatch(function_args)
+        if blocked_info is not None:
+            blocked_result, error_type, error_message = blocked_info
+            return _emit(blocked_result, status="blocked", error_type=error_type, error_message=error_message)
         duration_ms = _elapsed_ms(start)
         if policy_blocks:
             return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",

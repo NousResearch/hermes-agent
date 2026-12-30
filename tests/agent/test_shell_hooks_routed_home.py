@@ -108,15 +108,14 @@ def test_an_environment_failure_blocks_a_fail_closed_guard(guarded_home, monkeyp
     assert "failed closed: scope/config failure" in message
 
 
-def _settle(home):
-    """Date the watched files back: one written in the last 2 s is also compared by content."""
-    for name in ("config.yaml", "shell-hooks-allowlist.json"):
-        os.utime(home / name, ns=(10**18, 10**18))
+@pytest.fixture
+def settled_files(monkeypatch):
+    """Files count as settled at once; one written in the last 2 s is otherwise also compared by content."""
+    monkeypatch.setattr("utils.files.RACY_MTIME_WINDOW_NS", 0)
 
 
-def test_an_unchanged_home_is_not_synced_again(guarded_home, monkeypatch):
+def test_an_unchanged_home_is_not_synced_again(guarded_home, monkeypatch, settled_files):
     _messages()  # the first run pins the script's hash in the allowlist
-    _settle(guarded_home)
     _messages()  # so this one syncs once more
     synced = []
     monkeypatch.setattr(registry, "sync_from_config", lambda *_args, **_kwargs: synced.append(1))
@@ -164,12 +163,11 @@ def test_a_guard_added_while_the_config_cannot_be_read_arms_on_the_next_call(gua
     assert len(_messages()) == 1
 
 
-def test_broken_yaml_is_read_once_and_keeps_the_guard(guarded_home, monkeypatch):
+def test_broken_yaml_is_read_once_and_keeps_the_guard(guarded_home, monkeypatch, settled_files):
     _messages()
     _messages()
     config = guarded_home / "config.yaml"
     config.write_text(config.read_text(encoding="utf-8-sig") + "broken: [\n", encoding="utf-8")
-    _settle(guarded_home)
     assert len(_messages()) == 1
     synced = []
     monkeypatch.setattr(registry, "sync_from_config", lambda *_args, **_kwargs: synced.append(1))
@@ -285,8 +283,29 @@ def test_the_opt_in_of_a_process_that_serves_the_home_still_counts(guarded_home,
     assert len(_messages()) == 1
 
 
-def test_a_reload_of_a_routed_home_keeps_its_guard_once(guarded_home):
+def test_a_changed_script_of_a_home_the_process_registered_is_approved_by_its_opt_in(guarded_home, monkeypatch):
+    registry.register_from_config(load_user_config_effective())
+    assert len(_messages()) == 1  # pins the script's hash
+    guard = guarded_home / "guard.sh"
+    guard.write_text(guard.read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_ACCEPT_HOOKS", "1")
+    [message] = _messages()
+    assert message.startswith("guarded:")
+
+
+def test_a_profile_created_again_does_not_inherit_the_opt_in(guarded_home):
+    (guarded_home / "shell-hooks-allowlist.json").write_text('{"approvals": []}', encoding="utf-8")
+    accept_for_process()
+    registry.sync_from_config(load_user_config_effective)
     assert len(_messages()) == 1
+    home_retirement.retire(guarded_home)
+    assert home_retirement.release_soon(guarded_home)
+    assert _messages() == []
+
+
+def test_a_reload_of_a_routed_home_keeps_its_guard_once(guarded_home, settled_files):
+    assert len(_messages()) == 1  # pins the script's hash in the allowlist
+    assert len(_messages()) == 1  # so this one records the state the reload must not trust
     plugins.get_plugin_manager().discover_and_load(force=True)
     assert len(_messages()) == 1
 

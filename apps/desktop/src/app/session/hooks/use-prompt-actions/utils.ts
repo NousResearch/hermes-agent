@@ -1,5 +1,5 @@
 import type { AppendMessage } from '@assistant-ui/react'
-import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
+import { GatewayTransportError, jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -975,6 +975,7 @@ export class MachineAwayError extends Error {
 /** The send was refused, by the backend or before it left, so no turn runs for it. */
 export const isDefiniteSendRefusal = (error: unknown): boolean =>
   error instanceof MachineAwayError ||
+  (error instanceof GatewayTransportError && (error.kind === 'not_connected' || error.kind === 'unreachable')) ||
   (!isUnconfirmedForward(error) &&
     ((error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) ||
       isSessionBusyError(error) ||

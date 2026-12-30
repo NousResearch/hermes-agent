@@ -197,7 +197,8 @@ export function useBackgroundQueueDrain({
         const liveEntry = queue.find(candidate => candidate.id === entry.id)
 
         // Server-owned rows are already admitted to the gateway FIFO.
-        if (!liveEntry || liveEntry.serverStatus || liveEntry.deliveryUnknown) {
+        // The wait for the claim may have outlasted the connection.
+        if (!liveEntry || liveEntry.serverStatus || liveEntry.deliveryUnknown || queuedChatOffline(sessionKey)) {
           return true
         }
 

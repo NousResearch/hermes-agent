@@ -8,8 +8,7 @@ platforms: [linux, macos, windows]
 metadata:
   hermes:
     tags: [ai-security, red-teaming, threat-intelligence, adversarial-ml]
-    category: security
-    related_skills: [ai-intelligence-brief, ai-red-teaming-research, ai-paper-deep-dive]
+    related_skills: [arxiv]
 ---
 
 # AI Red Team Intelligence Brief Skill

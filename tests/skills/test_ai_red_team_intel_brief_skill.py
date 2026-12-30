@@ -53,7 +53,7 @@ def test_frontmatter_meets_skill_requirements() -> None:
         assert re.search(rf"^{field}:", metadata, re.MULTILINE)
 
     assert re.search(r"^metadata:\n\s+hermes:", metadata, re.MULTILINE)
-    for field in ("tags", "category", "related_skills"):
+    for field in ("tags", "related_skills"):
         assert re.search(rf"^\s+{field}:", metadata, re.MULTILINE)
 
 

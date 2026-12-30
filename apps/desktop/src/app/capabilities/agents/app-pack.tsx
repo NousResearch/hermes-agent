@@ -388,10 +388,11 @@ export function useAppPack({
   const isReady = (item: AppPackDependency) =>
     item.status === 'ready' && (!item.desktopStatus || item.desktopStatus === 'ready')
   /** A server that is on is all this app can see of it. */
-  const isDone = (item: AppPackDependency) =>
-    isReady(item) || (item.status === 'unknown' && item.server?.enabled === true)
-  const isChecked = (item: AppPackDependency) =>
-    isDone(item) || item.status !== 'unknown' || item.server?.enabled === false
+  const isDone = ({ status = 'unknown', ...item }: AppPackDependency) =>
+    isReady({ ...item, status }) || (status === 'unknown' && item.server?.enabled === true)
+  /** An item the machine does not report has no status at all. */
+  const isChecked = ({ status = 'unknown', server }: AppPackDependency) =>
+    status !== 'unknown' || typeof server?.enabled === 'boolean'
   const optionalOnly = dependencies.every(item => isDone(item) || item.required === false)
   const unsetEnv = unsetEnvNames(dependencies)
   const active = panelActive(panel, dependencies, unsetEnv)

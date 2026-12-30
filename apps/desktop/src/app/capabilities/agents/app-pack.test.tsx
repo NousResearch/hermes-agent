@@ -897,6 +897,11 @@ it.each([
     ],
     '1 of 1 set up'
   ],
+  [
+    'nor is one the machine does not report',
+    [{ kind: 'connector' }, { kind: 'mcp', server: { name: 'x' } }, { kind: 'env', status: 'ready' }],
+    '1 of 1 set up'
+  ],
   ['with nothing to check there is no count', [{ kind: 'connector', status: 'unknown' }], '']
 ])('counts setup: %s', (_what, items, text) => {
   const rows = items.map((item, index) => ({ name: `ITEM_${index}`, required: true, ...item })) as AppPackDependency[]

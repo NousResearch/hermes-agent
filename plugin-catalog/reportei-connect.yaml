@@ -1,0 +1,21 @@
+name: reportei-connect
+title: Reportei Connect
+repo: https://github.com/reportei/connect-skill
+sha: f7145d1d98bcbd5202bd0b5235c738f5b5ace76f
+subdir: hermes
+version: "1.0.0"
+description: "Connect your customers' marketing accounts, then read metrics, publish posts, manage ads and run actions in other apps through Reportei Connect's hosted MCP server (Streamable HTTP at https://connect.reportei.com/mcp/v1, OAuth sign-in, no keys in config). Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: every tool call goes to connect.reportei.com and acts on the signed-in user's Connect account; the tools are served by that server at runtime and are not covered by the pinned sha. Posts are published publicly, ads tools change real campaigns that spend the ad account's budget (everything created starts paused), and other tools delete customers and connected accounts or run write actions in the apps a customer connected. Hermes manages OAuth and the package marks the server untrusted, so Hermes asks before write tools run."
+maintainer: Reportei
+tier: community
+category: tools
+docs_url: https://developers.reportei.com/en/connect/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+- "If you add the server by hand (hermes mcp add reportei-connect or config.yaml), add trust: untrusted to that entry so write tools still ask first."

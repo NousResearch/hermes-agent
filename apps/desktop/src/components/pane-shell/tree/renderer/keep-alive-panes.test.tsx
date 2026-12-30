@@ -575,3 +575,29 @@ it('takes focus, keys and the screen reader from everything a grown zone covers,
   expect(guest('shell')).toBe(covered)
   expect(disconnected).not.toContain(covered)
 })
+
+// Terminal is not collapsible, so its zone stays in the grid of a narrow window with the Browser's tab in it.
+it('keeps a sheet page on screen when it grows while its docked zone is still in the grid', () => {
+  registerPane('live', true, { collapsible: true, placement: 'right' })
+  registerPane('terminal', false, { placement: 'right' })
+  registerPane('workspace', false, { placement: 'main' })
+  setTree(
+    split('row', [group(['workspace']), group(['live', 'terminal'], { active: 'live', id: 'side' })])
+  )
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
+  act(() => $narrowViewport.set(true))
+  fireEvent(window, new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'live', mode: 'open' } }))
+  const page = guest()!
+  expect(page.dataset.visible).toBe('true')
+
+  act(() => toggleExpandedPane('live', () => false))
+  expect(page.dataset.visible).toBe('true')
+  act(() => toggleExpandedPane('live', () => false))
+  expect(page.dataset.visible).toBe('true')
+
+  fireEvent(window, new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'live', mode: 'close' } }))
+  expect(page.dataset.visible).toBe('false')
+  act(() => $narrowViewport.set(false))
+  expect(page.dataset.visible).toBe('true')
+  expect(guest()).toBe(page)
+})

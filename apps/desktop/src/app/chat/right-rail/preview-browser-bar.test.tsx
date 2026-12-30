@@ -389,6 +389,20 @@ describe('page zoom', () => {
 })
 
 describe('browser bar expand control', () => {
+  it('Escape in the address field gives the address back and is not passed on to restore the page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)
+    const input = address(rendered)
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'half typed' } })
+
+    while (input.value === 'half typed') {
+      // `false`: the key was used, so the window's Escape handlers leave the page expanded.
+      expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    }
+
+    expect(input.value).toBe('https://example.com')
+  })
+
   it('fills the workspace and restores from one button, and is not in the classic bar or on a file', () => {
     $shellChoice.set(true)
     const rendered = render(<PreviewBrowserBar {...baseProps} tabId="url:browser-1" />)

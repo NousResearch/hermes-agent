@@ -78,6 +78,12 @@ export function KeepAlivePanes({ children }: { children: ReactNode }) {
         return previous
       }
 
+      // A narrow window can keep the pane's docked zone in the grid (Terminal stays there), so the pane
+      // has a hidden slot besides the sheet's. That one must not take it off the sheet.
+      if (current?.overlay && current.visible && !placement.overlay && !placement.visible) {
+        return previous
+      }
+
       // A started body that lands behind another tab still has no slot size.
       const unshown = !placement.visible && current?.unshown
 

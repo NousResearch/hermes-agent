@@ -625,6 +625,9 @@ export function moveHiddenPanel(from: null | string, to: string): void {
 $developerToolShown.listen(shown => {
   if (shown) {
     hiddenByToggle.delete($focusedStoredSessionId.get())
+  } else {
+    // Hidden since the page opened it: whatever shows it next is the user's.
+    openedByPage.delete($focusedStoredSessionId.get())
   }
 })
 

@@ -1291,6 +1291,21 @@ def _has_previous_sign_in(name: str, config: dict) -> bool:
         return False
 
 
+def _declined_sign_in(name: str, config: dict, failure: BaseException | None) -> str | None:
+    """What to do about a stored sign-in that is kept but not refreshed until its saved server details are
+    confirmed; None when those details are in use. *failure* is why the new sign-in failed."""
+    from hermes_cli.memory_provider_migration import _profile_command  # health: allow PLC0415 -- only a failed sign-in prints it
+    from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth.coordinator import SignInServerPublishesNothing  # health: allow PLC0415 -- loads the MCP SDK
+    storage = HermesTokenStorage(name, server_url=_resolve_mcp_server_config(config).get("url"))
+    if storage.load_oauth_metadata() is not None or storage.declined_metadata is None:
+        return None
+    if isinstance(failure, SignInServerPublishesNothing):
+        return failure.consequence  # another login fails in the same way
+    command = _profile_command(f"mcp login {shlex.quote(name)}{storage.declined_login_flow()}", get_hermes_home())
+    return f"Hermes does not refresh it until its server's details are confirmed. To replace it, run `{command}`."
+
+
 def stored_sign_in(name: str) -> bool:
     """True when the saved or plugin server *name* has a sign-in the user can keep using or sign out of."""
     from tui_gateway.mcp_rpc_helpers import server_configs_with_sources  # health: allow PLC0415 -- it imports this module
@@ -1320,23 +1335,27 @@ def _ask_keep_sign_in(name: str) -> bool:
         return True
 
 
-def _settle_previous_sign_in(name: str) -> None:
+def _settle_previous_sign_in(name: str, config: dict, failure: BaseException | None) -> None:
     """After a failed sign-in, let the user keep or give up the previous one to *name*. Without a terminal
     nobody is there to ask: it is kept, and one line says how to sign out."""
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
     from tools.mcp.auth.flows import _stdin_is_console  # health: allow PLC0415 -- loads with the coordinator
-    in_use = t("cli.mcp_sign_in.still_in_use", name=name)
+    declined = _declined_sign_in(name, config, failure)
+    in_use = t("cli.mcp_sign_in.still_saved" if declined else "cli.mcp_sign_in.still_in_use", name=name)
     if not _stdin_is_console() or not (sys.stdout.isatty() or sys.stderr.isatty()):
         _info(f"{in_use} {t('cli.mcp_sign_in.how_to_sign_out', command=sign_out_command(name))}")
     elif _ask_keep_sign_in(name):
         _info(in_use)
     else:
+        declined = None
         try:
             get_manager().remove(name)
         except OSError as exc:
             _error(t("cli.mcp_sign_in.sign_out_failed", name=name, error=exc))
         else:
             _success(t("cli.mcp_sign_in.signed_out", name=name))
+    if declined:
+        _info(declined)
 
 
 def _probe_signing_in(
@@ -1410,9 +1429,15 @@ def _reauth_oauth_server(
         return False
     had_sign_in, replaced = _has_previous_sign_in(name, server_config), []
 
-    def not_signed_in() -> bool:
+    def not_signed_in(failure: BaseException | None = None) -> bool:
         if had_sign_in and not replaced:
-            _settle_previous_sign_in(name) if kept is None else kept.append(name)
+            if kept is None:
+                _settle_previous_sign_in(name, server_config, failure)
+            elif declined := _declined_sign_in(name, server_config, failure):
+                _info(t("cli.mcp_sign_in.still_saved", name=name))
+                _info(declined)
+            else:
+                kept.append(name)
         return False
 
     print()
@@ -1462,7 +1487,7 @@ def _reauth_oauth_server(
             reason = redact_mcp_probe_text(humanized or exc)
         print()
         _error(f"Authentication failed: {reason}")
-        return not_signed_in()
+        return not_signed_in(exc)
 
 
 def cmd_mcp_login(args):

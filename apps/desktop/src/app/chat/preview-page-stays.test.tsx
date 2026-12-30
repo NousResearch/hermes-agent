@@ -180,11 +180,11 @@ describe('the hidden-page limit', () => {
   })
 
   it('asks the page itself, and never waits for one that is gone', async () => {
-    const guest = document.createElement('div') as HoldableGuest
+    const guest = window.document.createElement('div') as HoldableGuest
     guest.executeJavaScript = async code => window.eval(code)
     const stop = watchPreviewPageUse(guest, 'tab')
     guest.dispatchEvent(new Event('dom-ready'))
-    const field = document.body.appendChild(document.createElement('input'))
+    const field = window.document.body.appendChild(window.document.createElement('input'))
 
     expect(await previewPageHeld('tab')).toBe(false)
 

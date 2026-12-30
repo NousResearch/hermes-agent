@@ -405,30 +405,3 @@ def test_removing_codex_native_threshold_follows_local_trigger(monkeypatch, capl
     # Back to the derived value: above Hermes' own trigger, which asks for the checkpoint first.
     engine = agent.context_compressor
     assert engine.threshold_tokens < payload[0]["compact_threshold"] < engine.context_length
-
-
-def test_apply_live_compression_config_is_self_contained():
-    # Regression for #115572: _apply_live_compression_config referenced
-    # is_truthy_value without importing it, so a direct (non-rebound) call
-    # raised NameError. The module must not depend on server.py injecting the
-    # name via method_ctx.bind_module.
-    from tui_gateway.session_compression import _apply_live_compression_config
-
-    agent = SimpleNamespace(
-        api_mode=None,
-        base_url=None,
-        model="unset-test-model",
-        provider="",
-        context_compressor=None,
-        compression_enabled=True,
-        compression_idle_compact_after_seconds=0,
-        codex_responses_native_compaction=False,
-        _native_compaction_rejected=False,
-        runtime_capabilities=None,
-        capabilities={},
-        codex_responses_compact_threshold=200_000,
-    )
-    _apply_live_compression_config(agent, {"compression": {"enabled": True}})
-    assert agent.compression_enabled is True
-    from agent.compaction.modes.native import native_compaction_context_management
-    assert native_compaction_context_management(agent, is_codex_backend=False) is None

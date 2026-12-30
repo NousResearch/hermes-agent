@@ -78,6 +78,18 @@ def read_capped(path: str, limit: int) -> Optional[bytes]:
     return data if len(data) == st.st_size else None
 
 
+def _is_mount_point(path: str) -> bool:
+    """Whether one file is mounted at ``path`` (``docker run -v f:/work/f``): it can be neither renamed nor replaced."""
+    name = os.fsencode(path)
+    for char in b"\\ \t\n":  # as the kernel writes them there, the backslash first
+        name = name.replace(bytes([char]), b"\\%03o" % char)
+    try:
+        with open("/proc/self/mountinfo", "rb") as mounts:
+            return any(line.split()[4] == name for line in mounts)
+    except OSError:
+        return False  # not Linux
+
+
 def write_refusal(path: str, moved: Sequence[str] = ()) -> Optional[str]:
     """Why ``atomic_write`` will not replace the file at ``path``, or None. ``moved``: the paths a patch moves it
     from first, oldest first. Its owner and mode are read there; the folder it ends up in decides the rest.
@@ -102,10 +114,25 @@ def write_refusal(path: str, moved: Sequence[str] = ()) -> Optional[str]:
         created = folders[-1] != Path(entry_path(path if moved else os.path.realpath(path))).parent  # by the patch: this user's
         sticky = parent.st_mode & stat.S_ISVTX and not created and not copied and me not in (0, st.st_uid, parent.st_uid)
         read_only_mount = not writable and (st.st_uid == me or os.statvfs(source).f_flag & os.ST_RDONLY)
-        if sticky or read_only_mount or not os.access(folders[-1], os.W_OK | os.X_OK):
+        if (sticky or read_only_mount or not os.access(folders[-1], os.W_OK | os.X_OK)
+                or not moved and _is_mount_point(os.path.realpath(path))):
             return f"{os.strerror(errno.EACCES)}: {path}"
     except OSError:
         pass  # missing, or in a folder this user cannot enter: the write itself reports it
+    return None
+
+
+def move_source_refusal(path: str) -> Optional[str]:
+    """Moving an existing entry needs permission to remove it, independent of the later edit."""
+    folder = os.path.dirname(entry_path(path))
+    try:
+        source = os.lstat(path)
+        parent = os.stat(folder)
+    except OSError:
+        return None  # an earlier operation may be creating this entry
+    sticky = parent.st_mode & stat.S_ISVTX and os.geteuid() not in (0, source.st_uid, parent.st_uid)  # windows-footgun: ok (POSIX native only)
+    if sticky or not os.access(folder, os.W_OK | os.X_OK) or _is_mount_point(entry_path(path)):
+        return f"{os.strerror(errno.EACCES)}: {path}"
     return None
 
 

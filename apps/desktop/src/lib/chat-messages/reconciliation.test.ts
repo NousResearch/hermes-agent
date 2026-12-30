@@ -460,6 +460,34 @@ it('preserveLocalSystemNotices does not duplicate a notice the page already carr
   expect(preserved).toBe(refreshed)
 })
 
+// The prompt sent after a notice is drawn as `user-<submissionId>` with no rowId;
+// the refresh brings its stored row under another id. Both name the same send.
+it.each([
+  ['with the live reply still on screen', true],
+  ['when the page has no live reply', false]
+])('preserveLocalSystemNotices keeps a notice above the prompt sent after it %s', (_label, live) => {
+  const notice: ChatMessage = {
+    id: 'review-1234',
+    parts: [textPart('Self-improvement review: User profile updated')],
+    role: 'system',
+    timestamp: 1234
+  }
+
+  const settled = [row('s1', 'user', 'first', { rowId: 1 }), row('s2', 'assistant', 'reply', { rowId: 2 })]
+  const reply = row('assistant-stream-9', 'assistant', 'working on it', { pending: true })
+  const stored = row('s3', 'user', 'second', { rowId: 3, submissionId: 'abc' })
+  const refreshed = [...settled, stored, ...(live ? [reply] : [])]
+  const onScreen = [...settled, notice, row('user-abc', 'user', 'second', { submissionId: 'abc' }), reply]
+
+  expect(preserveLocalSystemNotices(refreshed, onScreen).map(message => message.id)).toEqual([
+    's1',
+    's2',
+    'review-1234',
+    's3',
+    ...(live ? ['assistant-stream-9'] : [])
+  ])
+})
+
 it.each([
   ['no failed-turn boundary row', false],
   ['the failed-turn boundary row', true]

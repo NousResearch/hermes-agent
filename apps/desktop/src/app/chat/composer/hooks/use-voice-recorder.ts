@@ -47,6 +47,18 @@ interface Dictation {
   liveComplete?: () => boolean
 }
 
+/**
+ * A dictation press while the previous clip is still TRANSCRIBING must be ignored.
+ *
+ * `stop()` guards every step with `live()` (`dictationRef.current === dictation`), so a second press
+ * that re-enters `stop()` races the first: the second reaches `finish()` first and nulls the ref, and
+ * the first then drops its finished transcript before `onTranscript` — the words vanish, with no toast
+ * (reported on macOS; upstream tracks the same seam for a chat switch mid-transcription, #149000).
+ */
+export function dictationPressIgnored(status: VoiceStatus): boolean {
+  return status === 'transcribing'
+}
+
 export function useVoiceRecorder({
   onDictationChange,
   onTranscribeAudio,
@@ -388,6 +400,10 @@ export function useVoiceRecorder({
 
   // Dictation is one on/off switch: on streams the words in, off leaves the transcript in the draft.
   const dictate = () => {
+    if (dictationPressIgnored(voiceStatus)) {
+      return
+    }
+
     if (recording) {
       void stop()
     } else if (voiceStatus === 'idle') {

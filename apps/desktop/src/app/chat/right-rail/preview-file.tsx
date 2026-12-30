@@ -1159,7 +1159,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // The file whose write has not answered yet, even when its editor was closed meanwhile. It cannot be
   // edited again before that: the new edit would start on the text from before the save.
   const [writingPath, setWritingPath] = useState<null | string>(null)
-  const savingRef = useRef(false)
   const stayOpenRef = useRef(false) // Overwrite finishes a stopped save, and stays or leaves as that one would have.
   const [savedEdit, setSavedEdit] = useState<null | number>(null) // The `editorKey` of an edit that has saved.
   const [saveError, setSaveError] = useState<null | string>(null)

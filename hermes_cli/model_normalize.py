@@ -128,6 +128,13 @@ def strip_ollama_prefix(model_name: str, base_url: Optional[str]) -> str:
     return rest.strip() if rest.strip() and prefix.lower() == "ollama" and is_ollama_endpoint(base_url) else model_name
 
 
+def same_served_model(left: Any, right: Any, base_url: Optional[str]) -> bool:
+    """Whether two model names are one model at *base_url*: ``ollama/x`` and ``x`` are on an Ollama endpoint
+    (:func:`strip_ollama_prefix`), and stay two models on a proxy, which can serve both."""
+    left, right = (strip_ollama_prefix(str(name or "").strip(), base_url) for name in (left, right))
+    return left == right
+
+
 def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> str:
     """Strip ``provider/`` or ``provider:`` only when the prefix matches the target provider, so
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon

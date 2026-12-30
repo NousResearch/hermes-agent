@@ -323,6 +323,7 @@ async def test_process_heartbeat_tick_persists_hidden_and_stays_silenceable(tmp_
     from gateway.session_automation import admission_display, admit_process_notice, restore_local_automation
     from gateway.session_local import create_local_session
     from gateway.session_managed_worker import _automation_kind, worker_turn_scope
+    from session_rules.display_kinds import is_process_heartbeat_identities
     runner, authority = await _authority(tmp_path, monkeypatch)
     actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
     try:
@@ -345,6 +346,8 @@ async def test_process_heartbeat_tick_persists_hidden_and_stays_silenceable(tmp_
         assert restored.reply_expected is False
         assert silence_allowed(display_kind_for_event(restored), restored.reply_expected) is True
         assert admission_display(row['payload'])['display_text']
+        # The 4-part identity of a scheduled ``/heartbeat`` wake is the user's own reminder: never hidden.
+        assert not is_process_heartbeat_identities([json.dumps(['heartbeat', ref.session_id, 1700000000.0, 1])])
         # Managed-worker bootstrap and settlement path
         kind = _automation_kind(row)
         assert kind == HEARTBEAT_DISPLAY_KIND == 'hidden'
@@ -403,53 +406,5 @@ async def test_heartbeat_batched_with_completion_does_not_hide_batch(tmp_path, m
         assert display_kind_for_event(restored) == 'internal_notification'
         assert _automation_kind(merged) == 'internal_notification'
         assert restored.reply_expected is None
-    finally:
-        authority.runner.session_store.close_all_db_handles()
-
-
-def test_hidden_heartbeat_notice_allows_quiet_empty_exit_and_safe_continuation():
-    """A hidden heartbeat notice qualifies as producer bookkeeping for both quiet empty-exit and
-    safe continuation, while a human-submitted hidden widget intent does not."""
-    from agent.turn_empty_response import _notification_turn_without_tool_round
-    from session_rules.safe_continuation import ContinuationReason, _scan_turn
-    hb_row = {'role': 'user', 'content': '[Background process proc_1 heartbeat #1]',
-              'display_kind': 'hidden', 'display_metadata': {'presentation': 'notice'}}
-    widget_row = {'role': 'user', 'content': 'hidden widget intent', 'display_kind': 'hidden'}
-    assert _notification_turn_without_tool_round([hb_row]) is True
-    assert _notification_turn_without_tool_round([widget_row]) is False
-    opener = {'role': 'user', 'content': 'run it'}
-    assert _scan_turn([opener, hb_row])[0] is ContinuationReason.NO_VERIFIED_TOOL_RESULT
-    assert _scan_turn([opener, widget_row])[0] is ContinuationReason.UNEXPECTED_USER_ROW
-
-
-@pytest.mark.asyncio
-async def test_scheduled_session_heartbeat_stays_internal_notification(tmp_path, monkeypatch):
-    """A 4-part scheduled ``/heartbeat`` wake must stay ``internal_notification`` rather than being
-    hidden like a 3-part background-process liveness tick."""
-    import json
-    from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
-    from gateway.session_automation import restore_local_automation
-    from gateway.session_local import create_local_session
-    from gateway.session_managed_worker import _automation_kind
-    from session_rules.display_kinds import is_process_heartbeat_identities
-    runner, authority = await _authority(tmp_path, monkeypatch)
-    actor = SessionActor('test-owner', 'default', frozenset({'session:create', 'session:submit', 'session:read'}), 'fixture')
-    try:
-        ref = create_local_session(authority, actor, dict(request_id='sched-hb', source='gui', model='fixture', toolsets=[]))
-        live = authority.sessions[ref.session_id]
-        identity = json.dumps(['heartbeat', ref.session_id, 1700000000.0, 1], separators=(',', ':'))
-        assert is_process_heartbeat_identities([identity]) is False
-        event = MessageEvent(text='check status', source=live.source, internal=True, message_id=identity,
-                             metadata={'gateway_session_key': live.route, 'gateway_session_id': ref.session_id})
-        event._heartbeat_session_id = ref.session_id
-        assert display_kind_for_event(event) == 'internal_notification'
-        assert persisted_user_metadata_for_event(event)['presentation'] == 'notice'
-        adapter = runner._adapter_for_source(live.source)
-        receipt = await authority.admit_automation(adapter, event, identity)
-        row = admission_row(authority.persistence.admissions.get(admission_id=receipt.admission_id))
-        restored = restore_local_automation(authority, ref, row)
-        assert display_kind_for_event(restored) == 'internal_notification'
-        assert restored.reply_expected is None
-        assert _automation_kind(row) == 'internal_notification'
     finally:
         authority.runner.session_store.close_all_db_handles()

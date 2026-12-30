@@ -110,16 +110,18 @@ def avoid_symlinked_category(
 
 
 def install_category(bundle: SkillBundle, category: str, *, derive: bool, force: bool,
-                     lock: HubLockFile, skills_dir: Path) -> tuple[str, str, Optional[str]]:
-    """Prefer the recorded directory on implicit reinstall, including the empty (flat) parent."""
+                     lock: HubLockFile, skills_dir: Path) -> tuple[str, str]:
+    """``(category, notice)``: ``notice`` says why a derived category was dropped, else empty.
+    An implicit reinstall prefers the recorded directory, including the empty (flat) parent."""
     if category:
-        return category, "", None
+        return category, ""
     if force and (existing := lock.get_installed(_validate_skill_name(bundle.name))) is not None:
         recorded = _normalize_lock_install_path(existing.get("install_path", ""), bundle.name)
-        return recorded.rpartition("/")[0], "", None
+        return recorded.rpartition("/")[0], ""
     derived = "/".join(bundle.identifier.split("/")[1:-1]) if derive else ""
     selected, reason = avoid_symlinked_category(derived, explicit=False, skills_dir=skills_dir, skill_name=bundle.name)
-    return selected, derived, reason
+    notice = f"not installing into '{derived}' because {reason}. Installing at '{bundle.name}' instead." if reason else ""
+    return selected, notice
 
 
 def _resolve_lock_install_path(

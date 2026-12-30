@@ -1009,11 +1009,10 @@ def _install_target_refusal(c: Console, bundle, category: str, force: bool, rein
     explicit = bool(category) and not reinstall_existing
     lock = HubLockFile()
     try:
-        category, derived, reason = install_category(bundle, category, derive=official and not reinstall_existing,
-                                                    force=force, lock=lock, skills_dir=_skills_dir())
-        if reason:
-            c.print(f"Warning: not installing into '{_display_value(derived)}' because {_display_value(reason)}. "
-                    f"Installing at '{_display_value(bundle.name)}' instead.\n", emoji=False)
+        category, notice = install_category(bundle, category, derive=official and not reinstall_existing,
+                                            force=force, lock=lock, skills_dir=_skills_dir())
+        if notice:
+            c.print(f"Warning: {_display_value(notice)}\n", emoji=False)
         install_dir = resolve_install_dir(bundle.name, category, explicit_category=explicit)
     except ValueError as exc:
         _invalid_path(c, bundle, exc)
@@ -1032,7 +1031,7 @@ def _install_target_refusal(c: Console, bundle, category: str, force: bool, rein
         if not (force or reinstall_existing):
             c.print("Use --force to reinstall.\n")
             return existing, category, False, (bundle, None, None)
-    return existing, category, bool(reason) and not tracked, None
+    return existing, category, bool(notice) and not tracked, None
 
 
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
@@ -1090,8 +1089,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         category = _prompt_for_category(c, _existing_categories())
     official = _is_official_adapter(_matched_source)
     existing, category, require_empty, refusal = _install_target_refusal(
-        c, bundle, category, force, reinstall_existing, attempt, official=official,
-    )
+        c, bundle, category, force, reinstall_existing, attempt, official=official)
     if refusal is not None:
         return refusal
     failed = None if existing else "failed"

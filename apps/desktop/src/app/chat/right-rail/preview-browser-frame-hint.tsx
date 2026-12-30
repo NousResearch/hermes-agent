@@ -12,7 +12,7 @@ interface PreviewBrowserFrameHintProps {
 
 /** Above the browser-hosted preview iframe. Framing denials can still fire
  *  load, and cross-origin navigation is private to the frame, so the pane
- *  cannot tell a blocked page from a loaded one: always offer the original URL. */
+ *  cannot tell a blocked page from a loaded one: always offer the current URL. */
 export function PreviewBrowserFrameHint({ target }: PreviewBrowserFrameHintProps) {
   const { t } = useI18n()
   const copy = t.preview.web

@@ -55,6 +55,27 @@ def lock_package_names(source_repo: Path) -> set[str]:
     return {_normalized(entry["name"]) for entry in data["package"]}
 
 
+def _version_key(version: str) -> tuple[int | str, ...]:
+    """A version's numbers and letters without padding: ``2026.04.0`` and ``2026.4`` compare equal."""
+    parts = [int(part) if part.isdigit() else part for part in re.findall(r"\d+|[a-z]+", version.lower())]
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _locked_versions(source_repo: Path) -> dict[str, set[tuple[int | str, ...]]]:
+    """Version keys per dist in the project's lock and in ``pm/uv.lock``, which installs from the same cache."""
+    import tomllib
+
+    versions: dict[str, set[tuple[int | str, ...]]] = {}
+    for lock in (source_repo / "uv.lock", source_repo / "pm" / "uv.lock"):
+        if lock.is_file():
+            for entry in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]:
+                if "version" in entry:
+                    versions.setdefault(_normalized(entry["name"]), set()).add(_version_key(entry["version"]))
+    return versions
+
+
 def _build_system_requirements(source_repo: Path) -> dict[tuple[str, str | None], set[str]]:
     """``[build-system].requires`` keyed by name and exact pin, with the extras each asks for.
 
@@ -225,6 +246,10 @@ def _is_editable_bucket(bucket: Path, referenced: set[str]) -> bool:
 def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     """Delete cache entries for dists neither the lock nor build-system requires can resolve.
 
+    A rolling cache also holds superseded versions of locked dists. Those go too, but only for a
+    dist with a cached bucket of a locked version, and never for one the build backend needs: its
+    requirements can be ranges, which are not matched here.
+
     Builder-local editable project caches (``sdists-v*/editable`` and ``archive-v0/<id>``
     buckets referenced by them or carrying a PEP 660 ``__editable__*.pth``) are pruned too:
     they bind to the builder's temp path and are rebuilt offline from the shipped project
@@ -237,7 +262,7 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     editable_buckets = _editable_archive_buckets(cache)
 
     pruned = 0
-    buckets: list[tuple[Path, str | None]] = []
+    buckets: list[tuple[Path, str | None, str]] = []
     dist_info_by_name: dict[str, list[tuple[str, Path]]] = {}
     archive = cache / "archive-v0"
     if archive.is_dir():
@@ -249,19 +274,28 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
                 pruned += 1
                 continue
             name: str | None = None
+            version = ""
             for marker_file in bucket.glob("*.dist-info"):
                 match = _DIST_INFO_RE.match(marker_file.name)
                 if match:
-                    name = _normalized(match.group(1))
-                    dist_info_by_name.setdefault(name, []).append((match.group(2), marker_file))
+                    name, version = _normalized(match.group(1)), match.group(2)
+                    dist_info_by_name.setdefault(name, []).append((version, marker_file))
                     break
-            buckets.append((bucket, name))
+            buckets.append((bucket, name, version))
 
-    if build_roots:
-        keep |= _expand_build_requires(dist_info_by_name, build_roots)
+    build_names = _expand_build_requires(dist_info_by_name, build_roots) if build_roots else set()
+    keep |= build_names
+    exact = {
+        name: versions for name, versions in _locked_versions(source_repo).items()
+        if name not in build_names
+        and any(_version_key(version) in versions for version, _dist_info in dist_info_by_name.get(name, ()))
+    }
 
-    for bucket, name in buckets:
-        if name is not None and name not in keep:
+    def superseded(name: str, version: str) -> bool:
+        return name in exact and _version_key(version) not in exact[name]
+
+    for bucket, name, version in buckets:
+        if name is not None and (name not in keep or superseded(name, version)):
             shutil.rmtree(long_root(bucket), ignore_errors=True)
             pruned += 1
     for editable_dir in cache.glob("sdists-v*/editable"):
@@ -272,7 +306,21 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
         if not family_dir.is_dir():
             continue
         for entry in family_dir.iterdir():
-            if entry.is_dir() and _normalized(entry.name) not in keep:
+            if not entry.is_dir():
+                continue
+            name = _normalized(entry.name)
+            if name not in keep:
                 shutil.rmtree(long_root(entry), ignore_errors=True)
+                pruned += 1
+                continue
+            # ``wheels-v*`` names a wheel ``<version>-<tags>`` with ``.http``/``.lock`` siblings;
+            # ``sdists-v*`` holds one directory per version.
+            for child in entry.iterdir():
+                if not child.name[:1].isdigit() or not superseded(name, child.name.partition("-")[0]):
+                    continue
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(long_root(child), ignore_errors=True)
+                else:
+                    child.unlink()
                 pruned += 1
     return pruned + _drop_dangling_links(cache)

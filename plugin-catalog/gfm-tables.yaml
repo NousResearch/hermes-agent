@@ -1,0 +1,20 @@
+name: gfm-tables
+title: GFM Tables
+repo: https://github.com/rainman74/hermes-plugins
+subdir: gfm-tables
+sha: f2e190b595f2df0e4f255db13227a0fed2ea6abb
+version: "1.0.0"
+description: "Keeps table replies on Telegram's native renderer. Bot API 10.1 tables only render when the reply reaches sendRichMessage, and Hermes decides that on a single trigger: a GFM separator row (|---|---|) in TelegramAdapter._needs_rich_rendering(). Models regularly emit a near-miss instead - an aligned ASCII block whose separator uses '+' rather than '|', frequently wrapped in a ```text fence to 'preserve alignment' - so the detector misses, the reply falls back to MarkdownV2, and the user sees padded monospace in a code block. This hook rewrites exactly those shapes into GFM before delivery; real code fences (python, json, ...), tables without a separator row and every non-Telegram platform are returned untouched. One transform_llm_output subscriber, no core rebinding, no credentials, no network. Fail-open: on any doubt the original text goes out. Complements platforms.telegram.extra.rich_messages: true."
+maintainer: rainman74
+tier: community
+category: platform
+docs_url: https://github.com/rainman74/hermes-plugins/tree/main/gfm-tables
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - transform_llm_output
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,23 @@
+name: privacer-pii-sanitizer
+repo: https://github.com/Privacer01/privacer-pii-sanitizer
+sha: 35738957435f7a62d83f4aea38112430bfc1f861
+description: Privacer PII sanitizer for Hermes chats. Replaces sensitive personal
+  data - emails, phone numbers, names, SSNs, credit cards and IPv4 addresses - with
+  reversible <TYPE_N> tokens before a message reaches the model, then restores the
+  original values in the reply. Same rule order and token format as the AI Privacer
+  website client-side sanitizer. Pure regex, no network calls, no external dependencies.
+maintainer: Privacer01
+tier: community
+category: tools
+docs_url: https://github.com/Privacer01/privacer-pii-sanitizer#readme
+version: 1.0.0
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+  - sanitize_pii
+  - sanitize_pii_with_map
+  - desanitize_pii
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

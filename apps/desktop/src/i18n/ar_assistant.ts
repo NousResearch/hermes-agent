@@ -77,6 +77,10 @@ export const arAssistant = {
       replyTargetUser: 'أنت',
       replyTargetAgent: 'Hermes',
       cancelReply: 'إلغاء الرد',
+      replyCommentPlaceholder: 'أضف تعليقًا اختياريًا…',
+      replyComments: 'تعليقات للإرسال',
+      replyCommentEdit: 'تعديل التعليق',
+      replyCommentRemove: 'إزالة التعليق',
       dismissError: 'تجاهل الخطأ',
       errorLayers: {
         auth: 'خطأ في المصادقة',

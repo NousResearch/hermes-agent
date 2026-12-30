@@ -29,6 +29,7 @@ import { $queuedPromptsBySession, clearQueuedPrompts } from '@/store/composer-qu
 import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
 import { dropPendingSubmissions, journaledPendingSessions } from '@/store/pending-submissions'
 import { $profiles, normalizeProfileKey } from '@/store/profile'
+import { clearReplyComments, replyCommentScopes } from '@/store/reply-comments'
 import { $sessions } from '@/store/session'
 import { isSessionNotFoundError, sessionRefusalReason } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
@@ -176,6 +177,7 @@ function collectCandidates(): string[] {
   // An unpin whose owner never loaded waits for its row; a chat gone on every profile never gets one.
   addUncovered(candidates, covered, unpinsAwaitingOwner())
   addUncovered(candidates, covered, stashedDraftScopes(), true)
+  addUncovered(candidates, covered, replyCommentScopes(), true)
   // A new chat's queue is keyed by its fresh draft scope, never a session id (its first message
   // waits there while the profile's backend restarts).
   addUncovered(candidates, covered, Object.keys($queuedPromptsBySession.get()), true)
@@ -219,6 +221,10 @@ function dropDeadId(id: string, ownerSaysGone: boolean): void {
   // localStorage write a no-op clear would still perform.
   if (stashedDraftScopes().includes(id)) {
     clearSessionDraft(id)
+  }
+
+  if (replyCommentScopes().includes(id)) {
+    clearReplyComments(id)
   }
 
   if ($queuedPromptsBySession.get()[id]?.length) {

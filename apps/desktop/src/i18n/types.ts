@@ -4479,6 +4479,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       replyTargetUser: string
       replyTargetAgent: string
       cancelReply: string
+      replyCommentPlaceholder: string
+      replyComments: string
+      replyCommentEdit: string
+      replyCommentRemove: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string

@@ -1,0 +1,3 @@
+::highlight(hermes-reply-comment) {
+  background-color: color-mix(in srgb, var(--ui-accent) 38%, transparent);
+}

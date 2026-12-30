@@ -36,7 +36,12 @@ interface InlineTextSegment {
   text: string
 }
 
-type TopSegment = FenceSegment | InlineSegment
+interface QuoteSegment {
+  kind: 'quote'
+  text: string
+}
+
+type TopSegment = FenceSegment | InlineSegment | QuoteSegment
 type InlineNode = InlineCodeSegment | InlineTextSegment
 
 const FENCE_RE = /```([^\n`]*)\n([\s\S]*?)```/g
@@ -63,6 +68,39 @@ function inlineCodeOutsideDirectives(text: string): RegExpMatchArray[] {
     const end = start + match[0].length
 
     return !directives.some(directive => start < directive.end && end > directive.start)
+  })
+}
+
+/** Set runs of `> ` lines (a reply's quoted passages) apart from the prose. Quotes come first, so a code
+ *  block inside a quoted passage stays in it; `> ` inside the user's own code block is code. */
+function splitTop(text: string): TopSegment[] {
+  if (!/^> /m.test(text)) {
+    return splitFences(text)
+  }
+
+  const runs: { lines: string[]; quote: boolean }[] = []
+  let fenced = false
+
+  for (const line of text.split('\n')) {
+    const quote = !fenced && (line.startsWith('> ') || (line === '>' && Boolean(runs.at(-1)?.quote)))
+    fenced = line.startsWith('```') ? !fenced : fenced
+
+    if (runs.at(-1)?.quote === quote) {
+      runs.at(-1)!.lines.push(line)
+    } else {
+      runs.push({ lines: [line], quote })
+    }
+  }
+
+  return runs.flatMap(({ lines, quote }): TopSegment[] => {
+    if (quote) {
+      return [{ kind: 'quote', text: lines.map(line => line.slice(2)).join('\n') }]
+    }
+
+    // The blank lines around a quote are its margins.
+    const prose = lines.join('\n').replace(/^\n+|\n+$/g, '')
+
+    return prose ? splitFences(prose) : []
   })
 }
 
@@ -139,7 +177,7 @@ export function renderUserMessageText({
 
   const body = (
     <span className={cn('block', className)} data-slot="aui_user-message-text">
-      {splitFences(text).map((segment, segmentIndex) => {
+      {splitTop(text).map((segment, segmentIndex) => {
         if (segment.kind === 'fence') {
           return (
             <pre
@@ -152,6 +190,19 @@ export function renderUserMessageText({
                 {segment.code}
               </code>
             </pre>
+          )
+        }
+
+        if (segment.kind === 'quote') {
+          return (
+            <span
+              className="my-1 block border-s-2 border-(--ui-accent) ps-2 text-(--ui-text-secondary) whitespace-pre-wrap wrap-anywhere"
+              data-slot="aui_user-quote"
+              dir="auto"
+              key={`quote-${segmentIndex}`}
+            >
+              {segment.text}
+            </span>
           )
         }
 

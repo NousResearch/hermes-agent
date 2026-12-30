@@ -24,6 +24,7 @@ import { $pinnedSessionIds } from '@/store/layout'
 import { journaledPendingSessions, readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
 import { readPinIntents, updatePinIntent } from '@/store/pinned-sessions'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
+import { clearReplyComments, openReplyComment, replyCommentScopes, saveReplyComment } from '@/store/reply-comments'
 import { $sessions, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from '@/store/session'
 
 import { __runDeadSessionPrunePass, resetDeadSessionPrune, watchDeadSessionPrune } from './dead-session-prune'
@@ -215,6 +216,23 @@ describe('__runDeadSessionPrunePass', () => {
     expect(takeSessionDraft('__new__').text).toBe('brand new')
     expect(takeSessionDraft('__new__:fresh-chat-1').text).toBe('typed into new chat')
     expect(getSessionMock).not.toHaveBeenCalledWith('__new__:fresh-chat-1', expect.anything())
+  })
+
+  it('forgets saved comments of dead sessions and keeps live ones', async () => {
+    const passage = { quote: 'a line', reply: { author: 'assistant', excerpt: 'a line', messageId: 'a1' } } as const
+
+    $sessions.set([row('live-session')])
+
+    for (const sessionKey of ['live-session', 'dead-session']) {
+      openReplyComment({ ...passage, sessionKey })
+      saveReplyComment()
+    }
+
+    getSessionMock.mockRejectedValue(notFound())
+    await __runDeadSessionPrunePass()
+
+    expect(replyCommentScopes()).toEqual(['live-session'])
+    clearReplyComments('live-session')
   })
 
   it('drops queued prompts for dead sessions and keeps live ones', async () => {

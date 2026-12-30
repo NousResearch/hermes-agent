@@ -34,6 +34,7 @@ import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { togglePromptPinned, usePromptPinActive } from '@/store/prompt-pin'
+import type { ReplySelection } from '@/store/reply-comments'
 import type { ReplyTarget } from '@/store/reply-target'
 import { usePortalShell } from '@/store/shell-variant'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
@@ -299,7 +300,7 @@ interface UserBubbleActionsProps {
   fullText: string
   messageId: string
   onCancel?: () => Promise<void> | void
-  onReply?: () => void
+  onReply?: (selected?: ReplySelection) => void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
@@ -703,7 +704,8 @@ export const UserMessage: FC<{
   const pinnable = usePromptPinOffered()
 
   const startReply = useCallback(
-    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
+    (selected?: ReplySelection) =>
+      startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, selected, target: scope.target, text: messageText }),
     [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)

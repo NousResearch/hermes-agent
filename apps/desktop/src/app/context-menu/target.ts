@@ -8,6 +8,7 @@
  */
 
 import { previewSelectAllText } from '@/app/chat/right-rail/preview-select-all'
+import { clipReplyQuote, type ReplySelection } from '@/store/reply-comments'
 import { replyExcerpt, type ReplyTarget } from '@/store/reply-target'
 
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
@@ -36,6 +37,8 @@ export interface ContextMenuDomTarget {
 export interface ReplyMenuTarget {
   composerTarget?: string
   reply: ReplyTarget
+  /** The selected text and its place, when the reply quotes a selection and not the whole message. */
+  selected?: Pick<ReplySelection, 'quote' | 'range'>
   sessionKey: string
 }
 
@@ -66,19 +69,21 @@ function replyMenuTarget(element: Element | null, selectionText: string): ReplyM
     return undefined
   }
 
-  const selection =
-    selectionText && window.getSelection()
-      ? Array.from({ length: window.getSelection()?.rangeCount ?? 0 }, (_, index) =>
-          window.getSelection()?.getRangeAt(index)
-        ).some(range => range && root.contains(range.commonAncestorContainer))
-      : false
+  const live = window.getSelection()
+
+  const range = selectionText
+    ? Array.from({ length: live?.rangeCount ?? 0 }, (_, index) => live!.getRangeAt(index)).find(candidate =>
+        root.contains(candidate.commonAncestorContainer)
+      )
+    : undefined
+
   // Assistant prose arrives as one marked part per text segment; tool drawers, reasoning
   // accordions and stopped/error notices live in the same message but carry no marker, so they
   // are never scraped into the quote. Multiple segments join in transcript order.
   const content = Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent?.trim() ?? '')
     .filter(Boolean)
     .join('\n')
-  const excerpt = replyExcerpt(selection ? selectionText : content)
+  const excerpt = replyExcerpt(range ? selectionText : content)
 
   if (!excerpt) {
     return undefined
@@ -90,8 +95,40 @@ function replyMenuTarget(element: Element | null, selectionText: string): ReplyM
   return {
     composerTarget: root.closest<HTMLElement>('[data-composer-target]')?.dataset.composerTarget,
     reply: { author, excerpt, messageId, ...(rowId !== undefined ? { rowId } : {}) },
+    ...(range ? { selected: { quote: clipReplyQuote(live?.toString() ?? ''), range: range.cloneRange() } } : {}),
     sessionKey
   }
+}
+
+/** The passage selected in one message of a transcript. A selection in a text field is not one. */
+export function transcriptSelection(): ReplySelection | undefined {
+  const selection = window.getSelection()
+  const text = selection?.toString().trim()
+
+  if (!selection?.rangeCount || !text) {
+    return undefined
+  }
+
+  const node = selection.getRangeAt(0).commonAncestorContainer
+  const element = node instanceof Element ? node : node.parentElement
+
+  if (editableFrom(element)) {
+    return undefined
+  }
+
+  const menu = replyMenuTarget(element, text)
+
+  return menu?.selected
+    ? { ...menu.selected, composerTarget: menu.composerTarget, reply: menu.reply, sessionKey: menu.sessionKey }
+    : undefined
+}
+
+/** The passage a Reply control quotes: the one selected in the response (or prompt) it acts on. */
+export function selectedReply(control: Element): ReplySelection | undefined {
+  const selection = transcriptSelection()
+  const acted = control.closest('[data-slot="aui_response-group"]') ?? control.closest('[data-reply-message-id]')
+
+  return selection?.range && acted?.contains(selection.range.commonAncestorContainer) ? selection : undefined
 }
 
 export function resolveDomTarget(element: Element | null): ContextMenuDomTarget {

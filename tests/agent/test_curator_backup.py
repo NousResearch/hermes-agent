@@ -6,11 +6,14 @@ import errno
 import importlib
 import io
 import json
+import logging
 import os
+import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -741,3 +744,219 @@ def test_rollback_preserves_nested_git_file_pointer(backup_env):
     assert "v1" in (skills / "alpha" / "SKILL.md").read_text(encoding="utf-8")
     assert git_ptr.is_file()
     assert git_ptr.read_text(encoding="utf-8").startswith("gitdir:")
+
+
+# ---------------------------------------------------------------------------
+# Windows directory junctions during snapshot creation (#179811)
+# ---------------------------------------------------------------------------
+
+
+def _mklink_junction(link: Path, target: Path) -> None:
+    """Create a real NTFS directory junction using cmd.exe mklink /J."""
+    cmd = str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe")
+    result = subprocess.run(
+        [cmd, "/d", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.platforms("windows")
+def test_snapshot_skips_top_level_dangling_windows_junction(backup_env, tmp_path, caplog, capsys):
+    """A top-level dangling Windows junction must not abort the snapshot; readable skills
+    are archived byte-identically and the skipped junction is reported (#179811)."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    demo_file = _write_skill(skills, "demo", body="demo skill content") / "SKILL.md"
+    expected_bytes = demo_file.read_bytes()
+
+    target = tmp_path / "target"
+    target.mkdir()
+    dangling = skills / "dangling"
+    _mklink_junction(dangling, target)
+    moved = tmp_path / "moved"
+    target.rename(moved)
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="agent.curator_backup"):
+            snap = cb.snapshot_skills(reason="manual")
+
+        assert snap is not None
+        archive = snap / "skills.tar.gz"
+        assert archive.exists()
+
+        with tarfile.open(archive, "r:gz") as tf:
+            names = tf.getnames()
+            assert "demo/SKILL.md" in names
+            assert "dangling" not in names
+            extracted = tf.extractfile("demo/SKILL.md")
+            assert extracted is not None
+            assert extracted.read() == expected_bytes
+
+        manifest = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["skill_files"] == 1
+        assert len(manifest["skipped_junctions"]) == 1
+        entry = manifest["skipped_junctions"][0]
+        assert entry["path"] == "dangling"
+        assert entry["reason"] == "dangling_junction"
+        assert "target" in entry and entry["target"].endswith("target")
+
+        warning = cb.format_skipped_junctions_warning(snap)
+        assert warning is not None
+        assert "dangling" in warning
+        assert "not covered by restore" in warning
+        assert any("dangling" in rec.message and rec.levelno == logging.WARNING for rec in caplog.records)
+
+        from hermes_cli import curator as curator_cli
+
+        rc = curator_cli._cmd_backup(SimpleNamespace(reason="manual"))
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "snapshot created" in out
+        assert "dangling" in out
+        assert "not covered by restore" in out
+    finally:
+        if os.path.lexists(dangling):
+            dangling.rmdir()
+
+
+@pytest.mark.platforms("windows")
+def test_snapshot_skips_nested_dangling_windows_junction(backup_env, tmp_path, caplog):
+    """A dangling Windows junction nested inside a skill directory is skipped and reported
+    while sibling files in the same skill are still archived (#179811)."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    demo_dir = _write_skill(skills, "demo", body="nested case")
+    sibling = demo_dir / "notes.txt"
+    sibling.write_text("keep me\n", encoding="utf-8")
+    expected_notes = sibling.read_bytes()
+
+    target = tmp_path / "nested_target"
+    target.mkdir()
+    nested_dangling = demo_dir / "broken_sub"
+    _mklink_junction(nested_dangling, target)
+    target.rename(tmp_path / "nested_moved")
+
+    try:
+        with caplog.at_level(logging.WARNING, logger="agent.curator_backup"):
+            snap = cb.snapshot_skills(reason="manual")
+
+        assert snap is not None
+        with tarfile.open(snap / "skills.tar.gz", "r:gz") as tf:
+            names = tf.getnames()
+            assert "demo/SKILL.md" in names
+            assert "demo/notes.txt" in names
+            assert "demo/broken_sub" not in names
+            notes_member = tf.extractfile("demo/notes.txt")
+            assert notes_member is not None
+            assert notes_member.read() == expected_notes
+
+        manifest = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["skipped_junctions"] == [
+            {
+                "path": "demo/broken_sub",
+                "reason": "dangling_junction",
+                "target": manifest["skipped_junctions"][0]["target"],
+            }
+        ]
+        assert any("demo/broken_sub" in rec.message and rec.levelno == logging.WARNING for rec in caplog.records)
+    finally:
+        if os.path.lexists(nested_dangling):
+            nested_dangling.rmdir()
+
+
+@pytest.mark.platforms("windows")
+def test_snapshot_preserves_valid_windows_junction(backup_env, tmp_path):
+    """A valid Windows junction whose target exists continues to be archived normally."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="plain skill")
+
+    target = tmp_path / "live_target"
+    target.mkdir()
+    expected_bytes = b"---\nname: linked\ndescription: t\nversion: 1.0\n---\n\nlinked body\n"
+    (target / "SKILL.md").write_bytes(expected_bytes)
+
+    linked = skills / "linked"
+    _mklink_junction(linked, target)
+    try:
+        snap = cb.snapshot_skills(reason="manual")
+        assert snap is not None
+        with tarfile.open(snap / "skills.tar.gz", "r:gz") as tf:
+            names = tf.getnames()
+            assert "demo/SKILL.md" in names
+            assert "linked/SKILL.md" in names
+            extracted = tf.extractfile("linked/SKILL.md")
+            assert extracted is not None
+            assert extracted.read() == expected_bytes
+
+        manifest = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
+        assert "skipped_junctions" not in manifest
+        assert cb.format_skipped_junctions_warning(snap) is None
+    finally:
+        if os.path.lexists(linked):
+            linked.rmdir()
+
+
+def test_snapshot_still_fails_on_unrelated_io_error(backup_env, monkeypatch):
+    """Unrelated I/O errors during tar enumeration must still abort the snapshot and clean up."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="good")
+    broken_dir = _write_skill(skills, "unreadable", body="blocked")
+
+    real_listdir = os.listdir
+    broken_key = os.path.normcase(os.path.abspath(str(broken_dir)))
+
+    def failing_listdir(path="."):
+        if os.path.normcase(os.path.abspath(os.fspath(path))) == broken_key:
+            raise PermissionError(errno.EACCES, "Access is denied", os.fspath(path))
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", failing_listdir)
+
+    snap = cb.snapshot_skills(reason="manual")
+    assert snap is None
+    assert cb.list_backups() == []
+
+
+@pytest.mark.platforms("windows")
+def test_snapshot_does_not_swallow_unrelated_io_error_on_junction(backup_env, tmp_path, monkeypatch):
+    """A permission or I/O error on an existing junction must not be misclassified as dangling."""
+    cb = backup_env["cb"]
+    skills = backup_env["skills"]
+    _write_skill(skills, "demo", body="good")
+
+    target = tmp_path / "live_target"
+    target.mkdir()
+    linked = skills / "linked"
+    _mklink_junction(linked, target)
+
+    real_stat = os.stat
+    real_listdir = os.listdir
+    linked_key = os.path.normcase(os.path.abspath(str(linked)))
+
+    def failing_stat(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(os.fspath(path))) == linked_key:
+            raise PermissionError(errno.EACCES, "Access is denied", os.fspath(path))
+        return real_stat(path, *args, **kwargs)
+
+    def failing_listdir(path="."):
+        if os.path.normcase(os.path.abspath(os.fspath(path))) == linked_key:
+            raise PermissionError(errno.EACCES, "Access is denied", os.fspath(path))
+        return real_listdir(path)
+
+    try:
+        monkeypatch.setattr(os, "stat", failing_stat)
+        monkeypatch.setattr(os, "listdir", failing_listdir)
+        snap = cb.snapshot_skills(reason="manual")
+        assert snap is None
+        assert cb.list_backups() == []
+    finally:
+        if os.path.lexists(linked):
+            linked.rmdir()

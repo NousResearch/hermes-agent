@@ -23,6 +23,7 @@ from agent.compaction.stubs import (
     shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.attachments import archive_summary_files, file_message_budget, offload_file_previews
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
@@ -1781,7 +1782,7 @@ class ContextCompressor(
 
     def _finalize_compressed(
         self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
-        spare_pending_images: bool, pruned_count: int = 0,
+        spare_pending_images: bool, pruned_count: int = 0, file_budget: int | None = None,
     ) -> list[dict[str, Any]]:
         """Post-assembly cleanup: orphan pairs, media, savings, markers, replay prune, mem trim."""
         # Sanitize before replay: a trailing user row would strip pending tool calls (#79278).
@@ -1796,15 +1797,20 @@ class ContextCompressor(
         compressed = self._reappend_inflight_user_task(compressed, inflight)
         compressed = self._restate_inflight_turn_requests(compressed, turn)
         self.compression_count += 1
-        # Replace image parts in all compressed messages before the newest image-bearing user turn with a
-        # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image
-        # payloads forever, which can push every subsequent API request past the provider's body-size limit
-        # and wedge the session. Port of Kilo-Org/kilocode#9434.
+        # Historical base64 media can wedge every later request on the provider body limit (#9434).
         compressed = _strip_historical_media(strip_stale_audio_and_video(compressed, spared=spared), spared=spared)
 
-        # Like-for-like savings: current_tokens includes system prompt/tool schemas, new_estimate is
-        # messages-only; comparing them fakes ~96% savings and kills the anti-thrashing guard.
-        # Message-only savings are diagnostic; the verdict belongs to the next provider prompt count.
+        # Only shed retained previews when ordinary compaction did not reclaim enough space.
+        if projected := offload_file_previews(compressed, file_budget, self._session_id):
+            compressed = projected
+            if self._active_compression_telemetry is not None:
+                self._active_compression_telemetry["file_previews_archived"] = True
+        return self._finish_rewrite(compressed, messages, n_messages, pruned_count)
+
+    def _finish_rewrite(self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
+                        pruned_count: int, *, offloaded: bool = False) -> list[dict[str, Any]]:
+        # Like-for-like, messages only: current_tokens includes system prompt and tool schemas.
+        # Savings are diagnostic; the verdict belongs to the next provider prompt count.
         pre_estimate = estimate_messages_tokens_rough(messages)
         saved_estimate = pre_estimate - estimate_messages_tokens_rough(compressed)
         savings_pct = (saved_estimate / pre_estimate * 100) if pre_estimate > 0 else 0
@@ -1815,23 +1821,20 @@ class ContextCompressor(
 
         # Invariant (#57491): no compacted message leaves compress() with a persistence marker.
         _strip_persistence_markers(compressed)
-        _pruned_replay = _prune_stale_reasoning_replay(compressed)
+        _pruned_replay = 0 if offloaded else _prune_stale_reasoning_replay(compressed)
         if _pruned_replay and not self.quiet_mode:
             logger.info("Pruned stale replay items from %d assistant message(s) during compaction", _pruned_replay)
         self._record_compression_effect(n_messages, compressed, pre_estimate, pruned_count, _pruned_replay)
         self._last_compression_made_progress = True
+        if offloaded and self._active_compression_telemetry is not None:
+            self._active_compression_telemetry.update(method="file_offload", file_previews_archived=True)
 
-        # Compaction frees the biggest allocation: hand pages back to the OS (glibc/config-gated,
-        # rate-limited, #70782). debug, not warning: compression must never fail because of a trim.
+        # Return freed pages to the OS (#70782). A failed trim must never fail compaction.
         try:
-            # A successful compaction just freed the largest allocation a long session ever drops (the
-            # compressed-away message dicts), which makes this the natural point to hand allocator pages
-            # back to the OS. #76905's trim lifecycle covers the gateway/TUI housekeeping loops but not the
-            # CLI compression path, so RSS keeps the pre-compaction high-water mark until exit. (#70782)
             from hermes_cli.mem_trim import trim_memory
             trim_memory(reason="post-compression", collect=False)  # a full GC freezes every thread (#146375)
         except Exception as exc:
-            logger.debug("post-compression memory trim failed: %s: %s", type(exc).__name__, exc)
+            logger.debug("post-compression memory trim failed: %s", exc, exc_info=True)
 
         self._reset_proactive_prune_rearm()
         return compressed
@@ -1844,27 +1847,24 @@ class ContextCompressor(
         token-budget tail from the pruned copy, summarize, then clean orphaned tool pairs. ``force`` clears the failure cooldown and bypasses
         the feasibility skip; ``bypass_cooldown`` runs the summary LLM without clearing the cooldown.
 
-        Args: focus_topic: Optional focus string for guided compression. When provided, the summariser will
-        prioritise preserving information related to this topic and be more aggressive about compressing
-        everything else. Inspired by Claude Code's ``/compact``. force: If True (manual ``/compress``), clear any
-        summary-failure cooldown so it can retry right after an auto-compression abort, and bypass the pre-LLM
-        feasibility skip. A ready prepared summary that fits is still spliced. memory_context: Optional
-        provider-supplied context to preserve in the summary prompt. Whitespace-only values are ignored.
-        bypass_cooldown: If True, run the summary LLM even while the summary-failure cooldown is armed,
-        WITHOUT clearing it (#100661). Set by provider-proven overflow recovery, which is already bounded by
-        the caller's attempt budget. fresh_summary: write a new summary even when a prepared one fits (``/compress
-        here N`` chose its own boundary); a plain forced ``/compress`` splices a ready prepared summary.
+        A focus topic guides the summary. Whitespace-only memory context is ignored.
+        Provider overflow can bypass cooldown without clearing it (#100661). Manual compression
+        splices a ready prepared summary unless fresh_summary requests a new boundary.
         """
-        # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
-        # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
         from agent.compaction.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
         telemetry = self._begin_compress_attempt(current_tokens, force)
         telemetry["has_focus_topic"] = bool(focus_topic)
         n_messages = len(messages)
-        # Only need head + 3 tail messages minimum (token budget decides the real tail size)
-        _min_for_compress = self._protect_head_size(messages) + 3 + 1
+        _min_for_compress = self._protect_head_size(messages) + 4
+        budget = file_message_budget(messages, self.threshold_tokens, current_tokens)
+        # Even an empty summary cannot shrink an oversized user turn. Keep every row in this pass.
+        if not (focus_topic or fresh_summary) and (projected := offload_file_previews(
+            messages, budget, self._session_id, can_summarize=n_messages > _min_for_compress, retain_all=True,
+        )):
+            self.compression_count += 1
+            return self._finish_rewrite(projected, messages, n_messages, 0, offloaded=True)
         if n_messages <= _min_for_compress:
             self._structural_no_op_result(
                 telemetry, "insufficient_messages", f"only {n_messages} messages (need > {_min_for_compress})",
@@ -1873,16 +1873,16 @@ class ContextCompressor(
             return messages
         display_tokens = current_tokens if current_tokens else self.last_prompt_tokens or estimate_messages_tokens_rough(messages)
         spare_pending_images = bool(self._spared_pending_tool_round(messages))
-        # Unpruned copy for no-op/abort returns (history stays lossless) and finalize; head/tail are
-        # assembled and measured from the pruned copy (#61932).
         canonical_messages = self._drop_blank_echoes(messages)
-        # Phases 1-2: prune (cheap, no LLM call), drop blank echoes, determine boundaries on the pruned
-        # copy so a pressure-demoted tail can compress (#61932)
+        # Keep the originals for aborts. Plan on pruned rows so a demoted tail can compress (#61932).
         messages, pruned_count, compress_start, compress_end = self._plan_compaction_window(messages)
         if pruned_count and not self.quiet_mode:
             logger.info("Pre-compression: pruned %d old tool result(s)", pruned_count)
         n_messages = len(messages)
         if compress_start >= compress_end:
+            if projected := offload_file_previews(canonical_messages, budget, self._session_id, retain_all=True):
+                self.compression_count += 1
+                return self._finish_rewrite(projected, canonical_messages, n_messages, 0, offloaded=True)
             self._record_compression_regions(
                 head_messages=messages[:compress_start], middle_messages=[], tail_messages=messages[compress_end:],
             )
@@ -1920,12 +1920,7 @@ class ContextCompressor(
                 display_tokens, compress_start, compress_end, len(turns_to_summarize), n_messages - scan.tail_start,
             )
 
-        # Phase 3: Generate structured summary (or skip the LLM when the middle is too small to matter)
-        # Choke point for staleness that arose during phases 1-2: everything below writes shared state
-        # (feasibility counters, fallback diagnostics, finalize's cursor/rearm resets), and the inner
-        # _summarize_window/_generate_summary gates cover staleness arising during the LLM call itself.
-        from agent.compaction.conversation_compression import _raise_if_stale_attempt
-
+        # Check staleness again before writing counters or generating a summary.
         _raise_if_stale_attempt(self)
         feasibility_skip = not (force or prepared) and (
             self._fallback_streak_skip(telemetry)
@@ -1953,10 +1948,13 @@ class ContextCompressor(
                 )
         finally:
             self._restated_inflight_row = None
-        # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
+        # The summarizer saw the originals. Preserve a recovery path for previews it replaces.
+        if budget is not None and not archive_summary_files(plan, compress_start, compress_end, self._session_id, telemetry):
+            self._last_compress_aborted = True
+            return canonical_messages
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
-        return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count)
+        return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count, budget)
 
     def _assemble_compressed(
         self, messages: list[dict[str, Any]], compress_start: int, compress_end: int, scan: _HandoffScan, summary: str,

@@ -141,6 +141,8 @@ def _compaction_reason(agent: Any, warmer: PromptCacheWarmer, releasing: bool, n
     the pause, never before), its context is at least half the compaction threshold and grew since the
     last compaction, and no compaction ran this stretch."""
     spent, run = warmer._spent, warmer._run
+    if getattr(run, "waiting", False) and not releasing:
+        return "waiting_on_own_work"  # keep-alives still cover the pause; a spent budget decides once they stop
     if spent is None and releasing and run is not None:
         spent = _Spent(now, run.ttl_s, run.witness)
     if spent is None:

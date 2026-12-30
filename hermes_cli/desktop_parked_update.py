@@ -50,6 +50,12 @@ def _running(desktop_dir: Path) -> list[int]:
     return [proc.pid for proc in _desktop_processes_from_build(desktop_dir)]
 
 
+def refuse_running_desktop(desktop_dir: Path) -> None:
+    """For the swap of a pack that waited: ``OSError`` when the Desktop was opened again."""
+    if running := _running(desktop_dir):
+        raise OSError(f"Hermes Desktop was opened again (pid {running[0]})")
+
+
 def park_while_desktop_runs(desktop_dir: Path, staging_dir: Path) -> bool:
     """Park the verified ``staging_dir`` when a Desktop runs from ``release/``; False = swap it now."""
     if sys.platform == "win32" or not _running(desktop_dir):
@@ -114,7 +120,12 @@ def settle_parked_update(desktop_dir: Path, update_env: Optional[dict] = None) -
     if _running(desktop_dir):
         _wait_for_quit(desktop_dir)
         return True
-    return _install(desktop_dir) is not None
+    if _install(desktop_dir) is not None:
+        return True
+    if _running(desktop_dir):  # opened again just before the swap
+        _wait_for_quit(desktop_dir)
+        return True
+    return False
 
 
 def _install(desktop_dir: Path) -> Optional[Path]:
@@ -125,7 +136,7 @@ def _install(desktop_dir: Path) -> Optional[Path]:
     if exe is not None:
         print("  ✓ Installed the Hermes Desktop update that was waiting for the app to quit")
         _refresh_installed_desktop_apps(desktop_dir)
-    else:
+    elif not _running(desktop_dir):
         print("  ⚠ Could not install the waiting Hermes Desktop update. It is kept, and the next "
               "`hermes desktop` or `hermes update` tries again.")
     return exe
@@ -167,7 +178,9 @@ def _install_after_quit(desktop_dir: Path) -> int:
             return _FAILED  # other sources now, or no answer: the next launch or update decides or rebuilds
         if _running(desktop_dir):
             return _RETRY  # reopened meanwhile
-        return 0 if _install(desktop_dir) is not None else _FAILED
+        if _install(desktop_dir) is not None:
+            return 0
+        return _RETRY if _running(desktop_dir) else _FAILED
     finally:
         lock.release()
 

@@ -2087,8 +2087,8 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         if ctx:
             if base_url and source == persist_on:
                 save_context_length(model, base_url, ctx)
-            if source == "fallback" and model_metadata_http.is_offline() and is_codex_context_variant(model):
-                mark_context_defaulted()  # the extended cap is account-specific, not known from the alias
+            if source != persist_on and model_metadata_http.is_offline():  # the account's own catalog, not asked, decides
+                mark_context_unconfirmed(defaulted=is_codex_context_variant(model))  # no alias names the extended cap
             return ctx
     if effective_provider in {"gmi", "commandcode", "commandcode-anthropic"} and base_url:
         # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M) but are

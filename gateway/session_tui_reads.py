@@ -336,7 +336,7 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     this on every open, so it never asks a provider (Bedrock's probe is a model call) and never refreshes
     a credential. 0 (the token total) where that answer is the resolver's guess. *launch_url* is the
     session's creation-request ``base_url``, which the turn still calls while ``model.base_url`` names it."""
-    from agent.context_default_record import last_defaulted_context_length
+    from agent.context_default_record import last_context_unconfirmed, last_defaulted_context_length
     from agent.model_metadata import get_model_context_length
     from agent.model_metadata_http import offline
     from gateway.session_mutation_compress import _configured_context_length
@@ -347,13 +347,18 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
     provider, base_url = _idle_route(config, model, row)
     custom = get_compatible_custom_providers(config)
     pinned = _configured_context_length(config, model, provider, base_url, custom)
+    local = _managed_local(provider, config)
     with offline(config):
-        window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
-                                          config_context_length=pinned)
-        guessed = last_defaulted_context_length() is not None
-    if not guessed:
+        # A local server that is not up has no address yet. Without one the resolver would take the model's name
+        # for a hosted model's; on a loopback address it knows the server decides.
+        window = get_model_context_length(model, base_url=base_url or ('http://127.0.0.1/v1' if local else ''),
+                                          provider=provider, custom_providers=custom, config_context_length=pinned)
+        guessed, unconfirmed = last_defaulted_context_length() is not None, last_context_unconfirmed()
+    if not guessed and not unconfirmed:
         return int(window or 0)
-    return _saved_window(row, model, _configured_url(config, provider, launch_url), provider=provider)
+    # Each start gives the local server a new address, and the saved one already passed for this server's.
+    now = base_url if local else _configured_url(config, provider, launch_url)
+    return _saved_window(row, model, now, provider=provider) or (0 if guessed else int(window or 0))
 
 
 def _saved_window(row, model: str, configured_url: str, *, provider: str = '') -> int:
@@ -388,10 +393,11 @@ def _configured_url(config: dict, provider: str, launch_url=None) -> str:
         return str(launch_url).rstrip('/')
     if named := _named_entry_url(provider, config):
         return named
+    if provider.strip().lower() == 'openai-codex':
+        from hermes_cli.runtime_provider import _pool_entry_mode_and_url
+        return _pool_entry_mode_and_url('openai-codex', None, model_cfg if isinstance(model_cfg, dict) else {}, '', '')[1]
     env_vars = ['CUSTOM_BASE_URL', 'OPENROUTER_BASE_URL', 'OPENAI_BASE_URL',
                 getattr(PROVIDER_REGISTRY.get(provider.strip().lower()), 'base_url_env_var', '')]
-    if provider.strip().lower() == 'openai-codex':
-        env_vars.append('HERMES_CODEX_BASE_URL')
     if any(name and get_secret_str(name, '').strip() for name in env_vars):
         return ''
     return str(configured or '') or _provider_url(provider, config)
@@ -410,7 +416,19 @@ def _idle_route(config: dict, model: str, row) -> tuple[str, str]:
     # endpoint edit with the model unchanged therefore shows on the next turn, never a persistently wrong one.
     if ran.get('base_url') and ran.get('model') == model and str(ran.get('provider') or '').lower() in ('', provider.lower()):
         return provider or str(ran.get('provider') or ''), str(ran['base_url'])
+    if _managed_local(provider, config):
+        # Its runtime is a bare ``custom``; the route saved beside the call names the local server.
+        held = row.model_config.get('gateway_runtime') if row is not None else None
+        if (isinstance(held, dict) and ran.get('base_url') and held.get('base_url') == ran['base_url']
+                and ran.get('model') == model and _managed_local(str(held.get('provider') or ''), config)):
+            return provider, str(ran['base_url'])
     return provider, str(model_cfg.get('base_url') or '') or _provider_url(provider, config)
+
+
+def _managed_local(provider: str, config: dict) -> bool:
+    """Whether *provider* is the local server Hermes runs (its address is runtime state, never config)."""
+    from hermes_cli.providers import LLAMACPP_ALIASES
+    return provider.strip().lower() in LLAMACPP_ALIASES and not _named_entry_url(provider, config)
 
 
 def _provider_url(provider: str, config: dict) -> str:

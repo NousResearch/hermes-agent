@@ -92,4 +92,13 @@ export const GROUP_CHAT_ERRORS = {
     attachmentFallback: "مرفق",
     pastedImage: "صورة ملصقة"
   },
+  'ko': {
+    sendRouteRequired: "이 그룹 채팅으로 보내려면 연결, 프로필, 그룹 채팅 ID가 필요합니다",
+    savedMessagesUnreadable: "저장된 그룹 채팅 메시지를 읽지 못했습니다",
+    savedMessageUnreadable: "저장된 그룹 채팅 메시지 하나를 읽지 못했습니다",
+    sendNeedsUpdate: "이 그룹 채팅으로 보내려면 데스크톱 업데이트가 필요합니다. Hermes Desktop을 다시 시작하세요",
+    attachmentTooLarge: name => `${name}: 너무 큽니다(최대 15MB).`,
+    attachmentFallback: "첨부 파일",
+    pastedImage: "붙여넣은 이미지"
+  },
 } satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatErrorMessages>

@@ -100,6 +100,28 @@ const copy = {
     menuChat: 'Las llamadas usan Voice Chat (no en vivo)',
     menuLiveHint: 'La voz en vivo necesita una cuenta de Nous con acceso de pago, iniciar sesión con ChatGPT o una clave de OpenAI, xAI o Gemini'
   },
+  ko: {
+    autoOrder: '자동은 GPT-Live, Grok Voice, Gemini Live 순으로 시도합니다. 준비된 엔진이 없으면 Voice Chat이 음성을 텍스트로 변환하고 답변을 읽어 줍니다. 실시간 음성은 작업을 Hermes에 넘깁니다.',
+    billingOrder: '기본적으로 로그인한 계정으로 통화할 수 없으면 Hermes가 API 키, Nous 크레딧(GPT-Live만) 순으로 시도합니다.',
+    gptTerms: (nous) => `${nous ? '유료 Nous 로그인(크레딧 초 단위 차감), ' : ''}ChatGPT 로그인 또는 OpenAI API 키(음성 분당 $0.05)`,
+    elevenTerms: 'ElevenLabs API 키와 요금제 크레딧(분당 $0.08, 모델 토큰 별도). 자동에서는 사용하지 않습니다.',
+    autoOption: '자동: 준비되면 실시간',
+    chatOption: 'Voice Chat(실시간 아님)',
+    callLive: engine => `통화 버튼이 ${engine}의 실시간 음성을 시작합니다.`,
+    callChat: '통화 버튼이 Voice Chat(실시간 아님)을 시작합니다.',
+    callNotReady: engine => `통화 버튼의 대상은 ${engine}인데 아직 준비되지 않아, 통화는 Voice Chat을 사용합니다.`,
+    howToLive:
+      '실시간 음성이 아직 설정되지 않았습니다. 통화를 실시간으로 하려면 유료 이용 권한이 있는 Nous 계정에 로그인하거나(GPT-Live가 그 계정으로 동작합니다), 아래 엔진 중 하나를 준비하세요.',
+    ready: '준비됨',
+    readyNous: '준비됨: Nous에 로그인됨',
+    notReady: '설정되지 않음',
+    needsSignInOrKey: (account, vendor) => `필요: ${account} 로그인 또는 ${vendor} API 키`,
+    needsNousOrSignInOrKey: (account, vendor) => `필요: Nous 로그인, ${account} 로그인 또는 ${vendor} API 키`,
+    needsKey: vendor => `필요: ${vendor} API 키`,
+    menuLive: engine => `통화에 실시간 음성 사용(${engine})`,
+    menuChat: '통화에 Voice Chat 사용(실시간 아님)',
+    menuLiveHint: '실시간 음성에는 유료 이용 권한이 있는 Nous 계정, ChatGPT 로그인, 또는 OpenAI·xAI·Gemini 키가 필요합니다'
+  },
   ja: {
     autoOrder: '自動では GPT-Live、Grok Voice、Gemini Live の順に試し、使えない場合は Voice Chat が音声を文字に変換して返答を読み上げます。ライブ音声は作業を Hermes に引き継ぎます。',
     billingOrder: '通常、ログイン中のアカウントで通話できないときは API キー、次に Nous クレジット（GPT-Live のみ）を試します。',

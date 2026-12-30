@@ -13,6 +13,9 @@ describe('desktop i18n languages', () => {
     expect(normalizeLocale('zh-Hant')).toBe('zh-hant')
     expect(normalizeLocale('zh-TW')).toBe('zh-hant')
     expect(normalizeLocale('zh_HK')).toBe('zh-hant')
+    expect(normalizeLocale('ko')).toBe('ko')
+    expect(normalizeLocale('ko-KR')).toBe('ko')
+    expect(normalizeLocale('한국어')).toBe('ko')
     expect(normalizeLocale('AR-SA')).toBe('ar')
     expect(normalizeLocale('Русский')).toBe('ru')
     expect(normalizeLocale('ES-419')).toBe('es')
@@ -30,6 +33,8 @@ describe('desktop i18n languages', () => {
     expect(isSupportedLocaleValue('it')).toBe(false)
     expect(isLocale('zh-CN')).toBe(false)
     expect(isLocale('zh')).toBe(true)
+    expect(isSupportedLocaleValue('ko-KR')).toBe(true)
+    expect(isLocale('ko')).toBe(true)
   })
 
   it('round-trips every picker option through its display.language value to a registered catalog', () => {

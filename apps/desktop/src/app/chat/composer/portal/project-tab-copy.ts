@@ -82,6 +82,19 @@ const COPY: Record<BundledLocale, ProjectTabCopy> = {
     list: 'プロジェクト',
     failed: 'プロジェクトを変更できませんでした'
   },
+  ko: {
+    choose: '프로젝트 선택',
+    trigger: n => `이 채팅의 프로젝트: ${n}`,
+    search: '프로젝트 검색',
+    newProject: '새 프로젝트…',
+    newNamed: n => `새 프로젝트 “${n}”…`,
+    openFolder: '폴더 열기…',
+    none: '프로젝트 없음',
+    noFolder: '폴더 없음',
+    empty: '일치하는 프로젝트가 없습니다',
+    list: '프로젝트',
+    failed: '프로젝트를 변경하지 못했습니다'
+  },
   zh: {
     choose: '选择项目',
     trigger: n => `此对话的项目：${n}`,

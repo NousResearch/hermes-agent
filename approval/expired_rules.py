@@ -47,8 +47,10 @@ _expired: OrderedDict[str, OrderedDict[str, dict]] = OrderedDict()
 
 
 def _known_keys() -> frozenset[str]:
-    from approval.detection.patterns import DANGEROUS_PATTERNS, SMART_MANUAL_ONLY_DESCRIPTIONS
-    return frozenset(d for _, d in DANGEROUS_PATTERNS) - SMART_MANUAL_ONLY_DESCRIPTIONS
+    from approval.detection.patterns import (
+        DANGEROUS_PATTERNS, INSTRUCTION_FILE_WRITE_DESCRIPTION, SMART_MANUAL_ONLY_DESCRIPTIONS)
+    return (frozenset(d for _, d in DANGEROUS_PATTERNS) | {INSTRUCTION_FILE_WRITE_DESCRIPTION}
+            ) - SMART_MANUAL_ONLY_DESCRIPTIONS
 
 
 def rule_proposal(pattern_keys: list[str], *, allow_permanent: bool) -> dict | None:

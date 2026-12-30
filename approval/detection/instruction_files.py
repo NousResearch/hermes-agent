@@ -15,12 +15,10 @@ from bisect import bisect_left
 
 from approval.detection.parser_budget import _scan_shell, charge
 from approval.detection.patterns import (
-    _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
+    INSTRUCTION_FILE_WRITE_DESCRIPTION, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans, _shell_command_segment,
     _shell_segment_tokens,
 )
 from hermes_cli.config import cfg_get, load_config_readonly
-
-INSTRUCTION_FILE_WRITE_DESCRIPTION = "write to an agent instruction file (AGENTS.md, CLAUDE.md, SOUL.md, .cursorrules)"
 
 _NAMES = frozenset({"agents.md", "claude.md", "soul.md", ".cursorrules"})
 _NAME_RE = re.compile("|".join(map(re.escape, sorted(_NAMES))), re.IGNORECASE)

@@ -85,6 +85,14 @@ def test_expired_card_saves_its_rule_without_reviving_the_action(gateway_session
     assert gate.check_all_command_guards("rm -rf dist/", "local")["approved"] is True
 
 
+def test_expired_instruction_file_card_saves_its_rule(gateway_session):
+    prompt, _ = _expire("echo marker >> AGENTS.md")
+    saved = _rpc("approval.save_rule", request_id=prompt["request_id"])["result"]
+    assert saved == {"status": "saved", "pattern_keys": prompt["pattern_keys"]}
+    gate.register_gateway_notify(SESSION_KEY, lambda data: pytest.fail("prompted again"))
+    assert gate.check_all_command_guards("echo other | tee CLAUDE.md", "local")["approved"] is True
+
+
 def test_no_rule_offered_for_a_one_run_class_or_from_another_session(gateway_session):
     prompt, _ = _expire("rm -rf build/")
     other = "sid-other-session"

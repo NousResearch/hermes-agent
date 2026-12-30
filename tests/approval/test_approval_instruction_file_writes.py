@@ -166,6 +166,29 @@ def test_reads_and_neighbouring_names_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)
 
 
+@pytest.mark.parametrize("write", ["echo marker >> AGENTS.md", "cp /tmp/new.md AGENTS.md"])
+def test_an_approved_first_rule_does_not_cover_the_instruction_file_write(write, monkeypatch):
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    session = MagicMock(return_value="session")
+    assert check_all_command_guards("rm -f /tmp/a", "local", approval_callback=session)["approved"]
+    deny = MagicMock(return_value="deny")
+    combined = f"rm -f /tmp/a && {write}"
+    assert check_all_command_guards(combined, "local", approval_callback=deny)["approved"] is False
+    deny.assert_called_once()
+    assert deny.call_args[0][1] == RULE
+
+
+def test_a_cron_run_with_another_rule_allowed_still_refuses_the_write(monkeypatch):
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    monkeypatch.setattr(approval_context, "_get_cron_approval_mode", lambda: "deny")
+    approval_module.approve_permanent(detect_dangerous_command("rm -f /tmp/a")[1])
+    combined = "rm -f /tmp/a && echo marker >> AGENTS.md"
+    refused = check_all_command_guards(combined, "local")
+    assert refused["approved"] is False and RULE in refused["message"]
+    (get_hermes_home() / "config.yaml").write_text("security:\n  protected_instruction_files: false\n")
+    assert check_all_command_guards(combined, "local")["approved"]
+
+
 def test_a_denied_prompt_stops_the_command_and_a_session_answer_covers_the_next(monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     deny = MagicMock(return_value="deny")

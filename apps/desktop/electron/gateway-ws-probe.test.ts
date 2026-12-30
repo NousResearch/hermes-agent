@@ -134,6 +134,24 @@ test.each([
   }
 })
 
+test('a long relay reason still leaves the explanation short enough for a notice to show it', async () => {
+  const { FakeWs, instances } = makeFakeWs()
+  vi.stubGlobal('WebSocket', FakeWs)
+
+  try {
+    const pending = checkGatewayWebSocket('ws://host/api/ws', {})
+    instances[0].emit('close', { code: 4513, reason: 'gateway_unavailable: gateway_incompatible:session_authority_unavailable' })
+    await assert.rejects(pending, (error: Error) => {
+      assert.match(error.message, /^Sign-in accepted, .*code 4513: gateway_unavailable: gateway_incompatible/)
+      assert.ok(error.message.length <= 180, `${error.message.length} characters`)
+
+      return true
+    })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 test('probe times out when the socket never opens', async () => {
   const { FakeWs } = makeFakeWs()
 

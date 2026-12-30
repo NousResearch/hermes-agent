@@ -271,7 +271,9 @@ async function checkGatewayWebSocket(wsUrl: string | null, headers: Record<strin
   // The machine let this client in and its next hop failed. Kept short: past 180 characters a notice
   // shows only its title and folds the reason away.
   if (probe.relayFailure) {
-    throw new Error(probe.reason)
+    const reason = probe.reason ?? ''
+
+    throw new Error(reason.length > 180 ? `${reason.slice(0, 178)}…)` : reason)
   }
 
   throw new Error(

@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from 'react'
+import { type FormEvent, useId, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -120,6 +120,7 @@ export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
   const view = useLibraryKeepContext()
   const copy = useLibraryKeepCopy()
   const nameId = useId()
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   if (!view) {
     return null
@@ -138,11 +139,20 @@ export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
       )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button aria-describedby={nameId} aria-label={copy.organize} size="icon-xs" variant="ghost">
+          <Button aria-describedby={nameId} aria-label={copy.organize} ref={triggerRef} size="icon-xs" variant="ghost">
             <PixelIcon name="more-horizontal" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="library-keep-menu">
+        <DropdownMenuContent
+          align="end"
+          className="library-keep-menu"
+          onCloseAutoFocus={() => {
+            // The change took this row or card off the list, and its menu button with it.
+            if (!triggerRef.current) {
+              view.focusFallback()
+            }
+          }}
+        >
           <ItemMenuItems item={item} view={view} />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -259,11 +269,26 @@ export function SavedMenu({ onSearch, search }: SavedMenuProps) {
 
 // ── The shown list ─────────────────────────────────────────────────────────
 
-/** Names the list on the stage, with the way back to everything and a collection's own actions. */
+/** Names the list on the stage, with the way back to everything and a collection's own actions. A
+ *  deleted collection's Undo waits here: a notice could expire unseen behind another one. */
 export function KeepViewBar({ missing }: { missing: number }) {
   const { t } = useI18n()
   const view = useLibraryKeepContext()
   const copy = useLibraryKeepCopy()
+
+  if (view?.deleted) {
+    return (
+      <div className="library-view-bar" role="status">
+        <p>{copy.deletedNotice(view.deleted.name)}</p>
+        <Button onClick={view.undoDelete} size="sm" variant="secondary">
+          {copy.undo}
+        </Button>
+        <Button aria-label={t.common.close} onClick={view.dismissDeleted} size="icon-xs" variant="ghost">
+          <PixelIcon name="close" />
+        </Button>
+      </div>
+    )
+  }
 
   if (!view || view.view === 'all') {
     return null
@@ -288,7 +313,7 @@ export function KeepViewBar({ missing }: { missing: number }) {
         <PixelIcon name="close" />
         {copy.views.all}
       </Button>
-      {missing > 0 && <p>{copy.missing(missing)}</p>}
+      {missing > 0 && <p className="library-view-missing">{copy.missing(missing)}</p>}
     </div>
   )
 }

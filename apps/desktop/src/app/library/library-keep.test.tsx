@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { chatKey, encodeSnapshot, type IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { _resetItemIndexForTests } from '@/store/item-index'
@@ -87,6 +87,8 @@ it('keeps a favorite listed after its chat left the recent chats', async () => {
   mount()
   await itemMenu('brief.txt')
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to favorites' }))
+  // The menu gives the focus back to its own button while the row stays.
+  await waitFor(() => expect(window.document.activeElement?.getAttribute('aria-label')).toBe('Organize'))
 
   cleanup()
   _resetLibraryKeepForTests()
@@ -105,10 +107,31 @@ it('hides an item from the list and its counts, and Undo brings it back', async 
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide from Library' }))
 
   await waitFor(() => expect(file('brief.txt')).toBeNull())
+  await waitFor(() => expect(window.document.activeElement).toBe(screen.getByLabelText('Search files')))
   expect(screen.getByRole('tab', { name: /Files,\s*1/ })).toBeTruthy()
 
   act(() => $notifications.get()[0].action!.onClick())
   expect(file('brief.txt')).toBeTruthy()
+})
+
+it('lists an opened link under Recently opened', async () => {
+  const guide = chat('Guide', ['https://example.com/guide'])
+  storeIndex({ ...guide, items: guide.items.map(item => ({ ...item, kind: 'link' as const })) })
+  vi.stubGlobal('open', vi.fn())
+  render(
+    <MemoryRouter initialEntries={['/?tab=link']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+
+  await pickSaved('menuitemradio', /^Recently opened/)
+  expect(screen.getByText('Nothing opened yet')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: /All items/ }))
+
+  fireEvent.click(window.document.querySelector('a.library-row-open')!)
+  await pickSaved('menuitemradio', /^Recently opened/)
+  expect(window.document.querySelector('a.library-row-open')?.getAttribute('href')).toBe('https://example.com/guide')
+  vi.unstubAllGlobals()
 })
 
 it('makes a collection from an item and shows only what is in it', async () => {
@@ -123,6 +146,14 @@ it('makes a collection from an item and shows only what is in it', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
   await pickSaved('menuitemradio', /^Launch/)
+  expect(file('notes.txt')).toBeTruthy()
+  expect(file('brief.txt')).toBeNull()
+
+  // Deleting it shows everything again; its Undo stays on the page and brings back what was in it.
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(file('brief.txt')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+  expect(screen.getByRole('heading', { name: 'Launch' })).toBeTruthy()
   expect(file('notes.txt')).toBeTruthy()
   expect(file('brief.txt')).toBeNull()
 })

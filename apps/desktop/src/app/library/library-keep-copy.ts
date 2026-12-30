@@ -54,7 +54,7 @@ const en: LibraryKeepCopy = {
   collectionName: 'Name',
   nameTaken: 'You already have a collection with this name.',
   hiddenNotice: item => `“${item}” is hidden. The file was not changed.`,
-  deletedNotice: collection => `Collection “${collection}” deleted. Its items are still in the Library.`,
+  deletedNotice: collection => `Collection “${collection}” deleted. No files were changed.`,
   undo: 'Undo',
   saveFailed: 'This could not be saved. Your browser storage may be full.',
   missing: count =>
@@ -87,8 +87,7 @@ const fr: LibraryKeepCopy = {
   collectionName: 'Nom',
   nameTaken: 'Vous avez déjà une collection portant ce nom.',
   hiddenNotice: item => `« ${item} » est masqué. Le fichier n’a pas été modifié.`,
-  deletedNotice: collection =>
-    `Collection « ${collection} » supprimée. Ses éléments sont toujours dans la bibliothèque.`,
+  deletedNotice: collection => `Collection « ${collection} » supprimée. Aucun fichier n’a été modifié.`,
   undo: 'Annuler',
   saveFailed: 'Enregistrement impossible. Le stockage du navigateur est peut-être plein.',
   missing: count =>
@@ -129,7 +128,7 @@ const de: LibraryKeepCopy = {
   collectionName: 'Name',
   nameTaken: 'Du hast bereits eine Sammlung mit diesem Namen.',
   hiddenNotice: item => `„${item}“ ist ausgeblendet. Die Datei wurde nicht verändert.`,
-  deletedNotice: collection => `Sammlung „${collection}“ gelöscht. Ihre Einträge sind weiterhin in der Bibliothek.`,
+  deletedNotice: collection => `Sammlung „${collection}“ gelöscht. Es wurden keine Dateien verändert.`,
   undo: 'Rückgängig',
   saveFailed: 'Das konnte nicht gespeichert werden. Der Browserspeicher ist möglicherweise voll.',
   missing: count =>
@@ -170,7 +169,7 @@ const es: LibraryKeepCopy = {
   collectionName: 'Nombre',
   nameTaken: 'Ya tienes una colección con este nombre.',
   hiddenNotice: item => `«${item}» está oculto. El archivo no se ha modificado.`,
-  deletedNotice: collection => `Colección «${collection}» eliminada. Sus elementos siguen en la biblioteca.`,
+  deletedNotice: collection => `Colección «${collection}» eliminada. No se ha modificado ningún archivo.`,
   undo: 'Deshacer',
   saveFailed: 'No se pudo guardar. Puede que el almacenamiento del navegador esté lleno.',
   missing: count =>
@@ -214,7 +213,7 @@ const ja: LibraryKeepCopy = {
   collectionName: '名前',
   nameTaken: 'この名前のコレクションはすでにあります。',
   hiddenNotice: item => `「${item}」を非表示にしました。ファイルは変更されていません。`,
-  deletedNotice: collection => `コレクション「${collection}」を削除しました。項目はライブラリに残っています。`,
+  deletedNotice: collection => `コレクション「${collection}」を削除しました。ファイルは変更されていません。`,
   undo: '元に戻す',
   saveFailed: '保存できませんでした。ブラウザーのストレージがいっぱいの可能性があります。',
   missing: count =>
@@ -250,7 +249,7 @@ const zh: LibraryKeepCopy = {
   collectionName: '名称',
   nameTaken: '已有同名合集。',
   hiddenNotice: item => `“${item}”已隐藏。文件未被更改。`,
-  deletedNotice: collection => `合集“${collection}”已删除。其中的项目仍在资料库中。`,
+  deletedNotice: collection => `合集“${collection}”已删除。文件未被更改。`,
   undo: '撤销',
   saveFailed: '无法保存。浏览器存储空间可能已满。',
   missing: count => `有 ${count} 张图片未显示：图片只存在于对话中，而该对话已不在最近的对话之列。`,
@@ -282,7 +281,7 @@ const zhHant: LibraryKeepCopy = {
   collectionName: '名稱',
   nameTaken: '已有同名合集。',
   hiddenNotice: item => `「${item}」已隱藏。檔案未被變更。`,
-  deletedNotice: collection => `合集「${collection}」已刪除。其中的項目仍在資料庫中。`,
+  deletedNotice: collection => `合集「${collection}」已刪除。檔案未被變更。`,
   undo: '復原',
   saveFailed: '無法儲存。瀏覽器儲存空間可能已滿。',
   missing: count => `有 ${count} 張圖片未顯示：圖片只存在於對話中，而該對話已不在最近的對話之列。`,
@@ -314,7 +313,7 @@ const ru: LibraryKeepCopy = {
   collectionName: 'Название',
   nameTaken: 'Коллекция с таким названием уже есть.',
   hiddenNotice: item => `«${item}» скрыто. Файл не изменён.`,
-  deletedNotice: collection => `Коллекция «${collection}» удалена. Её элементы остались в библиотеке.`,
+  deletedNotice: collection => `Коллекция «${collection}» удалена. Файлы не изменены.`,
   undo: 'Отменить',
   saveFailed: 'Не удалось сохранить. Возможно, хранилище браузера заполнено.',
   missing: count => `Не показано изображений: ${count}. Они есть только в чатах, которых уже нет среди недавних.`,
@@ -352,7 +351,7 @@ const ar: LibraryKeepCopy = {
   collectionName: 'الاسم',
   nameTaken: 'لديك مجموعة بهذا الاسم بالفعل.',
   hiddenNotice: item => `أُخفي «${item}». لم يتغيّر الملف.`,
-  deletedNotice: collection => `حُذفت المجموعة «${collection}». لا تزال عناصرها في المكتبة.`,
+  deletedNotice: collection => `حُذفت المجموعة «${collection}». لم تتغيّر أي ملفات.`,
   undo: 'تراجع',
   saveFailed: 'تعذّر الحفظ. قد تكون مساحة تخزين المتصفح ممتلئة.',
   missing: count =>

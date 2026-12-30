@@ -330,7 +330,7 @@ export function renameCollection(id: string, name: string) {
   })
 }
 
-/** Delete a collection and the saved searches that look inside it. Its items stay in the Library. */
+/** Delete a collection and the saved searches that look inside it. No file is touched. */
 export function removeCollection(id: string) {
   return (keep: LibraryKeep): LibraryKeep => ({
     ...keep,

@@ -34,6 +34,13 @@ export interface CollectionDraft {
   item?: ArtifactRecord
 }
 
+/** The collection just deleted, with the lists as they were, until its Undo is used or dismissed. */
+export interface DeletedCollection {
+  before: LibraryKeep
+  id: string
+  name: string
+}
+
 export interface LibraryKeepView {
   keep: LibraryKeep
   /** The view shown; a collection deleted meanwhile falls back to everything. */
@@ -44,9 +51,14 @@ export interface LibraryKeepView {
   /** Apply a change, and say so when it could not be saved. */
   apply: (change: (keep: LibraryKeep) => LibraryKeep) => boolean
   connectionOf: (item: ArtifactRecord) => string
+  /** Takes the focus when a change removed the row or card whose menu held it. */
+  focusFallback: () => void
   keyOf: (item: ArtifactRecord) => string
   hide: (item: ArtifactRecord) => void
   deleteCollection: (id: string) => void
+  deleted: DeletedCollection | null
+  dismissDeleted: () => void
+  undoDelete: () => void
   noteOpened: (item: ArtifactRecord) => void
 }
 
@@ -57,8 +69,7 @@ export const useLibraryKeepContext = () => useContext(LibraryKeepContext)
 
 const chatOf = (profile: string | undefined, sessionId: string) => `${profile || 'default'}\u0000${sessionId}`
 
-/** What the user keeps for the active connection, and the index narrowed to the view they picked.
- *  `fallbackFocus` takes the focus when a change removes the row or card that held it. */
+/** What the user keeps for the active connection, and the index narrowed to the view they picked. */
 export function useLibraryKeep(
   index: Pick<ItemIndexView, 'chats' | 'items'>,
   fallbackFocus: RefObject<HTMLElement | null>
@@ -68,6 +79,7 @@ export function useLibraryKeep(
   const copy = useLibraryKeepCopy()
   const [picked, setView] = useState<LibraryView>('all')
   const [draft, setDraft] = useState<CollectionDraft | null>(null)
+  const [deleted, setDeleted] = useState<DeletedCollection | null>(null)
   const view = viewList(keep, picked) ? picked : 'all'
 
   useEffect(() => loadLibraryKeep(owner), [owner])
@@ -113,15 +125,9 @@ export function useLibraryKeep(
         notify({ kind: 'error', message: copy.saveFailed })
       }
 
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) {
-          fallbackFocus.current?.focus()
-        }
-      })
-
       return saved
     },
-    [copy, fallbackFocus, owner]
+    [copy, owner]
   )
 
   const hide = useCallback(
@@ -132,6 +138,8 @@ export function useLibraryKeep(
         notify({
           action: { label: copy.undo, onClick: () => void apply(setListed('hidden', connectionId, item, false)) },
           durationMs: UNDO_MS,
+          // One slot: the notice on screen is always the latest hide, never one queued behind another.
+          id: 'library-hidden',
           kind: 'info',
           message: copy.hiddenNotice(item.label)
         })
@@ -142,37 +150,46 @@ export function useLibraryKeep(
 
   const deleteCollection = useCallback(
     (id: string) => {
-      const before = keep
-      const name = before.collections.find(entry => entry.id === id)?.name ?? ''
-
       if (apply(removeCollection(id))) {
-        notify({
-          action: { label: copy.undo, onClick: () => void apply(restoreCollection(id, before)) },
-          durationMs: UNDO_MS,
-          kind: 'info',
-          message: copy.deletedNotice(name)
-        })
+        setDeleted({ before: keep, id, name: keep.collections.find(entry => entry.id === id)?.name ?? '' })
       }
     },
-    [apply, copy, keep]
+    [apply, keep]
   )
+
+  const undoDelete = useCallback(() => {
+    if (deleted && apply(restoreCollection(deleted.id, deleted.before))) {
+      setDeleted(null)
+      setView(`collection:${deleted.id}`)
+    }
+  }, [apply, deleted])
+
+  // Another machine's lists must never get this one's collection back.
+  useEffect(() => setDeleted(null), [owner])
 
   const context = useMemo<LibraryKeepView>(
     () => ({
       apply,
       connectionOf,
       deleteCollection,
+      deleted,
+      dismissDeleted: () => setDeleted(null),
       draft,
+      focusFallback: () => fallbackFocus.current?.focus(),
       hide,
       keep,
       keyOf: item => keys.get(item.id) ?? keepKey(connectionOf(item), item),
       // Opening is not a save the user asked for, so a full storage stays quiet here.
       noteOpened: item => void updateLibraryKeep(owner, addRecent(connectionOf(item), item)),
       setDraft,
-      setView,
+      setView: next => {
+        setDeleted(null)
+        setView(next)
+      },
+      undoDelete,
       view
     }),
-    [apply, connectionOf, deleteCollection, draft, hide, keep, keys, owner, view]
+    [apply, connectionOf, deleteCollection, deleted, draft, fallbackFocus, hide, keep, keys, owner, undoDelete, view]
   )
 
   return { ...shown, context }

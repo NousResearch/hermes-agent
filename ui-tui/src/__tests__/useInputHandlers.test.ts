@@ -218,6 +218,24 @@ describe('dismissSensitivePrompt', () => {
     expect(sys).not.toHaveBeenCalled()
   })
 
+  it('a decline of a replaced card does not fall through to another request waiting behind it', () => {
+    resetOverlayState()
+    resetServerRequestsForTests()
+    patchOverlayState({ sudo: { requestId: 'srq-old' }, vaultCode: { hint: '', requestId: 'srq-code', site: '' } })
+    const responds = [openRequest('srq-old', 'sudo'), openRequest('srq-new', 'sudo'), openRequest('srq-code', 'vault.code')]
+    const rendered = getOverlayState()
+    patchOverlayState({ sudo: { requestId: 'srq-new' } })
+
+    dismissSensitivePrompt(rendered, vi.fn(), vi.fn())
+
+    expect(getOverlayState().sudo?.requestId).toBe('srq-new')
+    expect(getOverlayState().vaultCode?.requestId).toBe('srq-code')
+
+    for (const respond of responds) {
+      expect(respond).not.toHaveBeenCalled()
+    }
+  })
+
   it('clears a secret overlay even when its request already expired (nothing left to answer)', () => {
     resetOverlayState()
     resetServerRequestsForTests()

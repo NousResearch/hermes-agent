@@ -23,7 +23,7 @@ import {
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { closeSessionTile, dropSessionState } from '@/store/session-states'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
+import { $archivedSessions, chatIsArchived, reloadOpenArchivedView } from '@/store/sidebar-archive'
 
 import type { FreshSessionDraftOptions } from './fresh-draft-options'
 import type { SessionActionsOptions } from './options'
@@ -310,5 +310,13 @@ export function useArchiveActions({
     ]
   )
 
-  return { archiveSession, unarchiveSession }
+  // The row and tab menus reuse one verb on archived chats too, so it restores there (#98813).
+  // The row also carries the owner, so either verb reaches the machine that owns it.
+  const archiveOrRestoreSession = useCallback(
+    (sessionId: string, row?: SessionInfo): Promise<unknown> =>
+      chatIsArchived(sessionId, row) ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row),
+    [archiveSession, unarchiveSession]
+  )
+
+  return { archiveOrRestoreSession, archiveSession, unarchiveSession }
 }

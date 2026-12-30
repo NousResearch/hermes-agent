@@ -1777,16 +1777,8 @@ function upsertResolvedSession(
   // unlisted by design: inserting either into $sessions paints a sidebar row
   // until the next refresh, and the keep-list then holds it there (#113273).
   // Park it on the off-list owner atom the draft stubs ride — owner resolution
-  // still finds it via ownerLookupSessionRows, the sidebar never does.
-  //
-  // Archived rows must park here too, not vanish: they are in NO listed slice
-  // (the sidebar's archive view keeps its own `$archivedSessions`, fetched
-  // lazily only while the Archived view is open), and every tab-title lookup
-  // — `syncWorkspaceTitle`'s scan and `tileStoredRow` — reads exactly
-  // recents+cron+messaging+this atom. Dropping the resolved row here left
-  // every archived chat's tab on the localized "Untitled chat" placeholder
-  // while its list row carried the real title, permanently: renames patched
-  // the lists but no scanned store ever held a row to read.
+  // still finds it via ownerLookupSessionRows, the sidebar never does. The tab
+  // of an archived chat reads its title from here: no listed slice has it.
   if (session.hidden || session.archived) {
     setUnlistedSessionOwnerRows(prev => [
       session,

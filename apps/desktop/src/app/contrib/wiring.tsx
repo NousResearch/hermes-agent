@@ -85,7 +85,6 @@ import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $sessionTiles, knownOwnerForSession, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
-import { $archivedSessions } from '@/store/sidebar-archive'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -703,6 +702,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   usePublishRestartPreviewServer(restartPreviewServer)
 
   const {
+    archiveOrRestoreSession,
     archiveSession,
     branchCurrentSession,
     branchLoadedSession,
@@ -885,22 +885,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Queues of chats not on screen: drain the local ones, re-read the owner-held ones on each gateway open.
   useBackgroundQueueDrain({ enabled: true, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, submitText })
   useOwnerQueueReconcile(requestGateway)
-
-  // The row and tab menus reuse this verb on archived chats, so it restores
-  // there (#98813). The clicked row's flag is what the menu showed, so it decides;
-  // the caches are only a fallback for callers that pass no row. The row
-  // also carries the owner, so either verb reaches the machine that owns it.
-  const archiveOrRestoreSession = useCallback(
-    (sessionId: string, row?: SessionInfo): Promise<unknown> => {
-      const isArchived = row
-        ? row.archived === true
-        : ownerLookupSessionRows().some(r => r.archived === true && sessionMatchesStoredId(r, sessionId)) ||
-          $archivedSessions.get().some(r => sessionMatchesStoredId(r, sessionId))
-
-      return isArchived ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row)
-    },
-    [archiveSession, unarchiveSession]
-  )
 
   // Session-tile delegate (resume/submit/interrupt/slash + the session verbs
   // the tile TAB menu needs, without touching the primary view).

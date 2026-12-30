@@ -2953,7 +2953,7 @@ export function useSessionActions({
     ]
   )
 
-  const { archiveSession, unarchiveSession } = useArchiveActions({
+  const archiveActions = useArchiveActions({
     runtimeIdByStoredSessionIdRef,
     selectedStoredSessionIdRef,
     sessionStateByRuntimeIdRef,
@@ -2961,7 +2961,7 @@ export function useSessionActions({
   })
 
   return {
-    archiveSession,
+    ...archiveActions,
     branchCurrentSession,
     branchLoadedSession,
     branchStoredSession,
@@ -2973,7 +2973,6 @@ export function useSessionActions({
     resumeSession,
     selectSidebarItem,
     startFreshSessionDraft,
-    submitTextToNewSession,
-    unarchiveSession
+    submitTextToNewSession
   }
 }

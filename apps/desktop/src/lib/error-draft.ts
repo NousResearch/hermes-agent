@@ -24,7 +24,7 @@ const SECRET_RES: [RegExp, string][] = [
   // The whole login of any URL scheme (`postgres://me:pw@db`, `https://token@host`). A password may hold a slash;
   // `host:8080/@user` is an address.
   [
-    /(?<![a-z0-9+.-])([a-z0-9+.-]+:(?:\\?\/){2})(?:[^\s/\\"'<>]+@|[^\s/:@"'<>]*:(?:(?!\d+\/)[^\s"'<>]{0,1000}|[^\s"'<>]{0,1000}[^\s/"'<>])@)/gi,
+    /(?<![a-z0-9+.-])([a-z0-9+.-]+:(?:\\?\/){2})(?:[^\s/\\"'<>]+@|[^\s/:@"'<>]*:(?:(?!\d+\/)[^\s"'<>]{0,500}|[^\s"'<>]{0,500}[^\s/"'<>])@)/gi,
     `$1${HIDDEN}@`
   ],
   // V8 quotes the text it could not read, which can start in the middle of a key.

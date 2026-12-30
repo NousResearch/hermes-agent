@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Callable
+from itertools import count
 
 # Approval-prompt display integrity: the copy a human approves must show everything that will run.
 # Code points that render as nothing or as a line break become visible escapes: every control,
@@ -64,11 +65,22 @@ def sanitize_command_for_display(text: str | None, *, prose: bool = False) -> st
 SUBSTITUTION_MARK = "${HERMES_SUB_"
 _MARK_RE = re.compile(r"\$\{HERMES_SUB_(\d+)\}")
 _STRUCTURE = (";", "|", "&", "(", ")", "`")
-_ECHO_RE = re.compile(r"(\s*(?:echo|printf)\s+(?:-\w+\s+)*)(?!-)([^\s$`;|&<>()]+|'[^']*'|\"[^\"$`\\]*\")(\s*)")
+_ECHO_RE = re.compile(r"\s*(?:echo(?:\s+-[neE]+)*|(printf)(?:\s+--)?)(?=\s)")
+_WORD = r"""(?:\$'(?:\\.|[^'\\])*'|'[^']*'|"(?:\\.|[^"\\])*"|\$\{[^}]*\}|\\[^\n]|[^\s'"\\<>;|&()])++"""
+# One operand, or a redirection and its target; anything else ends the ``echo``.
+_OPERAND_RE = re.compile(rf"((?:[ \t\r]|\\\n)*)(?:(\d*>>?&?[ \t]*{_WORD})|({_WORD}))", re.DOTALL)
+_REFERENCE_RE = re.compile(r"\$(?:\w+|\{\w+\})")  # a variable, or the stand-in for a substitution
+_FORMAT_SPEC_RE = re.compile(r"%[-+ #0]*[\d*]*(?:\.[\d*]+)?[a-zA-Z%]|\\[a-z0]")
+_MAX_JUDGED = 8  # operands of one ``echo`` tried in place of its substitution, longest first
 _MAX_NESTING = 40
+_BRACED = r"\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}"
+# A word from its first variable on, and what in it is syntax rather than a written-out literal.
+_REFERENCE_WORD_RE = re.compile(rf"""\$(?:\w+|{_BRACED})(?:\$?{_BRACED}|[^\s"'`;|&<>(){{}}])*""")
+_REFERENCE_SYNTAX_RE = re.compile(r"""(\$\{\w+(?::?[-=+?])?|\$\w+|[{}"'\s]+)""")
 _HEREDOC_RE = re.compile(r"""<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[\w.+-])+)""")
 _QUOTED_RE = re.compile(r"'[^']*+'")
 _ANSI_C_QUOTED_RE = re.compile(r"'(?:\\.|[^'\\])*+'", re.DOTALL)
+_WORD_RE = re.compile(r"[^\s\"'=]+")
 _GUARD = "x "  # keeps a piece that does not start a command from matching the start-of-line rules
 
 
@@ -82,6 +94,29 @@ def mask_around_substitutions(value: str) -> str:
 def is_glued_substitution(value: str) -> bool:
     """``$(cmd)literal``: not a bare reference, part of the value is written out."""
     return SUBSTITUTION_MARK in value and _MARK_RE.sub("", value) != ""
+
+
+def literal_part(value: str) -> str:
+    """What is written out in a value that starts with a substitution; any other value as it is."""
+    return value.startswith(SUBSTITUTION_MARK) and _MARK_RE.sub("", value) or value
+
+
+def _mask_reference_literals(shown: str, redact: Callable[[str], str]) -> str:
+    """Mask an opaque literal inside or after a variable reference, as in ``API_TOKEN=${API_TOKEN:-literal}``, when
+    *redact* would hide it written there alone. The reference and a default such as ``changeme`` stay."""
+    from agent.redact import _looks_like_opaque_credential
+
+    def one(m: re.Match) -> str:
+        parts = _REFERENCE_SYNTAX_RE.split(m.group())
+        for i in range(0, len(parts), 2):
+            literal = parts[i]
+            if literal != "***" and _looks_like_opaque_credential(literal):
+                alone = shown[:m.start()] + literal + shown[m.end():]
+                if redact(alone).count(literal) < alone.count(literal):
+                    parts[i] = "***"
+        return "".join(parts)
+
+    return _REFERENCE_WORD_RE.sub(one, shown)
 
 
 def _heredocs_end(text: str, i: int, heredocs: list[tuple[str, str]]) -> int:
@@ -163,17 +198,24 @@ def _scan(text: str, i: int, closer: str, depth: int) -> tuple[int, list[tuple[i
     return -1, separators, substitutions
 
 
-def redact_shell_text(text: str, redact: Callable[[str], str], *, _depth: int = 0) -> str:
+def redact_shell_text(text: str, redact: Callable[[str], str]) -> str:
     """*redact* applied to a shell command without losing its separators or substitutions."""
-    if not _depth:
-        from agent.redact import _redact_exact_values
-        text = _redact_exact_values(text)  # a registered value may itself hold a separator
-        text = text.replace(SUBSTITUTION_MARK, "${HERMES-SUB_")  # only we write that one
+    from agent.redact import _redact_exact_values
+    text = _redact_exact_values(text)  # a registered value may itself hold a separator
+    # Only we write the mark: the same text in the command gets a name of that length the command does not use.
+    taken = set(re.findall(r"\$\{HERMES_(\d+)_", text))
+    own = next(name for n in count() if (name := f"{n:03}") not in taken)
+    text = text.replace(SUBSTITUTION_MARK, f"${{HERMES_{own}_")
+    shown = _redact_shell(text, lambda part: _mask_reference_literals(redact(part), redact), 0)
+    return shown.replace(f"${{HERMES_{own}_", SUBSTITUTION_MARK)
+
+
+def _redact_shell(text: str, redact: Callable[[str], str], depth: int) -> str:
     whole = redact(text)
     swallowed = any(whole.count(mark) < text.count(mark) for mark in _STRUCTURE)
     if not swallowed and "$(" not in text and "`" not in text:
         return whole
-    _, separators, substitutions = _scan(text, 0, "", _depth)
+    _, separators, substitutions = _scan(text, 0, "", depth)
     out, pos, index = [], 0, 0
     for start, end in [*separators, (len(text), len(text))]:
         inner = []
@@ -181,9 +223,65 @@ def redact_shell_text(text: str, redact: Callable[[str], str], *, _depth: int = 
             inner.append(substitutions[index])
             index += 1
         starts_command = not pos or swallowed and text[pos - 1] in ";|&"
-        out += [_redact_piece(text, pos, start, inner, redact, starts_command, _depth), text[start:end]]
+        out += [_redact_piece(text, pos, start, inner, redact, starts_command, depth), text[start:end]]
         pos = end
     return "".join(out)
+
+
+def _mask_glued(shown: str, sources: list[str], plain: Callable[[], str]) -> str:
+    """Mask the literal parts next to a substitution that *plain*, the real text masked, does not show:
+    ``API_TOKEN=$(id)Ab12Cd34xy`` is too short to judge without the ``$(id)``."""
+    seen: list[str] = []
+
+    def one(m: re.Match) -> str:
+        if SUBSTITUTION_MARK not in m.group():
+            return m.group()
+        parts = _MARK_RE.split(m.group())
+        # Plain text reads a value up to a space, so it says nothing about what follows ``$(cat file)``.
+        if not any(parts[::2]) or any(re.search(r"\s", sources[int(i)]) for i in parts[1::2]):
+            return m.group()
+        if not seen:
+            seen.append(plain())
+        return "".join(f"{SUBSTITUTION_MARK}{part}}}" if i % 2 else part if part in seen[0] else "***"
+                       for i, part in enumerate(parts))
+
+    return _WORD_RE.sub(one, shown) if sources else shown
+
+
+def _mask_operands(body: str, depth: int) -> tuple[str, list[str]]:
+    """*body* with what a leading ``echo`` or ``printf`` writes out masked, and those literals. Variables,
+    substitutions, a bare format such as ``%s`` and everything after the ``echo`` stay."""
+    command = _ECHO_RE.match(body)
+    if not command or depth > _MAX_NESTING:
+        return body, []
+    substitutions = _scan(body, 0, "", depth)[2]
+    parts, pos = [], 0
+    for i, (a, b) in enumerate(substitutions):
+        parts += [body[pos:a], f"{SUBSTITUTION_MARK}{i}}}"]
+        pos = b
+    text = "".join(parts) + body[pos:]
+    pos, is_format, literals = command.end(), bool(command.group(1)), []
+    shown = text[:pos]
+    while operand := _OPERAND_RE.match(text, pos):
+        space, redirection, word = operand.groups()
+        pos = operand.end()
+        literal = "" if redirection else re.sub("[\"']", "", _REFERENCE_RE.sub("", word))
+        if is_format and not redirection:
+            is_format = False
+            literal = literal if re.search(r"\w", _FORMAT_SPEC_RE.sub("", literal)) else ""
+        if literal:
+            literals.append(literal)
+            word = mask_around_substitutions(word)
+        shown += space + (redirection or word)
+    rest = text[pos:]
+    for i, (a, b) in enumerate(substitutions):
+        mark, run = f"{SUBSTITUTION_MARK}{i}}}", body[a:b]
+        rest = rest.replace(mark, run)
+        if mark in shown:  # an operand of this ``echo``, so what it writes out ends up in the same value
+            start = 1 if run[0] == "`" else 2
+            inner, more = _mask_operands(run[start:-1], depth + 1)
+            shown, literals = shown.replace(mark, run[:start] + inner + run[-1]), literals + more
+    return shown + rest, literals
 
 
 def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int, int]],
@@ -203,15 +301,19 @@ def _redact_piece(text: str, start: int, end: int, substitutions: list[tuple[int
         plain = masked(text[start:end])  # a rule the real text does not trigger took the reference
         if all(text[a:b] in plain for a, b in substitutions):
             return plain
+    shown = _mask_glued(shown, [text[a:b] for a, b in substitutions], lambda: masked(text[start:end]))
     template = shown
     for i, (a, b) in enumerate(substitutions):
         mark, opener = f"{SUBSTITUTION_MARK}{i}}}", "`" if text[a] == "`" else "$("
         body = text[a + len(opener):b - 1]
-        # ``PW=$(echo hunter2)`` is ``PW=hunter2``: masked when the rules would mask that.
-        if (echo := _ECHO_RE.fullmatch(body)) and (literal := echo.group(2).strip("'\"")):
-            if masked(piece.replace(mark, literal)) != template.replace(mark, literal):
-                body = f"{echo.group(1)}***{echo.group(3)}"
-        run = opener + redact_shell_text(body, redact, _depth=depth + 1) + text[b - 1]
+        # ``PW=$(echo hunter2 | rev)`` writes a password out: masked when the rules would mask ``PW=hunter2``,
+        # or took the whole value. What a literal's own shape hides is left to the body's masking below.
+        hidden, literals = _mask_operands(body, depth + 1)
+        if mark not in template or any(
+                masked(piece.replace(mark, literal)) != template.replace(mark, redact(literal))
+                for literal in sorted(set(literals), key=len)[-_MAX_JUDGED:]):
+            body = hidden
+        run = opener + _redact_shell(body, redact, depth + 1) + text[b - 1]
         # A rule that masks the whole value drops the reference: still say what it runs.
         shown = shown.replace(mark, run) if mark in shown else f"{shown} ⟨masked value runs {run}⟩"
     return shown

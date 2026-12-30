@@ -17,7 +17,8 @@ from urllib.parse import unquote_plus
 # drift: a blocked file_tools read that falls back to ``cat`` is still caught.
 from agent.file_safety import is_project_env_basename
 from agent.redact_approval_display import (  # sanitize_* re-exported: callers import it from agent.redact
-    SUBSTITUTION_MARK, is_glued_substitution, mask_around_substitutions, redact_shell_text, sanitize_command_for_display)
+    SUBSTITUTION_MARK, is_glued_substitution, literal_part, mask_around_substitutions, redact_shell_text,
+    sanitize_command_for_display)
 from agent.redact_command_segments import _command_segments
 from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
@@ -501,6 +502,7 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     # A shell rc's ``SSH_AUTH_SOCK=$HOME/.ssh/agent.sock`` is configuration the agent must keep
     # readable; only password-class keys mask a path/variable reference.
     password_key = _has_word_bounded_keyword(key, _PASSWORD_KEY_RE) or _has_password_keyword(key)
+    value = literal_part(value)  # ``API_TOKEN=$(id)literal`` is not a reference: judge what is written out
     if _PATH_OR_VAR_VALUE_RE.match(value) and not password_key:
         # ``$VAR`` is an unambiguous reference. A bare ``/...`` or ``~...`` is not:
         # ``/home/u/.docker`` and ``/8f3kd9sKd0als...`` have the same shape, so every

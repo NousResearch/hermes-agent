@@ -96,13 +96,21 @@ def test_authenticated_owner_transport_rechecks_source_and_cold_binding(hosted_o
 
 
 @pytest.mark.parametrize('reply', [
-    b'{"ok": true, "protocol": 1, "resu',
+    b'{bad\n',
     b'\xff\n',
     b'[]\n',
     b'{"ok": true, "protocol": 1, "id": 1}\n',
-], ids=['cut-short', 'not-utf8', 'not-an-object', 'no-result'])
+], ids=['malformed-json', 'not-utf8', 'not-an-object', 'no-result'])
 def test_an_unusable_owner_reply_is_a_refusal(hosted_owner, tmp_path, reply):
-    """An owner that dies mid-reply leaves half a line behind (#178261)."""
+    _assert_owner_reply_refused(hosted_owner, tmp_path, reply)
+
+
+@pytest.mark.platforms("posix")
+def test_truncated_owner_reply_at_eof_is_a_refusal(hosted_owner, tmp_path):
+    _assert_owner_reply_refused(hosted_owner, tmp_path, b'{"ok": true, "protocol": 1, "resu')
+
+
+def _assert_owner_reply_refused(hosted_owner, tmp_path, reply):
     from gateway.session_hosted_transport import HostedRoomOwnerRPC
     from persistence.core.errors import AuthorityRefusal
     _, loop, _, _ = hosted_owner

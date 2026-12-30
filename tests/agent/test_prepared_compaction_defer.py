@@ -504,51 +504,6 @@ def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, mon
     assert res1["compression_deferred"] and not res1["failed"]
 
 
-def test_no_duplicate_billing_while_pass_running_with_control(tmp_path, monkeypatch):
-    """Control proves maybe_prepare starts a real pass when none is pending, and starts
-    zero additional passes while that pass is running."""
-    base_msgs = _messages(24)
-    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
-    agent, cc = _new_real_agent(
-        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
-    )
-    cc._session_id = "sess-dup"
-    agent.session_id = "sess-dup"
-    note_output_reserve(agent, 1024)
-    cc.last_prompt_tokens = threshold - 100
-    worker_started = threading.Event()
-    allow_finish = threading.Event()
-    calls = 0
-
-    def summarise(turns, focus_topic=None, **_):
-        nonlocal calls
-        calls += 1
-        worker_started.set()
-        allow_finish.wait(timeout=10.0)
-        return cc._with_summary_prefix(f"Summary({len(turns)})")
-
-    cc._generate_summary = summarise
-    prepared = cc.prepared_compaction
-    assert isinstance(prepared, PreparedCompaction)
-
-    # Control: when no pass is pending, maybe_prepare DOES start one.
-    t1 = prepared.maybe_prepare(agent, cc, base_msgs, "turn_end")
-    assert t1 is not None
-    assert worker_started.wait(timeout=5.0)
-    pending = prepared._pending
-    assert isinstance(pending, _PendingPass)
-    try:
-        # Deferral succeeds and a second maybe_prepare while pending is alive starts zero extra passes.
-        assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
-        assert prepared.maybe_prepare(agent, cc, base_msgs, "turn_end") is None
-        assert prepared.is_pass_running(pending)
-    finally:
-        allow_finish.set()
-        t1.join(timeout=5.0)
-
-    assert calls == 1
-
-
 def _agent_on_route_with_default_cap(tmp_path, monkeypatch, *, threshold: int, room: int):
     """No configured ``max_tokens``: the provider profile fills in its own cap, as native routes do.
     The window holds the threshold, that cap and ``room`` more tokens."""

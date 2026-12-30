@@ -90,6 +90,20 @@ def assignment_runs(text, secret_file, redact):
     return "".join(out)
 
 
+# Hermes settings named after a credential that hold a variable name, a number or a backend choice.
+# Each key is exempt only with a value of its own type, so a secret put there by mistake stays masked.
+_PLAIN_SETTING_RE = re.compile(
+    r"(?:[^=]*_env=[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+    r"|(?:[^=]*[^\w\-=])?(?:min_secret_chars=[0-9]{1,4}|credential_source=(?:env|bitwarden)"
+    r"|password_store=(?:auto|basic|gnome-libsecret|kwallet[56]?)"
+    # The YAML pass reads an inline mapping up to its first space.
+    r"|credential_pool_strategies=\{(?:\}|[\w.\-]+:)))", re.ASCII)
+
+
+def is_plain_setting(key: str, value: str) -> bool:
+    return _PLAIN_SETTING_RE.fullmatch(f"{key}={value}") is not None
+
+
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"
 # Rendered line-number prefix: ``5|line`` (read_file), ``6:line`` (grep -n), ``7-line`` (grep -A/-B/-C
 # context lines) and ``     8\tline`` (cat -n / nl: right-aligned number + TAB). Callers put the ONLY

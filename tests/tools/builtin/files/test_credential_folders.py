@@ -299,3 +299,32 @@ def test_second_secret_on_a_masked_line(home):
     assert out == f"SERVER={URL}\nexport API_TOKEN=*** openai_key=Zq8vK2...J0aS\nDB_TOKEN=Zq8vK2...J0aS"
     out = _output(_store(home, ".bashrc", f"SERVER={URL}\n{line}"))
     assert out == f"SERVER={URL}\nexport API_TOKEN={MASK} openai_key={MASK}"
+
+
+@pytest.mark.parametrize("method", ["read_file", "search_files"])
+@pytest.mark.parametrize("url", ["", f"base_url: {URL}\n"])
+def test_plain_settings(home, method, url):
+    text = url + """api_key_env: MY_GATEWAY_KEY
+  access_token_env: "BWS_ACCESS_TOKEN"
+  service_account_token_env: OP_SERVICE_ACCOUNT_TOKEN
+  min_secret_chars: 43
+  credential_source: bitwarden
+  password_store: kwallet6
+credential_pool_strategies: {}
+credential_pool_strategies: {openrouter: round_robin}"""
+    out = _output(_store(home, ".hermes/config.yaml", text), method)
+    assert MASK not in out and all(line in out for line in text.splitlines())
+
+
+@pytest.mark.parametrize("key", [
+    "api_key_env", "access_token_env", "min_secret_chars", "credential_source", "password_store",
+    "credential_pool_strategies", "password",
+])
+def test_secret_in_plain_setting(home, key):
+    text = f"base_url: {URL}\n{key}: {VALUE}"
+    assert _output(_store(home, ".hermes/config.yaml", text)) == f"base_url: {URL}\n{key}: {MASK}"
+
+
+@pytest.mark.parametrize("value", ["x_env=SOME_NAME", "x.min_secret_chars=43"])
+def test_setting_shaped_password(home, value):
+    assert _output(_store(home, ".hermes/config.yaml", f"password: {value}")) == f"password: {MASK}"

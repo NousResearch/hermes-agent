@@ -34,7 +34,7 @@ from agent.redaction.gates import (
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
-    assignment_runs, in_credential_folder, may_have_assignment_key, redact_credential_store_lines,
+    assignment_runs, in_credential_folder, is_plain_setting, may_have_assignment_key, redact_credential_store_lines,
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
@@ -493,7 +493,7 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
         return False
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
     # literal under a secret-named key corrupts the config view the agent copies back (#142574).
-    if value.lower() in _CONFIG_LITERAL_VALUES:
+    if value.lower() in _CONFIG_LITERAL_VALUES or is_plain_setting(key, value):
         return False
     if check_keyword and not _key_has_secret_keyword(key):
         return False

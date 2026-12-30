@@ -41,12 +41,20 @@ def held_sweep(monkeypatch):
             thread.join(timeout=10)
 
 
+def _thread_in_function(thread_id: int | None, name: str) -> bool:
+    frame = sys._current_frames().get(thread_id) if thread_id is not None else None
+    while frame is not None:
+        if frame.f_code.co_name == name:
+            return True
+        frame = frame.f_back
+    return False
+
+
 def test_a_delivery_during_another_threads_first_sweep_waits_for_it(held_sweep):
     threads, results, release, _manager = held_sweep
     threads["waiting"].start()
     # Either the delivery already returned (the bug) or it is parked in _delivery_manager on the sweep's lock.
-    wait_until(lambda: not threads["waiting"].is_alive() or getattr(
-        getattr(sys._current_frames().get(threads["waiting"].ident), "f_code", None), "co_name", None) == "_delivery_manager",
+    wait_until(lambda: not threads["waiting"].is_alive() or _thread_in_function(threads["waiting"].ident, "_delivery_manager"),
         what="the second delivery to return or wait for the sweep")
     release.set()
     for thread in threads.values():

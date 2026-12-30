@@ -1,4 +1,5 @@
 import type { HermesConnection } from '@/global'
+import { $gateway } from '@/store/gateway'
 import { $runtimeStatus, runtimeSessionOwner } from '@/store/session-states'
 
 interface PrimaryEditRedialOptions {
@@ -45,7 +46,11 @@ export function createPrimaryEditRedial({ canRedial, connection, redial }: Prima
     redial({ forceRevalidate: !current.registryScoped })
   }
 
+  // Work that ended, or this window going back to its own socket: the edit applies before that socket is used again.
+  const stops = [$runtimeStatus.listen(drain), $gateway.listen(drain)]
+
   return {
+    dispose: () => stops.forEach(stop => stop()),
     drain,
     edited(connectionId: string): void {
       const current = serving(connectionId)

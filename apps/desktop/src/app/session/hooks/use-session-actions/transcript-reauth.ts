@@ -1,3 +1,4 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { sessionReadOwnerPin } from '@/api/client'
@@ -19,9 +20,37 @@ import {
 
 import { transcriptRestScope } from './provisional-transcript'
 import { openResumeGateway, rememberResolvedResumeOwner, resolveResumeOwner } from './resume-owner'
-import { isHistorySessionRejection, probeStoredSession } from './stored-session-probe'
+import { resolveStoredSession } from './utils'
 
-export { isHistorySessionRejection }
+/** The gateway refused this chat's sign-in: the dial's own verdict, or a history read's 401, whose HTTP
+ *  status and JSON Electron's IPC transport keeps in the error message. */
+function isHistorySessionRejection(error: unknown): boolean {
+  if (isGatewayReauthRequired(error)) {
+    return true
+  }
+
+  if (!(error instanceof Error)) {
+    return false
+  }
+
+  const body = /^(?:Error invoking remote method 'hermes:api': Error: )?401:\s*(\{[\s\S]*\})$/.exec(error.message)?.[1]
+
+  if (!body) {
+    return false
+  }
+
+  try {
+    const refusal = JSON.parse(body)
+
+    return (
+      (refusal.error === 'unauthenticated' || refusal.error === 'session_expired') &&
+      typeof refusal.reason === 'string' &&
+      refusal.reason.length > 0
+    )
+  } catch {
+    return false
+  }
+}
 
 interface SignInTarget {
   connectionId?: string
@@ -183,8 +212,7 @@ export async function prepareResumeGateway(params: {
   paintProvisional: (scope: ProfileScope) => void
   storedSessionId: string
 }): Promise<PreparedResumeGateway | null> {
-  const storedProbe = await probeStoredSession(params.storedSessionId, params.ownerRoute)
-  const storedForProfile = storedProbe.status === 'found' ? storedProbe.session : undefined
+  const storedForProfile = await resolveStoredSession(params.storedSessionId, params.ownerRoute)
   const sessionProfile = storedForProfile?.profile
 
   if (!params.isCurrent()) {

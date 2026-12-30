@@ -23,7 +23,6 @@ import {
 } from '@/lib/browser-session-url'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-url-sync'
-import { $signedOutMachines } from '@/store/machine-sign-in'
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
@@ -54,11 +53,12 @@ function shouldDispatchRouteResume(params: {
   }
 
   const pendingSignIn = $historySignIn.get()
+  // The prompt itself ends the automatic retries. A legacy remote has no id to clear it by, so it still retries.
   const signInLatched =
     !params.pathnameChanged &&
     !params.explicitlyRequested &&
     pendingSignIn?.storedSessionId === params.routedSessionId &&
-    Boolean(pendingSignIn.connectionId && $signedOutMachines.get()[pendingSignIn.connectionId])
+    Boolean(pendingSignIn.connectionId)
 
   if (signInLatched) {
     return false

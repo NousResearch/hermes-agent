@@ -1775,7 +1775,9 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     secret_file = _command_reads_secret_file(command)
     code_file = not (secret_file or is_env_dump_command(command))
     file_text = code_file and prints_a_file(command)
-    raw_env = is_env_dump_command(command)
+    # A dump on any line of the command makes the output raw env.
+    raw_env = not code_file and (is_env_dump_command(command) or any(
+        tokens[0] in _ENV_DUMP_COMMANDS for _, tokens in _segment_tokens(command or "", lines=True)))
     # ``/proc/<pid>/environ`` and ``printenv -0`` end each record with NUL, not a newline: a masked value ends there
     # too. (UTF-16 text has a NUL after every character and is read as a whole.)
     records = output.split("\0") if _NUL_RECORD_RE.search(output) else [output]

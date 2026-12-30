@@ -48,10 +48,19 @@ def test_raw_env_value_that_opens_with_a_quoted_plain_word_is_masked_whole(comma
     assert redact_terminal_output(f"{line}\nPATH=/usr/bin", command, force=True) == "DB_PASSWORD=***\nPATH=/usr/bin"
 
 
-@pytest.mark.parametrize("command", ["printenv; cat .env", "printenv && cat .env", "env; cat ~/.bashrc"])
+@pytest.mark.parametrize("command", [
+    "printenv; cat .env", "printenv && cat .env", "env; cat ~/.bashrc",
+    "cat .env\nenv", "cat .env\r\nenv", "cat .env; cd app\n  printenv | sort",
+])
 def test_env_dump_next_to_a_file_read_is_judged_as_raw_env(command):
     text = f'DB_PASSWORD=first # {SECRET}\nMY_SECRET="yes"; {SECRET}\nPATH=/usr/bin'
     assert redact_terminal_output(text, command, force=True) == "DB_PASSWORD=***\nMY_SECRET=***\nPATH=/usr/bin"
+
+
+@pytest.mark.parametrize("command", ["cat .env\ncd app", "cat \\\n  .env", "grep \\\n  export .env", "awk '{\nenv\n}' .env", "cat .env\necho env"])
+def test_file_read_of_several_lines_without_an_env_dump_keeps_its_comments(command):
+    masked = redact_terminal_output("DB_PASSWORD=first  # rotate in May", command, force=True)
+    assert masked == "DB_PASSWORD=***  # rotate in May"
 
 
 @pytest.mark.parametrize("line", ["DB_PASSWORD=  # set in the vault", "DB_PASSWORD="])
@@ -111,13 +120,13 @@ def test_registered_value_with_spaces_is_replaced_as_a_whole():
 
 @pytest.mark.parametrize("command", ["env", "cat .env"])
 @pytest.mark.parametrize("key", ["DB_PASSWORD", "GITHUB_TOKEN"])
-@pytest.mark.parametrize("form", ["{} {}", '"{} {}"', "Bearer {} {}"])
+@pytest.mark.parametrize("form", ["{} {}", '"{} {}"', "Bearer {} {}", "tok_{} {}", "Bearer tok_{} {}"])
 def test_words_after_a_registered_value_are_masked(command, key, form):
     register_vault_redaction_value("made-up-registered-value")
-    text = f"{key}={form.format('made-up-registered-value', SECRET)}\nNOTE=made-up-registered-value tail note"
+    text = f"{key}={form.format('made-up-registered-value', SECRET)}\nNOTE=tok_made-up-registered-value tail note"
     masked = redact_terminal_output(text, command, force=True)
     assert SECRET not in masked and "made-up" not in masked
-    assert masked.endswith("\nNOTE=«redacted-vault-secret» tail note")
+    assert masked.endswith("\nNOTE=tok_«redacted-vault-secret» tail note")
 
 
 def test_other_commands_keep_their_assignments():

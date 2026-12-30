@@ -29,7 +29,7 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
     included. ``should_redact(name, value)`` is agent.redact's assignment gate. In an *env_file* it gets the word the
     general pass would, so a line that pass leaves readable (a path, a ``$(command ...)``, a title) stays so, and a
     ``#`` after the first word starts a comment; ``env`` prints values raw, so there it is part of the value. A word
-    that an earlier pass replaced as a registered value counts as a credential."""
+    in which an earlier pass replaced a registered value counts as a credential."""
     def _line(m: re.Match[str]) -> str:
         head, key, blanks, value = m.groups()
         body = value.rstrip()  # a CRLF file keeps its line ends
@@ -47,7 +47,7 @@ def mask_env_values_with_spaces(text: str, should_redact: Callable[..., bool], *
         judged = [next(_GENERAL_VALUE_RE.finditer(first))[2] if env_file else first if open_quote else bare]
         if bare.lower() in _AUTH_SCHEMES:
             judged.append(rest[0].strip("'\""))
-        judged = [_OPAQUE_VALUE if word.strip("'\"").startswith(_REPLACED) else word for word in judged]
+        judged = [_OPAQUE_VALUE if _REPLACED in word else word for word in judged]
         if not any(should_redact(key, word, check_keyword=True) for word in judged):
             return m[0]
         if not open_quote or body[-1] != quote:

@@ -150,7 +150,8 @@ class XAIWebSearchProvider(BaseWebSearchProvider):
                         api_key, headers["Authorization"] = new_key, f"Bearer {new_key}"
                         continue
                 try:
-                    body = exc.response.text[:300] if exc.response is not None else ""
+                    # ``_fail`` masks key shapes, so it comes before the cut: a short rest of a key has none.
+                    body = _fail(exc.response.text)["error"][:300] if exc.response is not None else ""
                 except Exception:
                     body = ""
                 logger.warning("xAI web search HTTP %d: %s", status, body)

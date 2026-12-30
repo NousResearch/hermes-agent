@@ -894,7 +894,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 
 /** Every item of the owner's indexed chats, newest first, one row per file or link: a file the agent
  *  made in one chat and named again in another lists once, at its newest mention. */
-export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
+export function ownerItems(snapshot: Pick<ItemIndexSnapshot, 'chats'>): ArtifactRecord[] {
   const seen = new Set<string>()
 
   return Object.values(snapshot.chats)

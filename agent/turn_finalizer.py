@@ -589,14 +589,14 @@ def settle_held_final(agent, result: Any) -> None:
 
 def fence_result_reply(result: Any) -> None:
     """Strip echoed ``<memory-context>`` spans from ``final_response``/``pre_transform_response`` (#81312).
-    A non-streamed reply reaches adapters (email bodies included) only through ``final_response``;
+    A public comment may use ``answer_text`` instead of the final, so fence both;
     ``result["messages"]`` and the stored row keep the raw text (API Runs transcripts, ``get_messages``)."""
     if not isinstance(result, dict):
         return
     from agent.memory_context import fence_recalled_context
     # ``pre_transform_response`` is display text too: replay-gap recovery and post-stream suffix
     # painting deliver it.
-    for key in ("final_response", "pre_transform_response"):
+    for key in ("final_response", "pre_transform_response", "answer_text"):
         raw = result.get(key)
         fenced = fence_recalled_context(raw) if isinstance(raw, str) else raw
         if fenced != raw:

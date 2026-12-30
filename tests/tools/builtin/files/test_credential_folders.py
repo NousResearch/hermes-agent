@@ -291,3 +291,11 @@ def test_terminal_path_with_space(command):
 def test_terminal_pattern_with_space():
     text = f"oauth_token: {VALUE}"
     assert redact_terminal_output(text, 'grep "~/AppData/Roaming/GitHub CLI/hosts.yml" app.py') == text
+
+
+def test_second_secret_on_a_masked_line(home):
+    line = f"export API_TOKEN={VALUE} openai_key={VALUE}"
+    out = redact_terminal_output(f"SERVER={URL}\n{line}\nDB_TOKEN={VALUE}", "cat ~/.bashrc")
+    assert out == f"SERVER={URL}\nexport API_TOKEN=*** openai_key=Zq8vK2...J0aS\nDB_TOKEN=Zq8vK2...J0aS"
+    out = _output(_store(home, ".bashrc", f"SERVER={URL}\n{line}"))
+    assert out == f"SERVER={URL}\nexport API_TOKEN={MASK} openai_key={MASK}"

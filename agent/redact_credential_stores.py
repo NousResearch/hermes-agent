@@ -60,17 +60,34 @@ def in_credential_folder(path: str) -> bool:
     return False
 
 
+# agent.redact._mask_token's head/tail mask.
+_HEAD_TAIL_MASK_RE = re.compile(r"\S{6}\.\.\.\S{4}")
+
+
 def assignment_runs(text, secret_file, redact):
     """Keep URL query parameters intact without exempting unrelated lines."""
     masked = redact(text)
     if not secret_file or "://" not in text or "\n" not in text:
         return masked
-    # Whole-text JSON matches can collapse lines. Skip lines masked by the assignment
-    # pass to preserve terminal head/tail masks. Earlier store masks are already in text,
-    # so retrying those lines yields *** in terminal mode, as on main without a URL.
+    # Whole-text JSON matches can collapse lines. A line masked by the assignment pass keeps its
+    # terminal head/tail masks unless the retry finds another secret on it. Earlier store masks are
+    # already in text, so retrying those lines yields *** in terminal mode, as on main without a URL.
     untouched = set(text.splitlines(keepends=True))
-    runs = groupby(masked.splitlines(keepends=True), lambda line: line in untouched and "://" not in line)
-    return "".join(redact("".join(run)) if retry else "".join(run) for retry, run in runs)
+
+    def retry_masked(line):
+        # The gate skips ``***``, so any change to ``bare`` is a value the first pass left in clear.
+        bare = _HEAD_TAIL_MASK_RE.sub(lambda m: m[0] if m[0] in text else "***", line)
+        again = redact(bare)
+        return line if again == bare else again
+
+    out = []
+    for (has_url, whole), run in groupby(
+            masked.splitlines(keepends=True), lambda line: ("://" in line, line in untouched)):
+        lines = list(run)
+        if not has_url:
+            lines = [redact("".join(lines))] if whole else map(retry_masked, lines)
+        out += lines
+    return "".join(out)
 
 
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"

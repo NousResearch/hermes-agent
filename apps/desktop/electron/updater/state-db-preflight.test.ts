@@ -179,6 +179,9 @@ test('the deadline grows with the main database and WAL, but stays bounded', ():
     const withoutWal = stateDbPreflightTimeoutMs(home)
     assert.ok(floor >= 5 * 60_000)
     assert.ok(withWal > withoutWal && withoutWal > floor)
+    fs.writeFileSync(path.join(home, 'payloads.db'), '')
+    fs.truncateSync(path.join(home, 'payloads.db'), 2 * 1024 ** 3)
+    assert.ok(stateDbPreflightTimeoutMs(home) > withoutWal)
     fs.truncateSync(path.join(home, 'state.db'), 100 * 1024 ** 3)
     assert.ok(stateDbPreflightTimeoutMs(home) <= 30 * 60_000)
   } finally {

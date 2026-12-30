@@ -187,6 +187,26 @@ def test_after_commit_runs_only_after_a_commit_on_every_file(lend_mode, holder: 
 # ------------------------------------------------------------------ the readers of the write connection (review D)
 
 @pytest.mark.parametrize("file", list(FILE_KEYS))
+def test_the_attribute_readers_get_what_they_got_at_the_base(lend_mode, holder: StoreHolder, file):
+    with holder.write_txn(file=file) as conn:
+        writer = holder._writers[file]
+        # in_transaction: _usage_buffer.py, conversation/messages.py, projections/search_query.py, admin/_integrity.py
+        assert conn.in_transaction is True
+        # file: conversation/_session_graph.py:325 and housekeeping/maintenance.py:291 (getattr with a default)
+        assert conn.file == file
+        assert _session_graph._on_writer(conn) is True
+        assert maintenance._Facts(conn)._writer is True
+        # _holder: housekeeping/delete_engine.py:348 (getattr with a default)
+        assert conn._holder is holder
+        with delete_engine._reader(conn) as reader:
+            assert reader is not conn and reader.in_transaction and reader.file == "read"
+        # _conn: conversation/_session_listing.py:862, the SQLite handle (at the base the raw writer)
+        assert conn._conn is writer and isinstance(conn._conn, sqlite3.Connection)
+        with _session_listing._interrupted_at(conn, time.monotonic() + 60):
+            assert conn.execute("SELECT 1").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("file", list(FILE_KEYS))
 def test_the_deadline_handler_interrupts_a_statement_on_a_lent_writer(lend_mode, holder: StoreHolder, file,
                                                                              monkeypatch):
     monkeypatch.setattr(_session_listing, "_clock", lambda: 1.0)
@@ -195,6 +215,13 @@ def test_the_deadline_handler_interrupts_a_statement_on_a_lent_writer(lend_mode,
             conn.execute("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 1000000) "
                          "SELECT count(*) FROM c").fetchone()
         assert conn.execute("SELECT 1").fetchone() == (1,)    # the handler is removed on exit
+
+
+def test_the_readers_still_tell_a_read_from_a_write(lend_mode, holder: StoreHolder):
+    with holder.read() as conn:
+        assert _session_graph._on_writer(conn) is False
+        assert maintenance._Facts(conn)._writer is False
+        assert isinstance(conn._conn, sqlite3.Connection)
 
 
 # ------------------------------------------------------------------ the one behaviour difference

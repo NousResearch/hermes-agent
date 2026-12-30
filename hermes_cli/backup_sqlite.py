@@ -264,6 +264,32 @@ def _exit_on_sigterm(signum, _frame) -> None:
     os._exit(128 + signum)
 
 
+def _staged_copy(source: Path, staged: Path) -> int:
+    """Copy ``source`` to ``staged`` and check the copy; its size. Raises when either fails."""
+    if not _safe_copy_db(source, staged):
+        raise RuntimeError("SQLite safe copy failed; previous emergency snapshots were retained")
+    size = staged.stat().st_size
+    connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
+    try:
+        if size > _QUICK_CHECK_MAX_BYTES:
+            # Stdlib twin of verify_sqlite_integrity's capped probe: a full walk of a multi-GB copy outlasts
+            # the Desktop's pre-flight deadline. A bad header or schema still raises sqlite3.DatabaseError.
+            connection.execute("PRAGMA schema_version").fetchone()
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        else:
+            result = connection.execute("PRAGMA quick_check").fetchall()
+            if result != [("ok",)]:
+                raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
+    finally:
+        connection.close()
+    return size
+
+
+# A sqlite-v2 store keeps its large message bodies here; the snapshot keeps its copy at ``<snapshot>.payloads.db``,
+# where a restore and a recovery look for it.
+_BODIES = "payloads.db"
+
+
 def preflight_state_db(home: Path) -> dict:
     """Publish an emergency snapshot; do not prune recovery files on failure."""
     source = home / "state.db"
@@ -273,42 +299,33 @@ def preflight_state_db(home: Path) -> dict:
     _reclaim_abandoned_staging(home, prefix)
     stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S-%fZ")
     destination = home / f"{prefix}{stamp}-{os.getpid()}.bak"
-    # Named before it exists, so a SIGTERM at any point after creation reaches the
-    # cleanup below; _safe_copy_db creates it owner-only and refuses a symlink.
-    staged = home / f"{prefix}{stamp}-{os.getpid()}.partial"
+    # The bodies are copied after the record (so none it names is missed) and published before it.
+    copies = [(source, destination)]
+    if (home / _BODIES).exists():
+        copies.append((home / _BODIES, home / f"{destination.name}.{_BODIES}"))
+    # Named before they exist, so a SIGTERM at any point after creation reaches the
+    # cleanup below; _safe_copy_db creates them owner-only and refuses a symlink.
+    staged = [target.with_name(f"{target.name.replace('.bak', '')}.partial") for _source, target in copies]
     # A WAL-mode copy can leave -wal/-shm open during quick_check. os._exit bypasses
     # connection.close(), so the SIGTERM handler must remove those sidecars too.
-    staging = {staged, Path(f"{staged}-journal"), Path(f"{staged}-wal"), Path(f"{staged}-shm")}
+    staging = {Path(f"{path}{suffix}") for path in staged for suffix in ("", "-journal", "-wal", "-shm")}
     _STAGING.update(staging)
     try:
-        if not _safe_copy_db(source, staged):
-            raise RuntimeError("SQLite safe copy failed; previous emergency snapshots were retained")
-        size = staged.stat().st_size
-        connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
-        try:
-            if size > _QUICK_CHECK_MAX_BYTES:
-                # Stdlib twin of verify_sqlite_integrity's capped probe: a full walk of a multi-GB copy outlasts
-                # the Desktop's pre-flight deadline. A bad header or schema still raises sqlite3.DatabaseError.
-                connection.execute("PRAGMA schema_version").fetchone()
-                connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
-            else:
-                result = connection.execute("PRAGMA quick_check").fetchall()
-                if result != [("ok",)]:
-                    raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
-        finally:
-            connection.close()
-        os.replace(staged, destination)
+        sizes = [_staged_copy(origin, path) for (origin, _target), path in zip(copies, staged)]
+        for (_origin, target), path in reversed(list(zip(copies, staged))):
+            os.replace(path, target)
         _fsync_parent_dir(destination)
     finally:
         for path in staging:
             path.unlink(missing_ok=True)
         _STAGING.difference_update(staging)
     for old in sorted(home.glob(f"{prefix}*.bak"), reverse=True)[2:]:
-        try:
-            old.unlink()
-        except OSError as exc:
-            logger.warning("Could not prune emergency snapshot %s: %s", old, exc)
-    return {"path": str(destination), "bytes": size}
+        for path in (old, old.with_name(f"{old.name}.{_BODIES}")):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not prune emergency snapshot %s: %s", path, exc)
+    return {"path": str(destination), "bytes": sizes[0]}
 
 
 if __name__ == "__main__":

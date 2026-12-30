@@ -370,6 +370,19 @@ class TestCreateProfile:
         assert not any((profile_dir / "cron").iterdir())
         assert yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8-sig"))["model"] == "test"
 
+    def test_clone_all_leaves_every_file_of_the_session_store_behind(self, profile_env):
+        """A sqlite-v2 store is three files; the two beside state.db alone make a store that will not open."""
+        default_home = profile_env / ".hermes"
+        (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
+        files = [f"{name}{suffix}" for name in ("state.db", "payloads.db", "projections.db") for suffix in ("", "-wal", "-shm")]
+        for name in files:
+            (default_home / name).write_bytes(b"source")
+
+        profile_dir = create_profile("coder", clone_all=True, no_alias=True)
+
+        assert (profile_dir / "config.yaml").exists()
+        assert [name for name in files if (profile_dir / name).exists()] == []
+
     def test_clone_all_does_not_carry_the_sources_backend_migration(self, profile_env):
         """The migration record and its backups name the source home's files and units: a clone that
         inherited them would restore or roll back the source from the clone."""

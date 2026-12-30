@@ -265,7 +265,20 @@ def _cmd_recover(args):
             return 1
     if inspect_only:
         return 0 if report.get("recoverable") else 1
-    return _print_recovery_verdict(report, output, allow_partial)
+    code = _print_recovery_verdict(report, output, allow_partial)
+    if code == 0:
+        _print_second_output(report)
+    return code
+
+
+def _print_second_output(report) -> None:
+    """The file a sqlite-v2 recovery writes beside its output, and how the two are installed."""
+    if bodies := report.get("payloads_output"):
+        print(
+            f"  Large messages are in a second file: {bodies}\n"
+            "  Install both, or the store will not open: the first as state.db, the second as payloads.db.\n"
+            "  Move the old projections.db away too, then run `hermes sessions repair` to recreate it."
+        )
 
 
 class _RecoveryProgress:

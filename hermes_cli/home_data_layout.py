@@ -13,6 +13,11 @@ PM_RUNTIME_ROOT_DIRS = frozenset({"installs", "tools", "cache"})
 # may not be able to read) and a volume's lost+found/. Backups and clone-all leave them out; imports skip them.
 HOST_MANAGED_ROOT_DIRS = frozenset({"portal-recovery", "lost+found"})
 
+# A sqlite-v2 store's other two files: without the state.db they belong to, a clone's store will not open.
+STORE_SIDE_FILES = frozenset({
+    "payloads.db", "payloads.db-wal", "payloads.db-shm", "projections.db", "projections.db-wal", "projections.db-shm",
+})
+
 # Frozen copies of provider plugins that Hermes processes import from (``providers.plugin_reload``), as path parts
 # relative to the Hermes root: one directory per process, live or left by a crash, rebuilt from ``plugins/``.
 PROVIDER_PLUGIN_SNAPSHOT_PARTS = ("runtime", "provider-plugins")

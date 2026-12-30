@@ -717,8 +717,8 @@ class TestTraitsAndLifecycle:
         agent._session_messages = []
         agent._custom_session = object()
 
-        monkeypatch.setattr("run_agent.cleanup_vm", lambda _task_id: None)
-        monkeypatch.setattr("run_agent.cleanup_browser", lambda _task_id: None)
+        monkeypatch.setattr("agent.client_lifecycle.cleanup_vm", lambda _task_id: None)
+        monkeypatch.setattr("agent.client_lifecycle.cleanup_browser", lambda _task_id: None)
 
         agent.release_clients()
         assert "raising" in closed and "custom" in closed
@@ -749,8 +749,8 @@ class TestTraitsAndLifecycle:
             orig_close(target)
 
         monkeypatch.setattr(codex_runtime, "_close_codex_session", _spy_close)
-        monkeypatch.setattr("run_agent.cleanup_vm", lambda _task_id: None)
-        monkeypatch.setattr("run_agent.cleanup_browser", lambda _task_id: None)
+        monkeypatch.setattr("agent.client_lifecycle.cleanup_vm", lambda _task_id: None)
+        monkeypatch.setattr("agent.client_lifecycle.cleanup_browser", lambda _task_id: None)
 
         class _Session:
             def __init__(self, *, fail: bool = False):

@@ -631,7 +631,8 @@ export const en: Translations = {
       profiles: 'Profiles',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'View'
+      view: 'View',
+      editor: 'File editor (fixed keys)'
     },
     actions: {
       'keybinds.openPanel': 'Open keyboard shortcuts',
@@ -743,7 +744,16 @@ export const en: Translations = {
       'composer.slash': 'Slash command palette',
       'composer.help': 'Quick help',
       'composer.history': 'Cycle popover / history',
-      'composer.cancel': 'Close popover · cancel run'
+      'composer.cancel': 'Close popover · cancel run',
+      'editor.save': 'Save file',
+      'editor.comment': 'Comment or uncomment lines',
+      'editor.indent': 'Indent lines',
+      'editor.outdent': 'Outdent lines',
+      'editor.moveLine': 'Move line up / down',
+      'editor.deleteLine': 'Delete line',
+      'editor.undo': 'Undo',
+      'editor.redo': 'Redo',
+      'editor.cancel': 'Cancel editing'
     }
   },
 

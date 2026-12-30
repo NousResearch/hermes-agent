@@ -327,7 +327,8 @@ export const ruOverrides = {
       profiles: 'Профили',
       session: 'Сеанс',
       navigation: 'Навигация',
-      view: 'Вид'
+      view: 'Вид',
+      editor: 'Редактор файлов (клавиши не меняются)'
     },
     actions: {
       'keybinds.openPanel': 'Открыть горячие клавиши',
@@ -429,7 +430,16 @@ export const ruOverrides = {
       'composer.slash': 'Палитра slash-команд',
       'composer.help': 'Быстрая справка',
       'composer.history': 'Переключить поповер / историю',
-      'composer.cancel': 'Закрыть поповер · отменить запуск'
+      'composer.cancel': 'Закрыть поповер · отменить запуск',
+      'editor.save': 'Сохранить файл',
+      'editor.comment': 'Закомментировать / раскомментировать строки',
+      'editor.indent': 'Увеличить отступ',
+      'editor.outdent': 'Уменьшить отступ',
+      'editor.moveLine': 'Переместить строку вверх / вниз',
+      'editor.deleteLine': 'Удалить строку',
+      'editor.undo': 'Отменить действие',
+      'editor.redo': 'Повторить действие',
+      'editor.cancel': 'Отменить редактирование'
     }
   },
   findInPage: {

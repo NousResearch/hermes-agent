@@ -65,7 +65,19 @@ export const jaOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
+    categories: {
+      editor: 'ファイルエディター（固定キー）'
+    },
     actions: {
+      'editor.save': 'ファイルを保存',
+      'editor.comment': '行のコメントを切り替え',
+      'editor.indent': 'インデントを増やす',
+      'editor.outdent': 'インデントを減らす',
+      'editor.moveLine': '行を上 / 下へ移動',
+      'editor.deleteLine': '行を削除',
+      'editor.undo': '元に戻す',
+      'editor.redo': 'やり直す',
+      'editor.cancel': '編集をキャンセル',
       'agents.new': '新しいプロファイル（プロファイルページ）',
       'nav.back': '戻る',
       'nav.forward': '進む',

@@ -1,6 +1,7 @@
 """Tests for speech.voice.mode -- all mocked, no real microphone or API calls."""
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -505,6 +506,21 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Hello, how are you?") is False
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
+        # Short answers stay answers.
+        for answer in ("yes", "No.", "stop", "All right.", "You?", "All right, do it.", "Thank you, now stop."):
+            assert is_whisper_hallucination(answer) is False, answer
+
+    def test_noise_written_as_captions_and_sign_offs_is_not_speech(self):
+        """#165406: transcripts the reporters' chats received for silence."""
+        from speech.voice.client_config import stt_hallucination_filter
+        from speech.voice_mode_transcript import is_whisper_hallucination
+
+        shipped = re.compile(stt_hallucination_filter()["repeat_regex"], re.IGNORECASE)
+        for heard in ("All right, thank you so much. Bye. Bye.", "**BEEP** **BEEP**", "**coughs**", "Beep, beep, beep.",
+                      "**crickets chirping**", "==== Transcribed by Automatic Sync Technologies ===="):
+            assert is_whisper_hallucination(heard) is True, heard
+            assert shipped.match(heard), heard  # the Desktop's direct path agrees
+        assert is_whisper_hallucination("Thanks for watching 👍") is True
 
 
 # ============================================================================

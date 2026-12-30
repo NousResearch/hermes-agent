@@ -181,6 +181,31 @@ describe('useVoiceConversation listening', () => {
     expect(hook.result.current.muted).toBe(true)
   })
 
+  it.each([
+    ['Subs by www.zeoranger.co.uk', false],
+    ['www.microsoft.com', false],
+    ['yes', true],
+    ['Stop that.', true]
+  ])('a 0.4 s noise transcribed as "%s" is a turn: %s (#165406)', async (transcript, sent) => {
+    live.config = { stt: { mode: 'relay' }, tts: { mode: 'relay' } }
+    const { hook, onSubmit, onTranscribeAudio } = renderConversation()
+    onTranscribeAudio.mockResolvedValue(transcript)
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    act(() => lastStartOptions().onSpeechStart?.())
+    micHandle.stop.mockResolvedValueOnce({ audio: new Blob(['x']), durationMs: 1_700, heardSpeech: true, soundMs: 400 })
+    await act(async () => lastStartOptions().onSilence?.())
+
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalled())
+    await (sent
+      ? waitFor(() => expect(onSubmit).toHaveBeenCalledWith(transcript))
+      : waitFor(() => expect(micHandle.start).toHaveBeenCalledTimes(2)))
+    expect(onSubmit).toHaveBeenCalledTimes(sent ? 1 : 0)
+  })
+
   it('submits the live transcript, streamed from speech onset with the pre-roll, without batch STT', async () => {
     const { hook, onSubmit, onTranscribeAudio } = renderConversation()
 

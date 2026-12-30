@@ -437,7 +437,7 @@ export function DesktopOnboardingOverlay({
     <OnboardingSurface bare={bare} compact={compact} leaving={leaving} manual={onboarding.manual}>
       {showPicker || !ready ? <Header page={!onboarding.manual} /> : null}
       <div className="onboarding-body grid gap-3 p-5">
-        <SetupTarget manual={onboarding.manual} scope={scope} />
+        <SetupTarget pinned={Boolean(onboarding.targetScope)} scope={scope} />
         {reason ? <ReasonNotice reason={reason} /> : null}
         {ready && showPicker && !freeTierIntro && !onboarding.manual ? <FreeTierSetupNotice ctx={ctx} /> : null}
         {ready ? (
@@ -548,11 +548,11 @@ export function FreeTierReadyPanel({
 }
 
 /** "Applies to research (Studio)": the agent whose accounts, keys and endpoints this sheet writes. */
-function SetupTarget({ manual, scope }: { manual: boolean; scope: OnboardingScope }) {
+function SetupTarget({ pinned, scope }: { pinned: boolean; scope: OnboardingScope }) {
   const { t } = useI18n()
   const name = useSetupTargetName(scope.connectionId, scope.profile)
 
-  return manual && name ? (
+  return pinned && name ? (
     <p className="text-[0.8125rem] leading-5 text-(--ui-text-tertiary)" data-slot="onboarding-target">
       {t.settings.profileScope.appliesTo} <span className="font-medium text-foreground">{name}</span>
     </p>

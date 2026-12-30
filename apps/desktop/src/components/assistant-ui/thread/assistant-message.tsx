@@ -14,6 +14,7 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
+import { getApiRequestProfile } from '@/api/client'
 import {
   type ComposerTarget,
   requestComposerInsert,
@@ -24,6 +25,7 @@ import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useBillingApi } from '@/app/settings/billing/api'
+import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { providerSettingsRoute } from '@/app/settings/provider-settings-route'
 import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
 import { useBranchTip } from '@/components/assistant-ui/thread/branch-tip'
@@ -1343,6 +1345,21 @@ function chatOwnerScope({
   return profile ?? (namedProfile ? key : undefined)
 }
 
+/** The free sign-in dialog runs for the window's agent; any other chat's signs in through provider setup. */
+function signInFreeTier(owner: Parameters<typeof chatOwnerScope>[0]) {
+  const { namedProfile, ownerConnectionId } = owner
+
+  const elsewhere =
+    (ownerConnectionId && settingsOwnerElsewhere({ connectionId: ownerConnectionId, profile: namedProfile ?? '' })) ||
+    (namedProfile && normalizeProfileKey(namedProfile) !== normalizeProfileKey(getApiRequestProfile()))
+
+  if (elsewhere) {
+    startManualProviderOAuth('nous', chatOwnerScope(owner))
+  } else {
+    openFreeTierSignIn()
+  }
+}
+
 // One renderer per action (Error System Overhaul action table → the app's existing handlers).
 const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) => ReactNode> = {
   switch_to_model: ({ className, surface }) => {
@@ -1404,7 +1421,8 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
           copy.errorSignInAgain(surface.providerLabel || surface.provider)
         )
       : null,
-  sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
+  sign_in_free_tier: ({ className, copy, ...owner }) =>
+    textButton(className, () => signInFreeTier(owner), copy.errorSignInFreeTier),
   connect_provider: ({ className, copy, inRouter, ...owner }) =>
     inRouter ? <ProviderSettingsAction className={className} label={copy.errorConnectProvider} owner={owner} /> : null,
   switch_provider: ({ className, copy, inRouter }) =>

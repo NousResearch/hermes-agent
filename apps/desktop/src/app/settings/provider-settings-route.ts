@@ -1,5 +1,6 @@
 import { getApiRequestProfile } from '@/api/client'
 import { SETTINGS_ROUTE } from '@/app/routes'
+import { ENGINE_KEY, type LiveEngineMode } from '@/lib/voice-live'
 import { normalizeProfileKey } from '@/store/profile'
 import { $settingsScopeOverride, setSettingsScope } from '@/store/settings-scope'
 
@@ -10,6 +11,10 @@ export interface ProviderSettingsOwner {
   connectionId?: null | string
   profile?: null | string
 }
+
+/** API keys of a chat's agent, on the card a live voice engine reads its key from. */
+export const engineKeySettings = (mode: LiveEngineMode, owner?: null | ProviderSettingsOwner) =>
+  providerSettingsRoute(owner ?? {}, { key: ENGINE_KEY[mode], view: 'keys' })
 
 /** The provider settings of one agent on one machine, for links that start in its chat. App Settings follows the
  *  window: it can show another agent of the window's machine ("Applies to"), but never another machine, and Local

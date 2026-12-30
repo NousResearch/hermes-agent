@@ -512,7 +512,8 @@ it.each(['click', 'keyboard'])('replaces expired models and favorites with a sig
     fireEvent.keyDown(search, { key: 'Enter' })
   }
   expect(select).not.toHaveBeenCalled()
-  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', expect.objectContaining({ profile: 'default' }))
+  // No machine given: the agent's name alone, which stays on the machine this list was read from.
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', 'default')
 })
 
 // Curation is ONE global preference, so it belongs to the catalog rather than

@@ -1042,6 +1042,143 @@ describe('what uninstalling a plugin that is off clears', () => {
   })
 })
 
+describe('access that is left when the id of a removed plugin cannot be told', () => {
+  const pagesKey = 'hermes.desktop.pluginPreviewScriptGrants.v1'
+  const page = 'https://example.com'
+  const savePages = (...ids: string[]) =>
+    window.localStorage.setItem(pagesKey, JSON.stringify(Object.fromEntries(ids.map(id => [id, [page]]))))
+  const pages = () => Object.keys(JSON.parse(window.localStorage.getItem(pagesKey) ?? '{}'))
+  const half = (source: string) => ({ marker: { package: 'picker' }, source })
+  const notices = async () => {
+    const { $notifications } = await import('@/store/notifications')
+
+    return $notifications.get().filter(notice => notice.kind !== 'success')
+  }
+
+  /** The Plugins page's own uninstall of `picker`. *stays*: another profile still has the package. */
+  async function uninstall(kind: 'package' | 'plugin', stays = false): Promise<void> {
+    const page = await import('@/app/capabilities/plugins/plugin-uninstall')
+    const { en } = await import('@/i18n/en')
+    const row = Object.values(rows()).find(record => record.file === fileOf('picker'))!
+    const request = (async () => ({})) as never
+
+    if (kind === 'package') {
+      reconcileDesktopPlugins.mockImplementation(async () => {
+        if (!stays) {
+          delete folders.picker
+        }
+
+        return []
+      })
+      const target = { owner: undefined, scope: null, scopeLabel: 'default' }
+      await page.runAgentPluginUninstall(request, { key: 'picker', name: 'picker' }, row, target, en.skills.plugins)
+    } else {
+      window.hermesDesktop.removeDesktopPlugin = async () => {
+        delete folders.picker
+
+        return { ok: true }
+      }
+      await page.runDesktopPluginUninstall(request, row, null, en.skills.plugins)
+    }
+
+    // The rescan and the lookup after it are not awaited by the page.
+    await new Promise(resolve => setTimeout(resolve, 80))
+    expect(Object.values(rows()).some(record => record.file === fileOf('picker'))).toBe(stays)
+  }
+
+  it.each([
+    ['package', true],
+    ['package', false],
+    ['plugin', false]
+  ] as const)('%s, saved choice %s: one notice, whose button clears exactly that access', async (kind, on) => {
+    // A standalone plugin that is off and unknown: its choice was saved under its folder's name.
+    saveChoices({ accent: on, notes: true, ...(kind === 'plugin' ? { picker: false } : {}) })
+    fileGrants = { accent: ['/vault'], notes: ['/notes'] }
+    savePages('accent', 'notes')
+    folders = {
+      notes: { source: pluginSource('notes') },
+      picker: kind === 'package' ? half(computed('accent')) : { source: computed('accent') }
+    }
+    await launch()
+    await uninstall(kind)
+
+    const [notice, ...others] = await notices()
+    expect(others).toEqual([])
+    expect(notice.message).toContain('accent')
+    expect(notice.message).not.toContain('notes')
+    expect(notice.message).not.toContain('may belong')
+    expect(notice.detail).toContain('/vault')
+    expect(notice.detail).toContain(page)
+    expect(fileGrants).toEqual({ accent: ['/vault'], notes: ['/notes'] })
+    expect(pages()).toEqual(['accent', 'notes'])
+
+    notice.action!.onClick()
+    await vi.waitFor(() => expect(fileGrants).toEqual({ notes: ['/notes'] }))
+    await vi.waitFor(() => expect(pages()).toEqual(['notes']))
+  })
+
+  it('says it may belong to another plugin when one of those cannot be told either', async () => {
+    saveChoices({ accent: true })
+    fileGrants = { accent: ['/vault'] }
+    folders = { other: { marker: { package: 'other' }, source: computed('sample') }, picker: half(computed('accent')) }
+    await launch()
+    await uninstall('package')
+
+    const [notice] = await notices()
+    expect(notice.message).toContain('may belong')
+    expect(fileGrants).toEqual({ accent: ['/vault'] })
+  })
+
+  it('the button leaves access alone that an installed plugin has by then', async () => {
+    saveChoices({ accent: true })
+    savePages('accent')
+    folders = { picker: half(computed('accent')) }
+    await launch()
+    await uninstall('package')
+    const [notice] = await notices()
+
+    folders = { again: { source: pluginSource('accent') } }
+    await loader.discoverRuntimePlugins()
+    notice.action!.onClick()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(pages()).toEqual(['accent'])
+  })
+
+  it('a revoke that fails is reported, with the button to try again', async () => {
+    saveChoices({ accent: true })
+    fileGrants = { accent: ['/vault'] }
+    folders = { picker: half(computed('accent')) }
+    await launch()
+    await uninstall('package')
+
+    vi.mocked(window.hermesDesktop.pluginFiles!.revoke).mockRejectedValueOnce(new Error('disk full'))
+    ;(await notices())[0].action!.onClick()
+    await vi.waitFor(async () => expect((await notices())[0]?.kind).toBe('error'))
+    ;(await notices())[0].action!.onClick()
+    await vi.waitFor(() => expect(fileGrants).toEqual({}))
+  })
+
+  it.each<{ access?: string[]; left: string[]; source: string; stays?: boolean; when: string }>([
+    { left: [], source: pluginSource('accent'), when: 'its id is a literal' },
+    { left: ['accent'], source: computed('accent'), stays: true, when: 'another profile still installs it' },
+    { access: [], left: [], source: computed('accent'), when: 'no access is saved' },
+    { access: ['kan'], left: ['kan'], source: computed('accent'), when: 'the access is that of a bundled plugin' },
+    { access: ['other'], left: ['other'], source: computed('accent'), when: 'an installed folder has that name' }
+  ])('no notice when $when', async ({ access = ['accent'], left, source, stays }) => {
+    saveChoices({ accent: false, kan: true, other: false })
+    fileGrants = Object.fromEntries(access.map(id => [id, ['/vault']]))
+    savePages(...access)
+    folders = { other: { marker: { package: 'other' }, source: computed('sample') }, picker: half(source) }
+    await withBundled('kan')
+    await loader.discoverRuntimePlugins()
+    await uninstall('package', stays)
+
+    expect(await notices()).toEqual([])
+    expect(Object.keys(fileGrants)).toEqual(left)
+    expect(pages()).toEqual(left)
+  })
+})
+
 describe('what a plugin file exported is forgotten only when its folder is known to be gone', () => {
   const remembered = () => Object.keys(store.diskPluginFolders())
 

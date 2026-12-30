@@ -423,12 +423,15 @@ const freeRowId = (id: string, file?: string) => {
 const isBundled = (id: null | string | undefined): id is string =>
   Boolean(id) && $pluginRecords.get()[id!]?.kind === 'bundled'
 
+/** Ends the row id of a disk copy of a bundled plugin. */
+const SHADOWED = ':disk-shadowed'
+
 /** The row a disk copy of bundled plugin *id* shows (*name*: the copy's own name). */
 function publishShadowedCopy(id: string, name: string, origin: string, options: LoadOptions): void {
   console.info(`[plugins] ${origin} skipped — "${id}" already ships bundled with the app`)
   publishPlugin(
     {
-      id: `${id}:disk-shadowed`,
+      id: `${id}${SHADOWED}`,
       name: `${name} (stale disk copy)`,
       description: `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`,
       kind: options.kind ?? 'disk',
@@ -894,6 +897,8 @@ const disk = new Map<string, DiskPlugin>()
 let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
+/** The last scan could not read every plugin folder. */
+let foldersUnread = false
 
 /** The folder a path is in, either separator (Windows paths). */
 const parentDir = (path: string) => path.replace(/[\\/][^\\/]*$/, '')
@@ -1437,6 +1442,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
     }
 
     const seen = new Set<string>()
+    let unread = false
 
     for (const root of roots) {
       let entries
@@ -1445,10 +1451,14 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         const listing = await desktop.readDir(root.dir)
         entries = listing.entries
 
-        if (!listing.error) {
+        if (listing.error) {
+          unread = true
+        } else {
           forgetGoneFolders(root, entries)
         }
       } catch {
+        unread = true
+
         continue // Root missing (no plugins yet) — the poll/watch reconciles.
       }
 
@@ -1462,6 +1472,8 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         try {
           file = await resolveDiskPluginEntry(desktop, dir.path, root.entrySegments)
         } catch {
+          unread = true
+
           continue // Folder changed during the metadata walk; the next tick reconciles.
         }
 
@@ -1501,6 +1513,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 
         if (!(await loadDiskPlugin(record))) {
           disk.delete(file)
+          unread = true
 
           continue
         }
@@ -1509,6 +1522,8 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         await watchDiskPluginSource(desktop, record)
       }
     }
+
+    foldersUnread = unread
 
     // Folder deleted -> plugin gone, cleanly (inventory row included).
     for (const [file, record] of disk) {
@@ -1568,6 +1583,49 @@ function grantId(record: DiskPlugin): null | string {
   const id = diskPluginFolders()[file]?.id ?? declaredId ?? named
 
   return id && !mayBeOthers(id, file) ? id : null
+}
+
+/** The id a folder's plugin has by its last load or its text, or undefined when only its module can tell. */
+function knownId(record: DiskPlugin): string | undefined {
+  const shadowed = rowsOf(record.file).find(row => row.id.endsWith(SHADOWED))
+
+  return (
+    record.id ??
+    diskPluginFolders()[record.file]?.id ??
+    record.declaredId ??
+    shadowed?.id.slice(0, -SHADOWED.length)
+  )
+}
+
+/** The file of row *rowId* when the id of its plugin cannot be told, else null. */
+export function unidentifiedPluginFile(rowId: string): null | string {
+  const record = disk.get($pluginRecords.get()[rowId]?.file ?? '')
+
+  return record && !knownId(record) ? record.file : null
+}
+
+export const isDiskPluginInstalled = (file: string): boolean => disk.has(file)
+
+/** Every id an installed plugin has or, going by its folder, may have. *certain*: no installed plugin's id is
+ *  unknown, so an id that is not among them is no installed plugin's. */
+export function pluginIdsInUse(): { certain: boolean; ids: Set<string> } {
+  const ids = new Set(Object.values(diskPluginFolders()).map(folder => folder.id))
+  let certain = !foldersUnread
+
+  for (const row of Object.values($pluginRecords.get())) {
+    if (!disk.has(row.file ?? '')) {
+      ids.add(row.id)
+    }
+  }
+
+  for (const record of disk.values()) {
+    const id = knownId(record)
+    const names = id ? [id, record.declaredId] : [record.origin, record.packageName]
+    certain &&= Boolean(id)
+    names.forEach(name => name && ids.add(name))
+  }
+
+  return { certain, ids }
 }
 
 /** Forget a disk entry whose folder is gone: unload its registration, drop

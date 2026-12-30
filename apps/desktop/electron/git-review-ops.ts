@@ -588,8 +588,32 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
 }
 
 const GIT_IN_PROGRESS_MARKERS = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']
+const CLEAN_BATCH_MAX_CHARS = 8_000
 
 const topLiteralPathspec = (filePath: string) => `:(top,literal)${filePath}`
+
+function batchPathspecs(pathspecs: string[], maxChars = CLEAN_BATCH_MAX_CHARS): string[][] {
+  const batches: string[][] = []
+  let current: string[] = []
+  let chars = 0
+
+  for (const spec of pathspecs) {
+    if (current.length > 0 && chars + spec.length + 1 > maxChars) {
+      batches.push(current)
+      current = []
+      chars = 0
+    }
+
+    current.push(spec)
+    chars += spec.length + 1
+  }
+
+  if (current.length > 0) {
+    batches.push(current)
+  }
+
+  return batches
+}
 
 async function assertNoGitOperationInProgress(cwd: string, git: SimpleGit): Promise<void> {
   for (const marker of GIT_IN_PROGRESS_MARKERS) {
@@ -638,53 +662,26 @@ function parseStagedRenames(porcelainV2Z: string): Array<{ dest: string; src: st
   return pairs
 }
 
-async function resolveStagedRenamesForRevert(
-  cwd: string,
+async function resolveStagedRenameSourcesForRevert(
   git: SimpleGit,
   filePath: null | string,
   stagedBeforeSet: ReadonlySet<string>
-): Promise<Array<{ recreateProtected: boolean; src: string }>> {
+): Promise<string[]> {
   const raw = await git.raw(['status', '--porcelain=v2', '-z', '--untracked-files=no'])
-  const matched = parseStagedRenames(raw).filter(({ dest }) =>
-    filePath ? dest === filePath : stagedBeforeSet.has(dest)
-  )
 
-  if (matched.length === 0) {
-    return []
+  return parseStagedRenames(raw)
+    .filter(({ dest }) => (filePath ? dest === filePath : stagedBeforeSet.has(dest)))
+    .map(({ src }) => src)
+}
+
+async function entryExistsOnDisk(fullPath: string): Promise<boolean> {
+  try {
+    await fs.lstat(fullPath)
+
+    return true
+  } catch {
+    return false
   }
-
-  const top = (await git.raw(['rev-parse', '--show-toplevel'])).trim() || cwd
-  const out: Array<{ recreateProtected: boolean; src: string }> = []
-
-  for (const { dest, src } of matched) {
-    const srcPath = path.join(top, src)
-    const destPath = path.join(top, dest)
-    let recreateProtected = false
-
-    try {
-      const srcStat = await fs.lstat(srcPath)
-
-      if (src.toLowerCase() !== dest.toLowerCase() || srcStat.isSymbolicLink()) {
-        recreateProtected = true
-      } else {
-        try {
-          const destStat = await fs.lstat(destPath)
-          const sameEntry =
-            !destStat.isSymbolicLink() && srcStat.dev === destStat.dev && srcStat.ino === destStat.ino && srcStat.ino !== 0
-
-          recreateProtected = !sameEntry
-        } catch {
-          recreateProtected = true
-        }
-      }
-    } catch {
-      recreateProtected = false
-    }
-
-    out.push({ recreateProtected, src })
-  }
-
-  return out
 }
 
 // Discard changes back to the committed state. Destructive — the renderer
@@ -699,7 +696,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
 
   const target = ['--', filePath ? topLiteralPathspec(filePath) : '.']
   const stagedBefore = (await git.raw(['ls-files', '--full-name', '-z', ...target])).split('\0').filter(Boolean)
-  const renames = await resolveStagedRenamesForRevert(cwd, git, filePath, new Set(stagedBefore))
+  const renameSources = await resolveStagedRenameSourcesForRevert(git, filePath, new Set(stagedBefore))
 
   // Unstage first: `checkout` cannot restore a staged new file (it is not in
   // HEAD) and `clean` skips whatever the index holds, so reverting one did
@@ -722,20 +719,26 @@ async function reviewRevert(repoPath, filePath, gitBin) {
   const trackedSet = new Set(trackedAfter)
   const stagedAdditions = stagedBefore.filter(entry => !trackedSet.has(entry))
 
-  if (stagedAdditions.length > 0) {
-    await git.raw(['clean', '-fdx', '--', ...stagedAdditions.map(topLiteralPathspec)])
+  for (const batch of batchPathspecs(stagedAdditions.map(topLiteralPathspec))) {
+    await git.raw(['clean', '-fdx', '--', ...batch])
   }
 
   // Restore the source end of any staged rename pair so reverting the renamed
-  // destination never leaves the original staged as deleted. Keep any source
-  // file the user already recreated on disk untouched in the working tree.
-  for (const { recreateProtected, src } of renames) {
-    const srcSpec = topLiteralPathspec(src)
+  // destination never leaves the original staged as deleted. Checking existence
+  // AFTER `clean` removed the destination handles case-only renames on both
+  // case-insensitive and case-sensitive filesystems, as well as recreated files,
+  // hardlinks, and symlinks: any distinct entry still on disk is preserved.
+  if (renameSources.length > 0) {
+    const top = (await git.raw(['rev-parse', '--show-toplevel'])).trim() || cwd
 
-    await git.raw(['reset', '-q', 'HEAD', '--', srcSpec])
+    for (const src of renameSources) {
+      const srcSpec = topLiteralPathspec(src)
 
-    if (!recreateProtected) {
-      await git.raw(['checkout', 'HEAD', '--', srcSpec])
+      await git.raw(['reset', '-q', 'HEAD', '--', srcSpec])
+
+      if (!(await entryExistsOnDisk(path.join(top, src)))) {
+        await git.raw(['checkout', 'HEAD', '--', srcSpec])
+      }
     }
   }
 

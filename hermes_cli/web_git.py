@@ -13,7 +13,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -403,6 +402,23 @@ _GIT_IN_PROGRESS_MARKERS = (
     "rebase-apply",
     "sequencer",
 )
+_CLEAN_BATCH_MAX_CHARS = 8_000
+
+
+def _batch_pathspecs(pathspecs: list[str], max_chars: int = _CLEAN_BATCH_MAX_CHARS) -> list[list[str]]:
+    batches: list[list[str]] = []
+    current: list[str] = []
+    chars = 0
+    for spec in pathspecs:
+        if current and chars + len(spec) + 1 > max_chars:
+            batches.append(current)
+            current = []
+            chars = 0
+        current.append(spec)
+        chars += len(spec) + 1
+    if current:
+        batches.append(current)
+    return batches
 
 
 def _assert_no_git_operation_in_progress(cwd: str) -> None:
@@ -435,43 +451,23 @@ def _parse_staged_renames(porcelain_v2_z: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _resolve_staged_renames_for_revert(
+def _resolve_staged_rename_sources_for_revert(
     cwd: str, file_path: str | None, staged_before: set[str]
-) -> list[tuple[str, bool]]:
+) -> list[str]:
     raw = _git_ok(cwd, ["status", "--porcelain=v2", "-z", "--untracked-files=no"])
-    matched = [
-        (dest, src)
+    return [
+        src
         for dest, src in _parse_staged_renames(raw)
         if (dest == file_path if file_path else dest in staged_before)
     ]
-    if not matched:
-        return []
-    top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).strip() or cwd)
-    out: list[tuple[str, bool]] = []
-    for dest, src in matched:
-        src_path = top / src
-        dest_path = top / dest
-        try:
-            src_st = os.lstat(src_path)
-        except OSError:
-            recreate_protected = False
-        else:
-            if src.lower() != dest.lower() or stat.S_ISLNK(src_st.st_mode):
-                recreate_protected = True
-            else:
-                try:
-                    dest_st = os.lstat(dest_path)
-                    same_entry = (
-                        not stat.S_ISLNK(dest_st.st_mode)
-                        and src_st.st_dev == dest_st.st_dev
-                        and src_st.st_ino == dest_st.st_ino
-                        and src_st.st_ino != 0
-                    )
-                    recreate_protected = not same_entry
-                except OSError:
-                    recreate_protected = True
-        out.append((src, recreate_protected))
-    return out
+
+
+def _entry_exists_on_disk(path: Path) -> bool:
+    try:
+        os.lstat(path)
+        return True
+    except OSError:
+        return False
 
 
 def review_revert(cwd: str, file_path: str | None) -> dict:
@@ -483,7 +479,7 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     # Literal + top: Review rows carry repo-root paths, and ``a[1].txt`` must stay literal.
     target = ["--", f":(top,literal){file_path}" if file_path else "."]
     staged_before = [p for p in _git_ok(cwd, ["ls-files", "--full-name", "-z", *target]).split("\0") if p]
-    renames = _resolve_staged_renames_for_revert(cwd, file_path, set(staged_before))
+    rename_sources = _resolve_staged_rename_sources_for_revert(cwd, file_path, set(staged_before))
     # Unstage first: ``checkout`` cannot restore a staged new file (it is not in HEAD)
     # and ``clean`` skips whatever the index holds, so reverting one did nothing. A
     # repository without commits just ends with an empty index.
@@ -496,19 +492,23 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     _git_ok(cwd, ["clean", "-fd", *target])
     # A force-added (`git add -f`) staged new file matches `.gitignore`, so plain
     # `clean -fd` leaves it on disk after reset. Remove only those exact staged
-    # additions without touching unrelated ignored files.
+    # additions in bounded batches without touching unrelated ignored files.
     tracked_set = set(tracked_after)
-    staged_additions = [p for p in staged_before if p not in tracked_set]
-    if staged_additions:
-        _git_ok(cwd, ["clean", "-fdx", "--", *(f":(top,literal){p}" for p in staged_additions)])
+    staged_additions = [f":(top,literal){p}" for p in staged_before if p not in tracked_set]
+    for batch in _batch_pathspecs(staged_additions):
+        _git_ok(cwd, ["clean", "-fdx", "--", *batch])
     # Restore the source end of any staged rename pair so reverting the renamed
-    # destination never leaves the original staged as deleted. Keep any source
-    # file the user already recreated on disk untouched in the working tree.
-    for src, recreate_protected in renames:
-        src_spec = f":(top,literal){src}"
-        _git_ok(cwd, ["reset", "-q", "HEAD", "--", src_spec])
-        if not recreate_protected:
-            _git_ok(cwd, ["checkout", "HEAD", "--", src_spec])
+    # destination never leaves the original staged as deleted. Checking existence
+    # AFTER `clean` removed the destination handles case-only renames on both
+    # case-insensitive and case-sensitive filesystems, plus recreated files,
+    # hardlinks, and symlinks: any distinct entry still on disk is preserved.
+    if rename_sources:
+        top = Path(_git_ok(cwd, ["rev-parse", "--show-toplevel"]).strip() or cwd)
+        for src in rename_sources:
+            src_spec = f":(top,literal){src}"
+            _git_ok(cwd, ["reset", "-q", "HEAD", "--", src_spec])
+            if not _entry_exists_on_disk(top / src):
+                _git_ok(cwd, ["checkout", "HEAD", "--", src_spec])
     return {"ok": True}
 
 

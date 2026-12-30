@@ -337,8 +337,9 @@ def render_completed_readonly_page(site: str, frame: dict) -> str:
   p {{ color:#97a3b6; font-size:13px; line-height:1.45; margin:8px 0 0; }}
   .snap-wrap {{ position:relative; margin-top:12px; border-radius:10px; overflow:hidden; border:1px solid #2a3342; background:#090b0f; }}
   .snap-wrap img {{ display:block; max-width:100%; width:100%; max-height:62dvh; object-fit:contain; opacity:0.88; filter:saturate(0.85); pointer-events:none; }}
-  .snap-badge {{ position:absolute; top:8px; right:8px; background:rgba(13,16,21,0.92); color:#eef2f7;
-                 border:1px solid #4b5d7a; border-radius:999px; padding:4px 10px; font-size:11px; font-weight:600; }}
+  .snap-badge {{ position:absolute; top:8px; right:8px; background:#0f172a; color:#f8fafc;
+                 border:1px solid #38bdf8; border-radius:999px; padding:4px 10px; font-size:11.5px; font-weight:700;
+                 box-shadow:0 2px 10px rgba(0,0,0,0.65); }}
 </style></head><body><div class="box">
   <div class="hdr"><strong>🖥 Computer</strong><span class="pill">Done (read-only)</span></div>
   <div class="url">{cur_url}</div>

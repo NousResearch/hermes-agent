@@ -187,7 +187,7 @@ def _install_telegram_mock(monkeypatch, bot):
     # MessageEntity needed by #27865 mention-detection path; tests don't
     # inspect it but the import must succeed.
     _MessageEntity = lambda **_kw: SimpleNamespace(**_kw)
-    telegram_mod = SimpleNamespace(Bot=lambda token: bot, MessageEntity=_MessageEntity, constants=constants_mod)
+    telegram_mod = SimpleNamespace(Bot=lambda token, **_kw: bot, MessageEntity=_MessageEntity, constants=constants_mod)
     monkeypatch.setitem(sys.modules, "telegram", telegram_mod)
     monkeypatch.setitem(sys.modules, "telegram.constants", constants_mod)
 
@@ -1580,6 +1580,9 @@ class TestTelegramSilentAndChunkModes:
         assert bot.send_message.await_args.kwargs.get("disable_notification") is True
 
     def test_not_silent_by_default(self, monkeypatch):
+        # Upstream default notifications mode is "important" (silent); pin "all"
+        # so this asserts the silent kwarg itself, not the notifications mode.
+        monkeypatch.setenv("HERMES_TELEGRAM_NOTIFICATIONS", "all")
         bot = MagicMock()
         bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
         _install_telegram_mock(monkeypatch, bot)
@@ -1616,7 +1619,7 @@ class TestTelegramSilentAndChunkModes:
         asyncio.run(_send_telegram("token", "12345", "word " * 2200, chunk_indicators=False))
 
         assert len(sent) >= 2
-        assert not any(re.search(r" \(\d+/\d+\)$", text) for text in sent)
+        assert not any(re.search(r" \\?\(\d+/\\?\d+\\?\)$", text) for text in sent)
 
     def test_pagination_markers_kept_by_default(self, monkeypatch):
         sent = []
@@ -1632,4 +1635,4 @@ class TestTelegramSilentAndChunkModes:
         asyncio.run(_send_telegram("token", "12345", "word " * 2200))
 
         assert len(sent) >= 2
-        assert any(re.search(r" \(\d+/\d+\)$", text) for text in sent)
+        assert any(re.search(r" \\?\(\d+/\\?\d+\\?\)$", text) for text in sent)

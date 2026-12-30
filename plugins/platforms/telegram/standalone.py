@@ -35,7 +35,7 @@ _URL_SECRET_QUERY_RE = re.compile(
 _GENERIC_SECRET_ASSIGN_RE = re.compile(
     r"\b(access_token|api[_-]?key|auth[_-]?token|signature|sig)\s*=\s*([^\s,;]+)", re.IGNORECASE)
 # Trailing page marker ``truncate_message`` appends (" (2/3)"); dropped for standalone split messages.
-_PAGE_INDICATOR_RE = re.compile(r" \(\d+/\d+\)$")
+_PAGE_INDICATOR_RE = re.compile(r" \\?\(\d+/\\?\d+\\?\)$")
 
 
 def _sanitize_error_text(text) -> str:

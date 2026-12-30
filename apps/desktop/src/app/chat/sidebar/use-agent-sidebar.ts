@@ -7,6 +7,7 @@ import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { useRowHandlers } from '@/lib/use-row-handlers'
 import { useStoreSelector } from '@/lib/use-session-slice'
+import { $agentChatPages, agentChatPage } from '@/store/agent-chat-pages'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -67,6 +68,7 @@ import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import {
   agentKey,
+  agentOwner,
   savedConnectionFilter,
   sessionAgentKey,
   type SimplifiedAgent,
@@ -211,6 +213,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const archivedLoading = useStore($archivedSessionsLoading)
   const error = useStore($sessionsLoadError)
   const truncated = useStore($sessionProfilesTruncated)
+  const pages = useStore($agentChatPages)
   const messagingTruncated = useStore($messagingTruncated)
   const messagingTotals = useStore($messagingPlatformTotals)
   const messagingProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
@@ -546,13 +549,14 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     setLoadingMore(true)
 
     try {
-      // Only the serving connection reports per-profile recents. Another machine still
-      // pages through the shared list; a messaging-only click needn't widen recents.
-      const local = agent && agent.connectionId === agents.owner
-      const profile = agent && (agent.targetProfile || agent.profile)
+      const owner = agent && agentOwner(agent)
+      // The agent's own list holds its messaging chats too. The platforms are paged for everyone only
+      // while nothing says whose the unloaded ones are (an older backend).
+      const known = owner && agentChatPage(pages, owner, agents.owner)?.messaging !== undefined
+      const platforms = props.onLoadMoreMessaging && !known ? pageableMessaging : []
       await Promise.all([
-        local && profile ? truncated[profile] && props.onLoadMoreSessions(profile) : props.onLoadMoreSessions(),
-        ...(props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : [])
+        props.onLoadMoreSessions(owner),
+        ...platforms.map(platform => props.onLoadMoreMessaging!(platform))
       ])
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
@@ -612,15 +616,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         return false
       }
 
-      // Another machine's agent pages by its connection's window: the per-profile flags and messaging
+      // A backend that does not count an agent's chats leaves the shared page to go by: it came back
+      // full, so it may have cut any of its machine's agents. The per-profile flags and messaging
       // totals describe only the window's own connection.
-      if (agent.connectionId !== agents.owner) {
-        return fullConnections.has(agent.connectionId ?? '')
-      }
+      const page = agentChatPage(pages, agentOwner(agent), agents.owner)
+      const own = agent.connectionId === agents.owner
+      const older = page?.recents ?? ((own && truncated[profile]) || fullConnections.has(agent.connectionId ?? ''))
+      const olderChats = page?.messaging ?? (own && (messagingPages.owners.has(profile) || unowned))
 
-      return Boolean(truncated[profile]) || (!hideMessaging && (messagingPages.owners.has(profile) || unowned))
+      return Boolean(older || (!hideMessaging && olderChats))
     },
-    [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
+    [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, pages, showArchived, truncated]
   )
 
   // A connection is unusable while unreachable or signed out: it may list the chat but cannot open

@@ -118,7 +118,7 @@ export function setAgentChatOrder(owner: AgentSidebarOwner, order: AgentChatOrde
 }
 
 /** How far one agent's list is opened: the chats past its cap, and the page window
- *  (`$sessionsLimit`) and own depth (`$agentSessionsLimits`) those chats were loaded with, so a
+ *  (`$sessionsLimit`) and own depth (`$agentChatDepths`) those chats were loaded with, so a
  *  relaunch can load them again. */
 export interface AgentChatExpansion {
   depth?: number
@@ -149,21 +149,13 @@ export function setAgentChatExpansion(key: string, extra: number, window: number
   $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window, ...(depth ? { depth } : {}) } } : rest)
 }
 
-/** The own depth each expanded agent was left at, by profile. */
+/** How many of its own chats each expanded agent was left open at, by `agentSidebarKey`. */
 export function savedAgentDepths(): Record<string, number> {
-  const depths: Record<string, number> = {}
-
-  for (const [key, { depth }] of Object.entries($portalAgentChatExpansion.get())) {
-    // `agentSidebarKey` is a JSON pair; anything else in storage names no agent.
-    const profile = /^\[(?:null|".*"),(".*")\]$/.exec(key)?.[1]
-
-    if (profile && isPositive(depth)) {
-      const name = JSON.parse(profile) as string
-      depths[name] = Math.max(depths[name] ?? 0, depth)
-    }
-  }
-
-  return depths
+  return Object.fromEntries(
+    Object.entries($portalAgentChatExpansion.get()).flatMap(([key, { depth }]) =>
+      isPositive(depth) ? [[key, depth]] : []
+    )
+  )
 }
 
 /** Move one agent's entry of a keyed preference to `to`, or drop it when `to` is absent. */

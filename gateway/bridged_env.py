@@ -14,7 +14,9 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Optional
 
 BRIDGED_ENV_MARKER_PREFIX = "HERMES_BRIDGED_"
@@ -128,19 +130,31 @@ def committed_process_env() -> dict[str, str]:
     return committed_process_env_and_grant()[0]
 
 
-def current_committed_env() -> Optional[dict[str, str]]:
+@dataclass(frozen=True)
+class _CommittedView:
+    env: Mapping[str, str]
+    grant: BridgeGrant
+
+
+def _current_view() -> Optional[_CommittedView]:
+    return getattr(_READ_VIEW, "snapshot", None)
+
+
+def current_committed_env() -> Optional[Mapping[str, str]]:
     """Active thread-local committed env view (nonblocking discovery load), or None."""
-    return getattr(_READ_VIEW, "env", None)
+    view = _current_view()
+    return view.env if view is not None else None
 
 
 def current_committed_allow_all() -> Optional[BridgeGrant]:
-    """Active thread-local committed allow-all grant (nonblocking discovery load), or None."""
-    return getattr(_READ_VIEW, "grant", None)
+    """An absent grant inside a view still belongs to that publication."""
+    view = _current_view()
+    return view.grant if view is not None else None
 
 
 def committed_env_get(name: str, default: Optional[str] = None) -> Optional[str]:
-    """Read *name* from this thread's committed read view when active, else ``os.environ``."""
-    env = getattr(_READ_VIEW, "env", None)
+    """Read *name* from this thread's committed read view when active, else os.environ."""
+    env = current_committed_env()
     if env is None:
         return os.environ.get(name, default)
     return env.get(canonical_env_key(name), default)
@@ -148,25 +162,18 @@ def committed_env_get(name: str, default: Optional[str] = None) -> Optional[str]
 
 @contextlib.contextmanager
 def committed_env_read_view():
-    """Bind a committed env snapshot and paired allow-all grant to this thread for a nonblocking discovery load."""
-    prev_env = getattr(_READ_VIEW, "env", None)
-    prev_grant = getattr(_READ_VIEW, "grant", None)
+    """Nested readers share the outer publication even if the writer finishes meanwhile."""
+    view = _current_view()
+    if view is not None:
+        yield view.env
+        return
     env, grant = committed_process_env_and_grant()
-    _READ_VIEW.env = env
-    _READ_VIEW.grant = grant
+    view = _CommittedView(MappingProxyType(env), grant)
+    _READ_VIEW.snapshot = view
     try:
-        yield env
+        yield view.env
     finally:
-        if prev_env is None:
-            with contextlib.suppress(AttributeError):
-                del _READ_VIEW.env
-        else:
-            _READ_VIEW.env = prev_env
-        if prev_grant is None:
-            with contextlib.suppress(AttributeError):
-                del _READ_VIEW.grant
-        else:
-            _READ_VIEW.grant = prev_grant
+        del _READ_VIEW.snapshot
 
 
 def pre_load_env() -> Optional[tuple[dict[str, str], Optional[str]]]:
@@ -250,6 +257,11 @@ def read_bridge_state() -> tuple[dict[str, str], BridgeGrant]:
     """Copy lists, ownership markers and grant from one publication."""
     from gateway.config_loader import bridged_allow_all_users
 
+    # The writer may have committed since discovery started. Pairing live lists
+    # with the pinned grant would construct a scope from two publications.
+    view = _current_view()
+    if view is not None:
+        return dict(view.env), view.grant
     before = acquire_unless_loading()
     if before is not None:
         return before[0].copy(), BridgeGrant(before[1])

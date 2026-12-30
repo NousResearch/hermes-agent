@@ -1100,3 +1100,61 @@ def test_bridged_allow_all_users_stays_coherent_with_committed_read_view_across_
     threads.start("reader", reader)
     results = threads.join()
     assert results["reader"] == (None, None, None, None, "true", "true")
+
+
+@pytest.mark.parametrize("initial", [True, False])
+@pytest.mark.parametrize("rollback", [True, False])
+def test_launch_scope_keeps_one_publication_through_discovery(home, threads, initial, rollback):
+    """A host started after the concurrent writer exits still belongs to the discovery read view."""
+    from gateway import config_loader
+    from gateway.bridged_env import committed_env_read_view, read_bridge_state
+    from gateway.platforms._shared import yaml_env_setter, yaml_env_transaction
+    from hermes_cli.plugins_loader import DiscoveryLock
+    from tui_gateway.launch_profile_policy import launch_secret_scope
+
+    users, grant = "TELEGRAM_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS"
+    ready, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def publish(allow):
+        config_loader.bridge_core_env_settings({"allow_all_users": allow}, {})
+        yaml_env_setter()(users, "111" if allow else "222")
+
+    def scope_pair():
+        scope = launch_secret_scope(home, process_home=True)
+        return scope.get(users), scope.get(grant)
+
+    with yaml_env_transaction():
+        publish(initial)
+    before = scope_pair()
+    assert before == (("111", "true") if initial else ("222", None))
+
+    def writer():
+        try:
+            with yaml_env_transaction():
+                publish(not initial)
+                ready.set()
+                assert release.wait(_JOIN_SECONDS)
+                if rollback:
+                    raise ValueError("cancel publication")
+        except ValueError as error:
+            assert rollback and str(error) == "cancel publication"
+        finally:
+            finished.set()
+
+    threads.start("writer", writer)
+    assert ready.wait(_JOIN_SECONDS)
+    try:
+        with DiscoveryLock(), yaml_env_transaction():
+            release.set()
+            assert finished.wait(_JOIN_SECONDS)
+            assert scope_pair() == before
+            with committed_env_read_view():
+                env, captured = read_bridge_state()
+                assert (env.get(users), captured.value) == before
+                env.pop(users)
+            assert scope_pair() == before
+    finally:
+        release.set()
+    threads.join()
+    after = ("222", None) if initial else ("111", "true")
+    assert scope_pair() == (before if rollback else after)

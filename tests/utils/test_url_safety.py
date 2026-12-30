@@ -415,6 +415,12 @@ if sys.argv[1] == "scope-only":  # a binder that stamps the served home on the s
     out["served"] = url_safety._global_allow_private_urls()
     token.reset()
     out["launch"] = url_safety._global_allow_private_urls()
+elif sys.argv[1] in ("launch-scope", "stamped-launch-scope"):  # the launch profile's scope under a served home
+    stamp = str(root) if sys.argv[1] == "stamped-launch-scope" else None
+    token = set_secret_scope(build_profile_secret_scope(root), profile_home=stamp)
+    out = {"launch": url_safety._global_allow_private_urls(), "served": ask_under_home_only(served),
+           "again": ask_under_home_only(served)}
+    token.reset()
 elif sys.argv[1] == "home-only":  # a home override and no scope bound
     out = {"launch": url_safety._global_allow_private_urls(), "served": ask_under_home_only(served),
            "again": ask_under_home_only(served)}
@@ -452,7 +458,7 @@ def _run_probe(code, args, env):
 
 
 def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=None, managed=None,
-                     starter=None, starters=(), mode="multiplex", later=("none", "")):
+                     launch_config=None, starter=None, starters=(), mode="multiplex", later=("none", "")):
     """Start a fresh process as a gateway would start: *started* in its environment, *launch* in the launch
     profile's ``.env``, *managed* in the managed ``.env``; the served profile has *own* in its ``.env`` and
     *config* in its ``config.yaml``. *later* is a (reload|save, value) change of the launch ``.env`` made
@@ -464,7 +470,8 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     served.mkdir(parents=True)
     line = "HERMES_ALLOW_PRIVATE_URLS={}\n".format
     (root / ".env").write_text(line(launch) if launch else "", encoding="utf-8")
-    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (root / "config.yaml").write_text(
+        f"security:\n  allow_private_urls: {launch_config}\n" if launch_config else "{}\n", encoding="utf-8")
     (served / ".env").write_text(line(own) if own else "", encoding="utf-8")
     (served / "config.yaml").write_text(
         f"security:\n  allow_private_urls: {config}\n" if config else "{}\n", encoding="utf-8")
@@ -520,6 +527,10 @@ def _gateway_answers(tmp_path, *, started=None, launch=None, own=None, config=No
     ({"starter": "true", "starters": ["host"]}, False, False),
     ({"starter": "false", "launch": "true", "starters": ["host"]}, True, False),
     ({"started": "false", "starter": "true", "launch": "true", "config": "true", "starters": ["host"]}, True, False),
+    # the launch profile's scope is bound while the home names the served one: the served profile's values decide
+    ({"launch": "true", "mode": "launch-scope"}, True, False),
+    ({"launch": "true", "mode": "stamped-launch-scope"}, True, False),
+    ({"launch": "false", "own": "true", "mode": "launch-scope"}, False, True),
 ])
 def test_launch_env_file_value_counts_for_the_launch_profile_only(tmp_path, given, launch_allowed, served_allowed):
     answers, _ = _gateway_answers(tmp_path, **given)
@@ -547,6 +558,11 @@ def test_no_warning_when_nothing_was_dropped(tmp_path, given):
 def test_served_scope_without_home_override_does_not_decide_for_the_launch_profile(tmp_path):
     answers, _ = _gateway_answers(tmp_path, own="true", mode="scope-only")
     assert (answers["served"], answers["launch"]) == (True, False)
+
+
+@pytest.mark.parametrize("configs, served_allowed", [({"launch_config": "true"}, False), ({"config": "true"}, True)])
+def test_served_scope_without_home_override_reads_the_served_config(tmp_path, configs, served_allowed):
+    assert _gateway_answers(tmp_path, mode="scope-only", **configs)[0]["served"] is served_allowed
 
 
 class TestAllowPrivateUrlsIntegration:

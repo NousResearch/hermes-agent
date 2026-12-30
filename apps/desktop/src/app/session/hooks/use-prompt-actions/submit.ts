@@ -322,7 +322,7 @@ function handleSubmitCatch(params: {
   })
 
   if (params.targetIsCurrentView() && isProviderSetupError(params.err)) {
-    requestDesktopOnboarding(params.copy.providerCredentialRequired)
+    requestDesktopOnboarding(params.copy.providerCredentialRequired, owner)
 
     return false
   }
@@ -638,14 +638,14 @@ function submissionRoute(
  *  the session's runtime info, deferred instead of popping onboarding on the mere profile switch). The
  *  user is now actually trying to chat: THIS is the moment to open onboarding, before a send the gateway
  *  said will fail. The draft stays in the composer; once a provider is configured they just hit Enter. */
-function opensDeferredOnboarding(options: SubmitTextOptions | undefined): boolean {
+function opensDeferredOnboarding(options: SubmitTextOptions | undefined, activeSessionId: null | string): boolean {
   const deferredCredentialWarning = options?.fromQueue ? null : consumePendingCredentialWarning()
 
   if (!deferredCredentialWarning) {
     return false
   }
 
-  requestDesktopOnboarding(deferredCredentialWarning)
+  requestDesktopOnboarding(deferredCredentialWarning, knownOwnerForSession(options?.sessionId ?? activeSessionId))
 
   return true
 }
@@ -900,7 +900,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       silenceSpokenReply()
 
-      if (opensDeferredOnboarding(options)) {
+      if (opensDeferredOnboarding(options, activeSessionIdRef.current)) {
         return false
       }
 

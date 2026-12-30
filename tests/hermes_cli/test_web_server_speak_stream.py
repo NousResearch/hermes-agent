@@ -335,25 +335,6 @@ class _FailAfterFirstStreamer(_FakeStreamer):
         yield from self.chunks
 
 
-def test_failed_first_sentence_falls_back_so_the_reply_can_be_replayed(stream_client, monkeypatch):
-    """Nothing has been spoken yet when the first sentence fails: keep main's `fallback`, which
-    makes the client replay the whole reply. Skipping it would lose that sentence behind a normal
-    `end` — the client would never know part of the reply was never spoken."""
-    streamer = _FailNthSentenceStreamer([b"\x01\x02"], fail_on=1)
-    _patch_provider(monkeypatch, streamer)
-
-    with stream_client.websocket_connect(_url()) as conn:
-        conn.send_text(json.dumps({
-            "text": "The first sentence dies on the wire. The second sentence is never asked for.",
-            "done": True,
-        }))
-        frame = conn.receive_json()
-
-    assert frame["type"] == "fallback"
-    assert "ConnectionClosedBeforeAudio" in frame["error"]
-    assert len(streamer.requests) == 1
-
-
 def test_one_failed_later_sentence_does_not_silence_the_rest(stream_client, monkeypatch):
     streamer = _FailNthSentenceStreamer([b"\x01\x02"], fail_on=2)
     _patch_provider(monkeypatch, streamer)

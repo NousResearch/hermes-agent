@@ -815,12 +815,8 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                             produced_audio = True
                             loop.call_soon_threadsafe(chunks.put_nowait, chunk)
                     except Exception as exc:  # health: allow BLE001 -- per-sentence boundary: one failed sentence is logged and skipped
-                        # One sentence failing (an Edge TTS 1006 drop, a provider hiccup) must not
-                        # silence the rest of the reply: log it and keep speaking what follows.
-                        # Before any audio was produced there is nothing to keep, so raise: the
-                        # outer handler then ends with `fallback` and the client replays the whole
-                        # reply — skipping the first sentence would lose it behind a normal `end`.
-                        # Two in a row means the provider is down — stop as well.
+                        # Before any audio, raise: the client then replays the whole reply. Two
+                        # failures in a row mean the provider is down, so stop there too.
                         consecutive_failures += 1
                         if not produced_audio or consecutive_failures >= 2:
                             raise

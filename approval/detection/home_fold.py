@@ -97,6 +97,24 @@ def _fold_home_prefixes(command: str, paths, replacement: str) -> str:
     return command
 
 
+_QUOTED_HOME_VARIABLE_RE = re.compile(r'"(\$(?:HOME|HERMES_HOME|\{HOME\}|\{HERMES_HOME\}))"(?=/)', re.IGNORECASE)
+
+
+def with_unquoted_home_variables(variants):
+    """Each detection variant, and after one that writes ``"$HOME"/x`` the same text with ``$HOME/x``.
+
+    Both are one shell word, but the path rules spell the variable next to the slash, so the quoted
+    spelling hid every protected path (#163151). An extra text for the approval rules, not a rewrite:
+    the hardline rm rules tell some spellings of the home root apart by these quotes, and the user's
+    ``approvals.deny`` globs may contain them.
+    """
+    for variant in variants:
+        yield variant
+        unquoted = _QUOTED_HOME_VARIABLE_RE.sub(r"\1", variant)
+        if unquoted != variant:
+            yield _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(unquoted))
+
+
 _MSYS_DRIVE_PATH_RE = re.compile(r"^([A-Za-z]):[/\\](.+)$")
 
 

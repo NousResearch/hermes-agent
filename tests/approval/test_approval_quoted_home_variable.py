@@ -8,6 +8,7 @@ protected path in this shape passed with no approval prompt.
 
 import pytest
 
+from approval import floors
 from approval.detection.patterns import detect_hardline_command
 from approval.gate import detect_dangerous_command
 
@@ -70,3 +71,22 @@ class TestQuotedPrefixLookalikesStayClean:
 def test_quoted_home_root_spellings_stay_on_the_hardline_floor(var, tail):
     command = f"rm -rf {var}{tail}"
     assert detect_hardline_command(command)[0] is True, command
+
+
+@pytest.mark.parametrize("command", [
+    'rm -f "$HERMES_HOME"/notes.txt',
+    'echo "say \\"$HOME"/x; rm -rf / ; echo "bye"',
+])
+def test_what_the_quoted_spelling_already_matched_still_matches(command):
+    assert detect_dangerous_command(command)[0] is True, command
+
+
+def test_a_deny_rule_written_with_the_quotes_still_matches(monkeypatch):
+    monkeypatch.setattr(floors._ctx, "_get_approval_config", lambda: {"deny": ['cd * && git add "$HOME"/private*']})
+    assert floors._match_user_deny_rule('cd /tmp && git add "$HOME"/private/a')
+
+
+def test_a_custom_hermes_home_below_the_user_home(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "agent"))
+    assert detect_dangerous_command('sed -i s/a/b/ "$HOME"/agent/config.yaml')[0] is True

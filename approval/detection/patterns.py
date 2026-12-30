@@ -28,7 +28,7 @@ from approval.detection.fetch_exec import (
 )
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
-from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
+from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home, with_unquoted_home_variables
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
@@ -996,18 +996,6 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 
 
 # ---- Detection ----------------------------------------------------------------------------
-# `"$HOME"/x` is one shell word, identical to `$HOME/x`: the quotes close around the variable and
-# the slash follows inside the same word. The path rules spell the variable adjacent to the slash,
-# so this spelling hid every protected home/Hermes path. Unquote only that exact shape.
-# Only when a literal name follows the slash. Every other tail (`//`, `.`, `..`, `*`, a quoted
-# segment) may collapse to the home root, which the hardline rm rules match only through the quoted
-# alternative (_RM_ROOT_COLLAPSE_TAIL).
-_QUOTED_HOME_VAR_PREFIX_RE = re.compile(
-    r'"(\$(?:HOME|HERMES_HOME|\{HOME\}|\{HERMES_HOME\}))"'
-    r'(?=/(?!\\?\.{1,2}(?![\w.-]))\\?[\w.-])',
-    re.IGNORECASE)
-
-
 def _normalize_command_for_detection(command: str) -> str:
     """Normalize a command before pattern matching so ANSI escapes, null bytes, Unicode fullwidth
     forms, and shell splicing tricks cannot bypass detection."""
@@ -1016,9 +1004,6 @@ def _normalize_command_for_detection(command: str) -> str:
     # home fold must see the decoded absolute path.
     command = expand_ansi_c_quotes(command)
     command = unicodedata.normalize('NFKC', strip_ansi(command).replace('\x00', ''))
-    # Unquote a home variable that is the whole quoted word (`"$HOME"/.ssh/...`) before the home
-    # folds and rules run: shell reads it exactly like the unquoted spelling.
-    command = _QUOTED_HOME_VAR_PREFIX_RE.sub(r'\1', command)
     # Collapse backslash-newline continuations (`rm -rf \<newline>/` runs as `rm -rf /`). MUST
     # precede the generic escape strip below, whose [^\n] class skips newlines and would leave the
     # backslash wedged between tokens, defeating the structured rm/mkfs/dd patterns incl. the HARDLINE floor.
@@ -1911,7 +1896,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
     capped: list[str] = []
-    for command_variant in _command_detection_variants(command, capped=capped):
+    for command_variant in with_unquoted_home_variables(_command_detection_variants(command, capped=capped)):
         command_lower = _lower_preserving_flags(command_variant)
         masked_lower: str | None = None
         for pattern_re, description in patterns:

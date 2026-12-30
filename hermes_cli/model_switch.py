@@ -369,13 +369,29 @@ def resolve_startup_model_route(
     if direct is not None:
         if explicit_provider:
             # An explicit --provider wins over the alias's own label; the alias contributes
-            # model/base_url only.
+            # model/base_url only — unless the explicit provider itself serves this exact model
+            # id, in which case its own entry must win (e.g. opencode-go's deepseek-v4.1-flash
+            # vs a Fireworks alias of the same name).
+            if (_provider_identity(direct.provider, user_providers, custom_providers)
+                    != _provider_identity(explicit_provider, user_providers, custom_providers)
+                    and _provider_serves_model(explicit_provider, raw, user_providers, custom_providers,
+                                               allow_network=False)):
+                return None
             return StartupModelRoute(model=direct.model, provider=explicit_provider, base_url=direct.base_url)
         # Same owner as the interactive /model and oneshot paths: credential for the alias HOST.
         # Resolve through the SAME owner the interactive /model and oneshot paths use: a URL-bearing alias
         # must resolve its credential for the alias HOST, never for its provider label — a label like
         # ``anthropic`` on a foreign URL would otherwise reach that provider's explicit-runtime branch and
         # put the live vendor token on the foreign wire (#28660).
+        # A direct alias whose key is another provider's model id must not hijack a configured
+        # default whose provider itself serves that exact id (e.g. model.default=deepseek-v4.1-flash
+        # with model.provider=opencode-go must stay on opencode-go, not jump to the Fireworks alias).
+        if (current_provider
+                and _provider_identity(direct.provider, user_providers, custom_providers)
+                != _provider_identity(current_provider, user_providers, custom_providers)
+                and _provider_serves_model(current_provider, raw, user_providers, custom_providers,
+                                           allow_network=False)):
+            return None
         alias_provider, alias_key = direct_alias_runtime_request(direct)
         return StartupModelRoute(
             model=direct.model, provider=alias_provider, base_url=direct.base_url, api_key=alias_key or "")
@@ -756,6 +772,40 @@ def _provider_identity(name: str, user_providers: Optional[dict] = None,
     return pdef.id if pdef is not None else normalize_provider(name or "")
 
 
+def _provider_serves_model(provider: str, model: str, user_providers: Optional[dict] = None,
+                           custom_providers: Optional[list] = None, *, allow_network: bool = True) -> bool:
+    """True when ``provider``'s catalog (live/cached + curated + declared) lists ``model`` exactly.
+
+    Used to keep a direct alias named after another provider's model id from hijacking a
+    selection that the target provider itself serves."""
+    key = (model or "").strip().lower()
+    if not provider or not key:
+        return False
+    try:
+        provider = normalize_provider(provider) or provider
+    except Exception:
+        pass
+    catalog: list[str] = []
+    try:
+        catalog.extend(list_provider_models(provider, allow_network=allow_network) or [])
+    except Exception:
+        pass
+    try:
+        from hermes_cli.models import static_catalog
+        catalog.extend(static_catalog(provider) or [])
+    except Exception:
+        pass
+    for entry in ((user_providers or {}).get(provider),):
+        if isinstance(entry, dict):
+            catalog.extend(_declared_model_ids(entry.get("models", {})))
+    for entry in _custom_entries(custom_providers):
+        if provider.lower() in _entry_aliases(entry):
+            catalog.extend(_declared_model_ids(entry.get("models", {})))
+            if isinstance(entry.get("model"), str):
+                catalog.append(entry["model"])
+    return any(str(mid).strip().lower() == key for mid in catalog)
+
+
 def resolve_alias(raw_input: str, current_provider: str, user_providers: Optional[dict] = None,
                   custom_providers: Optional[list] = None) -> Optional[tuple[str, str, str]]:
     """Resolve a short alias against the current provider's catalog.
@@ -769,6 +819,14 @@ def resolve_alias(raw_input: str, current_provider: str, user_providers: Optiona
     _ensure_direct_aliases()
     direct = DIRECT_ALIASES.get(key)
     if direct is not None:
+        if (current_provider and
+                _provider_identity(direct.provider, user_providers, custom_providers)
+                != _provider_identity(current_provider, user_providers, custom_providers)
+                and _provider_serves_model(current_provider, key, user_providers, custom_providers)):
+            # A direct alias whose key is another provider's model id must not hijack an
+            # implicit switch when the current provider itself serves that exact id
+            # (e.g. opencode-go's deepseek-v4.1-flash vs the Fireworks alias).
+            return None
         return (direct.provider, direct.model, key)
 
     # Reverse lookup so full names ("kimi-k2.5") route through direct aliases instead of
@@ -1280,10 +1338,13 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     except AmbiguousAliasError as err:
         return st.fail(_ambiguous_alias_message(err), target_provider=st.target_provider)
     if alias_result is not None:
-        alias_provider, st.new_model, alias_name = alias_result
-        # Adopt the alias (its url/key) only if it is the named provider's, else it borrows this identity.
+        alias_provider, alias_model, alias_name = alias_result
+        # An explicit provider never adopts a model id from another provider's alias: its own
+        # catalog is authoritative for the model name (e.g. opencode-go's deepseek-v4.1-flash
+        # must not become the Fireworks alias id). Only the alias's own provider may rewrite it.
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
+            st.new_model = alias_model
             st.resolved_alias = alias_name
             if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
                     normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):

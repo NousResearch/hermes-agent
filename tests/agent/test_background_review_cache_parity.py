@@ -557,6 +557,24 @@ def test_same_model_review_surfaces_ignored_reasoning_effort_once():
         assert len(warnings) == 1, f"notice repeated per fork: {warnings!r}"
 
 
+def test_same_model_review_no_warning_when_configured_effort_matches_parent():
+    """The review inherits the parent's effort on the same-model path; when the configured
+    effort already equals it, the setting is in effect and no warning should fire."""
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    warnings = []
+    agent._emit_warning = warnings.append
+    _Recorder = _make_recorder_class()
+
+    with patch.object(run_agent, "AIAgent", _Recorder):
+        _fork, _rt, routed = build_cache_parity_fork(
+            agent, {"reasoning_effort": "medium"}, max_iterations=5)
+        assert not routed
+        assert warnings == []
+
+
 def test_review_effort_notice_only_for_same_model_review_forks():
     """No notice when the key is unset, when the fork is routed (#94825 owns that path), or for the
     /btw ``side_question`` fork sharing ``build_cache_parity_fork``."""

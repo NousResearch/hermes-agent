@@ -56,26 +56,29 @@ beforeEach(() => window.localStorage.clear())
 afterEach(() => window.localStorage.clear())
 
 describe('one local agent has one saved model pick (#176120)', () => {
-  it.each(['default', 'work'])('new chats of "%s" send what the button shows, and later ones the latest pick', async profile => {
-    const first = await openWindow(profile)
-    first.pick('old')
-    expect(await first.newChat()).toBe('old')
+  it.each(['default', 'work'])(
+    'new chats of "%s" send what the button shows, and later ones the latest pick',
+    async profile => {
+      const first = await openWindow(profile)
+      first.pick('old')
+      expect(await first.newChat()).toBe('old')
 
-    const second = await openWindow(profile)
-    second.pick('new')
+      const second = await openWindow(profile)
+      second.pick('new')
 
-    // The first window's draft was open before that pick: it sends what it shows, and the next one catches up.
-    expect([first.pill(), await first.newChat()]).toEqual(['old', 'old'])
-    expect([first.pill(), await first.newChat()]).toEqual(['new', 'new'])
+      // The first window's draft was open before that pick: it sends what it shows, and the next one catches up.
+      expect([first.pill(), await first.newChat()]).toEqual(['old', 'old'])
+      expect([first.pill(), await first.newChat()]).toEqual(['new', 'new'])
 
-    const third = await openWindow(profile)
-    expect([third.pill(), await third.newChat(), await third.newChat()]).toEqual(['new', 'new', 'new'])
+      const third = await openWindow(profile)
+      expect([third.pill(), await third.newChat(), await third.newChat()]).toEqual(['new', 'new', 'new'])
 
-    // A gateway restart republishes the primary descriptor.
-    third.reconnect()
-    expect([third.pill(), await third.newChat()]).toEqual(['new', 'new'])
-    expect(await third.newChat('other')).toBeUndefined()
-  })
+      // A gateway restart republishes the primary descriptor.
+      third.reconnect()
+      expect([third.pill(), await third.newChat()]).toEqual(['new', 'new'])
+      expect(await third.newChat('other')).toBeUndefined()
+    }
+  )
 
   // Older builds left the two stores disagreeing, and never said whose the bare one was.
   it.each([

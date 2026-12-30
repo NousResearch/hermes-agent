@@ -545,7 +545,9 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
 
       try {
         out.render(
-          formatHistory(await readHistoryRows(out.storedSessionId, env.owner, { requestGateway, sessionId: out.sessionId }))
+          formatHistory(
+            await readHistoryRows(out.storedSessionId, env.owner, { requestGateway, sessionId: out.sessionId })
+          )
         )
       } catch (err) {
         out.render(errorText(err))

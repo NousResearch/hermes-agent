@@ -26,9 +26,14 @@ it.each([
   expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
   const send = vi.spyOn(frame.contentWindow!, 'postMessage')
   fireEvent.load(frame)
-  expect(send).toHaveBeenLastCalledWith({
-    type: 'hermes-preview-document', html: '<h1>private</h1>', scripts
-  }, '*')
+  expect(send).toHaveBeenLastCalledWith(
+    {
+      type: 'hermes-preview-document',
+      html: '<h1>private</h1>',
+      scripts
+    },
+    '*'
+  )
   rerender(<PreviewDocumentFrame sandbox={sandbox} srcDoc="<h1>updated</h1>" />)
   expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ html: '<h1>updated</h1>' }), '*')
 })

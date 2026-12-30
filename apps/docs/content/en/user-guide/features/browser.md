@@ -302,11 +302,10 @@ browser:
 ```
 
 With auto-routing disabled, private URLs are rejected with
-`"Blocked: URL targets a private or internal address"` unless you also set
-`browser.allow_private_urls: true`, which hands them to the cloud provider — usually
-useless, since Browserbase etc. can't reach your LAN. That key is for the browser only:
-web, vision and media fetches follow `security.allow_private_urls`, which opens private
-addresses for the browser too. Cloud-metadata URLs (`169.254.169.254`,
+`"Blocked: URL targets a private or internal address"`. `browser.allow_private_urls: true`
+hands them to the cloud provider instead (usually useless, since Browserbase etc. can't
+reach your LAN) and changes nothing for other tools; `security.allow_private_urls: true`
+opens private addresses for the browser and for web, vision and media fetches. Cloud-metadata URLs (`169.254.169.254`,
 `metadata.google.internal`) written in `browser_exec` code or in a URL a raw CDP call fetches are refused on
 every route, sidecar included; a page that redirects there on its own is not (see
 [Security](../security.md#what-allow_private_urls-covers-and-what-it-doesnt)).

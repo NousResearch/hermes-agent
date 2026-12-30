@@ -108,7 +108,7 @@ _TRIGGER_EVERYTHING = {
     "terminal": {"docker_image": _LEGACY_IMAGE, "modal_image": _LEGACY_IMAGE, "daytona_image": _LEGACY_IMAGE,
                  "singularity_image": f"docker://{_LEGACY_IMAGE}", "vercel_runtime": "node24"},
     "security": {"tirith_enabled": True, "tirith_path": "x"},
-    "browser": {"backend": "x", "extension_control": True},
+    "browser": {"backend": "x", "extension_control": True, "allow_private_urls": True},
     "platforms": {"dingtalk": {"enabled": True}},
     "moa": {"presets": {"p": {"reference_models": [{"provider": "openai-codex", "model": "gpt-5.5"}],
                               "aggregator": {"provider": "openrouter", "model": "m"}}}},

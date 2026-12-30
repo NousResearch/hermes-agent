@@ -84,6 +84,7 @@ def step_migrate_config() -> dict:
     from hermes_cli.config_migrations import (
         SUPPORT_FLOOR_VERSION,
         migration_due,
+        owes_private_urls_key,
         pending_lsp_defaults,
         support_floor_message,
     )
@@ -95,11 +96,12 @@ def step_migrate_config() -> dict:
     current_ver = 0 if stamp is None else stamp
     if not migration_due(current_ver, latest_ver):
         return {"ok": True, "skipped": "up-to-date"}
-    adopt = stamp is None and (agent_browser_env_pending() or pending_lsp_defaults(read_raw_config_readonly()))
+    raw = read_raw_config_readonly()
+    adopt = stamp is None and (agent_browser_env_pending() or pending_lsp_defaults(raw) or owes_private_urls_key(raw))
     if current_ver < SUPPORT_FLOOR_VERSION and not adopt:
         # migrate_config() refuses sub-floor configs and leaves the file
         # untouched; warn instead of failing the boot. An unstamped config is
-        # left alone unless it needs browser adoption or the one-time LSP reset.
+        # left alone unless it needs browser adoption, the one-time LSP reset or its private-URL key.
         logger.warning("config migration skipped: %s", support_floor_message())
         return {"ok": True, "skipped": "below-support-floor"}
 

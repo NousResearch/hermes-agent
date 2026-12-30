@@ -170,3 +170,39 @@ def test_named_profile_is_migrated_by_update(monkeypatch, tmp_path):
     assert ("lan", 66, DEFAULT_CONFIG["_config_version"]) in migrated
     assert _read(sibling)["security"]["allow_private_urls"] is True
     assert "security" not in _read(active)
+
+
+def test_startup_migrates_an_unversioned_config(tmp_path, monkeypatch):
+    """Startup leaves a never-stamped file alone unless a step is owed to it; this one is."""
+    from hermes_cli.post_update import step_migrate_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _write(tmp_path / "home", {"browser": {"allow_private_urls": True}})
+
+    assert step_migrate_config()["ok"] is True
+
+    assert _read(tmp_path / "home")["security"]["allow_private_urls"] is True
+
+
+@pytest.mark.parametrize("on_disk, change, preserve, carried", [
+    ({"browser": {"allow_private_urls": True}}, {}, None, True),
+    ({"browser": {"allow_private_urls": True}}, {"browser": False}, None, False),  # turned off by this save
+    ({"browser": {"allow_private_urls": True}}, {"security": False}, {("security", "allow_private_urls")}, False),
+    ({"browser": {"headed": True}}, {"browser": True}, None, False),  # turned on by this save: browser only
+], ids=["unrelated-save", "browser-turned-off", "security-written-off", "browser-turned-on"])
+def test_the_save_that_first_stamps_a_config_carries_the_opt_in_over(tmp_path, monkeypatch, on_disk, change,
+                                                                    preserve, carried):
+    """That save writes the current version, so the step never runs on the file afterwards."""
+    from hermes_cli.config import load_config, save_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _write(tmp_path / "home", on_disk)
+    cfg = load_config()
+    for section, value in change.items():
+        cfg[section]["allow_private_urls"] = value
+
+    save_config(cfg, preserve_keys=preserve)
+
+    raw = _read(tmp_path / "home")
+    assert raw["_config_version"] >= 67
+    assert ((raw.get("security") or {}).get("allow_private_urls") is True) is carried

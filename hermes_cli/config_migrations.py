@@ -1186,22 +1186,23 @@ def _migrate_to_66(config: dict[str, Any], results: dict[str, Any], quiet: bool)
         _keep()
 
 
+def owes_private_urls_key(doc: dict[str, Any]) -> bool:
+    """Whether the v67 step has work: the browser key opts in and no security key says otherwise."""
+    from utils.env import is_truthy_value
+
+    security = doc.get("security")
+    return (is_truthy_value(_dict_at(doc, "browser").get("allow_private_urls"), default=False)
+            and (security is None or (isinstance(security, dict) and security.get("allow_private_urls") is None)))
+
+
 def _migrate_to_67(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
     # 66 → 67: browser.allow_private_urls stops opening private addresses for web, vision and media
     # fetches. While security.allow_private_urls was unset it did, so that effective setting is carried
     # over to the security key, where Settings → Safety shows it and can turn it off. An explicit
     # security value (false included) is kept.
-    from utils.env import is_truthy_value
-
-    if not is_truthy_value(_dict_at(config, "browser").get("allow_private_urls"), default=False):
+    if not owes_private_urls_key(config):
         return
-    security = config.get("security")
-    if security is None:
-        security = {}
-    elif not isinstance(security, dict) or security.get("allow_private_urls") is not None:
-        return
-    security["allow_private_urls"] = True
-    config["security"] = security
+    config["security"] = {**(config.get("security") or {}), "allow_private_urls": True}
     _record(results, quiet,
         "security.allow_private_urls=true (carried over from browser.allow_private_urls)",
         "  ✓ security.allow_private_urls: true — browser.allow_private_urls now counts for the browser only. It also "

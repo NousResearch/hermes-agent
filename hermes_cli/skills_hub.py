@@ -1005,7 +1005,8 @@ def _install_target_refusal(c: Console, bundle, category: str, force: bool, rein
     from tools.skills_hub import HubLockFile, _skills_dir
     from tools.skills_hub_install import install_category, resolve_install_dir
 
-    explicit = bool(category)
+    # An update passes the recorded category, so its user has no --category flag to change.
+    explicit = bool(category) and not reinstall_existing
     lock = HubLockFile()
     try:
         category, derived, reason = install_category(bundle, category, derive=official and not reinstall_existing,

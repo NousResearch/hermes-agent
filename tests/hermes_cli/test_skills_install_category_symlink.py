@@ -282,6 +282,22 @@ def test_nested_loader_match_refuses_flat_fallback(tmp_path, monkeypatch, catego
 
 
 @pytest.mark.require_symlinks
+def test_update_refusal_does_not_suggest_a_category_flag(tmp_path, monkeypatch):
+    skills, external = _symlink_layout(tmp_path)
+    bundle = _bundle("qmd", "official/research/qmd")
+    _stub_install_env(monkeypatch, tmp_path, bundle)
+    assert cli_hub._install_skill(
+        bundle.identifier, "web", False, Console(file=StringIO()), True, False, "", None)[2]
+    (skills / "web").rename(skills / "saved")
+    (skills / "web").symlink_to(external, target_is_directory=True)
+    output = StringIO()
+    assert cli_hub._install_skill(
+        bundle.identifier, "web", True, Console(file=output), True, False, "", None, reinstall_existing=True)[2] is False
+    assert "web is a symlink to" in output.getvalue()
+    assert "--category" not in output.getvalue()
+
+
+@pytest.mark.require_symlinks
 def test_force_rechecks_the_recorded_parent_before_reinstall(tmp_path, monkeypatch):
     skills, external = _symlink_layout(tmp_path)
     bundle = _bundle("qmd", "official/research/qmd")

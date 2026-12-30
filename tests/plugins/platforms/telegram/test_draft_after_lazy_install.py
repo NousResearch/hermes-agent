@@ -93,5 +93,6 @@ def test_first_draft_after_on_demand_install_goes_out_as_markdown_v2(tmp_path):
     assert result["outcome"] == {"success": True, "error": None}
     assert result["parse_modes"] == ["MarkdownV2"]
     assert result["vault_outcome"] == {"success": True, "error": None}
-    assert result["vault_send_modes"] == ["HTML"]
-    assert result["vault_edit_modes"] == ["HTML"]
+    # The card is HTML; its outcome is a second plain message, never an edit.
+    assert result["vault_send_modes"] == ["HTML", "None"]
+    assert result["vault_edit_modes"] == []

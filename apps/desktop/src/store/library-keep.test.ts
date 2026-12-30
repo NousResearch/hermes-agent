@@ -1,0 +1,144 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it } from 'vitest'
+
+import type { ArtifactRecord } from '@/app/artifacts/artifact-utils'
+
+import {
+  $libraryKeep,
+  _resetLibraryKeepForTests,
+  addCollection,
+  addRecent,
+  decodeLibraryKeep,
+  EMPTY_LIBRARY_KEEP,
+  itemsInView,
+  keepKey,
+  loadLibraryKeep,
+  MAX_RECENT_ITEMS,
+  removeCollection,
+  restoreCollection,
+  setInCollection,
+  setListed,
+  updateLibraryKeep
+} from './library-keep'
+
+const KEY = 'hermes:library-keep:v1:studio'
+
+const record = (value: string, extra: Partial<ArtifactRecord> = {}): ArtifactRecord => ({
+  href: value,
+  id: `chat:${value}`,
+  kind: 'file',
+  label: value.split('/').pop() ?? value,
+  profile: 'design',
+  sessionId: 'chat',
+  sessionTitle: 'Moodboard',
+  timestamp: 1000,
+  value,
+  ...extra
+})
+
+const NOTHING_INDEXED = { chats: {}, items: [], keys: new Map<string, string>() }
+
+afterEach(() => {
+  window.localStorage.clear()
+  _resetLibraryKeepForTests()
+})
+
+it('names the same path on another machine or profile as another item', () => {
+  const brief = record('/out/brief.md')
+
+  updateLibraryKeep('studio', setListed('hidden', 'studio', brief, true))
+  const { hidden } = $libraryKeep.get().studio
+
+  expect(keepKey('studio', record('/out//brief.md', { sessionId: 'later' })) in hidden).toBe(true)
+  expect(keepKey('laptop', brief) in hidden).toBe(false)
+  expect(keepKey('studio', record('/out/brief.md', { profile: 'work' })) in hidden).toBe(false)
+})
+
+it('shows a kept item after its chat left the index and the app restarted, routed to its own machine', () => {
+  updateLibraryKeep('studio', setListed('favorites', 'studio', record('/out/brief.md'), true))
+  _resetLibraryKeepForTests()
+  loadLibraryKeep('studio')
+
+  const { chats, items } = itemsInView($libraryKeep.get().studio, 'favorites', NOTHING_INDEXED)
+
+  expect(items.map(item => item.value)).toEqual(['/out/brief.md'])
+  expect(Object.values(chats)).toMatchObject([{ connectionId: 'studio', profile: 'design', sessionId: 'chat' }])
+})
+
+it('never stores an inline image, and says it cannot be shown once its chat is gone', () => {
+  const inline = record(`data:image/png;base64,${'A'.repeat(5000)}`, { kind: 'image' })
+
+  updateLibraryKeep('studio', setListed('favorites', 'studio', inline, true))
+  const keep = $libraryKeep.get().studio
+
+  expect(window.localStorage.getItem(KEY)).not.toContain('AAAA')
+  expect(itemsInView(keep, 'favorites', NOTHING_INDEXED)).toMatchObject({ items: [], missing: 1 })
+  expect(
+    itemsInView(keep, 'favorites', {
+      chats: {},
+      items: [inline],
+      keys: new Map([[inline.id, keepKey('studio', inline)]])
+    }).items
+  ).toEqual([inline])
+})
+
+it('adds to what another window stored instead of overwriting it', () => {
+  loadLibraryKeep('studio')
+
+  const theirs = setListed('favorites', 'studio', record('/out/theirs.md'), true)(EMPTY_LIBRARY_KEEP)
+  window.localStorage.setItem(KEY, JSON.stringify(theirs))
+  updateLibraryKeep('studio', setListed('favorites', 'studio', record('/out/ours.md'), true))
+
+  const stored = decodeLibraryKeep(window.localStorage.getItem(KEY))
+  expect(
+    Object.values(stored.records)
+      .map(entry => entry.item.label)
+      .sort()
+  ).toEqual(['ours.md', 'theirs.md'])
+})
+
+it('hides an item from every list but Hidden, and showing it again restores its places', () => {
+  const brief = record('/out/brief.md')
+  const apply = (change: Parameters<typeof updateLibraryKeep>[1]) => updateLibraryKeep('studio', change)
+  const shown = (view: 'collection:c' | 'favorites' | 'hidden') =>
+    itemsInView($libraryKeep.get().studio, view, NOTHING_INDEXED).items.length
+
+  apply(addCollection({ id: 'c', items: {}, name: 'Launch' }))
+  apply(setInCollection('c', 'studio', brief, true))
+  apply(setListed('favorites', 'studio', brief, true))
+  apply(setListed('hidden', 'studio', brief, true))
+  expect([shown('favorites'), shown('collection:c'), shown('hidden')]).toEqual([0, 0, 1])
+
+  apply(setListed('hidden', 'studio', brief, false))
+  expect([shown('favorites'), shown('collection:c'), shown('hidden')]).toEqual([1, 1, 0])
+})
+
+it('keeps the most recently opened items only, and no record a list no longer names', () => {
+  for (let index = 0; index < MAX_RECENT_ITEMS + 5; index++) {
+    updateLibraryKeep('studio', addRecent('studio', record(`/out/${index}.md`), index))
+  }
+
+  updateLibraryKeep('studio', addRecent('studio', record('/out/20.md'), 1000))
+
+  const keep = $libraryKeep.get().studio
+  const { items } = itemsInView(keep, 'recent', NOTHING_INDEXED)
+
+  expect(items).toHaveLength(MAX_RECENT_ITEMS)
+  expect(items.slice(0, 2).map(item => item.label)).toEqual(['20.md', '54.md'])
+  expect(Object.keys(keep.records)).toHaveLength(MAX_RECENT_ITEMS)
+})
+
+it('brings a deleted collection back with its items and searches', () => {
+  const apply = (change: Parameters<typeof updateLibraryKeep>[1]) => updateLibraryKeep('studio', change)
+
+  apply(addCollection({ id: 'c', items: {}, name: 'Launch' }))
+  apply(setInCollection('c', 'studio', record('/out/brief.md'), true))
+  apply(keep => ({ ...keep, searches: [{ id: 's', query: 'brief', tab: 'file', view: 'collection:c' }] }))
+  const before = $libraryKeep.get().studio
+
+  apply(removeCollection('c'))
+  expect($libraryKeep.get().studio).toEqual(EMPTY_LIBRARY_KEEP)
+
+  apply(restoreCollection('c', before))
+  expect($libraryKeep.get().studio).toEqual(before)
+})

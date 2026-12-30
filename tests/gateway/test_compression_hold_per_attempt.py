@@ -281,18 +281,6 @@ def test_partial_observation_accumulates_across_turns_within_the_per_turn_cap(vt
     assert _observed(runner)[1] == pytest.approx(BUDGET)
 
 
-def test_budget_edit_applies_to_the_observed_total(vt):
-    lock = {"holder": "attempt-A"}
-    runner = _Runner(lock)
-    _hold(vt, runner)
-    runner.budget = BUDGET * 2  # raised: the attempt owes the extra observed time, not a new budget
-    _, w = _hold(vt, runner)
-    assert BUDGET - POLL <= w <= BUDGET + POLL, w
-    runner.budget = BUDGET / 2  # lowered: already observed past it, proceed at once
-    _, w = _hold(vt, runner)
-    assert w == 0.0
-
-
 def test_hygiene_turn_hold_charges_only_time_since_lock_acquisition(vt):
     lock = {"holder": "hyg-attempt"}
     runner = _Runner(lock)

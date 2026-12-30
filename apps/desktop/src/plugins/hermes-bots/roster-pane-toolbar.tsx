@@ -95,9 +95,7 @@ export function renderRosterToolbar({
           {b.roster.title}
         </span>
         <div className="flex items-center gap-0.5">
-          <Tip
-            label={activityToasts ? b.roster.toastsOn : b.roster.toastsOff}
-          >
+          <Tip label={activityToasts ? b.roster.toastsOn : b.roster.toastsOff}>
             <Button
               className="rounded-md text-(--ui-text-tertiary) hover:text-foreground"
               onClick={() => setActivityToasts(!activityToasts)}
@@ -125,11 +123,7 @@ export function renderRosterToolbar({
                 <Codicon className="mr-1.5" name="hubot" />
                 {b.bot.newTitle}
               </DropdownMenuItem>
-              <NewGroupChatItem
-                label={b.group.newTitle}
-                onSelect={() => setGroupCreateOpen(true)}
-                roster={roster}
-              />
+              <NewGroupChatItem label={b.group.newTitle} onSelect={() => setGroupCreateOpen(true)} roster={roster} />
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => setSectionDialog({ mode: 'create' })}>
                 <Codicon className="mr-1.5" name="new-folder" />

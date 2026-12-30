@@ -88,7 +88,7 @@ describe('routeWakeDetection', () => {
     expect($voiceConversationStartRequest.get()).toBe(before + 1)
   })
 
-  it("opens the agent on the backend whose listener fired, not a same-named one on screen", async () => {
+  it('opens the agent on the backend whose listener fired, not a same-named one on screen', async () => {
     // A second connection is on screen and also has a "default". The listener that heard
     // "hey hermes" belongs to the first backend: its Hermes opens, not the on-screen one.
     route.connectionId = 'conn-b'

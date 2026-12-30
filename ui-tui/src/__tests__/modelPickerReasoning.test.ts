@@ -70,7 +70,9 @@ describe('ModelPicker GPT-6.3 Astra Persistent row', () => {
     const astra = provider({ 'gpt-6.3-astra': { fast: false, persistent_reasoning: true, reasoning: true } })
 
     expect(pickerOffersPersistent(astra, 'gpt-6.3-astra')).toBe(true)
-    expect(pickerOffersPersistent(provider({ 'gpt-6.3-astra': { fast: false, reasoning: true } }), 'gpt-6.3-astra')).toBe(false)
+    expect(
+      pickerOffersPersistent(provider({ 'gpt-6.3-astra': { fast: false, reasoning: true } }), 'gpt-6.3-astra')
+    ).toBe(false)
     expect(pickerOffersPersistent(astra, 'gpt-6.2-sol')).toBe(false)
     expect(pickerOffersPersistent(undefined, 'gpt-6.3-astra')).toBe(false)
   })

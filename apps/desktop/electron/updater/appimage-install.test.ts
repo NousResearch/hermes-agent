@@ -9,7 +9,12 @@ import type { AppAdapter } from 'electron-updater/out/AppAdapter'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { replaceAppImage, startAppImage } from '../previous-appimage'
-import { APPIMAGE_ROLLBACK_BACKUP_ENV, releasePendingAppImageRollback, retireAppImageBackup, spawnRelaunch } from '../relaunch-target'
+import {
+  APPIMAGE_ROLLBACK_BACKUP_ENV,
+  releasePendingAppImageRollback,
+  retireAppImageBackup,
+  spawnRelaunch
+} from '../relaunch-target'
 
 import { RelaunchingAppImageUpdater, relaunchUpdatedAppImage } from './appimage-client'
 
@@ -648,7 +653,11 @@ it.skipIf(process.platform !== 'linux').each([
       [APPIMAGE_ROLLBACK_BACKUP_ENV]: backupName
     }
     const previousOk = path.join(okApps, 'Hermes-0.99.0-linux-arm64-previous.AppImage')
-    releasePendingAppImageRollback(backup => void retireAppImageBackup(backup, true), path.join(mount, 'hermes'), nextEnv)
+    releasePendingAppImageRollback(
+      backup => void retireAppImageBackup(backup, true),
+      path.join(mount, 'hermes'),
+      nextEnv
+    )
     expect(nextEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
     expect(fs.readdirSync(okApps).sort()).toEqual([path.basename(previousOk), newNameOk])
 
@@ -743,7 +752,11 @@ it.skipIf(process.platform !== 'linux').each([
         APPIMAGE: oldLong,
         [APPIMAGE_ROLLBACK_BACKUP_ENV]: longBackup
       }
-      releasePendingAppImageRollback(backup => void retireAppImageBackup(backup, true), path.join(mount, 'hermes'), longEnv)
+      releasePendingAppImageRollback(
+        backup => void retireAppImageBackup(backup, true),
+        path.join(mount, 'hermes'),
+        longEnv
+      )
       await vi.waitFor(
         () => {
           expect(() => process.kill(supPid, 0)).toThrow()

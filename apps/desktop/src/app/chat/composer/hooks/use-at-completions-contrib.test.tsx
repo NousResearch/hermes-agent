@@ -120,10 +120,9 @@ describe('contributed @ completion sources', () => {
     addSource('bots', () => [{ insert: mentionable }])
     const gateway = gatewayStub() as never
 
-    const { rerender, result } = renderHook(
-      ({ sessionId }) => useAtCompletions({ gateway, sessionId, cwd: '/repo' }),
-      { initialProps: { sessionId: 's1' } }
-    )
+    const { rerender, result } = renderHook(({ sessionId }) => useAtCompletions({ gateway, sessionId, cwd: '/repo' }), {
+      initialProps: { sessionId: 's1' }
+    })
 
     expect((await searchAndRead(result, ''))[0]).toBe('@atlas')
 

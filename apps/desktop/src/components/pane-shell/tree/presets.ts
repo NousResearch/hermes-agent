@@ -259,7 +259,8 @@ export function saveCurrentLayoutAs(name: string) {
     const hidden = $hiddenTreePanes.get()
     const dismissed = $dismissedPanes.get()
     const closedByToggle = (id: string) => hidden.has(id) && !(paneIntent(id)?.() ?? false)
-    const rests = (id: string) => closedByToggle(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
+    const rests = (id: string) =>
+      closedByToggle(id) || dismissed.has(id) || Boolean(findGroupOfPane(tree, id)?.minimized)
     const sizes: PresetPaneSizes = {}
 
     for (const [id, state] of Object.entries($paneStates.get())) {

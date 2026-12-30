@@ -52,9 +52,7 @@ export function usePortalVoiceMetrics({ autoSpeak }: { autoSpeak: boolean }): vo
     // the same value, so the edge must be the transition TO speaking of a NEW sequence — and only
     // for Read Aloud, never the Talk-to-Hermes voice conversation.
     const started =
-      playback.source === 'read-aloud' &&
-      playback.status === 'speaking' &&
-      playback.sequence !== seenPlayback.current
+      playback.source === 'read-aloud' && playback.status === 'speaking' && playback.sequence !== seenPlayback.current
 
     if (started) {
       seenPlayback.current = playback.sequence

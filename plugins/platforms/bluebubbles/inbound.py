@@ -13,6 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import quote
+from weakref import WeakValueDictionary
 
 import httpx
 
@@ -64,7 +65,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         send_read_receipts: bool
         _mention_patterns: list[re.Pattern]
         _inbound_messages: OrderedDict[str, _InboundMessage]
-        _inbound_routing_lock: asyncio.Lock
+        _inbound_route_locks: WeakValueDictionary[str, asyncio.Lock]
         _inbound_chat_tails: dict[str, asyncio.Future]
         _dedup: MessageDeduplicator
 
@@ -172,26 +173,33 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         return media_urls, media_types, msg_type, collected, voice_paths
 
     def _resolve_chat_and_sender(self, payload: dict[str, Any], record: dict[str, Any]):
-        """Return ``(chat_guid, chat_identifier, sender)`` across BlueBubbles payload shapes."""
-        chat_guid = self._value(record.get("chatGuid"), payload.get("chatGuid"), record.get("chat_guid"),
-                                payload.get("chat_guid"))
-        # ``guid`` on payload/record is the message GUID, never a chat GUID. BlueBubbles v1.9+
-        # commonly nests chat identity under data.chats[0], including private API ``[auth-key]``.
-        chats = record.get("chats") or []
-        first_chat = chats[0] if chats and isinstance(chats[0], dict) else {}
-        if not chat_guid:
-            chat_guid = self._value(first_chat.get("guid"), first_chat.get("chatGuid"),
-                                    first_chat.get("[auth-key]"))
-        chat_identifier = self._value(
-            record.get("chatIdentifier"), record.get("identifier"),
-            payload.get("chatIdentifier"), payload.get("identifier"),
-            first_chat.get("chatIdentifier"), first_chat.get("identifier"))
+        """Only a complete, unambiguous chat GUID may select a reply destination."""
+        chats = [c for c in record.get("chats") or [] if isinstance(c, dict)]
+        # A partial first chat often survives alongside the complete REST relationship.
+        # Do not let it (or a short top-level identifier) mask the resolved GUID.
+        candidates = [record.get("chatGuid"), payload.get("chatGuid"), record.get("chat_guid"),
+                      payload.get("chat_guid")]
+        candidates.extend(c.get(key) for c in chats for key in ("guid", "chatGuid", "[auth-key]"))
+        guids = [v.strip() for v in candidates if isinstance(v, str) and self._has_real_chat_guid(v.strip())]
+        # A DM can have both any and iMessage aliases. Never combine two group destinations.
+        routes = {g[g.index(";"):] if ";-;" in g else g for g in guids}
+        guid = guids[0] if len(routes) == 1 else None
+        group = self._is_group_record(record, guid)
+        if group and guid and ";+;" not in guid:
+            guid = None
+        chat = next((c for c in chats if guid and guid in (c.get("guid"), c.get("chatGuid"),
+                                                            c.get("[auth-key]"))), {})
+        identifier = self._value(chat.get("chatIdentifier"), chat.get("identifier"),
+                                 record.get("chatIdentifier"), payload.get("chatIdentifier"),
+                                 record.get("identifier"), payload.get("identifier"))
         handle = record.get("handle")
-        sender = (self._value(handle.get("address") if isinstance(handle, dict) else None, record.get("sender"),
-                              record.get("from"), record.get("address")) or chat_identifier or chat_guid)
-        if not (chat_guid or chat_identifier) and sender:
-            chat_identifier = sender
-        return chat_guid, chat_identifier, sender
+        sender = self._value(handle.get("address") if isinstance(handle, dict) else None, record.get("sender"),
+                             record.get("from"), record.get("address"))
+        if group:
+            # A group identifier is never the person who spoke. Keep the sender for authorization.
+            group_id = guid.split(";+;", 1)[1] if guid else identifier
+            return guid, group_id, sender
+        return guid, identifier, sender or (guid.split(";-;", 1)[1] if guid else None)
 
     @staticmethod
     def _is_group_record(record: dict[str, Any], chat_guid: Optional[str]) -> bool:
@@ -224,7 +232,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
 
     @staticmethod
     def _has_real_chat_guid(chat_guid: Optional[str]) -> bool:
-        return bool(chat_guid and (";-;" in chat_guid or ";+;" in chat_guid))
+        return bool(chat_guid and re.fullmatch(r"[^;]+;[+-];[^;]+", chat_guid))
 
     @staticmethod
     def _is_receipt_only_update(event_type: str, record: dict[str, Any]) -> bool:
@@ -241,13 +249,14 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         return any(isinstance(att, dict) and att.get("guid") and att["guid"] not in state.delivered
                    for att in state.record.get("attachments") or [])
 
-    async def _hydrate_inbound_record(self, message_id: Optional[str]) -> dict[str, Any]:
+    async def _hydrate_inbound_record(self, message_id: Optional[str], *, need_sender=False) -> dict[str, Any]:
         """Fetch routing and attachment relationships with bounded in-request retries.
 
         Handle transient API/relationship lag here without relying on webhook redelivery.
         """
         if not message_id or message_id in {".", ".."} or not self.client:
             return {}
+        fields = "chats,attachments,handle" if need_sender else "chats,attachments"
         last_error: Optional[Exception] = None
         last_record: dict[str, Any] = {}
         for delay in _HYDRATE_RETRY_DELAYS:
@@ -255,7 +264,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                 await asyncio.sleep(delay)
             try:
                 data = (await self._api_get(
-                    f"/api/v1/message/{quote(message_id, safe='')}?with=chats,attachments")).get("data")
+                    f"/api/v1/message/{quote(message_id, safe='')}?with={fields}")).get("data")
                 last_error = None
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 last_error = exc
@@ -383,12 +392,23 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         else:
             release()
 
+    def _inbound_route_lock(self, payload, record):
+        """Match a sparse chat identifier to its full GUID for ordering only."""
+        guid, identifier, sender = self._resolve_chat_and_sender(payload, record)
+        hint = guid or identifier or sender
+        if not hint:
+            return asyncio.Lock()
+        if self._has_real_chat_guid(hint):
+            hint = hint.split(";", 2)[-1]
+        return self._inbound_route_locks.setdefault(hint, asyncio.Lock())
+
     async def _route_inbound_message(self, payload, state, message_id):
         record = state.record
         chat_guid, chat_identifier, sender = self._resolve_chat_and_sender(payload, record)
-        if not self._has_real_chat_guid(chat_guid):
+        if not chat_guid or not sender:
             try:
-                hydrated = await self._hydrate_inbound_record(message_id)
+                hydrated = (await self._hydrate_inbound_record(message_id) if sender else
+                            await self._hydrate_inbound_record(message_id, need_sender=True))
                 self._merge_inbound_record(record, hydrated)
             except (httpx.HTTPError, OSError, ValueError) as exc:
                 logger.warning("[bluebubbles] inbound hydration failed: %s", type(exc).__name__)
@@ -475,6 +495,10 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                                 chat_identifier, chat_id)
         source = self.build_source(chat_id=chat_id, chat_name=chat_name, chat_type=chat_type,
                                    user_id=sender, user_name=sender, chat_id_alt=chat_identifier)
+        # The adapter guard reads platform overrides, while the session store also
+        # sees the global default. Carry the group choice with the authenticated sender.
+        if is_group and self.config.extra.get("group_sessions_per_user") is False:
+            source.shared_session = True
         if spoken and not state.accepted:
             if not await self._spoken_mention_matches(state, source, media_urls, voice_paths):
                 return _ok()
@@ -553,8 +577,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
                                if isinstance(att, dict) and att.get("guid")}
                 if state.accepted and attachments <= state.delivered:
                     return _ok()
-                # Resolve sparse routes in order; attachment work runs outside the routing lock.
-                async with self._inbound_routing_lock:
+                async with self._inbound_route_lock(payload, state.record):
                     route = await self._route_inbound_message(payload, state, message_id)
                     if route is None:
                         return _ok()

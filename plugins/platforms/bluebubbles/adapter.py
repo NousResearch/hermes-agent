@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit, urlunsplit
+from weakref import WeakValueDictionary
 
 import httpx
 
@@ -182,7 +183,7 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
         self._helper_connected: bool = False
         self._guid_cache: OrderedDict[str, str] = OrderedDict()
         self._inbound_messages: OrderedDict[str, _InboundMessage] = OrderedDict()
-        self._inbound_routing_lock = asyncio.Lock()
+        self._inbound_route_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._inbound_chat_tails = {}
         # The runner carries this shared cache across adapter rebuilds. Store only accepted content.
         self._dedup = MessageDeduplicator(max_size=2000, ttl_seconds=48 * 3600)

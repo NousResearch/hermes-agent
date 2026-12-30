@@ -317,6 +317,43 @@ class TestBlueBubblesAdmissionBoundaries:
         assert handled[0].media_urls == ["/tmp/first.jpg", "/tmp/second.jpg"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("group", [False, True])
+    async def test_sparse_lookup_preserves_order_only_for_its_own_chat(self, monkeypatch, group):
+        adapter, handled = self._capture(monkeypatch)
+        started, release = asyncio.Event(), asyncio.Event()
+        sender = "peer@example.test"
+        other = "other@example.test"
+        chat = "iMessage;+;family" if group else f"iMessage;-;{sender}"
+
+        async def hydrate(guid):
+            assert guid == "first"
+            started.set()
+            await release.wait()
+            return {"chats": [{"guid": chat}]}
+
+        async def send(guid, address):
+            route = chat if group and guid == "second" else f"any;-;{address}"
+            data = self._payload(guid=guid, handle={"address": address}, chat={"guid": route})
+            if guid == "first":
+                del data["data"]["chats"]
+                if group:
+                    data["data"]["chatIdentifier"] = "family"
+            return (await adapter._handle_webhook(_FakeBlueBubblesRequest(data))).status
+
+        monkeypatch.setattr(adapter, "_hydrate_inbound_record", hydrate)
+        first = asyncio.create_task(send("first", sender))
+        await asyncio.wait_for(started.wait(), 5)
+        second = asyncio.create_task(send("second", other if group else sender))
+        try:
+            assert await asyncio.wait_for(send("unrelated", sender if group else other), 5) == 200
+            assert [event.message_id for event in handled] == ["unrelated"]
+        finally:
+            release.set()
+            statuses = await asyncio.gather(first, second)
+        assert statuses == [200, 200]
+        assert [event.message_id for event in handled] == ["unrelated", "first", "second"]
+
+    @pytest.mark.asyncio
     async def test_distinct_messages_keep_order_without_blocking_other_chats(self, monkeypatch):
         adapter, handled = self._capture(monkeypatch)
         started, release = asyncio.Event(), asyncio.Event()

@@ -14,6 +14,7 @@ import pytest
 
 from run_agent import AIAgent
 from agent.compaction.context_compressor import ContextCompressor
+from agent.context_engine import ContextEngine
 
 
 @pytest.fixture(autouse=True)
@@ -172,33 +173,74 @@ def test_fallback_activation_reprobes_aux_ceiling_and_keeps_it_durable():
     assert notices == 1
 
 
-def test_a_moved_compression_route_reprobes_a_warm_agent_and_drops_the_old_ceiling():
+class ChunkedContextEngine(ContextEngine):
+    name = "chunked"
+    context_length = 1_000_000
+    threshold_tokens = 750_000
+    threshold_percent = 0.75
+
+    def update_from_response(self, usage):
+        self.last_prompt_tokens = usage["prompt_tokens"]
+
+    def should_compress(self, prompt_tokens=None):
+        return (prompt_tokens or self.last_prompt_tokens) >= self.threshold_tokens
+
+    def compress(self, messages, **kwargs):
+        return messages
+
+
+@pytest.mark.parametrize("builtin", [False, True], ids=["plugin", "builtin"])
+def test_a_moved_compression_route_reprobes_a_warm_agent_and_drops_the_old_ceiling(builtin, caplog):
     """A gateway session's side tasks follow the profile, so a warm agent can meet a new compression
     route mid-session. The ceiling installed for the old summariser's window is dropped and the new
     route is probed, as a main-model switch does; an unchanged route is not probed again."""
     from agent.auxiliary_task_config import session_auxiliary_scope
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
+    from gateway.run import _prepare_gateway_status_message
 
     agent = _make_agent(main_context=1_000_000)
     compressor = agent.context_compressor = ContextCompressor(
         "test-main-model", config_context_length=1_000_000, threshold_percent=0.75, quiet_mode=True,
-    )
-    agent._emit_warning = lambda message: None
+    ) if builtin else ChunkedContextEngine()
+    notices = []
+    agent._emit_warning = notices.append
     agent._compression_feasibility_checked = False
     client = MagicMock(base_url="http://localhost/v1", api_key="test-key")
     old = {"compression": {"provider": "custom", "model": "retired", "base_url": "http://localhost/v1"}}
     new = {"compression": {"provider": "custom", "model": "replacement", "base_url": "http://localhost/v1"}}
     with patch("agent.auxiliary_client.get_text_auxiliary_client", return_value=(client, "aux")) as aux_client, \
-         patch("agent.model_metadata.get_model_context_length", side_effect=[80_000, 900_000]):
+         patch("agent.model_metadata.get_model_context_length", side_effect=[272_000, 900_000]):
         with session_auxiliary_scope(old):
             ensure_compression_feasibility_checked(agent, 200_000)
             ensure_compression_feasibility_checked(agent, 200_000)
         assert aux_client.call_count == 1
-        assert compressor.threshold_tokens == 80_000
+        assert compressor.threshold_tokens == (272_000 if builtin else 750_000)
+        assert compressor.threshold_percent == (0.272 if builtin else 0.75)
+        assert compressor.should_compress(300_000) is builtin
+        assert notices == [agent._compression_warning]
+        notice, = notices
+        assert "aux (localhost)" in notice and "272,000" in notice and "750,000" in notice
+        assert _prepare_gateway_status_message("telegram", "lifecycle", notice) is None
+        if builtin:
+            assert compressor._aux_context_ceiling == 272_000
+            assert notice == (
+                "⚠ Compression model aux (localhost) context is 272,000 tokens, but the main model "
+                "test-main-model (openrouter)'s compression threshold was 750,000 tokens. "
+                "Auto-lowered this session's threshold to 272,000 tokens so compression can run.\n"
+                "  To make this permanent, edit config.yaml — either:\n  1. Use a larger compression model:\n"
+                "       auxiliary:\n         compression:\n           model: <model-with-750,000+-context>\n"
+                "  2. Lower the compression threshold:\n       compression:\n         threshold: 0.27"
+            )
+        else:
+            assert not hasattr(compressor, "_aux_context_ceiling")
+            assert "threshold is unchanged" in notice
+            assert "Auto-lowered" not in notice and "auto-lowered" not in caplog.text
+            # A similarly named field owned by the plugin must survive a route change.
+            compressor._aux_context_ceiling = 700_000
         with session_auxiliary_scope(new):
             ensure_compression_feasibility_checked(agent, 200_000)
     assert aux_client.call_count == 2
-    assert compressor._aux_context_ceiling is None
+    assert compressor._aux_context_ceiling == (None if builtin else 700_000)
     assert compressor.threshold_tokens == 750_000
 
 

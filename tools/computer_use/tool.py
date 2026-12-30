@@ -218,6 +218,7 @@ def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Opti
 _backend_lock = threading.Lock()
 _backends: dict[str, ComputerUseBackend] = {}
 _backend_call_locks: dict[str, threading.RLock] = {}
+_backend_selection_identities: dict[str, tuple[Any, ...]] = {}
 _backend_permission_modes: dict[str, str] = {}
 _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned against (Bot Desktop rebind)
 # Idle release. A cached backend holds a live cua-driver for as long as its session lives, and the session
@@ -317,6 +318,15 @@ def _new_backend(permission_mode: str) -> ComputerUseBackend:
     from plugins.computer_use import get_active_provider
     return get_active_provider().create_backend(permission_mode=permission_mode)
 
+def _selection_identity(device_task: Optional[str]) -> tuple[Any, ...]:
+    if device_task:
+        return ("device", device_task)
+    from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
+    from tools.computer_use.cua_backend_driver import computer_use_selection_identity
+    name = configured_backend_name()
+    return (name, *computer_use_selection_identity()) if name == DEFAULT_BACKEND else (name,)
+
+
 def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str, *,
                      on_user_device: bool) -> ComputerUseBackend:
     """Record a backend in the session caches. Caller holds ``_backend_lock``."""
@@ -338,6 +348,7 @@ def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str
 
 def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[threading.RLock]]:
     """Remove one session's cache entries. Caller holds ``_backend_lock``."""
+    _backend_selection_identities.pop(sid, None)
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
     _backend_last_used.pop(sid, None), _backend_idle_limits.pop(sid, None), _backend_homes.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
@@ -430,6 +441,7 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
         with _backend_lock:
             # Mode resolved under the cache lock; YOLO mutation never holds the approval lock while releasing it.
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
+            selection = _selection_identity(device_task)
             if (cached := _backends.get(sid)) is None:
                 # device="user": the user's computer's driver, through its device environment
                 if device_task:
@@ -443,9 +455,11 @@ def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> Com
                     if bare_sid and callable(prepare) and program.available():
                         prepare()
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
+                _backend_selection_identities[sid] = selection
                 return _install_backend(sid, backend, permission_mode, on_user_device=bool(device_task))
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
             if (_backend_permission_modes.get(sid, "standard") == permission_mode
+                    and _backend_selection_identities.get(sid) == selection
                     and not backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
                 return cached
             # Cua's mode and DISPLAY are fixed at daemon startup: a /yolo toggle, or a Bot Desktop that started
@@ -478,6 +492,7 @@ def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -
                 # A queued call can outlive a display/config change even when
                 # no other caller has replaced the cached backend yet.
                 if (_backend_permission_modes.get(sid) != _cua_permission_mode(str(session_id or ""))
+                        or _backend_selection_identities.get(sid) != _selection_identity(device_task)
                         or backend_display_stale(_backend_displays.get(sid, ""), desktop_identity())):
                     continue
                 _backend_last_used[sid] = time.monotonic()
@@ -521,6 +536,7 @@ def _shutdown_backend_atexit() -> None:
     """
     with _backend_lock:
         unique = {id(b): (b, _backend_call_locks.get(sid)) for sid, b in _backends.items()}
+        _backend_selection_identities.clear()
         _backends.clear(), _backend_call_locks.clear(), _backend_permission_modes.clear(), _backend_displays.clear()
         _backend_last_used.clear(), _backend_idle_limits.clear(), _backend_homes.clear()
     with _approval_lock:
@@ -553,7 +569,12 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
     if admitted is not None:
-        _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+        from tools.computer_use.cua_backend_driver import targets_windows_host
+        try:
+            if not targets_windows_host():
+                _bd_ensure_started()  # headless guest profiles keep the existing Xvnc path
+        except ValueError as e:
+            return json.dumps({"error": str(e)})
     epoch = admitted.epoch if admitted is not None else None
     # Resolve before admission: the approval scope and actual delivery must agree.
     if action == "program" and args.get("delivery_mode") is None:

@@ -786,6 +786,32 @@ HERMES_CUA_DRIVER_CMD=/path/to/cua/libs/cua-driver/rust/target/debug/cua-driver
   exempts `0.0.0-local-*` dev builds — so your local build never
   triggers that warning.
 
+## Windows-host control from a WSL backend
+
+A Windows Desktop **Remote** connection to WSL does not select the Windows desktop.
+In the **WSL backend profile** that should drive the Windows host, run:
+
+```bash
+hermes config set computer_use.target windows
+hermes computer-use install
+hermes computer-use status
+```
+
+For a named profile, run each command with `hermes -p PROFILE` instead of `hermes`.
+In Desktop, open **Capabilities → Toolsets → Computer Use** for the WSL profile and choose
+**Windows host**, **Linux guest**, or **Automatic**. The next tool call uses the selected target.
+Let any active action finish and capture the screen again before referring to elements by index.
+Windows PowerShell/WSL interop must be enabled. Installation stages the Windows driver pinned
+by Hermes PM. Autostart registration stays opt-in through `computer_use.autostart` and may
+request Windows UAC consent. Status prints the selected Windows executable path.
+The same resolver is used by the agent and by Desktop's existing status/install endpoints.
+`computer_use.target: auto` keeps legacy resolution; `linux` restricts it to the guest.
+An incompatible `HERMES_CUA_DRIVER_CMD` is not silently replaced. A Windows-host profile cannot
+also drive a running Linux **Bot Screen**: stop that screen or use a separate profile.
+With a sandboxed terminal backend, Windows-host control requires an explicit
+`bot_desktop.placement: gateway` choice. Terminal placement remains inside its sandbox.
+This uses same-PC executable interop, not a relay to an arbitrary remote frontend's desktop.
+
 ## Troubleshooting
 
 **First action when anything's off: run `hermes computer-use doctor`.**

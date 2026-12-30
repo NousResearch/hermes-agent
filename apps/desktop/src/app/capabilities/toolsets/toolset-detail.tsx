@@ -1,4 +1,5 @@
 import { compactNumber } from '@hermes/shared'
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
@@ -38,6 +39,8 @@ export function ToolsetDetail({
   const portal = usePortalShell()
   const tools = toolNames(toolset)
   const label = toolsetDisplayLabel(toolset)
+  const [setupRevision, setSetupRevision] = useState(0)
+  const [revision, setRevision] = useState(0)
 
   return (
     <>
@@ -96,7 +99,13 @@ export function ToolsetDetail({
         </div>
       )}
       {configure && toolset.name === 'computer_use' && (
-        <ComputerUsePanel onConfiguredChange={onConfiguredChange} profile={profile} />
+        <ComputerUsePanel
+          key={profileScopeKey(profile)}
+          onConfiguredChange={onConfiguredChange}
+          onTargetChange={() => setRevision(value => value + 1)}
+          profile={profile}
+          setupRevision={setupRevision}
+        />
       )}
       {/* Real-profile consent toggle ABOVE the backend/provider matrix — the
           config option users kept missing because its only GUI home was the
@@ -114,6 +123,8 @@ export function ToolsetDetail({
           key={`${toolset.name}:${profileScopeKey(profile)}`}
           onConfiguredChange={onConfiguredChange}
           profile={profile}
+          onSetupComplete={toolset.name === 'computer_use' ? () => setSetupRevision(value => value + 1) : undefined}
+          refreshKey={toolset.name === 'computer_use' ? revision : undefined}
           toolset={toolset.name}
         />
       )}

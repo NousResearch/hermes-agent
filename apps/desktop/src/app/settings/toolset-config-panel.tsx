@@ -40,6 +40,9 @@ import { VoiceProviderFields } from './voice-provider-fields'
 
 interface ToolsetConfigPanelProps {
   toolset: string
+  /** Refetch backend truth without dropping in-progress provider setup. */
+  refreshKey?: number
+  onSetupComplete?: () => void
   /** Called after a key is saved/cleared or a provider chosen, so the parent
    *  can refresh the "Configured / Needs keys" pill. */
   onConfiguredChange?: () => void
@@ -586,7 +589,13 @@ function ModelCatalogPicker({ toolset, providerName, isActiveBackend, profile }:
   )
 }
 
-export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: ToolsetConfigPanelProps) {
+export function ToolsetConfigPanel({
+  toolset,
+  onConfiguredChange,
+  profile,
+  refreshKey,
+  onSetupComplete
+}: ToolsetConfigPanelProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets
   const [cfg, setCfg] = useState<ToolsetConfig | null>(null)
@@ -603,11 +612,15 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // Default-provider selection and a user click race just after config arrives:
   // a stale initialization effect must never replace an explicit choice.
   const providerChoiceClaimedRef = useRef(false)
+  const configRequestRef = useRef(0)
   const refresh = useCallback(async () => {
+    const request = ++configRequestRef.current
     setLoading(true)
 
     try {
       const next = await getToolsetConfig(toolset, profile)
+      if (request !== configRequestRef.current) return
+
       setCfg(next)
       const seeded: Record<string, boolean> = {}
 
@@ -621,9 +634,9 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
       // Fresh server status supersedes every local override.
       setEditedEnvKeys({})
     } catch (err) {
-      notifyError(err, copy.failedLoad)
+      if (request === configRequestRef.current) notifyError(err, copy.failedLoad)
     } finally {
-      setLoading(false)
+      if (request === configRequestRef.current) setLoading(false)
     }
   }, [copy.failedLoad, toolset, profile])
 
@@ -640,8 +653,17 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   })
 
   useEffect(() => {
+    setCfg(null)
+    setExpandedProvider(null)
+    providerChoiceClaimedRef.current = false
+    return () => {
+      configRequestRef.current += 1
+    }
+  }, [toolset, profile])
+
+  useEffect(() => {
     void refresh()
-  }, [refresh])
+  }, [refresh, refreshKey])
 
   const providers = useMemo(() => cfg?.providers ?? [], [cfg])
 
@@ -757,7 +779,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     }
   }
 
-  if (loading) {
+  if (loading && !cfg) {
     // Inline row, not a full block loader — a big centered spinner is what
     // caused the Skills/Tools tab-switch layout jump; this reads as "more
     // config incoming" without reserving a tall empty area.
@@ -921,7 +943,10 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                     fallback={
                       <PostSetupRunner
                         installed={provider.status === 'ready'}
-                        onComplete={() => void refresh()}
+                        onComplete={() => {
+                          void refresh()
+                          onSetupComplete?.()
+                        }}
                         postSetupKey={provider.post_setup}
                         profile={profile}
                         toolset={toolset}

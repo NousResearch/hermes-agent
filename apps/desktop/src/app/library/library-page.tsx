@@ -245,6 +245,7 @@ function LibraryState({
   shown,
   tab
 }: LibraryStateProps) {
+  const { t } = useI18n()
   const copy = useLibraryCopy()
 
   return (

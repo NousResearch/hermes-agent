@@ -96,6 +96,9 @@ _BENIGN = (
     'sqlite3 {h}/state.db "vacuum main into \'/tmp/b.db\'"',
     'sqlite3 {h}/state.db ".backup /tmp/copy.db"',
     'sqlite3 {h}/state.db ".backup main {h}/state.db.bak"',
+    'sqlite3 {h}/state.db ".backup /tmp/state.db.backup" && ls -l /tmp/state.db.backup {h}/state.db',
+    'sqlite3 /tmp/state.db.bac "attach \'{h}/state.db\' as live; select 1"',
+    'sqlite3 {h}/state.db ".backup copy" "attach \'{h}/state.db\' as b"',
     'sqlite3 {h}/state.db <<< "select count(*) from messages"',
 )
 

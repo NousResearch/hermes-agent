@@ -1855,7 +1855,10 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
     return False
 
 
-def _uploads_credential_file(pattern_re, command_lower: str) -> bool:
+def _rule_matches(pattern_re, description: str, command_lower: str) -> bool:
+    """Whether the rule matches; an upload flag also has to belong to a curl/wget command."""
+    if description != _CREDENTIAL_UPLOAD_DESCRIPTION:
+        return bool(pattern_re.search(command_lower))
     matches = list(pattern_re.finditer(command_lower))
     owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
     return any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches)
@@ -1872,8 +1875,7 @@ def _unquoted_home_findings(variants, patterns):
         lowered = _lower_preserving_flags(variant)
         for pattern_re, description in path_rules:
             try:
-                found = (_uploads_credential_file(pattern_re, lowered) if description == _CREDENTIAL_UPLOAD_DESCRIPTION
-                         else pattern_re.search(lowered))
+                found = _rule_matches(pattern_re, description, lowered)
             except _parser_budget.ParserBudgetExceeded:
                 found = True
             if found:
@@ -1937,10 +1939,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                     and _quoted_text_is_executed(command_variant, pattern_re)  # ty: ignore[invalid-argument-type]  # a regex row
                 ):
                     yield description
-            elif description == _CREDENTIAL_UPLOAD_DESCRIPTION:
-                if _uploads_credential_file(pattern_re, command_lower):
-                    yield description
-            elif pattern_re.search(command_lower):
+            elif _rule_matches(pattern_re, description, command_lower):
                 yield description
         unquoted = unquoted_home_variables(command_variant)
         if unquoted != command_variant:

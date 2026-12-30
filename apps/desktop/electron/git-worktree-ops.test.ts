@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { afterAll, beforeAll, test, vi } from 'vitest'
 
 import {
   addWorktree,
@@ -17,6 +17,22 @@ import {
   sanitizeBranch,
   switchBranch
 } from './git-worktree-ops'
+
+// A developer's core.excludesFile may already ignore `.worktrees/`.
+let gitConfigDir = ''
+
+beforeAll(() => {
+  gitConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-gitconfig-'))
+  const empty = path.join(gitConfigDir, 'gitconfig')
+  fs.writeFileSync(empty, '')
+  vi.stubEnv('GIT_CONFIG_GLOBAL', empty)
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+})
+
+afterAll(() => {
+  vi.unstubAllEnvs()
+  fs.rmSync(gitConfigDir, { recursive: true, force: true })
+})
 
 test('sanitizeBranch: spaces → hyphens, forbidden chars dropped, edges trimmed', () => {
   assert.equal(sanitizeBranch('beach vibes'), 'beach-vibes')
@@ -190,6 +206,29 @@ test('addWorktree: existingBranch checks the branch out without a new branch', a
       execFileSync('git', ['branch', '--show-current'], { cwd: result.path }).toString().trim(),
       'cool/feature'
     )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: the repo stays clean and its tracked .gitignore untouched', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-clean-'))
+  const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()
+
+  try {
+    await ensureGitRepo('git', dir)
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n')
+    execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ignore'], { cwd: dir })
+
+    await addWorktree(dir, { name: 'feat' }, 'git')
+    await addWorktree(dir, { name: 'feat2' }, 'git')
+
+    // Before: `?? .worktrees/` (an embedded repo `git add -A` stages as a gitlink).
+    assert.equal(git('status', '--porcelain'), '')
+    assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), 'node_modules/\n')
+    const exclude = fs.readFileSync(path.join(dir, '.git', 'info', 'exclude'), 'utf8')
+    assert.equal(exclude.split('\n').filter(line => line === '.worktrees/').length, 1)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

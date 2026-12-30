@@ -36,16 +36,22 @@ export interface TranscriptLightbox {
  * when a remount replaces its nodes, the copy that inherits the occurrence
  * takes over. A thumbnail can also unmount for good: the tool drawer retracts
  * when the agent moves on (#177595). Inside a chat the entry therefore carries
- * what the viewer needs (`hosted`), and the chat shows it. One preview at a time, process-memory only, cleared by an
- * explicit close (Escape, backdrop, or click) — never by a remount — and on a
- * session switch, so a new transcript never inherits the previous preview.
+ * what the viewer needs (`hosted`), and the chat shows it. One preview at a
+ * time, process-memory only, cleared by an explicit close (Escape, backdrop, or
+ * click) — never by a remount — and on a session switch, so a new transcript
+ * never inherits the previous preview.
  */
 export const $transcriptLightbox = atom<TranscriptLightbox | null>(null)
 
 // A stale open entry must not follow the user into another chat: the same
 // media path can legitimately appear in two sessions, and a lightbox opening
-// with no gesture there would be the bug again, inverted.
-$activeSessionId.subscribe(() => resetTranscriptLightbox())
+// with no gesture there would be the bug again, inverted. A hosted one is closed by its chat, which
+// can tell a switch from a reconnect (that only changes the runtime id).
+$activeSessionId.subscribe(() => {
+  if (!$transcriptLightbox.get()?.hosted) {
+    resetTranscriptLightbox()
+  }
+})
 
 export function openTranscriptLightbox(
   src: string,

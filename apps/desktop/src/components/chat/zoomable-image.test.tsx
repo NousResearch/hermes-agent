@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registerFloatingComposer } from '@/app/chat/composer/floating-target'
 import { I18nProvider } from '@/i18n/context'
+import { $activeSessionId } from '@/store/session'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
 import { TranscriptLightboxHost, ZoomableImage } from './zoomable-image'
@@ -702,6 +703,17 @@ describe('ZoomableImage inside a chat', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
       expect(globalThis.document.activeElement).toBe(second)
     })
+  })
+
+  it('stays open when the chat reconnects under a new runtime', async () => {
+    $activeSessionId.set('runtime-1')
+    render(chat('row'))
+    await openLightbox()
+
+    // What resumeSession does when the old runtime is gone: cleared first, then the new one.
+    act(() => $activeSessionId.set(null))
+    act(() => $activeSessionId.set('runtime-2'))
+    expect(screen.queryByRole('dialog')).not.toBeNull()
   })
 
   it('closes the viewer when its chat switches session', async () => {

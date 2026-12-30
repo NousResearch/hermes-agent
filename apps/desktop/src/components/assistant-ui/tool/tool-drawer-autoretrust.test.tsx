@@ -1,5 +1,5 @@
 import type { ThreadMessage } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
@@ -61,9 +61,9 @@ function singleRowMessage(id = 'assistant-drawer-row', status: 'complete' | 'run
   return runningMessage(id, [toolCall('term-row', 'terminal', { command: 'echo hi' }, { exit_code: 0, stdout: 'hi' })], status)
 }
 
-const Harness = ({ message }: { message: ThreadMessage }) => (
+const Harness = ({ message, sessionKey }: { message: ThreadMessage; sessionKey?: string }) => (
   <ThreadRuntime messages={[userMessage(), message]}>
-    <Thread />
+    <Thread sessionKey={sessionKey} />
   </ThreadRuntime>
 )
 
@@ -308,13 +308,14 @@ describe('image viewer opened from a drawer', () => {
   })
 
   it('opens one viewer when two chats show the same image, and closes it with the session', async () => {
-    const first = render(<Harness message={analyzing} />)
-    render(<Harness message={analyzing} />)
+    const first = render(<Harness message={analyzing} sessionKey="chat-1" />)
+    render(<Harness message={analyzing} sessionKey="chat-2" />)
     await openZoomedViewer(first.container)
 
     expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(1)
 
-    act(() => $activeSessionId.set('sess-other'))
+    // The user opens another chat in the first pane: its stored chat changes, not only the runtime id.
+    first.rerender(<Harness message={analyzing} sessionKey="chat-3" />)
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

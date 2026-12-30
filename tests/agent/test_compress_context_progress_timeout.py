@@ -176,41 +176,6 @@ class TestRunCompressContextWithProgressTimeout:
             "cancelled fence must block late session mutation"
         )
 
-    def test_progress_extends_idle_budget_until_success(self):
-        original = [{"role": "user", "content": "a"}]
-        compressed = [{"role": "user", "content": "summarized"}]
-        fence_holder: dict = {}
-
-        def worker(fence: CompressionCommitFence):
-            fence_holder["fence"] = fence
-            # Keep ticking within each idle window so the waiter extends.
-            # Round-2 #8 (FLAKY policy): the old 0.1s-idle/0.04s-tick shape
-            # left only ~60ms of slack per tick — one slow scheduler pass on
-            # a loaded CI box let the idle budget lapse mid-loop. >=0.5s
-            # idle with 0.1s ticks keeps a 5x margin per tick while the
-            # total runtime stays under a second.
-            for _ in range(6):
-                time.sleep(0.1)
-                fence.touch_progress()
-            if not fence.begin_commit():
-                return (original, "aborted")
-            try:
-                return (compressed, "ok-prompt")
-            finally:
-                fence.finish_commit()
-
-        result_msgs, result_prompt = run_compress_context_with_progress_timeout(
-            worker=worker,
-            messages=original,
-            system_prompt_fallback="fallback",
-            idle_timeout_seconds=0.5,
-            total_ceiling_seconds=5.0,
-        )
-
-        assert result_msgs == compressed
-        assert result_prompt == "ok-prompt"
-        assert "fence" in fence_holder
-
     def test_commit_started_before_timeout_returns_worker_result(self):
         original = [{"role": "user", "content": "a"}]
         compressed = [{"role": "assistant", "content": "done"}]

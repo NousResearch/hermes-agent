@@ -327,6 +327,27 @@ def test_stars_the_note_already_had_stay_when_its_credential_is_dropped(store):
     assert store._entries_for("memory") == ["Service uses SSO (***old***)"]
 
 
+@pytest.mark.parametrize("backup,left", [(SECRET, 0), (f"{SECRET}2", 1)])
+@pytest.mark.parametrize("batch", [False, True])
+def test_notes_an_edit_made_equal_count_once_in_the_replay(store, backup, left, batch):
+    for content in (f"Primary DB_PASSWORD={SECRET}", f"Backup DB_PASSWORD={backup}", "Likes tea"):
+        assert store.add("memory", content)["success"]
+    store.load_from_disk()
+    prompt, messages = store.format_for_system_prompt("memory"), []
+    agent = SimpleNamespace(_memory_store=store, _memory_manager=None)
+    patch = {"action": "patch", "old_text": "Backup", "content": "Primary"}
+    remove = {"action": "remove", "old_text": f"Primary DB_PASSWORD={SECRET}"}
+    for arguments in ({"target": "memory", "operations": [patch]} if batch else {"target": "memory", **patch},
+                      {"target": "memory", "operations": [remove]}):
+        reply = _memory(agent, arguments, None)
+        assert json.loads(reply)["success"] and SECRET not in reply
+        messages += [{"tool_calls": [{"id": "1", "function": {"name": "memory", "arguments": json.dumps(arguments)}}]},
+                     {"role": "tool", "tool_call_id": "1", "content": reply}]
+        stage_memory_note(agent, prompt, messages)
+        assert not agent._memory_note
+    assert len(store._entries_for("memory")) == 1 + left and store.format_for_system_prompt("memory") == prompt
+
+
 def _look_alikes(store, tmp_path, count, *others):
     """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
     entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]

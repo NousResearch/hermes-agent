@@ -81,6 +81,9 @@ def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> Non
         if old == new or (op.get("action") == "add" and duplicate and new in entries):
             continue
         _swap(entries, old if old is None or old in entries else prompt_safe_entry(old, result["target"]), new)
+    for copy in map(mask_credentials, result.get("merged_entries") or []):  # now equal on disk, which keeps one
+        if entries.count(copy) > 1:
+            entries.remove(copy)
 
 
 def _known_entries(prompt: str, messages: list[Any]) -> dict[str, list[str]]:

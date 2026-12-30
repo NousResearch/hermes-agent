@@ -2,8 +2,13 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { SettingsOwner } from '@/app/settings/profile-scope'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
-import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
-import { discoverRuntimePlugins, unidentifiedPluginFile, uninstallDiskPlugin } from '@/contrib/runtime-loader'
+import type { PluginRecord } from '@/contrib/plugins-store'
+import {
+  discoverRuntimePlugins,
+  removablePluginGrantId,
+  unidentifiedPluginFile,
+  uninstallDiskPlugin
+} from '@/contrib/runtime-loader'
 import { offerUnclaimedAccess } from '@/contrib/unclaimed-plugin-access'
 import type { Translations } from '@/i18n/types'
 import { isBrowserHostedDesktop } from '@/lib/platform'
@@ -36,7 +41,11 @@ const ownerOnThisMachine = (owner: SettingsOwner | undefined) =>
  *  rescan the root (a concurrent scan would read the pre-copy state), then reload the list. The
  *  halves are refreshed even when the user has since opened another agent's page, because the change
  *  already happened; only the list reload is skipped then, so it cannot paint over the newer page. */
-export async function rescanAll(requestGateway: GatewayRequest, scope: null | string, owner: SettingsOwner | undefined) {
+export async function rescanAll(
+  requestGateway: GatewayRequest,
+  scope: null | string,
+  owner: SettingsOwner | undefined
+) {
   if (ownerOnThisMachine(owner)) {
     await window.hermesDesktop?.reconcileDesktopPlugins?.().catch(() => undefined)
     await discoverRuntimePlugins()
@@ -77,7 +86,7 @@ export async function runAgentPluginUninstall(
   }
 
   // Read while its row is still there: the row can be named after the folder, the grants never are.
-  const grants = desktop ? pluginGrantId(desktop.id) : null
+  const grants = desktop ? removablePluginGrantId(desktop.id) : null
   const unidentified = desktop ? unidentifiedPluginFile(desktop.id) : null
 
   // The row's canonical key names THIS plugin; two installs can share a manifest name.

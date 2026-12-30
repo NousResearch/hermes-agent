@@ -16,8 +16,8 @@ const NOTICE = 'plugin-leftover-access'
 /** The ids with saved access that no installed plugin is known to have, and what each may use. A plugin whose
  *  module was never read is off by default or switched off, so its id has a saved choice if it ever had access. */
 async function findUnclaimedAccess(): Promise<{ access: string[]; certain: boolean; ids: string[] }> {
+  const { certain, ids: used } = await pluginIdsInUse()
   const pages = $previewScriptGrants.get()
-  const { certain, ids: used } = pluginIdsInUse()
   const candidates = new Set([...Object.keys($pluginDecisions.get()), ...Object.keys(pages)])
   const ids: string[] = []
   const access: string[] = []
@@ -39,24 +39,31 @@ async function findUnclaimedAccess(): Promise<{ access: string[]; certain: boole
   return { access, certain, ids }
 }
 
-/** Clear the access of *ids*, except any that an installed plugin has by now. The outcome is a notice of its own:
+/** Clear the access of *ids*, except any that an installed plugin has by now, and none while a plugin folder scan
+ *  does not end: an installed plugin could be missing from it. The outcome is a notice of its own:
  *  the one whose button was clicked is dismissed right after the click. */
 async function clearAccess(ids: string[]): Promise<void> {
   const action = { label: translateNow(`${COPY}.clear`), onClick: () => void clearAccess(ids) }
 
   try {
-    const { ids: used } = pluginIdsInUse()
-    const unclaimed = ids.filter(id => !used.has(id))
+    let cleared = false
 
-    for (const id of unclaimed) {
-      if (!revokePreviewScript(id)) {
+    for (const id of ids) {
+      const { complete, ids: used } = await pluginIdsInUse()
+
+      if (complete && used.has(id)) {
+        continue
+      }
+
+      if (!complete || !revokePreviewScript(id)) {
         throw new Error(translateNow(`${COPY}.clearFailed`))
       }
 
       await window.hermesDesktop?.pluginFiles?.revoke(id)
+      cleared = true
     }
 
-    if (unclaimed.length > 0) {
+    if (cleared) {
       notify({ kind: 'success', message: translateNow(`${COPY}.cleared`) })
     }
   } catch (error) {

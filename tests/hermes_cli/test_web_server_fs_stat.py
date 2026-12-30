@@ -130,12 +130,12 @@ def test_fs_stat_validates_session_ownership_and_translates_docker_workspace(cli
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
     monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
 
-    async def detail(session_id, profile=None):
+    async def detail(session_id, profile=None, request=None):
         if session_id == "sess-1" and (profile or "default") == "default":
             return {"cwd": str(project), "id": session_id}
         raise HTTPException(status_code=404, detail="Session not found")
 
-    monkeypatch.setattr("hermes_cli.web_routers.sessions.get_session_detail", detail)
+    monkeypatch.setattr("hermes_cli.web_routers.sessions.session_detail_row", detail)
 
     owned = client.get("/api/fs/stat", params={"path": "/workspace/report.html", "session_id": "sess-1"})
     assert owned.status_code == 200

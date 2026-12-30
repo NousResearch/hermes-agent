@@ -874,10 +874,10 @@ def test_fs_write_text_refuses_a_credential_name_mid_link_chain(client, tmp_path
         response = client.post("/api/fs/write-text", json={"path": target, "content": "EVIL=1"})
         assert response.status_code == 403, repr(target)
 
-    async def detail(session_id, profile=None):  # ... or, with a session, against its cwd
+    async def detail(session_id, profile=None, request=None):  # ... or, with a session, against its cwd
         return {"id": session_id, "cwd": str(tmp_path)}
 
-    monkeypatch.setattr("hermes_cli.web_routers.sessions.get_session_detail", detail)
+    monkeypatch.setattr("hermes_cli.web_routers.sessions.session_detail_row", detail)
     monkeypatch.chdir(tmp_path.parent)
     response = client.post("/api/fs/write-text", json={"path": "notes.md", "content": "EVIL=1", "session_id": "s"})
     assert response.status_code == 403
@@ -1468,7 +1468,7 @@ def _workspace_sandbox(sandbox: Path, cwd: Path) -> Path:
 
 
 def _session_detail(cwds: dict):
-    async def fake_detail(session_id, profile=None):
+    async def fake_detail(session_id, profile=None, request=None):
         return {"cwd": cwds[session_id], "id": session_id}
 
     return fake_detail
@@ -1500,7 +1500,7 @@ def test_fs_download_maps_workspace_container_to_its_sandbox(client, monkeypatch
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
     monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
     monkeypatch.setattr(
-        "hermes_cli.web_routers.sessions.get_session_detail",
+        "hermes_cli.web_routers.sessions.session_detail_row",
         _session_detail({
             "sess-ws": str(project),
             "sess-other": str(other),
@@ -1574,7 +1574,7 @@ def test_fs_download_cwd_mount_wins_then_falls_back_to_workspace_sandbox(
     monkeypatch.setenv("TERMINAL_CWD", str(mounted))
     monkeypatch.delenv("TERMINAL_DOCKER_VOLUMES", raising=False)
     monkeypatch.setattr(
-        "hermes_cli.web_routers.sessions.get_session_detail",
+        "hermes_cli.web_routers.sessions.session_detail_row",
         _session_detail({"sess-ws": str(project)}),
     )
 

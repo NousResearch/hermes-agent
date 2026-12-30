@@ -81,7 +81,7 @@ def sandboxes(monkeypatch, tmp_path):
 
     lookups = []
 
-    async def detail(session_id, profile=None):
+    async def detail(session_id, profile=None, request=None):
         # The real lookup reads only the requested profile's state.db.
         lookups.append(session_id)
         row = rows.get(session_id)
@@ -89,7 +89,7 @@ def sandboxes(monkeypatch, tmp_path):
             raise HTTPException(status_code=404, detail="Session not found")
         return {"cwd": row[1], "id": session_id}
 
-    monkeypatch.setattr("hermes_cli.web_routers.sessions.get_session_detail", detail)
+    monkeypatch.setattr("hermes_cli.web_routers.sessions.session_detail_row", detail)
     return {"own": own, "foreign": foreign, "shared": shared, "outside": outside, "lookups": lookups}
 
 

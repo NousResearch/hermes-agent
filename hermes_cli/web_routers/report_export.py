@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.web_deps import late
@@ -106,9 +106,11 @@ def _availability(formats: list[str], preflight: dict) -> dict:
 
 
 @router.get("/api/fs/export-report/preflight")
-async def export_report_preflight(path: str, profile: Optional[str] = None, session_id: Optional[str] = None):
+async def export_report_preflight(
+    path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
+):
     formats = list(FORMATS)
-    await _fs_owned_session(session_id, profile)
+    await _fs_owned_session(request, session_id, profile)
     if await asyncio.to_thread(_remote_fs_backend, path, profile) is not None:
         return {"formats": {f: {"available": False, "reason": _REMOTE_WORKSPACE} for f in formats}}
     with _config_profile_scope(profile):
@@ -133,17 +135,17 @@ async def _delivery_folder(source, names, session, session_id, profile):
 
 
 @router.post("/api/fs/export-report")
-async def export_report(payload: ReportExportBody, profile: Optional[str] = None):
+async def export_report(payload: ReportExportBody, request: Request, profile: Optional[str] = None):
     formats = _formats(payload.formats)
     if len(payload.content.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Content too large")
-    session = await _fs_owned_session(payload.session_id, profile)
+    session = await _fs_owned_session(request, payload.session_id, profile)
     if await asyncio.to_thread(_remote_fs_backend, payload.path, profile) is not None:
         raise HTTPException(status_code=409, detail=_REMOTE_WORKSPACE)
     # Resolve like the spot editor's save: the session's own copy only, so a missing one can never
     # redirect the export into another workspace's folder.
     source = await _fs_download_path(
-        payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
+        request, payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
     )
     if not source.parent.is_dir():
         raise HTTPException(status_code=400, detail="Parent directory does not exist")

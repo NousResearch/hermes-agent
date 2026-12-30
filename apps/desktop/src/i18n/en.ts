@@ -4830,6 +4830,9 @@ export const en: Translations = {
     diskChangedTitle: 'File changed on disk',
     diskChangedBody:
       'This file changed since you opened it. Overwrite it with your version, or discard your edits and reload?',
+    diskChangedKeepBoth:
+      'Hermes or another program changed this file while you were editing. Your changes are in different places, so both can be kept.',
+    keepBoth: 'Keep both',
     overwrite: 'Overwrite',
     discardReload: 'Discard & reload',
     console: {

@@ -4738,6 +4738,8 @@ export const zhOverrides = {
     saveScopeChanged: '请切换回原来的连接和配置文件以保存此草稿。',
     diskChangedTitle: '文件已在磁盘上更改',
     diskChangedBody: '此文件自打开以来已更改。用你的版本覆盖，还是放弃你的编辑并重新加载？',
+    diskChangedKeepBoth: '你编辑时，Hermes 或其他程序更改了此文件。双方改动的位置不同，因此可以都保留。',
+    keepBoth: '两者都保留',
     overwrite: '覆盖',
     discardReload: '放弃并重新加载',
     console: {

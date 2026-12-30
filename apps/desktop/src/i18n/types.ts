@@ -4190,6 +4190,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     saveScopeChanged: string
     diskChangedTitle: string
     diskChangedBody: string
+    diskChangedKeepBoth: string
+    keepBoth: string
     overwrite: string
     discardReload: string
     console: {

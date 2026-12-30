@@ -96,6 +96,8 @@ export const zhHantArtifacts = {
     saveScopeChanged: '請切換回原本的連線和設定檔以儲存此草稿。',
     diskChangedTitle: '檔案已在磁碟上變更',
     diskChangedBody: '此檔案自開啟以來已變更。用你的版本覆寫，還是放棄你的編輯並重新載入？',
+    diskChangedKeepBoth: '你編輯時，Hermes 或其他程式變更了此檔案。雙方變更的位置不同，因此可以都保留。',
+    keepBoth: '兩者都保留',
     overwrite: '覆寫',
     discardReload: '放棄並重新載入',
     console: {

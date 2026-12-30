@@ -145,6 +145,18 @@ def test_a_key_with_an_escaped_key_inside_it_keeps_one_mask_to_its_end():
         assert "Tail" not in redact_terminal_output(text, "cat out.txt") + redact_code_output(text)
 
 
+@pytest.mark.parametrize("sep", ["\n", "\t", "\x1b[0m "])
+@pytest.mark.parametrize("left", ["%22", r"\n", r"\u0022"])
+def test_a_control_char_elsewhere_does_not_cut_a_key_after_an_escape(left, sep):
+    """A control character anywhere starts the pass for split keys, which runs first: it must not mask only the key
+    inside the cookie."""
+    cookie = XOXD + "/fc-" + "Qw1Er2Ty3Ui4Op5As6Df" + "%2B" + "PrivateTail0123456789"
+    for text, want in ((left + cookie + sep + "next line", left + "xoxd-a...6789" + sep + "next line"),
+                       ("first line" + sep + left + cookie, "first line" + sep + left + "xoxd-a...6789")):
+        assert redact_sensitive_text(text, force=True) == want
+        assert "Tail" not in redact_terminal_output(text, "cat out.txt") + redact_code_output(text)
+
+
 @pytest.mark.parametrize("keys", [("glpat-AbCd-EfGh-IjKl-MnOpQ",), ("glpat-AbCd-EfGh-IjKl-MnOpQ", KEY), (KEY, HF, "glpat-AbCd-EfGh-IjKl-MnOpQ")])
 def test_keys_inside_a_word_like_match_after_a_backslash_escape_are_masked(keys):
     """``xoxd-learn-foo`` after backslash + letter is kept as a word, but its match runs on through ``%22<key>``."""

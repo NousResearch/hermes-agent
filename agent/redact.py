@@ -1507,6 +1507,10 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
                                     keep_phone_numbers=keep_phone_numbers)
 
 
+def _key_spans_after_escapes(text: str) -> list:
+    return key_spans_after_escapes(text, _PREFIX_SUB_RE, _is_opaque_prefixed_token)
+
+
 @as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
@@ -1530,8 +1534,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         # runs by first matching on a control-stripped copy, then re-masking the corresponding span in the
         # original (the stripped copy and the original are aligned 1:1 for non-control chars).
         text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
-                                         may_match=_may_start_prefixed_token)
-        escaped = key_spans_after_escapes(text, _PREFIX_SUB_RE, _is_opaque_prefixed_token)  # ``%22ghp_…``
+                                         may_match=_may_start_prefixed_token, more_spans=_key_spans_after_escapes)
+        escaped = _key_spans_after_escapes(text)  # ``%22ghp_…``; again, the pass above may have moved the offsets
         if escaped or _may_start_prefixed_token(text):
             text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier, escaped)
 

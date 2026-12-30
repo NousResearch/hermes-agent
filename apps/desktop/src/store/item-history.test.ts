@@ -24,6 +24,7 @@ function gateway(count: number, { keepsItems = true } = {}) {
   const reads: string[] = []
   const broken = new Set<string>()
   const holds = new Map<string, { promise: Promise<void>; release: () => void; started: boolean }>()
+  const pageHolds = new Map<number, { promise: Promise<void>; release: () => void; started: boolean }>()
   const state = { asked: 0, listFails: false, lists: 0 }
 
   const items = (id: string, request: { body?: unknown; method?: string }) => {
@@ -53,6 +54,13 @@ function gateway(count: number, { keepsItems = true } = {}) {
     if (url.pathname === '/api/profiles/sessions') {
       const offset = Number(url.searchParams.get('offset'))
       state.lists += 1
+
+      const gate = pageHolds.get(offset)
+
+      if (gate) {
+        gate.started = true
+        await gate.promise
+      }
 
       if (state.listFails && offset > 0) {
         throw new Error('offline')
@@ -111,7 +119,15 @@ function gateway(count: number, { keepsItems = true } = {}) {
     return gate
   }
 
-  return { broken, chats, hold, holds, kept, reads, state }
+  const holdPage = (page: number) => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const gate = { promise, release: resolve, started: false }
+    pageHolds.set(page * 30, gate)
+
+    return gate
+  }
+
+  return { broken, chats, hold, holdPage, holds, kept, reads, state }
 }
 
 /** Another browser: nothing in memory or storage. */
@@ -361,4 +377,34 @@ it('does not skip a chat a deletion shifted back onto the boundary page', async 
   await loadOlderItems()
 
   expect(files(Object.values(history()!.chats))).toContain('/work/c90-v1.md')
+})
+
+it('drops a deleted chat even when another chat keeps the count the same', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  await loadOlderItems()
+  expect(files(Object.values(history()!.chats))).toContain('/work/c35-v1.md')
+
+  // Deleted on another client while a new chat took its place: the total never moved.
+  served.chats.splice(served.chats.findIndex(chat => chat.id === 'c35'), 1)
+  served.chats.unshift({ id: 'c200', revision: 1 })
+  await refreshAllItems()
+
+  expect(files(Object.values(history()!.chats))).not.toContain('/work/c35-v1.md')
+})
+
+it('settles when the connection moves while a page is in flight', async () => {
+  const served = gateway(40)
+
+  await refreshAllItems()
+  const gate = served.holdPage(1)
+  const loading = loadOlderItems()
+
+  await vi.waitFor(() => expect(gate.started).toBe(true))
+  forgetItemHistoryOwner('local')
+  gate.release()
+  await loading
+
+  expect($itemHistory.get().local).toBeUndefined()
 })

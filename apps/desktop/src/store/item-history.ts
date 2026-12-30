@@ -86,10 +86,6 @@ const rowsOf = (owner: string): Map<string, SessionInfo> => {
   return rows
 }
 
-/** The total the list last answered with, by owner: only a list that shrank means a chat was deleted (a resume or
- *  new chats only move chats to other pages). */
-const lastTotals = new Map<string, number>()
-
 const historyOf = (owner: string) => $itemHistory.get()[owner] ?? EMPTY_HISTORY
 
 function patch(owner: string, change: Partial<ItemHistory>): void {
@@ -103,7 +99,6 @@ const ownerGenerations = new Map<string, number>()
 function forgetOwner(owner: string): void {
   ownerGenerations.set(owner, (ownerGenerations.get(owner) ?? 0) + 1)
   listedRows.delete(owner)
-  lastTotals.delete(owner)
   running.delete(owner)
   const { [owner]: _forgotten, ...rest } = $itemHistory.get()
 
@@ -117,7 +112,7 @@ export function forgetItemHistoryOwner(connectionId: string): void {
 
 /** A soft gateway switch retires every connection's history, whatever id the next gateway reuses. */
 export function clearItemHistory(): void {
-  const owners = new Set([...Object.keys($itemHistory.get()), ...listedRows.keys(), ...lastTotals.keys(), ...running.keys()])
+  const owners = new Set([...Object.keys($itemHistory.get()), ...listedRows.keys(), ...running.keys()])
 
   for (const owner of owners) {
     forgetOwner(owner)
@@ -161,6 +156,8 @@ interface OlderRows {
   rows: Map<string, SessionInfo>
   /** The live keys of every page this refresh checked: a saved chat missing from it was deleted. */
   live: Set<string>
+  /** The oldest ``last_active`` (seconds) on the last checked page; chats newer than it cannot sit beyond it. */
+  tail: number
   /** Every chat the list counted. */
   total: number
 }
@@ -178,7 +175,7 @@ async function listOlder(
   generation: number
 ): Promise<OlderRows> {
   const rows = rowsOf(owner)
-  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, rows, live: new Set(), total: 0 }
+  const found: OlderRows = { complete: false, failed: new Set(), last: pages.at(-1) ?? 0, rows, live: new Set(), tail: Infinity, total: 0 }
   const held = { ...historyOf(owner).chats, ...ownerIndex(owner).snapshot.chats }
   const current = () => (ownerGenerations.get(owner) ?? 0) === generation
   let added = false
@@ -217,34 +214,38 @@ async function listOlder(
     failedProfiles(list.errors).forEach(profile => found.failed.add(profile))
     found.complete = offset + INDEXED_CHAT_WINDOW >= total
     found.last = page
+    found.tail = list.sessions.reduce((oldest, row) => Math.min(oldest, row.last_active ?? Infinity), Infinity)
     found.total = total
   }
 
   for (const page of pages) {
-    if (found.complete) {
+    if (found.complete || !current()) {
       break
     }
 
     await ask(page)
   }
 
-  while (further && !found.complete && !added) {
+  while (further && !found.complete && !added && current()) {
     await ask(found.last + 1)
   }
 
-  const previousTotal = lastTotals.get(owner)
-
   if (!found.failed.size && current()) {
-    // Only a shrunken list proves a deletion: a resume or a burst moves chats to pages this sweep did not read.
-    if (sweep && previousTotal !== undefined && found.total < previousTotal) {
-      for (const key of rows.keys()) {
-        if (!found.live.has(key)) {
+    if (sweep) {
+      // Chats are newest first: a saved chat missing from recent plus every checked page is gone if it is newer than
+      // the last checked page's tail (no unchecked page can hold it) or the sweep reached the very end.
+      const seen = new Set([...found.live, ...Object.keys(ownerIndex(owner).snapshot.chats)])
+      const tailMs = found.tail * 1000
+
+      for (const [key, row] of rows) {
+        const saved = historyOf(owner).chats[key]
+        const lastActive = saved?.lastActive ?? (row.last_active ?? 0) * 1000
+
+        if (!seen.has(key) && (found.complete || lastActive > tailMs)) {
           rows.delete(key)
         }
       }
     }
-
-    lastTotals.set(owner, found.total)
   }
 
   return found
@@ -464,7 +465,6 @@ export async function refreshAllItems(): Promise<void> {
 export function _resetItemHistoryForTests(): void {
   running.clear()
   listedRows.clear()
-  lastTotals.clear()
   ownerGenerations.clear()
   $itemHistory.set({})
 }

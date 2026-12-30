@@ -13,6 +13,7 @@ import { freshDraftScope, rotateFreshDraftKey, stashSessionDraft, takeSessionDra
 import * as gateway from '@/store/gateway'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles, resolveNewChatOwnerRoute } from '@/store/profile'
+import { $routeRequest } from '@/store/recovery-requests'
 import { deferred } from '@/test/deferred'
 
 import type { CapabilityScope } from '../scope-selector'
@@ -273,9 +274,10 @@ it('says once that an installed agent was removed, until the reason changes', as
   await waitFor(() => expect($notifications.get()).toHaveLength(1))
   const [notice] = $notifications.get()
   expect(notice).toMatchObject({ title: 'Notes was removed from Agents Marketplace', message: 'Security problem' })
-  expect(notice.meta).toBe(
-    'Its routines were paused and its shipped skills were disabled. You can still chat, and you can turn a routine back on.'
-  )
+  expect(notice.meta).toBe('Its routines were paused and its shipped skills are off. Its chats and settings are kept.')
+  expect(notice.action?.label).toBe('Agent settings')
+  notice.action?.onClick()
+  expect($routeRequest.get()?.path).toBe(`/settings?agentProfile=${recipe.name}&connection=local`)
   dismissNotification(notice.id)
   first.unmount()
   queryClient.clear()

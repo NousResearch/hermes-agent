@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { errorPageText } from '@/lib/error-page-text'
-import { Check, MessageSquareText, Plus } from '@/lib/icons'
+import { AlertTriangle, Check, Info, MessageSquareText, Plus } from '@/lib/icons'
 
 import { useMarketCopy } from './market-copy'
 import type { useMarketAgents } from './use-market-agents'
@@ -12,17 +12,20 @@ import type { useMarketAgents } from './use-market-agents'
 interface AgentCardActionsProps {
   title: string
   copies: readonly string[]
+  /** The catalog removed every copy's agent: its sheet says why, and Market offers no chat. */
+  removed: boolean
   market: Pick<ReturnType<typeof useMarketAgents>, 'chat' | 'loading' | 'error'>
   onOpen: () => void
 }
 
-export function AgentCardActions({ title, copies, market, onOpen }: AgentCardActionsProps) {
+export function AgentCardActions({ title, copies, removed, market, onOpen }: AgentCardActionsProps) {
   const { t } = useI18n()
   const copy = useMarketCopy()
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState<string>()
-  const direct = copies.length === 1
-  const label = direct ? copy.chat : copies.length ? t.common.choose : copy.add
+  const direct = copies.length === 1 && !removed
+  const label = removed ? t.notifications.details : direct ? copy.chat : copies.length ? t.common.choose : copy.add
+  const Icon = removed ? Info : copies.length ? MessageSquareText : Plus
 
   async function startChat() {
     setOpening(true)
@@ -38,11 +41,18 @@ export function AgentCardActions({ title, copies, market, onOpen }: AgentCardAct
 
   return (
     <span className="inline-flex max-w-full flex-wrap items-center justify-end gap-1.5">
-      {copies.length > 0 && (
-        <Badge size="xs" variant="success">
-          <Check aria-hidden />
-          {t.catalog.added}
+      {removed ? (
+        <Badge size="xs" variant="destructive">
+          <AlertTriangle aria-hidden />
+          {copy.recalledBadge}
         </Badge>
+      ) : (
+        copies.length > 0 && (
+          <Badge size="xs" variant="success">
+            <Check aria-hidden />
+            {t.catalog.added}
+          </Badge>
+        )
       )}
       <Button
         aria-haspopup={direct ? undefined : 'dialog'}
@@ -54,7 +64,7 @@ export function AgentCardActions({ title, copies, market, onOpen }: AgentCardAct
         size="xs"
         variant="outline"
       >
-        {copies.length ? <MessageSquareText aria-hidden /> : <Plus aria-hidden />}
+        <Icon aria-hidden />
         {label}
       </Button>
       {direct && (

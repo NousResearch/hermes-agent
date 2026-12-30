@@ -103,9 +103,9 @@ const en = {
   recalledSkills: 'Its shipped skills were disabled.',
   recalledRoutines: 'Its routines were paused and its shipped skills were disabled.',
   recalled: (name: string) => `${name} was removed from Agents Marketplace`,
-  recalledPaused:
-    'Its routines were paused and its shipped skills were disabled. You can still chat, and you can turn a routine back on.',
-  recalledChat: 'Its shipped skills were disabled. You can still chat.'
+  recalledPaused: 'Its routines were paused and its shipped skills are off. Its chats and settings are kept.',
+  recalledKept: 'Its shipped skills are off. Its chats and settings are kept.',
+  recalledBadge: 'Removed'
 }
 
 export type MarketCopy = typeof en
@@ -219,8 +219,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledRoutines: 'Ses routines ont été mises en pause et ses compétences incluses ont été désactivées.',
     recalled: name => `${name} a été retiré du Marché des agents`,
     recalledPaused:
-      'Ses routines ont été mises en pause et ses compétences incluses ont été désactivées. Vous pouvez toujours discuter et réactiver une routine.',
-    recalledChat: 'Ses compétences incluses ont été désactivées. Vous pouvez toujours discuter.'
+      'Ses routines ont été mises en pause et ses compétences incluses sont désactivées. Ses chats et ses réglages sont conservés.',
+    recalledKept: 'Ses compétences incluses sont désactivées. Ses chats et ses réglages sont conservés.',
+    recalledBadge: 'Retiré'
   },
   de: {
     all: 'Alle Agenten',
@@ -330,8 +331,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledRoutines: 'Die Routinen wurden pausiert und die mitgelieferten Skills wurden deaktiviert.',
     recalled: name => `${name} wurde aus dem Agenten-Marktplatz entfernt`,
     recalledPaused:
-      'Die Routinen wurden pausiert und die mitgelieferten Skills wurden deaktiviert. Du kannst weiter chatten und eine Routine wieder einschalten.',
-    recalledChat: 'Die mitgelieferten Skills wurden deaktiviert. Du kannst weiter chatten.'
+      'Die Routinen wurden pausiert und die mitgelieferten Skills sind aus. Chats und Einstellungen bleiben erhalten.',
+    recalledKept: 'Die mitgelieferten Skills sind aus. Chats und Einstellungen bleiben erhalten.',
+    recalledBadge: 'Entfernt'
   },
   es: {
     all: 'Todos los agentes',
@@ -437,8 +439,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledRoutines: 'Sus rutinas se pausaron y sus habilidades incluidas se desactivaron.',
     recalled: name => `${name} se retiró del Mercado de agentes`,
     recalledPaused:
-      'Sus rutinas se pausaron y sus habilidades incluidas se desactivaron. Puedes seguir chateando y volver a activar una rutina.',
-    recalledChat: 'Sus habilidades incluidas se desactivaron. Puedes seguir chateando.'
+      'Sus rutinas se pausaron y sus habilidades incluidas están desactivadas. Se conservan sus chats y ajustes.',
+    recalledKept: 'Sus habilidades incluidas están desactivadas. Se conservan sus chats y ajustes.',
+    recalledBadge: 'Retirado'
   },
   ja: {
     all: 'すべてのエージェント',
@@ -544,9 +547,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledSkills: '同梱のスキルは無効になりました。',
     recalledRoutines: 'ルーティンは一時停止され、同梱のスキルは無効になりました。',
     recalled: name => `${name} はエージェントマーケットプレイスから削除されました`,
-    recalledPaused:
-      'ルーティンは一時停止され、同梱のスキルは無効になりました。チャットは引き続き利用でき、ルーティンを再び有効にすることもできます。',
-    recalledChat: '同梱のスキルは無効になりました。チャットは引き続き利用できます。'
+    recalledPaused: 'ルーティンは一時停止され、同梱のスキルは無効です。チャットと設定は残ります。',
+    recalledKept: '同梱のスキルは無効です。チャットと設定は残ります。',
+    recalledBadge: '削除済み'
   },
   zh: {
     all: '全部智能体',
@@ -649,8 +652,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledSkills: '它自带的技能已停用。',
     recalledRoutines: '它的例行任务已暂停，自带的技能已停用。',
     recalled: name => `${name} 已从智能体市场移除`,
-    recalledPaused: '它的例行任务已暂停，自带的技能已停用。你仍可聊天，也可以重新开启例行任务。',
-    recalledChat: '它自带的技能已停用。你仍可聊天。'
+    recalledPaused: '它的例行任务已暂停，自带的技能已停用。聊天和设置会保留。',
+    recalledKept: '它自带的技能已停用。聊天和设置会保留。',
+    recalledBadge: '已移除'
   },
   'zh-hant': {
     all: '所有智慧體',
@@ -753,8 +757,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledSkills: '它內建的技能已停用。',
     recalledRoutines: '它的例行工作已暫停，內建的技能已停用。',
     recalled: name => `${name} 已從智慧代理市集移除`,
-    recalledPaused: '它的例行工作已暫停，內建的技能已停用。你仍可聊天，也可以重新開啟例行工作。',
-    recalledChat: '它內建的技能已停用。你仍可聊天。'
+    recalledPaused: '它的例行工作已暫停，內建的技能已停用。聊天和設定會保留。',
+    recalledKept: '它內建的技能已停用。聊天和設定會保留。',
+    recalledBadge: '已移除'
   },
   ru: {
     all: 'Все агенты',
@@ -860,9 +865,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledSkills: 'Его встроенные навыки отключены.',
     recalledRoutines: 'Его рутины приостановлены, а встроенные навыки отключены.',
     recalled: name => `${name} удалён из Маркетплейса агентов`,
-    recalledPaused:
-      'Его рутины приостановлены, а встроенные навыки отключены. Вы по-прежнему можете общаться и снова включить рутину.',
-    recalledChat: 'Его встроенные навыки отключены. Вы по-прежнему можете общаться.'
+    recalledPaused: 'Его рутины приостановлены, а встроенные навыки отключены. Чаты и настройки сохранены.',
+    recalledKept: 'Его встроенные навыки отключены. Чаты и настройки сохранены.',
+    recalledBadge: 'Удалён'
   },
   ar: {
     all: 'كل الوكلاء',
@@ -965,8 +970,9 @@ const COPY: Record<BundledLocale, MarketCopy> = {
     recalledSkills: 'عُطّلت مهاراته المضمّنة.',
     recalledRoutines: 'أُوقفت روتيناته مؤقتًا وعُطّلت مهاراته المضمّنة.',
     recalled: name => `أُزيل ${name} من سوق الوكلاء`,
-    recalledPaused: 'أُوقفت روتيناته مؤقتًا وعُطّلت مهاراته المضمّنة. لا يزال بإمكانك المحادثة وإعادة تفعيل أي روتين.',
-    recalledChat: 'عُطّلت مهاراته المضمّنة. لا يزال بإمكانك المحادثة.'
+    recalledPaused: 'أُوقفت روتيناته مؤقتًا ومهاراته المضمّنة معطّلة. محادثاته وإعداداته محفوظة.',
+    recalledKept: 'مهاراته المضمّنة معطّلة. محادثاته وإعداداته محفوظة.',
+    recalledBadge: 'أُزيل'
   }
 }
 

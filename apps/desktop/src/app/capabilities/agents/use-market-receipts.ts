@@ -4,13 +4,14 @@ import { useEffect } from 'react'
 
 import { $apiRequestScope, reachesOtherMachine } from '@/api/client'
 import { type CatalogProfile, getCatalogProfiles } from '@/api/profiles'
-import { agentMachine } from '@/app/agent-settings/landing'
+import { agentMachine, agentPageHref } from '@/app/agent-settings/landing'
 import { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { readKey, writeKey } from '@/lib/storage'
 import { hydrateAgentStarters, startersWriteRevision } from '@/store/agent-starters'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $notifications, notify } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 import { $connection } from '@/store/session'
 
 import type { CapabilityCount } from '../capability-counts'
@@ -100,6 +101,8 @@ export function useMarketReceipts(scope: CapabilityScope, enabled = true) {
 /** Say it once per removed copy: dismissing the notice settles it until the reason changes. */
 function useRecallNotices(connectionId: string | null, installed: readonly CatalogProfile[] | undefined) {
   const copy = useMarketCopy()
+  const { t } = useI18n()
+  const settings = t.settings.pluginPages.agentSettings
   useEffect(() => {
     for (const { name, display_name, recalled, recalled_paused } of installed ?? []) {
       const id = `market-recall:${JSON.stringify([connectionId, name])}`
@@ -110,13 +113,17 @@ function useRecallNotices(connectionId: string | null, installed: readonly Catal
           kind: 'warning',
           title: copy.recalled(display_name || name),
           message: recalled,
-          meta: recalled_paused ? copy.recalledPaused : copy.recalledChat,
+          meta: recalled_paused ? copy.recalledPaused : copy.recalledKept,
+          action: {
+            label: settings,
+            onClick: () => requestRoute(agentPageHref({ connectionId, profile: name }))
+          },
           persistent: true,
           onDismiss: () => writeKey(key, recalled)
         })
       }
     }
-  }, [connectionId, copy, installed])
+  }, [connectionId, copy, installed, settings])
 }
 
 export function useMarketAgentCount(scope: CapabilityScope, enabled: boolean): CapabilityCount {

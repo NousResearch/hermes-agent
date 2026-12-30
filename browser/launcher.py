@@ -692,8 +692,8 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
                   extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
                   ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
     if env is None:
-        from browser.session import build_browser_env
-        env = build_browser_env()
+        from browser.process_env import browser_process_env
+        env = browser_process_env()
     try:
         _prepare_dir(udd, ephemeral)
     except OSError as exc:

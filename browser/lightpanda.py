@@ -137,8 +137,8 @@ def _binary_supports_http_cache(binary: str) -> bool:
 
 
 def _browser_env() -> dict:
-    from browser.session import build_browser_env
-    return build_browser_env()
+    from browser.process_env import browser_process_env
+    return browser_process_env()
 
 
 def _cdp_ready(url: str, timeout: float = 0.2) -> bool:

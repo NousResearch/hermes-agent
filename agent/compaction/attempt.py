@@ -139,15 +139,18 @@ def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
 
 
 def _compact_fallback_turn(value: Any) -> str:
-    """One-line, redacted, length-capped rendering of a turn's content for the static fallback."""
-    from agent.compaction.stubs import elide
+    """One-line, redacted, length-capped rendering of a turn's content for the static fallback. External text keeps
+    its untrusted-data block, on lines of its own and outside the cap."""
+    from agent.compaction.stubs import elide, shorten_inside_block
     from session_rules.turns import _content_text_for_contains
 
-    text = _redact_compaction_text(_content_text_for_contains(value))
-    text = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b", "[REDACTED]", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = elide(text, _FALLBACK_TURN_MAX_CHARS)
-    return re.sub(r"\bgh[pousr]_[A-Za-z0-9_.-]+", "[REDACTED]", text)
+    def one_line(text: str) -> str:
+        text = re.sub(r"\bgh[pousr]_[A-Za-z0-9_]{8,}\b", "[REDACTED]", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        text = elide(text, _FALLBACK_TURN_MAX_CHARS)
+        return re.sub(r"\bgh[pousr]_[A-Za-z0-9_.-]+", "[REDACTED]", text)
+
+    return shorten_inside_block(_redact_compaction_text(_content_text_for_contains(value)), one_line)
 
 
 def _bullets(items: list[str], limit: int = 8) -> str:

@@ -8,7 +8,7 @@ import threading
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
-from agent.compaction.stubs import _unwrapped
+from agent.compaction.stubs import _unwrapped, without_block
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
@@ -59,7 +59,7 @@ def _extract_output_tail(result: dict[str, Any], *, max_entries: int = 12, max_c
     """Last N tool-call results ``{tool, preview, is_error}`` from a child's conversation (the overlay's "Output"
     section), chronological order. Content blocks are flattened first so a block-wrapped "Error: ..." is still
     flagged; line structure is preserved (capped at ``max_chars``) so the overlay shows real output rather than a
-    whitespace-collapsed blob."""
+    whitespace-collapsed blob. Only a person reads it, so the block that marks external text for the model is left out."""
     messages = result.get("messages") if isinstance(result, dict) else None
     if not isinstance(messages, list):
         return []
@@ -77,7 +77,7 @@ def _extract_output_tail(result: dict[str, Any], *, max_entries: int = 12, max_c
         # Live progress (subagent.complete overlay): honours security.redact_secrets=false.
         content = redact_child_text(_stringify_tool_content(msg.get("content") or ""), force=False)
         tool_name = name_by_call_id.get(msg.get("tool_call_id") or "", "tool")
-        tail.append({"tool": tool_name, "preview": content[:max_chars], "is_error": _looks_like_error_output(content)})
+        tail.append({"tool": tool_name, "preview": without_block(content)[:max_chars], "is_error": _looks_like_error_output(content)})
     tail.reverse()
     return tail
 

@@ -950,7 +950,8 @@ class _Pageable(NamedTuple):
     trail: str = ""
     command_output: bool = False
     preview_lead: str = ""
-    block_end: str = ""  # closes an untrusted-data block the lead opens; a cut preview needs it again
+    block_start: str = ""  # opens an untrusted-data block, at the start of the lead; not counted against a preview's size
+    block_end: str = ""  # closes that block; a cut preview needs it again
 
     @property
     def content(self) -> str:
@@ -1056,7 +1057,7 @@ def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     if isinstance(content, str) and (block := _UNTRUSTED_BLOCK_RE.match(content)):
         page = _pageable_text(block[1], archive_width=archive_width)
         return page._replace(lead=content[:block.start(1)] + page.lead, trail=page.trail + content[block.end(1):],
-                             block_end=content[block.end(1):block.end()])
+                             block_start=content[:block.start(1)], block_end=content[block.end(1):block.end()])
     try:
         payload = json.loads(content)
     except (TypeError, ValueError, RecursionError):
@@ -1336,8 +1337,11 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     page = _pageable_text(content)
     persisted_content = page.content
     filename = _content_named(_safe_result_filename(tool_use_id), persisted_content)
-    preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        page.preview_lead + persisted_content, max_chars=config.preview_size)
+    shown = page.preview_lead + persisted_content[len(page.block_start):].removesuffix(page.block_end)
+    preview, has_more = (_head_tail_preview(page, config.preview_size + len(page.block_start))
+                         or generate_preview(shown, max_chars=config.preview_size))
+    if not preview.startswith(page.block_start):
+        preview = page.block_start + preview
     if page.block_end not in preview:
         preview += page.block_end
 

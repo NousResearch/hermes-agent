@@ -70,6 +70,7 @@ from agent.compaction.stubs import (
     _extract_pruned_skill_names,
     elide,
     fallback_tool_action,
+    shorten_inside_block,
     shortened_result,
     tool_calls_by_result_index,
     unfinished_outcome,
@@ -160,6 +161,10 @@ def label_records_before_summary(turns: Sequence[dict[str, Any]], records: Seque
 def summary_output_cap(summary_budget_tokens: int) -> int:
     """Hard character cap on a model-written summary body asked for *summary_budget_tokens* tokens."""
     return max(_FALLBACK_SUMMARY_MAX_CHARS, _SUMMARY_OUTPUT_BUDGET_MULTIPLE * CHARS_PER_TOKEN * max(0, summary_budget_tokens))
+
+
+def _start_and_end(text: str) -> str:
+    return text if len(text) <= 600 else text[:420].rstrip() + " ... " + text[-160:].lstrip()
 
 
 def carried_task(previous_summary: Optional[str]) -> str:
@@ -928,8 +933,7 @@ class SummaryGenerationMixin:
             if turn_text.strip():
                 last_dropped_turns.append((f"{OLD_QUOTE_LABEL} " if is_before_summary(msg) else "") + f"{turn_label}: {turn_text.strip()}")
                 del last_dropped_turns[:-8]
-            if len(text) > 600:
-                text = text[:420].rstrip() + " ... " + text[-160:].lstrip()
+            text = shorten_inside_block(text, _start_and_end)
             if role == "user" and text and not synthetic_user and not is_before_summary(msg):
                 user_asks.append(text)
             elif role == "assistant":
@@ -942,7 +946,7 @@ class SummaryGenerationMixin:
                 tool_args = _redact_compaction_text(raw_tool_args)
                 tool_actions.append(fallback_tool_action(tool_name, tool_args, msg, text))
                 if re.search(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", text, re.IGNORECASE):
-                    blockers.append(text[:500])
+                    blockers.append(shorten_inside_block(text, lambda body: body[:500]))
         return {
             "user_asks": user_asks,
             "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],

@@ -318,7 +318,7 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
             return None
         except StaleLauncherAction:
             # Principal, enabled state, and repaired spec all verified; only the registered task's
-            # embedded pythonw.exe still names a dead or packaged predecessor. Keep ensure
+            # embedded pythonw.exe is a predecessor of the spec's. Keep ensure
             # non-destructive (gateway-internals.md): fall back to unmanaged startup until
             # `hermes gateway start`, `hermes update`, or `hermes gateway install` replaces the task.
             return None

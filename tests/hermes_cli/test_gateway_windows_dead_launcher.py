@@ -25,6 +25,7 @@ def _payload(root, version):
     python = root / f"NousResearchInc.HermesAgent_{version}_x64__pub" / "agent-payload" / "python" / "python.exe"
     python.parent.mkdir(parents=True)
     python.write_bytes(b"")
+    python.with_name("pythonw.exe").write_bytes(b"")
     return python
 
 
@@ -99,16 +100,30 @@ def test_ensure_rerenders_the_task_launcher_and_falls_back_on_stale_frozen_xml(s
     assert found is not None and found.start_argv[-1] == store_update.name
 
 
-def test_ensure_still_refuses_live_unrelated_pythonw_in_task_xml(store_update, monkeypatch, tmp_path):
-    evil = tmp_path / "evil" / "pythonw.exe"
-    evil.parent.mkdir(parents=True)
-    evil.write_bytes(b"")
+@pytest.mark.parametrize("registered", ["earlier", "missing", "unrelated"])
+def test_ensure_never_runs_a_task_whose_pythonw_is_not_the_specs(store_update, monkeypatch, tmp_path, registered):
+    """An update refreshes the spec before Windows may refuse to replace an elevated task. The task then
+    pairs an earlier pythonw.exe that still exists with the new spec: ensure starts the gateway itself
+    instead of refusing this home, and never runs whatever pythonw.exe the task names."""
+    task_python = tmp_path / registered / "pythonw.exe"
+    task_python.parent.mkdir(parents=True)
+    if registered != "missing":
+        task_python.write_bytes(b"")
     old_pyw = gateway_windows.gui_python_for(str(store_update.old))
-    store_update.frozen_xml = store_update.frozen_xml.replace(old_pyw, str(evil))
-    _fake_schtasks(monkeypatch, task=store_update, use_frozen=True, allow_reregister=True)
+    store_update.frozen_xml = store_update.frozen_xml.replace(old_pyw, str(task_python))
+    xml_box = _fake_schtasks(monkeypatch, task=store_update, use_frozen=True, allow_reregister=False)
 
-    with pytest.raises(service.RuntimeStartError, match="service_identity_unverified"):
-        service._windows(store_update.home, time.monotonic() + 5)
+    assert service._windows(store_update.home, time.monotonic() + 5) is None
+    assert xml_box[0] == store_update.frozen_xml
+
+
+def test_ensure_does_not_run_a_task_whose_own_pythonw_is_gone(store_update, monkeypatch):
+    gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
+    _fake_schtasks(monkeypatch, task=store_update)
+    assert service._windows(store_update.home, time.monotonic() + 5) is not None
+
+    store_update.new.with_name("pythonw.exe").unlink()
+    assert service._windows(store_update.home, time.monotonic() + 5) is None
 
 
 def test_ensure_rerenders_the_startup_entry_launcher(store_update, monkeypatch):
@@ -136,7 +151,7 @@ def test_an_unstattable_interpreter_does_not_stop_discovery(store_update, monkey
     real_exists = Path.exists
 
     def exists(path, *args, **kwargs):
-        if str(path) == str(store_update.old):
+        if path.parent == store_update.old.parent:
             raise PermissionError(13, "Access is denied", str(path))
         return real_exists(path, *args, **kwargs)
 

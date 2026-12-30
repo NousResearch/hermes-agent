@@ -409,17 +409,6 @@ def launcher_pid_file(hermes_home: str) -> str:
     return hermes_home.rstrip("\\/") + "\\gateway.pid"
 
 
-def launcher_alias_guard(program: str) -> str:
-    """The line a Microsoft Store install's launcher runs just before its Run line (#154335).
-
-    Nothing removes the task or the Startup entry when the package is uninstalled, and its alias goes
-    with it: the launcher then ends quietly with 0 instead of a script error and a task restart every
-    minute. ``_vbs_identity`` accepts this one line beyond the template, naming the program it runs.
-    """
-    quoted = program.replace('"', '""')
-    return f'If Not CreateObject("Scripting.FileSystemObject").FileExists("{quoted}") Then WScript.Quit 0'
-
-
 def _tail_mismatch(tail: list[str], waits: bool = False) -> int | None:
     """Offset of the first tail line that breaks the template's shape, or None when it holds."""
     shape = _WAITING_LAUNCHER_TAIL if waits else _LAUNCHER_TAIL
@@ -454,7 +443,7 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
         env[match[1]] = match[2][1:-1].replace('""', '"')
         index += 1
     tail = lines[index:]
-    # A Store install's launcher checks for its alias right before the Run line (launcher_alias_guard).
+    # A Store install's launcher checks for its alias right before the Run line (#154335).
     guard = re.fullmatch(r'If Not CreateObject\("Scripting\.FileSystemObject"\)\.FileExists\((' + literal
                          + r')\) Then WScript\.Quit 0', tail[7]) if waits and len(tail) > 7 else None
     if guard:
@@ -604,10 +593,12 @@ def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[
         configured, argv, requires = parsed.hermes_home, list(parsed.argv), parsed.requires
         launcher_py_matches = os.path.normcase(str(launcher_py)) == os.path.normcase(str(expected_py))
         command_matches = requires is None and _same_win_path(command, gui_python_for(argv[0]))
-        if launcher_py_matches and command_matches:
-            return configured, argv, None
         command_stale = _needs_repair(command)
-        if command_stale and (launcher_py_matches or _needs_repair(match[1])):
+        if launcher_py_matches:
+            # An update may refresh the spec while Windows refuses to replace the task: this launcher and
+            # spec are ours, so a different or missing pythonw.exe is never run and never blocks ensure.
+            return configured, argv, None if command_matches and not command_stale else spec
+        if command_stale and _needs_repair(match[1]):
             return configured, argv, spec
         # Store ensure falls back to unmanaged startup instead of running another install's task.
         if command_matches and (
@@ -615,11 +606,7 @@ def _verify_windows_exec_action(command_raw: str, args: str) -> tuple[str, list[
             or _preserved_source_launcher(launcher_py, parsed, store=is_packaged_program(gateway.get_python_path()))
         ):
             return configured, argv, spec
-        if not launcher_py_matches:
-            _unverified("the task does not run this install's gateway_windows_launcher.py")
-        if requires is not None:
-            _unverified("an unpackaged pythonw.exe task may not carry a packaged alias requirement")
-        _unverified("the task pythonw.exe does not match the launcher spec interpreter")
+        _unverified("the task does not run this install's gateway_windows_launcher.py")
     if command.lower() in {"wscript.exe", r"c:\windows\system32\wscript.exe"}:
         match = re.fullmatch(r'//B //Nologo "([^"\r\n]+)"', args)
         if not match:
@@ -642,8 +629,8 @@ class LogonOnlyTask(Exception):
 
 class StaleLauncherAction(Exception):
     """The task's principal, enabled state, and ``.launcher.json`` spec all verify, while its
-    registered ``pythonw.exe`` / launcher script path still names a dead or packaged predecessor
-    after an update repaired the spec in place."""
+    registered ``pythonw.exe`` / launcher script path is not the one the spec would register: a
+    predecessor left behind when an update refreshed the spec in place."""
 
 
 def _is_own_cmd_wrapper(command: str, arguments: str, home: Path, task_name: str) -> bool:

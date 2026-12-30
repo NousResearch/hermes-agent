@@ -490,8 +490,8 @@ Scheduled Task and Startup `.lnk` shortcut run, and the `.cmd` helper beside it)
 the installer's own for the home whose gateway serves the agent (the multiplexer
 root for a served agent) and the interpreter they name no longer exists, as after
 a Microsoft Store update. The task and the Startup entry themselves
-are left unchanged; if a registered task's embedded `pythonw.exe` path is now stale, `ensure`
-falls back to unmanaged startup until `hermes gateway start`, `hermes update`, or
+are left unchanged; if a registered task's `pythonw.exe` is missing or is not the one the spec would register, `ensure`
+does not run the task and falls back to unmanaged startup until `hermes gateway start`, `hermes update`, or
 `hermes gateway install` replaces the registration. Ambiguous or inaccessible ownership fails closed.
 
 Before requesting a service start, `ensure` checks its canonical agent directory

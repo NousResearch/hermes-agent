@@ -335,7 +335,11 @@ def test_task_launcher_for_a_non_ascii_home_is_utf8_json_and_still_verifies(tmp_
     script.parent.mkdir(parents=True)
     monkeypatch.setattr(gateway_windows, '_assert_windows', lambda: None)
     monkeypatch.setattr(gateway_windows, 'get_task_script_path', lambda: script)
-    monkeypatch.setattr(gateway_windows, '_launcher_settings', lambda: (sys.executable, str(home), str(home), ''))
+    python = tmp_path / 'venv' / 'Scripts' / 'python.exe'
+    python.parent.mkdir(parents=True)
+    python.touch()
+    python.with_name('pythonw.exe').touch()
+    monkeypatch.setattr(gateway_windows, '_launcher_settings', lambda: (str(python), str(home), str(home), ''))
     launcher = gateway_windows.launcher_spec_path(gateway_windows._write_task_script())
     raw = launcher.read_bytes()
     assert json.loads(raw.decode('utf-8'))['hermes_home'] == str(home)

@@ -1361,18 +1361,38 @@ class _UnresolvedMcpEnvError(ValueError):
         self.failure_class = failure_class
 
 
-def _require_rendered_remote(server_name: str, config: dict) -> dict:
-    """*config* back, unless it is a remote server whose ``url`` / ``headers`` still carry a literal
-    ``${VAR}`` after rendering: sending that is a guaranteed 401 that reads as a bad credential
-    (#119092), so fail closed naming the variable instead."""
-    if "url" not in config:
-        return config
-    values = [config.get("url") or "", *(config.get("headers") or {}).values()]
-    unresolved = sorted({m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))})
+def _unset_launch_refs(config: dict) -> list[str]:
+    """``${VAR}`` references in a stdio server's ``command`` / ``args`` / ``cwd`` that nothing fills in.
+
+    Two shapes are not ours to judge: a name the entry's own ``env`` supplies (``mcp-remote`` expands
+    those itself, the documented way to pass it a header), and the arguments of a shell, whose
+    ``${x}`` is script syntax."""
+    from hermes_cli.mcp_security import _SHELL_INTERPRETERS, _token_basename  # health: allow PLC0415 -- lazy like the validator import in _suspicious_mcp_issues
+    args = config.get("args")
+    args = args if isinstance(args, list) else []
+    in_shell = any(_token_basename(str(word)) in _SHELL_INTERPRETERS for word in (config.get("command") or "", *args))
+    values = [config.get("command"), config.get("cwd"), *(() if in_shell else args)]
+    supplied = {key for key, value in (config.get("env") or {}).items() if not getattr(value, "unset_ref", False)}
+    return [match.group(1) for value in values if isinstance(value, _RenderedStr) and value.missed
+            for match in _ENV_VAR_PATTERN.finditer(value)
+            if (name := _env_ref_name(match.group(1))) not in supplied and re.fullmatch(r"[A-Za-z_]\w*", name)]
+
+
+def _require_rendered(server_name: str, config: dict) -> dict:
+    """*config* back, unless a literal ``${VAR}`` survived rendering where the server cannot use it. In a
+    remote ``url`` / ``headers`` it is a guaranteed 401 that reads as a bad credential (#119092); in a
+    stdio ``command`` / ``args`` / ``cwd`` the child fails on it without naming the variable. Fail
+    closed naming the variable instead."""
+    if "url" in config:
+        where = "url/headers"
+        values = [config.get("url") or "", *(config.get("headers") or {}).values()]
+        unresolved = [m.group(1) for value in values for m in _ENV_VAR_PATTERN.finditer(str(value))]
+    else:
+        where, unresolved = "command/args/cwd", _unset_launch_refs(config)
     if unresolved:
-        refs = ", ".join(f"${{{ref}}}" for ref in unresolved)
+        refs = ", ".join(f"${{{ref}}}" for ref in sorted(set(unresolved)))
         raise _UnresolvedMcpEnvError(
-            f"MCP server '{server_name}': {refs} in url/headers is not set in this profile's "
+            f"MCP server '{server_name}': {refs} in {where} is not set in this profile's "
             ".env or secret source",
             failure_class="missing_credentials",
         )

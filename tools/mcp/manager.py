@@ -195,7 +195,7 @@ async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
     scope_token = None
     try:
         scope_token = await _install_owner_secret_scope()
-        config = _config._require_rendered_remote(name, _config._interpolate_env_vars(config))
+        config = _config._require_rendered(name, _config._interpolate_env_vars(config))
         if issues := _config._suspicious_mcp_issues(name, config):
             raise ValueError(f"Refusing suspicious MCP server '{name}': {'; '.join(issues)}")
         await server.start(config)

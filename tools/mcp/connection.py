@@ -763,7 +763,7 @@ class MCPServerTask:
                 if rebuild:
                     scope_token = await _manager._install_owner_secret_scope()
                     try:
-                        config = _mcp_config._require_rendered_remote(self.name, self._refresh_remote_config(config))
+                        config = _mcp_config._require_rendered(self.name, self._refresh_remote_config(config))
                     finally:
                         if scope_token is not None:
                             reset_secret_scope(scope_token)

@@ -1635,7 +1635,7 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
             _remove_adopter_scope_if_owned_free(key, name, scope, expected_admitted=recorded, check_admitted=True)
             return "revoked"
         try:
-            _transport._require_rendered_remote(name, config)
+            _transport._require_rendered(name, config)
         except _transport._UnresolvedMcpEnvError:
             return "unavailable"
         if not _same_server_route(server, config, cross_profile=False) or recorded is None:
@@ -1696,7 +1696,7 @@ def restore_adopter_overlay_for_server(
             _remove_adopter_scope_if_owned_free(key, name, scope)
             return False
         try:
-            _transport._require_rendered_remote(name, config)
+            _transport._require_rendered(name, config)
         except _transport._UnresolvedMcpEnvError:
             return False
         expected_session = getattr(server, "session", None)

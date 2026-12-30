@@ -869,7 +869,7 @@ def _path_under_denied_prefix(resolved: Path, homes: Optional[list[Path]] = None
     for denied in _media_delivery_denied_paths():
         resolved_denied = _resolve_path(denied, expand=True)
         if (resolved_denied and deny_path_under(resolved, resolved_denied) and resolved_denied != home
-                and (homes is None or any(h in p.parents for p in (denied, resolved_denied) for h in homes))):
+                and (homes is None or (str(denied) not in _MEDIA_DELIVERY_DENIED_PREFIXES and any(h in (p, *p.parents) for p in (denied, resolved_denied) for h in homes)))):
             return True
     return False
 

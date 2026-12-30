@@ -740,19 +740,20 @@ class TestMediaDeliveryDefaultMode:
         if allowed:
             monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path / allowed))
         stores = ["shared/kanban.db", "shared/kanban.db-wal", "shared/kanban/boards/team/kanban.db",
-                  "shared/kanban/boards/team/kanban.db-wal", "boxes/docker/t/home/.ssh/id_rsa",
+                  "shared/kanban/boards/team/kanban.db-wal", "shared/kanban/boards/_archived/old-1/kanban.db", "boxes/docker/t/home/.ssh/id_rsa",
                   "boxes/docker/t/home/.codex/auth.json", "boxes/docker/t/home/.claude.json"]
         ordinary = ["shared/report.pdf", "shared/kanban/boards/team/attachments/a.pdf",
                     "boxes/docker/t/home/out.pdf", "boxes/docker/t/workspace/out.pdf"]
         assert self._delivered(user, stores + ordinary) == ordinary
 
-    def test_a_sandbox_folder_that_is_the_user_home_leaves_other_folders_deliverable(self, tmp_path, monkeypatch):
-        """Only the sandboxes below ``TERMINAL_SANDBOX_DIR`` hold stores of Hermes, not the folder around them."""
+    def test_a_sandbox_or_kanban_folder_that_is_the_user_home_leaves_other_folders_deliverable(self, tmp_path, monkeypatch):
+        """Only the sandboxes and boards below such a folder hold stores of Hermes, not the folder around them."""
         self._homes(tmp_path, monkeypatch)
         user = tmp_path / "home"
         monkeypatch.setenv("TERMINAL_SANDBOX_DIR", str(user))
+        monkeypatch.setenv("HERMES_KANBAN_HOME", str(user))
         monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(user))
-        names = [".config/app/report.pdf", "docker/t/home/.ssh/id_rsa"]
+        names = [".config/app/report.pdf", "docker/t/home/.ssh/id_rsa", "kanban.db", "kanban/boards/team/kanban.db"]
         assert self._delivered(user, names) == names[:1]
 
     @pytest.mark.parametrize("strict", ["0", "1"])

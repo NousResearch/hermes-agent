@@ -353,8 +353,9 @@ NONINTERACTIVE_GIT_EXPORTS = "; ".join(
 
 
 def refuse_git_prompts(command: str) -> str:
-    """*command* for a shell without a tty: an editor or password prompt fails instead of hanging."""
-    return f"{NONINTERACTIVE_GIT_EXPORTS}\n{command}"
+    """*command* for a shell without a tty: an editor or password prompt fails instead of hanging. The command
+    still sees the ``$?`` the profile left (kept as ``_DROP_CONFIRMATION_ALIASES`` keeps it)."""
+    return f"{{ eval {shlex.quote(NONINTERACTIVE_GIT_EXPORTS + '; (exit ')}\"$?\"')'; }} && :\n{command}"
 
 
 def _wrap_command_script(

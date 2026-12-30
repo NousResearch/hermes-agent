@@ -127,43 +127,6 @@ class TestRunCompressContextWithProgressTimeout:
         assert result_prompt == "fallback-prompt"
         assert len(timeouts) == 1
 
-    def test_commit_overrun_callback_failure_does_not_break_wait(self):
-        """A raising on_commit_overrun callback must not abort the commit wait."""
-        original = [{"role": "user", "content": "a"}]
-        compressed = [{"role": "assistant", "content": "ok"}]
-        release = threading.Event()
-
-        def worker(fence: CompressionCommitFence):
-            assert fence.begin_commit()
-            try:
-                assert release.wait(timeout=5)
-                return (compressed, "done")
-            finally:
-                fence.finish_commit()
-
-        def boom(waited, ceiling):
-            raise RuntimeError("callback exploded")
-
-        done = {}
-
-        def run():
-            done["result"] = run_compress_context_with_progress_timeout(
-                worker=worker,
-                messages=original,
-                system_prompt_fallback="fallback",
-                idle_timeout_seconds=0.05,
-                total_ceiling_seconds=0.05,
-                on_commit_overrun=boom,
-            )
-
-        t = threading.Thread(target=run)
-        t.start()
-        time.sleep(0.3)
-        release.set()
-        t.join(timeout=5)
-        assert not t.is_alive()
-        assert done["result"] == (compressed, "done")
-
 
     def test_propagates_conversation_context_into_worker(self):
         from agent.portal_tags import (

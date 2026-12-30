@@ -58,6 +58,7 @@ export const zhHantOverrides = {
       'agents.new': '新增設定檔（設定檔頁面）',
       'nav.back': '上一頁',
       'nav.forward': '下一頁',
+      'view.editPreview': '編輯預覽中的檔案',
       'composer.voice': '開始 / 停止語音對話',
       'composer.dictate': '開始 / 停止語音聽寫'
     }

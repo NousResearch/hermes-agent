@@ -396,6 +396,7 @@ export const ruOverrides = {
       'view.findInPage': 'Найти на странице',
       'view.findNext': 'Следующее вхождение',
       'view.findPrevious': 'Предыдущее вхождение',
+      'view.editPreview': 'Редактировать файл в предпросмотре',
       'appearance.toggleMode': 'Сменить светлую / тёмную тему',
       'profile.default': 'Переключить на профиль по умолчанию',
       'profile.switch.1': 'Переключить на профиль 1',

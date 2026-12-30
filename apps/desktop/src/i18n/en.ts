@@ -701,6 +701,7 @@ export const en: Translations = {
       'view.findInPage': 'Find in page',
       'view.findNext': 'Find next match',
       'view.findPrevious': 'Find previous match',
+      'view.editPreview': 'Edit previewed file',
       'view.tabSlot.1': 'Switch to tab 1',
       'view.tabSlot.2': 'Switch to tab 2',
       'view.tabSlot.3': 'Switch to tab 3',

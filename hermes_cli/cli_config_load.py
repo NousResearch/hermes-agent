@@ -128,7 +128,9 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
     terminal = config["terminal"]
     user_terminal = user.get("terminal") if isinstance(user.get("terminal"), dict) else {}
     bridged_defaults = {k: terminal[k] for k in _TERMINAL_DEFAULTS_BRIDGED if k in terminal}
-    bridged_defaults["backend"] = "local"
+    # A config.yaml lost to a syntax error may have named a sandbox (``config_read_errors.terminal_defaults``).
+    if getattr(config, "fallback", None) != "defaults":
+        bridged_defaults["backend"] = "local"
 
     # Inside a gateway process, never touch TERMINAL_CWD (gateway's config bridge owns it).
     _is_gateway = "gateway.run" in sys.modules

@@ -847,6 +847,12 @@ def finalize_turn(
             agent, messages, usage=getattr(agent, "_last_turn_usage", None), logger=logger,
             turn_id=turn_id, task_id=effective_task_id, api_call_count=api_call_count,
             interrupted=interrupted, failed=failed, turn_exit_reason=_turn_exit_reason,
+            # Actual durable post-persist outcome: ``saved`` is the real
+            # ``_persist_session`` result (False when the guarded persist step raised);
+            # ``vetoed``/``completed`` are this turn's explicit verdicts. Fail-closed:
+            # the engine treats anything but literal ``saved=True`` on a completed,
+            # non-failed, non-interrupted, non-vetoed turn as NOT success.
+            saved=saved, vetoed=vetoed, completed=completed,
         )
     except Exception as exc:
         logger.warning("on_turn_complete notification failed: %s", exc)

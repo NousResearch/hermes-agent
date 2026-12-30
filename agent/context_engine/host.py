@@ -203,13 +203,15 @@ def _is_engine(engine: object) -> TypeGuard[ContextEngine]:
 
 def observe_turn(engine: object, messages: Sequence[Mapping[str, object]], usage: Mapping[str, object] | None,
                  *, turn_id: str | None = None, task_id: str | None = None, api_call_count: int = 0,
-                 interrupted: bool = False, failed: bool = False, turn_exit_reason: str | None = None) -> None:
+                 interrupted: bool = False, failed: bool = False, turn_exit_reason: str | None = None,
+                 saved: bool | None = None, vetoed: bool = False, completed: bool = False) -> None:
     if not _is_engine(engine) or type(engine).on_turn_snapshot is ContextEngine.on_turn_snapshot:
         return
     try:
         engine.on_turn_snapshot(TurnSnapshot(
             message_snapshot(messages), None if usage is None else row_snapshot(usage),
             turn_id, task_id, api_call_count, interrupted, failed, turn_exit_reason,
+            saved, vetoed, completed,
         ))
     except Exception:
         logger.warning("context engine failed to observe the completed turn", exc_info=True)

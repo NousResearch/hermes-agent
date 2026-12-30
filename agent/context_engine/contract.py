@@ -120,6 +120,29 @@ class TurnSnapshot:
     interrupted: bool = False
     failed: bool = False
     turn_exit_reason: str | None = None
+    # Durable post-persist-success metadata (trailing, backward-compatible). ``saved`` keeps the
+    # actual ``_persist_session`` outcome: ``True`` = verified written, ``False`` = verified not
+    # written, ``None`` = unknown (older producers never reported it). ``vetoed`` marks a turn a
+    # pre-LLM block vetoed before any model call. ``completed`` is the loop's own success verdict.
+    # Fail-closed: see ``is_durable_success``.
+    saved: bool | None = None
+    vetoed: bool = False
+    completed: bool = False
+
+    @property
+    def is_durable_success(self) -> bool:
+        """Whether this turn's persistence is a verified success eligible for future prepare work.
+
+        Fail-closed: only the literal actual ``saved is True`` on a completed turn that neither
+        failed, was interrupted, nor was vetoed qualifies. Missing/unknown ``saved`` (``None``),
+        ``False``, or any failure/interruption/veto/abnormal exit does NOT."""
+        return (
+            self.saved is True
+            and self.completed is True
+            and not self.failed
+            and not self.interrupted
+            and not self.vetoed
+        )
 
 
 @dataclass(frozen=True, slots=True)

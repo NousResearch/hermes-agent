@@ -74,6 +74,7 @@ test('bridge.js delivers an HD photo once, and the HD copy when the normal copy 
       child.stdout.setEncoding('utf8').on('data', onData);
       child.stderr.setEncoding('utf8').on('data', chunk => { output += chunk; });
       child.once('exit', () => reject(new Error(output)));
+      setTimeout(() => reject(new Error(output)), 30_000).unref();
     });
     assert.deepEqual(lines.map(event => event.reason || event.mediaType || 'text').sort(),
       ['hd_copy_of_delivered_media', 'image', 'image', 'image', 'image', 'text'], output);

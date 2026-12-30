@@ -120,6 +120,15 @@ export function resumeLocalDownload(
   })
 }
 
+export function cancelLocalDownload(jobId: string, scope?: LocalModelsScope): Promise<{ ok: boolean; cancelled: boolean }> {
+  return hermesApi<{ ok: boolean; cancelled: boolean }>({
+    ...(scope ?? profileScoped()),
+    body: { job_id: jobId },
+    method: 'POST',
+    path: '/api/local-models/download/cancel'
+  })
+}
+
 export function activateLocalModel(modelId: string, scope?: LocalModelsScope): Promise<{ job_id: string }> {
   return hermesApi<{ job_id: string }>({
     ...(scope ?? profileScoped()),

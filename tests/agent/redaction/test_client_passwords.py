@@ -117,7 +117,8 @@ def test_an_escaped_quote_belongs_to_the_password(command):
 
 
 def test_the_kept_ends_of_a_long_password_do_not_cut_an_escape():
-    for value in ("abcde\\fghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvw\\xyz"):
+    for value in ("abcde\\fghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvw\\xyz", 'abcde"fghijklmnopqrstuvwxyz',
+                  'abcdefghijklmnopqrstuvw"xyz'):
         out = redact_sensitive_text(json.dumps({"command": f"mysql -u root -p'{value}' db"}), force=True)
         assert value[6:-4] not in json.loads(out)["command"]
 
@@ -129,6 +130,8 @@ def test_the_kept_ends_of_a_long_password_do_not_cut_an_escape():
     f"mysql -h `cat /run/dbhost` -p{S} db",
     f'mysql -u root -e "SELECT 1\nFROM t" -p{S} db',
     f"mysql --user=x 2>/dev/null -p{S} db",
+    f"mysql --user=x 2> /dev/null -p{S} db",
+    f"mysql --user=x &>/dev/null -p{S} db",
     f"sshpass -P $(cat /tmp/p) -p {S} ssh host",
     f"sshpass -P 'two\nlines' -p {S} ssh host",
     f"echo 'two\nlines'; echo 'x\nmysql -u root -p'){S}' db",
@@ -139,9 +142,20 @@ def test_a_password_after_other_quotes_a_substitution_or_a_redirect_is_masked(te
         assert S not in out, out
 
 
-def test_an_unfinished_quote_ends_with_its_line():
+@pytest.mark.parametrize("args", [["mysql", "-u", "root", f"-p{S};x9", "db"], ["sshpass", "-p", f"{S};x9", "ssh", "host"]])
+def test_an_argument_list_with_one_item_on_each_line_is_masked(args):
+    listed = json.dumps(args, indent=2)
+    inside = json.dumps({"content": listed})
+    for text in (listed, inside, json.dumps({"arguments": inside})):
+        for out in _surfaces(text):
+            assert S not in out and "x9" not in out, out
+
+
+def test_an_unfinished_quote_ends_with_its_line_or_string():
     out = redact_sensitive_text(f"mysql -u root -p'{S}\necho 'done'", force=True)
     assert S not in out and out.endswith("\necho 'done'")
+    out = redact_sensitive_text(json.dumps({"command": f"mysql -u root -p'{S}", "note": "x' y"}), force=True)
+    assert S not in out and json.loads(out)["note"] == "x' y"
 
 
 def test_a_readme_with_an_example_password_can_be_uploaded(tmp_path):
@@ -245,6 +259,8 @@ def test_an_all_digit_sshpass_password_is_masked():
     "cmd = f'mysql -u root -p'+pw+' db'",
     "$c = 'mysql -u root -p' . $pw . ' db';",
     'ssh host "cd /srv\nmysql -u root -p", user, "x"',
+    """ssh host "cd /srv\nmysql -u root -p'"$pw"' db\"""",
+    """$c = "cd /srv\nmysql -u root -p'" . $pw . "' db";""",
     '["mysql", "-uroot", "-p" + password, "db"]',
     """["mysql", "-uroot", "-p'%s'" % pw, "db"]""",
     "mysql -u root -p'\", \"note\": \"it's\"}",
@@ -299,6 +315,7 @@ def test_other_text_inside_json_stays(command):
     f'mysql --user="backup user" -p{S} db',
     f"mysqldump -u root \\\n  -p{S} app",
     f"sshpass -p '{S}' ssh host\n",
+    f"sshpass -p '{S}' \\\n  ssh host",
 ])
 def test_json_inside_json_stays_json(command):
     text = json.dumps({"arguments": json.dumps({"command": command})})
@@ -317,7 +334,7 @@ def test_prose_inside_json_inside_json_stays():
 def test_a_line_full_of_client_names_is_scanned_in_linear_time():
     start = time.perf_counter()
     for unit in ("mysql ", "mysql -u a ", '"mysql -p", ', "'sshpass -p ' ", "sshpass -v ", "mysql -p'a ", "mysql -p'a\\n", "\\n",
-                 "mysql -u a -p',a ", 'mysql -u a "-pa ', "mysql -h $(a ", "mysql -u a <", "'sshpass -p ', "):
+                 "mysql -u a -p',a ", 'mysql -u a "-pa ', "mysql -h $(a ", "mysql -u a <", "mysql,-u,a,-p$,", "'sshpass -p ', "):
         redact_sensitive_text("mysql -p'" + unit * 10_000 + "-p x", force=True)
     redact_sensitive_text(f"sshpass -p{S} " + "\\" * 100_000, force=True)
     redact_sensitive_text("mysql -u root -p" + "\\" * 100_000 + "n", force=True)

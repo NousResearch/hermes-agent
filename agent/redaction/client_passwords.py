@@ -11,7 +11,8 @@ from collections.abc import Callable, Iterator
 
 from agent.redact_db_url import _is_userinfo_placeholder
 
-_GAP = r"(?:[ \t\"',]|\\\r?\n|\\{3,}+n|\\++[\"'])++"  # between two words, also in JSON or in an argument list
+# Between two words, also in JSON or in an argument list with one item on each line
+_GAP = r"(?:[ \t\"',]|\\\r?\n|\\{3,}+n|(?<=[\"'],)(?:\r?\n|\\++n)|\\++[\"'])++"
 _CHAR = r"[^\s\"',;|&<>()`\\]"
 _CMD_SUB = r"(?:\$\([^()\n]{1,300}+\)|`[^`\n]{1,300}+`)"
 _QUOTED = r"\\*+(?:\"(?![\s,]|-p)[^\"]{0,300}+\"|'(?![\s,]|-p)[^']{0,300}+')"  # ``-uroot "-p…"``: the flag, not a value
@@ -19,7 +20,7 @@ _ARG = rf"(?:{_CMD_SUB}|{_CHAR})++"
 _FLAG = r"-(?!p)(?:(?!\$\()[^\s\"',;|&<>()`\\])*+"
 _OPTION = (rf"(?:{_FLAG}(?:{_CMD_SUB}|{_QUOTED})?+"  # ``-uroot``, ``--user="a b"``, ``--host=$(hostname)``
            rf"(?:[ \t]++(?:{_QUOTED}|{_CMD_SUB})|{_GAP}(?!-|\d*[<>]){_ARG})?+"  # ``-u root``, ``-h $(cat host)``
-           rf"|\d*[<>]{{1,2}}&?{_CHAR}++){_GAP}")  # ``2>/dev/null`` between options
+           rf"|(?:\d*|&)[<>]{{1,2}}&?[ \t]*+{_CHAR}++){_GAP}")  # ``2>/dev/null`` between options
 # ``-user``, ``-uid`` and ``-used`` are options of ``find``
 _LOGIN = r"(?:-(?!u(?:ser|id|sed)\b)[uhPS]|--(?:user|host|port|socket))"
 _QUOTE_RE = re.compile(r"\n|(?<!\\)(\\*+)([\"'])")
@@ -35,14 +36,14 @@ _SSHPASS_RE = re.compile(
     rf"(?:(?<![\w.-])|(?<=\\[nrt]))sshpass(?P<item>\\*[\"'])?{_GAP}(?:-v{_GAP})*+"
     rf"(?:-P[ \t]*+(?:{_QUOTED}|{_ARG}){_GAP})?+(?P<flag>-p)"
     # The next item of an argument list, when it is a string: ``["sshpass", "-p", password]`` holds no password.
-    rf"(?(item)\\*[\"']\s*,\s*(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
+    rf"(?(item)\\*[\"']\s*,(?:\s|\\++n)*+(?=\\*[\"'])|(?:[ \t]|\\\r?\n)*+)(?=\S)"
 )
 # With a value: ``ls mysql -h -print`` is no login
 _LOGIN_RE = re.compile(rf"(?:^|[\s\"',]){_LOGIN}(?:=?\\*[\"']?[^\s\"',\\=]|{_GAP}[^\s-])")
 # ``docker run mysql -p3306:3306``, ``nmap -p3306,33060``, ``kubectl logs mysql -p=true``
 _PORT_RE = re.compile(r"=(?:true|false)|\d{1,5}(?:[,-]\d{1,5})*"
                       r"|(?:[\d.]+:|\[[\da-f:]+\]:)?\d+(?:-\d+)?:\d+(?:-\d+)?(?:/(?:tcp|udp))?")
-_RUNS_RE = re.compile(r"[\s\"',\\]++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
+_RUNS_RE = re.compile(rf"(?:\s|{_GAP})++(?:[^\s\"',]*/)?(?:ssh|scp|sftp|rsync|sudo|autossh|git)\b")
 _WORDS = frozenset(("to", "with", "and", "or", "for", "in", "before", "when", "option", "flag"))  # "Use sshpass -p with ssh"
 # A variable, a template field, ``-p[password]`` in a manual, or prose without blanks (``-p，然后``, also as JSON escapes).
 _NO_PASSWORD_RE = re.compile(r"\\*[$<{%`]|#\{|\[.*\][,.;:]*$|[,.:;!?]*(?:[^\x00-\x7f]|\\+u(?!00[0-7])[\da-fA-F]{4})")
@@ -92,8 +93,10 @@ class _Quotes:
         if end == start or self.text[start].isspace():
             return None
         if first and _closes_a_string(self.text[start:end], cut=not quoted):
-            # A string can also begin on an earlier line. Then the quotes of this kind after it on the line pair up.
-            if closes or sum(n for _, n in self._same(quote, outer, start, start + 1000)) % 2 == 0:
+            # A string can also begin on an earlier line. Then the quotes of this kind after it on the line pair up, or
+            # the value is code between two ends of the string (``-p'" . $pw . "'``).
+            later = sum(n for _, n in self._same(quote, outer, start, start + 1000))
+            if closes or later % 2 == 0 or re.fullmatch(r"\\*([\"']).*\1", self.text[start:end]):
                 return None
         return start, end, quoted
 
@@ -144,12 +147,15 @@ def _redact(pattern: re.Pattern[str], text: str, mask: Callable[[str], str]) -> 
         pos = m.end()
         if pattern is _MYSQL_RE and not _LOGIN_RE.search(m["options"]):
             continue
-        value = quotes.value(m.start("flag"), pos)
-        if value and _is_password(m, *value):
-            start, end, _ = value
-            # Without backslashes: a kept head or tail must not cut a JSON escape in half.
-            out += text[done:start], mask(text[start:end].replace("\\", ""))
+        if not (value := quotes.value(m.start("flag"), pos)):
+            continue
+        start, end, quoted = value
+        if _is_password(m, start, end, quoted):
+            # Without backslashes and quotes: a kept head or tail must not cut a JSON escape in half.
+            out += text[done:start], mask(re.sub(r"[\\\"']", "", text[start:end]))
             pos = done = end
+        elif not quoted:
+            pos = end  # not read again: such a word can be as long as the text
     return "".join(out) + text[done:]
 
 

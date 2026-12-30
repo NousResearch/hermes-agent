@@ -206,7 +206,8 @@ let scan: PromiseWithResolvers<SkillHubScanResult>
 const requests: HermesApiRequest[] = []
 
 /** What a request is routed by. */
-const targets = () => requests.map(({ connectionId, path, profile }) => ({ connectionId, path: path.split('?')[0], profile }))
+const targets = () =>
+  requests.map(({ connectionId, path, profile }) => ({ connectionId, path: path.split('?')[0], profile }))
 
 const api = vi.fn(async (request: HermesApiRequest): Promise<unknown> => {
   requests.push(request)
@@ -439,7 +440,11 @@ it.each([
   ['a profile name', 'coder', { connectionId: 'gw-a', profile: 'coder' }],
   ['an explicit pin', { connectionId: 'gw-c', profile: 'coder' }, { connectionId: 'gw-c', profile: 'coder' }],
   // No connection named: neither request may pick up the active one.
-  ['a pin without a connection', { connectionId: null, profile: 'coder' }, { connectionId: undefined, profile: 'coder' }]
+  [
+    'a pin without a connection',
+    { connectionId: null, profile: 'coder' },
+    { connectionId: undefined, profile: 'coder' }
+  ]
 ])('installs and scans on one backend for %s, across a connection switch', async (_name, scope, target) => {
   const installing = failInstall(scope)
 

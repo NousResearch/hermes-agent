@@ -38,6 +38,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
+import { readWindowJson, writeWindowJson } from '@/lib/window-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
@@ -1126,7 +1127,7 @@ const LEGACY_TILES_KEY = 'hermes.desktop.sessionTiles.v1'
 
 function loadTilesByProfile(): Record<string, StoredTile[]> {
   const byProfile: Record<string, StoredTile[]> = Object.create(null)
-  const parsed = readJson<unknown>(TILES_KEY)
+  const parsed = readWindowJson<unknown>(TILES_KEY)
 
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
     for (const [profile, list] of Object.entries(parsed as Record<string, unknown>)) {
@@ -1232,7 +1233,7 @@ function persistTiles() {
     return
   }
 
-  writeJson(TILES_KEY, Object.keys(tilesByProfile).length === 0 ? null : tilesByProfile)
+  writeWindowJson(TILES_KEY, Object.keys(tilesByProfile).length === 0 ? null : tilesByProfile)
 }
 
 export function saveTiles(tiles: SessionTile[]) {

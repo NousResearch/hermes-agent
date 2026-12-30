@@ -14,10 +14,10 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Generator, Iterator, List, Optional
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -53,6 +53,27 @@ _PROCESS_ID = uuid.uuid4().hex
 
 # --- executions ledger --------------------------------------------------------------------------
 
+def _ledger_path() -> Path:
+    return EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
+
+
+@contextmanager
+def _read_existing() -> Generator[Optional[sqlite3.Connection], None, None]:
+    """Inspect the ledger without creating it, migrating the schema or taking a writer lock."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+    from sqlite_support import read_only_db_uri
+
+    path = _ledger_path()
+    try:
+        path.stat()
+    except FileNotFoundError:
+        yield None
+        return
+    with closing(connect_tracked(read_only_db_uri(path), tracking_path=path, uri=True, timeout=0.1)) as conn:
+        conn.row_factory = sqlite3.Row
+        yield conn
+
+
 def _connect() -> sqlite3.Connection:
     # Late imports: a scheduler daemon that outlives an on-disk upgrade already has the OLD
     # ``hermes_cli.sqlite_util`` / ``cron.jobs`` cached, so new names must be resolved at call time,
@@ -60,7 +81,7 @@ def _connect() -> sqlite3.Connection:
     from cron.jobs import _ensure_cron_dir
     from hermes_cli.sqlite_util import open_db
 
-    path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
+    path = _ledger_path()
     _ensure_cron_dir(path.parent)
     return open_db(path, db_label="cron/executions.db", busy_timeout_ms=LEDGER_BUSY_TIMEOUT_MS,
                    synchronous_full=True, initialize=_initialize_schema)

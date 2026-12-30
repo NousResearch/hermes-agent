@@ -130,7 +130,7 @@ def _delivery_adapters(runner: Any, profile: Optional[str]) -> Any:
 
 
 def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float) -> dict:
-    from cron.scheduler_provider import InProcessCronScheduler, provider_claim_fire_kwargs, provider_supports_split_fire
+    from cron.scheduler_provider import CronScheduler, InProcessCronScheduler, provider_claim_fire_kwargs, provider_supports_split_fire
     job_id, token = params.get("job_id"), params.get("token")
     from gateway.run_sessions_only import SESSIONS_ONLY_FIRE_ERROR, runner_sessions_only
     if runner_sessions_only(runner):  # scheduled fires belong to the full gateway; manual Run now stays
@@ -154,6 +154,8 @@ def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], receive
             return _answer(401, error="invalid fire token")
         if not job_id or not isinstance(job_id, str):
             return _answer(400, error="missing job_id")
+        if job_id == CronScheduler.TICKER_WAKE_ID:
+            return _answer(200, status="awake", job_id=job_id)
         from agent.estop import check_paused
         if check_paused("cron-webhook", logger):
             return _answer(503, error="hermes is paused (ESTOP)", job_id=job_id)

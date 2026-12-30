@@ -8,7 +8,7 @@ from typing import Any
 
 async def _swap_cron_scheduler(runner: Any) -> None:
     """The external scheduler needs a login, so slots boot on the built-in ticker."""
-    from cron.scheduler_provider import effective_cron_scheduler
+    from cron.scheduler_provider import InProcessCronScheduler, effective_cron_scheduler
     from gateway.run import _await_thread_exit, _cron_tick_profile_homes
     from gateway.run_bootstrap import _start_cron_ticker
     from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
@@ -16,7 +16,13 @@ async def _swap_cron_scheduler(runner: Any) -> None:
     homes = _cron_tick_profile_homes(runner.config)
     with launch_profile_scope_if_multiplexed():
         provider = effective_cron_scheduler(ticked=homes)
-    if runner._cron_thread is None or provider.name == runner._cron_provider.name:
+    if runner._cron_thread is None:
+        return
+    current = runner._cron_provider
+    if provider.name == current.name:
+        # A claimed multi-profile slot can keep its ticker but gain a wake provider.
+        if isinstance(current, InProcessCronScheduler) and isinstance(provider, InProcessCronScheduler):
+            current.wake_provider = provider.wake_provider
         return
     runner._cron_ticker_stop.set()
     if not await _await_thread_exit(runner._cron_thread, timeout=5.0):

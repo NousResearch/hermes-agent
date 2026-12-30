@@ -261,6 +261,28 @@ def test_transient_provision_failure_does_not_degrade(temp_home, chronos, monkey
     assert attempts == ["a", "a"] and prov._identity_rejected is False
 
 
+@pytest.mark.parametrize("portal", ["", 123])
+def test_wake_recovers_after_disarm_with_invalid_portal(monkeypatch, portal):
+    from plugins.cron_providers import chronos
+    from plugins.cron_providers.chronos._nas_client import NasCronClient, NasCronClientError
+
+    provider = chronos.ChronosCronScheduler()
+    config = {"callback_url": "https://agent.example/", "portal_url": portal}
+    monkeypatch.setattr(chronos, "_cfg", lambda key: config.get(key, ""))
+    calls = []
+
+    def request(client, method, path, **kwargs):
+        calls.append(client.portal_url)
+        return {"schedule_id": "receipt"}
+
+    monkeypatch.setattr(NasCronClient, "_request", request)
+    with pytest.raises(NasCronClientError):
+        provider.unregister_job("old")
+    config["portal_url"] = "https://portal.example"
+    assert provider.register_ticker_wake("2026-12-28T12:34:00+00:00")
+    assert calls == [config["portal_url"]]
+
+
 def test_reconcile_arms_all_enabled(temp_home, chronos, monkeypatch):
     prov, fake = chronos
     jobs = [
@@ -270,9 +292,11 @@ def test_reconcile_arms_all_enabled(temp_home, chronos, monkeypatch):
     monkeypatch.setattr("cron.jobs.load_jobs", lambda: jobs)
     monkeypatch.setattr("cron.jobs.get_job", lambda jid: next(j for j in jobs if j["id"] == jid))
 
+    # A cold reconcile should cancel orphaned job triggers and preserve the host alarm.
+    fake._armed = [{"job_id": "__hermes_ticker_wake_v1__"}, {"job_id": "orphan"}]
     prov.reconcile()
     assert {p["job_id"] for p in fake.provisions} == {"a", "b"}
-    assert fake.cancels == []
+    assert fake.cancels == ["orphan"]
 
 
 # -- fire_due re-arm ----------------------------------------------------------
@@ -370,3 +394,35 @@ def test_fire_claimed_no_rearm_when_job_gone(chronos, monkeypatch):
 
     assert prov.fire_claimed({"id": "j1"}) is True
     assert fake.provisions == []
+
+
+def test_wake_replacement_survives_replayed_receipts(chronos, monkeypatch):
+    provider, client = chronos
+    seen, armed = set(), {}
+    callback = "https://agent.example/"
+    monkeypatch.setattr("plugins.cron_providers.chronos._cfg", lambda key: callback)
+
+    def provision(**request):
+        if request["dedup_key"] not in seen:
+            seen.add(request["dedup_key"])
+            armed[request["job_id"]] = request["fire_at"], request["agent_callback_url"]
+        return {"schedule_id": "receipt"}
+
+    monkeypatch.setattr(client, "provision", provision)
+    monkeypatch.setattr(client, "cancel", lambda job_id: armed.pop(job_id))
+    first, later = "2026-12-28T12:34:00+00:00", "2026-12-28T14:34:00+00:00"
+    for when in (first, later, first):
+        assert provider.register_ticker_wake(when)
+        assert armed == {provider.TICKER_WAKE_ID: (when, callback)}
+        before = seen.copy()
+        assert provider.register_ticker_wake(when)
+        assert seen == before
+    provider.unregister_ticker_wake()
+    assert provider.register_ticker_wake(first)
+    assert armed == {provider.TICKER_WAKE_ID: (first, callback)}
+    # A changed callback at the same instant needs a new receipt, too.
+    callback = "https://moved.example/"
+    assert provider.register_ticker_wake(first)
+    assert armed == {provider.TICKER_WAKE_ID: (first, callback)}
+    for callback in ("", 123):
+        assert not provider.register_ticker_wake(first)

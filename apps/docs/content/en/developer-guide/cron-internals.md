@@ -241,9 +241,9 @@ drain) stops a run that still holds its claim.
 
 In gateway mode, the cron **trigger** (the part that decides *when* a due job
 fires — "Axis B") is selected through a pluggable `CronScheduler` provider. The
-gateway calls `resolve_cron_scheduler()` (`cron/scheduler_provider.py`) and runs
-the resolved provider's `start()` in a dedicated background thread, alongside a
-separate gateway-housekeeping thread.
+gateway resolves the configured provider with `resolve_cron_scheduler()`, then
+calls `effective_cron_scheduler()` to account for the profiles it serves. The
+selected provider's `start()` runs on a dedicated thread alongside gateway housekeeping.
 
 The active provider is chosen by the `cron.provider` config key:
 
@@ -254,11 +254,12 @@ The active provider is chosen by the `cron.provider` config key:
   scale-to-zero deployments) → discovered from `plugins/cron_providers/<name>/` or
   `$HERMES_HOME/plugins/<name>/`.
 
-If a named provider is missing, fails to load, or reports `is_available() ==
-False`, the resolver falls back to the built-in with a warning — **cron is
-never left without a trigger.** The built-in provider lives in core
-(`cron/scheduler_provider.py`), not in `plugins/`, so the fallback can't be
-accidentally removed.
+If a named provider is missing, fails to load or reports `is_available() == False`,
+the resolver logs a warning and falls back to the built-in ticker in
+`cron/scheduler_provider.py`. That ticker runs only while the gateway is awake.
+A separate case arises when an available provider hands off to the ticker
+because several profiles share its registry. The provider can still
+[wake the fallback ticker](#wake-the-fallback-ticker).
 
 What "firing" *means* (job execution + delivery) is unchanged and shared by all
 providers — it stays in `scheduler.run_job()` / `scheduler._deliver_result()`.
@@ -278,17 +279,124 @@ Upgrade notes for the gateway-owned runtime (the retired
 and runs interrupted by the cutover restart) are in
 [Updating](../getting-started/updating.md#upgrading-to-the-gateway-owned-session-runtime).
 
+### Cron scheduler providers
+
+`cron.scheduler_provider.CronScheduler` is an **experimental native provider
+API**. Use [`services.cron`](./plugins/sdk-guide.md) to manage a plugin's own
+jobs. Implement a scheduler only to control when jobs fire.
+
+Create `$HERMES_HOME/plugins/alarm/plugin.yaml` with a name, version and
+description. Use `kind: exclusive` for a provider selected by configuration.
+Set `cron.provider` to the directory name (`alarm` here). Bundled names win
+collisions. Put this registration in the package's `__init__.py`:
+
+```python
+from cron.scheduler_provider import CronScheduler
+
+def register(ctx):
+    ctx.register_cron_scheduler(Alarm())
+```
+
+Define `Alarm` as a `CronScheduler` subclass with a `name` property and
+`start(self, stop_event, *, adapters=None, loop=None, interval=60)`.
+The loader looks for `CronScheduler` or `register_cron_scheduler` in the first
+8,192 characters of `__init__.py`. Bare subclass discovery is a runtime
+fallback. Include `register(ctx)` for `hermes plugins validate`.
+
+Use the default `plugins.isolation: in_process` for trusted schedulers that need
+the live stop event, gateway adapters or event loop. The isolated plugin host
+cannot pass those objects to the provider, even when the static plugin audit
+reports host compatibility. Loading a provider alone does not test startup.
+
+- **Startup and shutdown.** Keep `is_available()` local. Even if `start()`
+  returns immediately, end background work when `stop_event` is set. The
+  gateway can switch to the built-in ticker without calling `stop()`.
+- **Creation and edits.** Hermes calls `register_job(job)` after saving an
+  enabled job and `on_jobs_changed()` after edits, pauses, resumes or deletions.
+  Either hook can run on a fresh instance without `start()`, even in another
+  process. Initialize clients on demand, keep durable state outside the
+  provider object and make registration safe to repeat. A registration error
+  leaves the job saved and reports the failure. Change notification errors
+  are logged at debug level. On multi-profile fallback, the gateway calls
+  `unregister_job(job_id)` to disarm external job triggers.
+- **Execution and delivery.** Use `fire_due()` or the split `claim_fire()` and
+  `fire_claimed()` flow. Pass the gateway's `adapters` and `loop` to the method
+  that runs the job. The `/api/cron/fire` endpoint verifies Chronos credentials.
+  Other providers need their own authenticated trigger mechanism.
+- **Recurring jobs.** Providers using one-shot alarms must arm the next
+  occurrence after a run. Hermes sends no separate change notification then.
+  Chronos overrides `fire_claimed()`, calls `super().fire_claimed(...)`, then
+  rereads the saved job after execution and arms it only if still enabled with
+  a next run. The claimed snapshot can be stale. Without a new alarm, recovery
+  may wait for the misfire sweep. Its default grace is 10 minutes. Setting
+  `cron.misfire_grace_minutes` to zero or below disables that sweep.
+
+**API limitation.** Full reconciliation and re-arming require access to all
+jobs and their updated records. The public SDK exposes only the calling
+plugin's jobs. Chronos uses private `cron.jobs` helpers for those reads, and
+`hermes plugins validate` warns about those imports in third-party plugins.
+
+#### Wake the fallback ticker
+
+A provider can **wake the instance without firing a job**. This is optional.
+When the gateway falls back to the built-in ticker for multiple profiles, it
+can ask the selected provider for a single alarm covering the whole instance.
+The ticker still decides which jobs to run, in which profile and at what time.
+
+To opt in, implement these synchronous members on your `CronScheduler` subclass.
+The example assumes your own client can replace and cancel a durable alarm
+outside the sleeping instance. Its client methods are illustrative.
+
+```python
+@property
+def supports_ticker_wake(self) -> bool:
+    return True
+
+def register_ticker_wake(self, fire_at: str) -> bool:
+    return self.client.replace_instance_alarm(fire_at).confirmed
+
+def unregister_ticker_wake(self) -> None:
+    self.client.cancel_instance_alarm()
+```
+
+- **Capability.** The property defaults to `False`. Return a stable boolean
+  without I/O. The gateway may use the provider before its `start()` has ever
+  run, or after handing its jobs to the ticker. If the property raises, Hermes
+  logs a warning and continues with the ordinary ticker and sleep policy.
+- **Lifetime.** Initialize the client on demand and set timeouts on registration
+  and cancellation. A hung call stalls the idle watcher. Release resources
+  within each call. A provider used only for waking may never receive `stop()`.
+- **Registration.** `fire_at` is the requested wake time in ISO 8601 UTC,
+  such as `2026-12-28T12:34:00+00:00`. Hermes has already applied the lead time.
+  Repeating a request must be safe. A changed time or destination replaces
+  the prior alarm, even when returning to a previously used value.
+  Return `True` only after the external service confirms the wake. A different
+  result or an exception keeps the gateway awake for this idle attempt.
+- **Cancellation.** The gateway can cancel a known alarm when no runnable jobs
+  remain. Treat an absent or expired alarm as success. A stale or retried wake
+  must never claim, run or deliver a job.
+- **Delivery.** Use a wake mechanism that resumes the host independently of the
+  gateway. Keep the alarm separate from per-job registration and reconciliation.
+  [Chronos](./chronos-managed-cron-contract.md#host-wake-for-the-built-in-ticker)
+  uses a reserved callback ID. Other providers can use their own transport.
+
+Test by scheduling a job on a secondary profile, moving it earlier, and then
+pausing it. Check that the next idle attempts replace and clear the same alarm.
+Repeat with registration denied and verify that the gateway stays awake.
+A plain built-in ticker or a provider without the capability keeps its existing
+sleep policy. There is no separate wake provider setting.
+
 ### Managed cron (Chronos) for scale-to-zero
 
-Hosted gateways can run the **Chronos** provider (`cron.provider: chronos`)
-instead of the built-in ticker. Chronos lets an idle gateway **scale to zero**
-and still fire cron jobs: rather than a 60-second in-process loop (which would
-keep the process awake), it asks Nous infrastructure to arm exactly **one
-managed one-shot per job at that job's real next-fire time**. At fire time Nous
-calls the gateway back over an authenticated webhook (`POST /api/cron/fire`);
-the gateway runs the job through the same `run_one_job` path as the built-in,
-then re-arms the next one-shot. Between fires the process can be fully stopped —
-it wakes only on a genuine fire, never on a periodic timer.
+With one profile, a hosted gateway can use **Chronos** (`cron.provider: chronos`)
+to arm one managed alarm per job at its real next-fire time. At fire time Nous
+calls the gateway over an authenticated webhook (`POST /api/cron/fire`). The
+gateway runs the job through the shared `run_one_job` path and re-arms the next
+alarm. Between fires the instance can sleep without a periodic timer.
+
+With several profiles, Chronos instead [wakes the fallback ticker](#wake-the-fallback-ticker)
+before the earliest job. Only the single-profile path below dispatches jobs
+through the webhook.
 
 The flow (the managed scheduler is provided by Nous; the agent holds no
 scheduler credentials):
@@ -325,10 +433,10 @@ Hermes home's `config.yaml`, and every agent reads the `cron.chronos.*` keys fro
 | `cron.chronos.expected_audience` | this agent's fire-token audience |
 | `cron.chronos.nas_jwks_url` | key set for verifying the inbound fire token |
 
-If Chronos is misconfigured or the agent isn't logged into Nous,
-`resolve_cron_scheduler()` falls back to the built-in ticker (logged warning) —
-cron never loses its trigger. Recurring jobs re-arm after each fire; `repeat`-N
-jobs stop cleanly when the count is exhausted (no orphaned one-shot). The full
+If Chronos is unavailable during provider selection, `resolve_cron_scheduler()`
+logs a warning and uses the built-in ticker alone. In this case a suspended
+instance still needs a separate way to wake. With managed job triggers,
+recurring jobs re-arm after each fire and `repeat`-N jobs stop at their limit. The full
 agent↔Nous wire contract lives in [Chronos managed-cron contract](chronos-managed-cron-contract.md).
 
 ### Fresh Session Isolation

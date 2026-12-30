@@ -102,10 +102,10 @@ def scheduled_instant(value):
         return None
 
 
-def completed_occurrence(job, instant):
+def completed_occurrence(job, instant, *, read_only=False):
     """Unknown/failed/pruned attempts cannot prove completion: keep them eligible."""
     from cron.constants import FIRE_CLAIM_SKEW_SECONDS
-    from cron.executions import _transaction
+    from cron.executions import _read_existing, _transaction
 
     instant = scheduled_instant(instant)
     if instant is None:
@@ -113,7 +113,9 @@ def completed_occurrence(job, instant):
     # A skewed early fire (see claim_job_for_fire) legitimately completes just before its slot.
     earliest_real = datetime.fromisoformat(instant) - timedelta(seconds=FIRE_CLAIM_SKEW_SECONDS)
     try:
-        with _transaction() as conn:
+        with (_read_existing() if read_only else _transaction()) as conn:
+            if conn is None:
+                return False
             rows = conn.execute(
                 "SELECT id, finished_at, claimed_at FROM executions "
                 "WHERE job_id=? AND scheduled_instant=? "
@@ -124,6 +126,8 @@ def completed_occurrence(job, instant):
             # Legacy or malformed timestamps remain proof; only positively identified poison
             # rows — completions recorded before their claimed occurrence — are ignored.
             if completed_at is None or datetime.fromisoformat(completed_at) >= earliest_real:
+                if read_only:
+                    return True  # The idle watcher neither claims nor consumes a slot.
                 # Both dedup gates (due scan and fire claim) consume the slot on True without a
                 # run or a ledger row, so this line is the only trace the skip leaves (#111414).
                 logger.warning(

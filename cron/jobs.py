@@ -3056,33 +3056,30 @@ def _repair_timezone_shifted_cron(d: _DueJob) -> bool:
     return True
 
 
-def _rearm_stale_error_recurring(d: _DueJob) -> datetime:
-    """Re-arm a recurring job wedged in persisted last_status=error; returns the effective
-    next_run_dt.
+def _earlier_error_retry(
+    job: dict[str, Any], next_run: datetime, now: datetime,
+) -> Optional[tuple[str, datetime]]:
+    """Preview a stale-error repair without persisting it. Only the ticker applies it."""
+    schedule = job.get("schedule") or {}
+    kind = schedule.get("kind")
+    if (kind not in ("cron", "interval") or not _instant_after(next_run, now)
+            or not _job_is_stale_error_recurring(job, schedule, now)):
+        return None
+    if kind == "interval":
+        return now.isoformat(), now
+    # The next legal cron slot can be later than now. Leave a correctly parked job alone.
+    slot = compute_next_run(schedule, now.isoformat(), timezone=job.get("timezone"))
+    retry = _parse_aware(slot) if slot else None
+    if slot and retry is not None and _instant_before(retry, next_run):
+        return slot, retry
+    return None
 
-    Such a job errored, mark_job_run parked next_run_at in the future, and nothing re-dispatched it
-    (the in-memory stale-claim sweep cannot see it). Interval jobs re-arm to now (always a legal
-    fire); cron jobs re-arm to the next LEGAL occurrence, since re-arming to now would fire at times
-    the expression excludes. A correctly-parked cron value is left as-is.
-    """
-    now = d.scan.now
-    if not (
-        d.kind in ("cron", "interval")
-        and _instant_after(d.next_run_dt, now)
-        and _job_is_stale_error_recurring(d.job, d.schedule, now)
-    ):
+
+def _rearm_stale_error_recurring(d: _DueJob) -> datetime:
+    retry = _earlier_error_retry(d.job, d.next_run_dt, d.scan.now)
+    if retry is None:
         return d.next_run_dt
-    if d.kind == "interval":
-        recovered_next = now.isoformat()
-        recovered_next_dt: Optional[datetime] = now
-    else:
-        recovered_next = d.recompute_next()
-        recovered_next_dt = _parse_aware(recovered_next) if recovered_next else None
-    if not (
-        recovered_next and recovered_next_dt is not None
-        and _instant_before(recovered_next_dt, d.next_run_dt)
-    ):
-        return d.next_run_dt
+    recovered_next, recovered_next_dt = retry
     jid = d.job.get("id")
     logger.warning(
         "cron.persisted_error.recovered job='%s' id=%s — recurring "

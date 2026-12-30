@@ -30,7 +30,6 @@
     "plugins/config_backends/remote/values.py hermes_cli.config_backend.ConfigValueError": 1,
     "plugins/cron_providers/chronos/__init__.py cron.jobs.get_job": 2,
     "plugins/cron_providers/chronos/__init__.py cron.jobs.load_jobs": 1,
-    "plugins/cron_providers/chronos/__init__.py cron.scheduler_provider.CronScheduler": 1,
     "plugins/cron_providers/chronos/__init__.py cron.scheduler_provider.InProcessCronScheduler": 1,
     "plugins/dashboard_auth/basic/__init__.py plugins.dashboard_auth._shared.NonInteractiveMixin": 1,
     "plugins/dashboard_auth/basic/__init__.py plugins.dashboard_auth._shared.SkipRegistration": 1,

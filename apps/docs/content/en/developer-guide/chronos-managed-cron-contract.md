@@ -9,12 +9,11 @@ description: "Agent ↔ NAS wire contract for the Chronos cron provider"
 **Audience:** the NAS-side implementer of the `agent-cron` endpoints
 (`nous-account-service`) and anyone debugging the managed-cron path.
 
-Chronos lets a hosted Hermes gateway **scale to zero** while idle and still
-fire cron jobs. Instead of an in-process 60-second ticker, the agent asks NAS
-to arm exactly **one external one-shot per job at that job's real next-fire
-time**. NAS calls the agent back at fire time over an authenticated webhook;
-the agent runs the job and re-arms the next one-shot. Between fires the agent
-process can be fully stopped — it wakes only on a genuine fire.
+Chronos lets an idle hosted gateway **scale to zero**. On single-profile
+hosts NAS arms one trigger per job and calls the agent to run the job.
+When multiple profiles share the registry, NAS can instead
+[wake the host](#host-wake-for-the-built-in-ticker) before the next deadline.
+The built-in ticker runs those jobs.
 
 The external scheduler NAS uses to implement the one-shots is an **internal NAS
 implementation detail**. The agent never talks to it, never holds its
@@ -92,7 +91,9 @@ Arm (or re-arm, idempotently) exactly one one-shot for a job.
     1-minute scheduler floor).
   - `agent_callback_url` — the agent's own publicly-reachable base URL. NAS
     POSTs `{agent_callback_url}/api/cron/fire` at fire time.
-  - `dedup_key` — `"{job_id}:{fire_at}"`. NAS **upserts by `(agent_id, job_id)`**
+  - `dedup_key` — `"{job_id}:{fire_at}"` for ordinary jobs. The reserved
+    [host alarm](#host-wake-for-the-built-in-ticker) uses a replacement token.
+    NAS **upserts by `(agent_id, job_id)`**
     so re-arming the same fire is idempotent (no duplicate one-shots). A new
     `fire_at` for the same `job_id` replaces the prior arm.
 - **Action:** arm one one-shot to fire at `fire_at`, destined for the NAS
@@ -124,15 +125,16 @@ Arm (or re-arm, idempotently) exactly one one-shot for a job.
   4. Treat a non-2xx agent response as a **retryable** failure (let the
      scheduler retry the relay). The agent's store CAS de-dupes a double fire,
      so retries are safe.
-- **Response to the scheduler:** 2xx once the agent POST is accepted (202), so
-  the scheduler does not retry a delivered fire.
+- **Response to the scheduler:** return 2xx for an accepted job (202). The
+  [host wake](#host-wake-for-the-built-in-ticker) contract also requires NAS to
+  treat HTTP 200 with `status: awake` as final. Verify this in hosted staging.
 
 ---
 
 ## Inbound `POST /api/cron/fire`  (NAS → agent) — agent side, already implemented
 
-This is the agent endpoint NAS calls in Endpoint 3 step 3. Two hops on hosted
-deployments:
+NAS calls this endpoint in Endpoint 3 step 3. Ordinary job fires take two hops on
+hosted deployments. A verified wake-only request ends at the first hop.
 
 1. **Dashboard app** (`hermes_cli/web_server.py`) — the agent's only public
    HTTP surface (the Fly proxy exposes exactly one port, the dashboard's). It
@@ -171,6 +173,9 @@ There is deliberately no in-dashboard execution fallback. The verifier is
   - invalid/missing/forged/expired/wrong-aud/wrong-purpose token → **401**, no
     execution.
   - missing `job_id` → **400**.
+  - reserved [host wake](#host-wake-for-the-built-in-ticker) ID → **200**
+    with `status: awake` after verification. No profile lookup, job claim or
+    gateway forwarding. This acknowledges the HTTP request only.
   - the `cron-fire` verb on a gateway running the built-in ticker (more than
     one profile, below) → **200 `{"status": "gone"}`**, nothing claimed: that
     ticker runs the job.
@@ -226,6 +231,65 @@ an external scheduler (`external_scheduler: true`), and only on a single-profile
 where the built-in ticker has not run lately. It loads no provider and makes no NAS
 call.
 
+## Host wake for the built-in ticker
+
+The multi-profile fallback retains an external provider as a wake source only
+when its `supports_ticker_wake` property returns `True`. Chronos implements
+[`register_ticker_wake` and `unregister_ticker_wake`](./cron-internals.md#wake-the-fallback-ticker)
+with the existing provision and cancel endpoints. Plain local
+tickers, unavailable-provider fallbacks and existing third-party plugins keep
+their prior suspend policy. Single-profile Chronos continues to arm jobs directly.
+
+Before requesting scale-to-zero, the fallback ticker can use the same provision
+endpoint for one **wake-only** alarm across the instance. Reserve
+`__hermes_ticker_wake_v1__` as the job ID. This requires NAS to accept the ID,
+upsert by instance and ID, and reach a callback URL that resumes the gateway.
+
+For this reserved ID, `dedup_key` is `"{job_id}:{replacement_token}"`. The
+provider creates a random token for a new alarm, reuses it for consecutive
+requests for the same instant and callback URL, and discards it on cancellation.
+A new callback URL requires a fresh receipt even at the same instant. Without
+a callback URL the gateway stays awake while work is pending. Moving from T1
+to T2 and back to T1 must replace T2, even if NAS retains the first T1 receipt.
+After a process restart a fresh token still targets the same instance and ID.
+Hosted rollout requires verifying that NAS accepts these keys and maintains
+one alarm per instance and ID.
+
+A successful provision must confirm the currently armed time and callback.
+An older provision or cancellation that timed out must never move or delete
+a newer confirmed alarm. The replacement token identifies retries but does
+not order them. Before rollout, delay each operation past the client timeout,
+confirm a replacement, then let the older request finish. Verify that the
+replacement remains active and wakes the full gateway. A cached receipt
+alone cannot establish this.
+
+The gateway checks the homes its ticker serves, new shared profiles awaiting
+rescan, and standalone profiles with a separate running local ticker. Emergency
+pauses and profiles run elsewhere by plugins suppress the affected deadlines.
+The guard checks the execution ledger read-only for completed one-shots. It skips
+stale claims only when the due scan would abandon the occurrence. Live claims,
+catch-up work and recovery after a store outage remain protected. Unclaimed
+misses still need a tick to record their outcome.
+
+The gateway requests a wake 60 seconds
+before the earliest runnable deadline. It stays awake if the deadline is within 105
+seconds, including a 45-second margin for the suspend request and freeze.
+A missing or invalid `schedule_id` also keeps the ticker awake. The gateway checks
+the deadline again after the relay acknowledges dormancy. Failed registration
+uses the suspend refusal backoff while keeping the machine awake. A deterministic
+`403 invalid_client` stops further provisioning on that provider instance.
+The fallback ticker is already running, so no second ticker is started.
+An unreadable schedule or a broken recurring job with no usable deadline can
+keep the gateway awake until repaired. A persistent hold logs a warning after
+five minutes. Test service compatibility before enabling this behavior across
+a fleet. A rejected alarm can otherwise keep every affected instance running.
+
+Both HTTP handlers verify the normal NAS token and acknowledge this ID with
+HTTP 200 and status `awake` before looking up a profile or job. The request
+itself wakes the host. Retries and stale alarms cannot execute work. Ordinary
+job reconciliation ignores the reserved ID. The next idle attempt replaces
+the alarm or cancels a known stale one when no work remains.
+
 ## Config (agent side)
 
 All non-secret (`cron.chronos.*` in `config.yaml`); the agent holds no scheduler
@@ -267,15 +331,13 @@ time instead of only through the late misfire sweep
 (`cron.misfire_grace_minutes`). Transient failures (5xx, transport) do not
 degrade; the next reconcile retries them.
 
-**More than one profile.** The NAS registry is keyed by instance, not by
-profile, so Chronos serves single-profile hosts only. Elsewhere the gateway runs
-the built-in ticker, and every arming path asks the same
-`effective_cron_scheduler()`, so nothing is armed in NAS. Every installed profile
-counts, standalone and parked ones included, so each process on the host gets the
-same answer. A gateway that fell back cancels the one-shots armed for each
-profile's jobs at start (best-effort). A gateway that booted on Chronos switches
-to the built-in ticker at the first profile rescan that sees a second profile,
-multiplexing or not, cancels them then, and stays on it until restart.
+**More than one profile.** NAS has one registry per instance. Every installed
+profile counts, including standalone and parked profiles. Once two profiles
+share the registry, `effective_cron_scheduler()` selects the built-in ticker.
+The gateway cancels per-job triggers on a best-effort basis at startup or on
+the first rescan that sees a second profile. It stays on the ticker until
+restart. The only alarm it may register for this fallback is the
+[host wake](#host-wake-for-the-built-in-ticker).
 
 ## Escape hatch (not default)
 

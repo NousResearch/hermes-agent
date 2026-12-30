@@ -24,6 +24,10 @@ from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.array_params import mask_array_params
 from agent.redaction.as_read import as_read
+from agent.redaction.cli_flags import (
+    _CLI_LOGIN_GATE, _CLI_LOGIN_P_RE, _CLI_SECRET_ARGV_RE, _CLI_SECRET_FLAG_GATE,
+    _CLI_SECRET_FLAG_RE, mask_cli_flags,
+)
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redaction.gates import (
     BASIC_PAIR_NAME_LITERALS, CLI_FLAG_LITERALS, CONNSTR_LITERALS, CONTAINER_CLI_LITERALS, COOKIE_LITERALS,
@@ -240,49 +244,6 @@ _PREFIX_PATTERNS = [
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
 _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
-# Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
-# the approval card and the chat egress verbatim because the ENV passes only look at
-# ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
-# passed; only the value is masked. ``-p`` is scoped to a container ``login`` because
-# everywhere else it is a port or a path.
-# Each quote style is matched on its own, so ``"Abc'def ghi"`` is consumed whole instead of
-# falling back to ``\S+`` at the apostrophe and leaving the tail visible. A double-quoted
-# value honours backslash escapes (``"a\"b c"``) and a single-quoted one the shell's
-# ``'\''`` splice, and either may span a newline. The body is capped and possessive: an
-# unterminated or over-long quote masks through the end of its line instead of only its
-# first word, and never rescans the rest of the text from every flag.
-_QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+'"
-                      r"|[\"'][^\n]*+|\S+")
-_CLI_SECRET_FLAG_NAMES = (r"(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
-                          r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token"
-                          r"|secret|bearer|credential)s?")
-_CLI_SECRET_FLAG_RE = re.compile(
-    # Right after a closer a single dash is code: ``(\d+)-token``, ``${n}-token`` (#153484). ``--`` stays
-    # a flag there (``run(a)--token=x``), and either form does after ``,;/`` (``a,-token x``).
-    rf"(?P<flag>(?:(?<![\w-])--|(?<![\w\-)}}\]])-){_CLI_SECRET_FLAG_NAMES})"
-    r"(?P<sep>\s*=|\s+)"
-    rf"(?P<value>{_QUOTED_FLAG_VALUE})",
-    re.IGNORECASE,
-)
-_CLI_LOGIN_P_RE = re.compile(
-    r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
-    rf"(?P<value>{_QUOTED_FLAG_VALUE})"
-)
-# The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
-# where neither rule above sees a separator. The value is one word that is not the next flag (``"-c"``), a dict
-# key (``{"api_key": "--api-key", "base_url": …}``) or a word/metavar (``@click.option("--token", "token")``).
-_ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
-_CLI_SECRET_ARGV_RE = re.compile(
-    rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
-    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
-    r"(?P<sep>\s*,\s*)"
-    rf"(?P<value>{_ARGV_ITEM_VALUE})(?!\s*:)",
-    re.IGNORECASE,
-)
-
-# Cheap pre-gates: every flag the regexes above can match contains one of these.
-_CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
-_CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
 
 # Lowercase env names: only underscore-boundary forms (``openai_key=``) — NOT
 # bare ``password=``/``token=``, which appear in prose, URLs, and form bodies.
@@ -894,15 +855,13 @@ def redact_approval_display(text: str | None, *, force: bool = False, prose: boo
 
 def _mask_token(token: str) -> str:
     """Mask a log token — 18-char floor, preserves 6 prefix / 4 suffix; empty → ``***``."""
-    if not token:
-        return "***"
-    return mask_secret(token, head=6, tail=4, floor=18)
+    return mask_secret(token, head=6, tail=4, floor=18, empty="***")
 
 
 # Output of an earlier pass: masking it again would erase the kind it keeps visible. Only a
 # value that IS a marker is skipped; ``***MyRealPass9`` or ``"«redacted:ghp_…» tail"`` still
 # carries cleartext. An unquoted ``[REDACTED PRIVATE KEY]`` reaches here cut at its space.
-_REDACTION_MARKER_RE = re.compile(r"\*{3}|«redacted(?::[^»\s]*|-secret)»|\[REDACTED(?: PRIVATE KEY\])?")
+_REDACTION_MARKER_RE = re.compile(r"\*{3}(?:\n⟨\+[0-9]+ blank lines⟩)?|«redacted(?::[^»\s]*|-secret)»|\[REDACTED(?: PRIVATE KEY\])?")
 
 
 def _is_redaction_marker(match: "re.Match[str]", value: str) -> bool:
@@ -932,7 +891,13 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)
-    masked = (mask or _mask_token)(stripped)
+    if value[0] in "'\"" and (breaks := value.count("\n")):
+        # A shortened head/tail mask would turn into a different mask on the
+        # gateway's second pass. Keep file-read sentinels and line boundaries.
+        marker = mask(stripped) if mask else "***"
+        masked = value[0] + marker + "\n" * breaks + value[0]
+    else:
+        masked = (mask or _mask_token)(stripped)
     start = match.start("value") - match.start(0)
     end = match.end("value") - match.start(0)
     return match.group(0)[:start] + masked + match.group(0)[end:]
@@ -974,9 +939,9 @@ def _redact_cli_secrets(text: str, folded: FoldedText, mask=None) -> str:
 
     if "=" in text or " " in text:
         if folded.contains(text, CLI_FLAG_LITERALS) and _CLI_SECRET_FLAG_GATE.search(text):
-            text = _CLI_SECRET_FLAG_RE.sub(sub, text)
+            text = mask_cli_flags(_CLI_SECRET_FLAG_RE, text, sub, mask or _mask_token)
         if folded.contains(text, CONTAINER_CLI_LITERALS) and _CLI_LOGIN_GATE.search(text):
-            text = _CLI_LOGIN_P_RE.sub(sub, text)
+            text = mask_cli_flags(_CLI_LOGIN_P_RE, text, sub, mask or _mask_token)
     if ("," in text and folded.contains(text, CLI_FLAG_LITERALS + CONTAINER_CLI_LITERALS)
             and _CLI_SECRET_FLAG_GATE.search(text)):
         text = _CLI_SECRET_ARGV_RE.sub(sub, text)

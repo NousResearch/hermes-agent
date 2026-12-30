@@ -217,7 +217,7 @@ def cmd_add_claim(args: argparse.Namespace) -> None:
 def _validate_sources(
     sources: list[dict[str, Any]], errors: list[str], warnings: list[str]
 ) -> None:
-    canonical_seen: dict[str, int] = {}
+    canonical_seen: dict[str, Any] = {}
     for source in sources:
         if source.get("source_type") not in SOURCE_TYPES:
             errors.append(

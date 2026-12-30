@@ -182,9 +182,9 @@ def archive(args):
     os.close(handle)
     try:
         # Optional standard-library codecs may be absent in a custom Python build.
-        if zipfile.lzma is not None:
+        if zipfile.lzma is not None:  # ty: ignore[missing-attribute]  # None when the codec is absent
             compression, method = zipfile.ZIP_LZMA, "lzma"
-        elif zipfile.zlib is not None:
+        elif zipfile.zlib is not None:  # ty: ignore[missing-attribute]  # None when the codec is absent
             compression, method = zipfile.ZIP_DEFLATED, "deflate"
         else:
             compression, method = zipfile.ZIP_STORED, "stored"

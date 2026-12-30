@@ -69,7 +69,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     from approval import gate as approval
     from approval import context as approval_context, floors as approval_floors
     from approval.detection import patterns as approval_detection
-    from approval.detection.git_discard import MIRROR_DESCRIPTION
+    from approval.detection.git_discard import CHECKOUT_DESCRIPTION, MIRROR_DESCRIPTION, SWITCH_DESCRIPTION
     # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
     # would see (load is read-only).
     try:
@@ -157,7 +157,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                    "once (no session/always scope; smart approval does not decide it) and refuses it "
                    "where no human can answer (cron, -q, unattended platforms)",
         )
-    if is_dangerous and pattern_key == MIRROR_DESCRIPTION:  # the one finding another saved entry can cover
+    if is_dangerous and pattern_key in (MIRROR_DESCRIPTION, CHECKOUT_DESCRIPTION, SWITCH_DESCRIPTION):  # refusals name their entry
         pending = approval._unapproved_findings(command, approval._is_permanently_approved)
         if pending is None:
             return result("allow", detail="a rule key in command_allowlist covers it (permanently approved)")

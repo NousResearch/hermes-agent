@@ -223,3 +223,12 @@ def test_a_cron_refusal_names_the_entry_that_allows_only_forced_checkout(cron):
     gate.load_permanent({CHECKOUT})
     assert check_all_command_guards(command, "local")["approved"] is True
     assert check_all_command_guards("git reset --hard", "local")["approved"] is False
+
+
+@pytest.mark.parametrize("command, entry", [
+    ("cd repo && git checkout -f main", CHECKOUT), ("git switch --discard-changes main", SWITCH)])
+def test_the_dry_run_agrees_with_a_job_whose_entry_is_saved(command, entry, verdict):
+    assert not verdict(command, "test") and not verdict(command, "HERMES_CRON_SESSION")
+    gate.load_permanent({entry})
+    assert verdict(command, "test") and verdict(command, "HERMES_CRON_SESSION")
+    assert not verdict(command + " && git reset --hard", "test")

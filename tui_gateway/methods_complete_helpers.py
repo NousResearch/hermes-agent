@@ -7,8 +7,10 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from __future__ import annotations
 
 import os
-import sys
 import threading
+
+# This module's functions run on the server's globals; bind_module skips unaliased plain functions.
+from hermes_platform.host.facts import os_family as _os_family
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -19,6 +21,9 @@ _FUZZY_CACHE_MAX_FILES = 20000
 _FUZZY_FALLBACK_EXCLUDES = frozenset(
     {".git", ".hg", ".svn", ".next", ".cache", ".venv", "venv", "node_modules", "__pycache__",
      "dist", "build", "target", ".mypy_cache", ".pytest_cache", ".ruff_cache"})
+# Folders of the macOS home ``Library`` that mainly hold what apps manage for themselves: data, caches,
+# sandbox containers. iCloud Drive (``Mobile Documents``) and ``CloudStorage`` are deliberately not here.
+_MACOS_LIBRARY_APP_DATA = ("Application Support", "Caches", "Containers", "Group Containers")
 _fuzzy_cache_lock = threading.Lock()
 _fuzzy_cache: dict[str, tuple[float, list[str]]] = {}
 
@@ -53,6 +58,14 @@ def _git_repo_files(root: str):
                 yield rel
 
 
+def _is_home_library(path: str) -> bool:
+    """Whether ``path`` is the home folder's ``Library``, under any spelling or alias."""
+    try:
+        return os.path.samefile(path, os.path.join(os.path.expanduser("~"), "Library"))
+    except OSError:
+        return False
+
+
 def _walk_repo_files(root: str):
     """Non-git fallback: a breadth-first walk skipping vendor/build dirs + dot-dirs; dotfiles survive
     (the ranker decides based on whether the query starts with `.`).
@@ -62,12 +75,12 @@ def _walk_repo_files(root: str):
     whole budget and every later folder's files were missing from bare ``@name`` search. Like
     ``os.walk(followlinks=False)``, a symlinked directory is neither listed nor entered.
 
-    On macOS the home folder's ``Library`` is not entered: ``Library/Group Containers`` alone holds
-    over a hundred folders that each refuse ``scandir`` after several milliseconds, which made a
-    breadth-first walk of ``~`` take over a second. ``@Library/...`` still lists it directly."""
+    On macOS the app data folders of the home ``Library`` (``_MACOS_LIBRARY_APP_DATA``) are not
+    entered: they hold thousands of folders, over a hundred of which refuse ``scandir`` only after
+    several milliseconds, and made a breadth-first walk of ``~`` take over a second. The rest of
+    ``Library`` is walked, so iCloud Drive and File Provider documents stay searchable."""
     from collections import deque
-    home_library = (os.path.realpath(os.path.join(os.path.expanduser("~"), "Library"))
-                    if sys.platform == "darwin" else None)
+    app_data = _MACOS_LIBRARY_APP_DATA if _os_family() == "darwin" else ()
     pending = deque([""])
     while pending:
         rel_dir = pending.popleft()
@@ -93,7 +106,7 @@ def _walk_repo_files(root: str):
                 walk_into = False
             if not walk_into or entry.name in _FUZZY_FALLBACK_EXCLUDES or entry.name.startswith("."):
                 continue
-            if entry.name == "Library" and os.path.realpath(entry.path) == home_library:
+            if entry.name in app_data and _is_home_library(os.path.join(root, rel_dir)):
                 continue
             pending.append(rel)
 

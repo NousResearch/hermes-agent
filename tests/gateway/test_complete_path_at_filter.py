@@ -343,18 +343,42 @@ def test_fallback_walk_lists_each_level_before_the_next_and_keeps_the_skip_rules
 
 
 @pytest.mark.platforms("macos")
-def test_fallback_walk_skips_only_the_home_library_on_macos(tmp_path, monkeypatch):
+def test_fallback_walk_skips_app_data_but_not_cloud_documents_in_the_home_library_on_macos(tmp_path, monkeypatch):
     above = tmp_path / "users"  # tmp_path also holds the isolated HERMES_HOME
     home = above / "me"
     monkeypatch.setenv("HOME", str(home))
-    (home / "Library" / "Containers").mkdir(parents=True)
-    (home / "Library" / "Containers" / "app.plist").write_text("x")
-    (home / "Docs" / "Library").mkdir(parents=True)
-    (home / "Docs" / "Library" / "notes.txt").write_text("x")
+    app_data = ("Application Support", "Caches", "Containers", "Group Containers")
+    for rel in (
+        *(f"Library/{name}/some.app/state.plist" for name in app_data),
+        *(f"Docs/{name}/notes.txt" for name in app_data),  # same names elsewhere: ordinary folders
+        "Library/CloudStorage/Drive/shared.txt",
+        "Library/Mobile Documents/com~apple~CloudDocs/cloud.txt",
+    ):
+        (home / rel).parent.mkdir(parents=True)
+        (home / rel).write_text("x")
 
-    assert _walk(home) == ["Docs/Library/notes.txt"]
-    assert _walk(above) == ["me/Docs/Library/notes.txt"]  # skipped from above home too
-    assert _walk(home / "Library") == ["Containers/app.plist"]  # walked when it is the root
+    cloud = ["CloudStorage/Drive/shared.txt", "Mobile Documents/com~apple~CloudDocs/cloud.txt"]
+    from_home = [*(f"Docs/{name}/notes.txt" for name in app_data), *(f"Library/{rel}" for rel in cloud)]
+    assert _walk(home) == from_home
+    assert _walk(above) == [f"me/{rel}" for rel in from_home]  # skipped from above home too
+    assert _walk(home / "Library") == cloud
+    if (home / "library").exists():  # case-insensitive volume: the same folder under another spelling
+        assert _walk(home / "library") == cloud
+    for name in app_data:
+        assert _walk(home / "Library" / name) == ["some.app/state.plist"]  # walked when it is the root
+
+
+@pytest.mark.platforms("macos")
+def test_fallback_walk_keeps_documents_an_app_data_folder_links_to(tmp_path, monkeypatch):
+    home = tmp_path / "me"
+    monkeypatch.setenv("HOME", str(home))
+    (home / "Docs" / "Caches").mkdir(parents=True)
+    (home / "Docs" / "Caches" / "notes.txt").write_text("x")
+    (home / "Library").mkdir()
+    (home / "Library" / "Caches").symlink_to(home / "Docs" / "Caches", target_is_directory=True)
+
+    assert _walk(home) == ["Docs/Caches/notes.txt"]
+    assert _walk(home / "Docs") == ["Caches/notes.txt"]
 
 
 @pytest.mark.platforms("posix")

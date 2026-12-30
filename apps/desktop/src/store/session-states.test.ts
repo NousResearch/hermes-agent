@@ -1836,6 +1836,29 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
     })
   })
 
+  it('a background id change leaves the chat read in another split in front', () => {
+    const [old, tip, read] = ['tip-old', 'tip-new', 'reading'].map(tilePane)
+
+    const layout = split('row', [
+      group([old, 'workspace'], { active: old, id: 'left' }),
+      group([tip, read], { active: read, id: 'right' })
+    ])
+
+    const rekeyWhileIn = (zone: string) => {
+      $layoutTree.set(layout)
+      $sessionTiles.set(['tip-old', 'tip-new', 'reading'].map(storedSessionId => ({ storedSessionId })))
+      noteActiveTreeGroup(zone)
+      rekeySessionTile('tip-old', 'tip-new')
+
+      return findGroupOfPane($layoutTree.get()!, tip)?.active
+    }
+
+    expect(rekeyWhileIn('right')).toBe(read)
+    // The user was in the chat whose id changed: its other tab takes over.
+    expect(rekeyWhileIn('left')).toBe(tip)
+    noteActiveTreeGroup(null)
+  })
+
   it('drops the stale tile when the new tip already has a tile (one pane per conversation)', () => {
     $sessionTiles.set([{ storedSessionId: 'tip-old' }, { storedSessionId: 'tip-new' }])
 

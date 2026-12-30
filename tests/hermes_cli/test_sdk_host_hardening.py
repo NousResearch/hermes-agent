@@ -306,6 +306,7 @@ def test_services_disposal_fence_covers_all_facades_and_state_adapter(tmp_path: 
         lambda: redaction.redact_registered("hi"),
         lambda: policy.version(),
         lambda: policy.is_managed("a.b"),
+        lambda: policy.paused(),
         lambda: policy.check_read("/x"),
         lambda: policy.check_write("/x"),
         lambda: policy.check_fetch("https://example.com"),

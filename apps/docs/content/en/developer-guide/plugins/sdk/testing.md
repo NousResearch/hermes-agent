@@ -164,7 +164,15 @@ In-memory `PolicyService` with configurable denials and blocked hosts.
 `from hermes_sdk.testing import FakePolicy`
 
 ```python
-FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = frozenset(), denied_reads: set[str] | frozenset[str] = frozenset(), denied_writes: set[str] | frozenset[str] = frozenset(), blocked_hosts: set[str] | frozenset[str] = frozenset(), connected_platforms: Sequence[str] = ())
+FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = frozenset(), denied_reads: set[str] | frozenset[str] = frozenset(), denied_writes: set[str] | frozenset[str] = frozenset(), blocked_hosts: set[str] | frozenset[str] = frozenset(), connected_platforms: Sequence[str] = (), paused: bool = False)
+```
+
+### FakePolicy.paused [#fake-policy-paused]
+
+Return the configured emergency stop state.
+
+```python
+FakePolicy.paused() -> bool
 ```
 
 ### FakePolicy.version [#fake-policy-version]

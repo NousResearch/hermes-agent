@@ -80,3 +80,27 @@ def test_aux_premature_close_wording_is_never_a_large_sessions_overflow(message,
                                  num_messages=250)
     assert (verdict.reason, verdict.should_compress) == (reason, reason is _R.context_overflow)
     assert verdict.error_context.get("transport") == "connection"
+
+
+def test_deepseek_image_dimension_rejection_routes_to_shrink():
+    """DeepSeek caps each side at 8192 px (4096 once a request carries 15+ images) and words it as
+    "The image is too large to process: its width and height must each be at most N pixels." That
+    must reach the shrink pass instead of falling through to format_error (a dead session)."""
+    error = _status_error(
+        ".messages[13].content[1]: The image is too large to process: its width and height must each "
+        "be at most 8192 pixels. (request_id: abc)", 400)
+    verdict = classify_api_error(error, provider="deepseek", model="deepseek-flash")
+    assert (verdict.reason, verdict.retryable) == (_R.image_too_large, True)
+
+
+def test_deepseek_dimension_wording_parses_the_stated_ceiling():
+    """The helper returns the stated per-side ceiling when it fits its 8000 ceiling; 8192 is above
+    it by design and the caller's 8000 default fits under it."""
+    from agent.turn_recovery import _image_error_max_dimension
+
+    cap4096 = Exception(
+        "The image is too large to process: its width and height must each be at most 4096 pixels.")
+    cap8192 = Exception(
+        "The image is too large to process: its width and height must each be at most 8192 pixels.")
+    assert _image_error_max_dimension(cap4096) == 4096
+    assert _image_error_max_dimension(cap8192) is None

@@ -264,7 +264,11 @@ def _is_byte_size_limit_message(error_msg: str) -> bool:
 # the maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)". Only an inline image reaches that
 # size, so shrinking is the recovery; the bare class name also appears when Jackson caps a *token* length.
 _IMAGE_TOO_LARGE_PATTERNS = (
-    "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
+    "image exceeds", "image too large", "image is too large", "image_too_large", "image size exceeds",
+    "image dimensions exceed",
+    # DeepSeek: "The image is too large to process: its width and height must each be at most 8192
+    # pixels." Same sentence with 4096 once a request carries 15+ images, so key on the wording.
+    "width and height must each be at most",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
     "patches after processing", "streamreadconstraints.getmaxstringlength",
 )

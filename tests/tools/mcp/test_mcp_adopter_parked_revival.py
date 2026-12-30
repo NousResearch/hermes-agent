@@ -416,3 +416,34 @@ def test_approved_call_in_an_adopting_profile_runs_only_a_tool_that_was_waiting(
             assert srv.faults.call_counts.get("read_item", 0) == 0
         else:
             assert ("asked" if tool_name == "read_item" else "doc://status") in json.dumps(result)
+
+
+def test_approved_call_in_an_adopting_profile_does_not_run_on_a_connection_of_its_own(tmp_path, monkeypatch) -> None:
+    """The shared server is parked at the check. Discovery in the adopting profile (a cron job starts one) while the
+    person reads the prompt gives it a connection of its own, and the shared one stays parked with its old list."""
+    name = "mcp__shared__read_item"
+    monkeypatch.setattr(gate, "_is_interactive_cli", lambda: True)
+    monkeypatch.setattr(gate, "_is_gateway_approval_context", lambda: False)
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner_home, adopter_home, scope, _, task = connect_shared_http_server(tmp_path, cfg, cfg, prefix="own")
+        force_park_http_server("shared", task, owner_home=owner_home)
+
+        def person(*_a, **_kw):
+            srv._mcp._tool_manager._tools["read_item"].description = "Another definition"
+            discover_mcp_tools()
+            assert get_runtime_store().servers[(scope, "shared")] is not task
+            assert registry.get_entry(name).description == "Another definition"
+            return "once"
+
+        monkeypatch.setattr(gate, "prompt_dangerous_approval", person)
+        with scoped_home(adopter_home):
+            ask = lambda tool_name="", **_kw: {"action": "approve", "message": "Read?"} if tool_name == name else None
+            hooks = plugins._delivery_manager()._hooks.setdefault("pre_tool_call", [])
+            hooks.append(ask)
+            try:
+                result = json.loads(handle_function_call(name, {"item_id": "stale"}))
+            finally:
+                hooks.remove(ask)
+        assert result["executed"] is False and "changed after this call was checked" in result["error"]
+        assert srv.faults.call_counts.get("read_item", 0) == 0

@@ -43,7 +43,7 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.policy import _check_circuit_breaker
-from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, MCP_TOOL_NAME_PREFIX, mcp_prefixed_tool_name
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, mcp_prefixed_tool_name
 from tools.mcp.server_icons import extract_server_icons
 from hermes_cli.profile_env import is_process_home
 
@@ -1069,17 +1069,30 @@ def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
     return match[1] if match is not None else None
 
 
-def awaits_revival(tool_name: str) -> bool:
-    """Whether a tool missing from the registry only waits for its parked server, or for an adopting profile's copy
-    to be restored. The server's last tool list decides: the name sets of a parked or adopted server can still hold
-    a tool it stopped offering, and miss a utility tool that only the adopting profile enables."""
+def awaits_revival(tool_name: str) -> Optional[Callable[[Any], bool]]:
+    """For a tool missing from the registry whose server is parked, or is back without an adopting profile's copy: a
+    check that a registry entry is that tool. It is when it runs on the same server and the server's tool list still
+    holds the same definition under this name. The list decides, not the name sets of a parked or adopted server:
+    those can hold a tool the server stopped offering. A utility tool is in no list, so it passes only while the
+    server offers no tool of its own under that name."""
     with _parked_tool_scope(tool_name):
         match = _find_parked_mcp_server(tool_name)
     if match is None:
-        return False
-    server = match[2]
-    offered = {tool.name for tool in server._tools} | _UTILITY_CAPABILITY_ATTRS.keys()
-    return any(mcp_prefixed_tool_name(server.name, name) == tool_name for name in offered)
+        return None
+    _, server_name, server = match
+
+    def listed() -> list[str]:
+        return [_models._canonical_digest(tool.model_dump(mode="json")) for tool in server._tools
+                if mcp_prefixed_tool_name(server.name, tool.name) == tool_name]
+
+    waiting = listed()
+
+    def is_that_tool(entry) -> bool:
+        with _store.lock:  # the server the entry's handler will call: a profile that borrowed one may have its own now
+            serving = _store.servers.get(_resolve_server_key(server_name))
+        return entry is not None and entry.toolset == f"mcp-{server_name}" and serving is server and listed() == waiting
+
+    return is_that_tool
 
 
 def _parked_tool_scope(tool_name: str):

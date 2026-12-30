@@ -1,7 +1,7 @@
 """Pure tool-call guardrail primitive tests."""
 
+import contextlib
 import json
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -322,27 +322,26 @@ def test_loop_cap_zero_disables_and_junk_falls_back():
     assert LoopCapConfig.from_mapping({"max_subagents": "nope"}).max_subagents == LoopCapConfig().max_subagents
 
 
-def test_web_search_cap_admission_is_atomic_under_concurrency():
-    controller = ToolCallGuardrailController(
-        ToolCallGuardrailConfig(loop_caps=LoopCapConfig(max_web_searches=5))
-    )
-    workers = 20
-    barrier = threading.Barrier(workers)
-    previous_interval = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        def admit(i):
-            barrier.wait(timeout=5)
-            return controller.before_call("web_search", {"query": str(i)})
+def test_web_search_cap_holds_when_two_workers_read_the_count_together():
+    both_read = threading.Barrier(2)
 
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            decisions = list(pool.map(admit, range(workers)))
-    finally:
-        sys.setswitchinterval(previous_interval)
+    class SlowRead(ToolCallGuardrailController):
+        @property
+        def _turn_web_search_count(self):
+            count = self._count
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_read.wait(timeout=0.5)  # unlocked: both workers leave with the same count
+            return count
 
-    assert sum(d.allows_execution for d in decisions) == 5
-    assert sum(d.code == "loop_web_search_cap" for d in decisions) == workers - 5
-    assert controller._turn_web_search_count == 5
+        @_turn_web_search_count.setter
+        def _turn_web_search_count(self, value):
+            self._count = value
+
+    controller = SlowRead(ToolCallGuardrailConfig(loop_caps=LoopCapConfig(max_web_searches=1)))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        decisions = list(pool.map(lambda q: controller.before_call("web_search", {"query": q}), ["a", "b"]))
+
+    assert [d.allows_execution for d in decisions].count(True) == 1
 
 
 def test_loop_cap_lock_is_stable_across_turn_resets():

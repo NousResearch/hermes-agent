@@ -573,6 +573,40 @@ describe('countDiffLineStats', () => {
   })
 })
 
+describe('buildToolView result count badges', () => {
+  it('leaves execute_code output sizes out of the count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { code: "print('a')\nprint('b')" },
+        result: {
+          stdout: 'a\nb\n',
+          stdout_bytes_captured: 4,
+          stdout_bytes_omitted: 0,
+          stdout_bytes_total: 4,
+          stdout_truncated: false
+        },
+        toolName: 'execute_code'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBeUndefined()
+  })
+
+  it('keeps a real result count badge', () => {
+    const view = buildToolView(
+      part({
+        args: { query: 'hermes' },
+        result: { web: [{ title: 'Hermes docs', url: 'https://example.com/docs' }] },
+        toolName: 'web_search'
+      }),
+      ''
+    )
+
+    expect(view.countLabel).toBe('1 result')
+  })
+})
+
 describe('buildToolView memory status', () => {
   const memory = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
     buildToolView(part({ toolName: 'memory', ...overrides }), '')

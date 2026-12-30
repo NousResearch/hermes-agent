@@ -366,6 +366,10 @@ const COUNT_ARRAY_KEYS = ['results', 'items', 'matches', 'files', 'documents', '
 
 const COUNT_EXCLUDED_KEYS = new Set(['duration_s', 'exit_code', 'status_code'])
 
+// Byte sizes in run metadata (`stdout_bytes_total`, ...) measure how much a
+// tool printed, not how many results it found — never a count badge.
+const COUNT_BYTES_KEY_RE = /(?:^|_)bytes(?:_|$)/i
+
 const COUNT_NOUN_BY_FIELD: Partial<Record<(typeof COUNT_FIELD_KEYS)[number], string>> = {
   count: '',
   total: '',
@@ -522,7 +526,7 @@ function countFromRecord(record: Record<string, unknown>, fallbackNoun: string):
   }
 
   for (const [key, value] of Object.entries(record)) {
-    if (COUNT_EXCLUDED_KEYS.has(key)) {
+    if (COUNT_EXCLUDED_KEYS.has(key) || COUNT_BYTES_KEY_RE.test(key)) {
       continue
     }
 

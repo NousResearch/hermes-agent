@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import settings
@@ -454,6 +455,68 @@ class TestFileVersionSourceConsistency:
             "version metadata must compare equal to _file_metadata() output"
         )
         assert file_state._host_version_for_compat(str(path)) == file_state.version_from_snapshot(version)
+
+
+def _stat_record(**overrides) -> SimpleNamespace:
+    fields = {"st_dev": 7, "st_ino": 42, "st_size": 13, "st_mtime_ns": 1_000, "st_ctime_ns": 2_000}
+    return SimpleNamespace(**{**fields, **overrides})
+
+
+class TestCoherentSnapshot:
+    """A version must describe one coherent metadata + content observation (review of #169658).
+
+    Pure stat records, no files: the ctime-source exception and ordinary metadata agreement
+    stay explicitly paired on every CI host.
+    """
+
+    DIGEST = b"\x01" * 32
+
+    def test_stable_descriptor_and_path_yield_path_metadata(self):
+        rec = _stat_record()
+        assert file_state.coherent_snapshot(rec, rec, rec, self.DIGEST) == (7, 42, 13, 1_000, 2_000, self.DIGEST)
+
+    def test_ctime_only_source_difference_is_accepted_with_path_ctime(self):
+        fd_rec = _stat_record()
+        path_rec = _stat_record(st_ctime_ns=9_999)
+        snapshot = file_state.coherent_snapshot(fd_rec, fd_rec, path_rec, self.DIGEST)
+        assert snapshot == (7, 42, 13, 1_000, 9_999, self.DIGEST)
+
+    @pytest.mark.parametrize(
+        "path_override",
+        [{"st_size": 14}, {"st_mtime_ns": 1_001}, {"st_ino": 43}, {"st_dev": 8}],
+        ids=["size", "mtime", "inode", "device"],
+    )
+    def test_path_metadata_disagreeing_with_the_hashed_descriptor_yields_no_version(self, path_override):
+        fd_rec = _stat_record()
+        assert file_state.coherent_snapshot(fd_rec, fd_rec, _stat_record(**path_override), self.DIGEST) is None
+
+    @pytest.mark.parametrize("field", ["st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns"])
+    def test_descriptor_change_during_the_digest_yields_no_version(self, field):
+        before = _stat_record()
+        after = _stat_record(**{field: getattr(before, field) + 1})
+        assert file_state.coherent_snapshot(before, after, before, self.DIGEST) is None
+
+    @pytest.mark.parametrize("field", ["st_size", "st_mtime_ns"])
+    @pytest.mark.parametrize("helper", ["tracking", "compat"])
+    def test_both_helpers_refuse_path_metadata_that_disagrees_with_the_hash(self, tmp_path, monkeypatch, field, helper):
+        target = tmp_path / "f.txt"
+        target.write_text("content\n", encoding="utf-8")
+        real_stat = os.stat
+
+        def skewed_stat(path, *args, **kwargs):
+            st_real = real_stat(path, *args, **kwargs)
+            if os.fspath(path) != str(target):
+                return st_real
+            names = ("st_mode", "st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+            rec = {name: getattr(st_real, name) for name in names}
+            rec[field] += 1
+            return SimpleNamespace(**rec)
+
+        monkeypatch.setattr(os, "stat", skewed_stat)
+        if helper == "tracking":
+            assert file_tools_read_tracking._file_version(str(target)) is None
+        else:
+            assert file_state._host_version_for_compat(str(target)) is None
 
 
 def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):

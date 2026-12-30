@@ -55,6 +55,30 @@ def version_from_snapshot(snapshot: tuple) -> Version:
     return Version(f"{dev}:{ino}:{size}:{mtime_ns}:{ctime_ns}:{sha_hex}")
 
 
+_SNAPSHOT_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+
+
+def coherent_snapshot(
+    before: os.stat_result, after: os.stat_result, now: os.stat_result, digest: bytes
+) -> tuple | None:
+    """``(dev, ino, size, mtime_ns, ctime_ns, digest)`` when the metadata describes the hash.
+
+    *before*/*after* are fstat() of the descriptor around the digest; *now* is a later
+    os.stat() of the path, whose values are returned so the tuple compares equal to pathname
+    metadata. Windows stat() and fstat() report st_ctime_ns from different sources, so ctime
+    is compared fstat-to-fstat only; identity, size and mtime must also agree with *now*, or
+    the returned metadata would not describe the hashed content.
+    """
+    def fields(st: os.stat_result, names: tuple[str, ...] = _SNAPSHOT_FIELDS) -> tuple:
+        return tuple(getattr(st, name) for name in names)
+
+    if fields(before) != fields(after):
+        return None
+    if fields(now, _SNAPSHOT_FIELDS[:4]) != fields(before, _SNAPSHOT_FIELDS[:4]):
+        return None
+    return (*fields(now), digest)
+
+
 def version_metadata_prefix(version: Version) -> str | None:
     """Return ``dev:ino:size:mtime_ns:ctime_ns`` prefix if *version* is a host snapshot token."""
     if not version or version.startswith("mtime:"):
@@ -118,14 +142,8 @@ def _host_version_for_compat(resolved: str) -> Version | None:
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
             after = os.fstat(stream.fileno())
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        # fstat against fstat: Windows stat() and fstat() disagree on st_ctime_ns (see tracking._file_version).
-        if tuple(getattr(before, name) for name in fields) != tuple(getattr(after, name) for name in fields):
-            return None
-        now = os.stat(resolved)
-        if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino):
-            return None  # the path now names a different file than the descriptor read
-        return version_from_snapshot((*(getattr(now, name) for name in fields), digest))
+        snapshot = coherent_snapshot(before, after, os.stat(resolved), digest)
+        return version_from_snapshot(snapshot) if snapshot is not None else None
     except OSError:
         return None
 
@@ -564,6 +582,7 @@ __all__ = [
     "Version",
     "View",
     "check_stale",
+    "coherent_snapshot",
     "get_ledger",
     "get_registry",
     "guard_disabled",

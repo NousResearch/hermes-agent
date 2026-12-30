@@ -101,6 +101,8 @@ interface Conversation {
   /** This call talks back; false only once the agent reports it has no usable voice. */
   speaks: boolean
   warmup: Promise<void>
+  /** Resolves once the agent's voice verdict is in (tts.available from the start-of-call check). */
+  speaksCheck: Promise<void>
 }
 
 /** How long a barge-triggered interrupt may take to settle before we submit
@@ -217,14 +219,14 @@ const replyAudible = () => isVoiceReplyAudible()
 /** A call always talks back ("Read replies aloud" governs typed chats only, Teknium ruling). Only
  *  an agent with no usable voice (text_to_speech unavailable) turns this call text-only, and the
  *  call says so once, with the fix one click away, never a silently text-only call. */
-function whenCallCannotSpeak(call: { current: Conversation | null }): void {
+function whenCallCannotSpeak(call: { current: Conversation | null }): Promise<void> {
   const conversation = call.current
 
   if (!conversation) {
-    return
+    return Promise.resolve()
   }
 
-  void fetchVoiceClientConfigFor(conversation.owner)
+  return fetchVoiceClientConfigFor(conversation.owner)
     .then(config => {
       if (call.current === conversation && config?.tts.available === false) {
         conversation.speaks = false
@@ -364,6 +366,28 @@ export function useVoiceConversation({
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
     speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
   })
+
+  /** Arm the ack gate for a just-submitted turn. Whether this call can speak at all is
+   *  decided by `whenCallCannotSpeak`, which is fetched when the call starts and may still
+   *  be in flight at the first submit — arming right away read the initial `speaks: true`
+   *  and let the ack play for an agent that only answers by text (re-arming the call per
+   *  message meant it played every time). Wait for the verdict, then arm. */
+  const armAck = useCallback(
+    (conversation: Conversation | null) => {
+      const arm = () => {
+        if (conversationRef.current === conversation) {
+          ackGate.arm(conversation?.speaks === false)
+        }
+      }
+
+      if (conversation) {
+        void conversation.speaksCheck.then(arm)
+      } else {
+        arm()
+      }
+    },
+    [ackGate]
+  )
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
 
@@ -650,7 +674,7 @@ export function useVoiceConversation({
           if (live()) {
             setStatus('thinking')
             // A call that cannot speak never speaks, not even the ack.
-            ackGate.arm(conversationRef.current?.speaks === false)
+            armAck(conversationRef.current)
           }
         } catch (error) {
           if (!live()) {
@@ -679,6 +703,7 @@ export function useVoiceConversation({
     [
       ackGate,
       answerAskedPrompt,
+      armAck,
       consumePendingResponse,
       consumeStopPhrase,
       handle,
@@ -1037,7 +1062,7 @@ export function useVoiceConversation({
         if (live()) {
           setStatus('thinking')
           // A call that cannot speak never speaks, not even the ack.
-          ackGate.arm(conversationRef.current?.speaks === false)
+          armAck(conversationRef.current)
         }
       } catch (error) {
         if (live()) {
@@ -1055,6 +1080,7 @@ export function useVoiceConversation({
     [
       ackGate,
       answerAskedPrompt,
+      armAck,
       consumePendingResponse,
       consumeStopPhrase,
       focusInput,
@@ -1477,10 +1503,16 @@ export function useVoiceConversation({
     // A fresh conversation: its owner is resolved now and kept to the end.
     // Replacing the ref also fences any continuation of a previous one.
     const owner = resolveOwnerNow(pinned ?? ownerRef.current)
-    conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
+    const conversation: Conversation = {
+      owner,
+      speaks: true,
+      speaksCheck: Promise.resolve(),
+      warmup: Promise.resolve()
+    }
+    conversationRef.current = conversation
     stopPendingRef.current = false
     listener.probeStreaming(owner)
-    whenCallCannotSpeak(conversationRef)
+    conversation.speaksCheck = whenCallCannotSpeak(conversationRef)
     void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
 
     pendingStartRef.current = true

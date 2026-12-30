@@ -1,6 +1,7 @@
 import { type FormEvent, useId, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import {
   Dialog,
   DialogContent,
@@ -73,7 +74,7 @@ function ItemMenuItems({ item, view }: { item: ArtifactRecord; view: LibraryKeep
   return (
     <>
       <DropdownMenuItem onSelect={() => apply(setListed('favorites', connectionOf(item), item, !favorite))}>
-        <PixelIcon name={favorite ? 'star-filled' : 'star'} />
+        <Codicon name={favorite ? 'star-full' : 'star-empty'} />
         {favorite ? copy.removeFavorite : copy.addFavorite}
       </DropdownMenuItem>
       <DropdownMenuSub>
@@ -215,7 +216,7 @@ function SavedSearchItems({ onSearch, search, view }: SavedMenuProps & { view: L
               )
             }
           >
-            <PixelIcon name="plus" />
+            <Codicon name="add" />
             {copy.saveSearch}
           </DropdownMenuItem>
         )

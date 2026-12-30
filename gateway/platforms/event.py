@@ -214,6 +214,8 @@ class MessageEvent:
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    # A webhook may need the outcome of the FIFO write before it can retire a provider ID.
+    _admission_waiter: Optional[asyncio.Future[bool]] = field(default=None, init=False, repr=False, compare=False)
     # A scheduled command may be cancelled before dispatch or while delivering its reply.
     _handler_returned: bool = field(default=False, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The
@@ -337,6 +339,11 @@ class MessageEvent:
                 return dict(event._turn_client)
             event = getattr(event, "_rewritten_from", None)
         return None
+
+    def _settle_admission(self, accepted: bool) -> None:
+        """First decision wins. Sending a refusal notice cannot accept its payload."""
+        if self._admission_waiter is not None and not self._admission_waiter.done():
+            self._admission_waiter.set_result(accepted)
 
     def accept_interrupt(self) -> None:
         """The runner's stop/reset handler ran (past admission and slash access): the receiving adapter

@@ -565,9 +565,13 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
             # while the original GUID must remain intact for provider replies and reactions.
             event.edit_revision = "attachments:" + hashlib.sha256(
                 json.dumps(sorted(attachments)).encode()).hexdigest()
+        if getattr(self.gateway_runner, "session_authority", None) is not None:
+            event._admission_waiter = asyncio.get_running_loop().create_future()
         try:
             await self.handle_message(event)
         finally:
+            if event._admission_waiter is not None and event._admission_waiter.done():
+                event._gateway_accepted = event._admission_waiter.result()
             # Admission, not model/output completion, is the point of no replay.
             if event._gateway_accepted or event._interrupt_accepted:
                 state.accepted = True

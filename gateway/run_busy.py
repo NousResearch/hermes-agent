@@ -1610,7 +1610,8 @@ class GatewayBusySessionMixin:
         epoch = self._route_stop_epoch(session_key) if stop_epoch is None else stop_epoch
         if ack:
             event._on_commit = functools.partial(self._send_after_commit, adapter, event, ack)
-        await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key)
+        await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key,
+                                   durable=command._admission_waiter is not None)
         return True
 
     def _send_after_commit(self, adapter, event: MessageEvent, text: str) -> None:

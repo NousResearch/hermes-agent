@@ -3341,7 +3341,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             raise RuntimeError("Message handler unavailable")
         thread_meta = _thread_metadata_for_event(event)
         response = await handler(event)
-        event._gateway_accepted = True
+        event._settle_admission(True)
+        event._gateway_accepted = event._admission_waiter is None or event._admission_waiter.result()
         text, eph_ttl = self._unwrap_ephemeral(response)
         if not text:
             return
@@ -3789,6 +3790,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return
         # Guard installed synchronously BEFORE the task spawns so a second message can't race in.
         event._gateway_accepted = self._start_session_processing(event, session_key)
+        waiter = event._admission_waiter
+        if event._gateway_accepted and waiter is not None:
+            # Scheduling alone proves nothing. Release on commit or a handled command,
+            # without waiting for model execution or an outbound API call.
+            task = self._session_tasks[session_key]
+            event._gateway_accepted = False
+            await asyncio.wait((task, waiter), return_when=asyncio.FIRST_COMPLETED)
+            event._gateway_accepted = waiter.done() and waiter.result()
 
     def _shared_runtime_owns_input(self, event: MessageEvent) -> bool:
         """True when a non-command input belongs to the shared runtime's session authority."""
@@ -4235,6 +4244,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event._turn_marker_handoff = self.gateway_runner is not None  # it can release the marker
             response = await handler(event)
             event._handler_returned = True
+            event._settle_admission(True)
             generation = getattr(interrupt_event, "_hermes_run_generation", None)
             # A muted diagnostic wake ran for the session; its reply is not presented. The
             # policy read binds the routed profile; delivery itself stays in the launch scope.

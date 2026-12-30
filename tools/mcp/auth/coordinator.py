@@ -29,6 +29,7 @@ from hermes_constants import get_hermes_home, mkdir_under_hermes_home, profile_c
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
+from tools.mcp.auth.refresh import finish_refresh
 from tools.mcp.auth.storage import (
     HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens, served_by_advertised_server,
 )
@@ -1739,35 +1740,6 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         settled = _scope_names(tokens.scope) | (not_granted if asked_with == tokens.access_token else set())
         return _scope_names(needed) <= settled
 
-    async def _finish_refresh(self, client, outgoing, inner):
-        """Keep the fence and SDK lock in their owning task through rotation (#162048).
-
-        Only the HTTP exchange runs separately. Use the same client without recursively
-        entering auth. Never send the resource request on behalf of a cancelled caller.
-        """
-        async def exchange():
-            with anyio.fail_after(_OAUTH_REQUEST_TIMEOUT_SECONDS):
-                return await client.send(outgoing, auth=None, follow_redirects=False)
-
-        task = asyncio.create_task(exchange())
-        cancelled = None
-        with anyio.CancelScope() as scope:
-            try:
-                while not task.done():
-                    try:
-                        await asyncio.shield(task)
-                    except asyncio.CancelledError as exc:
-                        # AnyIO repeats cancellation at each checkpoint; asyncio callers
-                        # can also explicitly cancel again. Join before releasing the fence.
-                        scope.shield = True
-                        cancelled = exc
-                response = task.result()
-                await self._maybe_flag_poisoned_client(response)
-                return await inner.asend(response)
-            finally:
-                if cancelled is not None:
-                    raise cancelled from None
-
     async def async_auth_flow(self, request, *, refresh_client=None):
         if self._hermes_grant_set_aside and self._hermes_token_due_soon():
             self._hermes_grant_set_aside, self._initialized = False, False
@@ -1793,7 +1765,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         await inner.aclose()
                         raise
                     if refresh_client is not None and outgoing.extensions.get("hermes_mcp_refresh"):
-                        outgoing = await self._finish_refresh(refresh_client, outgoing, inner)
+                        outgoing = await finish_refresh(self, refresh_client, outgoing, inner, _OAUTH_REQUEST_TIMEOUT_SECONDS)
                         continue
                 incoming = yield outgoing
                 if resource_lock_released:

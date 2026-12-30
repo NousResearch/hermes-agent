@@ -12,6 +12,7 @@ from tests.tools.mcp.fixtures import RunningFakeOAuthServer, reset_mcp_state
 from tests.tools.mcp.test_mcp_oauth_refresh_outage import _SignedIn
 from tools.mcp.auth import coordinator, suppress_interactive_oauth
 from tools.mcp.connection import sdk_httpx
+from tools.mcp.transport import _build_mcp_http_client
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +37,10 @@ def test_a_silent_token_endpoint_times_out_and_the_next_call_can_sign_in(hermes_
         monkeypatch.setattr(provider, "_refresh_token", _to_the_silent_server)
 
         async def _calls():
-            async with httpx.AsyncClient(auth=provider, timeout=httpx.Timeout(300)) as client:
+            async with _build_mcp_http_client(
+                httpx, signed_in.url, headers=None, timeout=httpx.Timeout(300),
+                ssl_verify=True, client_cert=None, oauth_auth=provider,
+            ) as client:
                 with pytest.raises(httpx.TimeoutException):
                     await client.get(signed_in.url)
                 assert provider._hermes_fence is None  # free now, for this process and the others, not at the next gc

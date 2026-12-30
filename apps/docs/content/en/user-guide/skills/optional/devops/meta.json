@@ -6,6 +6,7 @@
     "devops-hermes-s6-container-supervision",
     "devops-inference-sh-cli",
     "devops-pinggy-tunnel",
+    "devops-self-hosted-service-operations",
     "devops-setup-wizard-generator",
     "devops-watchers"
   ]

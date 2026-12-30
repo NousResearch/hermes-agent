@@ -4,12 +4,13 @@ import json
 
 import pytest
 
-from agent.redact import redact_terminal_output
+from agent.redact import redact_sensitive_text, redact_terminal_output
 
 TOKEN = "q7Rk2LmZ9xWc4VbN8sTd3HfJ6gPy1AeU"
 STORE = json.dumps({
     "version": 1,
-    "providers": {"nous": {"access_token": TOKEN, "refresh_token": TOKEN, "expires_at": "2026-12-30T10:00:00Z"}},
+    "providers": {"nous": {"access_token": TOKEN, "refresh_token": TOKEN, "agent_key": TOKEN,
+                           "agent_key_expires_at": "2026-12-30T10:00:00Z", "expires_at": "2026-12-30T10:00:00Z"}},
     "credential_pool": {"nvidia": [{"label": "primary", "access_token": TOKEN, "request_count": 7}]},
 }, indent=2)
 
@@ -28,11 +29,18 @@ def test_stored_tokens_are_masked(command):
     assert shown["credential_pool"]["nvidia"][0]["label"] == "primary"
     assert shown["credential_pool"]["nvidia"][0]["request_count"] == 7
     assert shown["providers"]["nous"]["expires_at"] == "2026-12-30T10:00:00Z"
+    assert shown["providers"]["nous"]["agent_key_expires_at"] == "2026-12-30T10:00:00Z"
 
 
 def test_the_resolved_home_is_recognised(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "data"))
     assert TOKEN not in redact_terminal_output(STORE, f"cat {tmp_path}/data/auth.json", force=True)
+
+
+def test_agent_key_is_a_secret_name_in_a_printed_dict():
+    out = redact_sensitive_text(f"{{'agent_key': '{TOKEN}', 'agent_key_id': None}}", force=True)
+    assert TOKEN not in out
+    assert "'agent_key_id': None" in out
 
 
 @pytest.mark.parametrize("command", ["cat tests/fixtures/auth.json", "cat ~/.hermes/skills/x/README.md"])

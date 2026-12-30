@@ -30,13 +30,13 @@ _FILE_NAME_RE = re.compile(
     r"|zip|tar|gz|tgz|bz2|xz|7z|parquet)")
 _EMAIL_RE = re.compile(r"[\w.+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}")
 _REFERENCE_RE = re.compile(r"\$\{[^}]*\}|\$[A-Z_][A-Z0-9_]*|<[^<>]*>|\{\{.*\}\}|%\w+%|(?:arn|vault):.*")
-# The last word of an env or header name says what it holds: ``DD-APPLICATION-KEY``, ``X-Auth``, but not
-# ``API_KEY_HEADER`` or ``SSH_KEY_PATH``. A bare ``KEY`` or ``SESSION`` is as often a setting.
-_NAME_RE = re.compile(r"(?i)(?:.*[-_])?(?:auth|authorization|apikey|token|secret|password|passwd|pwd|pass|pat|credentials?|cookie)"
-                      r"|.+[-_]key|.*[a-z](?:Key|Token|Secret|Password)|.*(?:APIKEY|PASSWORD)")
+# The last word of an env or header name says what it holds: ``DD-APPLICATION-KEY``, ``X-Auth``, ``DB_PW``, but not
+# ``API_KEY_HEADER`` or ``SSH_KEY_PATH``. The redactor's own name check reads that word; these are the names it leaves out.
+_LAST_WORD_RE = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+_MORE_NAMES_RE = re.compile(r"(?i)(?:.*[-_])?(?:authorization|pwd|pat|credentials|cookie)|.*[a-z](?:key|token|secret)")
 # These names hold an identifier (``PLATFORM2026X``) or a header's name as often as a secret, so only a
 # random-looking value registers. ``COSMOS_PRIMARY_KEY`` is not one of them: it holds a real credential.
-_IDENTIFIER_NAME_RE = re.compile(r"(?i)(?:.*[-_])?(?:project|tenant|cache)[-_]?key")
+_IDENTIFIER_NAME_RE = re.compile(r"(?i)(?:.*[-_.])?(?:project|tenant|cache)[-_.]?key")
 _HEADER_NAME_RE = re.compile(r"(?i).+[-_]header")
 _IDENTIFIER_PART = rf"(?:{_CAMEL}\d{{0,8}}[A-Za-z]{{0,2}}|\d{{1,8}}[A-Za-z]{{0,2}}\d{{0,2}})"
 _IDENTIFIER_RE = re.compile(rf"{_IDENTIFIER_PART}(?:[-_.:/ ]+{_IDENTIFIER_PART})*+")
@@ -74,11 +74,20 @@ def _bare_values(name: str, value: str) -> list[str]:
     return [re.sub(r"^token=", "", value).strip("\"'")]
 
 
+def _is_credential_name(name: str) -> bool:
+    """A bare ``KEY`` or ``SESSION`` is as often a setting, and so is a plural (``PROJECT_KEYS``, ``MAX_TOKENS``)."""
+    from agent.redact import _key_has_secret_keyword  # health: allow PLC0415 -- agent.redact reads security.redact_secrets when first imported
+    word = _LAST_WORD_RE.split(name)[-1]
+    is_plural = word[-1:] in ("s", "S") and _key_has_secret_keyword(word[:-1])
+    return bool(_MORE_NAMES_RE.fullmatch(name)) or (name.lower() != "key" and not is_plural and _key_has_secret_keyword(word))
+
+
 def _named_credentials(name: str, value: str) -> list[str]:
     if _HEADER_NAME_RE.fullmatch(name):  # ``Bearer <token>`` or a whole ``X-Api-Key: <token>`` line
         return [bare for bare in _bare_values(name, re.sub(r"^[A-Za-z][\w-]*:\s*", "", value.strip()))
                 if _OPAQUE_TOKEN_RE.fullmatch(bare) and not _IDENTIFIER_RE.fullmatch(bare)]
-    if not _NAME_RE.fullmatch(name):
+    name = re.sub(r"[-_.]?\d+$", "", name)  # ``API_KEY_2``
+    if not _is_credential_name(name):
         return []
     values = _bare_values(name, value)
     return [bare for bare in values if not _IDENTIFIER_RE.fullmatch(bare)] if _IDENTIFIER_NAME_RE.fullmatch(name) else values

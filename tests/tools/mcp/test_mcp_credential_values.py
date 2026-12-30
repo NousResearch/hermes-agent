@@ -135,3 +135,19 @@ def test_a_credential_shaped_like_a_host_name_is_masked(profile, config, value):
 def test_a_host_name_or_url_stays_readable(profile, config, value):
     _connect_inputs("web", config)
     assert redact.redact_sensitive_text(f"calling {value} now") == f"calling {value} now"
+
+
+@pytest.mark.parametrize("name", ["SSHPASS", "DB_PW", "X-PW", "X-OAuth", "signing.key", "API_KEY_2", "DB_PASSWORD2"])
+def test_every_name_the_redactor_reads_as_a_credential_is_masked(profile, name):
+    _connect_inputs("leaky", {"command": "python3", "env": {name: SECRET}})
+    assert redact.redact_sensitive_text(f"rejected {SECRET} for team blue") == "rejected «redacted:secret-source» for team blue"
+
+
+@pytest.mark.parametrize("name, value", [
+    ("project.key", "PLATFORM2026X"), ("PROJECT_KEY_2", "PLATFORM2026X"), ("CACHE_KEY2", "myapp:2026x:sessions"), ("PROJECT_KEYS", "PLATFORM2026X,OPS2026Y"),
+    ("KEY_2", "build-9f8a7b6c5d4e"), ("SSH_KEY_PATH", "vault9x/id_a1b2c3d4"), ("tokenUrl", "auth7x.example.com/t0ken"),
+    ("PASSWORD_POLICY", "min12-upper2x-num3y"), ("KEYBOARD", "us-intl-2b9f1c3d"), ("X-Author", "mark-9f8a7b6c5d"), ("DB_PW", "~/secrets/db7x.k9"),
+])
+def test_a_setting_about_a_credential_stays_readable(profile, name, value):
+    _connect_inputs("plain", {"command": "python3", "env": {name: value}})
+    assert redact.redact_sensitive_text(f"using {value} now") == f"using {value} now"

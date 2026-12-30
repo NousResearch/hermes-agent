@@ -17,6 +17,7 @@ import time
 import psutil
 import pytest
 
+from hermes_cli import process_identity
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.local import LocalEnvironment
 
@@ -224,6 +225,48 @@ def test_stopping_an_exited_process_spares_the_process_that_got_its_pid(tmp_path
                 process.kill()
         other.wait(timeout=10)
         other.stdout.close()
+        env.cleanup()
+
+
+# Starts a group leader, prints its pid and exits: the leader is not our child.
+_START_LEADER = """
+import subprocess
+print(subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL).pid, flush=True)
+"""
+
+
+@pytest.mark.platforms("posix")  # POSIX process groups
+@pytest.mark.live_system_guard_bypass  # without the fix, a wrong stop signals the other process group
+@pytest.mark.parametrize("holder", ["stranger", "our child", "our daemon"])
+def test_stopping_an_exited_process_hands_its_reused_group_back_unless_it_is_ours(tmp_path, holder):
+    """Hermes stops the registered groups when it exits. A stranger that got the number must not be
+    among them; a newer process of ours that registered the same number must stay."""
+    if holder == "our child":
+        ours = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL, start_new_session=True)
+        pid = ours.pid
+    else:
+        ours = None
+        tag = process_identity.spawn_env("test-daemon") if holder == "our daemon" else {}
+        pid = int(subprocess.run([sys.executable, "-c", _START_LEADER], stdout=subprocess.PIPE, check=True,
+                                 timeout=30, env={**os.environ, **tag}).stdout)
+    env = LocalEnvironment(cwd=str(tmp_path))
+    try:
+        env.start_process("svc", ["true"])
+        exited = env._long_lived()["svc"]
+        exited.wait(timeout=10)
+        exited.pid = exited._hermes_pgid = exited._hermes_owned_pgid = pid  # the freed number, handed out again
+        process_identity.own_process_groups([pid])
+
+        env.stop_process("svc")
+
+        assert _alive(pid)
+        assert (pid in process_identity._supervised_pgids) is (holder != "stranger")
+    finally:
+        process_identity.release_process_groups([pid])
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+        if ours is not None:
+            ours.wait(timeout=10)
         env.cleanup()
 
 

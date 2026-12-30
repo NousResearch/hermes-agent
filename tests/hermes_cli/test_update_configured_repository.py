@@ -687,10 +687,10 @@ def test_zip_fallback_stops_on_invalid_repository_url(hermes_home, monkeypatch, 
 
 def test_zip_fallback_unset_repository_does_not_stop_for_the_key(hermes_home, monkeypatch, capsys):
     _write_config(hermes_home, _UNSET)
-    from hermes_cli import update_cmd
+    from hermes_cli import main as hermes_main
     from hermes_cli import update_cmd_zip
 
-    monkeypatch.setattr(update_cmd, "_resolve_update_branch", lambda _args: "not-main")
+    monkeypatch.setattr(hermes_main, "_resolve_update_branch", lambda _args: "not-main")
     with pytest.raises(SystemExit) as stopped:
         update_cmd_zip._update_via_zip(type("Args", (), {"branch": "not-main"})())
     assert stopped.value.code == 1

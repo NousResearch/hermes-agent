@@ -84,9 +84,9 @@ def record_side_exchange(entries: list[tuple[str, str]], question: str, answer: 
             entries.pop(0)
 
 
-def clear_side_exchanges(session_id: Optional[str]) -> None:
+def clear_side_exchanges(session_id: Optional[str], home: Optional[str] = None) -> None:
     with _side_lock:
-        _side_exchanges.pop((hermes_home_key(), session_id or ""), None)
+        _side_exchanges.pop((hermes_home_key(home), session_id or ""), None)
 
 
 class _ForkFailed(RuntimeError):

@@ -586,6 +586,8 @@ def _project_committed(authority, ref, operation, result):
             from agent.compaction.modes.prepared import forget_for_agent, forget_saved
             from gateway.run import _cached_agent_for_hygiene
             forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
+            from agent.side_question import clear_side_exchanges
+            clear_side_exchanges(ref.session_id, authority.profile_id)  # /btw follow-ups were about the old chat
             # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran
             # on, the reset's previous target, not on the logical session id.
             for saved_on in dict.fromkeys((result.get('previous_target_session_id'), ref.session_id)):

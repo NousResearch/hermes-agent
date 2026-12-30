@@ -4,6 +4,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
+import { libraryChipDataUrl } from '@/app/library/library-attach'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -141,7 +142,7 @@ async function attachFileWithLocalReadFallback(
     const payload = stagedUpload
       ? { staged_upload: stagedUpload }
       : fileDataUrl
-        ? { data_url: fileDataUrl, ...(uploadBytes ? { path } : {}) }
+        ? { data_url: fileDataUrl, ...(uploadBytes && path ? { path } : {}) }
         : { path }
     const result = await requestGateway<FileAttachResponse>('file.attach', {
       name: label,
@@ -225,7 +226,9 @@ export async function uploadComposerAttachment(
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
-  const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
+  const uploadBytes =
+    !stagedUpload &&
+    (Boolean(attachment.libraryRevision) || remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
 
   if (isMediaAttachmentKind(attachment.kind)) {
     return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
@@ -251,7 +254,9 @@ export async function uploadComposerAttachment(
       if (attachment.kind === 'image') {
         imagePayload = await readImageForRemoteAttach(path)
       } else {
-        fileDataUrl = await readFileDataUrlForAttach(path)
+        fileDataUrl = attachment.libraryRevision
+          ? await libraryChipDataUrl(attachment, storedSessionId ?? opts.sessionId)
+          : await readFileDataUrlForAttach(path)
       }
     } catch (err) {
       throw friendlyRemoteAttachError(err, label)
@@ -335,6 +340,10 @@ export async function uploadComposerAttachment(
 
   return result
 }
+
+/** Whether a send must still stage this attachment into `liveSessionId`. */
+export const needsStaging = (attachment: ComposerAttachment, liveSessionId: string): boolean =>
+  Boolean(attachment.path || attachment.libraryRevision) && attachment.attachedSessionId !== liveSessionId
 
 interface PromptActionsOptions {
   activeSessionId: string | null
@@ -541,12 +550,13 @@ export function usePromptActions({
           attachment = $composerAttachments.get().find(item => item.id === attachment.id) ?? attachment
         }
 
-        // Already-synced or pathless refs (terminal, url, etc.) pass through.
+        // Already-synced or pathless refs (terminal, url, etc.) pass through; a Library chip has no
+        // path here but is staged from its source chat.
         // A drop-time eager upload may already have staged this one (matching
         // attachedSessionId) — don't re-upload it. Compare against the LIVE id:
         // after a mid-loop recovery an earlier chip's attachedSessionId points
         // at the dead runtime and must be re-staged.
-        if (!attachment.path || attachment.attachedSessionId === liveSessionId) {
+        if (!needsStaging(attachment, liveSessionId)) {
           synced.push(attachment)
 
           continue

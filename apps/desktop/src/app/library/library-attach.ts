@@ -224,9 +224,8 @@ function commitToMainDraft(chips: readonly ComposerAttachment[], key: null | str
 
 const attachable = (picks: readonly LibraryPick[]) => picks.filter(({ item }) => canAttachLibraryItem(item))
 
-/** Attach Library files to the current unsent draft as `@file:` references the owning gateway
- *  expands at send (its workspace guard, size caps and binary stub apply; no bytes cross here).
- *  Refuses files another machine or profile owns, warns before attaching a later revision, and
+/** Attach Library files to the current unsent draft. No bytes move until the send stages them
+ *  (`libraryChipDataUrl`). Refuses files another machine or profile owns, warns before attaching a later revision, and
  *  never sends. */
 export async function attachLibraryPicksToDraft(picks: readonly LibraryPick[]): Promise<boolean> {
   const files = attachable(picks)
@@ -433,4 +432,34 @@ export async function libraryRevisionsCurrent(
   }
 
   return true
+}
+
+/** The bytes a send stages for a Library chip, read through the chat that lists the file: its path
+ *  can name another file, or nothing, in the workspace of the chat being sent (`sendsTo`). Refuses
+ *  when that chat has another owner, or the bytes are not the revision the user picked. */
+export async function libraryChipDataUrl(
+  { detail, label, libraryRevision: revision }: ComposerAttachment,
+  sendsTo: string
+): Promise<string> {
+  const copy = libraryCopy(getRuntimeI18nLocale()).attach
+
+  if (!detail || !revision) {
+    throw new Error(copy.failed)
+  }
+
+  if (routeKey(revision.owner) !== routeKey(draftTarget(sendsTo).route)) {
+    throw new Error(copy.otherOwner(revision.owner.profile))
+  }
+
+  const { dataUrl } = await desktopFsGatewayApi<{ dataUrl: string }>('read-data-url', detail, {
+    owner: revision.owner,
+    sessionId: revision.sessionId
+  })
+
+  // Stat after the read: an unchanged stamp means these are the picked revision's bytes.
+  if ((await statOnOwner(detail, revision)).stamp !== revision.stamp) {
+    throw new Error(copy.sendChanged(label))
+  }
+
+  return dataUrl
 }

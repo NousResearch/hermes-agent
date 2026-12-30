@@ -18,7 +18,7 @@ vi.mock('@/api/client', async importOriginal => ({
   sessionFileOwnerScope: (id: string) => owners.get(id) ?? null
 }))
 
-const { attachLibraryItemToDraft, libraryRevisionsCurrent } = await import('./library-attach')
+const { attachLibraryItemToDraft, libraryChipDataUrl, libraryRevisionsCurrent } = await import('./library-attach')
 
 const YESTERDAY = Date.UTC(2026, 11, 14, 12)
 
@@ -95,6 +95,7 @@ describe('Attach to draft from the Library', () => {
     const { attachments } = takeSessionDraft('draft-chat')
     owners.set('draft-chat', { profile: 'other' })
     expect(await libraryRevisionsCurrent(attachments)).toBe(false)
+    await expect(libraryChipDataUrl(attachments[0]!, 'draft-chat')).rejects.toThrow('default profile')
     expect(stat).toHaveBeenCalledTimes(1)
 
     owners.set('draft-chat', { profile: 'default' })

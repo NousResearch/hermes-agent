@@ -19,6 +19,8 @@ vi.mock('@/lib/desktop-fs', async importOriginal => ({
   desktopFsGatewayApi: stat
 }))
 
+const BYTES = 'data:text/plain;base64,UTQ='
+
 const chip: ComposerAttachment = {
   detail: '/work/q4.xlsx',
   id: 'file:q4',
@@ -30,11 +32,13 @@ const chip: ComposerAttachment = {
 
 async function renderSubmit() {
   const requests: string[] = []
+  const sent: Record<string, Record<string, unknown> | undefined> = {}
 
-  const requestGateway = async <T,>(method: string): Promise<T> => {
+  const requestGateway = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> => {
     requests.push(method)
+    sent[method] = params
 
-    return {} as T
+    return (method === 'file.attach' ? { attached: true, ref_text: '@file:attachments/q4.xlsx' } : {}) as T
   }
 
   let handle: HarnessHandle | null = null
@@ -42,7 +46,7 @@ async function renderSubmit() {
     <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
   )
 
-  return { handle: handle!, requests }
+  return { handle: handle!, requests, sent }
 }
 
 describe('a queued row with a Library chip', () => {
@@ -59,16 +63,22 @@ describe('a queued row with a Library chip', () => {
   })
 
   it('drains from the local queue only after the owner says the file is unchanged', async () => {
-    const { handle, requests } = await renderSubmit()
+    const { handle, requests, sent } = await renderSubmit()
 
     stat.mockResolvedValueOnce({ stamp: 'v2' })
     expect(await handle.submitText('look', { attachments: [chip], fromQueue: true })).toBe(false)
     expect(requests).not.toContain('prompt.submit')
 
-    stat.mockResolvedValueOnce({ stamp: 'v1' })
+    // Unchanged: the bytes come through the source chat and the staged copy is what is sent.
+    stat.mockImplementation(async (endpoint: string) => (endpoint === 'stat' ? { stamp: 'v1' } : { dataUrl: BYTES }))
     await handle.submitText('look', { attachments: [chip], fromQueue: true })
-    expect(stat).toHaveBeenCalledTimes(2)
-    expect(requests).toContain('prompt.submit')
+    expect(stat).toHaveBeenCalledWith('read-data-url', '/work/q4.xlsx', {
+      owner: chip.libraryRevision!.owner,
+      sessionId: 'older-chat'
+    })
+    expect(sent['file.attach']).toMatchObject({ data_url: BYTES, name: 'q4.xlsx' })
+    expect(sent['prompt.submit']?.text).toContain('@file:attachments/q4.xlsx')
+    expect(sent['prompt.submit']?.text).not.toContain('/work/q4.xlsx')
   })
 
   it("is checked against the owner of the chat it is sent to, not the main view's", async () => {

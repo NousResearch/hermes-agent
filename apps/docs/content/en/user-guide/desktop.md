@@ -63,8 +63,9 @@ use that space, and returning to Chats preserves your sidebar visibility prefere
 
 A file row's **Attach to draft** button adds that file to the chat you are drafting in, next to
 whatever you already typed; nothing is sent until you send it. The file stays on the machine that
-made it and is attached as a reference that machine reads when you send. Only a draft on the same
-machine and profile can take it. If the file was changed after the chat that listed it, you are
+made it; when you send, that machine reads it from the chat that listed it and gives your chat a copy,
+so it works even when the two chats use different folders. Only a draft on the same machine and
+profile can take it. If the file was changed after the chat that listed it, you are
 asked before the current version is attached, and if it changes again before you send, the send
 stops and asks you to attach it again.
 

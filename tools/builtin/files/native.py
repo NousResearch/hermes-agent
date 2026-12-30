@@ -99,7 +99,8 @@ def write_refusal(path: str, moved: Sequence[str] = ()) -> Optional[str]:
         copied = me != 0 and len({os.stat(folder).st_dev for folder in folders}) > 1  # `mv` leaves this user's copy
         if copied and not st.st_mode & stat.S_IWUSR:
             return f"Permission denied: {path} stays read-only after this move. Move it first, then `chmod u+w` it."
-        sticky = parent.st_mode & stat.S_ISVTX and not copied and me not in (0, st.st_uid, parent.st_uid)
+        created = folders[-1] != Path(entry_path(path if moved else os.path.realpath(path))).parent  # by the patch: this user's
+        sticky = parent.st_mode & stat.S_ISVTX and not created and not copied and me not in (0, st.st_uid, parent.st_uid)
         read_only_mount = not writable and (st.st_uid == me or os.statvfs(source).f_flag & os.ST_RDONLY)
         if sticky or read_only_mount or not os.access(folders[-1], os.W_OK | os.X_OK):
             return f"{os.strerror(errno.EACCES)}: {path}"

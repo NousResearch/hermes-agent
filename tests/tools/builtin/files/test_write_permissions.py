@@ -146,6 +146,18 @@ def test_a_file_someone_else_owns_is_written_where_its_final_folder_allows_it(ro
 
 
 @not_root
+def test_a_folder_the_patch_creates_does_not_take_the_sticky_bit_above_it(root, someone_elses):
+    """As in /tmp/new-project: the new folder is this user's, so the moved file can be replaced there."""
+    _foreign(root, someone_elses, "a/foreign.txt")
+    shared = root / "shared"
+    shared.mkdir()
+    someone_elses(shared)
+    shared.chmod(0o1777)
+    assert _patch("*** Add File: shared/new/notes\n+x\n", _move("a/foreign.txt", "shared/new/f"), _update("shared/new/f")) is None
+    assert _files(root) == {"open.txt": "new", "shared/new/notes": "x", "shared/new/f": "new"}
+
+
+@not_root
 def test_a_moved_file_does_not_depend_on_the_folder_it_leaves(root, someone_elses):
     """A sticky folder of someone else's stops this move itself, so only the check of the edit is asked here."""
     from tools.builtin.files.native import write_refusal

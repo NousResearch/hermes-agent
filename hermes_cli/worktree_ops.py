@@ -37,6 +37,12 @@ from utils import atomic_json_write
 
 logger = logging.getLogger("cli")
 
+# Where the command was started: ``/worktree new`` later moves this process into the tree it made.
+try:
+    _LAUNCH_DIR = os.getcwd()  # health: allow HX005 -- the launch directory itself is the value wanted
+except OSError:
+    _LAUNCH_DIR = ""
+
 
 def _cprint(text: str) -> None:
     from cli import _cprint as _impl
@@ -320,13 +326,14 @@ def _worktreeinclude_entries(repo_root) -> list:
     return entries
 
 
-def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
-    """Copy/symlink the entries listed in ``.worktreeinclude`` (gitignored files the agent needs)."""
+def _copy_worktree_includes(repo_root: str, wt_path: Path, main_root: str | None = None) -> None:
+    """Copy/symlink the entries listed in *repo_root*'s ``.worktreeinclude`` (gitignored files the agent
+    needs). A linked worktree's own entry may already be a link into the main checkout, *main_root*."""
     try:
         entries = _worktreeinclude_entries(repo_root)
         if not entries:
             return
-        repo_root_resolved = Path(repo_root).resolve()
+        roots = [Path(root).resolve() for root in (repo_root, main_root) if root]
         wt_path_resolved = wt_path.resolve()
         for entry in entries:
             src, dst = Path(repo_root) / entry, wt_path / entry
@@ -337,7 +344,7 @@ def _copy_worktree_includes(repo_root: str, wt_path: Path) -> None:
             except (OSError, ValueError):
                 logger.debug("Skipping invalid .worktreeinclude entry: %s", entry)
                 continue
-            if not _path_is_within_root(src_resolved, repo_root_resolved):
+            if not any(_path_is_within_root(src_resolved, root) for root in roots):
                 logger.warning("Skipping .worktreeinclude entry outside repo root: %s", entry)
                 continue
             if not _path_is_within_root(dst_resolved, wt_path_resolved):
@@ -483,7 +490,7 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     if added is None:
         return None
     base_ref, base_label = added
-    _copy_worktree_includes(start, wt_path)
+    _copy_worktree_includes(start, wt_path, repo_root)
     # Bind the branch to this session now: the association has to outlive the tree,
     # which is gone by the time the pruner comes to reap the branch.
     _record_branch_owner(repo_root, branch_name)
@@ -882,9 +889,10 @@ def _inside_tree(worktree_path: str):
 
 
 def _cwd_within(worktree_path) -> bool:
-    """Whether this process stands in the tree: the tree a command was started in is never reaped."""
+    """Whether this process stands in the tree or was started in it: such a tree is never reaped."""
+    inside = _inside_tree(str(worktree_path))
     try:
-        return bool(_inside_tree(str(worktree_path))(os.getcwd()))
+        return bool(_LAUNCH_DIR and inside(_LAUNCH_DIR)) or bool(inside(os.getcwd()))
     except OSError:
         return False
 

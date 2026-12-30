@@ -16,6 +16,7 @@ the entire value of these tests is exercising actual git verdicts):
 """
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -470,6 +471,11 @@ class TestStartedInsideLinkedTree:
         assert (tree / "node_modules").resolve() == (here / "node_modules").resolve()
         assert not worktree_ops._worktree_is_dirty(str(tree), str(repo))  # its own link is not user work
 
+        shutil.rmtree(here / "node_modules")
+        (here / "node_modules").symlink_to(repo / "node_modules", target_is_directory=True)
+        second = Path(worktree_ops._setup_worktree()["path"])  # from a tree whose own entry is a link
+        assert (second / "node_modules").resolve() == (repo / "node_modules").resolve()
+
         _git(["worktree", "unlock", str(tree)], repo)
         _git(["worktree", "remove", "--force", str(tree)], repo)
         _git(["branch", "-D", info["branch"]], repo)
@@ -477,6 +483,13 @@ class TestStartedInsideLinkedTree:
         assert tui_worktree_resume.recreate_tui_worktree(str(tree), "s1") == str(tree)
         assert worktree_ops._git_out(["rev-parse", "HEAD"], tree) == worktree_ops._git_out(["rev-parse", "HEAD"], here)
         assert (tree / "local.cfg").read_text() == "feature-tree"
+
+    def test_launch_tree_is_kept_after_moving_to_a_new_one(self, repo, monkeypatch):
+        from hermes_cli import worktree_ops
+        launch, _ = _add_worktree(repo, "lane-x")
+        monkeypatch.setattr(worktree_ops, "_LAUNCH_DIR", str(launch))
+        monkeypatch.chdir(repo)  # as /worktree new leaves the process elsewhere
+        assert worktree_ops._cwd_within(launch)
 
     def test_classic_startup_sweep_spares_the_tree_it_runs_in(self, repo, monkeypatch):
         from hermes_cli import worktree_ops

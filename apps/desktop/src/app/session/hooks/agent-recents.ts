@@ -101,6 +101,18 @@ export function deepenAgent(agent: AgentSidebarOwner, owner: null | string): voi
   $agentChatDepths.set({ ...depths, [key]: Math.max(depths[key] ?? 0, loaded) + SIDEBAR_SESSIONS_PAGE_SIZE })
 }
 
+/** Take back the page a failed click added: the chats opened before it stay open. */
+export function restoreAgentDepth(agent: AgentSidebarOwner, depth: number | undefined): void {
+  if (depth === undefined) {
+    forgetAgentDepth(agent)
+  } else {
+    $agentChatDepths.set({ ...$agentChatDepths.get(), [agentSidebarKey(agent)]: depth })
+  }
+}
+
+/** The machine answered that it cannot list one agent; a timeout or a dropped connection says nothing. */
+export const refusesAgentRead = (error: string): boolean => /\b(?:400|404|405|422):/.test(error)
+
 export function forgetAgentDepth(agent: AgentSidebarOwner): void {
   const key = agentSidebarKey(agent)
   const { [key]: _dropped, ...rest } = $agentChatDepths.get()

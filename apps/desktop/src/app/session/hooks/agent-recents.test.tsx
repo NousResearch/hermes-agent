@@ -315,6 +315,36 @@ describe('paging one agent of the all-agents list', () => {
     expect(idsOf('quiet')).toHaveLength(5)
   })
 
+  it.each([
+    { error: 'Timed out connecting to Hermes backend after 10000ms', limit: 1, says: 'keeps the opened chats after a timeout' },
+    { error: '404: Not Found', limit: 2, says: 'grows the shared page when the machine cannot list one agent' }
+  ])('$says on another machine', async ({ error, limit }) => {
+    withCounts = false
+    stored = chats('busy', 5, 1_000)
+    otherMachine = chats('quiet', 120, 900, { connection_id: 'studio' }).map(row => ({ ...row, id: `studio-${row.id}` }))
+    elsewhere = otherMachine.slice(0, 5)
+    const list = await mount()
+    const there = () => $sessions.get().filter(row => row.connection_id === 'studio').length
+    const click = () => list.result.current.loadMoreSessions({ connectionId: 'studio', profile: 'quiet' })
+    await act(click)
+    const opened = there()
+    expect(opened).toBeGreaterThan(5)
+
+    onTargetedRead = () => {
+      throw new Error(error)
+    }
+
+    const outcome = await act(() => click().then(() => 'done', (reason: Error) => reason.message))
+    onTargetedRead = undefined
+    await list.refresh()
+    expect($sessionsLimit.get()).toBe(SIDEBAR_SESSIONS_PAGE_SIZE * limit)
+
+    if (limit === 1) {
+      expect(outcome).toBe(error)
+      expect(there()).toBe(opened)
+    }
+  })
+
   it('grows the shared window for no agent and for one this backend does not list', async () => {
     stored = chats('busy', 120, 10_000)
     const all = await mount()

@@ -1202,6 +1202,20 @@ def _restore_server_toolset_alias(key) -> None:
         registry.register_toolset_alias(server_name, f"mcp-{server_name}")
 
 
+def _record_tool_names(server: "MCPServerTask", own_names: list[str]) -> None:
+    """Set the list by which a park or shutdown removes *server*'s tools from every profile sharing the connection:
+    the owner's *own_names*, plus the names listed so far that any of those profiles still has registered."""
+    key, toolset = _server_key_for_task(server), f"mcp-{server.name}"
+    with _store.lock:
+        listed, scopes = server._registered_tool_names, set(_store.tool_scopes.get(key, ()))
+    held = {name for name in listed for scope in scopes
+            if (entry := registry.snapshot_registration(name, scope=scope)) and entry.toolset == toolset}
+    with _store.lock:
+        if server._registered_tool_names is not listed:  # another thread just added a profile's tools: keep them all
+            held = set(server._registered_tool_names)
+        server._registered_tool_names = own_names + sorted(held.difference(own_names))
+
+
 def _remove_server_scope(key, scope: Optional[str]) -> None:
     """Remove one profile's MCP overlay for a shared live connection."""
     from tools.registry import registry

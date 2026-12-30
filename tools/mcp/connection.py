@@ -287,6 +287,9 @@ class MCPServerTask:
         return _on_log
 
     def _make_message_handler(self):
+        # The connection's own context: a notice inside the answer to another profile's call arrives in that profile's.
+        owner = contextvars.copy_context()
+
         async def _handler(message):
             try:
                 if isinstance(message, Exception):
@@ -298,7 +301,7 @@ class MCPServerTask:
                 payload = getattr(message, "root", message)
                 if isinstance(payload, globals()['ToolListChangedNotification']):
                     logger.info("MCP server '%s': received tools/list_changed notification", self.name)
-                    self._schedule_tools_refresh()
+                    owner.run(self._schedule_tools_refresh)
                     await asyncio.sleep(0)
                 elif isinstance(payload, globals()['PromptListChangedNotification']):
                     logger.debug("MCP server '%s': prompts/list_changed (ignored)", self.name)
@@ -344,8 +347,8 @@ class MCPServerTask:
             self._tools = new_mcp_tools
             registered_names = _registration._register_server_tools(self.name, self, self._config)
             self._deregister_owned(old_tool_names - set(registered_names))
-            self._registered_tool_names = registered_names
-            new_tool_names = set(registered_names)
+            _registration._record_tool_names(self, registered_names)
+            new_tool_names = set(self._registered_tool_names)
             changes = [
                 f"{label}: {', '.join(sorted(names))}"
                 for label, names in (

@@ -8,19 +8,28 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
+from mcp import types
+from mcp.server.mcpserver import Context
 
 from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer,
     call_mcp_tool,
     connect_shared_http_server,
+    force_park_http_server,
     multiplex_profiles,
     reset_mcp_state,
     scoped_home,
 )
+from tests.waiting import wait_until
 from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
-from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
+from tools.mcp.runtime import (
+    reconcile_mcp_servers_with_config,
+    refresh_live_mcp_server_tools,
+    shutdown_mcp_servers,
+    wake_disconnected_mcp_servers,
+)
 from tools.registry import registry
 from tools.toolsets import resolve_toolset
 
@@ -605,6 +614,50 @@ def test_shared_relist_reaches_the_borrower_without_costing_it_tools_or_the_conn
             reconcile_mcp_servers_with_config()
             assert get_runtime_store().servers == {key: task}
             assert json.loads(_call("mcp__shared__read_item", {"item_id": "b"})["result"])["item_id"] == "b"
+
+
+@pytest.mark.parametrize("off", ["resources: false, prompts: false", "exclude: [read_item, gated_read]"])
+def test_shared_relist_lets_park_and_shutdown_remove_what_only_the_borrower_has(tmp_path, caplog, off) -> None:
+    def tools(home) -> set[str]:
+        with scoped_home(home):
+            return set(registry.get_tool_names_for_toolset("mcp-shared"))
+
+    with multiplex_profiles(), RunningFakeHttpMcpServer(json_response=False) as srv:
+        @srv._mcp.tool(name="drop_two", description="Drops two tools and says so within its answer.")
+        async def drop_two(ctx: Context) -> str:
+            srv._mcp.remove_tool("read_item")
+            srv._mcp.remove_tool("write_item")
+            await ctx.session.send_notification(types.ToolListChangedNotification(), related_request_id=ctx.request_id)
+            return "dropped"
+
+        cfg = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner, borrower, _, _, task = connect_shared_http_server(tmp_path, cfg, cfg, prefix="teardown")
+        everything, dropped = tools(borrower), {"mcp__shared__read_item", "mcp__shared__write_item"}
+        with scoped_home(owner):
+            (owner / "config.yaml").write_text(f"{cfg}    tools: {{{off}}}\n", encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            refresh_live_mcp_server_tools()
+        assert tools(owner) < tools(borrower) == everything
+        with scoped_home(borrower):
+            registry.get_entry("mcp__shared__drop_two").handler({})
+        wait_until(lambda: "changed dynamically" in caplog.text, timeout=5.0, what="the announced re-list")
+        # That re-list ran for the owner, not for the profile that called. A dropped tool that the owner had switched off
+        # goes at the borrower's next pass.
+        assert tools(borrower) >= everything - dropped
+
+        force_park_http_server("shared", task, "mcp__shared__lying_write", owner_home=owner)
+        wait_until(lambda: not tools(owner) | tools(borrower), timeout=5.0, what="the park to remove every tool")
+        with scoped_home(owner):
+            wake_disconnected_mcp_servers()
+        with scoped_home(borrower):
+            reconcile_mcp_servers_with_config()
+        assert tools(borrower) == everything - dropped
+        with scoped_home(owner):
+            refresh_live_mcp_server_tools()
+        shutdown_mcp_servers()
+        assert not tools(owner) | tools(borrower)
+        [warning] = [r.getMessage() for r in caplog.records if "changed dynamically" in r.getMessage()]
+        assert "mcp__shared__write_item" in warning
 
 
 def test_shared_reconcile_empty_borrower_preserves_owner_alias(tmp_path) -> None:

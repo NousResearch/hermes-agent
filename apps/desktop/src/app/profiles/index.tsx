@@ -238,7 +238,8 @@ function ProfileManager({ onClose }: ProfilesViewProps) {
       <DeleteProfileDialog
         onClose={() => setPendingDelete(null)}
         onDeleted={async () => {
-          setSelectedName(null)
+          // Deleting another agent leaves the open one, and its unsaved text, alone.
+          setSelectedName(current => (current === pendingDelete?.name ? null : current))
           await refresh()
         }}
         open={pendingDelete !== null}

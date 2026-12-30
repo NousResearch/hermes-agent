@@ -193,6 +193,19 @@ describe('ProfilesView', () => {
     await waitFor(() => expect(getProfileSoul).toHaveBeenLastCalledWith(NAMED_PROFILE))
   })
 
+  it('keeps unsaved SOUL.md text when another agent is deleted', async () => {
+    const other = makeProfile('other')
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true), other, makeProfile(NAMED_PROFILE)])
+    await renderProfilesView()
+    const row = screen.getAllByRole('button', { name: 'other' }).find(button => !button.hasAttribute('aria-haspopup'))!
+    await act(async () => fireEvent.click(row))
+    fireEvent.change(screen.getByLabelText('SOUL.md'), { target: { value: '# Mine' } })
+
+    await deleteTheNamedProfile()
+    expect(deleteProfile).toHaveBeenCalled()
+    expect(screen.getByLabelText<HTMLTextAreaElement>('SOUL.md').value).toBe('# Mine')
+  })
+
   it('names a profile whose delete did not finish, with the commands that finish or keep it', async () => {
     const message =
       "Deletion of profile 'gone' did not finish: /home/user/.hermes/profiles/gone still holds its files. " +

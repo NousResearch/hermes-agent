@@ -153,6 +153,9 @@ export function ConfirmDialog({
       <DialogContent
         className="max-w-md"
         onKeyDown={event => {
+          // React events bubble through portals: a dialog behind this one must not act on its keys.
+          event.stopPropagation()
+
           // Enter/Space confirm regardless of which button holds focus
           // (preventDefault stops a focused Cancel from swallowing it).
           if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault) {

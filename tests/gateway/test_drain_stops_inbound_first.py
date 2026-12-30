@@ -91,3 +91,58 @@ async def test_email_already_marked_seen_reaches_the_handler_before_the_drain_wi
         assert handled == ["taken"]
     finally:
         poll.cancel()
+
+
+class _Mailbox:
+    """The IMAP calls the adapter makes, over one mailbox both gateway processes see."""
+
+    capabilities = ()
+
+    def __init__(self):
+        self.unseen = {}
+
+    def __call__(self, *_args, **_kwargs):
+        return self
+
+    def __getattr__(self, _name):
+        return lambda *_a, **_kw: ("OK", [b""])
+
+    def uid(self, verb, target, what):
+        if verb == "search":
+            uids = [uid for uid, unseen in self.unseen.items() if unseen or what == "ALL"]
+            return "OK", [b" ".join(b"%d" % uid for uid in uids)]
+        uid = int(target)
+        if what == "(RFC822)":  # fetching the mail marks it seen
+            self.unseen[uid] = False
+        return "OK", [(b"", b"From: friend@example.com\r\nSubject: mail %d\r\nMessage-ID: <%d@x>\r\n\r\nhi" % (uid, uid))]
+
+
+@pytest.mark.asyncio
+async def test_email_arriving_after_the_drain_is_answered_once_after_the_restart(tmp_path, monkeypatch):
+    from plugins.platforms.email.adapter import EmailAdapter
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("EMAIL_ADDRESS", "bot@example.com")
+    monkeypatch.setenv("EMAIL_PASSWORD", "pw")
+    monkeypatch.setenv("EMAIL_IMAP_HOST", "imap.example.com")
+    monkeypatch.setenv("EMAIL_SMTP_HOST", "smtp.example.com")
+    mailbox = _Mailbox()
+    mailbox.unseen = {1: True}  # unread since before Hermes was set up: never answered
+    monkeypatch.setattr(EmailAdapter, "_connect_imap", mailbox)
+    monkeypatch.setattr(EmailAdapter, "_probe_smtp", lambda _self: True)
+    monkeypatch.setattr(EmailAdapter, "_poll_loop", lambda _self: asyncio.sleep(0))
+
+    async def boot():
+        EmailAdapter._seen_uids_snapshot.clear()  # a new process
+        adapter = EmailAdapter(PlatformConfig(enabled=True))
+        assert await adapter.connect()
+        return adapter, [mail["subject"] for mail in adapter._fetch_new_messages(lambda _mail: True)]
+
+    first, answered = await boot()
+    assert answered == []
+    await _drain(first)
+    mailbox.unseen[2] = True
+    second, answered = await boot()
+    assert answered == ["mail 2"]
+    await _drain(second)
+    assert (await boot())[1] == []

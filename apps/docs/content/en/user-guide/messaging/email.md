@@ -122,7 +122,7 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 
 On startup, the adapter:
 1. Tests IMAP and SMTP connections
-2. Marks all existing inbox messages as "seen" (only processes new emails)
+2. Marks all existing inbox messages as "seen" (only processes new emails). Mail that arrived while the gateway was restarting, or stopped for less than a day, still counts as new
 3. Starts polling for new messages
 
 ---

@@ -5,6 +5,7 @@ import asyncio
 import email as email_lib
 from contextlib import contextmanager, suppress
 import imaplib
+import json
 import logging
 import os
 import re
@@ -12,6 +13,7 @@ import smtplib
 import socket
 import ssl
 import string
+import time
 import uuid
 from email.header import decode_header
 from email.mime.multipart import MIMEMultipart
@@ -33,7 +35,8 @@ from gateway.platforms.base import (
 from gateway.platforms.helpers import cancel_task, hash_for_log
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform, PlatformConfig
-from utils import is_truthy_value
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from utils import atomic_json_write, is_truthy_value
 from gateway.platforms._shared import get_scoped_secret as _get_secret, coerce_port, decode_json_list_literal, send_error
 from gateway.platforms.send_targets import StandaloneSendPolicy, regex_stripped_parser
 
@@ -48,6 +51,7 @@ _AUTOMATED_HEADERS = {"Auto-Submitted": lambda v: v.lower() != "no",
                       "X-Auto-Response-Suppress": lambda v: bool(v), "List-Unsubscribe": lambda v: bool(v)}
 MAX_MESSAGE_LENGTH = 50_000  # Gmail-safe max length per email body
 SMTP_CONNECT_TIMEOUT = 30
+_DRAIN_MARK_MAX_AGE_SECONDS = 24 * 60 * 60  # after a longer stop, waiting mail is skipped like any existing mail
 _TRUTHY = {"true", "1", "yes"}
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 # Charset labels seen in the wild that Python's codec registry doesn't know: "unknown-8bit"/"x-unknown" are
@@ -526,6 +530,7 @@ class EmailAdapter(BasePlatformAdapter):
         self._seen_uids_max: int = 2000   # cap to prevent unbounded memory growth
         self._poll_task: Optional[asyncio.Task] = None
         self._inbox_check = asyncio.Lock()
+        self._drain_mark = get_hermes_home() / "email_drain_mark.json"  # bound here, in the owning profile's scope
         self._last_fetch_failed, self._last_fetch_error = False, ""  # "checked, nothing new" vs "the check itself failed"
         # chat_id (sender email) -> last subject + message-id for threading
         # Track the last IMAP fetch attempt so the poll loop can distinguish "checked, nothing new" from
@@ -604,7 +609,9 @@ class EmailAdapter(BasePlatformAdapter):
                     passed = "[Email] IMAP reconnect test passed. Restored %d seen UIDs; messages received during the outage will be processed."
                 else:  # first connect (or no snapshot): mark all existing messages seen
                     status, data = imap.uid("search", None, "ALL")
-                    self._seen_uids.update(data[0].split() if status == "OK" and data and data[0] else ())
+                    existing = data[0].split() if status == "OK" and data and data[0] else ()
+                    handled = self._handled_before_drain()
+                    self._seen_uids.update(uid for uid in existing if handled is None or int(uid) <= handled)
                     passed = "[Email] IMAP connection test passed. %d existing messages skipped."
                 self._trim_seen_uids()
                 logger.info(passed, len(self._seen_uids))
@@ -669,6 +676,8 @@ class EmailAdapter(BasePlatformAdapter):
         if self._require_authenticated_sender and not self._authserv_id and self._address not in EmailAdapter._missing_pin_warned:
             EmailAdapter._missing_pin_warned.add(self._address)
             logger.warning("[Email] %s: %s.%s", self._address, _MISSING_AUTHSERV_REASON, _MISSING_AUTHSERV_HINT)
+        with suppress(OSError):  # used once: from here on the seen UIDs carry it
+            self._drain_mark.unlink(missing_ok=True)
         self._running = True
         self._poll_task = asyncio.create_task(self._poll_loop())
         print(f"[Email] Connected as {self._address}")
@@ -677,10 +686,30 @@ class EmailAdapter(BasePlatformAdapter):
 
     async def stop_inbound(self) -> None:
         """Gateway drain: no new inbox check, and the running one hands over what it fetched. Fetching marks
-        a mail seen on the server, so one dropped after that is never fetched again (#180050)."""
-        self._running = False
+        a mail seen on the server, so one dropped after that is never fetched again (#180050). What arrives
+        from here on is left for the next start, which skips only what this one had handled."""
+        polling, self._running = self._running, False
         async with self._inbox_check:
-            pass
+            if polling:
+                await asyncio.to_thread(self._write_drain_mark)
+
+    def _write_drain_mark(self) -> None:
+        mark = {"mailbox": [self._imap_host, self._address], "stopped_at": time.time(),
+                "uid": max(map(int, self._seen_uids), default=0)}
+        try:
+            mkdir_under_hermes_home(self._drain_mark.parent)  # a dead profile home: skipped, not recreated
+            atomic_json_write(self._drain_mark, mark)
+        except OSError as e:
+            logger.warning("[Email] Mail arriving before the next start will be skipped, could not save the position: %s", e)
+
+    def _handled_before_drain(self) -> Optional[int]:
+        """The highest UID the last drain had handled in this mailbox; None without a recent mark."""
+        try:
+            mark = json.loads(self._drain_mark.read_text(encoding="utf-8-sig"))
+            recent = time.time() - mark["stopped_at"] < _DRAIN_MARK_MAX_AGE_SECONDS
+            return int(mark["uid"]) if recent and mark["mailbox"] == [self._imap_host, self._address] else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
 
     async def disconnect(self) -> None:
         """Stop polling and disconnect."""

@@ -818,6 +818,10 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshErrTimeout:
+        'انتهت مهلة اتصال SSH. قد يكون المضيف غير قابل للوصول أو في وضع السكون. إذا كان مفتاح SSH لديك يتطلب موافقة، فتحقّق من وجود طلب معلّق.',
+      sshErrInteractiveAuth:
+        'يتطلب Tailscale SSH تحققًا تفاعليًا في المتصفح. شغّل `ssh <host> true` في الطرفية وأكمل التحقق ثم أعد المحاولة؛ يشغّل Hermes اتصال SSH دون تفاعل.',
       sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',

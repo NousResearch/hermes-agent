@@ -94,8 +94,8 @@ class WebSearchProvider(ProviderBase):
 
     def extract(self, urls: list[str], **kwargs: Any) -> Any:
         """Extract content from URLs (callers gate on :meth:`supports_extract`); may be ``async def``.
-        Returns ``[{"url", "title", "content", "raw_content", "metadata"?, "error"?}, ...]`` (``error``
-        only on per-URL failure). Ignore unknown ``kwargs`` (``format``, ``include_raw``, ``max_chars``)."""
+        Returns ``[{"url", "title", "content", "raw_content", "metadata"?, "error"?, "stale"?}, ...]`` (``error``
+        only on per-URL failure; ``stale``: True for an old copy served because the live read failed). Ignore unknown ``kwargs`` (``format``, ``include_raw``, ``max_chars``)."""
         raise NotImplementedError(
             f"{self.name} does not support extract (override supports_extract)"
         )

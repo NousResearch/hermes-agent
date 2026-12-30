@@ -102,6 +102,8 @@ web:
   cache_ttl_minutes: 20    # freshness window, clamped 1–1440
 ```
 
+Keenable keeps a page store of its own. `web_extract` asks it for a copy no older than `cache_ttl_minutes`, and for a live read of pages the cache skips (local URLs, `cache_exempt_hosts`, `cache_enabled: false`). With both caches in play, a page can be up to twice `cache_ttl_minutes` old. When Keenable cannot read a page live and falls back to an older copy, the page text starts with a note saying so, and Hermes does not cache that copy.
+
 If you're researching genuinely live data (scores, prices, breaking news) and need every call fresh, lower the TTL or set `web.cache_enabled: false`.
 
 ---

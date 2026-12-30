@@ -193,7 +193,7 @@ def test_keenable_keyless_extract_posts_and_reads_the_page():
             patch("requests.get") as get:
         [entry] = keyless_mcp.keenable_extract_keyless([url])
     assert entry["content"] == "body" and not entry.get("error")
-    assert post.call_args.args[0].endswith("/v1/fetch/public") and post.call_args.kwargs["json"] == {"urls": [url]}
+    assert post.call_args.args[0].endswith("/v1/fetch/public") and post.call_args.kwargs["json"]["urls"] == [url]
     assert not get.called
 
 

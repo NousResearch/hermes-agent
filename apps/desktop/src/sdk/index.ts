@@ -50,6 +50,7 @@ import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
+import { frontFor, takeOpenWatch, watchOpen } from '@/store/fronted-chat'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -759,8 +760,11 @@ export const host = {
 
   /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
    *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
-  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
-    redialWindowMachineForUserOpen(connectionId),
+  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> => {
+    watchOpen()
+
+    return redialWindowMachineForUserOpen(connectionId)
+  },
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -781,6 +785,7 @@ export const host = {
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
     const generation = ++openSessionGeneration
+    const watch = options.refreshInPlace ? null : takeOpenWatch()
 
     // A new wake owns the syncing affordance — a lingering badge from an
     // earlier paint-first wake must not survive into this one.
@@ -983,14 +988,16 @@ export const host = {
           }
 
           if (options.workspaceMode === 'bots') {
-            openSession(storedSessionId, navigate, intent, {
-              ownerRoute: ownerRoute ?? undefined,
-              workspaceMode: 'bots',
-              workspaceOwnerKey: options.workspaceOwnerKey,
-              ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
-            })
+            frontFor(watch, () =>
+              openSession(storedSessionId, navigate, intent, {
+                ownerRoute: ownerRoute ?? undefined,
+                workspaceMode: 'bots',
+                workspaceOwnerKey: options.workspaceOwnerKey,
+                ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
+              })
+            )
           } else {
-            openSession(storedSessionId, navigate, intent)
+            frontFor(watch, () => openSession(storedSessionId, navigate, intent))
           }
 
           // Judge the main surface AFTER the open: on a cold start the persisted

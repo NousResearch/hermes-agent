@@ -1,10 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
 import { createPreviewConsoleState } from './preview-console-state'
-import { PreviewLoadError } from './preview-pane'
+import { PreviewLoadError, PreviewPane } from './preview-pane'
 
 afterEach(cleanup)
 
@@ -67,5 +67,34 @@ describe('preview certificate error', () => {
   it('offers none on a public address', () => {
     renderCertificateError('https://example.com/')
     expect(screen.queryByRole('button', { name: 'Open anyway' })).toBeNull()
+  })
+
+  // Electron rejects a typed address with its own wrapper around the network error; the pane
+  // must still know a certificate problem when it sees one.
+  it('offers Open anyway when a typed local address has an untrusted certificate', async () => {
+    let rendered!: ReturnType<typeof render>
+    await act(async () => {
+      rendered = render(
+        <PreviewPane
+          target={{ kind: 'url', label: 'Preview', source: 'http://localhost:5174', url: 'http://localhost:5174' }}
+        />
+      )
+    })
+
+    const failure = new Error(
+      "Error invoking remote method 'GUEST_VIEW_MANAGER_CALL': Error: ERR_CERT_AUTHORITY_INVALID (-202) loading 'https://localhost:8443/'"
+    )
+
+    Object.assign(rendered.container.querySelector('webview')!, { loadURL: () => Promise.reject(failure) })
+    const address = rendered.getByRole('textbox', { name: 'Address' })
+
+    await act(async () => {
+      fireEvent.focus(address)
+      fireEvent.change(address, { target: { value: 'https://localhost:8443' } })
+      fireEvent.keyDown(address, { key: 'Enter' })
+    })
+
+    expect(await rendered.findByRole('button', { name: 'Open anyway' })).toBeTruthy()
+    expect(rendered.container.textContent).not.toContain('GUEST_VIEW_MANAGER_CALL')
   })
 })

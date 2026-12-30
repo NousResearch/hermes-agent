@@ -165,6 +165,15 @@ function steerError(error: unknown, url: string, fallback: string): PreviewLoadE
     : { description: message, url }
 }
 
+/** "Open anyway": main trusts the certificate this guest just failed on, then the page loads again. */
+async function openAnyway(webview: PreviewWebview | null, reload: () => void) {
+  const id = guestId(webview)
+
+  if (id !== null && (await window.hermesDesktop?.acceptPreviewCertificate?.(id))) {
+    reload()
+  }
+}
+
 /** Escape only claims the key when the guest can actually go back. */
 function stepHistory(webview: PreviewWebview | null, direction: 'back' | 'forward'): boolean {
   try {
@@ -558,14 +567,6 @@ export function PreviewPane({
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
-
-  const openAnyway = async () => {
-    const id = guestId(webviewRef.current)
-
-    if (id !== null && (await window.hermesDesktop?.acceptPreviewCertificate?.(id))) {
-      reloadPreview()
-    }
-  }
 
   const currentLabel = compactUrl(currentUrl)
 
@@ -1607,14 +1608,13 @@ export function PreviewPane({
               consoleOpen={consoleOpen}
               consoleState={consoleState}
               error={loadError}
-              onOpenAnyway={usesWebview ? () => void openAnyway() : undefined}
+              onOpenAnyway={() => void openAnyway(webviewRef.current, reloadPreview)}
               onRestartServer={target.kind === 'url' && onRestartServer ? () => void restartServer() : undefined}
               onRetry={reloadPreview}
               restarting={restartingServer}
             />
           )}
-          {usesWebview && <PreviewSignIn webviewRef={webviewRef} />}
-
+          <PreviewSignIn webviewRef={webviewRef} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}
             annotate={annotate}

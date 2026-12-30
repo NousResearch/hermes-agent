@@ -61,6 +61,11 @@ def test_a_run_that_spent_its_turn_limit_without_a_word_posts_the_neutral_line(p
 
 
 @pytest.mark.platforms('posix')
+def test_a_follow_on_turn_over_the_session_limit_posts_no_limit_notice(posted):
+    assert posted('limit')['follow-on']['comments'] == [NEUTRAL]
+
+
+@pytest.mark.platforms('posix')
 @pytest.mark.parametrize('mode, scenario', [('agent', 'closed-401'), ('proxy', 'error-as-content')])
 def test_a_route_that_is_not_a_public_comment_still_gets_the_error(posted, mode, scenario):
     """The operator's own ``log`` route: the review and the provider's words, no neutral line."""

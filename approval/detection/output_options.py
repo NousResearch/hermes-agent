@@ -105,13 +105,14 @@ _GIT_GRAMMARS = {
     ),
 }
 
-SED_NAMES = frozenset({"sed", "gsed"})
-FIND_NAMES = frozenset({"find", "gfind"})
-# `\\(` and `\\)` group find's tests. The detector sees them without the backslash, like a subshell's parentheses.
-FIND_GROUP_RE = re.compile(r"(?<=\s)[()](?=\s)")
+_SED_NAMES = frozenset({"sed", "gsed"})
+_FIND_NAMES = frozenset({"find", "gfind"})
 # find's actions that write their report to the file named by the next word.
 _FIND_FILE_ACTIONS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
-OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | SED_NAMES | FIND_NAMES
+OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"} | _SED_NAMES | _FIND_NAMES
+# Tools whose arguments are also read from text that still has its escapes, and what such a command contains.
+ESCAPED_TEXT_TOOLS = _SED_NAMES | _FIND_NAMES
+ESCAPED_TEXT_WRITE_RE = re.compile(r"sed|-fprint|-fls", re.IGNORECASE)
 
 # sed's `w F` / `W F` command (`w F`, `1,2w F`, `/x/w F`) and the `w F` flag of `s` (`s/x/y/gw F`, `s/x/y/wF`). Read by
 # shape, not by parsing the script: the detector also sees it with its backslashes stripped, so `s/\\//x/` has no
@@ -206,11 +207,11 @@ def _sed_write_targets(script: str) -> list[str]:
 
 def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     """Return ``(path, is_directory)`` for every path *tool* would write, given its argv after the name
-    (sed's without the redirections)."""
-    if tool in SED_NAMES:
+    (sed's and find's without the redirections)."""
+    if tool in _SED_NAMES:
         scripts = dict.fromkeys(script for reading in _SED_SHORT_OPTIONS_RES for script in _sed_scripts(args, reading))
         return [(path, False) for script in scripts for path in _sed_write_targets(script)]
-    if tool in FIND_NAMES:
+    if tool in _FIND_NAMES:
         return [(path, False) for action, path in itertools.pairwise(args) if action in _FIND_FILE_ACTIONS]
     grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:

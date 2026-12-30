@@ -42,6 +42,29 @@ def _mask_quoted_newlines_span(command: str, start: int, end: int) -> str:
     return "".join(out)
 
 
+# A `#` that starts a word only once its line is joined: the scanner would not take it for a comment.
+# A match starts at the first pair of a run, which keeps long runs linear.
+_JOINED_COMMENT_RE = re.compile(r"(?<![^\s;&|()<>])(?<!(?<!\\)\\\n)(?:\\\n)+(?=#)")
+
+
+def join_continued_lines(command: str) -> str:
+    """Join lines at a backslash-newline only where the shell does: not in single quotes, after a comment or after an
+    escaped backslash. A CR before the newline counts as part of it."""
+    command = _JOINED_COMMENT_RE.sub("", command.replace("\\\r\n", "\\\n"))
+    return _join_continued_lines_span(command, 0, len(command)) if "\\\n" in command else command
+
+
+def _join_continued_lines_span(command: str, start: int, end: int) -> str:
+    out: list[str] = []
+    for kind, i, j, _ in _scan_shell(command, start, end, subst="q", comments=True):
+        if kind == "subst":  # runs even inside double quotes, with its own quote state
+            body = i + (2 if command.startswith("$(", i) else 1)
+            out += [command[i:body], _join_continued_lines_span(command, body, j - 1), command[j - 1:j]]
+        elif command[i:j] != "\\\n":
+            out.append(command[i:j])
+    return "".join(out)
+
+
 def with_plain_redirects(sources: Iterable[str]) -> Iterator[str]:
     """Each command, then its copy with ``>|`` spelled ``>`` when that differs, so a clobbering write
     goes through every pass a plain one does. The copy is scanned in addition, never instead."""

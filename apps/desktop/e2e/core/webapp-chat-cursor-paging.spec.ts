@@ -385,3 +385,100 @@ test('Webapp pages older messages by before_cursor without drift under live appe
     }
   })
 })
+
+test('an open chat keeps both parallel tool outputs when a refresh starts at the last result', async () => {
+  await withWebapp('chat-parallel-results', async (sandbox, _provider, browser) => {
+    const seed = (phase: string) =>
+      runPython(
+        `
+import json, sys
+from pathlib import Path
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence, profile_scope
+
+sid = SessionId("e2e-parallel-results")
+def call(key):
+    return {"id": key, "type": "function", "function": {
+        "name": "terminal", "arguments": json.dumps({"command": "echo " + key})}}
+
+def result(key, output="ok"):
+    return NewMessage(role="tool", tool_name="terminal", tool_call_id=key,
+                      content=json.dumps({"output": output, "exit_code": 0}))
+
+with open_persistence(profile_scope(home=Path(sys.argv[1]))) as db:
+    if sys.argv[2] == "start":
+        db.sessions.create(NewSession(session_id=sid, source="desktop", model="mock-model"))
+        db.sessions.set_title(sid, "Parallel history")
+        db.messages.append_batch(sid, [
+            NewMessage(role="user", content="Run both"),
+            NewMessage(role="assistant", content="", tool_calls=(call("alpha"), call("beta"))),
+            result("beta", "beta line\\n" * 400 + "END OF BETA"), result("alpha"),
+            NewMessage(role="assistant", content="Both finished"),
+            NewMessage(role="user", content="Check status"), NewMessage(role="assistant", content="All clear")])
+    else:
+        summary = NewMessage(role="assistant", content="[CONTEXT COMPACTION] Summary", compressed_summary=True)
+        db.messages.compact(sid, [summary], carried_tail_count=0)
+        rows = [NewMessage(role="user", content="Run more")]
+        for i in range(56):
+            keys = [str(i)] if i else ["first", "second"]
+            rows.append(NewMessage(role="assistant", content="", tool_calls=tuple(map(call, keys))))
+            rows.extend(map(result, keys))
+        db.messages.append_batch(sid, [*rows, NewMessage(role="assistant", content="More finished")])
+`,
+        [sandbox.hermesHome, phase],
+        coreAppEnv(sandbox)
+      )
+
+    seed('start')
+    const page = await browser.newPage()
+    try {
+      await page.goto(webappLaunchLink(sandbox))
+      await page
+        .getByRole('button', { name: /Parallel history/ })
+        .first()
+        .click()
+      const transcript = page.locator('[data-slot="aui_thread-viewport"]').first()
+      await expect(transcript.getByText('All clear')).toBeVisible()
+      const beta = transcript.locator('[data-slot="disclosure-row-toggle"]').filter({ hasText: 'echo beta' })
+      const run = transcript.getByRole('button', { name: /Worked for|Ran \d+ command/ }).first()
+      await run.click()
+      await expect(beta).toBeVisible({ timeout: 5000 })
+      await run.click()
+      seed('compact')
+      const refreshed = page.waitForResponse(
+        async r =>
+          r.url().includes('/e2e-parallel-results/messages?') &&
+          r.url().includes('order=latest') &&
+          (await r.json()).messages.at(-1)?.content === 'More finished'
+      )
+      await expect
+        .poll(
+          async () => {
+            await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+            return transcript.getByText('More finished').isVisible()
+          },
+          { timeout: 15000 }
+        )
+        .toBe(true)
+      expect((await (await refreshed).json()).messages[0].tool_call_id).toBe('alpha')
+      await wheelUp(page, transcript)
+      await run.click()
+      const commands = transcript
+        .locator('[data-slot="disclosure-row-toggle"]')
+        .filter({ hasText: /echo (alpha|beta)/ })
+      await expect(commands).toHaveText([/echo alpha/, /echo beta/], { timeout: 5000 })
+      await beta.click()
+      const previewBar = transcript.locator('[data-slot="tool-output-preview-bar"]').first()
+      await expect(previewBar).toBeVisible()
+      await expect(
+        previewBar.locator('xpath=ancestor::*[@data-drawer-phase and @data-drawer-phase!="open"]')
+      ).toHaveCount(0)
+      await previewBar.getByRole('button', { name: 'Show all', exact: true }).click()
+      await expect(transcript.getByText(/END OF BETA/)).toBeVisible()
+    } finally {
+      await page.close()
+    }
+  })
+})

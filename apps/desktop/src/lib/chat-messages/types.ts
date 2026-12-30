@@ -37,6 +37,10 @@ export interface TimelinePartMetadata {
   sourceRowArchived?: true
   /** Physical session the source row belongs to; a rotated compression lineage spans several. */
   sourceSessionId?: string
+  /** Physical result identity even for full responses. Never a lazy-load address. */
+  storedResultRowId?: number
+  /** This unpaired result is the very first row returned by the history read. */
+  startsResultPage?: true
   /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
   resultRowId?: number
   /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */

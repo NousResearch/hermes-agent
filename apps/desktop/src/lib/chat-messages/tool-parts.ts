@@ -9,6 +9,7 @@ import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import type { SessionMessage, StoredToolCallLabels } from '@/types/hermes'
 
+import { storedRowId } from './stored-ids'
 import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart, GatewayEventPayload } from './types'
 
@@ -1129,23 +1130,25 @@ function storedToolResultMetadata(toolMessage: SessionMessage): ToolResultMetada
   return typeof metadata.inline_diff === 'string' ? { inline_diff: metadata.inline_diff } : undefined
 }
 
-function storedToolPreviewFields(toolMessage: SessionMessage): {
+function storedResultFields(toolMessage: SessionMessage): {
+  storedResultRowId?: number
   resultRowId?: number
   resultTruncated?: boolean
   resultBytes?: number
   resultChars?: number
 } {
-  if (toolMessage.content_truncated !== true) {
-    return {}
-  }
-
-  const rowId = toolMessage.row_id ?? (typeof toolMessage.id === 'number' ? toolMessage.id : undefined)
+  const rowId = storedRowId(toolMessage)
 
   if (typeof rowId !== 'number' || !Number.isInteger(rowId) || rowId <= 0) {
     return {}
   }
 
+  if (toolMessage.content_truncated !== true) {
+    return { storedResultRowId: rowId }
+  }
+
   return {
+    storedResultRowId: rowId,
     resultRowId: rowId,
     resultTruncated: true,
     ...(typeof toolMessage.content_bytes === 'number' ? { resultBytes: toolMessage.content_bytes } : {}),
@@ -1209,7 +1212,7 @@ export function applyStoredToolResultToParts(
     storedResultToolName: toolName,
     result: parseStoredToolResult(content),
     toolResultMetadata: storedToolResultMetadata(toolMessage),
-    ...storedToolPreviewFields(toolMessage),
+    ...storedResultFields(toolMessage),
     isError: false
   } as ChatMessagePart
 
@@ -1232,13 +1235,14 @@ export function storedToolMessagePart(toolMessage: SessionMessage, fallbackIndex
     toolCallId: toolMessage.tool_call_id || `stored-tool-message-${fallbackIndex}`,
     toolName: name,
     unpairedStoredToolResult: true,
+    ...(fallbackIndex === 0 ? { startsResultPage: true } : {}),
     args: args as never,
     argsText: Object.keys(args).length ? JSON.stringify(args) : '',
     timestamp: toolMessage.timestamp,
     completedAt: toolMessage.timestamp,
     result: toolMessage.content !== undefined ? parseStoredToolResult(toolMessage.content) : context ? { context } : {},
     toolResultMetadata: storedToolResultMetadata(toolMessage),
-    ...storedToolPreviewFields(toolMessage),
+    ...storedResultFields(toolMessage),
     isError: false
   }
 }

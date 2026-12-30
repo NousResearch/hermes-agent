@@ -214,3 +214,18 @@ def test_uninstall_goes_on_when_a_build_keeps_the_lock(desktop_dir, parked_under
         with desktop_parked_update.cancelled_for_uninstall(desktop_dir, wait_s=0):
             assert not desktop_parked_update.is_parked(desktop_dir)
     assert "run this uninstall again" in capsys.readouterr().out
+
+
+def test_update_refreshes_installed_copies_only_once_the_new_build_is_in(desktop_dir, builder, monkeypatch):
+    refreshed = []
+    monkeypatch.setattr(main_desktop, "_refresh_installed_desktop_apps",
+                        lambda directory: refreshed.append(_installed(directory)))
+    app = _open_app(desktop_dir)
+    try:
+        source_build._build_desktop_product(desktop_dir.parents[1], dict(os.environ), lambda _stage: None)
+        assert app.poll() is None
+        assert refreshed == [], "an installed copy was refreshed from the old build"
+    finally:
+        _quit(app)
+    assert desktop_parked_update._install_after_quit(desktop_dir) == 0
+    assert refreshed == ["NEWER"]

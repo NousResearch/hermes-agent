@@ -113,6 +113,11 @@ def _parked_is_current(desktop_dir: Path, update_env: Optional[dict] = None) -> 
         update_env is None or _stamp_drift(root, resources / "install-stamp.json", update_env) == [])
 
 
+def update_waits(desktop_dir: Path) -> bool:
+    """A finished build of these sources waits to be installed, so ``release/`` holds an older one."""
+    return _parked_is_current(desktop_dir)
+
+
 def settle_parked_update(desktop_dir: Path, update_env: Optional[dict] = None) -> bool:
     """True when a parked pack makes a build unnecessary: installed now, or kept while the Desktop
     still runs. The caller holds the desktop build lock."""

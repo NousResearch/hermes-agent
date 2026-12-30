@@ -33,7 +33,7 @@ from agent.message_metadata import message_identity
 from session_rules.api_content import extract_api_content_sidecar
 from hermes_cli.cli_agent_setup_mixin import _gateway_open, _retire_agent
 from hermes_cli.cli_commands_session_tools import (
-    CLICommandsSessionToolsMixin, _TTYBuf, _accent, _accent_line, _command_arg, _cp, _dim, queue_slash_turn,
+    CLICommandsSessionToolsMixin, _TTYBuf, _accent, _accent_line, _command_arg, _cp, _dim,
     _dim_line, _gt, _lines, _pr, _probe, _rollback_kept, _save, _say_block, _shlex_args, _t, _tn)
 from hermes_cli.cli_session_switch import (
     _end_current_session, _sync_agent_to_session)
@@ -41,7 +41,7 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
-from hermes_cli.cli_loops_mixin import AutomaticPrompt
+from hermes_cli.cli_loops_mixin import AutomaticPrompt, queue_slash_turn
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 

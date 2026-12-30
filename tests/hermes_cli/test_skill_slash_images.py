@@ -1,5 +1,6 @@
 """Images attached on the same Enter as a slash command must never vanish with it."""
 import queue
+from contextlib import nullcontext
 
 import pytest
 
@@ -32,8 +33,10 @@ def _cli(process_command):
     lambda cli: cli._queue_skill_message("QUEUED TURN"),          # /<skill> ...
     lambda cli: cli._kick_goal("QUEUED TURN"),                    # /goal <objective>
     lambda cli: cli._queue_prompt_turn("QUEUED TURN", "/plan"),   # /plan, /learn, /init
+    lambda cli: cli._cmd_queue("/queue QUEUED TURN"),
+    lambda cli: cli._cmd_steer("/steer QUEUED TURN"),             # no turn running: queued
     lambda cli: setattr(cli, "_pending_agent_seed", "QUEUED TURN"),  # seed-returning commands
-], ids=["skill", "goal", "plan", "seed"])
+], ids=["skill", "goal", "plan", "queue", "steer", "seed"])
 def test_turn_queuing_slash_command_carries_the_attached_images(queue_turn):
     cli = _cli(lambda cli, text: queue_turn(cli))
 
@@ -45,10 +48,21 @@ def test_turn_queuing_slash_command_carries_the_attached_images(queue_turn):
     assert cli._pending_input.empty() and cli._attached_images == []
 
 
-def test_non_queuing_slash_command_puts_the_images_back_on_the_composer():
-    cli = _cli(lambda cli, text: None)  # e.g. /help, /model: runs, queues no turn
+@pytest.mark.parametrize("raises", [False, True])
+def test_non_queuing_slash_command_puts_the_images_back_on_the_composer(raises):
+    cli = _cli(lambda cli, text: 1 / 0 if raises else None)  # e.g. /help, /model: runs, queues no turn
 
-    cli._tui_process_one_input(("/help", ["shot.png"]))
+    with pytest.raises(ZeroDivisionError) if raises else nullcontext():
+        cli._tui_process_one_input(("/help", ["shot.png"]))
 
     assert cli.seen == [] and cli._pending_input.empty()
     assert cli._attached_images == ["shot.png"]
+
+
+def test_a_command_turn_runs_before_the_message_queued_after_the_command():
+    cli = _cli(lambda cli, text: cli._kick_goal("GOAL TURN"))
+    cli._pending_input.put("queued after /goal")
+
+    cli._tui_process_one_input("/goal x")
+
+    assert list(cli._pending_input.queue) == ["GOAL TURN", "queued after /goal"]

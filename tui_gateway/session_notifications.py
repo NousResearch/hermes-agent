@@ -350,7 +350,7 @@ def _notif_claim_turn(session: dict) -> bool:
             return False
         session["running"] = True
         # This claim's identity (the Stop cancels it); every release pops it.
-        session["_turn_claim"] = InterruptScope()  # ty: ignore[unresolved-reference]  # server globals
+        session["_turn_claim"] = TurnClaim(session)  # ty: ignore[unresolved-reference]  # server globals
         return True
 
 
@@ -441,8 +441,10 @@ def _notif_slash_loop_tick(rid: str, sid: str, session: dict, mgr, wakeup: str) 
                 mgr.abandon_tick()
                 _publish_session_control_snapshot(sid, session)  # back to the countdown, not "running now"
                 return
+            session["_turn_claim"].loop_tick = mgr  # settled with the turn if it never starts
             # Releases the claim on failure: the swallow below would otherwise leave the session busy for good.
-            _notif_submit(rid, sid, session, payload["message"], "loop wakeup send failed")
+            if not _notif_submit(rid, sid, session, payload["message"], "loop wakeup send failed"):
+                _notif_abandon_loop_tick(sid, session, mgr)  # refused or stopped: no reply answers the tick
             return
     except Exception:
         pass
@@ -588,6 +590,7 @@ def _maybe_fire_tui_loop_tick(sid: str, session: dict) -> None:
         if wakeup.lstrip().startswith("/"):
             _notif_slash_loop_tick(rid, sid, session, mgr, wakeup)
         else:
+            session["_turn_claim"].loop_tick = mgr  # a turn stopped before its body runs abandons the tick (_settle_unstarted_turn)
             _emit("message.start", sid)
             if not _run_prompt_submit(rid, sid, session, wakeup):
                 # Refused at admission (another surface owns the chat): no turn will settle this tick. Admission

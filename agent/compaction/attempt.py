@@ -361,13 +361,6 @@ _LEAN_TAIL_DEMOTE_MIN_CHARS = 1_500
 # id and a reload marker the stub can pass the Phase-1 prune floor, and re-summarising it would drop both pointers.
 _DEMOTED_STUB_RE = re.compile(r"\[[^\s\]]* output demoted at compaction — [\d,]+ chars preserved in session history\.")
 
-# :func:`lean_tail_budget`: the lean tail never claims more than this share of the trigger. A configured
-# ``threshold_tokens`` (or aux summariser ceiling) far below the window left the 10K floor at 83% of a 12K trigger, and
-# the 2.5%-of-window term at 216% of it on a 1M window, so head + summary + tail stayed over threshold and every pre-API
-# pass refused as "would grow" (the window-side twin is ``TAIL_MAX_CONTEXT_FRACTION``).
-TAIL_MAX_THRESHOLD_FRACTION = 0.50
-
-
 def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
     """Lean-mode tail selection budget — delegates to :func:`agent.compaction.policy.compute_tail_budget`."""
     from agent.compaction.policy import compute_tail_budget
@@ -375,11 +368,10 @@ def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
 
 
 def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
-    """Apply the same trigger share to the nominal budget and the optional whole-row allowance."""
-    from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS
-    if threshold_tokens <= 0 or (not floor and threshold_tokens <= _MIN_SUMMARY_TOKENS):
-        return tokens
-    return min(tokens, int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION))
+    """Apply the same trigger share to the nominal budget and the optional whole-row allowance — delegates to
+    :func:`agent.compaction.policy.lean_trigger_limit`."""
+    from agent.compaction.policy import lean_trigger_limit as _lean_trigger_limit
+    return _lean_trigger_limit(tokens, threshold_tokens, floor=floor)
 
 
 def is_demoted_stub(content: str) -> bool:
@@ -542,6 +534,8 @@ def unread_delegation_result_cut(compressor: Any, messages: list[dict[str, Any]]
     children finishing together), so the older ones were summarized while only the newest stayed verbatim. The
     resulting tail is bounded by :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger, so the oldest results of a pile
     larger than that are still summarized and compaction keeps making progress."""
+    from agent.compaction.policy import TAIL_MAX_THRESHOLD_FRACTION
+
     start = max(_last_index_with_role(messages, "assistant"), head_end) + 1
     unread = [i for i in range(start, min(cut_idx, len(messages))) if _is_delegation_result(messages[i])]
     if not unread:

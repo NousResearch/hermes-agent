@@ -7,8 +7,9 @@ from typing import Any
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+import pytest
+
 from agent.compaction.cut_plan import (
-    CutWindow,
     align_boundary_backward,
     align_boundary_forward,
     find_last_assistant_idx,
@@ -17,6 +18,7 @@ from agent.compaction.cut_plan import (
     real_user_indices_desc,
     walk_tail_budget,
 )
+from agent.compaction.policy import CutPlanFact
 from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, _is_context_summary_message
 
 
@@ -59,8 +61,12 @@ def _transcript_strategy(draw: st.DrawFn) -> list[dict[str, Any]]:
     tail_start=st.integers(min_value=-5, max_value=30),
     n_messages=st.integers(min_value=0, max_value=25),
 )
-def test_cut_window_bounds_and_count_properties(head_end: int, tail_start: int, n_messages: int):
-    w = CutWindow(head_end=head_end, tail_start=tail_start, n_messages=n_messages)
+def test_cut_plan_fact_bounds_and_count_properties(head_end: int, tail_start: int, n_messages: int):
+    if not 0 <= head_end <= tail_start <= n_messages:
+        with pytest.raises(ValueError):
+            CutPlanFact(n_messages=n_messages, head_end=head_end, tail_start=tail_start)
+        return
+    w = CutPlanFact(n_messages=n_messages, head_end=head_end, tail_start=tail_start)
     r = w.middle_range
     assert 0 <= r.start <= r.stop <= n_messages
     assert w.middle_count == len(r)

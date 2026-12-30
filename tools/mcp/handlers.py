@@ -1136,11 +1136,13 @@ def _warn_unknown_cost_keys(server_name: str, key, tool_names: list[str]) -> Non
                        "'mcp_%s_' prefix).", server_name, unknown, server_name)
 
 
-def _record_scope_trust(server_name: str, config: dict, scope: str) -> None:
+def _record_scope_trust(server_name: str, config: dict, scope: str, *, borrowed=None) -> None:
     """``trust`` (and the cost policy) is the CONSUMING profile's policy, never the connection's: an
     ``untrusted`` profile that adopts a ``full`` profile's live connection must still be asked before every
-    write-capable call."""
+    write-capable call. *borrowed* (a connection key): record only while *scope* still uses that connection."""
     with _store.lock:
+        if borrowed is not None and scope not in _store.tool_scopes.get(borrowed, ()):
+            return
         key = _server_key(server_name, scope, current=False)
         _store.trust_levels[key] = _normalize_server_trust((config or {}).get("trust"))
         _record_cost_policy(server_name, config, key)
@@ -1647,7 +1649,7 @@ def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
         config = servers.get(name)
         if not config or not mcp_server_enabled(config):
             continue
-        _record_scope_trust(name, config, scope)
+        _record_scope_trust(name, config, scope, borrowed=key)
         utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
                      for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}
         wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}

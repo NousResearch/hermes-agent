@@ -17,6 +17,7 @@ from tests.tools.mcp.fixtures import (
     reset_mcp_state,
     scoped_home,
 )
+from tools.mcp import handlers
 from tools.mcp.manager import discover_mcp_tools, mcp_servers_ready
 from tools.mcp.models import _resolve_server_key, get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config
@@ -104,3 +105,21 @@ def test_trust_edit_reaches_an_owned_and_a_borrowed_connection(tmp_path: Path) -
             reconcile_mcp_servers_with_config()
             assert write_refused("owned")
         assert srv.faults.call_counts.get("write_item") == 2
+
+
+def test_reconcile_restores_no_policy_for_a_profile_that_just_detached(tmp_path: Path, monkeypatch) -> None:
+    """A profile that stops borrowing a connection while the reconcile runs keeps no trust record of it."""
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        full = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        _, adopter, scope, key, _ = connect_shared_http_server(tmp_path, full, full, prefix="detach")
+        config = {"shared": {"url": srv.url, "trust": "full"}}
+        enabled = handlers.mcp_server_enabled
+
+        def detach_first(cfg) -> bool:
+            handlers._remove_server_scope(key, scope)
+            return enabled(cfg)
+
+        monkeypatch.setattr(handlers, "mcp_server_enabled", detach_first)
+        with scoped_home(adopter):
+            handlers.reconcile_adopter_utilities(config, scope)
+        assert (scope, "shared") not in get_runtime_store().trust_levels

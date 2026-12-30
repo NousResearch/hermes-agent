@@ -3,11 +3,14 @@
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import types
 from datetime import datetime, timedelta, timezone, UTC
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -53,6 +56,46 @@ def api_module(monkeypatch, tmp_path):
     # Bypass authentication check — no real token file in CI.
     module._ensure_authenticated = lambda: None
     return module
+
+
+def test_sheets_sdk_connects_to_https_proxy(api_module, monkeypatch):
+    pytest.importorskip("googleapiclient.discovery")
+    from google.auth.credentials import AnonymousCredentials
+
+    host = "sheets.googleapis.com"
+    tunnels = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            tunnels.append(self.path)
+            self.send_error(407)
+
+    # Simulate a network where the Sheets host is only reachable via the proxy.
+    getaddrinfo = socket.getaddrinfo
+
+    def resolve(name, *args, **kwargs):
+        if name == host:
+            raise socket.gaierror(socket.EAI_NONAME, "direct lookup unavailable")
+        return getaddrinfo(name, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(api_module, "get_credentials", AnonymousCredentials)
+    for variable in ("https_proxy", "no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(variable, raising=False)
+
+    with HTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{proxy.server_port}")
+        thread = Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        try:
+            request = api_module.build_service("sheets", "v4").spreadsheets().get(spreadsheetId="test")
+            with pytest.raises(OSError, match="407"):
+                request.execute()
+        finally:
+            proxy.shutdown()
+            thread.join()
+
+    assert tunnels == [f"{host}:443"]
 
 
 def _write_token(path: Path, *, token="ya29.test", expiry=None, **extra):

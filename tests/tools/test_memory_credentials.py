@@ -264,6 +264,30 @@ def test_a_dropped_password_is_not_taken_for_a_word_that_stays(store):
     assert not reply["success"] and store._entries_for("memory") == [entry]
 
 
+@pytest.mark.parametrize("pair,value", [
+    ('DB_PASSWORD="correct horse battery staple"', "correct horse battery staple"),
+    ("DB_PASSWORD = 'correct horse battery staple'", "correct horse battery staple"),
+    ("DB_PASSWORD = CorrectHorseBattery42", "CorrectHorseBattery42"),
+    ("API_TOKEN = CorrectHorseBattery42", "CorrectHorseBattery42")])
+def test_a_quoted_or_spaced_credential_assignment_is_masked(store, pair, value):
+    entry = f"Staging uses {pair}, port 5432"
+    assert store.add("memory", entry)["success"]
+    shown = _shown(store)
+    assert value not in shown and shown.endswith(", port 5432")
+    assert _ask(store, {"action": "patch", "old_text": shown, "content": "Staging uses SSO"})["success"]
+
+
+@pytest.mark.parametrize("note", [
+    "password = see the vault", "token = one word per line", "PASSWORD = see the vault", "TOKEN = one word per line",
+    "DB_PASSWORD = rotated monthly by the platform team", 'DB_PASSWORD = "${STAGING_DB_PASSWORD}"', "DB_PASSWORD = <ask Bob>",
+    "API_KEY = process.env.STAGING_API_KEY", "PASSWORD_MIN_LENGTH = 12", 'AUTH_PROVIDER="Google Workspace SSO"',
+    "AUTH_PROVIDER = google-oauth2-corp-2025", "CACHE_KEY = build-cache-v2-linux-x64", "AUTH_SERVICE = KeycloakProd01",
+    'PASSWORD_HINT = "ask the platform team"', 'PASS = "all 962 tests green"', 'if DB_PASSWORD == "correct horse"',
+    'Bob said "correct horse battery staple" is a joke'])
+def test_prose_and_settings_around_an_equals_sign_stay_readable(note):
+    assert mask_credentials(note) == note
+
+
 def _look_alikes(store, tmp_path, count, *others):
     """*count* saved credentials with the same wording, and the one text the model sees for all of them."""
     entries = [f"Deploy key ghp_{SECRET}{n}" for n in range(count)]

@@ -30,7 +30,6 @@ from hermes_cli.gateway_runtime_service_identity import (
     read_definition,
 )
 from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, task_base_path
-from hermes_platform.resolver.windows_system import vbs_runtime_available
 from hermes_platform.resolver.windows_package import (
     alias_present,
     app_execution_alias,
@@ -48,6 +47,15 @@ def _w():
     from hermes_cli import gateway_windows  # facade binding is the seam for tests
 
     return gateway_windows
+
+
+def vbs_runtime_available() -> bool:
+    """Whether this Windows can still run a legacy ``.vbs`` launcher; assumed so when the resolver can't say."""
+    try:
+        from hermes_platform.resolver.windows_system import vbs_runtime_available as probe
+    except ImportError:  # partly updated install, or a process holding the resolver from before the update
+        return True
+    return probe()
 
 
 def _python() -> str:

@@ -8,16 +8,23 @@ transcript they were looking at, where their text runs as a normal turn. The job
 its chat keeps a pointer to where the message went.
 """
 import asyncio
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import partial
 import logging
 from pathlib import Path
 import uuid
+import weakref
 
 from gateway.session_operator import is_viewer_input
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 
 logger = logging.getLogger(__name__)
+
+# Owner -> {(session id, request id): ReplyClient} for the replies ``note_reply_client`` recorded and no
+# claim has taken yet. Per owner object, so a successor owner starts with none. A reply cancelled before
+# its claim never pops its record; the oldest go first past ``_MAX_REPLY_CLIENTS``.
+_REPLY_CLIENTS = weakref.WeakKeyDictionary()
+_MAX_REPLY_CLIENTS = 256
 
 # What a person's own prompt commits: its text, the owner's note of who was authorized, and per-turn
 # facts the fork's admission can carry. An allowlist, so a turn marked ``finite``, ``unattended`` or
@@ -28,11 +35,39 @@ _REPLY_FIELDS = frozenset({'text', 'local_operator_v1', 'surface_v1', 'display_v
 # belongs to the conversation it was sent to.
 _REPLY_TURN_FIELDS = frozenset({'clarify_batch', 'api_text', 'model_override'})
 
-# What a client's own ``session.create`` and ``prompt.submit`` need, on a chat of the same profile.
-FORK_CAPABILITIES = frozenset({'session:create', 'session:submit', 'session:read', 'session:control'})
 
-# Reply surface -> the ``source`` that client's own ``session.create`` sends; HUD, voice and undeclared are the Desktop's.
-_SURFACE_SOURCES = {'tui': 'tui', 'cli': 'cli'}
+@dataclass(frozen=True, slots=True)
+class ReplyClient:
+    """What the gateway verified about the connection that typed a reply: its actor, the creation label
+    of its chats, and the launch proofs its own ``session.create`` passes (``session_controls``)."""
+    actor: object
+    source: str
+    client_local: bool
+    desktop_local: bool
+
+
+def note_reply_client(connection, ref, request_id):
+    """At ``prompt.submit``, record who may continue a reply typed into a scheduled job's chat.
+
+    Only the submitting connection knows the client, so the claim that forks the reply reads this
+    record. The surfaces that may continue a run are an Inbox run's (``session_inbox.CONTINUE_SOURCES``,
+    decided by ``continuing_surface``): the CLI and TUI cannot follow a reply into a new chat, so they
+    record nothing and keep the read-only card. So does a reply whose record a restart forgot.
+    """
+    from gateway.session_cron import _local_cron_policy
+    from gateway.session_inbox import CONTINUE_SOURCES, continuing_surface
+    authority = connection.authority
+    if _local_cron_policy(authority, getattr(authority.sessions.get(ref.session_id), 'source', None)) is None:
+        return
+    source = continuing_surface(connection.actor, connection.transport)
+    if source not in CONTINUE_SOURCES:
+        return
+    clients = _REPLY_CLIENTS.setdefault(authority, {})
+    clients[(ref.session_id, request_id)] = ReplyClient(
+        connection.actor, source, bool(getattr(connection, 'native_owner', False)),
+        bool(getattr(connection.transport, 'desktop_local', False)))
+    while len(clients) > _MAX_REPLY_CLIENTS:
+        clients.pop(next(iter(clients)))
 
 
 def reply_payload(row):
@@ -47,10 +82,10 @@ def reply_payload(row):
     return {'text': payload['text'], **(payload.get('surface_v1') or {}), **display, **turn}
 
 
-def _launch_params(payload, data):
+def _launch_params(source, data):
     """The ``session.create`` request the fork is minted with: an ordinary chat of the client that
     typed, in the job's folder. Nothing cron runs in it."""
-    params = {'request_id': uuid.uuid4().hex, 'source': _SURFACE_SOURCES.get(payload.get('surface'), 'gui')}
+    params = {'request_id': uuid.uuid4().hex, 'source': source}
     workdir = str((data.get('cron_job') or {}).get('workdir') or '')
     if workdir and Path(workdir).is_dir():
         params['cwd'] = workdir
@@ -114,20 +149,22 @@ async def fork(authority, ref, row, data):
     Returns the new ``SessionRef``, or None when the row does not fork (the caller then keeps the
     read-only refusal). It only creates and admits; the caller settles the original admission.
     """
+    client = _REPLY_CLIENTS.get(authority, {}).pop((ref.session_id, row['request_id']), None)
     payload = reply_payload(row)
-    if payload is None or await asyncio.to_thread(_inbox_run, authority, ref.session_id):
+    if (client is None or payload is None or client.actor.subject != row['principal_id']
+            or await asyncio.to_thread(_inbox_run, authority, ref.session_id)):
         return None
     from gateway.session_authorities import owner_scope
-    from gateway.session_contract import SessionActor, Submission
+    from gateway.session_contract import Submission
     from gateway.session_local import stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
-    actor = SessionActor(row['principal_id'], authority.profile_id, FORK_CAPABILITIES, 'cron-fork')
     with owner_scope(authority):  # the profile's config and launch route, never the launch profile's
-        staged = stage_local_session(authority, actor, _launch_params(payload, data))
+        staged = stage_local_session(authority, client.actor, _launch_params(client.source, data),
+                                     client_local=client.client_local, desktop_local=client.desktop_local)
     await tracked_write(authority, partial(_commit_and_seed, authority, staged, ref.session_id))
     forked = restore_local_session(authority, staged['session_id'])
-    await authority.submit(actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
+    await authority.submit(client.actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
     return forked
 
 

@@ -177,7 +177,9 @@ async function missingKeyPage(key: string, profile: string): Promise<string> {
     const { platforms } = await getMessagingPlatforms(profile)
     const platform = platforms.find(entry => entry.env_vars.some(variable => variable.key === key))
 
-    return platform ? `/connections?tab=messaging&platform=${encodeURIComponent(platform.id)}` : keysPage
+    return platform
+      ? `/connections?tab=messaging&platform=${encodeURIComponent(platform.id)}&agentProfile=${encodeURIComponent(profile)}`
+      : keysPage
   } catch {
     return keysPage
   }

@@ -20,8 +20,11 @@ Use to choose what to review, catch changes on tracked PRs or prepare the mornin
 queue. Recover the repo profile first. Don’t switch branches, fetch or prune refs.
 
 In a routine, use only the repo named in its prompt or in memory. If there is none,
-ask which repo to watch and stop. Never pick one yourself, search the disk or look
-for logins or credentials.
+ask which repo to watch and stop. Never pick one yourself or search the disk for one.
+
+Use only GitHub access that Hermes already gives you: a signed-in `gh` or the GitHub
+connector. If there is none, read what is public and report that access is missing.
+Never search files, the environment or `.env` for a token.
 
 ## Take a read-only snapshot
 

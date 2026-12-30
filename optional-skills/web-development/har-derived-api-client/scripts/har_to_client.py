@@ -80,11 +80,12 @@ PLAIN_PAIR = re.compile(
     r"|(?:ur[il]|path|href|next|return(?:[_-]?to)?|redirect(?:[_-]?(?:to|ur[il]))?)=/[^\s=]*"
     r"|[\w-]+=(?:\d{4}-\d\d-\d\d(?:[T ][\d:.+Z-]*)?|[A-Z][a-z]{2}, \d\d[ -][A-Z][a-z]{2}[ -][\w: ]+))$"
     r"|^(?:(?:realm|qop|alg(?:orithm)?|method|version)=[\w ./:@+-]{1,60}|nc=[0-9a-f]{8})$", re.IGNORECASE)
-# A base URL, not a private link: nothing after the host looks random (8 letters and digits in a row), and
-# it is not the value of a field that can only hold a credential, as "session" or "auth" can hold others.
+# A base URL, not a private link: nothing after the host looks random (8 letters and digits in a row). In
+# a field that can only hold a credential, unlike "session" or "auth", letters with a capital do too.
 PLAIN_URL = re.compile(
     r"(?:https?|wss?)://(?![^/\s]*@|\S*[\w-]{20}|[^/?#\s]*[/?#](?:\S*[^a-z0-9])?(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{8})\S+",
     re.IGNORECASE)
+CODE_IN_URL = re.compile(r"//[^/?#\s]*[/?#](?:\S*[^A-Za-z0-9])?(?=[a-z0-9]*[A-Z])[A-Za-z0-9]{8}")
 LINK_FIELD = re.compile(r"(?:token|secret|credential|passw(?:or)?d)s?(?:\.|$)", re.IGNORECASE)
 
 
@@ -106,7 +107,7 @@ def is_plain(name: str, value: str) -> bool:
     """For a single value. A long one is not searched: that would take the square of its length."""
     if len(name) + len(value) > 200:
         return False
-    return bool((PLAIN_URL.fullmatch(value) and not LINK_FIELD.search(name))
+    return bool((PLAIN_URL.fullmatch(value) and not (LINK_FIELD.search(name) and CODE_IN_URL.search(value)))
                 or ("=" not in value and not is_secret_name(name) and PLAIN_PAIR.search(f"{name}={value}")))
 
 

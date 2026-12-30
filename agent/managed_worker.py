@@ -189,7 +189,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff'})
+                                   'optional', 'file_diff', 'shell_masked'})
 
 
 def activity_interval(wedge_timeout):
@@ -283,6 +283,9 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 
 
 class WorkerControls:
+    # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
+    tags_shell = False
+
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
         self.stream = stream if stream is not None else sys.stdin.buffer
@@ -378,10 +381,15 @@ class WorkerControls:
                         state['event'].set()
 
     def approval(self, data):
+        from agent.redact_approval_display import ShellCommand, redact_approval_display  # health: allow PLC0415 -- after the policy is frozen
         from approval.gate import observe_gateway_settle
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
         frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
+        if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
+            # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
+            frame['command'] = redact_approval_display(data['command'], force=True)
+            frame['shell_masked'] = True
         self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
         def settled(_reason):
@@ -562,6 +570,7 @@ def execute(frame, channel, controls_in=None):
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
     if controls is None:
         controls = WorkerControls(channel, frame['route'], controls_in)
+    controls.tags_shell = json.loads(frame['policy'].get('request_json') or '{}').get('approval_shell_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity

@@ -206,6 +206,20 @@ it('heads All with a strip per kind, each counting what its View all opens', asy
   expect(screen.queryByRole('button', { name: 'brief.md' })).toBeNull()
 })
 
+it('keeps the same matches from All through View all and across tabs', async () => {
+  mount()
+  const search = await screen.findByPlaceholderText('Search library')
+  await screen.findByRole('button', { name: 'brief.md' })
+  fireEvent.change(search, { target: { value: 'shot-2' } })
+  await screen.findByRole('heading', { name: 'Images 10' })
+  expect(screen.getByRole('tab', { name: /All,\s*10/ })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'View all: Images' }))
+  await screen.findByText('1–10 of 10 images')
+  expect(screen.getByRole('tab', { name: /Files,\s*0/ })).toBeTruthy()
+  fireEvent.change(screen.getByPlaceholderText('Search images'), { target: { value: '' } })
+  await screen.findByText('1–24 of 30 images')
+})
+
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
   mount('/?tab=image')
 
@@ -226,19 +240,24 @@ it('closes a preview whose image went away, and opens the next image on the stag
 })
 
 it('previews markdown files inline in Library with Rendered/Source toggle and Escape back to the list (HADESK-96)', async () => {
-  mount('/?tab=file')
-
-  fireEvent.click(await screen.findByRole('button', { name: 'brief.md' }))
+  const { container } = mount('/?tab=file')
+  const file = await screen.findByRole('button', { name: 'brief.md' })
+  container.querySelector('.library-stage')!.scrollTop = 450
+  fireEvent.click(file)
 
   const preview = await screen.findByRole('heading', { name: 'brief.md' })
   expect(preview).toBeTruthy()
   expect(await screen.findByText('Launch checklist ready.')).toBeTruthy()
+  const stage = preview.closest('.library-stage')!
+  expect(stage.scrollTop).toBe(0)
 
   fireEvent.click(screen.getByRole('button', { name: 'Source' }))
   expect(screen.getByText(/# Brief/)).toBeTruthy()
 
   fireEvent.keyDown(preview.closest('[data-slot="library-markdown-preview"]')!, { key: 'Escape' })
   await waitFor(() => expect(window.document.querySelector('[data-slot="library-markdown-preview"]')).toBeNull())
+  expect(stage.scrollTop).toBe(450)
+  expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'brief.md' }))
 })
 
 it('gives the Links table one set of column tracks, its Added date inside the chat cell (HADESK-274)', async () => {

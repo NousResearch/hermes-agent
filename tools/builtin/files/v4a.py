@@ -298,13 +298,16 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
         from its new folder. That file is named as the patch named it, if an earlier operation touched it."""
         origin = moved_from.get(_overlay_key(path, file_ops))
         link = _host_path(origin, file_ops) if origin else None
-        target = native.moved_link_target(link, _host_path(path, file_ops) or path) if link else None
-        if target is None:
+        if not link:
             return path
-        for key in (*pending_content, *removed_paths):
-            if os.path.join(os.path.realpath(os.path.dirname(key)), os.path.basename(key)) == target:
-                return key
-        return target
+
+        def overlay(target: str) -> Optional[str]:
+            for key in (*pending_content, *removed_paths):
+                if os.path.join(os.path.realpath(os.path.dirname(key)), os.path.basename(key)) == target:
+                    return key
+            return None
+
+        return native.moved_link_target(link, _host_path(path, file_ops) or path, overlay) or path
 
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count

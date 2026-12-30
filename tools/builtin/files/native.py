@@ -14,7 +14,7 @@ import os
 import secrets
 import stat
 import subprocess
-from typing import Optional
+from typing import Callable, Optional
 
 _UTF8_BOM = b"\xef\xbb\xbf"
 # What both write lanes say after a directory target's path.
@@ -89,6 +89,8 @@ def write_refusal(path: str) -> Optional[str]:
         me = os.geteuid()  # windows-footgun: ok (this writer runs on POSIX only)
         if st.st_uid == me and not st.st_mode & stat.S_IWUSR:
             return f"Permission denied: {path} {READ_ONLY_TARGET_ERROR}"
+        if st.st_uid == me or os.statvfs(path).f_flag & os.ST_RDONLY:  # e.g. a file mounted read-only on its own
+            return f"{os.strerror(errno.EACCES)}: {path}"
         # Asked here so a multi-file patch learns it before its first change, not from the failed rename.
         folder = os.path.dirname(os.path.realpath(path))
         parent = os.stat(folder)
@@ -100,13 +102,24 @@ def write_refusal(path: str) -> Optional[str]:
     return None
 
 
-def moved_link_target(link: str, moved_to: str) -> Optional[str]:
+def moved_link_target(link: str, moved_to: str, overlay: Callable[[str], Optional[str]]) -> Optional[str]:
     """The file the symlink ``link`` reaches once it sits at ``moved_to``, or None when ``link`` is no symlink or
-    still reaches the same file. Relative link text is read from the folder that holds the link."""
+    still reaches the same file. ``overlay`` names a path an earlier operation of the patch changed or removed; it is
+    asked at every hop, before a link that is still on disk is followed."""
     if not os.path.islink(link):
         return None
-    folder = os.path.realpath(os.path.dirname(moved_to))
-    target = os.path.realpath(os.path.join(folder, os.readlink(link)))
+    seen = set()
+    target = os.path.join(os.path.dirname(moved_to), os.readlink(link))
+    while True:
+        folder, name = os.path.split(target)
+        target = os.path.join(os.path.realpath(folder), name)
+        if key := overlay(target):
+            return key
+        if target in seen or not os.path.islink(target):
+            break
+        seen.add(target)
+        target = os.path.join(os.path.dirname(target), os.readlink(target))
+    target = os.path.realpath(target)
     return None if target == os.path.realpath(link) else target
 
 

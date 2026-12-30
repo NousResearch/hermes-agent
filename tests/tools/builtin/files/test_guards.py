@@ -600,6 +600,21 @@ def test_a_patch_moving_a_relative_link_is_applied_whole(linked, middle, old, ex
 
 
 @pytest.mark.platforms("posix")
+def test_moved_link_cannot_use_a_removed_target_link(linked, monkeypatch):
+    root, _ = linked
+    _bind_local(monkeypatch, root)
+    (root / "b/target").rename(root / "b/data")
+    (root / "b/target").symlink_to("data")
+    (root / "a/target").write_text("different\n", encoding="utf-8")
+    result = _j(patch_tool(patch="*** Begin Patch\n*** Update File: open.txt\n@@\n-old\n+new\n"
+                                 "*** Delete File: b/target\n*** Move File: a/link -> b/link\n"
+                                 "*** Update File: b/link\n@@\n-old\n+new\n*** End Patch", task_id="link"))
+    assert (root / "open.txt").read_text(encoding="utf-8") == "old\n", result
+    assert (root / "b/target").is_symlink() and (root / "a/link").is_symlink()
+    assert "no files were modified" in result["error"]
+
+
+@pytest.mark.platforms("posix")
 def test_a_link_that_still_reaches_the_same_file_keeps_its_earlier_edit(linked):
     root, ops = linked
     result = ops.patch_v4a("*** Begin Patch\n*** Update File: a/link\n@@\n-old\n+mid\n"

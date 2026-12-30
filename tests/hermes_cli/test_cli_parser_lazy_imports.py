@@ -73,6 +73,11 @@ def test_cron_list_does_not_load_the_turn_loop():
     _run_command_without(["cron", "list"], "agent.turn_context")
 
 
+def test_skills_list_does_not_load_the_terminal_environment():
+    """Listing skills reads two light ``terminal_backends`` modules; no command runs in an environment."""
+    _run_command_without(["skills", "list"], "terminal_backends.environment")
+
+
 def test_single_subcommand_parser_only_imports_target_subcommand():
     """Importing ``hermes_cli.main`` and building a single-subcommand parser must
     only load that subcommand's module — never unrelated subcommand builders."""

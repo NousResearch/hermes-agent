@@ -46,9 +46,12 @@ export interface FixtureOptions {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
-  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column'
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column' | 'minimized-right-stack'
+  /** Show Files above the minimized zone of 'minimized-right-column'. */
+  filesAbove?: boolean
 }
 
+const STACK_PANE_IDS = Array.from({ length: 8 }, (_, i) => `stack-${i}`)
 const SECOND_CHAT_PANE_ID = 'session-tile:second'
 const $fixtureModal = atom<'dialog' | 'sheet' | null>(null)
 const controlClicks: string[] = []
@@ -134,7 +137,35 @@ function registerFixturePanes() {
     render: () => <div className="p-4 text-(--ui-text-secondary)">Plugin panel</div>,
     title: 'Plugin pane'
   })
+
+  STACK_PANE_IDS.forEach((id, i) =>
+    registry.register({
+      area: 'panes',
+      data: { collapsible: true, placement: 'right', width: '20rem' },
+      id,
+      render: () => <div className="p-4">Tool {i + 1}</div>,
+      title: `Project tool ${i + 1}`
+    })
+  )
 }
+
+const MINIMIZED_RIGHT_STACK_TREE = split(
+  'row',
+  [
+    group(['workspace'], { active: 'workspace', id: 'main-zone' }),
+    split(
+      'column',
+      [
+        group(STACK_PANE_IDS, { active: STACK_PANE_IDS[0], id: 'stack-zone', minimized: true, tabStrip: 'always' }),
+        group(['plugin-pane'], { active: 'plugin-pane', id: 'rail-zone', minimized: true, tabStrip: 'always' })
+      ],
+      [1, 1],
+      'right-col'
+    )
+  ],
+  [1, 0.35],
+  'root-row'
+)
 
 const FIXTURE_TREE = split(
   'row',
@@ -332,6 +363,7 @@ function setFixtureState(options: FixtureOptions) {
   const {
     customWindowControls,
     fullscreen = false,
+    filesAbove = false,
     layout = 'default',
     macStart = 0,
     maximized = false,
@@ -360,7 +392,9 @@ function setFixtureState(options: FixtureOptions) {
       ? MINIMIZED_RIGHT_RAIL_TREE
       : layout === 'minimized-right-column'
         ? MINIMIZED_RIGHT_COLUMN_TREE
-        : FIXTURE_TREE
+        : layout === 'minimized-right-stack'
+          ? MINIMIZED_RIGHT_STACK_TREE
+          : FIXTURE_TREE
   )
 
   $connection.set({
@@ -380,9 +414,9 @@ function setFixtureState(options: FixtureOptions) {
     setTreePaneHidden(OVERVIEW_PANE_ID, false)
     setTreePaneHidden('files', true)
     setTreePaneHidden('plugin-pane', false)
-  } else if (layout === 'minimized-right-column') {
+  } else if (layout === 'minimized-right-column' || layout === 'minimized-right-stack') {
     setTreePaneHidden(OVERVIEW_PANE_ID, true)
-    setTreePaneHidden('files', true)
+    setTreePaneHidden('files', !filesAbove)
     setTreePaneHidden('plugin-pane', false)
   } else {
     for (const paneId of [OVERVIEW_PANE_ID, 'files']) {

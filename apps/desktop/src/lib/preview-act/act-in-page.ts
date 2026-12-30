@@ -74,7 +74,7 @@ export interface ActKit {
 export function buildActKit(doc: Document): ActKit {
   const secrets = secretKit()
   const naming = namingKit(doc, secrets)
-  const visibility = visibilityKit(doc, doc.defaultView)
+  const visibility = visibilityKit(doc, doc.defaultView, secrets)
 
   const dropdown = dropdownKit(doc, secrets)
 
@@ -103,7 +103,7 @@ export function actInPageCore(
 ): PreviewActResult {
   const { anchorOf, labelOf, stableOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
-  const { live, place, visible } = kit.visibility
+  const { bring, live, place, rectOf, visible } = kit.visibility
 
   holder.place = place
 
@@ -374,7 +374,7 @@ export function actInPageCore(
 
   /** Center of `el` in viewport coords, for pointer events that read position. */
   const pointAt = (el: Element) => {
-    const rect = el.getBoundingClientRect()
+    const rect = rectOf(el)
 
     return { clientX: Math.round(rect.left + rect.width / 2), clientY: Math.round(rect.top + rect.height / 2) }
   }
@@ -457,9 +457,7 @@ export function actInPageCore(
   // on screen and names it, so the overlay has something to draw while the real
   // verb is still a beat away.
   if (action.kind === 'locate') {
-    if (el.scrollIntoView) {
-      el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' })
-    }
+    bring(el)
 
     if (action.focus) {
       el.focus()
@@ -484,9 +482,7 @@ export function actInPageCore(
   // plumbing for the click that follows, not something anyone asked to watch —
   // and every millisecond of it is time the caller spends waiting for the page
   // to stop moving before it can aim real input at a fixed coordinate.
-  if (el.scrollIntoView) {
-    el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' })
-  }
+  bring(el)
 
   // Hovering a disabled control is allowed — a disabled button with a tooltip
   // explaining WHY is exactly the thing worth hovering.
@@ -642,7 +638,7 @@ export function actEngineSource(): string {
   return `(function (doc, holder, action) {
   var secrets = (${secretKit.toString()})();
   var naming = (${namingKit.toString()})(doc, secrets);
-  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView);
+  var visibility = (${visibilityKit.toString()})(doc, doc.defaultView, secrets);
   var dropdown = (${dropdownKit.toString()})(doc, secrets);
   var clickOnly = (${clickOnlyKit.toString()})(naming, secrets, visibility);
   var kit = {

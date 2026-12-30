@@ -27,6 +27,9 @@ export interface SecretKit {
   /** The element above `node`, stepping from an open shadow tree to its host
    *  and from a same-origin frame's document to the frame. */
   above(node: Node): Element | null
+  /** Has no box of its own (`display: contents`, the default of a slot). The
+   *  browser calls it not visible, yet what is inside it is on show. */
+  boxless(el: Element): boolean
   /** Every element matching `selector` under `root`, open shadow trees and
    *  same-origin frames included, each tree listed at its host's place. */
   deepQuery(root: Document | ShadowRoot, selector: string): Element[]
@@ -35,6 +38,8 @@ export interface SecretKit {
   echoes(node: Element, text: string): boolean
   /** A form control or node whose contents must never leave the page. */
   isSecretControl(node: Element): boolean
+  /** Is this text on the page to be read, whatever its parents are? */
+  inked(text: Text): boolean
   /** Does a name, id, or autocomplete token read like a credential? */
   looksSecret(value: string): boolean
   /** Walk the page once for the trees `search` then queries natively. */
@@ -171,6 +176,41 @@ export function secretKit(): SecretKit {
     }
 
     return node.parentNode ? holderOf(node.parentNode) : null
+  }
+
+  const styleOf = (el: Element) => el.ownerDocument.defaultView!.getComputedStyle(el)
+
+  const boxless = (el: Element): boolean => !!el.ownerDocument.defaultView && styleOf(el).display === 'contents'
+
+  const inked = (text: Text): boolean => {
+    const host = text.parentElement
+
+    // Text put into a component that has no slot for it is shown nowhere.
+    if (host && host.shadowRoot && host.shadowRoot.nodeType === 11 && !text.assignedSlot) {
+      return false
+    }
+
+    const near = text.assignedSlot || above(text)
+    let box = near
+
+    while (box && boxless(box)) {
+      box = box.assignedSlot || above(box)
+    }
+
+    if (!near || !box || styleOf(near).visibility !== 'visible' || styleOf(box).contentVisibility === 'hidden') {
+      return false
+    }
+
+    const seen = (box as Element & { checkVisibility?: () => boolean }).checkVisibility
+    const range = text.ownerDocument.createRange()
+
+    range.selectNodeContents(text)
+
+    return !(
+      (typeof seen === 'function' ? !seen.call(box) : styleOf(box).display === 'none') ||
+      (box.localName === 'details' && !box.hasAttribute('open')) ||
+      (range.getClientRects && !range.getClientRects().length)
+    )
   }
 
   /** The document a frame shows, or null for anything but a readable frame. */
@@ -442,8 +482,10 @@ export function secretKit(): SecretKit {
 
   return {
     above,
+    boxless,
     deepQuery,
     echoes,
+    inked,
     isSecretControl,
     looksSecret,
     plant,

@@ -27,8 +27,9 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
 
   const styleOf = (el: Element) => el.ownerDocument.defaultView!.getComputedStyle(el)
 
-  /** Rendered at all. `innerText` of an element that is not answers with its
-   *  raw text content instead of nothing. */
+  /** Has a box on the page. `innerText` of an element that has not can answer
+   *  with its raw text content instead of nothing. An element that is only
+   *  `boxless` says nothing about what is inside it: ask that instead. */
   const rendered = (el: Element): boolean => {
     const seen = (el as Element & { checkVisibility?: () => boolean }).checkVisibility
 
@@ -45,7 +46,7 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
 
     const held = tied(el)
 
-    return held.length > 0 && secrets.repeats(held, raw(el))
+    return held.length > 0 && (secrets.repeats(held, raw(el)) || secrets.repeats(held, el.textContent || ''))
   }
 
   const withheld = (el: Element | null): boolean => {
@@ -58,32 +59,78 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
     return false
   }
 
-  /** `el`'s text without that of the elements in `hidden`. Only an element
-   *  around one of them is taken apart; the rest is the browser's own answer. */
-  const read = (el: Element, hidden: Element[]): string => {
-    if (hidden.indexOf(el) !== -1 || !rendered(el)) {
-      return ''
-    }
+  /** `node`'s text without that of the elements in `hidden`, taken apart the way
+   *  `innerText` puts it together: words, and between them a number for how many
+   *  line breaks belong there at least. */
+  const apart = (node: Element | ShadowRoot, hidden: Element[]): (number | string)[] => {
+    const text: (number | string)[] = []
 
-    if (!hidden.some(node => el.contains(node))) {
-      return raw(el)
-    }
+    node.childNodes.forEach(child => {
+      if (child.nodeType === 3 && secrets.inked(child as Text)) {
+        const { textTransform, whiteSpace } = styleOf(secrets.above(child)!)
+        const words = /^(pre|break-spaces)/.test(whiteSpace) ? child.nodeValue! : child.nodeValue!.replace(/\s+/g, ' ')
 
-    let text = ''
+        text.push(
+          textTransform === 'uppercase'
+            ? words.toUpperCase()
+            : textTransform === 'lowercase'
+              ? words.toLowerCase()
+              : words
+        )
+      } else if (child.nodeName === 'BR') {
+        text.push('\n')
+      } else if (child.nodeType === 1) {
+        const el = child as Element
+        const { display } = styleOf(el)
+        const inner = read(el, hidden)
 
-    el.childNodes.forEach(node => {
-      if (node.nodeType === 3 && styleOf(el).visibility !== 'hidden') {
-        text += (node.nodeValue || '').replace(/\s+/g, ' ')
-      } else if (node.nodeName === 'BR') {
-        text += '\n'
-      } else if (node.nodeType === 1) {
-        const edge = styleOf(node as Element).display.indexOf('inline') === 0 ? '' : '\n'
+        if (display === 'table-cell') {
+          text.push(...inner, el.nextElementSibling ? '\t' : '')
+        } else if (/^(inline|contents|none|ruby)/.test(display)) {
+          text.push(...inner)
+        } else {
+          const edge = el.localName === 'p' ? 2 : 1
 
-        text += edge + read(node as Element, hidden) + edge
+          text.push(edge, ...inner, edge)
+        }
       }
     })
 
-    return text.replace(/\s*\n\s*\n\s*/g, '\n\n')
+    return text
+  }
+
+  const joined = (text: (number | string)[]): string => {
+    let out = ''
+    let breaks = 0
+
+    for (let piece of text) {
+      if (typeof piece === 'number') {
+        breaks = Math.max(breaks, piece)
+      } else if (piece) {
+        if (breaks || !out || / $/.test(out)) {
+          piece = piece.replace(/^ +/, '')
+        }
+
+        if (piece) {
+          out = breaks && out ? out.replace(/ +$/, '') + '\n'.repeat(breaks) + piece : out + piece
+          breaks = 0
+        }
+      }
+    }
+
+    return out.replace(/ +$/, '')
+  }
+
+  /** Only an element around something hidden is taken apart, or one without a
+   *  box; the rest is the browser's own answer. */
+  const read = (el: Element, hidden: Element[]): (number | string)[] => {
+    const open = secrets.boxless(el)
+
+    if (hidden.indexOf(el) !== -1 || !(open || rendered(el))) {
+      return []
+    }
+
+    return open || hidden.some(node => el.contains(node)) ? apart(el, hidden) : [raw(el)]
   }
 
   /** The hop to a frame, or null when the browser does not number it: a frame
@@ -116,15 +163,20 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
   /** `steps` leads to `tree`'s document, or is null when no list of hops does. */
   const walk = (tree: PageTree, steps: FrameStep[] | null) => {
     const { root } = tree
-    const hidden = Array.from(root.querySelectorAll(maybeSecret)).filter(secret)
-    const tops = root.nodeType === 9 ? [(root as Document).body] : Array.from(root.children)
+    const body = root.nodeType === 9 ? (root as Document).body : null
 
-    const text = tops
-      .map(el => (el ? read(el, hidden) : ''))
-      .filter(part => part.trim())
-      .join('\n')
+    // A field has no text for `innerText` to give away, so a page whose only
+    // secrets are its password boxes reads as any other page does.
+    const hidden = Array.from(root.querySelectorAll(maybeSecret)).filter(
+      el => (raw(el) + el.textContent).trim() && secret(el)
+    )
 
-    if (text) {
+    const text =
+      body && root === doc && !hidden.length && !secret(body)
+        ? raw(body)
+        : joined(body ? read(body, hidden) : root.nodeType === 11 ? apart(root as ShadowRoot, hidden) : [])
+
+    if (text.trim()) {
       const at = root.nodeType === 9 && root !== doc ? (root as Document).location : null
 
       // The path only: a query or fragment can carry a sign-in token.
@@ -134,7 +186,7 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
     const inner = new Map(tree.inner.map(({ host, tree: below }) => [host, below]))
 
     tree.inner.forEach(({ host, tree: below }) => {
-      if (below.root.nodeType === 11 && rendered(host) && !withheld(host)) {
+      if (below.root.nodeType === 11 && (rendered(host) || secrets.boxless(host)) && !withheld(host)) {
         walk(below, steps)
       }
     })

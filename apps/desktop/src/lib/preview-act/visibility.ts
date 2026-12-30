@@ -18,7 +18,20 @@
  * factory shape.
  */
 
+import type { SecretKit } from '../preview-secret'
+
+/** Where an element is on the page. One that is `display: contents` has no box
+ *  of its own and stands where the first thing on show inside it does. */
+interface Stand {
+  /** Whose painting decides whether it can be seen. */
+  by: Element
+  el: Element
+  rect: DOMRect
+}
+
 export interface VisibilityKit {
+  /** Scroll the page so that `el` is in the middle of it. */
+  bring(el: Element): void
   /** Drawn with a size of its own, however small, see-through or covered. */
   drawn(el: Element): boolean
   /** Still on the page: attached, and so is every frame around it, each still
@@ -26,6 +39,8 @@ export interface VisibilityKit {
   live(el: Element): boolean
   /** In the viewport right now, and not a page-sized wrapper. */
   onScreen(el: Element): boolean
+  /** The element's box in its own document's viewport. */
+  rectOf(el: Element): DOMRect
   /** The element's box in the TOP document's viewport, which is where real
    *  input is aimed. Its own rect stops at the edge of the frame it is in. */
   place(el: Element): { height: number; left: number; top: number; width: number }
@@ -39,12 +54,101 @@ export interface VisibilityKit {
 }
 
 /** Build the visibility tests against one document and its view. */
-export function visibilityKit(doc: Document, win: null | Window): VisibilityKit {
+export function visibilityKit(doc: Document, win: null | Window, secrets: SecretKit): VisibilityKit {
   // Frames already judged. A kit lives for one trip into the page, and an
   // embedded form asks about the same frame once per control.
   const frames = new Map<Element, '' | 'now' | 'scroll'>()
 
   const viewOf = (el: Element) => (el.ownerDocument === doc ? win : el.ownerDocument.defaultView)
+
+  const stand = (el: Element): null | Stand => {
+    if (!secrets.boxless(el)) {
+      return { by: el, el, rect: el.getBoundingClientRect() }
+    }
+
+    const slotted = el.localName === 'slot' ? (el as HTMLSlotElement).assignedNodes() : []
+    const inside = slotted.length ? slotted : Array.from((el.shadowRoot || el).childNodes)
+
+    for (const node of inside) {
+      const at = node.nodeType === 1 ? stand(node as Element) : node.nodeType === 3 ? written(el, node as Text) : null
+
+      if (at && at.rect.width >= 3 && at.rect.height >= 3 && shown(at.by)) {
+        return at
+      }
+    }
+
+    return null
+  }
+
+  /** Where text is that sits directly in something without a box. */
+  const written = (el: Element, text: Text): null | Stand => {
+    if (!/\S/.test(text.nodeValue || '') || !secrets.inked(text)) {
+      return null
+    }
+
+    const range = text.ownerDocument.createRange()
+    range.selectNodeContents(text)
+
+    return { by: boxed(el), el, rect: range.getBoundingClientRect() }
+  }
+
+  /** `el`, or the nearest element around it that has a box. */
+  const boxed = (el: Element): Element => {
+    let at = el
+
+    for (let up = climb(at); up && secrets.boxless(at); up = climb(at)) {
+      at = up
+    }
+
+    return at
+  }
+
+  /** The elements that have a box among `els` and, for one that has none, what
+   *  is inside it. */
+  const boxes = (els: Element[]): Element[] =>
+    els.reduce<Element[]>((all, el) => all.concat(secrets.boxless(el) ? boxes(Array.from(el.children)) : el), [])
+
+  const rectOf = (el: Element): DOMRect => {
+    const at = stand(el)
+
+    return at ? at.rect : el.getBoundingClientRect()
+  }
+
+  const bring = (el: Element) => {
+    const at = stand(el)
+
+    if (!at || at.by === at.el) {
+      const target = at ? at.el : el
+
+      if (target.scrollIntoView) {
+        target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' })
+      }
+
+      return
+    }
+
+    // Bare text has no element that scrolls just it into view.
+    const off = (top: number, height: number) => {
+      const { bottom, top: from } = rectOf(el)
+
+      return { behavior: 'instant', top: (from + bottom) / 2 - top - height / 2 } as const
+    }
+
+    for (const box of scrollers(el).boxes) {
+      box.scrollBy(off(box.getBoundingClientRect().top, box.clientHeight))
+    }
+
+    const view = viewOf(el)
+    const frame = frameOf(el)
+
+    if (view) {
+      view.scrollBy(off(0, view.innerHeight))
+    }
+
+    if (frame) {
+      bring(frame)
+    }
+  }
 
   /** The frame `el`'s document is shown in, or null in the top document. */
   const frameOf = (el: Element): HTMLElement | null => {
@@ -86,7 +190,7 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
   }
 
   const place = (el: Element) => {
-    const box = el.getBoundingClientRect()
+    const box = rectOf(el)
     const at = { height: box.height, left: box.left, top: box.top, width: box.width }
 
     for (let frame = frameOf(el); frame; frame = frameOf(frame)) {
@@ -112,7 +216,7 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
 
     // Inside a frame it has to be in view in the frame, and the frame in view.
     for (let at: Element | null = el; at; at = frameOf(at)) {
-      const seen = at.getBoundingClientRect()
+      const seen = rectOf(at)
       const view = viewOf(at) || win
 
       if (seen.right <= 0 || seen.bottom <= 0 || seen.left >= view.innerWidth || seen.top >= view.innerHeight) {
@@ -208,34 +312,35 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
    *  with the page. Something fixed does not; something absolute skips the
    *  boxes between it and what it is placed against. */
   const scrollers = (el: Element): { boxes: Element[]; page: boolean } => {
-    const boxes: Element[] = []
-    let position = styleOf(el).position
+    const found: Element[] = []
+    let position = secrets.boxless(el) ? 'static' : styleOf(el).position
 
     for (let at = climb(el); at && position !== 'fixed'; at = climb(at)) {
       const style = styleOf(at)
 
-      if (position === 'absolute' && style.position === 'static') {
+      // Without a box there is nothing to scroll in or to be placed against.
+      if (style.display === 'contents' || (position === 'absolute' && style.position === 'static')) {
         continue
       }
 
       if (scrolls(at, style)) {
-        boxes.push(at)
+        found.push(at)
       }
 
       position = style.position
     }
 
-    return { boxes, page: position !== 'fixed' }
+    return { boxes: found, page: position !== 'fixed' }
   }
 
   /** Placed where no scroll reaches: before the start of the page, or of the
    *  box it scrolls in. The other half of the sr-only trick (`left: -9999px`). */
   const parked = (el: Element): boolean => {
-    const { boxes, page } = scrollers(el)
+    const { boxes: around, page } = scrollers(el)
     const view = page ? viewOf(el) : null
-    let rect = el.getBoundingClientRect()
+    let rect = rectOf(el)
 
-    for (const box of boxes) {
+    for (const box of around) {
       const edge = box.getBoundingClientRect()
       const down = rect.bottom - edge.top
       const along = rect.right - edge.left
@@ -260,23 +365,23 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
   const slidesOut = (el: Element, over: Element): boolean => {
     let bar: Element | null = over
 
-    while (bar && !/fixed|sticky/.test(styleOf(bar).position)) {
+    while (bar && (secrets.boxless(bar) || !/fixed|sticky/.test(styleOf(bar).position))) {
       bar = climb(bar)
     }
 
-    const { boxes, page } = scrollers(el)
-    const box = boxes[0] || (page ? el.ownerDocument.scrollingElement : null)
+    const { boxes: around, page } = scrollers(el)
+    const box = around[0] || (page ? el.ownerDocument.scrollingElement : null)
 
     if (!bar || !box || holds(bar, el)) {
       return false
     }
 
-    const rect = el.getBoundingClientRect()
+    const rect = rectOf(el)
     const edge = bar.getBoundingClientRect()
-    const top = boxes[0] ? box.getBoundingClientRect().top : 0
+    const top = around[0] ? box.getBoundingClientRect().top : 0
     const middle = top + box.clientHeight / 2
     // What is still to come below: how far the contents reach past the view.
-    const content = Array.from((boxes[0] ? box : el.ownerDocument.body).children)
+    const content = boxes(Array.from((around[0] ? box : el.ownerDocument.body).children))
     const end = Math.max(...content.map(node => node.getBoundingClientRect().bottom))
 
     return edge.bottom <= middle
@@ -350,11 +455,18 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
   }
 
   const drawn = (el: Element): boolean => {
-    for (let at: Element | null = el; at; at = frameOf(at)) {
+    for (let one: Element | null = el; one; one = frameOf(one)) {
+      const spot = stand(one)
+
+      if (!spot) {
+        return false
+      }
+
+      const at = spot.by
       const seen = (at as Element & { checkVisibility?: (opts: object) => boolean }).checkVisibility
       const view = viewOf(at)
       const style = view && view.getComputedStyle ? view.getComputedStyle(at) : null
-      const rect = at.getBoundingClientRect()
+      const { rect } = spot
 
       if (
         (typeof seen === 'function' && !seen.call(at, { checkVisibilityCSS: true })) ||
@@ -379,7 +491,7 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     let ok = frames.get(frame)
 
     if (ok === undefined) {
-      const own = placed(frame)
+      const own = placed({ by: frame, el: frame, rect: frame.getBoundingClientRect() })
       const around = own && framed(frame)
 
       ok = own === 'now' ? around : around && own
@@ -390,8 +502,8 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
   }
 
   /** Everything `reach` asks except whether something covers it. */
-  const placed = (el: Element): '' | 'now' | 'scroll' => {
-    if (!shown(el)) {
+  const placed = ({ by, el, rect }: Stand): '' | 'now' | 'scroll' => {
+    if (!shown(by)) {
       return ''
     }
 
@@ -404,8 +516,6 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     if (withheld(el)) {
       return ''
     }
-
-    const rect = el.getBoundingClientRect()
 
     // Bigger than the 1px box sr-only collapses to. Nothing a person can aim at
     // is 2px across, and admitting those is what put the cursor in the corner:
@@ -421,10 +531,11 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
   }
 
   const reach = (el: Element): '' | 'now' | 'scroll' => {
-    const own = placed(el)
+    const at = stand(el)
+    const own = at && placed(at)
     const around = own && framed(el)
 
-    if (!around) {
+    if (!at || !around) {
       return ''
     }
 
@@ -437,12 +548,12 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     // agent aims at and then misses. Elements out of view cannot be hit-tested
     // from here, so they are taken on trust and land back in this function
     // after the scroll.
-    const under = buried(el, el.getBoundingClientRect())
+    const under = buried(at.el, at.rect)
 
     return under === true ? '' : under || own === 'scroll' || around === 'scroll' ? 'scroll' : 'now'
   }
 
   const visible = (el: Element): boolean => reach(el) !== ''
 
-  return { drawn, live, onScreen, place, reach, shown, visible }
+  return { bring, drawn, live, onScreen, place, reach, rectOf, shown, visible }
 }

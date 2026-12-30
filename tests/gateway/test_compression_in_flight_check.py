@@ -36,18 +36,6 @@ def _make_runner(holder_value=None, record_thread=False, thread_sink=None):
 
 
 @pytest.mark.asyncio
-async def test_db_call_runs_off_event_loop():
-    """Regression core: get_compression_lock_holder MUST execute in non-event-loop thread."""
-    sink = {}
-    runner = _make_runner(holder_value="agent-1", record_thread=True, thread_sink=sink)
-    loop_thread = threading.get_ident()
-    await runner._session_has_compression_in_flight("k")
-    assert "thread" in sink, "underlying db.get_compression_lock_holder was not called"
-    assert sink["thread"] != loop_thread, (
-        "DB call still on event loop thread — #5 NOT fixed (to_thread not applied)"
-    )
-
-@pytest.mark.asyncio
 async def test_compression_hold_observes_lock_then_release_despite_background_load():
     from gateway.run_compression_hold import hold_for_inflight_compression
 

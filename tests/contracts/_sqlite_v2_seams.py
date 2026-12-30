@@ -65,7 +65,7 @@ SET_ARCHIVED = ("INSERT INTO session_views(principal_id, session_id, archived, u
                 "updated_at = excluded.updated_at")
 TURN_COUNT = "SELECT COUNT(*) FROM turns"
 NEXT_ORDINAL = "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM turns WHERE session_id = ?"
-# The seeds fill the typed columns as the provider does (P2 A2): the payload '{}' has none but p_no_automation = 1.
+# The seeds fill the typed columns as the provider does: the payload '{}' has none but p_no_automation = 1.
 SEED_TURN = ("INSERT INTO turns(id, session_id, ordinal, principal_id, request_id, intent, status, payload_json, "
              "payload_digest, owner_epoch, generation, admitted_at, p_no_automation) "
              "VALUES (?, ?, ?, 'contract-seed', ?, 'queue', ?, '{}', '', ?, ?, ?, 1)")
@@ -421,7 +421,8 @@ def _attach_seams(store: SQLiteV2Store) -> SQLiteV2Store:
     store.__class__ = _ContractStore
     for attribute, name, seam in _SEAMS:
         setattr(getattr(store, attribute), name, partial(seam, store))
-    # Contract suites assert immediate visibility after public writes (R39 Q1); keep production search_messages D1.
+    # Contract suites assert immediate visibility after public writes, so the index catches up before each
+    # search here. In production a new message becomes searchable when the job runner next feeds the index.
     real_search = store.search.search_messages
     feed_now = getattr(store.search, "feed_now", None)
     if callable(feed_now):

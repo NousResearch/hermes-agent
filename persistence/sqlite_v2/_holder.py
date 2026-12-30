@@ -623,8 +623,10 @@ class StoreHolder:
         path = self.paths[key]
         if not path.exists() or path.stat().st_size == 0:
             return False, None
+        # A create killed part way leaves a rollback journal, which SQLite can only roll back on a read-write open.
+        uri = _uri(path).replace("?mode=ro", "?mode=rw") if os.path.exists(f"{path}-journal") else _uri(path)
         with _blame(key):
-            conn = sqlite3.connect(_uri(path), uri=True, timeout=CONNECT_TIMEOUT_S, isolation_level=None)
+            conn = sqlite3.connect(uri, uri=True, timeout=CONNECT_TIMEOUT_S, isolation_level=None)
             try:
                 if _ddl.is_blank(conn):
                     return False, None
@@ -659,6 +661,8 @@ class StoreHolder:
                     f"{self.paths['state']} is missing from a store whose other files hold data; the store refuses to "
                     "open with an empty record (restore state.db from a backup, or move the other files aside to start "
                     "anew)")
+        if not state_ready:
+            _ddl.refuse_unsafe_wal(self.db_path)               # before any file is created
         if state_ready and projections_ready and projections_id != state_id:
             raise _ddl.StoreKindMismatch(
                 f"{self.paths['projections']} belongs to store {projections_id}, not {state_id}; move it aside so it "
@@ -686,8 +690,7 @@ class StoreHolder:
                                 begin=lambda key=key, conn=conn: self._begin_immediate(key, conn, start, deadline),
                                 retry=_retry_locked)
                 _retry_locked(lambda key=key, conn=conn: _ddl.check_stamp(conn, FILE_KEYS[key]))
-                if _retry_locked(lambda conn=conn: conn.execute("PRAGMA journal_mode").fetchone()[0].lower()) != "wal":
-                    _retry_locked(lambda conn=conn: conn.execute("PRAGMA journal_mode = WAL"))
+                _retry_locked(lambda conn=conn: _ddl.enable_wal(conn))
                 if key == "projections":
                     # A peer process creating the store at the same time may have stamped projections.db first:
                     # state.db takes the identity projections.db carries, whoever wrote it.
@@ -824,8 +827,9 @@ class StoreHolder:
 
     def read(self, *, snapshot: bool = False, patience_s: Optional[float] = None) -> _ReadLease:
         """Lend a read connection for one block (``with holder.read() as conn``). With ``snapshot`` the block's
-        statements share one read transaction (cross-file reads agree, DESIGN.md section 1.5); without, each statement
-        reads the latest commit. The transaction ends and the connection returns to the pool when the block exits."""
+        statements share one read transaction, so each file stays at the commit the block's first read of it saw;
+        without, each statement reads the latest commit. The transaction ends and the connection returns to the pool
+        when the block exits."""
         return _ReadLease(self, snapshot, self.read_patience_s if patience_s is None else patience_s)
 
     def _checkout(self, patience_s: float) -> sqlite3.Connection:
@@ -1095,6 +1099,11 @@ class StoreHolder:
                 return
         if not self.read_only:
             _run_hooks(tuple(_close_hooks), self)
+            try:
+                self.drain_usage()
+            except Exception:  # health: allow BLE001 -- a store that cannot take the rows still closes
+                logger.warning("sqlite-v2 close: %d queued usage rows were not written", len(self.usage_buffer),
+                               exc_info=True)
         with self._state_lock:
             self._closed = True
             checkpointer, self._checkpointer = self._checkpointer, None
@@ -1157,8 +1166,8 @@ def _wal_header_damage(db_path: Path) -> Optional[str]:
 
 
 class Checkpointer:
-    """The job runner's checkpoint and WAL-size guard (DESIGN.md section 1.3): ``tick`` copies a file's WAL with a
-    PASSIVE checkpoint once it passes 4 MiB (own connection, ``busy_timeout=0``, never takes the writer lock); when the
+    """The job runner's checkpoint and WAL-size guard: ``tick`` copies a file's WAL with a PASSIVE checkpoint once
+    it passes 4 MiB (own connection, ``busy_timeout=0``, never takes the writer lock); when the
     WAL passes 16 MiB and the copy is complete it tries one RESTART with a 20 ms busy wait so the next writer starts the
     log from the top; a WAL that stays over 256 MiB for 60 s logs one alert until it shrinks."""
 

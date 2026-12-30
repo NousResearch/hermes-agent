@@ -1,5 +1,5 @@
 """A pytest plugin that checks the typed columns of ``turns`` and ``receipts`` against their decoded bodies after every
-test of the suites it is loaded into (P2 A2): every row of every ``state.db`` under the test's ``tmp_path``.
+test of the suites it is loaded into: every row of every ``state.db`` under the test's ``tmp_path``.
 
 Load it with ``-p tests.persistence_sqlite_v2.typed_parity_plugin``; ``TYPED_PARITY_OUT`` names the JSON file it
 writes the counts and every mismatch to (keys and column values, never a body). ``test_receipts_typed`` runs it over

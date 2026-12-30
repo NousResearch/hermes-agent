@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { FocusScope } from 'radix-ui/internal'
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
@@ -363,7 +364,7 @@ function getPalettePortalHost(): HTMLElement {
 
   const host = document.createElement('div')
   host.dataset.slot = 'command-palette-portal'
-  host.style.contain = 'layout style'
+  host.style.contain = 'style'
   document.body.appendChild(host)
   palettePortalHost = host
 
@@ -717,30 +718,62 @@ function usePaletteInputs() {
   }
 }
 
-/** Manage focus and Escape directly without Radix Dialog's useFocusGuards,
- *  which injects/removes nodes at document.body afterbegin and forces a
- *  full-document BODY subtree style recalc on every ⌘K open and close. */
-function usePaletteFocusAndEscape(inputRef: React.RefObject<HTMLInputElement | null>): void {
-  useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
+function focusPaletteInput(input: HTMLInputElement | null): void {
+  if (!input) {
+    return
+  }
 
-    const focusRaf = requestAnimationFrame(() => {
-      inputRef.current?.focus({ preventScroll: true })
-    })
+  input.focus({ preventScroll: true })
+  const end = input.value.length
+  input.setSelectionRange(end, end)
+}
+
+function paletteTabStops(dialog: HTMLElement): HTMLElement[] {
+  return [...dialog.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter(
+    element => !element.hasAttribute('disabled') && !element.hasAttribute('aria-hidden') && element.tabIndex >= 0
+  )
+}
+
+/** Manage focus and Escape directly so the opening shortcut can hand its next key to the palette. */
+function usePaletteFocusAndEscape(inputRef: React.RefObject<HTMLInputElement | null>): void {
+  useLayoutEffect(() => {
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+
+    focusPaletteInput(inputRef.current)
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        const dialog = inputRef.current?.closest<HTMLElement>('[role="dialog"]')
+        const stops = dialog ? paletteTabStops(dialog) : []
+
+        if (stops.length > 0) {
+          const current = document.activeElement instanceof HTMLElement ? stops.indexOf(document.activeElement) : -1
+          const next = event.shiftKey
+            ? current <= 0
+              ? stops.length - 1
+              : current - 1
+            : current === stops.length - 1
+              ? 0
+              : current + 1
+
+          event.preventDefault()
+          event.stopPropagation()
+          stops[next]?.focus({ preventScroll: true })
+        }
+
+        return
+      }
+
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault()
         setCommandPaletteOpen(false)
       }
     }
 
-    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, { capture: true })
 
     return () => {
-      cancelAnimationFrame(focusRaf)
-      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
 
       if (previouslyFocused?.isConnected) {
         requestAnimationFrame(() => {
@@ -1047,7 +1080,8 @@ function CommandPaletteBody() {
 
   // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
   const archivedSessions = useMemo(
-    () => (hasSearch ? (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry) : []),
+    () =>
+      hasSearch ? (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry) : [],
     [archivedQuery.data, hasSearch]
   )
 
@@ -1064,19 +1098,16 @@ function CommandPaletteBody() {
 
   // Landing on a page (deep-link open onto Settings, drilling into a submenu,
   // stepping back out) must leave the filter typeable immediately — the whole
-  // point of the pill/⌘K hand-off is "just start typing". Initial mount focus is
-  // handled asynchronously in rAF below so opening ⌘K never forces a synchronous
-  // UpdateLayoutTree inside commit; only focus eagerly here when `page` changes.
+  // point of the pill/⌘K hand-off is "just start typing".
   const prevPageRef = useRef(page)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks submenu transitions vs initial mount, not an atom mirror
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (prevPageRef.current === page) {
       return
     }
 
     prevPageRef.current = page
-    inputRef.current?.focus({ preventScroll: true })
+    focusPaletteInput(inputRef.current)
   }, [page])
 
   useEffect(() => $commandPaletteSeed.set(null), [])
@@ -1905,84 +1936,91 @@ function CommandPaletteBody() {
           }}
         />
       )}
-      <div
-        aria-label={t.commandCenter.paletteTitle}
-        aria-modal="true"
-        className={cn(
-          HUD_POSITION,
-          HUD_SURFACE,
-          'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden [contain:layout_style]'
-        )}
-        role="dialog"
+      <FocusScope.Root
+        asChild
+        loop
+        onMountAutoFocus={event => event.preventDefault()}
+        onUnmountAutoFocus={event => event.preventDefault()}
+        trapped
       >
-        <Command className="bg-transparent" loop shouldFilter={false} {...command}>
-
-          <HighlightWatcher onValue={handleHighlight} />
-          {activePage && (
-            <button
-              className="flex w-full items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
-              onClick={goBack}
-              type="button"
-            >
-              <ChevronLeft className="size-3.5" />
-              <span>{t.commandCenter.back}</span>
-              <span className="text-muted-foreground/50">/</span>
-              <span className="font-medium text-foreground">{activePage.title}</span>
-            </button>
+        <div
+          aria-label={t.commandCenter.paletteTitle}
+          aria-modal="true"
+          className={cn(
+            HUD_POSITION,
+            HUD_SURFACE,
+            'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden [contain:layout_style]'
           )}
-          <CommandInput
-            className={HUD_TEXT}
-            onKeyDown={event => {
-              // Capture modifiers before cmdk's Enter fires onSelect (which
-              // swipes the inviting MouseEvent and hands us nothing).
-              noteSelectMods(event)
-
-              if (!activePage) {
-                return
-              }
-
-              // In a submenu: Esc and empty-input Backspace step back out
-              // instead of closing the whole palette.
-              if (event.key === 'Escape' || (event.key === 'Backspace' && search === '')) {
-                event.preventDefault()
-                event.stopPropagation()
-                goBack()
-
-                return
-              }
-            }}
-            onValueChange={setSearch}
-            placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
-            ref={inputRef}
-            right={page === 'pets' ? <PetInlineToggle /> : undefined}
-            value={search}
-          />
-          <CommandList className="dt-portal-scrollbar max-h-[min(20rem,56vh)]">
-            {/* Server-driven pages render their own list; the rest show groups. */}
-            {page === 'pets' ? (
-              <PetPalettePage
-                onGenerate={() => {
-                  closeCommandPalette()
-                  openPetGenerate()
-                }}
-                search={search}
-              />
-            ) : page === 'install-theme' ? (
-              <MarketplaceThemePage onPickTheme={setTheme} search={search} />
-            ) : (
-              <PaletteGroups
-                bindings={bindings}
-                groups={visibleGroups}
-                modHeld={modHeld}
-                noResultsLabel={t.commandCenter.noResults}
-                onSelectItem={handleSelect}
-                onSelectMods={noteSelectMods}
-                {...rows}
-              />
+          role="dialog"
+        >
+          <Command className="bg-transparent" loop shouldFilter={false} {...command}>
+            <HighlightWatcher onValue={handleHighlight} />
+            {activePage && (
+              <button
+                className="flex w-full items-center gap-1.5 border-b border-border px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                onClick={goBack}
+                type="button"
+              >
+                <ChevronLeft className="size-3.5" />
+                <span>{t.commandCenter.back}</span>
+                <span className="text-muted-foreground/50">/</span>
+                <span className="font-medium text-foreground">{activePage.title}</span>
+              </button>
             )}
-          </CommandList>
-        </Command>
-      </div>
+            <CommandInput
+              className={HUD_TEXT}
+              onKeyDown={event => {
+                // Capture modifiers before cmdk's Enter fires onSelect (which
+                // swipes the inviting MouseEvent and hands us nothing).
+                noteSelectMods(event)
+
+                if (!activePage) {
+                  return
+                }
+
+                // In a submenu: Esc and empty-input Backspace step back out
+                // instead of closing the whole palette.
+                if (event.key === 'Escape' || (event.key === 'Backspace' && search === '')) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  goBack()
+
+                  return
+                }
+              }}
+              onValueChange={setSearch}
+              placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
+              ref={inputRef}
+              right={page === 'pets' ? <PetInlineToggle /> : undefined}
+              value={search}
+            />
+            <CommandList className="dt-portal-scrollbar max-h-[min(20rem,56vh)]">
+              {/* Server-driven pages render their own list; the rest show groups. */}
+              {page === 'pets' ? (
+                <PetPalettePage
+                  onGenerate={() => {
+                    closeCommandPalette()
+                    openPetGenerate()
+                  }}
+                  search={search}
+                />
+              ) : page === 'install-theme' ? (
+                <MarketplaceThemePage onPickTheme={setTheme} search={search} />
+              ) : (
+                <PaletteGroups
+                  bindings={bindings}
+                  groups={visibleGroups}
+                  modHeld={modHeld}
+                  noResultsLabel={t.commandCenter.noResults}
+                  onSelectItem={handleSelect}
+                  onSelectMods={noteSelectMods}
+                  {...rows}
+                />
+              )}
+            </CommandList>
+          </Command>
+        </div>
+      </FocusScope.Root>
     </>,
     getPalettePortalHost()
   )

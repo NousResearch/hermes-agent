@@ -175,6 +175,7 @@ it('keeps Tab and Shift+Tab inside the modal palette', () => {
   press('Tab', { code: 'Tab', shiftKey: true })
   expect(doc.activeElement).toBe(box())
 
+  box()?.focus()
   press('Tab', { code: 'Tab', shiftKey: true })
   expect(doc.activeElement).toBe(back)
 })

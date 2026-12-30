@@ -407,14 +407,32 @@ function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypog
   }
 }
 
-/** A live Light/Dark switch swaps every colour token at once. A control whose color eases would spend its transition passing through the new background, so its label reads blank for a frame. */
-function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 'light') {
-  if (!root.dataset.hermesMode || root.dataset.hermesMode === rendered) {
+// A palette swap can start a colour transition on every control, even between
+// two dark skins. Only the latest switch may release the hold after its paint.
+let switchFrame: number | undefined
+
+function cancelPendingThemeSwitch(root: HTMLElement): void {
+  if (switchFrame !== undefined) {
+    cancelAnimationFrame(switchFrame)
+    switchFrame = undefined
+    delete root.dataset.themeSwitching
+  }
+}
+
+function holdTransitionsThroughSwitch(root: HTMLElement, skin: string, mode: 'dark' | 'light'): void {
+  cancelPendingThemeSwitch(root)
+
+  if (!root.dataset.hermesMode || (root.dataset.hermesMode === mode && root.dataset.hermesTheme === skin)) {
     return
   }
 
   root.dataset.themeSwitching = ''
-  requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
+  switchFrame = requestAnimationFrame(() => {
+    switchFrame = requestAnimationFrame(() => {
+      delete root.dataset.themeSwitching
+      switchFrame = undefined
+    })
+  })
 }
 
 const lastAppliedThemeSig = new WeakMap<HTMLElement, string>()
@@ -493,12 +511,24 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
 
   const customCSSTrimmed = theme.customCSS?.trim() ?? ''
   const themeSig = JSON.stringify([skinName, rendered, customSkin, chatFontFamily, customCSSTrimmed, c, typo])
-  if (isThemeAlreadyApplied(root, themeSig, skinName, rendered, customSkin, isDark, c.foreground, Boolean(customCSSTrimmed))) {
+  holdTransitionsThroughSwitch(root, skinName, rendered)
+
+  if (
+    isThemeAlreadyApplied(
+      root,
+      themeSig,
+      skinName,
+      rendered,
+      customSkin,
+      isDark,
+      c.foreground,
+      Boolean(customCSSTrimmed)
+    )
+  ) {
     return
   }
   lastAppliedThemeSig.set(root, themeSig)
 
-  holdTransitionsThroughModeSwitch(root, rendered)
   syncRootThemeAttributes(root, skinName, rendered, customSkin, isDark)
 
   // Brand seeds feed every glass + shadcn token via `color-mix()` in styles.css.

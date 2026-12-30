@@ -61,7 +61,9 @@ function findActivePrompt(
     const promptRect = prompt.getBoundingClientRect()
     let rawTop = stickyTopCache.get(prompt)
     if (rawTop === undefined) {
-      rawTop = prompt.style.top ? Number.parseFloat(prompt.style.top) || 0 : Number.parseFloat(getComputedStyle(prompt).top) || 0
+      rawTop = prompt.style.top
+        ? Number.parseFloat(prompt.style.top) || 0
+        : Number.parseFloat(getComputedStyle(prompt).top) || 0
       stickyTopCache.set(prompt, rawTop)
     }
     const stickyTop = rawTop * scale
@@ -221,6 +223,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   const clipped = new Set<HTMLElement>()
   const stickyTopCache = new WeakMap<HTMLElement, number>()
   const promptCache = new WeakMap<HTMLElement, HTMLElement | null>()
+  const knownGroupRects = new Map<HTMLElement, DOMRectReadOnly>()
   const shell = viewport.closest<HTMLElement>('[data-contrib-shell]')
   const group = viewport.closest<HTMLElement>('[data-tree-group]')
   let pending: ClipPlan | null = null
@@ -247,7 +250,14 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     // are not, under the web app's own UI scale. One factor converts between them.
     const scale = browserUiScale(viewport, viewportRect)
     const viewportTop = viewportRect.top
-    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(visible, viewportTop, scale, stickyTopCache, promptCache)
+    const { activePrompt, atRest, exclusionBottom } = findActivePrompt(
+      visible,
+      viewportTop,
+      scale,
+      stickyTopCache,
+      promptCache,
+      knownGroupRects
+    )
     const { hasStraddlingClip, next } = activePrompt
       ? collectClippedElements(visible, activePrompt, exclusionBottom, scale)
       : { hasStraddlingClip: false, next: new Map<HTMLElement, number>() }
@@ -396,6 +406,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
         sizes.unobserve(group)
         observed.delete(group)
         visible.delete(group)
+        knownGroupRects.delete(group)
       }
     }
 
@@ -408,6 +419,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
       // A row commit can rehome a turn before IO delivers. Measure only outer
       // boxes here; never force layout inside content-visibility's skipped rows.
       const rect = group.getBoundingClientRect()
+      knownGroupRects.set(group, rect)
 
       if (rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
         visible.add(group)
@@ -487,9 +499,11 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
         if (entry.isIntersecting) {
           visible.add(group)
           sizes.observe(group)
+          knownGroupRects.set(group, entry.boundingClientRect)
         } else {
           visible.delete(group)
           sizes.unobserve(group)
+          knownGroupRects.delete(group)
         }
       }
 

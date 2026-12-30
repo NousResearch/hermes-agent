@@ -38,5 +38,5 @@ _HERMES_CREDENTIAL_STORE = (
     r'(?:(?:' + '|'.join(
         re.escape(store) + (r'\b' if store.endswith('.json') or store == PROXY_TOKEN_FILE else r'(?:/|(?![\w.-]))')
         for store in (*SIGN_IN_STORES, *GATEWAY_CONNECTION_STORES))
-    + rf')|\.{PROXY_TOKEN_FILE}\.\w+\.tmp\b)'  # the file `hermes proxy start` stages beside the token
+    + rf')|\.{PROXY_TOKEN_FILE}\.[\w.-]+\.tmp\b)'  # the file `hermes proxy start` stages beside the token
 )

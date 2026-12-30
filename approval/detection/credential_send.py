@@ -44,6 +44,19 @@ _UNPAIRED_QUOTE_RE = re.compile('\\\\["\']|<<|[\uff02\uff07]')
 # the line after the `&` of `2>&1`; it is still the same command.
 _COMMAND_REST_RE = r'(?:[^\n;&|#]|(?<!\s)#|(?<=[<>])&\s*+|(?<![<>])&(?=>))*+'
 _INPUT_RE = re.compile(r'<|\b(?:file|g?open):', re.IGNORECASE)
+# Redirects in front of the program (`< FILE 2>/dev/null nc HOST PORT`), read as one run: a try from every later one
+# would make a long run quadratic.
+_REDIRECT_RE = (r'(?:(?:<<<|<>|<(?!<)|&?>>?\|?)[^\S\n]*+|[<>]&\s*+)'
+                r'(?:"[^"\n]*+"|\'[^\'\n]*+\'|[$<>]\([^()\n]*+\)|[^\s;&|<>()])++')
+_REDIRECTS_RE = re.compile(rf'(?<!<){_REDIRECT_RE}(?:[^\S\n]*+\d*+{_REDIRECT_RE})*+')
+_ONE_REDIRECT_RE = re.compile(_REDIRECT_RE)
+# socat opens an address as a file when a `/` comes before the first `:` or `,` (a bare name counts here too). What `>`
+# names is written, not sent, and what follows a `)` is not socat's (`X=$(socat ...) next`).
+_SOCAT_PATH_RE = re.compile(r'>[^\S\n]*+[^\s<>]*+|\)[^\n]*+|(?<=\s)(?P<path>[^\s:,<>]++)')
+# A file read in a substitution supplies a host or a device (`TCP:$(grep HOST .env):80`). Parentheses pair three deep; an
+# open one takes the rest of the line.
+_PARENS_RE = r'\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*+\))*+\))*+(?:\)|[^\n]*+)'
+_SUBSTITUTED_RE = re.compile(rf'\${_PARENS_RE}|`[^`\n]*+`?+')
 
 
 def _blank(match: re.Match) -> str:
@@ -101,25 +114,28 @@ class CredentialPipeMatcher:
 
 class CredentialNetcatMatcher:
     """nc/socat send whatever reaches them, so there is no upload flag to look for: a credential piped in (through
-    other stages too, ``| base64 | nc``; ``||`` is no pipe), redirected in, or named by a socat FILE:/OPEN: address."""
+    other stages too, ``| base64 | nc``; ``||`` is no pipe), redirected in, or named by a socat address (``FILE:PATH``,
+    ``OPEN:PATH`` or the plain path)."""
 
     def __init__(self, secret_file: str, home_prefix: str, command_position: str):
         # A line that ends in a pipe goes on in the next one; `|` at both ends is a row of a markdown table.
         between = r'\|&?[^\S\n]*+\n\s*+(?!\|)|(?!\|\|)[^;&\n]|(?<=[>|])&|&(?=>)'
         self._pipe = CredentialPipeMatcher(secret_file, home_prefix, between, _NETCAT_SINK)
         self._secret = re.compile(secret_file, re.IGNORECASE | re.DOTALL)
-        program = rf'{_LINE_WRAPPERS_RE}{_PIPE_PATH_PREFIX_RE}{NETCAT_RE}'
+        program = rf'{_LINE_WRAPPERS_RE}{_PIPE_PATH_PREFIX_RE}(?P<name>{NETCAT_RE})'
         self._program = re.compile(command_position + program + f'(?P<rest>{_COMMAND_REST_RE})', re.IGNORECASE | re.DOTALL)
         # The shell also takes the redirect first: `< FILE nc HOST PORT`.
-        self._leading_input = re.compile(rf'(?<!<)<[^\S\n]*+(?P<file>[^\s;&|<>()]++)[^\S\n]++{program}', re.IGNORECASE)
+        self._program_after_redirects = re.compile(rf'[^\S\n]++(?:\w++=[^\s<>]*+[^\S\n]++)*+{program}', re.IGNORECASE)
 
     def search(self, text: str, quotes_kept: bool = False):
         return self._pipe.search(text, quotes_kept) or self._redirected(text)
 
     def _redirected(self, text: str):
-        for leading in self._leading_input.finditer(text):
-            if self._secret.search(leading["file"]):
-                return leading
+        for run in _REDIRECTS_RE.finditer(text):
+            if self._program_after_redirects.match(text, run.end()):
+                for redirect in _ONE_REDIRECT_RE.finditer(text, *run.span()):
+                    if redirect.group().startswith("<") and (secret := self._secret.search(text, *redirect.span())):
+                        return secret
         pos = 0
         while (program := self._program.search(text, pos)) is not None:
             # One read per command: what follows its first nc also follows every later one (`$(nc a $(nc a ...`).
@@ -127,6 +143,11 @@ class CredentialNetcatMatcher:
             given = _INPUT_RE.search(text, program.start("rest"), pos)
             if given and (secret := self._secret.search(text, given.end(), pos)):
                 return secret
+            if program["name"].lower().startswith("socat"):
+                addresses = _SUBSTITUTED_RE.sub(lambda inner: "/" * len(inner.group()), program["rest"])
+                for address in _SOCAT_PATH_RE.finditer(addresses):
+                    if address["path"] and (secret := self._secret.search(address["path"])):
+                        return secret
         return None
 
 

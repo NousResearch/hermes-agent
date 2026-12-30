@@ -87,3 +87,9 @@ def test_history_file_is_owner_only(tmp_path):
     tmp_path.chmod(0o2770)
     CredentialSafeFileHistory(str(path)).store_string("from another member")
     assert stat.S_IMODE(path.stat().st_mode) == 0o660
+
+    # Setgid alone is not that: anyone on the machine can read files in a 2755 home.
+    path.chmod(0o644)
+    tmp_path.chmod(0o2755)
+    CredentialSafeFileHistory(str(path)).store_string("in a home open to everyone")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600

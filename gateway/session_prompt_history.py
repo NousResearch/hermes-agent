@@ -63,10 +63,13 @@ def _read(path: Path) -> list[str]:
 
 def _ensure_owner_only(path: Path) -> None:
     """Create the history file owner-only (0600) and tighten an existing broader one (POSIX). A home its
-    group shares (setgid, the NixOS module's 2770) keeps its modes: other members use this file too."""
+    group shares and closes to everyone else (setgid, the NixOS module's 2770) keeps its modes: other
+    members use this file too. In a 2755 home anyone could read it, so there it is tightened."""
     try:
-        if os.name == 'posix' and os.stat(path.parent).st_mode & stat.S_ISGID:
-            return
+        if os.name == 'posix':
+            home = os.stat(path.parent).st_mode
+            if home & stat.S_ISGID and not home & stat.S_IRWXO:
+                return
         os.close(os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
         if os.name == 'posix' and stat.S_IMODE(os.stat(path).st_mode) & 0o077:
             os.chmod(path, 0o600)

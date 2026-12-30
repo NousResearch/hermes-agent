@@ -31,7 +31,15 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
-import { activeFilters, browseItems, initialBrowse, LibraryBrowse, type LibraryView } from './library-browse'
+import {
+  activeFilters,
+  browseItems,
+  bulkBrowse,
+  initialBrowse,
+  LibraryBrowse,
+  type LibraryView,
+  reconcileBrowse
+} from './library-browse'
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
@@ -136,27 +144,11 @@ function LibraryBody({
 }: LibraryBodyProps) {
   const copy = useLibraryCopy()
 
-  const table = (items: ArtifactRecord[], filter: ArtifactFilter = tab) => (
-    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpenItem} onOpenChat={onOpenChat} />
+  const table = (items: ArtifactRecord[], onOpen = onOpenItem, filter: ArtifactFilter = tab) => (
+    <ItemTable chats={chats} filter={filter} items={items} onOpen={onOpen} onOpenChat={onOpenChat} />
   )
 
-  if (view !== 'grouped') {
-    const size = pageSize(view, tab)
-    const shown = results.slice((page - 1) * size, page * size)
-    const open = (item: ArtifactRecord) => (item.kind === 'image' ? onOpenImage(item) : onOpenItem(item))
-    return (
-      <PageSection className="library-section">
-        <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={results.length} />
-        {view === 'grid' ? (
-          <ItemGrid chats={chats} items={shown} onOpen={open} />
-        ) : (
-          <ItemTable chats={chats} filter={tab} items={shown} onOpen={open} onOpenChat={onOpenChat} />
-        )}
-      </PageSection>
-    )
-  }
-
-  if (tab === 'all') {
+  if (view === 'grouped' && tab === 'all') {
     return (
       <>
         {images.length > 0 && (
@@ -172,7 +164,7 @@ function LibraryBody({
             kept.length > 0 && (
               <PageSection className="library-section" key={kind}>
                 <SectionHead count={kept.length} label={copy.tabs[kind]} onViewAll={() => onTab(kind)} />
-                {table(kept.slice(0, ALL_ROWS), kind)}
+                {table(kept.slice(0, ALL_ROWS), onOpenItem, kind)}
               </PageSection>
             )
           )
@@ -181,14 +173,20 @@ function LibraryBody({
     )
   }
 
-  const list = tab === 'image' ? images : rows
   const size = pageSize(view, tab)
-  const shown = list.slice((page - 1) * size, page * size)
+  const shown = results.slice((page - 1) * size, page * size)
+  const open = (item: ArtifactRecord) => (item.kind === 'image' ? onOpenImage(item) : onOpenItem(item))
 
   return (
     <PageSection className="library-section">
-      <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={list.length} />
-      {tab === 'image' ? <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} /> : table(shown)}
+      <Pager filter={tab} onPage={onPage} page={page} pageSize={size} total={results.length} />
+      {view === 'grid' ? (
+        <ItemGrid chats={chats} items={shown} onOpen={open} />
+      ) : view === 'grouped' && tab === 'image' ? (
+        <ImageGrid chats={chats} items={shown} onOpen={onOpenImage} />
+      ) : (
+        table(shown, open)
+      )}
     </PageSection>
   )
 }
@@ -270,7 +268,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const returnTo = useRef<{ id: string; top: number } | null>(null)
   const { chats, items, refresh: checkIndex } = index
   const [browse, setBrowse] = useState(initialBrowse)
-  const ordered = useMemo(() => browseItems(items, chats, browse), [items, chats, browse])
+  // A refresh can drop the agent, machine, or chat a filter named; stop applying it then.
+  const filters = reconcileBrowse(chats, browse)
+  const ordered = useMemo(() => browseItems(items, chats, filters), [items, chats, filters])
 
   const refreshItems = useCallback(() => {
     forgetImageReads()
@@ -305,7 +305,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     return { images, rows, counts, results }
   }, [chats, ordered, query, tab])
 
-  const pageCount = Math.max(1, Math.ceil(results.length / pageSize(browse.view, tab)))
+  const pageCount = Math.max(1, Math.ceil(results.length / pageSize(filters.view, tab)))
 
   const page = Math.min(pages[tab], pageCount)
   const previewed = usePreviewedItem(preview, images, rows)
@@ -436,7 +436,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const body = (
     <CachedLinkTitlesOnly.Provider
-      value={browse.view !== 'grouped' || browse.sort !== 'newest' || activeFilters(browse) > 0}
+      value={bulkBrowse(filters)}
     >
       <LibraryBody
         chats={chats}
@@ -450,7 +450,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         results={results}
         rows={rows}
         tab={tab}
-        view={browse.view}
+        view={filters.view}
       />
     </CachedLinkTitlesOnly.Provider>
   )
@@ -515,7 +515,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           {(items.length > 0 || browse !== initialBrowse) && (
             <LibraryBrowse
               chats={chats}
-              filters={browse}
+              filters={filters}
               onChange={next => {
                 setBrowse(next)
                 setPages({ all: 1, image: 1, file: 1, link: 1 })
@@ -525,7 +525,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           <LibraryState
             body={body}
             error={index.error}
-            filtered={activeFilters(browse) > 0}
+            filtered={activeFilters(filters) > 0}
             loading={loading}
             noMatches={query ? searchText : ''}
             onRetry={() => void refreshItems()}

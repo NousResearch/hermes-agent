@@ -301,6 +301,36 @@ it.each([
   }
 })
 
+it('clears a source filter whose chat went away on refresh instead of hiding every item', async () => {
+  const chat = (id: string, title: string, last_active: number) => ({
+    id,
+    title,
+    profile: 'design',
+    connection_id: 'local',
+    last_active,
+    message_count: 1
+  })
+  listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20), chat('gone', 'Gone', 10)] })
+  getSessionMessages.mockImplementation(async (id: string) => ({
+    session_id: id,
+    messages: [{ role: 'assistant', timestamp: id === 'art' ? 2000 : 1000, content: `MEDIA:/out/${id}.png` }]
+  }))
+  Element.prototype.scrollIntoView ??= () => undefined
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: 'List' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  fireEvent.keyDown(screen.getByRole('combobox', { name: 'All chats' }), { key: 'ArrowDown' })
+  fireEvent.click(await screen.findByRole('option', { name: 'Gone' }))
+  await screen.findByRole('button', { name: /gone\.png/ })
+
+  listAllProfileSessions.mockResolvedValue({ sessions: [chat('art', 'Keep', 20)] })
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Refresh' })))
+
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull())
+  expect(screen.getByRole('combobox', { name: 'All chats' }).textContent).toBe('All chats')
+  expect(await screen.findByRole('button', { name: /art\.png/ })).toBeTruthy()
+})
+
 it('closes a preview whose image went away, and opens the next image on the stage', async () => {
   mount('/?tab=image')
 

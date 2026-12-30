@@ -201,15 +201,20 @@ export function useLinkTitle(url?: null | string): string {
   useEffect(() => {
     setTitle(key ? (titleCache.get(key) ?? '') : '')
 
-    if (cacheOnly || !key || !isTitleFetchable(normalizedUrl)) {
+    if (!key) {
       return
     }
 
+    // Cache-only skips the fetch, not the subscription: a lookup started before
+    // this subtree went cache-only still lands here, so the list updates with it.
     const subs = titleSubs.get(key) ?? new Set<(value: string) => void>()
 
     subs.add(setTitle)
     titleSubs.set(key, subs)
-    void fetchLinkTitle(normalizedUrl)
+
+    if (!cacheOnly && isTitleFetchable(normalizedUrl)) {
+      void fetchLinkTitle(normalizedUrl)
+    }
 
     return () => {
       subs.delete(setTitle)

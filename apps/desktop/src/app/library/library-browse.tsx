@@ -28,6 +28,37 @@ export function activeFilters(filters: Browse) {
   return [filters.profile, filters.chat, filters.connection, filters.days].filter(Boolean).length
 }
 
+/** True when a stage lists many items at once, where reading every unseen link's title would be a
+ *  burst of requests: those views reuse cached titles only. */
+export function bulkBrowse(filters: Browse) {
+  return filters.view !== 'grouped' || filters.sort !== 'newest' || activeFilters(filters) > 0
+}
+
+/** Drop a source filter whose agent, machine, or chat is gone (or has no items) after a refresh,
+ *  so the filters never hide every item behind a choice the dropdown can no longer show. */
+export function reconcileBrowse(chats: Record<string, IndexedChat>, filters: Browse) {
+  const profiles = new Set<string>()
+  const machines = new Set<string>()
+  const chatsWithItems = new Set<string>()
+
+  for (const chat of Object.values(chats)) {
+    profiles.add(chat.profile)
+    machines.add(chat.connectionId)
+
+    if (chat.items.length) {
+      chatsWithItems.add(chat.key)
+    }
+  }
+
+  const profile = filters.profile && !profiles.has(filters.profile) ? '' : filters.profile
+  const connection = filters.connection && !machines.has(filters.connection) ? '' : filters.connection
+  const chatKey = filters.chat && !chatsWithItems.has(filters.chat) ? '' : filters.chat
+
+  return profile === filters.profile && connection === filters.connection && chatKey === filters.chat
+    ? filters
+    : { ...filters, profile, connection, chat: chatKey }
+}
+
 /** The chats the agent, machine and chat filters leave. */
 function sourceChats(chats: Record<string, IndexedChat>, { profile, connection, chat: key }: Browse) {
   return Object.fromEntries(
@@ -81,7 +112,8 @@ function Choice({
           onChange(key)
         }
       }}
-      value={String(keys.indexOf(value))}
+      // Option 0 is always the clear choice; a value the options no longer hold shows it too.
+      value={String(Math.max(0, keys.indexOf(value)))}
     >
       <SelectTrigger aria-label={label} className="w-auto min-w-0 max-w-full sm:max-w-56" size="sm">
         <SelectValue placeholder={label} />

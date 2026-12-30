@@ -364,6 +364,30 @@ describe('external link helpers', () => {
     })
   })
 
+  it('shows an in-flight fetch in a cache-only list without starting a fetch of its own', async () => {
+    const gate = Promise.withResolvers<string>()
+    const bridge = vi.fn(() => gate.promise)
+    installDesktopBridge({ fetchLinkTitle: bridge as unknown as Window['hermesDesktop']['fetchLinkTitle'] })
+
+    // A grouped view starts the lookup…
+    const { rerender } = render(<PrettyLink href={FORGEJO_URL} />)
+    expect(bridge).toHaveBeenCalledTimes(1)
+
+    // …then the user switches to the grid, which reads only the cache but must still update.
+    rerender(
+      <CachedLinkTitlesOnly.Provider value={true}>
+        <PrettyLink href={FORGEJO_URL} />
+      </CachedLinkTitlesOnly.Provider>
+    )
+    expect(bridge).toHaveBeenCalledTimes(1)
+
+    gate.resolve('Kinkolino Forgejo')
+
+    const link = screen.getByTitle(FORGEJO_URL)
+    await waitFor(() => expect(link.textContent).toContain('Kinkolino Forgejo'))
+    expect(bridge).toHaveBeenCalledTimes(1)
+  })
+
   it('treats not-found fetched titles as unusable', async () => {
     const bridge = installTitleBridge('Page not found - Forgejo')
 

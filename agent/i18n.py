@@ -6,7 +6,7 @@ Catalogs are flat dotted-key mappings resolved through layers, top first:
 2. the user overlay ``$HERMES_HOME/locales/<lang>.yaml`` of the current profile home
 3. the bundled ``locales/<lang>.yaml``
 4. the same chain for ``en``
-5. the bare key
+5. built-in /usage labels for incomplete installations, otherwise the bare key
 
 Every layer may be partial. Language resolution: explicit ``lang=`` > ``HERMES_LANGUAGE`` >
 ``display.language`` > ``en``; any id that some layer supplies is accepted, so a pack-only language
@@ -35,6 +35,36 @@ SUPPORTED_LANGUAGES: tuple[str, ...] = (
     "af", "ko", "it", "ga", "pt", "ru", "hu", "ar",
 )
 DEFAULT_LANGUAGE = "en"
+
+# Keep /usage readable even if a packaged install is missing its English locale file.
+# Category labels already travel with the context breakdown payload.
+_USAGE_EN = {
+    "gateway.usage.rate_limits": "⏱️ **Rate Limits:** {state}",
+    "gateway.usage.header_session": "📊 **Session Token Usage**",
+    "gateway.usage.label_model": "Model: `{model}`",
+    "gateway.usage.label_input_tokens": "Input tokens: {count}",
+    "gateway.usage.label_cache_read": "Cache read tokens: {count}",
+    "gateway.usage.label_cache_write": "Cache write tokens: {count}",
+    "gateway.usage.label_output_tokens": "Output tokens: {count}",
+    "gateway.usage.label_total": "Total: {count}",
+    "gateway.usage.label_api_calls": "API calls: {count}",
+    "gateway.usage.label_context": "Context: {used} / {total} ({pct}%)",
+    "gateway.usage.label_compressions": "Compressions: {count}",
+    "gateway.usage.label_prompt_cache": "Prompt cache: {state}",
+    "gateway.usage.cache_live": "live, {remaining} left (until {until})",
+    "gateway.usage.cache_cold": "cold (the next message re-processes the full prompt)",
+    "gateway.usage.breakdown_header": "🧩 **Context breakdown** _(estimated)_",
+    "gateway.usage.breakdown_line": "• {label}: ~{count} ({pct}%)",
+    "gateway.usage.header_session_info": "📊 **Session Info**",
+    "gateway.usage.label_messages": "Messages: {count}",
+    "gateway.usage.label_estimated_context": "Estimated context: ~{count} tokens",
+    "gateway.usage.detailed_after_first": "_(Detailed usage available after the first agent response)_",
+    "gateway.usage.no_data": "No usage data available for this session.",
+    "gateway.usage.unknown_subcommand": "Unknown /usage subcommand: `{args}`. Try `/usage` or `/usage reset [--force]`.",
+    "gateway.usage.reset_wrong_provider": "Banked usage resets are only available on the openai-codex provider. Switch with `/model` first.",
+    "gateway.usage.private_only": "🔒 Account usage (plan, spend and resets) is shown only to the owner in a private chat. Send {command} to me in a direct message to see it.",
+    "gateway.usage.account_unknown": "📈 Account usage: unknown ({provider} did not report plan, spend or reset times)."
+}
 
 # Natural aliases so "chinese" / "zh-CN" / "jp" hit the right catalog instead of
 # silently falling back to English. Bare "chinese" defaults to Simplified;
@@ -245,7 +275,7 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
     """Translate a dotted catalog key to the active (or explicit ``lang``) language.
 
     ``format_kwargs`` are applied with ``str.format``. Falls back to English,
-    then to the bare key; a format failure returns the unformatted string.
+    then to built-in /usage labels or the bare key. Failed formatting returns the template.
     """
     home = _current_home()
     target = _normalize_lang(lang, home) if lang else _resolve_language(home)
@@ -254,7 +284,7 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
         value = _load_catalog(DEFAULT_LANGUAGE, home).get(key)
     if value is None:
         logger.debug("i18n miss: key=%r lang=%r", key, target)
-        value = key
+        value = _USAGE_EN.get(key, key)
     if not format_kwargs:
         return value
     try:

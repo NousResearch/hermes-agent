@@ -275,7 +275,15 @@ class TestUsageContextBreakdown:
     """The /usage output includes the per-category context breakdown."""
 
     @pytest.mark.asyncio
-    async def test_breakdown_lines_rendered_for_live_agent(self):
+    @pytest.mark.parametrize("catalog_missing", [False, True])
+    async def test_breakdown_lines_rendered_for_live_agent(self, catalog_missing, tmp_path, monkeypatch, request):
+        if catalog_missing:
+            from agent import i18n
+
+            monkeypatch.setenv("HERMES_BUNDLED_LOCALES", str(tmp_path))
+            i18n.reset_language_cache()
+            request.addfinalizer(i18n.reset_language_cache)
+
         agent = _make_mock_agent()
         runner = _make_runner(SK, cached_agent=agent)
         session_entry = MagicMock()
@@ -303,6 +311,10 @@ class TestUsageContextBreakdown:
              patch("agent.compaction.ui.display.compute_session_context_breakdown", return_value=fake_payload):
             result = await runner._handle_usage_command(event)
 
+        assert "gateway.usage." not in result
+        assert "Session Token Usage" in result
+        assert "Input tokens: 35,000" in result
+        assert "API calls: 5" in result
         # Localized header + at least the two non-zero category labels appear,
         # each labelled as a percentage of the estimated total.
         assert "Context breakdown" in result

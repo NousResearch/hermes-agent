@@ -23,7 +23,7 @@ import { LazyShiki as ShikiHighlighter, ViewportShiki } from '@/components/chat/
 import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
-import { translateNow, useI18n } from '@/i18n'
+import { translateNow, type Translations, useI18n } from '@/i18n'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -903,6 +903,17 @@ async function runCoordinatedFileSave(options: {
   })
 }
 
+/** Says which of the old file's owner and group a save could not give the new one. */
+function warnNotKept(notKept: string[], filePath: string, copy: Translations['preview']) {
+  const lostOwner = notKept.includes('owner') && copy.savedOwnerNotKept
+  const lostGroup = notKept.includes('group') && copy.savedGroupNotKept
+  const say = lostOwner && lostGroup ? copy.savedOwnerGroupNotKept : lostOwner || lostGroup
+
+  if (say) {
+    notify({ kind: 'warning', message: say(filePath) })
+  }
+}
+
 function useInPlaceRenameReset(
   filePath: string,
   target: PreviewTarget,
@@ -1430,13 +1441,8 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       })
 
       // The save landed; said even when the editor was closed meanwhile, since readers may have lost access.
-      const lost = outcome.kind === 'saved' ? outcome.notKept : []
-      const lostOwner = lost.includes('owner') && t.preview.savedOwnerNotKept
-      const lostGroup = lost.includes('group') && t.preview.savedGroupNotKept
-      const say = lostOwner && lostGroup ? t.preview.savedOwnerGroupNotKept : lostOwner || lostGroup
-
-      if (say) {
-        notify({ kind: 'warning', message: say(savePath) })
+      if (outcome.kind === 'saved') {
+        warnNotKept(outcome.notKept, savePath, t.preview)
       }
 
       if (closedMeanwhile()) {

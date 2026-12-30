@@ -73,3 +73,10 @@ def test_history_shows_timestamp_for_stored_turns():
     assert "[You #3]\n" in out
 
 
+def test_history_sanitizes_terminal_escapes_in_stored_content():
+    """Stored history is untrusted for display: replaying a message must not clear the screen or retitle the window."""
+    esc = "\x1b[2J\x1b]0;pwned\x07"
+    out = _render_history([{"role": "user", "content": f"hello {esc}world"},
+                           {"role": "assistant", "content": f"reply {esc}here"}], show_ts=False)
+    assert "\x1b" not in out and "\x07" not in out
+    assert "hello world" in out and "reply here" in out

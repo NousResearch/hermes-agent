@@ -16,6 +16,7 @@ from agent.i18n import t
 from hermes_cli.stdio import tolerate_lost_stdout
 from hermes_constants import get_hermes_home
 from session_rules.session_ids import new_session_id
+from utils.text import sanitize_display_text
 from pathlib import Path
 from rich.console import Console
 from rich.markup import escape as _escape
@@ -485,7 +486,7 @@ class CLISessionMixin:
             flush_tool_summary()
             visible_index += 1
 
-            content_text = "" if content is None else str(content)
+            content_text = sanitize_display_text("" if content is None else str(content))
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""
             if role == "user":

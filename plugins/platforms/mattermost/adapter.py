@@ -269,7 +269,9 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=gateway_trust_env())
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
+        self._session = create_ssrf_safe_aiohttp_session(  # model-supplied media URLs ride this session too
+            server_url=self._base_url, timeout=aiohttp.ClientTimeout(total=30), trust_env=gateway_trust_env())
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:

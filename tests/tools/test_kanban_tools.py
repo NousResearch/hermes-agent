@@ -1473,7 +1473,7 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
 
     payload = b"public fetch body"
 
-    def fake_stream(method, url, **kwargs):
+    def fake_stream(_client, method, url, **kwargs):
         assert url == "http://files.example.com/docs/spec.pdf"
         return _FakeStreamResponse(
             status_code=200,
@@ -1481,7 +1481,7 @@ def test_attach_url_happy_path_public_host(worker_env, default_url_guard, monkey
             body=payload,
         )
 
-    monkeypatch.setattr(httpx, "stream", fake_stream)
+    monkeypatch.setattr(httpx.Client, "stream", fake_stream)
 
     out = kt._handle_attach_url({"url": "http://files.example.com/docs/spec.pdf"})
     d = json.loads(out)

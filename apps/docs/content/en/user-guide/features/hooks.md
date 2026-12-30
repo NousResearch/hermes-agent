@@ -826,6 +826,8 @@ def my_callback(session_id: str, user_message: str, assistant_response: str,
 
 **Use cases:** Syncing conversation data to an external memory system, computing response quality metrics, logging turn summaries, triggering follow-up actions.
 
+**Credentials:** `conversation_history` is not masked: message text and tool-call arguments can hold credentials, such as a token in a terminal command. Run the text through [`ctx.redact_text(text, force=True)`](../../developer-guide/plugins/index.md#redact-secrets-before-storing-or-sending-text) before your plugin stores or sends it.
+
 <a id="review_signals"></a>
 **`review_signals`** describes the counters behind Hermes' own background memory/skill review, so a plugin that does after-turn work can follow the user's self-learning cadence instead of counting tool calls itself. The hook fires before the review decision; the due flags are the exact values that decision then uses.
 

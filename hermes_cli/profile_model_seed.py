@@ -285,13 +285,17 @@ def model_key_warnings(source_cfg: dict, home: Path) -> list[str]:
     Run in the launch profile's scope. Names variables, never a key."""
     from agent.runtime_scope import bind_profile_scope
     from agent.secret_scope import get_secret
+    from hermes_cli.runtime_provider import resolve_requested_provider
 
+    plain = source_cfg.get("model")
+    if isinstance(plain, str) and plain.strip():  # the runtime reads plain text as the model's name
+        source_cfg = {**source_cfg, "model": {"default": plain.strip()}}
     seed, _ = _selected_model_seed(source_cfg)
     model = seed.get("model")
     if not isinstance(model, dict):
         return []
     entries = [*(seed.get("providers") or {}).values(), *(seed.get("custom_providers") or [])]
-    provider = (_requested_provider(model) or "auto").strip()
+    provider = (_requested_provider(model) or resolve_requested_provider()).strip()
     # A named entry's route reads that entry's key, never the model block's.
     named = _resolve(provider, _routing_view(seed)) is not None
     blocks = [(entry, False) for entry in entries] + ([] if named else [(model, True)])

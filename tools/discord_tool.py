@@ -242,9 +242,30 @@ def _member_summary(m: dict[str, Any], *, full: bool) -> dict[str, Any]:
     return row if full else {k: v for k, v in row.items() if k not in ("avatar", "joined_at", "premium_since")}
 
 
+_EMBED_TEXT_LIMIT = 500
+
+
+def _embed_summary(embed: dict[str, Any]) -> dict[str, Any]:
+    """Alert bots (Sentry, Grafana, GitHub) carry everything here and leave ``content`` empty.
+
+    Keeps the readable surface and drops the styling (colour, images, timestamps): a reader
+    needs the title, the link back to the source and the key/value fields, not the rendering.
+    """
+    row = {
+        "title": embed.get("title"),
+        "description": (embed.get("description") or "")[:_EMBED_TEXT_LIMIT],
+        "url": embed.get("url"),
+        "author": (embed.get("author") or {}).get("name"),
+        "footer": (embed.get("footer") or {}).get("text"),
+        "fields": [
+            {"name": f.get("name"), "value": (f.get("value") or "")[:_EMBED_TEXT_LIMIT]}
+            for f in embed.get("fields", [])]}
+    return {k: v for k, v in row.items() if v}
+
+
 def _message_summary(msg: dict[str, Any]) -> dict[str, Any]:
     author = msg.get("author", {})
-    return {
+    row = {
         "id": msg["id"], "content": msg.get("content", ""),
         "author": {
             "id": author.get("id"), "username": author.get("username"),
@@ -257,6 +278,10 @@ def _message_summary(msg: dict[str, Any]) -> dict[str, Any]:
             {"emoji": r.get("emoji", {}).get("name"), "count": r.get("count", 0)}
             for r in msg.get("reactions", [])] if msg.get("reactions") else [],
         "pinned": msg.get("pinned", False)}
+    # Omitted when absent: ordinary chat carries no embeds and the key would be noise.
+    if msg.get("embeds"):
+        row["embeds"] = [_embed_summary(e) for e in msg["embeds"]]
+    return row
 
 
 def _limit_param(limit: Any, default: int) -> str:
@@ -524,7 +549,7 @@ _SCHEMA_PROPERTIES: dict[str, Any] = {
 _CONTENT_NOTE = (
     "\n\nNOTE: Bot does NOT have the MESSAGE_CONTENT privileged intent. "
     "{names} will return message metadata (author, "
-    "timestamps, attachments, reactions, pin state) but `content` will be "
+    "timestamps, attachments, reactions, pin state) but `content` and `embeds` will be "
     "empty for messages not sent as a direct mention to the bot or in DMs. "
     "Enable the intent in the Discord Developer Portal to see all content."
 )

@@ -1770,6 +1770,8 @@ slash:
     description: "Socraigh uathoibriú ó theimpléad gormchló"
   curator:
     description: "Cothabháil scileanna sa chúlra (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Misean leanúnach a thosú nó a rialú (mód PM)"
   kanban:
     description: "Clár comhoibrithe ilphróifíle (tascanna, naisc, tráchtanna)"
   reload:

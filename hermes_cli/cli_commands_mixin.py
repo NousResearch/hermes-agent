@@ -1093,6 +1093,24 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if output:
             print(output)
 
+    def _handle_mission_command(self, cmd: str):
+        """Handle /mission — strip the leading ``/mission`` and hand the rest to
+        ``hermes_cli.mission.chat_command.run_slash`` (the /kanban precedent)."""
+        rest = cmd.strip().lstrip("/")
+        if rest.startswith("mission"):
+            rest = rest[len("mission"):].lstrip()
+        try:
+            from hermes_cli.mission.chat_command import MissionCommandError, run_slash
+        except ImportError:
+            print("missions are not available in this build (`hermes mission` CLI missing)")
+            return
+        try:
+            output = run_slash(rest)
+        except MissionCommandError as exc:
+            output = str(exc)
+        if output:
+            print(output)
+
     def _handle_skills_command(self, cmd: str):
         """Handle /skills slash command — delegates to hermes_cli.skills_hub, after intercepting the
         write-approval review subcommands (pending/approve/reject/diff/mode)."""

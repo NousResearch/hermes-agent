@@ -31,12 +31,21 @@ KANBAN_WORKER_EXIT_TRAILER = "[kanban-worker-exit] rc="
 
 
 def exit_single_query(code: int) -> None:
+    publish_settlement(
+        PENDING_SETTLEMENT_PATH,
+        exit_code=code,
+        failure_reason=PENDING_SETTLEMENT_FAILURE_REASON,
+    )
     """``sys.exit(code)`` for a one-shot turn; a Kanban worker first writes the exit trailer to its log."""
     if os.environ.get("HERMES_KANBAN_TASK"):
         with contextlib.suppress(Exception):
             # stderr: stdout may be the ``--stream-json`` record stream, and the worker log
             # captures both streams.
-            print(f"\n{KANBAN_WORKER_EXIT_TRAILER}{int(code)}", file=sys.stderr, flush=True)
+            print(
+                f"\n{KANBAN_WORKER_EXIT_TRAILER}{int(code)}",
+                file=sys.stderr,
+                flush=True,
+            )
     sys.exit(code)
 
 
@@ -48,21 +57,80 @@ def exit_single_query(code: int) -> None:
 # never writes over its host's report — the record also carries the writer's pid.
 TURN_REPORT_FILE_ENV = "HERMES_QUIET_TURN_REPORT_FILE"
 
+# Missions need settlement evidence that can never be masked by an earlier
+# turn: this separate, invocation-specific file is published ONCE, after all
+# follow-up turns finish, at the single exit funnel — carrying the final
+# exit code and the last turn's failure class (tracked independently of the
+# reply selected for presentation). Cron's early-delivery report above is
+# unchanged.
+SETTLEMENT_FILE_ENV = "HERMES_MISSION_SETTLEMENT_FILE"
+# set by the driver before exit; published by exit_single_query
+PENDING_SETTLEMENT_PATH: str | None = None
+PENDING_SETTLEMENT_FAILURE_REASON: str | None = None
+
+
+def take_settlement_path(environ: MutableMapping[str, str] = os.environ) -> str | None:
+    """Read and remove the spawner's settlement path (same pop-as-taken
+    contract as the turn report: nothing the turn spawns inherits it)."""
+    return environ.pop(SETTLEMENT_FILE_ENV, None) or None
+
+
+def publish_settlement(
+    path: str | None, *, exit_code: int, failure_reason: str | None
+) -> None:
+    """Best-effort one-shot settlement record ``{pid, exit_code, failure_reason?}``.
+    A mission spawner treats a MISSING record as unsettled — so a failed
+    write here fails closed at the supervisor, never open."""
+    if not path:
+        return
+    from utils import atomic_json_write
+
+    record = {"pid": os.getpid(), "exit_code": int(exit_code)}
+    if failure_reason:
+        record["failure_reason"] = str(failure_reason)
+    with contextlib.suppress(Exception):
+        atomic_json_write(path, record, indent=None, mode=0o600)
+
 
 def take_turn_report_path(environ: MutableMapping[str, str] = os.environ) -> str | None:
     """Read and remove the spawner's turn-report path so subprocesses started during the turn do not inherit it."""
     return environ.pop(TURN_REPORT_FILE_ENV, None) or None
 
 
-def write_turn_report(path: str | None, *, exit_code: int, error: str = "", reply: str = "") -> None:
-    """Atomically record ``{pid, exit_code, error, reply}`` at *path*; a no-op without a path. Never
-    raises: the report is the spawner's convenience, the turn itself is already persisted. ``reply``
-    is what the run will print — a spawner booking a lingering child from its report relays it."""
+def write_turn_report(
+    path: str | None,
+    *,
+    exit_code: int,
+    error: str = "",
+    reply: str = "",
+    failure_reason: str | None = None,
+    invalidated: bool = False,
+) -> None:
+    """Atomically record ``{pid, exit_code, error, reply, failure_reason}`` at *path*; a no-op
+    without a path. Never raises: the report is the spawner's convenience, the turn itself is
+    already persisted. ``reply`` is what the run will print — a spawner booking a lingering child
+    from its report relays it. ``failure_reason`` is the machine-readable failure class (e.g.
+    ``gateway_connection``: the turn's settlement is UNKNOWN server-side — a spawner must not
+    treat the process exit as evidence the session settled)."""
     if not path:
         return
     from utils import atomic_json_write
 
-    record = {"pid": os.getpid(), "exit_code": int(exit_code), "error": str(error or ""), "reply": str(reply or "")}
+    record: dict
+    if invalidated:
+        # a tombstone: a NEW turn is starting, so any earlier report on this
+        # path is a PREVIOUS turn's settlement and must never be read as
+        # evidence for the final one (spawners treat tombstones as unknown)
+        record = {"pid": os.getpid(), "invalidated": True}
+    else:
+        record = {
+            "pid": os.getpid(),
+            "exit_code": int(exit_code),
+            "error": str(error or ""),
+            "reply": str(reply or ""),
+        }
+    if failure_reason:
+        record["failure_reason"] = str(failure_reason)
     # 0600 from creation: the record now carries the turn's answer, like the 0600 query file beside it.
     with contextlib.suppress(Exception):
         atomic_json_write(path, record, indent=None, mode=0o600)
@@ -77,6 +145,8 @@ def read_turn_report(path: str, pid: int) -> dict | None:
         return None
     if not isinstance(record, dict) or record.get("pid") != pid:
         return None
+    if record.get("invalidated"):
+        return None  # a tombstone: no turn outcome to book yet
     return record
 
 
@@ -86,9 +156,16 @@ def read_turn_report(path: str, pid: int) -> dict | None:
 REPORTED_TURN_EXIT_GRACE_SECONDS = 2.0
 
 
-def run_reported_turn(argv: list, *, env: MutableMapping[str, str], report_path: str, timeout: float,
-                      exit_grace: float | None = REPORTED_TURN_EXIT_GRACE_SECONDS, cwd: str | None = None,
-                      encoding: str | None = None) -> subprocess.CompletedProcess:
+def run_reported_turn(
+    argv: list,
+    *,
+    env: MutableMapping[str, str],
+    report_path: str,
+    timeout: float,
+    exit_grace: float | None = REPORTED_TURN_EXIT_GRACE_SECONDS,
+    cwd: str | None = None,
+    encoding: str | None = None,
+) -> subprocess.CompletedProcess:
     """Run one ``hermes chat -Q`` delivery child; *timeout* bounds the TURN, not the process.
 
     The child records its turn at *report_path* (``write_turn_report``) the moment the turn ends,
@@ -117,22 +194,38 @@ def run_reported_turn(argv: list, *, env: MutableMapping[str, str], report_path:
     if encoding is None and sys.platform == "win32":
         encoding = "utf-8"
     proc = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        encoding=encoding, errors="replace", env={**env, TURN_REPORT_FILE_ENV: report_path},
-        cwd=cwd, creationflags=windows_hide_flags())
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding=encoding,
+        errors="replace",
+        env={**env, TURN_REPORT_FILE_ENV: report_path},
+        cwd=cwd,
+        creationflags=windows_hide_flags(),
+    )
     streams: dict = {}
 
     def _drain() -> None:
         streams["out"], streams["err"] = proc.communicate()
 
-    drain = threading.Thread(target=_drain, name=f"quiet-turn-drain-{proc.pid}", daemon=True)
+    drain = threading.Thread(
+        target=_drain, name=f"quiet-turn-drain-{proc.pid}", daemon=True
+    )
     drain.start()
     deadline = time.monotonic() + timeout
     report = None
     while True:
-        drain.join(timeout=exit_grace if report is not None and exit_grace is not None else 0.25)
+        drain.join(
+            timeout=exit_grace
+            if report is not None and exit_grace is not None
+            else 0.25
+        )
         if not drain.is_alive():
-            return subprocess.CompletedProcess(argv, proc.returncode, streams.get("out", ""), streams.get("err", ""))
+            return subprocess.CompletedProcess(
+                argv, proc.returncode, streams.get("out", ""), streams.get("err", "")
+            )
         if report is not None and exit_grace is not None:
             break
         # Re-read while waiting for the cap: a follow-up turn rewrites the report with its answer.
@@ -152,7 +245,11 @@ def run_reported_turn(argv: list, *, env: MutableMapping[str, str], report_path:
             raise subprocess.TimeoutExpired(argv, timeout)
     # Turn over, child still lingering for a nested reply: not this spawner's wait.
     return subprocess.CompletedProcess(
-        argv, int(report["exit_code"]), report.get("reply") or "", report.get("error") or "")
+        argv,
+        int(report["exit_code"]),
+        report.get("reply") or "",
+        report.get("error") or "",
+    )
 
 
 @contextlib.contextmanager
@@ -172,7 +269,9 @@ def _diagnostic_only_wake_muted(events) -> bool:
     from agent.notification_presentation import diagnostic_process_event
     from gateway.warning_notifications import warning_notifications_enabled
 
-    if not events or not all(diagnostic_process_event(e) for e in events if isinstance(e, dict)):
+    if not events or not all(
+        diagnostic_process_event(e) for e in events if isinstance(e, dict)
+    ):
         return False
     return not warning_notifications_enabled("cli")
 
@@ -187,6 +286,25 @@ def quiet_notify_linger_seconds() -> float:
     from terminal_backends.process_registry import ProcessRegistry
 
     return ProcessRegistry._oneshot_completion_wait_seconds()
+
+
+def after_follow_up_decision(follow, drained, last):
+    """The follow-up presentation/settlement decision, as one pure function.
+
+    Presentation first (a VISIBLE failure displaces the answer and drives
+    the exit exactly as on main), then the stop rule: only an UNKNOWN
+    gateway outcome (gateway_connection) ends follow-ups — other failures
+    (timeouts) keep the loop's existing behavior — so the uncertainty can
+    never be overwritten by a later turn while visible failures never
+    become successful exits.
+    """
+    if not _diagnostic_only_wake_muted([event for event, text in drained if text]):
+        last = follow
+    stop = (
+        isinstance(follow, dict)
+        and follow.get("failure_reason") == "gateway_connection"
+    )
+    return last, stop
 
 
 def continue_quiet_notify_completions(
@@ -217,7 +335,9 @@ def continue_quiet_notify_completions(
         linger_budget = quiet_notify_linger_seconds()
     deadline = time.monotonic() + max(float(linger_budget), 0.0)
     for _ in range(max_rounds):
-        wait = process_registry.wait_for_pending_completions(None, timeout=max(deadline - time.monotonic(), 0.0))
+        wait = process_registry.wait_for_pending_completions(
+            None, timeout=max(deadline - time.monotonic(), 0.0)
+        )
         drained = []
         for event, text in process_registry.drain_notifications(
             session_key=key, owns_event=owns_event, include_delegations=include_delegations,
@@ -238,11 +358,14 @@ def continue_quiet_notify_completions(
         texts = [text for _event, text in drained if text]
         if texts:
             follow = run_turn("\n\n".join(texts))
-            # Same admission rule as the interactive CLI turn: a wake made ONLY of automatic
-            # diagnostics (early failure / watch notices) still runs, but under suppression its
-            # reply never displaces the requested one-shot answer on stdout.
-            if not _diagnostic_only_wake_muted([event for event, text in drained if text]):
-                last = follow
+            last, stop_follow_ups = after_follow_up_decision(follow, drained, last)
+            if stop_follow_ups:
+                # an unknown gateway outcome ends follow-ups (after the
+                # presentation decision, so a visible failure still
+                # displaces the answer and drives the exit): the
+                # uncertainty survives to process exit, never overwritten
+                # by a later turn
+                break
         if wait.get("timed_out"):
             break
         if not texts:

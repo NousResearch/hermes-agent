@@ -32,6 +32,7 @@ export const PROFILES_ROUTE = '/profiles'
 export const AGENTS_ROUTE = '/agents'
 export const STARMAP_ROUTE = '/starmap'
 export const DESIGN_SYSTEM_ROUTE = '/design-system'
+export const MISSIONS_ROUTE = '/missions'
 
 export type AppView =
   | 'session-import'
@@ -50,6 +51,7 @@ export type AppView =
   | 'extension'
   | 'inbox'
   | 'messaging'
+  | 'missions'
   | 'profiles'
   | 'settings'
   | 'starmap'
@@ -66,6 +68,7 @@ export type AppRouteId =
   | 'design-system'
   | 'inbox'
   | 'messaging'
+  | 'missions'
   | 'new'
   | 'profiles'
   | 'settings'
@@ -90,6 +93,7 @@ export const APP_ROUTES = [
   { id: 'artifacts', path: ARTIFACTS_ROUTE, view: 'artifacts' },
   { id: 'cron', path: CRON_ROUTE, view: 'cron' },
   { id: 'inbox', path: INBOX_ROUTE, view: 'inbox' },
+  { id: 'missions', path: MISSIONS_ROUTE, view: 'missions' },
   { id: 'profiles', path: PROFILES_ROUTE, view: 'profiles' },
   { id: 'agents', path: AGENTS_ROUTE, view: 'agents' },
   { id: 'starmap', path: STARMAP_ROUTE, view: 'starmap' },

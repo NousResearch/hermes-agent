@@ -1770,6 +1770,8 @@ slash:
     description: "Configurar una automatización a partir de una plantilla blueprint"
   curator:
     description: "Mantenimiento de skills en segundo plano (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Iniciar o controlar una misión persistente (modo PM)"
   kanban:
     description: "Tablero de colaboración multiperfil (tareas, enlaces, comentarios)"
   reload:

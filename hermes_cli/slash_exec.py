@@ -175,12 +175,28 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
     return CommandReply("\n".join(lines), format="markdown")
 
 
+def _exec_mission(ctx: CommandContext) -> CommandReply:
+    """Core /mission data — bootstrap, status or sleep a persistent mission."""
+    try:
+        from hermes_cli.mission.chat_command import MissionCommandError, run_slash
+    except ImportError:
+        text = "missions are not available in this build (`hermes mission` CLI missing)"
+        return CommandReply(text, data={"available": False})
+    profile = str(ctx.options.get("profile") or "").strip() or None
+    try:
+        text = run_slash(ctx.args, profile=profile)
+    except MissionCommandError as exc:
+        text = str(exc)
+    return CommandReply(text, data={"available": True})
+
+
 EXECUTORS: dict[str, Callable[[CommandContext], CommandReply]] = {
     "version": _exec_version,
     "profile": _exec_profile,
     "bundles": _exec_bundles,
     "autoprune": _exec_autoprune,
-    "gateway_help": _exec_help}
+    "gateway_help": _exec_help,
+    "mission": _exec_mission}
 
 
 def resolve_executor(cmd_def: Any) -> Callable[[CommandContext], CommandReply] | None:

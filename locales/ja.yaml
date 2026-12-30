@@ -1770,6 +1770,8 @@ slash:
     description: "ブループリントのテンプレートから自動化をセットアップ"
   curator:
     description: "バックグラウンドのスキル保守（status、run、pin、archive、list-archived）"
+  mission:
+    description: "永続ミッションを開始または制御する（PM モード）"
   kanban:
     description: "マルチプロファイルの協業ボード（タスク、リンク、コメント）"
   reload:

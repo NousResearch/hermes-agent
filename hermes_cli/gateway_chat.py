@@ -112,10 +112,22 @@ def wants_latest(args):
     return getattr(args, "continue_last", None) is True
 
 
+def _apply_launch_title(policy: dict, args, create_if_missing: bool, title) -> None:
+    """Set the launch title on the session policy (create-if-missing title wins over --title)."""
+    if create_if_missing:
+        policy["title"] = title
+    elif getattr(args, "title", None):
+        policy["title"] = args.title
+
+
 def validate_options(args):
     unsupported = [name for name in _UNSUPPORTED if getattr(args, name, None)]
     if getattr(args, "create_if_missing", False) and not continue_title(args):
         unsupported.append("create-if-missing without -c <name>")
+    if getattr(args, "title", None) and (getattr(args, "resume", None) or getattr(args, "continue_last", None)):
+        raise GatewayClientError(
+            "--title applies to a new session only; to retitle an existing session use "
+            "`hermes sessions rename <id> <title>`.")
     if unsupported:
         # A one-letter alias (``cli.main(w=True)``) is spelled ``-w``, never the nonexistent ``--w``.
         spell = {name: ("-" if len(name) == 1 else "--") + name.replace("_", "-") for name in unsupported}
@@ -231,8 +243,7 @@ async def run_gateway_chat(args, emitter=None):
             parameters = contract.get("parameters", [])
             policy = _requested_policy(args)
             policy.pop("source", None)
-            if create_if_missing:
-                policy["title"] = title
+            _apply_launch_title(policy, args, create_if_missing, title)
             policy.update(env_launch_flags())
             policy.update(client_env_policy(parameters))
             cwd = await asyncio.to_thread(_caller_cwd, args)

@@ -1770,6 +1770,8 @@ slash:
     description: "Bir blueprint şablonundan otomasyon kur"
   curator:
     description: "Arka planda skill bakımı (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Kalıcı bir görevi başlat veya yönet (PM modu)"
   kanban:
     description: "Çok profilli iş birliği panosu (görevler, bağlantılar, yorumlar)"
   reload:

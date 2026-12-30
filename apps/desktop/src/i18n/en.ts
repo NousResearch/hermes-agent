@@ -51,6 +51,18 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
 export const en: Translations = {
+  missions: {
+    controls: {
+      start: 'Start',
+      pause: 'Pause',
+      resume: 'Resume',
+      sleep: 'Sleep',
+      wake: 'Wake',
+      resumeToken: 'Pause token',
+      confirmResume: 'Confirm resume',
+      cancel: 'Cancel'
+    }
+  },
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
   githubPrLink: enGithubPrLink,
@@ -3493,7 +3505,8 @@ export const en: Translations = {
       messaging: 'Messaging',
       artifacts: 'Artifacts',
       cron: 'Scheduled jobs',
-      inbox: 'Inbox'
+      inbox: 'Inbox',
+      missions: 'Missions'
     },
     searchAria: 'Search sessions',
     searchPlaceholder: 'Search sessions…',

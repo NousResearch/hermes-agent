@@ -1787,6 +1787,8 @@ slash:
     description: "Automatizálás beállítása blueprint sablonból"
   curator:
     description: "Háttérben futó skillkarbantartás (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Állandó küldetés indítása vagy vezérlése (PM mód)"
   kanban:
     description: "Többprofilos együttműködési tábla (feladatok, hivatkozások, hozzászólások)"
   reload:

@@ -16,6 +16,18 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  missions: {
+    controls: {
+      start: 'ابدأ',
+      pause: 'إيقاف مؤقت',
+      resume: 'استئناف',
+      sleep: 'سكون',
+      wake: 'إيقاظ',
+      resumeToken: 'رمز الإيقاف المؤقت',
+      confirmResume: 'تأكيد الاستئناف',
+      cancel: 'إلغاء'
+    }
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

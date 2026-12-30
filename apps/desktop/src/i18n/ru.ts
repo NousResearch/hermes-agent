@@ -38,6 +38,18 @@ import { ruVersionHistory } from './ru_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  missions: {
+    controls: {
+      start: 'Запустить',
+      pause: 'Приостановить',
+      resume: 'Возобновить',
+      sleep: 'Спящий режим',
+      wake: 'Разбудить',
+      resumeToken: 'Токен паузы',
+      confirmResume: 'Подтвердить возобновление',
+      cancel: 'Отмена'
+    }
+  },
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',
@@ -2851,7 +2863,8 @@ export const ruOverrides = {
       messaging: 'Сообщения',
       artifacts: 'Артефакты',
       cron: 'Запланированные задачи',
-      inbox: 'Входящие'
+      inbox: 'Входящие',
+      missions: 'Миссии'
     },
     searchAria: 'Поиск сеансов',
     searchPlaceholder: 'Поиск сеансов…',

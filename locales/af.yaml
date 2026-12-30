@@ -1770,6 +1770,8 @@ slash:
     description: "Stel 'n outomatisering op vanuit 'n bloudruk-sjabloon"
   curator:
     description: "Agtergrond-vaardigheidsonderhoud (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Begin of beheer 'n volgehoue missie (PM-modus)"
   kanban:
     description: "Multiprofiel-samewerkingsbord (take, skakels, kommentaar)"
   reload:

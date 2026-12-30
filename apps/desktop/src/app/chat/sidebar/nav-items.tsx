@@ -6,7 +6,7 @@ import { $inboxAvailable } from '@/store/inbox'
 import { type InterfaceMode, shownInMode } from '@/store/interface-mode'
 import { applySidebarNavPrefs } from '@/store/sidebar-nav'
 
-import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, MESSAGING_ROUTE } from '../../routes'
+import { ARTIFACTS_ROUTE, CAPABILITIES_ROUTE, CRON_ROUTE, MESSAGING_ROUTE, MISSIONS_ROUTE } from '../../routes'
 import type { AppView } from '../../routes'
 import type { SidebarNavItem } from '../../types'
 
@@ -54,6 +54,13 @@ export const SIDEBAR_NAV: SidebarNavItem[] = [
     route: CRON_ROUTE,
     keybindActionId: 'nav.cron',
     tier: 'advanced'
+  },
+  {
+    id: 'missions',
+    label: '',
+    icon: props => <Codicon name="rocket" {...props} />,
+    route: MISSIONS_ROUTE,
+    tier: 'advanced'
   }
 ]
 
@@ -63,7 +70,8 @@ const NAV_VIEWS: Partial<Record<string, AppView>> = {
   capabilities: 'capabilities',
   cron: 'cron',
   inbox: 'inbox',
-  messaging: 'messaging'
+  messaging: 'messaging',
+  missions: 'missions'
 }
 
 export function navItemActive(item: SidebarNavItem, currentView: AppView, pathname: string): boolean {

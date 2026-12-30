@@ -1770,6 +1770,8 @@ slash:
     description: "블루프린트 템플릿으로 자동화 설정"
   curator:
     description: "백그라운드 스킬 유지 관리 (status, run, pin, archive, list-archived)"
+  mission:
+    description: "영구 미션 시작 또는 제어(PM 모드)"
   kanban:
     description: "다중 프로필 협업 보드 (작업, 링크, 댓글)"
   reload:

@@ -91,7 +91,8 @@ export const zhHantChrome = {
       messaging: '訊息平台',
       artifacts: '成品',
       cron: '排程工作',
-      inbox: '收件匣'
+      inbox: '收件匣',
+      missions: '任務'
     },
     searchAria: '搜尋工作階段',
     searchPlaceholder: '搜尋工作階段…',

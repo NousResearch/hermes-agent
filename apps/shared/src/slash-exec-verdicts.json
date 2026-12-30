@@ -47,6 +47,7 @@
   "/mcp": false,
   "/memory": true,
   "/memory-graph": false,
+  "/mission": true,
   "/moa": true,
   "/model": false,
   "/mute": false,

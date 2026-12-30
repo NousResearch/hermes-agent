@@ -42,6 +42,18 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  missions: {
+    controls: {
+      start: 'Démarrer',
+      pause: 'Mettre en pause',
+      resume: 'Reprendre',
+      sleep: 'Mettre en veille',
+      wake: 'Réveiller',
+      resumeToken: 'Jeton de pause',
+      confirmResume: 'Confirmer la reprise',
+      cancel: 'Annuler'
+    }
+  },
   catalog: {
     ...frCatalog,
     searchCategories: 'Rechercher des catégories',
@@ -4045,7 +4057,8 @@ export const frOverrides = {
       messaging: 'Messagerie',
       artifacts: 'Artefacts',
       cron: 'Tâches planifiées',
-      inbox: 'Boîte de réception'
+      inbox: 'Boîte de réception',
+      missions: 'Missions'
     },
     searchAria: 'Rechercher des sessions',
     searchPlaceholder: 'Rechercher des sessions…',

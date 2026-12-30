@@ -1770,6 +1770,8 @@ slash:
     description: "إعداد أتمتة من قالب مخطط"
   curator:
     description: "صيانة المهارات في الخلفية (status، run، pin، archive، list-archived)"
+  mission:
+    description: "بدء مهمة مستمرة أو التحكم فيها (وضع PM)"
   kanban:
     description: "لوحة تعاون متعددة الملفات التعريفية (مهام، روابط، تعليقات)"
   reload:

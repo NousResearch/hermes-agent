@@ -1406,6 +1406,10 @@ def cmd_chat(args):
         _refuse_unforwarded_tui_flags(args)
 
     _resolve_chat_session_args(args, use_tui)
+    if getattr(args, "title", None) and (getattr(args, "resume", None) or getattr(args, "continue_last", None)):
+        print("--title applies to a new session only; to retitle an existing session use "
+              "`hermes sessions rename <id> <title>`.", file=sys.stderr)
+        raise SystemExit(2)
 
     _warn_retired_xai_models()
 
@@ -1468,6 +1472,7 @@ def cmd_chat(args):
         "run_budget": getattr(args, "run_budget", None),
         "output_format": getattr(args, "output_format", "text"),
         "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
+        "title": getattr(args, "title", None),
         "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,
         "compact": getattr(args, "compact", False),
         **{k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH + (("api_key", None), ("base_url", None))},

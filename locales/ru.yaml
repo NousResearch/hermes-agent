@@ -1770,6 +1770,8 @@ slash:
     description: "Настроить автоматизацию по шаблону blueprint"
   curator:
     description: "Фоновое обслуживание навыков (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Запустить постоянную миссию или управлять ею (режим PM)"
   kanban:
     description: "Доска совместной работы нескольких профилей (задачи, ссылки, комментарии)"
   reload:

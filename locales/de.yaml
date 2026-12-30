@@ -1770,6 +1770,8 @@ slash:
     description: "Eine Automatisierung aus einer Blueprint-Vorlage einrichten"
   curator:
     description: "Skill-Pflege im Hintergrund (status, run, pin, archive, list-archived)"
+  mission:
+    description: "Persistente Mission starten oder steuern (PM-Modus)"
   kanban:
     description: "Profilübergreifendes Kollaborations-Board (Aufgaben, Links, Kommentare)"
   reload:

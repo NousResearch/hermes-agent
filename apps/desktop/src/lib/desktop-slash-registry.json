@@ -47,6 +47,7 @@
   "/mcp": "terminal",
   "/memory": null,
   "/memory-graph": null,
+  "/mission": null,
   "/moa": null,
   "/model": "hidden",
   "/mute": "messaging",

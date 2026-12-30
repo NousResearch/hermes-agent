@@ -1770,6 +1770,8 @@ slash:
     description: "從藍圖範本建立自動化"
   curator:
     description: "背景技能維護（status、run、pin、archive、list-archived）"
+  mission:
+    description: "啟動或控制持久任務（PM 模式）"
   kanban:
     description: "多設定檔協作看板（任務、連結、留言）"
   reload:

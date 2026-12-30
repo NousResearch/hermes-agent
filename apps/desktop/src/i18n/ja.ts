@@ -40,6 +40,18 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  missions: {
+    controls: {
+      start: '開始',
+      pause: '一時停止',
+      resume: '再開',
+      sleep: 'スリープ',
+      wake: '起動',
+      resumeToken: '一時停止トークン',
+      confirmResume: '再開を確認',
+      cancel: 'キャンセル'
+    }
+  },
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',
@@ -2640,7 +2652,8 @@ export const jaOverrides = {
       messaging: 'メッセージング',
       artifacts: 'アーティファクト',
       cron: 'スケジュール済みジョブ',
-      inbox: '受信トレイ'
+      inbox: '受信トレイ',
+      missions: 'ミッション'
     },
     searchAria: 'セッションを検索',
     searchPlaceholder: 'セッションを検索…',

@@ -31,7 +31,8 @@ vi.mock('../page-views', () => ({
   ConnectionsView: () => <div data-testid="connections-view" />,
   DesignSystemView: () => null,
   InboxView: () => null,
-  MessagingView: () => null
+  MessagingView: () => null,
+  MissionsView: () => null
 }))
 vi.mock('../chat/sidebar', () => ({ ChatSidebar: () => null }))
 // The splash reads the live session store this file mocks; with no splash the pane is its routes.

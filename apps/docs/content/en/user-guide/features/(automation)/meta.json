@@ -3,6 +3,7 @@
   "pages": [
     "../cron",
     "../../../reference/automation-blueprints-catalog",
+    "../mission",
     "../delegation",
     "../kanban",
     "../codex-app-server-runtime",

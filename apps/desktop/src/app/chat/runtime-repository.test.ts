@@ -26,6 +26,57 @@ const feedToRepository = (repository: ExportedRepository) => {
 type ExportedRepository = ReturnType<typeof useRuntimeMessageRepository>
 
 describe('useRuntimeMessageRepository', () => {
+  it('keeps a recovered stream visible as its current copy advances and completes', () => {
+    const prompt = text('user-1', 'user', 'continue')
+    const stale = { ...text('assistant-stream-recovered', 'assistant', 'First chunk'), pending: true }
+    const current = { ...stale, parts: [{ type: 'text' as const, text: 'First chunk and more' }] }
+
+    const { result, rerender } = renderHook(({ messages }) => useRuntimeMessageRepository(messages), {
+      initialProps: { messages: [prompt, stale] }
+    })
+
+    const promptMessage = result.current.messages[0].message
+
+    rerender({ messages: [prompt, stale, current] })
+
+    expect(feedToRepository(result.current).map(message => message.id)).toEqual([prompt.id, current.id])
+    expect(result.current.messages[1].message.content).toMatchObject([{ type: 'text', text: 'First chunk and more' }])
+    expect(result.current.messages[1].message).toMatchObject({ status: { type: 'running' } })
+
+    rerender({
+      messages: [prompt, stale, { ...current, pending: false, parts: [{ type: 'text', text: 'Finished reply' }] }]
+    })
+
+    expect(result.current.messages[0].message).toBe(promptMessage)
+    expect(result.current.messages[1].parentId).toBe(prompt.id)
+    expect(result.current.headId).toBe(current.id)
+    expect(result.current.messages[1].message).toMatchObject({
+      content: [{ type: 'text', text: 'Finished reply' }],
+      status: { type: 'complete' }
+    })
+  })
+
+  it('discards a stale tool-only copy before it can fold into the preceding reply', () => {
+    const prompt = text('user-1', 'user', 'run the check')
+    const narration = text('assistant-1', 'assistant', 'Checking now')
+
+    const stale: ChatMessage = {
+      id: 'assistant-stream-recovered',
+      role: 'assistant',
+      parts: [{ type: 'tool-call', toolCallId: 'call-1', toolName: 'terminal', args: {}, argsText: '' }]
+    }
+
+    const current: ChatMessage = { ...stale, parts: [...stale.parts, { type: 'text', text: 'Check passed' }] }
+    const { result } = renderHook(() => useRuntimeMessageRepository([prompt, narration, stale, current]))
+
+    expect(feedToRepository(result.current).map(message => message.id)).toEqual([prompt.id, narration.id, current.id])
+    expect(result.current.messages[1].message.content).toEqual([{ type: 'text', text: 'Checking now' }])
+    expect(result.current.messages[2].message.content).toMatchObject([
+      { type: 'tool-call', toolCallId: 'call-1' },
+      { type: 'text', text: 'Check passed' }
+    ])
+  })
+
   it('emits each id once when the transcript repeats one', () => {
     const { result } = renderHook(() =>
       useRuntimeMessageRepository([

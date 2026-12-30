@@ -66,6 +66,7 @@ def test_api_mode_recorded_for_another_provider_does_not_leak(monkeypatch, kwarg
     ("config_provider", "base_url", "requested", "env"),
     [
         pytest.param("openrouter", "", "openrouter", {}, id="openrouter-config"),
+        pytest.param("or", "", "openrouter", {}, id="openrouter-alias-config"),
         pytest.param("", "", "openrouter", {}, id="no-provider-recorded"),
         pytest.param("custom", LOCAL_URL, "custom", {}, id="custom-config"),
         pytest.param("custom:lab", "", "custom", {"CUSTOM_BASE_URL": LOCAL_URL}, id="named-custom-config"),

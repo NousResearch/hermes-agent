@@ -14,16 +14,32 @@ def _fake_worker(*_args, flow, on_done=None):
     asyncio.run(flow.publish_authorization_url("https://idp.example/authorize?state=test"))
 
 
-def _slow_receiver(*_a, **_k):
-    """Stand in for a real loopback bind; the delay widens the check-to-register window."""
-    time.sleep(0.05)
-    return None
+class _ReceiverGate:
+    """Loopback-bind stand-in that holds every caller inside the bind until every concurrent
+    attempt has either reached the bind or failed the guard. That keeps the check-to-register
+    window open deterministically, without a wall-clock sleep."""
+
+    def __init__(self, expected):
+        self._cond = threading.Condition()
+        self._expected = expected
+        self._settled = 0
+
+    def settled(self):
+        with self._cond:
+            self._settled += 1
+            self._cond.notify_all()
+
+    def __call__(self, *_a, **_k):
+        self.settled()
+        with self._cond:
+            self._cond.wait_for(lambda: self._settled >= self._expected, timeout=10)
 
 
 def _run_concurrent(monkeypatch, server_names):
     monkeypatch.setattr(sessions, "_sessions", {})
     monkeypatch.setattr(sessions, "run_worker", _fake_worker)
-    monkeypatch.setattr(sessions, "choose_callback_receiver", _slow_receiver)
+    gate = _ReceiverGate(len(server_names))
+    monkeypatch.setattr(sessions, "choose_callback_receiver", gate)
     home = "/tmp/oauth-race-home"
     monkeypatch.setenv("HERMES_HOME", home)
     barrier = threading.Barrier(len(server_names))
@@ -36,9 +52,10 @@ def _run_concurrent(monkeypatch, server_names):
             out = sessions.start_flow(home, server_name, {"url": "https://mcp.example"})
             with lock:
                 results.append(out)
-        except Exception as exc:  # noqa: BLE001 - collect the guard failures
+        except Exception as exc:
             with lock:
                 errors.append(exc)
+            gate.settled()
 
     threads = [threading.Thread(target=attempt, args=(name,)) for name in server_names]
     for thread in threads:
@@ -142,7 +159,8 @@ def _rpc_oauth_start_e2e(tmp_path, monkeypatch, calls):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(sessions, "_sessions", {})
     monkeypatch.setattr(sessions, "run_worker", _fake_worker)
-    monkeypatch.setattr(sessions, "choose_callback_receiver", _slow_receiver)
+    gate = _ReceiverGate(len(calls))
+    monkeypatch.setattr(sessions, "choose_callback_receiver", gate)
 
     add = srv._methods["mcp.servers.add"]
     seeded = set()
@@ -166,6 +184,8 @@ def _rpc_oauth_start_e2e(tmp_path, monkeypatch, calls):
         out = start(rid, dict(params))
         with lock:
             (results if "result" in out else errors).append(out)
+        if "error" in out:
+            gate.settled()
 
     threads = [
         threading.Thread(target=call, args=(i, params)) for i, params in enumerate(calls, 1)

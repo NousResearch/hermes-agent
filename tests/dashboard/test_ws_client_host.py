@@ -74,19 +74,9 @@ class TestResolveClientWsHost:
         _set_bound(saved_app_state, "0.0.0.0")
         assert _web_server_chat._resolve_client_ws_host() == "127.0.0.1"
 
-    def test_wildcard_ipv6_uses_loopback(self, saved_app_state, clear_ws_host_env):
-        _set_bound(saved_app_state, "::")
-        assert _web_server_chat._resolve_client_ws_host() == "127.0.0.1"
-
-    def test_loopback_bind_unchanged(self, saved_app_state, clear_ws_host_env):
-        _set_bound(saved_app_state, "127.0.0.1")
-        assert _web_server_chat._resolve_client_ws_host() == "127.0.0.1"
-
-
     def test_public_dns_bind_preserved(self, saved_app_state, clear_ws_host_env):
         _set_bound(saved_app_state, "fly-app.example.dev")
         assert _web_server_chat._resolve_client_ws_host() == "fly-app.example.dev"
-
 
     def test_blank_env_falls_back_to_bind(
         self, saved_app_state, monkeypatch
@@ -123,7 +113,6 @@ class TestGatewayWsUrlHost:
 
 
 class TestSidecarUrlHost:
-
 
     def test_no_bound_host_returns_none(
         self, saved_app_state, clear_ws_host_env

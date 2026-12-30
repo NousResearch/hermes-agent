@@ -2,7 +2,7 @@ import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 
 import { isSessionNotOwnedError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { runtimeTranslations, translateNow } from '@/i18n'
-import { type ChatMessage, textPart } from '@/lib/chat-messages'
+import { type ChatMessage, type GatewayEventPayload, textPart } from '@/lib/chat-messages'
 import { coerceGatewayText } from '@/lib/chat-runtime'
 import { type ErrorSurface, parseErrorSurface } from '@/lib/error-surface'
 import { errorCardText } from '@/lib/error-surface-copy'
@@ -39,6 +39,7 @@ import type { GatewayEventContext, GatewayEventDeps } from './types'
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
   return {
+    ...(event.connectionId && event.profile ? { agent: { connectionId: event.connectionId, profile: event.profile } } : {}),
     backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
     sessionId: explicitSid || null
   }
@@ -202,6 +203,43 @@ function appendNoticeOnce(
   )
 }
 
+function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
+  const { deps, event, payload, occurredAt } = ctx
+  const text = coerceGatewayText(payload?.text).trim()
+
+  // Proposed jobs are not saved until the turn-end card settles.
+  if (payload?.kind === 'schedule_outcome') {
+    if (text) {
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, id: noticeId('schedule-outcome', event), text })
+    }
+  } else if (isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
+    appendNoticeOnce(deps, sessionId, {
+      at: occurredAt,
+      id: noticeId('fallback-switch', event, '', occurredAt),
+      text
+    })
+  }
+}
+
+/** The toast kind for a closing compaction edge: a failure is an error, a skip (another holder was compacting) is
+ *  information, and a commit (or an older backend that sends no outcome) is a success. */
+export function compressToastKind(outcome: GatewayEventPayload['outcome']): 'error' | 'info' | 'success' {
+  if (outcome === 'failed') {
+    return 'error'
+  }
+
+  return outcome === 'skipped' || outcome === 'deferred' ? 'info' : 'success'
+}
+
+/** The deferred /compress toast. It reuses the id the compress handler notified under, so it replaces the pending
+ *  toast in place instead of stacking a second one. A late failed /compress closes with the same `compacted`
+ *  edge; its `outcome` says so, and the toast keeps the error styling until dismissed. */
+function notifyDeferredCompress(sessionId: string, outcome: GatewayEventPayload['outcome'], message: string): void {
+  const kind = compressToastKind(outcome)
+
+  notify({ ...(kind === 'error' ? {} : { durationMs: 5_000 }), id: `session-compress:${sessionId}`, kind, message })
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -240,14 +278,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
         coerceGatewayText(payload?.text).trim() || translateNow('notifications.compressDeferredDone')
 
       if (deferredCompress) {
-        // Reuse the id the compress handler notified under, so this replaces
-        // the pending toast in place instead of stacking a second one.
-        notify({
-          durationMs: 5_000,
-          id: `session-compress:${sessionId}`,
-          kind: 'success',
-          message: completionText
-        })
+        notifyDeferredCompress(sessionId, payload?.outcome, completionText)
       }
 
       const announceDeferredCompress = () => {
@@ -290,17 +321,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       void refreshBackgroundProcesses(sessionId)
     } else if (sessionId && payload?.kind === 'goal') {
       applyGoalStatusText(sessionId, coerceGatewayText(payload?.text))
-    } else if (sessionId && isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
-      // A provider/model switch is durable: the TUI paints it on the status rail, but Desktop
-      // used to swallow every non-compaction status.update, so the reply came from a different
-      // model with no indication.
-      const text = coerceGatewayText(payload?.text).trim()
-
-      appendNoticeOnce(deps, sessionId, {
-        at: occurredAt,
-        id: noticeId('fallback-switch', event, '', occurredAt),
-        text
-      })
+    } else if (sessionId) {
+      appendStatusNotice(ctx, sessionId)
     }
 
     return true

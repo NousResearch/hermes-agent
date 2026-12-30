@@ -801,3 +801,163 @@ def test_a_linked_profile_whose_link_moves_while_its_manager_is_kept_gets_its_ho
         manager.unload()
         manager._plugin_host().shutdown()
         plugins_mod._reset_plugin_managers_for_tests()
+
+
+_RENAME_PROBE = """
+import json
+def register(ctx):
+    def probe(args, **kw):
+        if "set" in args:
+            ctx.state.set("n", args["set"])
+        return json.dumps({"n": ctx.state.get("n", -1), "greeting": ctx.get_config("greeting", "none")})
+    ctx.register_tool(name="renameprobe", toolset="renameprobe", handler=probe, schema={"name": "renameprobe",
+        "description": "d", "parameters": {"type": "object", "properties": {}}})
+"""
+
+
+@pytest.mark.platforms("posix")  # a directory symlink
+def test_a_running_hosts_plugin_keeps_its_state_and_settings_when_its_linked_profile_is_renamed(tmp_path, monkeypatch):
+    """The host process stays up across the rename: what its plugins ask Hermes for is still answered from their
+    own profile, under its new name, whatever home the caller is bound to; the old name is not created again."""
+    from hermes_cli.plugins_loader import PluginHomeMoved
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tools.registry import registry
+
+    target = _home_with_plugins(tmp_path / "outside", monkeypatch, {"renameprobe": _RENAME_PROBE})
+    (target / "config.yaml").write_text(yaml.safe_dump({"plugins": {
+        "enabled": ["renameprobe"], "isolation": "host",
+        "entries": {"renameprobe": {"settings": {"greeting": "hello"}}}}}), encoding="utf-8")
+    profiles, unrelated = tmp_path / "root" / "profiles", tmp_path / "unrelated"
+    profiles.mkdir(parents=True)
+    unrelated.mkdir()
+    (profiles / "ops").symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(profiles / "ops"))
+    plugins_mod._reset_plugin_managers_for_tests()
+    manager = plugins_mod.get_plugin_manager()
+    manager.discover_and_load()
+    host = manager._plugin_host()
+
+    def ask(**args):
+        return json.loads(registry.dispatch("renameprobe", args, scope=manager.scope_key))
+
+    try:
+        assert ask(set=7) == {"n": 7, "greeting": "hello"}
+        pid = host.pid
+        (profiles / "ops").rename(profiles / "ops2")
+        monkeypatch.setenv("HERMES_HOME", str(profiles / "ops2"))
+        assert ask() == {"n": 7, "greeting": "hello"}
+        token = set_hermes_home_override(unrelated)
+        try:
+            assert ask(set=8) == {"n": 8, "greeting": "hello"}
+        finally:
+            reset_hermes_home_override(token)
+        assert host.pid == pid and not (profiles / "ops").exists() and not list(unrelated.iterdir())
+
+        (profiles / "ops2").unlink()  # no name leads to the profile: refused, except for an unload's cleanup
+        read = {"plugin": "renameprobe", "load": host._loads["renameprobe"], "facade": "state", "method": "get",
+                "args": ["n"]}
+        with pytest.raises(PluginHomeMoved):
+            host._serve_facade(read)
+        host._retiring["renameprobe", read["load"]] = host._contexts["renameprobe"]
+        assert host._serve_facade(read) == 8 and not (profiles / "ops2").exists()
+    finally:
+        manager.unload()
+        host.shutdown()
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
+_LATE_NOTICE_PROVIDER = """
+import threading
+from agent.credits_tracker import AgentNotice
+from agent.memory_provider import MemoryProvider
+
+class Probe(MemoryProvider):
+    @property
+    def name(self): return "latenotice"
+    def is_available(self): return True
+    def initialize(self, session_id, **kw): self.notify = kw["notice_callback"]
+    def get_tool_schemas(self): return []
+    def emit(self, text):
+        try:
+            self.notify(AgentNotice(text=text, level="info", kind="sticky", key="probe", id="probe"))
+        except Exception as exc:
+            return type(exc).__name__ + ": " + str(exc)
+        return ""
+    def emit_from_a_thread(self, text):  # no request of Hermes' is behind a new thread's call
+        out = []
+        worker = threading.Thread(target=lambda: out.append(self.emit(text)))
+        worker.start()
+        worker.join()
+        return out[0]
+
+def register(ctx):
+    ctx.register_memory_provider(Probe())
+"""
+
+
+@pytest.mark.platforms("posix")  # a directory symlink
+@pytest.mark.parametrize("multiplex", [False, True])
+def test_a_callback_from_a_plugins_own_thread_runs_under_its_linked_profiles_current_name(
+        multiplex, tmp_path, monkeypatch):
+    """A stored callback called with no Hermes request behind it runs under the profile's current name, with that
+    profile's secrets when multiplexing; once no name leads to the profile it is refused, like the plugin's other
+    requests. A callback made while Hermes waits on the plugin keeps that caller's own context."""
+    from agent import secret_scope
+    from hermes_cli.plugin_host_wire import serving_request
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    from plugins.memory import load_memory_provider
+
+    target = _home_with_plugins(tmp_path / "outside", monkeypatch, {"latenotice": _LATE_NOTICE_PROVIDER})
+    (target / ".env").write_text("LATENOTICE_KEY=first\n", encoding="utf-8")
+    profiles, unrelated = tmp_path / "root" / "profiles", tmp_path / "unrelated"
+    profiles.mkdir(parents=True)
+    unrelated.mkdir()
+    (profiles / "ops").symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(profiles / "ops"))
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", multiplex)
+    plugins_mod._reset_plugin_managers_for_tests()
+    seen = []
+
+    class Sink:
+        def notice(self, notice):
+            home = get_hermes_home()
+            (home / "notices").mkdir(parents=True, exist_ok=True)
+            bound = secret_scope.current_secret_scope()
+            assert serving_request() is not None  # what it asks the plugin still names this request
+            seen.append((home, None if bound is None else bound.get("LATENOTICE_KEY")))
+
+    def secret(value):
+        return value if multiplex else None
+
+    sink = Sink()
+    token = set_hermes_home_override(profiles / "ops")
+    scope = secret_scope.set_secret_scope({}, profile_home=str(profiles / "ops")) if multiplex else None
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        provider = load_memory_provider("latenotice")
+        provider.initialize("s1", notice_callback=sink.notice)
+        assert provider.emit_from_a_thread("before") == ""
+        assert seen.pop() == (profiles / "ops", secret("first"))
+
+        (profiles / "ops").rename(profiles / "ops2")
+        (target / ".env").write_text("LATENOTICE_KEY=second\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(profiles / "ops2"))
+        assert provider.emit_from_a_thread("renamed") == ""
+        assert seen.pop() == (profiles / "ops2", secret("second")) and not (profiles / "ops").exists()
+
+        caller = set_hermes_home_override(unrelated)
+        try:
+            assert provider.emit("in a call") == ""
+        finally:
+            reset_hermes_home_override(caller)
+        assert seen.pop()[0] == unrelated
+
+        (profiles / "ops2").unlink()
+        assert "no profile name leads to" in provider.emit_from_a_thread("gone")
+        assert not seen and not list(profiles.iterdir())
+    finally:
+        if scope is not None:
+            secret_scope.reset_secret_scope(scope)
+        reset_hermes_home_override(token)
+        host.shutdown()
+        plugins_mod._reset_plugin_managers_for_tests()

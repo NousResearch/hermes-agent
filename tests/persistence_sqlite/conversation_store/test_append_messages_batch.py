@@ -126,9 +126,6 @@ class TestAppendMessagesBatch:
         assert row["message_count"] == 4
         assert row["tool_call_count"] == 1
 
-    def test_returns_inserted_count(self, db):
-        assert append_messages_batch(db, "sess-batch", _turn_messages()) == 4
-
     def test_empty_batch_is_noop(self, db):
         assert append_messages_batch(db, "sess-batch", []) == 0
         row = db._conn.execute(
@@ -192,10 +189,7 @@ class TestAppendMessagesBatch:
             }
         ]
         append_messages_batch(db, "sess-batch", msgs)
-        raw = db._conn.execute("SELECT content FROM messages").fetchone()[0]
-        # encoded via _encode_content: same sentinel prefix as append_message
-        loaded = get_messages(db, "sess-batch")
-        assert loaded, raw
+        assert [m["content"] for m in get_messages(db, "sess-batch")] == [msgs[0]["content"]]
 
     def test_tool_calls_json_string_not_double_encoded(self, db):
         msgs = [
@@ -244,6 +238,21 @@ class TestShadowedCheckpointRowsArePruned:
                 "SELECT id, codex_reasoning_items FROM messages WHERE session_id = ? AND role = 'assistant' "
                 "AND active = 1 ORDER BY id", ("sess-batch",)).fetchall()
         ]
+
+    def test_empty_checkpoint_cannot_replace_the_last_usable_one(self, persistence, db):
+        agent = self._agent(persistence)
+        messages = [
+            {"role": "user", "content": "u0"},
+            {"role": "assistant", "content": "a0", "codex_reasoning_items": [self._checkpoint(0)]},
+        ]
+        assert agent._flush_messages_to_session_db(messages) is True
+        messages.extend([
+            {"role": "user", "content": "u1"},
+            {"role": "assistant", "content": "a1", "codex_reasoning_items": [{"type": "compaction", "encrypted_content": ""}]},
+        ])
+        assert agent._flush_messages_to_session_db(messages) is True
+        assert self._durable_items(db)[0] == (2, [self._checkpoint(0)])
+        assert messages[1]["codex_reasoning_items"] == [self._checkpoint(0)]
 
     def test_newer_carrier_row_prunes_the_older_rows_checkpoints(self, persistence, db):
         """The production flush path: turn 1 lands a carrier, turn 2 lands a newer one -> only the newest

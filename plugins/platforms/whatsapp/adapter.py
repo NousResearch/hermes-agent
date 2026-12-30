@@ -9,6 +9,7 @@ import platform
 import re
 import signal
 import subprocess
+import threading
 from contextlib import ExitStack, contextmanager, suppress
 from functools import wraps
 from pathlib import Path
@@ -411,12 +412,12 @@ def _file_content_hash(path: Path) -> str:
 
 
 def _bridge_source_hash(bridge_path: Path) -> str:
-    """``scriptHash`` as bridge.js computes it: bridge.js + bridge_auth.js (name-delimited), 16 hex chars; "" if unreadable.
-    The auth helper is in the hash so a long-lived bridge with stale auth code is restarted, not adopted."""
+    """``scriptHash`` as bridge.js computes it: bridge.js + bridge_auth.js + bridge_helpers.js (name-delimited), 16 hex chars; "" if
+    unreadable. The helpers are in the hash so a long-lived bridge with stale auth or message code is restarted, not adopted."""
     import hashlib
     digest = hashlib.sha256()
     try:
-        for path in (bridge_path, bridge_path.with_name("bridge_auth.js")):
+        for path in (bridge_path, *(bridge_path.with_name(name) for name in ("bridge_auth.js", "bridge_helpers.js"))):
             digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
     except OSError:
         return ""
@@ -536,12 +537,19 @@ async def _authenticated_bridge_health(session, base_url: str, token: str, timeo
             return True, None
 
 
+_node_probe_tls = threading.local()
+
+
 def check_whatsapp_requirements() -> bool:
     """
     Check if WhatsApp dependencies are available.
 
     WhatsApp requires a Node.js bridge for most implementations.
+    Records whether a failure was a transient ``TimeoutExpired`` on ``_node_probe_tls.timed_out``
+    so ``_preflight()`` can keep timeouts retryable while preserving ``check_whatsapp_requirements``
+    as the single patchable seam.
     """
+    _node_probe_tls.timed_out = False
     _node = find_node_executable("node")
     if not _node:
         from pm import lazy_installs_allowed
@@ -549,8 +557,14 @@ def check_whatsapp_requirements() -> bool:
         # Let connect prepare a missing runtime, but never install during discovery.
         return lazy_installs_allowed()
     try:
-        return subprocess.run([_node, "--version"], timeout=5, env=with_hermes_node_path(), **_RUN_TEXT, check=False).returncode == 0
-    except Exception:
+        proc = subprocess.run(  # ty: ignore[no-matching-overload]  # _RUN_TEXT kwargs dict
+            [_node, "--version"], timeout=5, env=with_hermes_node_path(), **_RUN_TEXT, check=False,
+        )
+        return proc.returncode == 0
+    except subprocess.TimeoutExpired:
+        _node_probe_tls.timed_out = True
+        return False
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -944,9 +958,24 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             logger.warning("[%s] %s", self.name, exc)
             self._set_fatal_error("whatsapp_web_version_invalid", str(exc), retryable=False)
             return False
+        _node_probe_tls.timed_out = False
+        if not check_whatsapp_requirements():
+            if getattr(_node_probe_tls, "timed_out", False):
+                logger.warning("[%s] Node.js version probe timed out; will retry.", self.name)
+                self._set_fatal_error(
+                    "whatsapp_node_probe_timeout",
+                    "Node.js version check timed out — retrying automatically.",
+                    retryable=True,
+                )
+            else:
+                logger.warning("[%s] Node.js not found. WhatsApp requires Node.js.", self.name)
+                self._set_fatal_error(
+                    "whatsapp_node_missing",
+                    "Node.js is not installed — install Node.js and re-run `hermes gateway`.",
+                    retryable=False,
+                )
+            return False
         checks = (
-            (check_whatsapp_requirements, ("[%s] Node.js not found. WhatsApp requires Node.js.", self.name),
-             "whatsapp_node_missing", "Node.js is not installed — install Node.js and re-run `hermes gateway`."),
             (bridge_path.exists, ("[%s] Bridge script not found: %s", self.name, bridge_path),
              "whatsapp_bridge_missing", f"WhatsApp bridge script missing at {bridge_path}."),
             (creds_path.exists, ("[%s] WhatsApp is enabled but not paired (no creds.json at %s). Pair from the dashboard or run "
@@ -1573,8 +1602,6 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             body = data.get("body", "")
             if data.get("isGroup"):
                 body = self._clean_bot_mention_text(body, data)
-            if data.get("mediaType") in _THIRD_PARTY_TEXT_TYPES:
-                body = inert_references(body)
             if msg_type == MessageType.VOICE and cached_urls and str(body).strip().lower() == "[ptt received]":
                 body = ""  # Bridge placeholder for captionless voice notes; the audio is the payload.
             # Quoted message stays in structured fields only — GatewayRunner renders the "[Replying to: ...]" pointer.
@@ -1586,6 +1613,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             media_text_inlined: list[bool] = []
             if msg_type == MessageType.DOCUMENT and cached_urls and not caption_is_command(body):
                 body, media_text_inlined = self._inject_document_text(cached_urls, body, len(cached_urls) - len(quoted_media))
+            if data.get("mediaType") in _THIRD_PARTY_TEXT_TYPES or data.get("isForwarded"):  # a forward's file text too
+                body = inert_references(body)
             native_metadata = data.get("nativeMetadata")
             metadata: dict[str, Any] = {k: v for k, v in (
                 ("whatsapp_native_type", str(data.get("nativeType") or "").strip()),
@@ -1730,12 +1759,17 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
 
 
 def interactive_setup() -> None:
-    """Guide the user through WhatsApp setup (CLI helpers lazy-imported)."""
+    """`hermes setup` -> messaging -> WhatsApp: the same pair-first wizard as `hermes whatsapp`.
+
+    WHATSAPP_ENABLED=true is written by that wizard only after the QR scan completes a pairing. This
+    entry point used to flip the flag with no pairing at all, so the gateway then failed preflight
+    with `whatsapp_not_paired` and the user saw "I set up WhatsApp and nothing happened".
+    """
     from hermes_cli.config import get_env_value, remove_env_value, save_env_value
-    from hermes_cli.cli_output import prompt, prompt_yes_no, print_header, print_info, print_success
+    from hermes_cli.cli_output import prompt, prompt_yes_no, print_header, print_info
+    from hermes_cli.main_platform_setup import cmd_whatsapp
     print_header("WhatsApp")
-    print_info("WhatsApp uses a local Node.js bridge (WhatsApp Web client).")
-    print_info("Start the bridge separately; the gateway connects to it over HTTP.")
+    print_info("WhatsApp pairs through a local Node.js bridge (WhatsApp Web client) that the gateway starts for you.")
     if (get_env_value("WHATSAPP_ENABLED") or "").lower() in {"true", "1", "yes"}:
         print_info("WhatsApp: already enabled")
         if not prompt_yes_no("Reconfigure WhatsApp?", False):
@@ -1744,12 +1778,9 @@ def interactive_setup() -> None:
         save_env_value("WHATSAPP_ENABLED", "false")
         print_info("WhatsApp left disabled")
         return
-    save_env_value("WHATSAPP_ENABLED", "true")
-    print_success("WhatsApp enabled")
-    allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for no allowlist)")
-    if allowed_users:
-        save_env_value("WHATSAPP_ALLOWED_USERS", allowed_users.replace(" ", ""))
-        print_success("WhatsApp allowlist configured")
+    cmd_whatsapp(None)
+    if (get_env_value("WHATSAPP_ENABLED") or "").lower() != "true":
+        return  # pairing did not complete; cmd_whatsapp already said how to retry
     home_channel = prompt("Home chat ID for cron delivery (leave empty to skip)").strip()
     if home_channel:
         save_env_value("WHATSAPP_HOME_CHANNEL", home_channel)

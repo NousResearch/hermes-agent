@@ -168,6 +168,19 @@ async def test_a_flood_refused_queued_final_stays_in_the_ledger_as_failed(caplog
 
 
 @pytest.mark.asyncio
+async def test_a_reconcile_edit_that_may_show_the_whole_final_is_ledgered_not_sent_again():
+    adapter = _telegram_adapter()
+    adapter.edit_message = AsyncMock(return_value=SendResult(success=False, error="Timed out", raw_response={
+        "partial_overflow": True, "delivery_uncertain": True, "delivered_prefix": TEXT}))
+
+    await _deliver(adapter, stream_consumer=SimpleNamespace(message_id="800"))
+
+    adapter.send.assert_not_awaited()
+    rows = _rows()
+    assert len(rows) == 1 and rows[0]["state"] == "failed" and rows[0]["content"] == TEXT
+
+
+@pytest.mark.asyncio
 async def test_the_queued_final_is_sent_like_the_normal_final():
     """Reply anchor on the inbound message and a notify-worthy copy of the thread metadata."""
     adapter = _telegram_adapter()
@@ -216,6 +229,7 @@ def _chain_runner_and_ctx(followup_return):
     runner._reply_anchor_for_event = MagicMock(return_value=None)
     runner._delivery_adapter_for = MagicMock(return_value=None)
     runner._refresh_agent_cache_message_count = AsyncMock()
+    runner._is_session_run_current = MagicMock(return_value=True)  # this turn still owns the session
     topic = _source(chat_id="-1001", thread_id="7", chat_type="supergroup")
     turn_ctx = SimpleNamespace(
         source=topic, session_id="sid", session_key=TOPIC_SESSION_KEY, run_generation=1,
@@ -244,6 +258,7 @@ async def test_a_chained_queued_turn_carries_its_own_inbound_id():
     runner._reply_anchor_for_event = MagicMock(return_value=None)   # forum topic: no anchor
     runner._delivery_adapter_for = MagicMock(return_value=None)
     runner._refresh_agent_cache_message_count = AsyncMock()
+    runner._is_session_run_current = MagicMock(return_value=True)  # this turn still owns the session
     topic = _source(chat_id="-1001", thread_id="7", chat_type="supergroup")
     turn_ctx = SimpleNamespace(
         source=topic, session_id="sid", session_key=TOPIC_SESSION_KEY, run_generation=1,

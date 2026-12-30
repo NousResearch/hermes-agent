@@ -245,10 +245,6 @@ def test_curated_featured_ranks_are_stamped_from_the_curation_file(mod, tmp_path
     assert "featured" not in plugins["beta"]
 
 
-def test_missing_curation_file_features_nothing(mod, tmp_path):
-    assert mod.load_featured(tmp_path / "absent.json") == []
-
-
 def test_missing_catalog_dir_degrades_to_empty_outputs_exit_zero(mod, tmp_path):
     out_dir = tmp_path / "api"
 
@@ -323,6 +319,22 @@ def test_git_dates_added_is_first_commit_updated_is_last_and_renames_keep_added(
     by_name = {e["name"]: e for e in entries}
     assert by_name["alpha"]["addedAt"] == "2026-01-01T00:00:00Z"
     assert by_name["alpha"]["updatedAt"] == "2026-02-01T00:00:00Z"
+
+
+def test_the_client_feed_names_the_commit_it_was_built_from(mod, tmp_path):
+    catalog = tmp_path / "repo" / "plugin-catalog"
+    catalog.mkdir(parents=True)
+    _write_entry(catalog, "alpha")
+
+    def published_commit():
+        assert mod.main(catalog_dir=catalog, output_dir=tmp_path / "api") == 0
+        return json.loads((tmp_path / "api" / "plugin-catalog.json").read_text(encoding="utf-8"))["source_commit"]
+
+    assert published_commit() is None  # no git: clients fall back to the build time
+    for args in (("init", "-q", "-b", "main"), ("add", "."), ("commit", "-q", "-m", "add")):
+        _git(catalog.parent, *args, date="2026-01-01T00:00:00+00:00")
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=catalog, check=True, capture_output=True, text=True).stdout
+    assert published_commit() == head.strip()
 
 
 def test_git_dates_are_null_outside_a_repository(mod, tmp_path):

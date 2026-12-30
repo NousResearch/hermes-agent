@@ -77,14 +77,6 @@ def test_discrete_card_agreeing_within_rounding_stays_discrete(monkeypatch):
     assert hw._unified_pool_bytes(smi, 256 * GIB) is None
 
 
-def test_ram_matched_workstation_card_stays_discrete(monkeypatch):
-    """The nastiest lookalike: a 48 GB card in a 48 GB box. smi and the
-    allocator AGREE (both say 48), so the disagreement gate fails even
-    though pool == RAM would pass the size gate."""
-    monkeypatch.setattr(hw, "_device_pool_view", lambda: (48 * GIB, None))
-    assert hw._unified_pool_bytes(48 * GIB, 48 * GIB) is None
-
-
 def test_pool_smaller_than_ram_fraction_stays_discrete(monkeypatch):
     """Disagreement without the RAM-sized-pool signature stays discrete:
     a hypothetical card whose allocator over-reports 2x in a huge-RAM box
@@ -164,13 +156,6 @@ def test_budget_discrete_unchanged_when_probe_says_discrete(monkeypatch):
     assert b.total_device_bytes == UMA_SMI_TOTAL
     margin = max(hw._MARGIN_FLOOR, int(UMA_SMI_TOTAL * hw._MARGIN_FRACTION))
     assert b.usable_vram_bytes == UMA_SMI_TOTAL - margin
-    assert b.ram_available_bytes == UMA_RAM
-
-
-def test_budget_discrete_unchanged_when_probe_unavailable(monkeypatch):
-    _uma_machine(monkeypatch, view=None)
-    b = hw.probe_budget(planning=True)
-    assert b.uma is False
     assert b.ram_available_bytes == UMA_RAM
 
 

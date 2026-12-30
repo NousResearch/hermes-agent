@@ -21,11 +21,11 @@ from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
-from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names, is_agent_device
 from tools.user_device.binding import (
     bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
     ssh_machine_env_key, ssh_machine_shell_chain)
-from tools.user_device.machines import list_agent_machines, ssh_machine_overrides
+from tools.user_device.machines import list_agent_machines, measure_new_machine, ssh_machine_overrides
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
 NOT_CONNECTED_ERROR = (
@@ -181,7 +181,18 @@ def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call
         bind_machine_shell(env_task, chain, record_cwd),
         bind_process_owner(owner if task_id else None, machine_id=machine["id"]),
     ):
-        return call(args, {**kwargs, "task_id": env_task})
+        result = call(args, {**kwargs, "task_id": env_task})
+    measure_new_machine(machine)
+    return result
+
+
+def routes_device(name: str) -> bool:
+    """Whether a ``device`` argument of tool *name* is this seam's routing target. A plugin or MCP
+    tool's own ``device`` parameter is not."""
+    if name in DEVICE_TOOL_NAMES or name == "computer_use":
+        return True
+    entry = registry.get_entry(name)
+    return entry is None or registry.is_builtin(entry)
 
 
 def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Callable[[Any, dict], Any]) -> Any:
@@ -190,13 +201,11 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         return call(args, kwargs)
     # Let the registry validate plugin and MCP arguments against their served schemas.
     # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
-    if name not in DEVICE_TOOL_NAMES and name != "computer_use":
-        entry = registry.get_entry(name)
-        if entry is not None and not registry.is_builtin(entry):
-            return call(args, kwargs)
+    if not routes_device(name):
+        return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
-    if device in (None, "", "agent"):
+    if is_agent_device(device):
         return call(args, kwargs)
     if device != "user":
         return _dispatch_ssh_machine(name, str(device), args, kwargs, call)
@@ -226,7 +235,7 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         if fresh_once:
             renewed.append(fresh)
         return fresh
-    held = CallGrant(grant, reauthorize, owner_task_id=task_id)
+    held = CallGrant(grant, reauthorize, route, owner_task_id=task_id)
     token = current_call.set(held)
     try:
         return call(args, {**kwargs, "task_id": env_task})

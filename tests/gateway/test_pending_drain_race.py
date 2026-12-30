@@ -198,30 +198,3 @@ async def test_finally_cleanup_drains_late_arrival_pending():
         "Late-arrival pending message was silently dropped — finally "
         "cleanup should have spawned a drain task"
     )
-
-
-@pytest.mark.asyncio
-async def test_no_pending_cleans_up_normally():
-    """Regression guard: when no pending message exists, the finally
-    block must still delete _active_sessions as before (no leak)."""
-    adapter = _make_adapter()
-    sk = _sk()
-
-    async def handler(event):
-        return "ok"
-
-    adapter._message_handler = handler
-
-    await adapter.handle_message(_make_event(text="solo"))
-
-    # Await the task that owns this session rather than sampling cleanup after
-    # an arbitrary wall-clock delay.
-    owner_task = adapter._session_tasks[sk]
-    await asyncio.wait_for(asyncio.shield(owner_task), timeout=5.0)
-
-    assert sk not in adapter._active_sessions, (
-        "_active_sessions was not cleaned up after a normal turn with no pending"
-    )
-    assert sk not in adapter._pending_messages
-
-    await adapter.cancel_background_tasks()

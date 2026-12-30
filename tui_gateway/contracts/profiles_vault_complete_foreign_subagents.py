@@ -38,11 +38,14 @@ class CompletionItemsResult(Result):
 
 class CompletePathParams(ProfileParams):
     """``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /
-    ``session_id`` pick the directory the listing resolves against."""
+    ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its
+    ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder."""
 
     word: str | None = None
     cwd: str | None = None
     session_id: str | None = None
+    draft: bool | None = None
+    cwd_explicit: bool | None = None
 
 
 method("complete.path", params=CompletePathParams, result=CompletionItemsResult,
@@ -137,7 +140,8 @@ class ProfileWorkerSession(Result):
 
 
 class ProfileCanonicalSession(Result):
-    """The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip."""
+    """The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and
+    ``earlier_ids`` every other id the chat was stored under (absent on older gateways)."""
 
     id: str
     resolved_id: str
@@ -148,6 +152,7 @@ class ProfileCanonicalSession(Result):
     last_active: float | int = 0
     message_count: int = 0
     live_message_count: int | None = None
+    earlier_ids: list[str] = []
 
 
 class ProfileRow(Result):
@@ -160,6 +165,7 @@ class ProfileRow(Result):
     provider: str | None = None
     description: str = ""
     display_name: str = ""
+    display_name_from_machine: bool = False
     skill_count: int = 0
     previous_names: list[str] = Field(default_factory=list)
     last_session: ProfileSessionPreview | None = None
@@ -271,6 +277,8 @@ class ProfilesDescribeResult(Result):
     skills: list[CapabilityEntry] = Field(default_factory=list)
     toolsets: list[ToolsetEntry] = Field(default_factory=list)
     toolsets_pinned: bool = False
+    # Whether profiles.configure takes ``offered_toolsets`` (params forbid unknown keys on older gateways).
+    takes_offered_toolsets: bool = False
     mcp_servers: list[McpServerEntry] = Field(default_factory=list)
 
 
@@ -291,6 +299,8 @@ class ProfilesConfigureParams(ProfileParams):
     confirm_expensive_model: bool | str | None = None
     disabled_skills: list[str] | None = None
     enabled_toolsets: list[str] | None = None
+    # The toolset rows the editor displayed: an unchecked one is an opt-out, an unseen plugin is not.
+    offered_toolsets: list[str] | None = None
     enabled_mcp_servers: list[str] | None = None
 
 
@@ -706,6 +716,7 @@ class SubagentSnapshot(Result):
     depth: int | None = None
     goal: str | None = None
     delegation_id: str | None = None
+    task_index: int | None = None
     model: str | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None
@@ -728,11 +739,22 @@ class FailedDelegation(Result):
     completed_at: float | None = None
 
 
+class DelegationOutcome(Result):
+    """``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation."""
+
+    delegation_id: str
+    task_index: int
+    status: str
+
+
 class SubagentListResult(Result):
-    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first."""
+    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first.
+    ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card
+    settles after a process reload; absent from older backends."""
 
     subagents: list[SubagentSnapshot] = Field(default_factory=list)
     delegations: list[FailedDelegation] = Field(default_factory=list)
+    outcomes: list[DelegationOutcome] = Field(default_factory=list)
 
 
 method("subagent.list", params=SessionParams, result=SubagentListResult,
@@ -745,7 +767,7 @@ class SubagentRosterTask(Result):
     subagent_id: str
     goal: str
     status: SubagentStatus
-    started_at: float
+    started_at: float | None
 
 
 class SubagentRosterEntry(Result):

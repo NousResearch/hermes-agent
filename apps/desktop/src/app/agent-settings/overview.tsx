@@ -47,6 +47,7 @@ import { PageHero } from '../redesign/page-hero'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
 import { CRON_ROUTE, PROFILES_ROUTE, SETTINGS_ROUTE } from '../routes'
+import { useMarkedRoutines } from '../routines/routine-dismissal'
 import { routineIssue } from '../routines/routine-model'
 import { selectRoutine } from '../routines/routines-store'
 import { getNested, toolsetDisplayLabel } from '../settings/helpers'
@@ -98,6 +99,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const connectors = useConnectorsCount(owner, true, true)
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
+  const routines = useMarkedRoutines(jobs.data, owner)
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
 
   const configValue = (path: string) => {
@@ -118,7 +120,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const attention = attentionRows({
     configReady: Boolean(config.data),
     disconnected: c.disconnected,
-    jobs: jobs.data,
+    jobs: routines,
     messaging: messaging.data,
     model: configValue('model.default') || configValue('model'),
     onFixProviders: () => navigate(agentPageHref(owner, { kind: 'legacy', section: 'providers' })),
@@ -134,7 +136,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const connectedPlatforms = (messaging.data?.platforms ?? [])
     .filter(platform => platform.configured && platform.enabled && platformStatusTone(platform) !== 'bad')
     .map(platform => platform.name)
-  const failing = (jobs.data ?? []).filter(job => routineIssue(job) !== null)
+  const failing = (routines ?? []).filter(job => routineIssue(job) !== null)
   const tokenUsage = usage[owner.profile]?.tokens
 
   const open = (choice: AgentChoiceSheet) =>
@@ -535,7 +537,7 @@ function ThisComputerRow({ owner }: { owner: AgentRouteOwner }) {
   return device ? (
     <OverviewRow
       control={<UserDeviceSwitch device={device} label={copy.section} />}
-      description={copy.overviewDescription}
+      description={device.notAsked ? copy.notAsked : device.describe(copy.overviewDescription)}
       title={copy.section}
     />
   ) : null

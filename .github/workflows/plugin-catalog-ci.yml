@@ -1,19 +1,26 @@
 name: Plugin Catalog CI
 
-# Admission gate for plugin-catalog entries. Fires ONLY on PRs touching
-# plugin-catalog/** so it can never go red on unrelated PRs.
+# Admission gate for plugin-catalog entries. ci.yaml calls it when a PR touches
+# plugin-catalog/** (the classifier's `plugin_catalog` lane) and requires the
+# result, so a red check here blocks the merge.
 #
 # Two gates:
 #   structural            — cheap schema check, no hermes install needed
 #   pinned-source-validate — supply-chain gate: the pinned sha MUST be
 #                            reachable in the entry's repo, and the plugin
 #                            at that exact commit must pass
-#                            `hermes plugins validate`.
+#                            `hermes plugins validate`. Pull requests only: it
+#                            reads the changed entries from the PR merge commit.
+#
+# No concurrency group: ci.yaml's own group cancels it along with the run.
 
 on:
-  pull_request:
-    paths:
-      - "plugin-catalog/**"
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to test. Empty keeps the triggering commit.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -25,6 +32,7 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
+          ref: ${{ inputs.commit }}
           persist-credentials: false # this job is read-only
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -44,11 +52,13 @@ jobs:
           python3 scripts/validate_plugin_catalog.py plugin-catalog/
 
   pinned-source-validate:
+    if: github.event_name == 'pull_request'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
+          ref: ${{ inputs.commit }}
           # Full commit graph + tags, blobs on demand: the diff below needs the
           # merge commit's first parent, and Hermes resolves its own version
           # from the release tags merged into HEAD. A shallow checkout reports
@@ -77,7 +87,8 @@ jobs:
           # A hostile repo URL must never block the job on a credential prompt.
           GIT_TERMINAL_PROMPT: "0"
           # `gh attestation verify` (README rule 17) reads the attestation from
-          # GitHub and needs a token. Read-only default token; the step runs
-          # pinned-repo code, so nothing broader is exposed here.
+          # GitHub. The gate drops this read-only token from the environment
+          # of `hermes plugins validate`, which runs pinned-repo code.
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py"
+        # 1-week grace period until a Hermes release ships hermes_sdk; flip to --require-sdk-for-added to enforce.
+        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/catalog_validate_pinned_entries.py" --warn-sdk-for-added

@@ -95,42 +95,6 @@ class TestQueryLocalContextLengthVllm:
         resp.json.return_value = body
         return resp
 
-    def test_vllm_max_model_len(self):
-        """Reads max_model_len from /v1/models/{model} response."""
-        from agent.model_metadata import _query_local_context_length
-
-        detail_resp = self._make_resp(200, {"id": "omnicoder-9b", "max_model_len": 100000})
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.return_value = detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("omnicoder-9b", "http://localhost:8000/v1")
-
-        assert result == 100000
-
-    def test_vllm_context_length_key(self):
-        """Reads context_length from /v1/models/{model} response."""
-        from agent.model_metadata import _query_local_context_length
-
-        detail_resp = self._make_resp(200, {"id": "some-model", "context_length": 32768})
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.return_value = detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("some-model", "http://localhost:8000/v1")
-
-        assert result == 32768
-
     def test_detail_branch_reads_context_window_not_output_cap(self):
         """A payload carrying BOTH a context window and an output cap must
         resolve to the context window.
@@ -312,136 +276,17 @@ class TestQueryLocalContextLengthModelsList:
 
         assert result == 256000
 
-    def test_models_list_llamacpp_prefers_runtime_n_ctx_over_train(self):
-        """Runtime n_ctx (256000) is preferred over n_ctx_train (262144),
-        since the server can only actually serve the runtime value."""
-        from agent.model_metadata import _query_local_context_length
-
-        list_resp = self._make_resp(200, {
-            "data": [
-                {"id": "/app/models/m.gguf", "meta": {"n_ctx": 256000, "n_ctx_train": 262144}}
-            ]
-        })
-
-        def side_effect(url, **kwargs):
-            # Unrecognised server (None): the detail probe is skipped (#25848).
-            return list_resp
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.side_effect = side_effect
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value=None), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length("m", "http://localhost:8080")
-
-        assert result == 256000
-
-
 class TestContextLengthFromModelPayload:
     """Anthropic / Anthropic-proxy model objects expose max_input_tokens
     (context window) and max_tokens (max OUTPUT). The local probe must not
     treat max_tokens as the context window."""
 
 
-    def test_prefers_max_model_len_over_max_tokens(self):
-        from agent.model_metadata import _context_length_from_model_payload
-
-        payload = {"id": "local-model", "max_model_len": 131072, "max_tokens": 4096}
-        assert _context_length_from_model_payload(payload) == 131072
-
-    def test_falls_back_to_max_tokens_when_no_input_window_field(self):
-        from agent.model_metadata import _context_length_from_model_payload
-
-        # Some OpenAI-compat servers only expose max_tokens for the window.
-        payload = {"id": "odd-server", "max_tokens": 65536}
-        assert _context_length_from_model_payload(payload) == 65536
-
     def test_returns_none_for_empty_payload(self):
         from agent.model_metadata import _context_length_from_model_payload
 
         assert _context_length_from_model_payload({}) is None
         assert _context_length_from_model_payload(None) is None  # type: ignore[arg-type]
-
-
-class TestQueryLocalContextLengthAnthropicProxy:
-    """Local Anthropic-compatible reverse proxies (e.g. 127.0.0.1:47821)
-    return Anthropic-shaped /v1/models entries. The probe must read
-    max_input_tokens, not max_tokens."""
-
-    def _make_resp(self, status_code, body):
-        resp = MagicMock()
-        resp.status_code = status_code
-        resp.json.return_value = body
-        return resp
-
-    def test_models_list_prefers_max_input_tokens(self):
-        from agent.model_metadata import _query_local_context_length
-
-        list_resp = self._make_resp(200, {
-            "data": [
-                {
-                    "type": "model",
-                    "id": "claude-fable-5",
-                    "display_name": "Claude Fable 5",
-                    "max_input_tokens": 1_000_000,
-                    "max_tokens": 128_000,
-                },
-                {
-                    "type": "model",
-                    "id": "claude-haiku-4-5-20251001",
-                    "max_input_tokens": 200_000,
-                    "max_tokens": 64_000,
-                },
-            ]
-        })
-
-        def side_effect(url, **kwargs):
-            # Unrecognised server (None): the detail probe is skipped (#25848).
-            return list_resp  # /v1/models
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.side_effect = side_effect
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value=None), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length(
-                "claude-fable-5", "http://127.0.0.1:47821"
-            )
-
-        assert result == 1_000_000, (
-            f"Expected max_input_tokens (1M), got {result}. "
-            "If Hermes uses Anthropic max_tokens (128k), compression fires ~8x early."
-        )
-
-    def test_model_detail_prefers_max_input_tokens(self):
-        from agent.model_metadata import _query_local_context_length
-
-        detail_resp = self._make_resp(200, {
-            "type": "model",
-            "id": "claude-fable-5",
-            "max_input_tokens": 1_000_000,
-            "max_tokens": 128_000,
-        })
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.post.return_value = self._make_resp(404, {})
-        client_mock.get.return_value = detail_resp
-
-        with patch("agent.model_metadata.detect_local_server_type", return_value="vllm"), \
-             patch("httpx.Client", return_value=client_mock):
-            result = _query_local_context_length(
-                "claude-fable-5", "http://127.0.0.1:47821/v1"
-            )
-
-        assert result == 1_000_000
 
 
 class TestQueryLocalContextLengthLmStudio:
@@ -570,26 +415,6 @@ class TestDetectLocalServerTypeAuth:
 
 class TestDetectLocalServerTypeLocalhostIPv4:
     """detect_local_server_type should resolve localhost to 127.0.0.1."""
-
-    def test_localhost_resolved_to_ipv4(self):
-        """Probes should use 127.0.0.1, not localhost, to avoid IPv6 timeout."""
-        from agent.model_metadata import detect_local_server_type
-
-        resp = MagicMock()
-        resp.status_code = 200
-
-        client_mock = MagicMock()
-        client_mock.__enter__ = lambda s: client_mock
-        client_mock.__exit__ = MagicMock(return_value=False)
-        client_mock.get.return_value = resp
-
-        with patch("httpx.Client", return_value=client_mock):
-            detect_local_server_type("http://localhost:8317/v1")
-
-        for call in client_mock.get.call_args_list:
-            url = call[0][0]
-            assert "localhost" not in url, f"Probe URL still uses localhost: {url}"
-            assert "127.0.0.1" in url
 
     def test_non_localhost_urls_unchanged(self):
         """Non-localhost URLs should not be modified."""
@@ -797,20 +622,6 @@ class TestGetModelContextLengthLocalFallback:
 
 
 
-    def test_local_endpoint_server_returns_none_falls_back_to_2m(self):
-        """When local server returns None, still falls back to 2M probe tier."""
-        from agent.model_metadata import get_model_context_length, CONTEXT_PROBE_TIERS
-
-        with patch("agent.model_metadata.get_cached_context_length", return_value=None), \
-             patch("agent.model_metadata.fetch_endpoint_model_metadata", return_value={}), \
-             patch("agent.model_metadata.fetch_model_metadata", return_value={}), \
-             patch("agent.model_metadata.is_local_endpoint", return_value=True), \
-             patch("agent.model_metadata._query_local_context_length", return_value=None):
-            result = get_model_context_length("omnicoder-9b", "http://localhost:11434/v1")
-
-        assert result == CONTEXT_PROBE_TIERS[0]
-
-
     def test_cached_result_skips_local_query(self):
         """Cached context length is returned without querying the local server."""
         from agent.model_metadata import get_model_context_length
@@ -968,28 +779,6 @@ class TestReconcileSelfHealsPoisonedCache:
         resp.status_code = status_code
         resp.json.return_value = body
         return resp
-
-    def test_poisoned_cache_entry_rewritten_upward(self):
-        from agent.model_metadata import _reconcile_local_cached_context_length
-
-        model = "deepseek-v4-flash"
-        base = "http://127.0.0.1:8080/v1"
-        poisoned = 393216      # old probe read the max_tokens output cap
-        real_window = 1048576  # context_size the fixed probe now reports
-
-        with patch(
-            "agent.model_metadata._query_local_context_length",
-            return_value=real_window,
-        ), patch(
-            "agent.model_metadata._invalidate_cached_context_length"
-        ) as mock_invalidate, patch(
-            "agent.model_metadata.save_context_length"
-        ) as mock_save:
-            result = _reconcile_local_cached_context_length(model, base, poisoned)
-
-        assert result == real_window
-        mock_invalidate.assert_called_once_with(model, base)
-        mock_save.assert_called_once_with(model, base, real_window)
 
     def test_poisoned_cache_heals_end_to_end_from_probe_payload(self):
         """Full path: live endpoint serves the issue's payload

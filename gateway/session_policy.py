@@ -25,14 +25,18 @@ FOLLOW_SECTIONS = (*FOLLOW_MODEL_SECTIONS, 'platform_toolsets')
 # A Bot Chat an earlier build committed frozen follows its profile once a client opens it (``follow_bot_chat``).
 # The marker sits in the policy's own config, so no other receipt changes shape (an older owner restores
 # them all, and reads this chat as frozen), and the creation request, the exact-retry identity, stays as sent.
-# A chat created on the welcome trial's model carries it too (``stage_local_session``), so a provider the user
-# connects later replaces that model.
+# A chat created on the welcome trial's model carries it too (``stage_local_session``) until it leaves the trial:
+# a ``/model`` pick, or its first turn once the profile names a default, takes the mark off (``leave_trial_policy``).
 FOLLOW_ADOPTED = 'follow_adopted'
 # A Desktop chat its creator's connection declared local (``process_identity.local_desktop_client``): its
 # turns run as work for the local Desktop (``local_desktop_turn``). Owner-set in the policy's own config, so
 # an exact create retry from a socket whose declaration has not landed carries the same creation request,
 # and ``launch_request`` never echoes it.
 LOCAL_DESKTOP_CHAT = 'desktop_local'
+# The launch named an endpoint without a provider, and it is not the profile's own (``typed_url_route``): ``KEYLESS``
+# when no saved key belongs there, else ``True``. Owner-set like the marks above.
+TYPED_ENDPOINT = 'typed_endpoint'
+KEYLESS = 'keyless'
 # A launch field's state as a committed session edit left it, in the policy's own config: ``True`` the
 # session chose it (``/reasoning <level>``, a model pick carrying one), ``False`` a reset gave it back to
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
@@ -108,11 +112,16 @@ SELECTION_KEYS = ('default', 'provider', 'base_url', 'api_mode', 'selection_prof
                   'api_key_env')
 BYPASS_FIELDS = ('safe_mode', 'ignore_user_config')
 _ACTIVE_POLICY: ContextVar = ContextVar('local_session_policy', default=None)
+_ROUTE_POLICY: ContextVar = ContextVar('local_session_route_policy', default=None)
 _TURN_PROFILE: ContextVar = ContextVar('follow_profile_read', default=None)  # (policy, live) for a turn
 # Creation label -> agent surface. ``tool`` (third-party integrations, ``hermes chat --source tool``) and
 # ``oneshot`` (finite ``chat -q`` / ``-z`` runs) run as the CLI but keep their own stored label, so human
 # pickers hide them (INTERNAL_LISTING_SOURCES).
 SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'acp': 'acp', 'tool': 'cli', 'oneshot': 'cli'}
+# Other names wire clients send on ``session.create`` for the ``gui`` surface: ``desktop`` is its platform
+# name (SURFACE_GROUPS) and ``webui`` the dashboard chat's label that shipped mobile clients send (#143653).
+# Both are created as ``gui``, so they grant nothing ``gui`` does not; any other label is still refused.
+CREATE_SOURCE_ALIASES = {'desktop': 'gui', 'webui': 'gui'}
 # ``tool`` and ``oneshot`` stay stored under their own labels so pickers can hide them.
 # Creation labels of the owner's own chats: the only LOCAL routes that carry OpenAI Daybreak (agent.daybreak),
 # the approved account's own access (no third-party or downstream use). Not ``tool`` (third-party
@@ -271,8 +280,9 @@ class LocalSessionPolicy:
     def follows_profile(self):
         # Read ~8-10 times a turn on the event loop, and a frozen policy's config is a whole profile:
         # parse once per (immutable) policy; ``replace()`` builds a fresh instance with its own cache.
-        return (json.loads(self.request_json).get('follow_profile_config') is True
-                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
+        # Explicit config bypass wins even for a restored RPC request that also asked to follow.
+        return not self.ignore_user_config and (json.loads(self.request_json).get('follow_profile_config') is True
+                                                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
     @cached_property
     def follows_mcp(self):
@@ -467,9 +477,27 @@ def present_sections(config):
     return config
 
 
-def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
-                 client_local=False):
+def create_workspace(params):
+    """``(cwd, named)``: the folder a ``session.create`` with these params works in, and whether the client
+    named it. Profile scope required. An unsent chat's ``complete.path`` lists this same folder."""
     from agent.runtime_cwd import resolve_agent_cwd
+    from hermes_constants import get_hermes_home
+    cwd_named = 'cwd' in params
+    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if params.get('cwd_explicit') is False and cwd_named:
+        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
+            _refuse('cwd', 'must be an absolute path to an existing directory')
+        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
+            cwd = profile_cwd
+        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+            cwd, cwd_named = str(resolve_agent_cwd()), False
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+        _refuse('cwd', 'must be an absolute path to an existing directory')
+    return cwd, cwd_named
+
+
+def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
+                 client_local=False, inferred_provider=None):
     from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
     from hermes_constants import get_hermes_home
 
@@ -491,17 +519,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     model = params.get('model')
     if 'model' in params and (not isinstance(model, str) or not model.strip()):
         _refuse('model', 'must be a non-empty string')
-    cwd_named = 'cwd' in params
-    cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
-    if params.get('cwd_explicit') is False and cwd_named:
-        if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
-            _refuse('cwd', 'must be an absolute path to an existing directory')
-        if (profile_cwd := _profile_workspace_cwd(get_hermes_home())) is not None:
-            cwd = profile_cwd
-        elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-            cwd, cwd_named = str(resolve_agent_cwd()), False
-    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-        _refuse('cwd', 'must be an absolute path to an existing directory')
+    cwd, cwd_named = create_workspace(params)
     row_cwd = params.get('row_cwd')
     if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
         _refuse('row_cwd', 'must be an absolute path when set')
@@ -523,7 +541,9 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         # launch route folds in: it holds while the profile still targets this, and a later profile edit
         # supersedes it. Without it the first turn's followed route replaces the pick.
         config.setdefault('model', {})['selection_profile'] = list(profile_target(config))
-    _apply_launch_overrides(params, config)
+    # Freeze an inferred provider only in the route. Exact retries compare the original request,
+    # even when the catalog has since warmed, changed, or lost the match entirely.
+    _apply_launch_overrides(dict(params, provider=inferred_provider) if inferred_provider else params, config)
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.
@@ -668,6 +688,23 @@ def _drop_replaced_route_pins(params, config):
             config.setdefault('model', {}).pop(stale, None)
 
 
+class _ReasoningRefusal(AuthorityRefusal):
+    model_reasoning_effort: str | None = None
+
+
+def _reasoning_refusal(detail, model, config):
+    """Offer only the destination model's own choice, never a global effort that may clamp up."""
+    from hermes_constants import VALID_REASONING_EFFORTS, resolve_per_model_reasoning_effort
+
+    exc = _ReasoningRefusal('invalid_params', field='reasoning', detail=detail)
+    agent = config.get('agent') if isinstance(config.get('agent'), dict) else {}
+    override = resolve_per_model_reasoning_effort(model, agent.get('reasoning_overrides')) or {}
+    effort = 'none' if override.get('enabled') is False else override.get('effort')
+    if effort == 'none' or (effort in VALID_REASONING_EFFORTS and effort != 'persistent'):
+        exc.model_reasoning_effort = effort
+    return exc
+
+
 def _apply_launch_overrides(params, config):
     """Validate the explicit model/agent launch overrides and fold them into *config*."""
     from urllib.parse import urlsplit
@@ -681,7 +718,10 @@ def _apply_launch_overrides(params, config):
             if not isinstance(value, str) or not value.strip():
                 _refuse(key, 'must be a non-empty string')
             if key == 'base_url':
-                url = urlsplit(value)
+                try:
+                    url = urlsplit(value)
+                except ValueError:  # an unclosed ``[``
+                    url = urlsplit('')
                 if (url.scheme not in {'http', 'https'} or not url.hostname
                         or url.username or url.password or url.query or url.fragment):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
@@ -726,11 +766,11 @@ def _apply_launch_overrides(params, config):
             _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
         from hermes_cli.reasoning_persistent import persistent_rejection
         block = config.get('model') if isinstance(config.get('model'), dict) else {}
-        refusal = persistent_rejection(params['reasoning'], block.get('provider'),
-                                       params.get('model') or block.get('default') or block.get('model'),
+        model = params.get('model') or block.get('default') or block.get('model')
+        refusal = persistent_rejection(params['reasoning'], block.get('provider'), model,
                                        block.get('base_url'), block.get('api_mode'))
         if refusal is not None:  # the launch's resolved route, not just the vocabulary
-            _refuse('reasoning', refusal)
+            raise _reasoning_refusal(refusal, model, config)
         pin_reasoning_effort(config, params['reasoning'])
 
 
@@ -762,6 +802,12 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
         if 'desktop_ui' in explicit and source != 'gui':
             _refuse('toolsets', f'desktop_ui is only available on the Desktop, not on {source}')
         config.setdefault('platform_toolsets', {})['acp' if source == 'acp' else 'cli'] = explicit
+        if not explicit:
+            # An explicit pick of NO toolsets is exactly that: a script's sandbox guard must not
+            # inherit the coding posture, the platform-native toolsets, the plugin toolsets or the
+            # globally enabled MCP servers. Falling through to the platform resolver would add
+            # key-gated toolsets (`x_search` with an xAI key) to it.
+            return set()
     posture = None
     if explicit is None and coding_posture:
         from agent.coding_context import focus_toolsets
@@ -783,14 +829,7 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
             _refuse('toolsets', f"not available on this surface: {', '.join(sorted(requested - effective))}")
     if explicit is None and source in {'tui', 'gui'}:
         # Same surface toolsets as the native TUI factory, without its env inference.
-        # The fold-in lands after _get_platform_tools subtracted agent.disabled_toolsets, so
-        # subtract again or `disabled_toolsets: [project]` is a no-op here (#54433).
-        # desktop_ui is the client's own control surface, not a model toolset.
-        from agent.skill_utils import parse_config_string_list
-        from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-        disabled = set(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')))
-        surface = set(CLIENT_SURFACE_TOOLSETS) if source == 'gui' else {'project'}
-        enabled |= surface - (disabled - {'desktop_ui'})
+        enabled |= client_surface_toolsets(config, desktop=source == 'gui')
     if safe_mode:
         # Plugin toolsets are user customizations; the safe worker never imports them.
         from tools.toolsets import _get_plugin_toolset_keys
@@ -1285,13 +1324,43 @@ def _valid_client_env(value, kind: type = str):
         kind is str or all(isinstance(item, str) for item in v)) for k, v in env.items())
 
 
+def client_surface_toolsets(config, *, desktop):
+    """The toolsets the CLIENT answering a session brings: the Desktop's, else a terminal's.
+
+    The fold-in lands after ``_get_platform_tools`` subtracted ``agent.disabled_toolsets``, so they are
+    subtracted again here or ``disabled_toolsets: [project]`` is a no-op (#54433). ``desktop_ui`` is the
+    client's own control surface, not a model toolset."""
+    from agent.skill_utils import parse_config_string_list
+    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
+    disabled = set(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')))
+    return (set(CLIENT_SURFACE_TOOLSETS) if desktop else {'project'}) - (disabled - {'desktop_ui'})
+
+
+def turn_surface_toolsets(toolsets, policy, config):
+    """*toolsets*, plus the Desktop's own when the Desktop app answers this turn of a terminal chat (#174473).
+
+    A chat keeps the source it was created with, so the creation fold in ``_resolve_toolsets`` never sees
+    the app that continues it. Add only: no surface takes a tool away, and the saved tool pin keeps the
+    request prefix as it was (``agent/tool_snapshot.py``). An explicit toolset pick stays as picked."""
+    from gateway.session_context import desktop_answers_turn
+    if (policy.source not in {'cli', 'tui', 'oneshot', 'tool'} or not desktop_answers_turn()
+            or 'toolsets' in json.loads(policy.request_json)):
+        return toolsets
+    return sorted({*toolsets, *client_surface_toolsets(config, desktop=True)})
+
+
 def policy_turn_toolsets(authority, policy, config, session_id):
-    """A local turn's toolsets: the policy's current set, plus ``onboarding`` for an onboarding chat
+    """A local turn's toolsets: the policy's current set, plus the Desktop's when it answers this turn
+    (``turn_surface_toolsets``) and ``onboarding`` for an onboarding chat
     (``agent.onboarding_session.onboarding_chat_toolsets``)."""
     from agent.onboarding_session import onboarding_chat_toolsets
     from gateway.session_persistence import authority_persistence
-    store = authority_persistence(authority) if authority is not None else None
-    return onboarding_chat_toolsets(list(policy.current_toolsets(config)), store, session_id, persistence=store)
+    toolsets = list(policy.current_toolsets(config))
+    if authority is None:  # a managed worker: the Desktop's window bridges live in the gateway process
+        return onboarding_chat_toolsets(toolsets, None, session_id, persistence=None)
+    store = authority_persistence(authority)
+    return onboarding_chat_toolsets(turn_surface_toolsets(toolsets, policy, config), store, session_id,
+                                    persistence=store)
 
 
 def local_desktop_turn(runner, source, scope):
@@ -1320,7 +1389,7 @@ def _serving_local_desktop_within(scope):
 def policy_for_source(runner, source):
     from gateway.session_local import LocalSessionAdapter
     from gateway.config import Platform
-    if source is None or source.platform != Platform.LOCAL:  # None: a history mount, which runs nothing
+    if getattr(source, 'platform', None) != Platform.LOCAL:  # None: a history mount, which runs nothing
         return None
     adapter = runner._adapter_for_source(source)
     if isinstance(adapter, LocalSessionAdapter) and adapter.authorize_source(source):
@@ -1553,3 +1622,42 @@ def active_policy():
     """The frozen launch policy of the turn executing in this context, or ``None`` (standalone
     serve / messaging turns). Consumers read it instead of re-deriving from live config."""
     return _ACTIVE_POLICY.get()
+
+
+def typed_base_url(request: dict) -> str:
+    """The ``base_url`` the client of a creation *request* typed; ``''`` for none or one an alias filled in."""
+    return '' if 'base_url' in request.get('route_derived', ()) else request.get('base_url') or ''
+
+
+def pinned_by_launch(base_url) -> bool:
+    """Whether this turn's session was launched on exactly *base_url*: a ``.env`` address never replaces it."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    policy = active_policy()
+    typed = typed_base_url(json.loads(policy.request_json)) if policy is not None else ''
+    return bool(typed) and normalize_route_base_url(typed) == normalize_route_base_url(base_url)
+
+
+@contextmanager
+def route_scope(policy):
+    """Bind the session whose route is used outside its turn (a one-shot, the goal judge, a slash command), so what
+    its launch decided about the typed endpoint holds there too."""
+    token = _ROUTE_POLICY.set(policy)
+    try:
+        yield
+    finally:
+        _ROUTE_POLICY.reset(token)
+
+
+def typed_launch_url() -> str:
+    """The endpoint the session running here was launched on without naming a provider, else ``''``."""
+    policy = active_policy() or _ROUTE_POLICY.get()
+    if policy is None or not json.loads(policy.config_json).get(TYPED_ENDPOINT):
+        return ''
+    return json.loads(policy.request_json).get('base_url') or ''
+
+
+def on_typed_endpoint(base_url) -> bool:
+    """Whether *base_url* is on that endpoint's host: the headers saved in the profile's ``model:`` block, like
+    its key, are not for it."""
+    from utils import same_base_url_origin
+    return same_base_url_origin(typed_launch_url(), str(base_url or ''))

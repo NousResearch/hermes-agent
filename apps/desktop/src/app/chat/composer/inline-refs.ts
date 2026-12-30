@@ -77,7 +77,7 @@ export function droppedFileInlineRef(candidate: DroppedFile, cwd: string | null 
 
   const kind = candidate.isDirectory ? 'folder' : 'file'
 
-  return `@${kind}:${formatRefValue(rel)}`
+  return `@${kind}:${formatRefValue(rel, kind)}`
 }
 
 /** Resolve a batch of drops to their inline `@file:`/`@line:`/`@folder:` refs,

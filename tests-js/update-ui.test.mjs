@@ -239,18 +239,6 @@ test.each([true, false])('openAbout uses an already-open Portal menu instead of 
   expect(f.getUrl()).toContain('#/settings?tab=about')
 })
 
-test('openAbout still confirms Classic direct #/settings navigation when confirmSettings=true', async () => {
-  const f = fixture()
-  f.document.body.innerHTML = ''
-  f.addButton('Open settings', () => {
-    f.setUrl('file:///app/index.html#/settings')
-    f.addButton('About', () => {}, { role: 'tab' })
-  })
-  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
-  expect(f.clicks).toEqual(['Open settings', 'About'])
-  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
-})
-
 test('checks the live Desktop bridge against the staged target before opening About', async () => {
   const sha = 'a'.repeat(40)
   const f = fixture({ statusOverride: { supported: true, branch: 'main', currentSha: 'b'.repeat(40), targetSha: sha, behind: 1, dirty: false } })

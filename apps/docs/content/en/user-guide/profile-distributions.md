@@ -413,7 +413,7 @@ What happens:
 
 1. Re-clones the repo from the recorded source URL.
 2. Replaces distribution-owned files (SOUL, mcp.json) and shipped skills, then merges `cron/jobs.json` by job id. Your own jobs stay, shipped job definitions refresh without changing your paused/enabled choice, and newly shipped jobs arrive paused.
-3. **Preserves** your `config.yaml` — you may have tuned the model, temperature, or other settings. Pass `--force-config` to overwrite.
+3. **Preserves** your `config.yaml` unless you pass `--force-config`. Even a normal update checks your existing config and the one in the release before copying files. If either is unreadable or invalid, correct the local file or get a corrected release and retry. `update --force-config` and `install --force` also keep your approvals when replacing an existing config.
 4. **Never touches** user data: memories, sessions, auth, `.env`, logs, state.
 
 No re-downloading the whole archive. No stomping your local changes to config. No deleting your conversation history.
@@ -696,8 +696,10 @@ Always excluded, both agent types: `auth.json`, `.env` and the other credential 
 
 **A named agent** (`~/.hermes/profiles/<name>`) copies the whole directory minus those credential stores, `home/` (the `HOME` of Hermes' tool subprocesses, where `git`, `ssh`, `gh`, `npm` and skill CLIs keep their credentials), and the recovery copies Hermes keeps of them (`backups/`, `state-snapshots/`, any `auth.json.*` or `.env.bak*`, and the `config.yaml.bak-<timestamp>` copies `hermes update` writes). A copy you name yourself, such as `config.yaml.bak-my-note`, is exported, with its secrets redacted like `config.yaml`'s. That's broader — if the agent has `state.db`, logs, or caches, they go in the archive too, and the file gets big.
 
+What remains is scrubbed before it is packed. Secret-shaped strings in text files are masked, whatever the file is called when it is under 1 MB (a `.env.old`, a key file). In `config.yaml` (and a copy of it you named yourself) every value under a credential key, such as `api_key`, `password_hash`, `secret` or an `Authorization` header, becomes `'***'`, also inside a list. References (`${VAR}`, `op://…`), the path of a credential file and settings grouped with a credential (`enabled`, `endpoint`) are kept. Set the masked keys again after an import. A link to a file without a common text suffix is packed as a link, not as a copy.
+
 :::caution[Read your archive before you send it]
-An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credentials are filtered by filename; content is not.
+An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credential stores are left out by filename and secret-shaped strings are masked; anything else you wrote is not screened.
 
 Before sharing with someone else, list what's inside:
 
@@ -737,7 +739,7 @@ Agent distributions are unsigned by default. You're trusting:
 - **The git host** (GitHub / GitLab / wherever) to serve the bytes the author pushed.
 - **The author** to not ship a malicious SOUL, skills, or cron jobs.
 
-Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
+Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. A fresh install drops the author’s shell-hook approvals, plugin capability grants and saved `command_allowlist` entries. To review and grant a user plugin’s declared capabilities, run `hermes -p <name> plugins enable <plugin>` interactively. Updates keep your approvals, even with `--force-config`. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
 
 Rough analogy: installing a distribution is like installing a browser extension or a VS Code extension. Low friction, high power, trust the source. For internal company distributions, use a private repo and your normal git auth — nothing new to configure.
 

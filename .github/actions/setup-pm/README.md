@@ -60,6 +60,8 @@ exact hits are not saved again. Only dependency-carrying callers
 dependency operation, so letting it save would freeze an empty cache under
 the production key, where an immutable exact hit blocks real saves forever.
 PM re-verifies restored tools before use.
+The Windows ARM64 OpenSSL cache that `setup-windows-build-deps` keeps follows
+`save-python-cache`, so a pull request restores it and never saves.
 Dependency caches never contain `node_modules` or virtual environments.
 Keep an installed-tree cache in the caller if that job needs one.
 

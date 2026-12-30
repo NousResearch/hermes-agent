@@ -126,13 +126,19 @@ def _message_contents(payload: dict[str, Any]):
             yield from item.get("content", []) or []
 
 
-def _extract_response_text(payload: dict[str, Any]) -> str:
-    output_text = str(payload.get("output_text") or "").strip()
-    if output_text:
-        return output_text
-    contents = (c for c in _message_contents(payload) if c.get("type") in {"output_text", "text"})
+def _message_text(messages: list[dict[str, Any]]) -> str:
+    contents = (c for m in messages for c in m.get("content", []) or [] if c.get("type") in {"output_text", "text"})
     parts = (str(c.get("text") or "").strip() for c in contents)
     return "\n\n".join(p for p in parts if p).strip()
+
+
+def _extract_response_text(payload: dict[str, Any]) -> str:
+    """The answer without xAI's ``phase: "commentary"`` narration ("I'll search X for that."), which otherwise
+    prefixes it. Message items come first: the aggregate ``output_text`` some relays add glues the narration in
+    too. Narration is still returned when the reply holds no other text, so an answer is never dropped."""
+    messages = [i for i in payload.get("output", []) or [] if isinstance(i, dict) and i.get("type") == "message"]
+    return (_message_text([m for m in messages if m.get("phase") != "commentary"])
+            or str(payload.get("output_text") or "").strip() or _message_text(messages))
 
 
 def _extract_inline_citations(payload: dict[str, Any]) -> list[dict[str, Any]]:

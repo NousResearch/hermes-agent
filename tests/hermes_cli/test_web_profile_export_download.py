@@ -255,6 +255,26 @@ def test_export_download_preserves_posix_colon_filename_round_trip(env, tmp_path
     assert (imported_dir / "notes" / "Q: planning.md").read_text(encoding="utf-8") == "Quarter notes\n"
 
 
+def test_an_old_archive_imports_its_keys_but_no_sign_ins(env, tmp_path):
+    """Exports up to v2026.8.31 hold ``mcp-tokens/``, the first ones ``auth.json`` and ``.env`` too."""
+    source = tmp_path / "old" / "elder"
+    kept = ("SOUL.md", ".env", "skills/notes/SKILL.md")
+    grants = ("auth.json", "auth.json.bak", ".anthropic_oauth.json", "mcp-tokens/linear.json")
+    for rel in (*kept, *grants):
+        (source / rel).parent.mkdir(parents=True, exist_ok=True)
+        (source / rel).write_text("OPENAI_API_KEY=own-key\n", encoding="utf-8")
+    archive = tmp_path / "elder.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname="elder")
+
+    resp = env["client"].post("/api/profiles/import", json={"archive": str(archive)})
+
+    assert resp.status_code == 200, resp.text
+    home = env["hermes_home"] / "profiles" / "elder"
+    assert sorted(p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()) == sorted(kept)
+    assert (home / ".env").read_text(encoding="utf-8") == "OPENAI_API_KEY=own-key\n"
+
+
 @pytest.mark.platforms("windows")
 def test_export_download_windows_drive_qualified_extra_file_cannot_escape(env, tmp_path):
     _seed_named_profile(env["hermes_home"], "work")

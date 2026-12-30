@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 
 import { normalizeRemoteBaseUrl } from './connection-config'
 import { createNativeAccessTokenCoordinator } from './native-access-token'
-import { type NativeTokenSet, tokenNeedsRefresh } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet, tokenNeedsRefresh } from './native-oauth'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 const tokenSet = (name: string, expiresAt = 2_000): NativeTokenSet => ({
   accessToken: name,
@@ -221,4 +222,33 @@ test('newer login intent wins out-of-order completions and fences an older refre
     expect(await loggedOutLogin).toBe(false)
     expect(await coordinator.ensure(host)).toBeNull()
   }
+})
+
+test.each([
+  ['a reply without one keeps the stored id', { loginId: 'native:A' }, {}, { loginId: 'native:A' }],
+  ['a reply with one wins', { loginId: 'native:A' }, { loginId: 'native:B' }, { loginId: 'native:B' }],
+  ['a login that never had one keeps its key', {}, {}, { legacyKey: nativeLoginKey(tokenSet('old')) }],
+  [
+    'a Cloud pass is another login',
+    { loginId: 'native:A' },
+    { provider: CLOUD_AGENT_TOKEN_PROVIDER, refreshToken: '' },
+    {}
+  ]
+])('login id across a refresh: %s', async (_case, before, reply, after) => {
+  const host = 'https://gw.test'
+  const store = new Map<string, NativeTokenSet>([[host, { ...tokenSet('old', 1_000), ...before }]])
+
+  const coordinator = createNativeAccessTokenCoordinator({
+    normalizeBaseUrl: normalizeRemoteBaseUrl,
+    nowSeconds: () => 1_000,
+    tokenNeedsRefresh,
+    loadTokens: key => store.get(key) ?? null,
+    storeTokens: (key, tokens) => void store.set(key, tokens),
+    clearTokens: key => void store.delete(key),
+    isRefreshAuthRejection: () => false,
+    refreshTokens: async () => ({ ...tokenSet('rotated'), ...reply })
+  })
+
+  expect(await coordinator.ensure(host)).toBe('rotated')
+  expect(store.get(host)).toEqual({ ...tokenSet('rotated'), ...reply, ...after })
 })

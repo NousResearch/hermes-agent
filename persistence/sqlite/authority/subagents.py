@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -32,7 +32,7 @@ from persistence.authority.subagents import (
 from .._backend import translated
 from ..conversation._store.compression import _CHAIN_STEP_SQL, _walk_compression_chain
 
-__all__ = ["KEEP_WAITING_UNITS_SQL", "SubagentLedgerVerbs", "recover_subagents"]
+__all__ = ["KEEP_PROTECTED_ROUTES_SQL", "SubagentLedgerVerbs", "ensure_subagent_indexes", "recover_subagents"]
 
 T = TypeVar("T")
 
@@ -45,16 +45,43 @@ _COLUMNS = ("subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at
 _RUN_ONLY = ("state", "stop_cause", "auto_claim", "auto_cancel")
 _CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED)
 
-# A promised record no give-up failure was delivered for: its parent is owed exactly one report.
+# A promised record whose give-up has not been recorded.
 OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record_json, '$.auto_gave_up') IS NULL"
 # The one marker of a debt the parent cleared: ``auto_promised`` false, set in the same write as the cancel.
 CANCEL_DEBT = "'$.auto_promised', json('false')"
+# The unit a record reports through, as indexed: TEXT so it compares with ``delegation_id`` through the index.
+UNIT_SQL = "CAST(CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.unit_id') END AS TEXT)"
 _SET_CANCEL = "'$.auto_cancel', json_object('state', ?, 'note', ?)"
-# The ledger prune keeps the unit row a waiting child reports on: a silent unit is 'delivered', the first kind the
-# count cap deletes, and the child's give-up failure is routed through that row.
-KEEP_WAITING_UNITS_SQL = (
-    " AND delegation_id NOT IN (SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents WHERE "
-    f"state IN ('resumable','expired') AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
+# The prune keeps the unit row a child may still report through: a silent unit is 'delivered', the first kind the
+# count cap deletes, and the child's give-up failure is routed through that row. A claim takes the row out of
+# 'resumable' and a manual claim clears auto_promised, yet a refused continue hands the promise back and an unstarted
+# automatic run returns the row still owed, so a claimed child keeps its route too.
+KEEP_PROTECTED_ROUTES_SQL = (
+    f" AND NOT EXISTS (SELECT 1 FROM resumable_subagents WHERE {UNIT_SQL}=async_delegations.delegation_id "
+    f"AND (state='claimed' OR (state IN ('resumable','expired') AND {OWED_SQL})))")
+
+# Finished records stay about nine days and ``record_json`` sits before the time columns, so an unindexed look at
+# either reads every record's whole document, inside the write. SQLite uses a partial index only for a query that
+# repeats its WHERE term and an expression index only for the same expression.
+_RETIRABLE_SQL = "state IN ('resumable','completed','stopped','superseded')"
+_INDEXES = (
+    ("idx_resumable_subagents_due", f"(expires_at) WHERE {_RETIRABLE_SQL}"),
+    ("idx_resumable_subagents_expired", "(updated_at) WHERE state='expired'"),
+    ("idx_resumable_subagents_pinned", "(updated_at) WHERE pinned=1"),
+    ("idx_resumable_subagents_unit", f"({UNIT_SQL})"),
+)
+
+
+def ensure_subagent_indexes(conn) -> None:
+    """The ledger's table step (``_ledger_setup``): the indexes its writes look records up by. They only save time, so
+    a disk with no room for them must not refuse writes that still fit; the next writer connection tries again."""
+    try:
+        for name, columns in _INDEXES:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON resumable_subagents{columns}")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode != sqlite3.SQLITE_FULL:
+            raise
+        logger.warning("No disk space for the subagent lookup indexes; subagent writes stay slower until there is")
 
 
 def _record(row) -> SubagentRecord:
@@ -100,7 +127,7 @@ def _upsert(conn, sid: str, write: SubagentWrite, now: float, previous: Optional
 def _apply_limits(conn, limits: SubagentLimits, now: float) -> None:
     """TTL un-pins and retires a record; beyond the cap the oldest pins drop (the row stays continuable)."""
     conn.execute("UPDATE resumable_subagents SET pinned=0, state='expired' WHERE expires_at IS NOT NULL "
-                 "AND expires_at <= ? AND state IN ('resumable','completed','stopped','superseded')", (now,))
+                 f"AND expires_at <= ? AND {_RETIRABLE_SQL}", (now,))
     conn.execute(f"DELETE FROM resumable_subagents WHERE state='expired' AND updated_at < ? AND NOT COALESCE(({OWED_SQL}), 0)",
                  (now - SUBAGENT_EXPIRED_RETENTION_SECONDS - limits.ttl_hours * 3600,))
     conn.execute("""UPDATE resumable_subagents SET pinned=0 WHERE pinned=1 AND subagent_id NOT IN (
@@ -173,15 +200,18 @@ def _insert_completion(conn, completion: GaveUpCompletion, now: float) -> None:
     """The give-up's failed completion on its own ledger row, pending, never replacing a row."""
     evt, result = completion.event, completion.result
     task = {k: evt.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch")}
-    conn.execute(
-        "INSERT OR IGNORE INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
+    inserted = conn.execute(
+        "INSERT INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
         "parent_session_id, state, dispatched_at, completed_at, updated_at, event_json, result_json, delivery_state, "
         "delivery_attempts, owner_pid, owner_started_at, task_json, origin_session_id) "
-        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?) "
+        "ON CONFLICT(delegation_id) DO NOTHING",
         (evt["delegation_id"], evt.get("session_key") or "", evt.get("origin_ui_session_id") or "",
          evt.get("parent_session_id"), evt.get("dispatched_at") or now, evt.get("completed_at") or now, now,
          json.dumps(evt), json.dumps(result), completion.owner_pid, completion.owner_started_at, json.dumps(task),
          evt.get("origin_session_id") or ""))
+    if inserted.rowcount != 1:
+        raise AuthorityRefusal("admission_conflict", field="delegation_id")
 
 
 def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits],
@@ -199,7 +229,8 @@ def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Opti
 
 
 class _RouteMoved(Exception):
-    """Rolls a give-up back when its unit row changed since the caller built the completion."""
+    """Rolls a give-up back when the unit row is not as the caller observed it: changed or gone since the
+    completion was built, or present when the caller saw none."""
 
 
 def _at(now: Optional[float]) -> float:
@@ -207,9 +238,11 @@ def _at(now: Optional[float]) -> float:
 
 
 class SubagentLedgerVerbs:
-    """The subagent-record verbs; the host class provides ``_store``, ``_ledger_write`` and ``_ledger_read``."""
+    """The subagent-record verbs; the host class provides ``_store``, ``_ledger_write``, ``_ledger_read`` and
+    ``_ledger_setup``."""
 
     _store: Any
+    _ledger_setup: Callable[..., Any]
 
     def _ledger_write(self, fn: Callable[[Any], T]) -> T:
         raise NotImplementedError
@@ -221,6 +254,7 @@ class SubagentLedgerVerbs:
         """``fn(conn)`` in one ledger write; ``gone`` when the profile's store was removed (nothing is created)."""
         try:
             with translated():
+                self._ledger_setup(ensure_subagent_indexes)
                 return self._ledger_write(fn)
         except FileNotFoundError:
             logger.debug("resumable subagent record skipped: %s is gone", self._store.store_path.parent)
@@ -373,12 +407,15 @@ class SubagentLedgerVerbs:
     # ── continue ─────────────────────────────────────────────────────────
 
     def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int,
-                       owner_started_at: Optional[int], now: Optional[float] = None) -> bool:
+                       owner_started_at: Optional[int], expected_promised: Optional[bool] = None,
+                       now: Optional[float] = None) -> bool:
         at = _at(now)
         return self._subagent_write(lambda conn: conn.execute(
             f"UPDATE resumable_subagents SET state='claimed', owner_pid=?, owner_started_at=?, updated_at=?, "
-            f"record_json=json_set(record_json, {CANCEL_DEBT}) WHERE subagent_id=? AND state=?",
-            (owner_pid, owner_started_at, at, subagent_id, SubagentState(expected_state).value)).rowcount, 0) == 1
+            f"record_json=json_set(record_json, {CANCEL_DEBT}) WHERE subagent_id=? AND state=? "
+            "AND (? IS NULL OR COALESCE(json_extract(record_json, '$.auto_promised'), 0) = ?)",
+            (owner_pid, owner_started_at, at, subagent_id, SubagentState(expected_state).value,
+             expected_promised, expected_promised)).rowcount, 0) == 1
 
     def hand_back_subagent(self, *, subagent_id: str, state: SubagentState, promised: Optional[bool] = None,
                            owner_pid: Optional[int] = None) -> None:
@@ -485,25 +522,22 @@ class SubagentLedgerVerbs:
                 _refund(conn, subagent_id)
         self._subagent_write(_do)
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            now: Optional[float] = None) -> GiveUpOutcome:
-        """ONE write marks the record and records its one failed completion as its own pending ledger row, so a crash
-        on either side of the commit leaves the report replayable and never doubled."""
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = _at(now)
         def _do(conn):
             if conn.execute(
                     "UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_gave_up', ?, '$.auto_off', ?, "
                     "'$.auto_note', ?), updated_at=? WHERE subagent_id=? AND state IN ('resumable','expired') "
-                    f"AND {OWED_SQL}",  # a cancel since the caller read it cleared the debt: nothing to report
-                    (reason, reason, reason, at, subagent_id)).rowcount != 1:
+                    f"AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS ?",
+                    (reason, reason, reason, at, subagent_id, unit_id)).rowcount != 1:
                 return GiveUpOutcome.NOT_OWED
+            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?", (unit_id,)).fetchone()
             if completion is None:
+                if got is not None:
+                    raise _RouteMoved
                 return GiveUpOutcome.NO_ROUTE
-            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?",
-                               (str(completion.unit_id),)).fetchone()
-            if got is None:  # pruning keeps a waiting child's unit row: only a nested or joined child has none
-                return GiveUpOutcome.NO_ROUTE
-            if got[0] != completion.unit_updated_at:
+            if got is None or got[0] != completion.unit_updated_at:
                 raise _RouteMoved
             _insert_completion(conn, completion, at)
             return GiveUpOutcome.RECORDED
@@ -527,17 +561,17 @@ class SubagentLedgerVerbs:
             values = [val for _, val in selectors]
             # Revoke delivery without moving the recovery stamp: even a stale owner can still record evidence.
             conn.execute(f"UPDATE async_delegations SET delivery_state='dropped' WHERE state='running' AND ({where}) "
-                         "AND delivery_state!='dropped' AND delegation_id IN "
-                         "(SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents)", values)
+                         "AND delivery_state!='dropped' AND EXISTS (SELECT 1 FROM resumable_subagents "
+                         f"WHERE {UNIT_SQL}=async_delegations.delegation_id)", values)
             # Preserve the first stop reason, owner and pin age even if settings change before the child exits.
             conn.execute(f"UPDATE resumable_subagents SET record_json=json_set(record_json, {_SET_CANCEL}) "
                          "WHERE state='running' AND json_extract(record_json, '$.auto_cancel') IS NULL "
-                         f"AND json_extract(record_json, '$.unit_id') IN ({matching})",
+                         f"AND {UNIT_SQL} IN ({matching})",
                          (SubagentState.SUPERSEDED.value, note, *values))
             rows = conn.execute("SELECT subagent_id FROM resumable_subagents WHERE "
                                 f"(state='claimed' OR (state='resumable'{owed_only}) "
                                 f"OR (state='expired' AND {OWED_SQL})) AND "
-                                f"json_extract(record_json, '$.unit_id') IN ({matching})", values).fetchall()
+                                f"{UNIT_SQL} IN ({matching})", values).fetchall()
             return sum(_note(conn, sid, state=SubagentState.SUPERSEDED, note=note, now=now, unstarted_claim=True)
                        or _cancel_expired(conn, sid, note, now)
                        or _cancel_manual_claim(conn, sid, state=SubagentState.SUPERSEDED, note=note, now=now)

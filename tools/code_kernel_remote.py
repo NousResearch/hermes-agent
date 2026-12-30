@@ -29,7 +29,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from tools.code_execution_rpc import _execute_checked, _private_dirs_cmd, _remote_write
+from hermes_constants import hermes_home_key
+from terminal_backends.backends import is_retired_env
+from tools.clean_truncation import captured_stream
+from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
 
 logger = logging.getLogger(__name__)
@@ -178,8 +181,9 @@ class RemoteKernel:
 
 def _kernel_key(owner: str, env_type: str, task_env_id: str, sandbox_tools: frozenset) -> tuple:
     """The hermes_tools stub module is generated from ``sandbox_tools`` once, at spawn, so a kernel
-    is only reusable by calls with the SAME tool set; a different set gets its own kernel."""
-    return (owner, "remote", env_type, task_env_id, tuple(sorted(sandbox_tools)))
+    is only reusable by calls with the SAME tool set; a different set gets its own kernel. So does
+    another profile that holds the same session id, as for local kernels."""
+    return (owner, hermes_home_key(), "remote", env_type, task_env_id, tuple(sorted(sandbox_tools)))
 
 
 # Registry + lock shared-shape with code_kernel; teardown runs outside the lock.
@@ -204,6 +208,16 @@ def shutdown_remote_kernels_for_owner(owner: str) -> None:
 def shutdown_remote_kernels_where(owner_matches: Callable[[str], bool]) -> None:
     """Dispose every remote kernel whose owner satisfies the predicate (a finished child's kernels)."""
     _REGISTRY.shutdown(owner_matches=owner_matches)
+
+
+def stop_idle_kernels_in(env: Any) -> None:
+    """Drop the kernels that live in *env*, a retired one; their owners' next call reports the loss. One that runs
+    a cell is stopped when that ends (``execute_in_remote_kernel``)."""
+    with _REGISTRY.lock:
+        dropped = [_REGISTRY.pop_lost(key, "gone") for key, kernel in list(_REMOTE_KERNELS.items()) if kernel.env is env]
+        doomed = [kernel for kernel in dropped if not kernel.attached]
+    for kernel in doomed:
+        kernel.kill()
 
 
 def _reap_unlocked(idle_timeout: int) -> list[RemoteKernel]:
@@ -315,6 +329,9 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
     if kernel is not None and reset:
         _REGISTRY.discard(key, kernel)
         kernel, state_reset = None, True
+    if kernel is not None and is_retired_env(kernel.env):
+        stop_idle_kernels_in(kernel.env)
+        kernel, lost_why = None, "gone"
     if kernel is not None and not kernel.is_alive():
         # Transport drop, container restart, self-reaped on idle, OOM — all
         # the same answer: report the loss, respawn fresh (kill is then only
@@ -404,6 +421,8 @@ def execute_in_remote_kernel(
         with _REGISTRY.lock:
             kernel.attached -= 1
             kernel.last_used = time.monotonic()
+        if not kernel.attached and is_retired_env(kernel.env):
+            _REGISTRY.discard(key, kernel, lost="gone")
 
 
 def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task_env_id: str,
@@ -411,7 +430,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
                        reused: bool, state_reset: bool, lost_why: str,
                        session_id: str | None = None, turn_id: str | None = None,
                        conversation_id: str | None = None) -> dict[str, Any]:
-    from tools.code_execution_rpc import tool_errors_since
     from tools.code_execution_tool import _rpc_poll_loop
     from tools.context import propagate_context_to_thread
     # Clean stale tool-RPC requests from a previous cell before arming this cell's poll loop, so
@@ -421,7 +439,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         kernel.sh(f"rm -f {q_rpc}/req_* {q_rpc}/res_*", timeout=10)
     except Exception:
         pass
-    tool_call_counter, tool_call_log, stop_event = [0], [], threading.Event()
+    tool_call_counter, tool_call_log, stop_event = [0], RpcLog(), threading.Event()
     # Per-cell RPC thread carrying THIS call's approval/session context — the remote analogue
     # of CellAuthority: authority lives exactly as long as the cell's poll loop.
     rpc_thread = threading.Thread(
@@ -442,14 +460,17 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         _REGISTRY.discard(key, kernel, lost=(lost_why or "failed") if (lost_why or reused) else "")
         raise
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         rpc_thread.join(timeout=5)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
     result: dict[str, Any] = {
-        "status": "error", "stdout": cell_payload.get("stdout", ""), "stderr": cell_payload.get("stderr", ""),
+        "status": "error", "stdout": captured_stream(cell_payload, "stdout"), "stderr": captured_stream(cell_payload, "stderr"),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
         "tool_errors": tool_errors_since(tool_call_log),
     }
+    if cell_status not in ("ok", "exit"):
+        result["in_flight"] = in_flight or in_flight_fields(tool_call_log)
     if cell_status in ("timeout", "protocol-error", "no-result"):
         # No safe way to interrupt one cell in place (same contract as local): kill, report, respawn.
         _REGISTRY.discard(key, kernel)

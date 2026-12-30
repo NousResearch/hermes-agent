@@ -289,7 +289,7 @@ def viewer_turn_event(state, params, *, behind_own=False):
 
 
 # A client label's kind as the line names it (product names, untranslated); another kind shows the name.
-_SURFACE_NAMES = {"desktop": "Desktop", "tui": "TUI", "webapp": "Webapp", "mobile": "Mobile"}
+_SURFACE_NAMES = {"desktop": "Desktop", "tui": "TUI", "cli": "CLI", "webapp": "Webapp", "mobile": "Mobile"}
 
 
 def viewer_turn_label(client) -> str:

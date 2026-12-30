@@ -58,7 +58,7 @@ def test_repeated_compression_warning_reaches_status_callback_as_warning(tmp_pat
     # compression_count == 2 → the "compressed N times" warning should fire.
     agent = _build_agent_with_db(db, sid, compression_count=2)
 
-    from agent.conversation_compression import compaction_status_kind
+    from agent.compaction.conversation_compression import compaction_status_kind
 
     emitted: list[tuple[str, str]] = []
     agent.status_callback = lambda kind, message=None: emitted.append((kind, message))

@@ -76,6 +76,7 @@ function Harness() {
     getRouteToken: () => `${routedStoredId ? sessionRoute(routedStoredId) : '/'}::`,
     handleSkinCommand: () => '',
     openMemoryGraph: () => undefined,
+    openPickedSession: () => undefined,
     refreshSessions: async () => undefined,
     requestGateway,
     resumeStoredSession: async () => {

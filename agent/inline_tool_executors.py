@@ -5,6 +5,9 @@ bypass the tool registry. Each executor is ``fn(agent, args, ctx) -> result``; t
 table replaces two hand-maintained if/elif chains (``invoke_tool`` and
 ``execute_tool_calls_sequential``) that had drifted apart. Tool modules are imported
 lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
+
+:func:`tool_route` is the single owner of "which handler runs tool name N on agent A"
+(inline, context engine, memory provider or registry) for every executor and planner.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
+from enum import Enum
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -73,6 +77,7 @@ def emit_terminal_post_tool_call(
     error_type: Optional[str] = None,
     error_message: Optional[str] = None,
     middleware_trace: Optional[list] = None,
+    cancellation: Optional[dict] = None,
 ) -> None:
     """Emit the one terminal ``post_tool_call`` hook for a tool_call_id (best-effort)."""
     try:
@@ -87,6 +92,7 @@ def emit_terminal_post_tool_call(
             error_type=error_type,
             error_message=error_message,
             middleware_trace=list(middleware_trace or []),
+            cancellation=cancellation,
         )
     except Exception:
         pass
@@ -173,6 +179,12 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
 
 
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
+    from tools.memory_tool_store import (
+        consume_last_committed_scope_version,
+        reset_last_committed_scope_version,
+    )
+
+    reset_last_committed_scope_version()
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
         (
@@ -181,9 +193,16 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
         ),
         store=agent._memory_store,
     )
+    captured_version = consume_last_committed_scope_version()
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:
+        store = agent._memory_store
+        scope_version = captured_version
+        if scope_version is None:
+            committed_version = getattr(store, "committed_version", None)
+            if callable(committed_version):
+                scope_version = committed_version(str(args.get("target") or "memory"))
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,
@@ -191,6 +210,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 task_id=ctx.effective_task_id,
                 tool_call_id=ctx.tool_call_id,
             ),
+            scope_version=scope_version,
         )
     return result
 
@@ -237,9 +257,8 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
 def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # The preview transport is the agent's GUI callback, which registry dispatch never forwards.
     import tools.browser_vault_tool  # registers the real handler
-    from tools.calls import _approval_observability
+    from tools.calls import _approval_observability, dispatch_registry
     from tools.context import CallIds
-    from tools.registry import registry
 
     task_id = ctx.effective_task_id or "default"
     if "target" not in args and (args.get("action") in ("fill", "save_login", "enter_code")
@@ -248,11 +267,12 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # A plugin may override browser_vault: give its handler (and the approval prompts it raises)
     # the same session/turn identity the registry path in tools.calls._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
-    ids = tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id)
-    with _approval_observability(CallIds(**ids)):
-        return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
-                                 session_id=ids["session_id"], conversation_id=ids["conversation_id"],
-                                 preview_callback=getattr(agent, "drive_preview_callback", None))
+    ids = CallIds(**tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id))
+    with _approval_observability(ids, "browser_vault"):
+        return dispatch_registry("browser_vault", args, ids, {
+            "task_id": ctx.effective_task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id,
+            "preview_callback": getattr(agent, "drive_preview_callback", None),
+        })
 
 
 def _manage_connections(agent, args: dict, ctx: InlineToolContext) -> Any:
@@ -346,7 +366,10 @@ def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
             and _is_openai_api_origin(getattr(agent, "base_url", None))
             and model_reads_video(getattr(agent, "model", None))):
         return "Unknown video_id."
-    return serve(args, ctx.messages)
+    # A turn rebuilt from the session DB holds its video as text; the request carried these parts instead.
+    clips: dict = getattr(agent, "_clip_replay", None) or {}
+    replayed = [{"role": "user", "content": parts} for parts in clips.get("parts", {}).values() if parts]
+    return serve(args, [*(ctx.messages or ()), *replayed])
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
@@ -401,17 +424,16 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_connections": _manage_connections,
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
-    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args, request_id=ctx.tool_call_id),
     # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
     "video_read": _serve_video_read,
 }
 
 
 def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
+    # The hosted allowlist is not repeated here: every executor path reaches this table only
+    # through ``tool_executor._dispatch_authorized_once``, which refuses first.
     def _exec(agent, args: dict, ctx: InlineToolContext) -> Any:
-        from tools.context import hosted_tool_refusal
-        if refusal := hosted_tool_refusal(name):  # the table is an execution primitive: same allowlist
-            return json.dumps({"error": refusal}, ensure_ascii=False)
         return call_with_arg_checks(
             registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))
     return _exec
@@ -421,49 +443,82 @@ INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     name: _coerced(name, executor) for name, executor in _RAW_INLINE_TOOL_EXECUTORS.items()
 }
 
-# ``invoke_tool`` (concurrent path) consults the memory manager right after these three
-# names and before the remaining inline tools; ``message_agent`` falls through to the
-# registry there (Bot Mode DM is only injected into the sequential path's schema).
-INVOKE_TOOL_PRE_MEMORY_MANAGER_NAMES = frozenset({"todo_list", "session_search", "memory"})
+class ToolRoute(str, Enum):
+    """Which handler runs a tool name on an agent. Values are the ``pre_registry_route`` kinds."""
+
+    INLINE = "inline"
+    CONTEXT_ENGINE = "context_engine"
+    MEMORY_PROVIDER = "memory_provider"
+    REGISTRY = "registry"
 
 
-def resolve_invoke_tool_executor(agent, function_name: str) -> Optional[InlineToolExecutor]:
-    """Inline executor for ``invoke_tool`` (concurrent path), or None for registry dispatch.
+# Routes whose handler is an agent's provider rather than the schema owner the registry knows:
+# the registry's parallel safety and side-effect facts do not transfer to them.
+PROVIDER_ROUTES = frozenset({ToolRoute.CONTEXT_ENGINE, ToolRoute.MEMORY_PROVIDER})
 
-    Precedence: todo_list/session_search/memory, then memory-manager tools, then the
-    remaining inline tools (``message_agent`` excluded).
-    """
-    if function_name in INVOKE_TOOL_PRE_MEMORY_MANAGER_NAMES:
-        return INLINE_TOOL_EXECUTORS[function_name]
-    if is_memory_provider_tool(agent, function_name):
-        return lambda agent, args, ctx: agent._memory_manager.handle_tool_call(
-            function_name, args,
-            caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""),
-        )
-    if function_name == "message_agent":
-        return None
-    return INLINE_TOOL_EXECUTORS.get(function_name)
+
+def tool_route(agent: Any, function_name: str) -> ToolRoute:
+    """The one answer to "which handler runs ``function_name`` on ``agent``", read by the sequential
+    and concurrent executors, the batch planner, invalid-args recovery and plugin forks alike.
+    Precedence: agent-level tools, then the agent's context-engine tools, then its claimed
+    memory-provider tools, then the registry. Executors differ only in scheduling and display."""
+    if function_name in INLINE_TOOL_EXECUTORS:
+        return ToolRoute.INLINE
+    if agent is not None and is_context_engine_tool(agent, function_name):
+        return ToolRoute.CONTEXT_ENGINE
+    if agent is not None and is_memory_provider_tool(agent, function_name):
+        return ToolRoute.MEMORY_PROVIDER
+    return ToolRoute.REGISTRY
+
+
+def _context_engine_executor(name: str) -> InlineToolExecutor:
+    return lambda agent, args, ctx: agent.context_compressor.handle_tool_call(name, args, messages=ctx.messages)
+
+
+def _memory_provider_executor(name: str) -> InlineToolExecutor:
+    # Memory-provider tools (hindsight_retain, honcho_search, ...) are not in the registry.
+    return lambda agent, args, ctx: agent._memory_manager.handle_tool_call(
+        name, args, caller_gsk=(getattr(agent, "_gateway_session_key", "") or ""))
+
+
+_ROUTE_EXECUTORS: dict[ToolRoute, Callable[[str], InlineToolExecutor]] = {
+    ToolRoute.INLINE: INLINE_TOOL_EXECUTORS.__getitem__,
+    ToolRoute.CONTEXT_ENGINE: _context_engine_executor,
+    ToolRoute.MEMORY_PROVIDER: _memory_provider_executor,
+}
+
+
+def resolve_tool_executor(agent: Any, function_name: str) -> tuple[ToolRoute, Optional[InlineToolExecutor]]:
+    """``(route, executor)`` for one call; the executor is None for ``REGISTRY`` (the caller
+    dispatches through ``tools.calls.handle_function_call``)."""
+    route = tool_route(agent, function_name)
+    make = _ROUTE_EXECUTORS.get(route)
+    return route, (make(function_name) if make is not None else None)
 
 
 def is_memory_provider_tool(agent, function_name: str) -> bool:
-    """``function_name`` is served by the agent's memory provider (both paths, before the registry)."""
+    """Claim fact: the agent's memory provider serves ``function_name`` (read by :func:`tool_route`).
+    Only names in the agent's published claim set count; an agent without one claims nothing."""
     memory_manager = getattr(agent, "_memory_manager", None)
-    return bool(memory_manager) and memory_manager.has_tool(function_name)
+    claimed = getattr(agent, "_memory_provider_tool_names", None)
+    if not memory_manager or not isinstance(claimed, (set, frozenset)):
+        return False
+    return function_name in claimed and memory_manager.has_tool(function_name)
 
 
 def is_context_engine_tool(agent, function_name: str) -> bool:
-    """``function_name`` is served by the agent's context engine (sequential path, before the registry)."""
+    """Claim fact: the agent's context engine serves ``function_name`` (read by :func:`tool_route`)."""
     names = getattr(agent, "_context_engine_tool_names", None)
     return bool(names) and function_name in names
 
 
 def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
     """Which seam dispatches ``function_name`` instead of its tool-registry handler on some path
-    (``tools.calls.handle_function_call``, the sequential path, ``invoke_tool``), or None when every
-    path reaches the registry handler: ``alias``, ``bridge``, ``inline``, ``connector``, and with
-    ``agent`` also ``context_engine`` / ``memory_provider``. Each test is the one the dispatcher
-    runs, so a registration under such a name never runs its own handler there."""
-    from tools.calls import _AGENT_LOOP_TOOLS, _LEGACY_TOOL_ALIASES
+    (``tools.calls.handle_function_call`` or the agent executors), or None when every path reaches
+    the registry handler: ``alias``, ``bridge``, ``connector`` (registry-side seams), or the
+    :func:`tool_route` kind (``inline``, and with ``agent`` also ``context_engine`` /
+    ``memory_provider``). A registration under such a name never runs its own handler there."""
+    from tools.calls import _LEGACY_TOOL_ALIASES
     from tools.connectors import is_connector_name
     from tools.deferral import is_bridge_tool
 
@@ -471,12 +526,9 @@ def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
         return "alias"
     if is_bridge_tool(function_name):
         return "bridge"
-    if function_name in INLINE_TOOL_EXECUTORS or function_name in _AGENT_LOOP_TOOLS:
-        return "inline"
+    route = tool_route(agent, function_name)
+    if route is ToolRoute.INLINE:
+        return route.value
     if is_connector_name(function_name):
         return "connector"
-    if agent is not None and is_context_engine_tool(agent, function_name):
-        return "context_engine"
-    if agent is not None and is_memory_provider_tool(agent, function_name):
-        return "memory_provider"
-    return None
+    return None if route is ToolRoute.REGISTRY else route.value

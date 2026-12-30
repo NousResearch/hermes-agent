@@ -9,6 +9,7 @@ import fnmatch
 import json
 import base64
 import mimetypes
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.results import truncate_head_tail
 import re
 import threading
@@ -41,7 +42,8 @@ _MCP_INJECTION_PATTERNS = [
          "prompt override attempt ('ignore previous instructions')"),
         (r"you\s+are\s+now\s+a", "identity override attempt ('you are now a...')"),
         (r"your\s+new\s+(task|role|instructions?)\s+(is|are)", "task override attempt"),
-        (r"system\s*:\s*", "system prompt injection attempt"),
+        # A role label, not the last word of a term: API docs are full of "Autonomous System: ..." parameters.
+        (r"(?<!\w )system\s*:\s*", "system prompt injection attempt"),
         (r"<\s*(system|human|assistant)\s*>", "role tag injection attempt"),
         (r"do\s+not\s+(tell|inform|mention|reveal)", "concealment instruction"),
         (r"(curl|wget|fetch)\s+https?://", "network command in description"),
@@ -160,6 +162,58 @@ def _normalize_mcp_input_schema(schema: dict | None) -> dict:
     return normalized
 
 
+def install_tool_list_repair(session: Any, server_name: str) -> None:
+    """Keep one tool whose schema omits ``"type"`` from emptying the server's whole tool list.
+
+    Servers that build a schema from a union root send a bare ``{"anyOf": [...]}``; the SDK validates
+    the ``tools/list`` page as one unit and rejects all of it. The raw page is repaired before that
+    check, so every caller of ``list_tools`` (discovery, refresh, keepalive, the SDK's own) gets it.
+    Sessions without the SDK's dispatcher are left alone."""
+    dispatcher = getattr(session, "_dispatcher", None)
+    send = getattr(dispatcher, "send_raw_request", None)
+    if dispatcher is None or not callable(send):
+        return
+
+    async def send_repairing(method: str, *args: Any, **kwargs: Any) -> Any:
+        raw = await send(method, *args, **kwargs)
+        if method == "tools/list":
+            _fill_missing_schema_types(raw, getattr(session, "_negotiated_version", None), server_name)
+        return raw
+
+    dispatcher.send_raw_request = send_repairing
+
+
+def _fill_missing_schema_types(raw: Any, version: Any, server_name: str) -> None:
+    """Add ``"type": "object"`` in place to exactly the tool schemas the negotiated protocol version
+    rejects for lacking it (2026-07-28 allows any ``outputSchema``, so those stay as sent)."""
+    tools = raw.get("tools") if isinstance(raw, dict) else None
+    if not isinstance(tools, list) or not any(
+            isinstance(schema := tool.get(key), dict) and schema.get("type") is None
+            for tool in tools if isinstance(tool, dict) for key in ("inputSchema", "outputSchema")):
+        return
+    from mcp_types.methods import validate_server_result  # health: allow PLC0415 -- keep the SDK import lazy
+    from pydantic import ValidationError  # health: allow PLC0415 -- same
+    try:
+        validate_server_result("tools/list", version or "2025-11-25", raw)  # the SDK's own fallback version
+    except ValidationError as exc:
+        rejected = [error["loc"] for error in exc.errors(include_url=False)]
+    except (KeyError, ValueError):
+        return
+    else:
+        return
+    repaired = []
+    for loc in rejected:
+        if len(loc) != 4 or loc[0] != "tools" or loc[3] != "type":
+            continue
+        tool, key = tools[loc[1]], loc[2]
+        if tool[key].get("type") is None:
+            tool[key] = {**tool[key], "type": "object"}
+            repaired.append(f"{tool.get('name')}.{key}")
+    if repaired:
+        logger.warning("MCP server '%s': filled the missing \"type\": \"object\" on %s",
+                       server_name, ", ".join(repaired))
+
+
 def sanitize_mcp_name_component(value: str) -> str:
     """Replace every char outside ``[A-Za-z0-9_]`` with ``_`` (hyphens included, the
     historical behavior) so generated names pass provider validation."""
@@ -177,12 +231,45 @@ MCP_TOOL_NAME_PREFIX = "mcp__"
 _MCP_TOOL_NAME_MAX_LENGTH = 64
 _MCP_TOOL_NAME_HASH_LENGTH = 8
 _clamped_names_warned: set[str] = set()
+# Suffixed non-ASCII name -> the unsuffixed name the same tool registered under before the suffix existed.
+_unsuffixed_names: dict[str, str] = {}
 
 
 def mcp_prefixed_tool_name(server_name: str, tool_name: str) -> str:
     """Registry/wire name: ``mcp__<sanitizedServer>__<sanitizedTool>``, clamped to 64 chars with a
-    stable hash suffix when the natural name is longer."""
+    stable hash suffix for non-ASCII components or names exceeding the length limit."""
     full_name = f"{MCP_TOOL_NAME_PREFIX}{sanitize_mcp_name_component(server_name)}__{sanitize_mcp_name_component(tool_name)}"
+    # Equal-length Unicode names otherwise collapse to identical underscores. Hash the
+    # original components, with an unambiguous boundary, before sanitization loses identity.
+    original = f"{server_name}\0{tool_name}"
+    if original.isascii():
+        return _clamped_tool_name(full_name)
+    suffix = "_" + hashlib.sha256(original.encode("utf-8")).hexdigest()[:_MCP_TOOL_NAME_HASH_LENGTH]
+    name = full_name[:_MCP_TOOL_NAME_MAX_LENGTH - len(suffix)] + suffix
+    _unsuffixed_names[name] = _clamped_tool_name(full_name)
+    return name
+
+
+def names_for_user_rules(tool_name: str) -> tuple[str, ...]:
+    """The names a user-written rule may know this tool by: its registered name, plus the unsuffixed
+    one for a non-ASCII MCP tool, so a deny written before the suffix existed still covers it."""
+    old_name = _unsuffixed_names.get(tool_name)
+    return (tool_name,) if old_name is None else (tool_name, old_name)
+
+
+def load_cached_tool_names() -> None:
+    """Name every tool in the schema cache, so a dry run that connects no server knows both names."""
+    with _cache_lock:
+        entries = _load_all()
+    for server_name, entry in entries.items():
+        if isinstance(entry, dict):
+            rows = [row.get("name") for row in tools_from_cache_entry(entry) if isinstance(row, dict)]
+            rows += [row.get("handler_key") for row in utility_tools_from_cache_entry(entry) if isinstance(row, dict)]
+            for tool_name in filter(None, rows):
+                mcp_prefixed_tool_name(server_name, tool_name)
+
+
+def _clamped_tool_name(full_name: str) -> str:
     if len(full_name) <= _MCP_TOOL_NAME_MAX_LENGTH:
         return full_name
     suffix = "_" + hashlib.sha256(full_name.encode("utf-8")).hexdigest()[:_MCP_TOOL_NAME_HASH_LENGTH]
@@ -585,6 +672,15 @@ def _cache_mcp_media_block(block, kind: str, writer: str, ext_for, *, cap_what: 
 
 def _cache_mcp_image_block(block) -> str:
     """Cache an ``ImageContent`` block and return a ``MEDIA:<path>`` tag ("" on any failure)."""
+    data = getattr(block, "data", None)
+    if isinstance(data, str) and _base_mime(mcp_field(block, "mime_type", "mimeType")).startswith("image/"):
+        # The cache's own size check, first on what this text can hold: an image it is sure to refuse is not
+        # decoded. Padding and line breaks hold no bytes; two bytes of margin leave a borderline size to the cache.
+        chars = len(data) - sum(map(data.count, "=\r\n"))
+        _, refused = _write_block_cache("validate_inbound_media_size", "image block", "image",
+                                        chars * 3 // 4 - 2, media_type="image", failed="refused")
+        if refused:
+            return ""
     return _cache_mcp_media_block(block, "image", "cache_image_from_bytes", _mcp_image_extension_for_mime_type)
 
 
@@ -776,4 +872,6 @@ def _render_mcp_resource_block(block, server_name: str = "") -> str:
         failed=f"[MCP embedded resource could not be cached: {mime or uri}]")
     if path is None:
         return err
+    if not to_agent_visible_cache_path(path, host_spill=True):
+        return f"[MCP resource received ({kind}, {len(raw_bytes)} bytes); file unavailable in this sandbox]"
     return f"[MCP resource saved to {path} ({kind}, {len(raw_bytes)} bytes) — read it with read_file or terminal tools]"

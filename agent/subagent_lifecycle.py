@@ -292,7 +292,9 @@ class SubagentLifecycleService:
         from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides
         from agent.subagents.config import _get_max_iterations, _load_config, _resolve_delegation_credentials
         # Routing precedence: request.provider > delegation config > parent.
-        routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
+        routing_cfg = {"provider": request.provider} if request.provider is not None else _load_config()
+        if request.model:
+            routing_cfg = {**routing_cfg, "model": request.model}
         try:
             creds = _resolve_delegation_credentials(routing_cfg, parent)
         except ValueError as exc:
@@ -300,7 +302,7 @@ class SubagentLifecycleService:
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
-            model=request.model or creds["model"], max_iterations=_get_max_iterations(),
+            model=creds["model"], max_iterations=_get_max_iterations(),
             task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
@@ -418,6 +420,7 @@ class SubagentLifecycleService:
             record.started_at = record.updated_at = time.time()
         try:
             from agent.subagents.spawn import _run_child_lifecycle
+            from agent.subagents.steer_notice import missed_steer_of, with_missed_steer_note
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
@@ -427,7 +430,9 @@ class SubagentLifecycleService:
             else:
                 state = SubagentState.SUCCEEDED if status == "completed" else SubagentState.FAILED
             fields: dict[str, Any] = dict(
-                summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
+                # The typed late steer rides after the clip, so the clip never cuts it off.
+                summary=with_missed_steer_note(_clip(raw.get("summary")), missed_steer_of(raw)),
+                error_message=_clip(raw.get("error") or None),
                 error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
                 usage_metadata={"api_calls": raw.get("api_calls", 0)} if is_dict else {},
                 tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)} if is_dict else {},

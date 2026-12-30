@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 // Window Glass in the redesign (HADESK-698, HADESK-669). A Glass window's backing is transparent:
 // the OS material (DWM backdrop, macOS vibrancy) shows wherever the page paints nothing opaque, and
@@ -18,6 +20,13 @@ interface Region {
 interface Regions {
   content: Region
   sidebar: Region
+}
+
+interface CornerAlphas {
+  sidebarInteriorAlpha: number
+  sidebarTopCornerAlpha: number
+  sidebarBottomCornerAlpha: number
+  trailingTopCornerAlpha: number
 }
 
 type FixtureWindow = Window & { setGlass: (scope: 'sidebar' | 'window' | null) => void }
@@ -64,10 +73,7 @@ test.beforeAll(async () => {
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-glass-surfaces-test`
   // LCD text needs whole device pixels: at a fractional scale Chromium draws every glyph grey.
-  browser = await chromium.launch({
-    args: ['--force-device-scale-factor=1'],
-    executablePath: process.env.HERMES_E2E_CHROMIUM || undefined
-  })
+  browser = await launchCoreChromium({ args: ['--force-device-scale-factor=1'] })
 })
 
 test.afterAll(async () => {
@@ -150,6 +156,40 @@ async function measure(page: Page): Promise<Regions> {
   }, shot)
 }
 
+/** Fast corner-only alpha sampler (avoids running the full LCD analyzer per corner state). */
+async function measureSidebarCorners(page: Page): Promise<CornerAlphas> {
+  const shot = (await page.screenshot()).toString('base64')
+
+  return page.evaluate(async png => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${png}`
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const context = canvas.getContext('2d')!
+    context.drawImage(image, 0, 0)
+    const { data, width } = context.getImageData(0, 0, image.width, image.height)
+    const alphaAt = (x: number, y: number) => data[(y * width + x) * 4 + 3]!
+
+    const sidebar = document.querySelector('[data-slot="sidebar"]')!.getBoundingClientRect()
+    const tree = document.querySelector('[data-slot="layout-tree"]') ?? document.querySelector('[data-contrib-shell]')!
+    const treeRect = tree.getBoundingClientRect()
+    const rtl = document.documentElement.dir === 'rtl'
+    const startX = rtl ? Math.round(sidebar.right) - 2 : Math.round(sidebar.left) + 1
+    const endX = rtl ? Math.round(treeRect.left) + 1 : Math.round(treeRect.right) - 2
+    const midX = Math.round((sidebar.left + sidebar.right) / 2)
+    const midY = Math.round((sidebar.top + sidebar.bottom) / 2)
+
+    return {
+      sidebarBottomCornerAlpha: alphaAt(startX, Math.round(sidebar.bottom) - 2),
+      sidebarInteriorAlpha: alphaAt(midX, midY),
+      sidebarTopCornerAlpha: alphaAt(startX, Math.round(sidebar.top) + 1),
+      trailingTopCornerAlpha: alphaAt(endX, Math.round(treeRect.top) + 1)
+    }
+  }, shot)
+}
+
 /** Mean per-channel difference of the content column between two captures of the same window. */
 async function contentDifference(page: Page, a: Buffer, b: Buffer): Promise<number> {
   return page.evaluate(
@@ -196,6 +236,55 @@ test('the control: an opaque window keeps LCD text and hides what is behind it',
   // Without Glass the window paints itself; LCD text is what the stage's text looks like there.
   expect(content.alpha).toBe(255)
   expect(content.lcd).toBeGreaterThan(0.3)
+  await page.close()
+})
+
+test('docked sidebar corners reveal only sidebar-owned outer corners, including split rows and RTL', async () => {
+  const page = await glassWindow('sidebar')
+  // Give the fixture its docked frame and a solid panel texture so either the mask or
+  // a square sidebar background would hide the material outside the rounded border.
+  await page.evaluate(() => {
+    const zone = document.querySelector<HTMLElement>('[data-zone-pane="sessions"]')!
+    zone.parentElement!.dataset.slot = 'layout-tree'
+    zone.parentElement!.classList.add('portal-layout-tree', 'relative')
+    zone.dataset.windowStart = ''
+    zone.dataset.windowTop = ''
+    zone.dataset.windowBottom = ''
+    document.documentElement.dataset.sessionsDocked = ''
+    document.documentElement.dataset.sessionsCornerTop = ''
+    document.documentElement.dataset.sessionsCornerBottom = ''
+    zone.style.setProperty('--artwork-panel-noise', 'linear-gradient(black, black)')
+  })
+
+  const overflow = await page
+    .locator('[data-slot="sidebar"]')
+    .evaluate(el => getComputedStyle(el).overflow)
+  expect(overflow).toBe('visible')
+
+  for (const scope of ['sidebar', 'window'] as const) {
+    await page.evaluate(next => (window as unknown as FixtureWindow).setGlass(next), scope)
+    const { sidebarBottomCornerAlpha, sidebarInteriorAlpha, sidebarTopCornerAlpha, trailingTopCornerAlpha } =
+      await measureSidebarCorners(page)
+    expect(sidebarInteriorAlpha).toBe(255)
+    expect(Math.max(sidebarTopCornerAlpha, sidebarBottomCornerAlpha), scope).toBeLessThan(250)
+    expect(trailingTopCornerAlpha, `${scope} trailing mask`).toBe(255)
+  }
+
+  // Split-row layout (Terminal deck): sessions owns only top-start, leaving the internal
+  // bottom seam square and the trailing/bottom masks intact. Verify LTR and RTL.
+  await page.evaluate(() => (window as unknown as FixtureWindow).setGlass('sidebar'))
+  for (const dir of ['ltr', 'rtl'] as const) {
+    await page.evaluate(nextDir => {
+      document.documentElement.dir = nextDir
+      const zone = document.querySelector<HTMLElement>('[data-zone-pane="sessions"]')!
+      delete zone.dataset.windowBottom
+      delete document.documentElement.dataset.sessionsCornerBottom
+      zone.style.height = '50%'
+    }, dir)
+    const { sidebarBottomCornerAlpha, sidebarTopCornerAlpha } = await measureSidebarCorners(page)
+    expect(sidebarTopCornerAlpha, `${dir} top-start outer corner`).toBeLessThan(250)
+    expect(sidebarBottomCornerAlpha, `${dir} internal split seam stays square`).toBe(255)
+  }
   await page.close()
 })
 

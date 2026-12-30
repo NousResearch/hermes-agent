@@ -5,6 +5,7 @@ import type { FC, MouseEvent } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
+import { markBidiIsolated } from '@/lib/bidi'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
@@ -151,8 +152,12 @@ function needsQuoting(value: string): boolean {
   return /[\s()[\]{}<>"'`]/.test(value)
 }
 
-export function formatRefValue(value: string): string {
-  if (!needsQuoting(value)) {
+export function formatRefValue(value: string, kind?: string): string {
+  // Bare references lose sentence punctuation during chip parsing. Only a
+  // generated file/folder knows those characters belong to the literal path.
+  const literalEnding = (kind === 'file' || kind === 'folder') && /[,.;!?]$/.test(value)
+
+  if (!needsQuoting(value) && !literalEnding) {
     return value
   }
 
@@ -203,7 +208,7 @@ export const hermesDirectiveFormatter: Unstable_DirectiveFormatter = {
       const kindMatch = rawText.match(/^@([^:]+):/)
       const kind = kindMatch?.[1] ?? item.type
 
-      return `@${kind}:${formatRefValue(insertId)}`
+      return `@${kind}:${formatRefValue(insertId, kind)}`
     }
 
     // Fallback for legacy callers that pass raw `id` strings.
@@ -211,7 +216,7 @@ export const hermesDirectiveFormatter: Unstable_DirectiveFormatter = {
       return `@${item.id}`
     }
 
-    return `@${item.type}:${formatRefValue(item.id)}`
+    return `@${item.type}:${formatRefValue(item.id, item.type)}`
   },
   parse(text: string): readonly Unstable_DirectiveSegment[] {
     return parseDirectiveText(text)
@@ -395,6 +400,7 @@ export const SessionRefLink: FC<{
   return (
     <a
       {...refAttrs('session', 'wrap-anywhere')}
+      dir="auto"
       href="#"
       onClick={event => {
         event.preventDefault()
@@ -412,7 +418,7 @@ export const SessionRefLink: FC<{
 /** A skill referenced inside a sent message — the rendered twin of the
  *  composer's slash pill, so a picked skill stays a chip after send. */
 export const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }> = ({ kind, label, value }) => (
-  <span {...refAttrs(kind)} data-slot="aui_slash-chip" title={value}>
+  <span {...refAttrs(kind)} data-slot="aui_slash-chip" dir="auto" title={value}>
     <DirectiveIcon type={kind} />
     {label}
   </span>
@@ -448,6 +454,7 @@ export const DirectiveChip: FC<{
     ...refAttrs(type, cn('wrap-anywhere', activate && 'cursor-pointer')),
     'data-directive-id': id,
     'data-slot': 'aui_directive-chip',
+    dir: 'auto',
     title: id
   }
 
@@ -495,3 +502,11 @@ export const DirectiveChip: FC<{
     </button>
   )
 }
+
+// A chip's own label must never vote on the direction of the prose around it —
+// a leading Latin `@file:` before Hebrew text still leaves the line RTL, while
+// the chip itself resolves with `dir="auto"`.
+markBidiIsolated(SessionRefChip)
+markBidiIsolated(SessionRefLink)
+markBidiIsolated(SlashChip)
+markBidiIsolated(DirectiveChip)

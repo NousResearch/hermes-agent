@@ -16,6 +16,7 @@ from typing import Optional
 import hermes_constants
 from hermes_cli import dotenv_parser as _dotenv_parser
 from hermes_cli import profiles_run_elsewhere
+from home_retirement import per_home
 
 
 # Genuinely-global env vars: process/deployment settings, NOT profile secrets.
@@ -59,12 +60,22 @@ _GLOBAL_ENV_PREFIXES = (
     "HERMES_TELEGRAM_",   # tuning knobs (batch delays, fallback toggles) — NOT the token
     "TERMINAL_",          # terminal/sandbox backend settings
 )
+# A credential-shaped name under these two prefixes is a profile's secret, not a tuning knob, whoever
+# coined it (``TELEGRAM_BOT_TOKEN=${HERMES_TELEGRAM_TOKEN}``). ``TERMINAL_`` is left out: its ``*_KEY``
+# names are settings (``TERMINAL_SSH_KEY`` is a path) that ``terminal_backends.terminal_scope`` scopes.
+_KNOB_PREFIXES = ("HERMES_KANBAN_", "HERMES_TELEGRAM_")
+_CREDENTIAL_SUFFIXES = ("_TOKEN", "_KEY", "_SECRET", "_PASSWORD")
+
+
+def _is_credential_under_knob_prefix(name: str) -> bool:
+    return name.startswith(_KNOB_PREFIXES) and name.endswith(_CREDENTIAL_SUFFIXES)
 
 
 def is_global_env(name: str) -> bool:
     """True for genuinely process-global (non-profile-secret) env vars."""
     # is_launch_only_env_key case-folds: Windows env names (#135200).
-    return (name in _GLOBAL_ENV_EXACT or name.startswith(_GLOBAL_ENV_PREFIXES)
+    return (name in _GLOBAL_ENV_EXACT
+            or (name.startswith(_GLOBAL_ENV_PREFIXES) and not _is_credential_under_knob_prefix(name))
             or hermes_constants.is_launch_only_env_key(name))
 
 
@@ -75,7 +86,9 @@ def is_process_home(hermes_home: Path) -> bool:
     Both sides compare through ``hermes_home_key`` (the resolved-key cache the registry overlays
     and MCP trust already key on), not a raw ``Path.resolve()`` per call: this runs on the gateway
     event loop for every admitted turn, and Windows watchdog dumps caught that resolve stalling it
-    (#145022). A moved home goes through ``reset_hermes_home_key_cache()``."""
+    (#145022). That key is the directory this process first opened the name as, for its whole life:
+    nothing resets it at runtime, and a home whose name now leads elsewhere is refused for plugin code
+    until a restart (``plugin_isolation.home_moved_refusal``)."""
     try:
         own = hermes_constants.get_routing_process_hermes_home()
         return hermes_constants.hermes_home_key(hermes_home) == hermes_constants.hermes_home_key(own)
@@ -97,8 +110,8 @@ def is_process_home(hermes_home: Path) -> bool:
 # invalidate_env_cache()`` calls it for Hermes's own .env writers.
 # Decoding and tokenizing belong to ``hermes_cli.dotenv_parser``; this module keeps only the cache.
 
-_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
 _ENV_FILE_CACHE_LOCK = threading.Lock()
+_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = per_home(OrderedDict(), _ENV_FILE_CACHE_LOCK)
 _ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
 # Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
 _ENV_FILE_GENERATION = 0

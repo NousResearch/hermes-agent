@@ -44,3 +44,13 @@ def test_should_retry_false_ends_the_replay_but_keeps_fallback(make, status):
 def test_other_verdicts_unchanged(make, status, headers, reason):
     result = classify_api_error(make(status, headers), provider="custom")
     assert result.reason == reason and result.retryable is True
+
+
+@pytest.mark.parametrize("code, retryable", [("empty_answer", False), ("bad_gateway", True), (None, True)])
+def test_only_the_structured_code_marks_a_502_as_deterministic(code, retryable):
+    """The wording is the same each time: prose alone must keep an ordinary 502 on the retry ladder (#179054)."""
+    body = {"error": {"message": "The same request will likely end the same way.", "type": "api_error", "code": code}}
+    resp = httpx.Response(502, json=body, request=httpx.Request("POST", "http://127.0.0.1:9/v1/chat/completions"))
+    result = classify_api_error(openai.APIStatusError(f"Error code: 502 - {body}", response=resp, body=body), provider="custom")
+    assert (result.reason, result.retryable) == (FailoverReason.server_error, retryable)
+    assert retryable or result.should_fallback is True

@@ -108,14 +108,11 @@ def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     assert call.result["response"] is None
 
 
-@pytest.mark.parametrize("error", [
-    {"code": "empty_answer", "message": "The model finished without writing an answer."},
-    {"message": "The same request to the same model will likely end the same way."},
-], ids=["code", "message"])
-def test_stream_5xx_that_rules_out_replay_sends_one_request(fake_llm, error):
+def test_stream_5xx_that_rules_out_replay_sends_one_request(fake_llm):
     from run_agent import AIAgent
     from tests.fakes.fake_llm_provider import Raw
 
+    error = {"code": "empty_answer", "message": "The model finished without writing an answer."}
     fake_llm.push(Raw(status=502, body=json.dumps({"error": error})))
     agent = AIAgent(base_url=fake_llm.base_url, api_key="sk-fake-test", provider="custom", model="fake-model",
                     quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"],

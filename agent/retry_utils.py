@@ -498,13 +498,15 @@ def retry_error_source(error: Any) -> Any:
     return source if _status_of(source) == 429 else error
 
 
-def provider_forbids_retry(headers: Any, status_code: Optional[int], code: str, message: str) -> bool:
-    """Honor the SDK retry header and the gateway's explicit empty-answer replay warning."""
-    if headers and str(headers.get("x-should-retry") or "").strip().lower() == "false":
-        return True
-    return status_code is not None and 500 <= status_code < 600 and (
-        code == "empty_answer" or "the same request to the same model will likely end the same way" in message
-    )
+# ``error.code`` values a gateway sends when the model itself ended without a usable answer: the identical
+# request ends the same way and is billed again. The code decides, never the message wording.
+_DETERMINISTIC_FAILURE_CODES = frozenset({"empty_answer"})
+
+
+def provider_forbids_retry(headers: Any, code: str) -> bool:
+    """The response rules out replaying the identical request: ``x-should-retry: false``, or a deterministic code."""
+    refused = headers and str(headers.get("x-should-retry") or "").strip().lower() == "false"
+    return bool(refused) or code.lower() in _DETERMINISTIC_FAILURE_CODES
 
 
 def unwrap_error_list(body: Any) -> Any:

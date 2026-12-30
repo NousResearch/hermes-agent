@@ -1241,7 +1241,7 @@ def classify_api_error(
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     hooked = stage in (_plugin_verdict, _profile_verdict)
-    if verdict["reason"] in _REPLAY_ONLY_REASONS and provider_forbids_retry(c.headers, c.status_code, c.code, c.msg):
+    if verdict["reason"] in _REPLAY_ONLY_REASONS and provider_forbids_retry(c.headers, c.code):
         # A provider's hook still owns fallback and context.
         verdict = {**verdict, "reason": _R.server_error, "retryable": False} if hooked else _V_SERVER_REFUSED_RETRY
     extra = _shape_context(c, verdict, hooked=hooked)
@@ -1910,10 +1910,8 @@ _V_SERVER_REFUSED_RETRY = _v(_R.server_error, **_ABORT_FALLBACK)
 
 
 def server_forbids_retry(error: Exception) -> bool:
-    """Read the provider's replay instruction before a stream issues its non-streaming probe."""
-    body = _extract_error_body(error)
-    return provider_forbids_retry(_from_cause_chain(error, _headers_of, None), _extract_status_code(error),
-                                  _extract_error_code(body).lower(), _build_error_msg(error, body))
+    """True when the response behind ``error`` rules out replay (:func:`provider_forbids_retry`)."""
+    return provider_forbids_retry(_from_cause_chain(error, _headers_of, None), _extract_error_code(_extract_error_body(error)))
 
 
 def _status_code_from_body(body: Any) -> Optional[int]:

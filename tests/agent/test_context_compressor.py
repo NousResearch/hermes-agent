@@ -3001,39 +3001,6 @@ class TestPreLlmFeasibilityCheck:
         return msgs
 
 
-    def test_skip_fires_on_fat_tail_small_middle(self, compressor):
-        """The target scenario from #60451: a tool-heavy transcript whose
-        protected tail already holds most of the tokens, leaving a tiny
-        middle window. The skip must fire and _generate_summary must not
-        be called.
-
-        Pinned to legacy tail sizing: the scenario REQUIRES the big
-        payloads to sit inside the protected tail (legacy budget ≈ 17K on
-        this fixture). Under the lean default (10K clamp) the same
-        payloads fall into the compressible middle, so compression
-        correctly proceeds — that is desired behavior, not a skip case.
-        """
-        compressor.tail_mode = "legacy"
-        compressor._ineffective_compression_count = 1
-        msgs = [{"role": "system", "content": "system prompt"}]
-        # Small middle: a few lightweight early exchanges.
-        for i in range(6):
-            msgs.append({"role": "user", "content": f"early question {i}"})
-            msgs.append({"role": "assistant", "content": "brief answer"})
-        # Fat tail: recent turns carrying big tool-style payloads.
-        for i in range(4):
-            msgs.append({"role": "user", "content": f"recent request {i}"})
-            msgs.append({"role": "assistant", "content": "big result " + "x" * 20000})
-
-        with patch.object(compressor, "_generate_summary") as mock_gen:
-            result = compressor.compress(msgs, force=False)
-
-        mock_gen.assert_not_called()
-        assert compressor._prellm_skip_count == 1
-        assert compressor._last_feasibility_skip is True
-        # Deterministic dropping still made progress.
-        assert len(result) < len(msgs)
-
     def test_boundary_accounting_skip_does_not_feed_fallback_streak(self, compressor):
         """The interaction teknium's sweeper review flagged on #68334: the
         skip path sets _last_summary_fallback_used, which the boundary

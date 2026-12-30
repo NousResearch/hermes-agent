@@ -7,6 +7,7 @@ import {
   RemoteLivenessTracker,
   revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
+import { createBootstrapCoordinator } from './ssh-bootstrap-coordinator'
 
 describe('revalidateSuspectPooledRemoteBackends (#93910)', () => {
   const descriptor = (baseUrl: string) => ({ baseUrl, mode: 'remote' })
@@ -287,6 +288,7 @@ describe('evictDeadSshConnectionsAfterResume (#178393)', () => {
     })
 
     const result = await evictDeadSshConnectionsAfterResume({
+      bootstraps: createBootstrapCoordinator(),
       connections: states.entries(),
       currentConnection: scope => states.get(scope),
       currentPrimaryPromise: () => primaryPromise,
@@ -335,6 +337,7 @@ describe('evictDeadSshConnectionsAfterResume (#178393)', () => {
     const resetPrimary = vi.fn()
 
     const result = await evictDeadSshConnectionsAfterResume({
+      bootstraps: createBootstrapCoordinator(),
       connections: states.entries(),
       currentConnection: scope => states.get(scope),
       currentPrimaryPromise: () => primaryPromise,
@@ -362,7 +365,7 @@ describe('evictDeadSshConnectionsAfterResume (#178393)', () => {
       currentConnection: scope => states.get(scope),
       currentPrimaryPromise: () => null,
       discard,
-      isBootstrapPending: scope => scope === '',
+      bootstraps: { ...createBootstrapCoordinator(), pending: new Map([['', {}]]) },
       log: vi.fn(),
       resetPrimary
     })
@@ -404,6 +407,7 @@ describe('evictDeadSshConnectionsAfterResume (#178393)', () => {
     const resetPrimary = vi.fn()
 
     const pending = evictDeadSshConnectionsAfterResume({
+      bootstraps: createBootstrapCoordinator(),
       connections: states.entries(),
       currentConnection: scope => states.get(scope),
       currentPrimaryPromise: () => primaryPromise,
@@ -418,5 +422,31 @@ describe('evictDeadSshConnectionsAfterResume (#178393)', () => {
     await expect(pending).resolves.toEqual({ evicted: [], resetPrimary: false })
     expect(discard).not.toHaveBeenCalled()
     expect(resetPrimary).not.toHaveBeenCalled()
+  })
+
+  it('makes a redial that starts during the eviction wait until the dead transport is gone', async () => {
+    const dead = { ownershipId: 'own-primary', ssh: { isAlive: vi.fn(async () => false) } }
+    const states = new Map([['', dead]])
+    const bootstraps = createBootstrapCoordinator()
+    const seen: unknown[] = []
+    let redial: Promise<unknown> = Promise.resolve()
+
+    await evictDeadSshConnectionsAfterResume({
+      bootstraps,
+      connections: states.entries(),
+      currentConnection: scope => states.get(scope),
+      currentPrimaryPromise: () => null,
+      discard: async scope => {
+        // Releasing the tickets makes a waiting request redial at once, before the close is through.
+        redial = bootstraps.start(scope, 'same-host', async () => seen.push(states.get(scope)))
+        await new Promise(resolve => setImmediate(resolve))
+        states.delete(scope)
+      },
+      log: vi.fn(),
+      resetPrimary: vi.fn()
+    })
+    await redial
+
+    expect(seen).toEqual([undefined])
   })
 })

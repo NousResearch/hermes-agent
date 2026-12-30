@@ -241,15 +241,21 @@ function buildFocusProbeScript(): string {
 ${preamble()}
   // hermes-focus-probe
   var aimed = holder.aimed;
-  var active = ${FOCUSED_ELEMENT};
   var tag = aimed && aimed.tagName ? aimed.tagName : '';
   var editable = !!(aimed && (aimed.isContentEditable === true || tag === 'INPUT' || tag === 'TEXTAREA'));
-  var focused = editable && active === aimed;
-  return Promise.resolve(JSON.stringify({
-    focused: focused,
-    success: true,
-    tag: active && active.tagName ? active.tagName : ''
-  }));
+  // The click travels apart from this script and can land after it, most of
+  // all the first one into a frame. Give it a moment before saying it missed.
+  var look = function (left) {
+    var active = ${FOCUSED_ELEMENT};
+    var focused = editable && active === aimed;
+    if (editable && !focused && left > 0) { return wait(30).then(function () { return look(left - 1); }); }
+    return Promise.resolve(JSON.stringify({
+      focused: focused,
+      success: true,
+      tag: active && active.tagName ? active.tagName : ''
+    }));
+  };
+  return look(15);
 })()`
 }
 

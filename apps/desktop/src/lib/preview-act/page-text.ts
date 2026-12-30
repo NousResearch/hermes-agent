@@ -74,6 +74,8 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
     el.childNodes.forEach(node => {
       if (node.nodeType === 3 && styleOf(el).visibility !== 'hidden') {
         text += (node.nodeValue || '').replace(/\s+/g, ' ')
+      } else if (node.nodeName === 'BR') {
+        text += '\n'
       } else if (node.nodeType === 1) {
         const edge = styleOf(node as Element).display.indexOf('inline') === 0 ? '' : '\n'
 
@@ -81,7 +83,7 @@ function pageTextInPage(doc: Document, secrets: SecretKit): PageTextPart[] {
       }
     })
 
-    return text
+    return text.replace(/\s*\n\s*\n\s*/g, '\n\n')
   }
 
   /** The hop to a frame, or null when the browser does not number it: a frame

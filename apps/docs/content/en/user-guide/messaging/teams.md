@@ -196,6 +196,25 @@ platforms:
 
 ## Features
 
+### Live Streaming Replies
+
+With [gateway streaming](../configuration.mdx#gateway-streaming-telegram-discord-slack) on, a reply grows in one Teams message while the model writes it, in personal chats, group chats, channels and meeting chats. It is off by default, as on every platform:
+
+```yaml
+streaming:
+  enabled: true
+```
+
+Restart the gateway after changing it. To keep Teams on whole-message replies while other platforms stream, set `display.platforms.teams.streaming: false`.
+
+- Hermes uses Teams' native message streams, which take one update per second. `edit_interval`, `buffer_threshold` and `cursor` have no effect here.
+- The reply appears where an ordinary reply would: at the top level of a chat, or in the thread the message came from.
+- Text before and after a tool call stays in the same message. Tool-progress messages are not shown on Teams.
+- Teams ends a stream after 10 minutes. A longer turn keeps running, and the same message is completed when the reply is ready.
+- The first 28,000 characters stream. The rest follows as ordinary messages.
+- After an approval prompt, the rest of the reply arrives as one message.
+- If Teams refuses the stream, the reply arrives as an ordinary message.
+
 ### Interactive Approval Cards
 
 When the agent needs to run a potentially dangerous command, it sends an Adaptive Card with four buttons instead of asking you to type `/approve`:

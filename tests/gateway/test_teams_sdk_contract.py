@@ -23,3 +23,12 @@ def test_app_sends_through_send_with_a_service_url():
         from microsoft_teams.apps import App
     assert not hasattr(App, "activity_sender")
     assert "service_url" in inspect.signature(App.send).parameters
+
+
+def test_a_context_stream_makes_caller_owned_streams():
+    from plugins.platforms.teams.adapter import _suppress_third_party_dotenv
+    with _suppress_third_party_dotenv():
+        from microsoft_teams.apps.context_streamer import ContextStreamer
+        from microsoft_teams.apps.http_stream import HttpStream
+    assert "placement" in inspect.signature(ContextStreamer.create).parameters
+    assert callable(HttpStream.emit) and callable(HttpStream.on_chunk) and inspect.iscoroutinefunction(HttpStream.close)

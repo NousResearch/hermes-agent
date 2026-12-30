@@ -21,6 +21,7 @@ HIDDEN_VALUE_PREFIX = "The text to find contains "
 # match only says that the file's masked view is worth computing.
 _MASK_RE = re.compile(r"""\*{3,}|«redacted[^»\n]*»|\[REDACTED[^\]\n]*\]|[^\s"'`]{4,6}\.{3}[^\s"'`]{4}""")
 _KEY_MASK = "[REDACTED PRIVATE KEY]"
+_VALUE_MASK = "«redacted:"
 _KEY_END_RE = re.compile(r"-----END[A-Z ]*PRIVATE KEY")
 
 
@@ -30,7 +31,7 @@ def _masks(text: str) -> "Counter[str]":
 
 
 def _plain(line: str) -> str:
-    return " ".join(line.split()).casefold()
+    return "".join(line.split()).casefold()
 
 
 class _HiddenLine(NamedTuple):
@@ -50,8 +51,11 @@ def _hidden_lines(content: str, view: str) -> list[_HiddenLine]:
             i += 1
             continue
         end = i + 1
-        if len(raw) != len(shown) and _KEY_MASK in line:  # one line stands for a block
-            end = _key_block_end(raw, i, shown[j + 1:j + 3])
+        if len(raw) != len(shown):  # one line can stand for several
+            if _KEY_MASK in line:
+                end = _key_block_end(raw, i, shown[j + 1:j + 3])
+            elif _VALUE_MASK in line:  # a configured secret, which can hold line breaks
+                end = _next_place(raw, i, shown[j + 1:j + 3]) or end
         actual = "\n".join(raw[i:end])
         if masks := _masks(line) - _masks(actual):
             hidden.append(_HiddenLine(i, end - 1, line, actual, masks))
@@ -67,7 +71,11 @@ def _key_block_end(raw: list[str], start: int, following: list[str]) -> int:
         for k in range(start, len(raw)):
             if _KEY_END_RE.search(raw[k]):
                 return k + 1
-    return next((k for k in range(start + 1, len(raw) + 1) if raw[k:k + 2] == following), len(raw) + 1)
+    return _next_place(raw, start, following) or len(raw) + 1
+
+
+def _next_place(raw: list[str], start: int, following: list[str]) -> Optional[int]:
+    return next((k for k in range(start + 1, len(raw) + 1) if raw[k:k + 2] == following), None)
 
 
 def _find_hidden(lines: list[str], content: str, view: str, spans: Optional[list[tuple[int, int]]]) -> Optional[str]:

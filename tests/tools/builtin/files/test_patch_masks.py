@@ -322,3 +322,28 @@ def test_a_retyped_masked_line_never_counts_as_already_applied(tmp_path, mode, r
     shown = next(line for line in _shown(target).split("\n") if "***" in line)
     assert _refused(_patch(target, retype(shown), "see the vault", mode), "***")
     assert target.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+def test_a_masked_json_line_with_other_spacing_never_counts_as_already_applied(tmp_path, mode):
+    reference = '{"Authorization":"Bearer ${API_TOKEN}"}'
+    target = tmp_path / "headers.jsonl"
+    before = f'{reference}\n{{"Authorization":"Bearer {SHORT}"}}\n'
+    target.write_text(before, encoding="utf-8")
+    assert _refused(_patch(target, '{"Authorization": "Bearer ***"}', reference, mode), "***")
+    assert target.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("mode", ["replace", "patch"])
+@pytest.mark.parametrize("after", ["", "\n\nend\n", f"\nAuthorization: Bearer {SHORT}\nend\n"], ids=["last", "text", "masked"])
+def test_a_configured_secret_with_line_breaks_refuses_only_its_own_mask(tmp_path, mode, after):
+    secret = "first-configured-line-77\nsecond-configured-line-88\nthird-configured-line-99"
+    redact_secret_sources.publish_secret_source_values(get_hermes_home(), {"SERVICE_KEY": secret})
+    target = tmp_path / "notes.txt"
+    before = f"## Release notes\nkey: {secret}{after}"
+    target.write_text(before, encoding="utf-8")
+    assert "key: «redacted:secret-source»" in redact_terminal_output(before, f"cat {target}")
+    if SHORT not in after:  # else the two masks touch and nobody can tell the lines apart: refused, nothing lost
+        assert _patch(target, "***Important***", "## Release notes", mode).get("success")
+    assert _refused(_patch(target, "key: «redacted:secret-source»", "## Release notes", mode), "«redacted:secret-source»")
+    assert target.read_text(encoding="utf-8") == before

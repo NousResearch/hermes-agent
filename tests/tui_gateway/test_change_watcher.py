@@ -463,6 +463,24 @@ def test_sessions_floor_coalesces_burst_but_keeps_trailing_edge(watcher_home, mo
     assert payloads[0]["profiles"] == ["default"]
 
 
+def test_only_the_sessions_probe_waits_for_its_floor(watcher_home, monkeypatch):
+    """Other floored watches keep probing at their own interval while a broadcast is held back."""
+    probes = []
+
+    def watch(event, interval):
+        return interval, lambda: probes.append(event) or len(probes), dict
+
+    monkeypatch.setattr(server, "_CHANGE_WATCHES", {
+        "sessions.changed": watch("sessions.changed", 0.5), "platforms.changed": watch("platforms.changed", 0.5),
+    })
+    server._broadcast_watched_changes(now=0.0)
+    server._broadcast_watched_changes(now=10.0)  # both broadcast: their floors run to 12.0 and 15.0
+    probes.clear()
+
+    server._broadcast_watched_changes(now=11.0)
+    assert probes == ["platforms.changed"]
+
+
 def test_pet_sig_stays_off_without_a_renderable_pet(watcher_home):
     home, events = watcher_home
     server._broadcast_watched_changes(now=0.0)

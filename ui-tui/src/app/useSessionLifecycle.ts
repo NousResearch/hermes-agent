@@ -55,6 +55,9 @@ const statusFromLiveSession = (status?: string, running = false) => {
   return running || status === 'working' ? 'running…' : 'ready'
 }
 
+/** The status once a switch or /new failed and the view stays on its session, which may be mid-turn. */
+const keptViewStatus = () => statusFromLiveSession(undefined, getUiState().busy)
+
 /** Session-start notices, in their original order: credential, config, then the caller's message. */
 const reportNewSessionNotices = (info: null | SessionInfo, msg: string | undefined, sys: (text: string) => void) => {
   if (info?.credential_warning) {
@@ -545,7 +548,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         }
 
         if (!r) {
-          patchUiState({ status: 'ready' })
+          patchUiState({ status: keptViewStatus() })
 
           return null
         }
@@ -686,7 +689,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           if (!r) {
             sys(`error: ${t('session.common.invalidResponse', 'session.activate')}`)
 
-            return patchUiState({ status: 'ready' })
+            return patchUiState({ status: keptViewStatus() })
           }
 
           // Agent-less (lazy) activations answer with `_fallback_session_info`, which
@@ -730,7 +733,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
           }
 
           sys(`error: ${describeRpcError(e)}`)
-          patchUiState({ status: 'ready' })
+          patchUiState({ status: keptViewStatus() })
         })
         .finally(() => {
           // A failed or superseded attach releases what it held (no-op after a settled snapshot).
@@ -802,7 +805,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               if (!r) {
                 sys(`error: ${t('session.common.invalidResponse', 'session.resume')}`)
 
-                return patchUiState({ status: 'ready' })
+                return patchUiState({ status: keptViewStatus() })
               }
 
               const storedSid = r.session_key || r.info?.stored_session_id || r.stored_session_id || r.resumed || id
@@ -883,7 +886,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
                 return patchUiState({ status: t('session.status.setupRequired') })
               }
 
-              patchUiState({ status: 'ready' })
+              patchUiState({ status: keptViewStatus() })
             })
             .finally(() => gw.settleAttach?.(hold))
         })

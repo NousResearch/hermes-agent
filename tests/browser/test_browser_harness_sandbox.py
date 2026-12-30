@@ -473,10 +473,43 @@ def test_a_broken_config_without_the_setting_changes_nothing(config_file):
     assert hs.placement(bu_cli._placement_cfg()) == hs.HOST
 
 
-def test_a_broken_config_on_a_local_backend_reads_as_host(config_file, monkeypatch):
-    monkeypatch.setenv("TERMINAL_ENV", "local")
+@pytest.mark.parametrize("terminal_env", [None, "local"])
+@pytest.mark.parametrize("routed", [False, True])
+def test_a_local_backend_the_broken_file_would_have_overridden_is_no_proof(config_file, monkeypatch, terminal_env, routed):
+    """After a restart: ``terminal.backend: docker`` is in the file that does not parse, so TERMINAL_ENV is unset
+    (it defaults to local) or stale, and with a routed profile it is the launch profile's."""
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    from tools import terminal_tool
+    monkeypatch.setattr(terminal_tool, "_terminal_config_bridge_attempted", False)
+    monkeypatch.delenv("TERMINAL_ENV")
+    if terminal_env:
+        monkeypatch.setenv("TERMINAL_ENV", terminal_env)
+    config_file("terminal:\n  backend: docker\nbrowser:\n  harness_placement: sandbox\nmodel: {default: x\n")
+    token = set_hermes_home_override(get_hermes_home()) if routed else None
+    try:
+        out = json.loads(bu_cli.browser_exec("print(1)"))
+    finally:
+        if token is not None:
+            reset_hermes_home_override(token)
+    assert "config.yaml could not be read" in out["error"]
+
+
+def test_a_broken_config_under_a_bound_local_terminal_policy_reads_as_host(config_file):
+    """A bound policy was built from a file that parsed: local there is the operator's, with no sandbox to run in.
+    One that could not be built says nothing."""
+    from terminal_backends.terminal_scope import TerminalPolicyRefusal, reset_terminal_scope, set_terminal_scope
     config_file("browser:\n  harness_placement: sandbox\n" + _BROKEN)
-    assert hs.placement(bu_cli._placement_cfg()) == hs.HOST  # no sandbox to run in: host is the only placement
+    for policy, refused in (({"TERMINAL_ENV": "local"}, False), ({"TERMINAL_ENV": "docker"}, True),
+                            (TerminalPolicyRefusal("cannot parse"), True)):
+        token = set_terminal_scope(policy)
+        try:
+            if refused:
+                with pytest.raises(hs.SandboxHarnessError, match="could not be read"):
+                    bu_cli._placement_cfg()
+            else:
+                assert hs.placement(bu_cli._placement_cfg()) == hs.HOST
+        finally:
+            reset_terminal_scope(token)
 
 
 def test_a_config_that_cannot_be_opened_is_refused_on_an_isolated_backend(config_file, monkeypatch):

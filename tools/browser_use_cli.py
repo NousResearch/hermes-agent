@@ -263,26 +263,23 @@ def _read_browser_cfg() -> dict:
 
 def _placement_cfg() -> dict:
     """The ``browser:`` section ``harness_placement`` is read from. While config.yaml cannot be read or parsed,
-    Hermes runs on the last good settings, and so does this (:func:`_read_browser_cfg`), with one exception: on a
-    terminal backend that isolates commands, a file that may itself set ``harness_placement`` (it names the key,
-    or cannot be read at all) with no last good value for it leaves the operator's choice unknown. That call is
-    refused rather than run on this host."""
+    Hermes runs on the last good settings, and so does this (:func:`_read_browser_cfg`), with one exception: a
+    file that may itself set ``harness_placement`` (it names the key, or cannot be read at all) with no last
+    good value for it leaves the operator's choice unknown. That call is refused rather than run on this host,
+    unless the terminal is known to be local (no sandbox to run in)."""
     from hermes_cli.config_effective import load_user_config_effective  # health: allow PLC0415 -- as _read_browser_cfg: read per call
     try:
         section = load_user_config_effective(fail_closed=True, want_deepcopy=False).get("browser")
         return section if isinstance(section, dict) else {}
     except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: decided below
         last_good = _read_browser_cfg()
-        if "harness_placement" in last_good or not _config_may_set_placement():
-            return last_good
-        backend = _terminal_backend()
-        if backend == "local":
+        if "harness_placement" in last_good or not _config_may_set_placement() or _terminal_scope_is_local():
             return last_good
         logger.warning("browser_exec: config.yaml is unreadable and may set browser.harness_placement; refusing",
                        exc_info=True)
         raise harness_sandbox.SandboxHarnessError(
             f"browser_exec was not run: config.yaml could not be read ({type(exc).__name__}), so whether its "
-            f"Python must run inside the {backend!r} terminal sandbox (browser.harness_placement) is unknown. "
+            "Python must run inside the terminal sandbox (browser.harness_placement) is unknown. "
             "Fix the file (`hermes config check`) and retry.") from exc
 
 
@@ -292,19 +289,19 @@ def _config_may_set_placement() -> bool:
     from hermes_cli.config import get_config_path  # health: allow PLC0415 -- needed only after a failed config read
     try:
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — the text of a file that did not parse: only whether it names the key
+    except FileNotFoundError:
+        return False  # no file sets nothing, as the loader reads it
     except OSError:
         return True
     return any("harness_placement" in line for line in text.splitlines() if not line.lstrip().startswith("#"))
 
 
-def _terminal_backend() -> str:
-    """The terminal backend name; ``unknown`` (never ``local``) when it cannot be determined."""
-    try:
-        from tools.terminal_tool import _get_env_config  # health: allow PLC0415 -- heavy module, needed rarely
-        return str(_get_env_config().get("env_type") or "unknown")
-    except Exception:  # health: allow BLE001 -- unknown is treated as isolated, i.e. fail closed
-        logger.debug("browser_exec: terminal backend lookup failed", exc_info=True)
-        return "unknown"
+def _terminal_scope_is_local() -> bool:
+    """Whether a bound terminal policy says ``local``. Only a bound one counts while config.yaml is unreadable: it
+    was built from a file that did parse. ``TERMINAL_ENV`` proves nothing then: unset it defaults to ``local``,
+    and the broken file may name another backend that would have overridden it."""
+    from terminal_backends.terminal_scope import get_terminal_scope  # health: allow PLC0415 -- needed only after a failed config read
+    return (get_terminal_scope() or {}).get("TERMINAL_ENV") == "local"
 
 
 def _sandbox_exec_refusal(code: str) -> Optional[str]:

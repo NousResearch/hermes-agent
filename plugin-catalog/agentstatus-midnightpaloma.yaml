@@ -1,0 +1,19 @@
+name: agentstatus-midnightpaloma
+title: "Midnight Paloma"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: f1c65e6345740cab738a6c07a281909a28b4fd46
+subdir: plugins/midnightpaloma
+version: "1.0.0"
+description: "Public MCP for Midnight Paloma, hosted by AgentStatus at https://midnightpaloma.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://midnightpaloma.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

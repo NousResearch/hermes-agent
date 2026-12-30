@@ -27,6 +27,16 @@ _GLOBAL_VALUE_FLAGS = frozenset({
 # What the MCP SDK gives any local server: this long to exit once stdin closes, then this long after SIGTERM.
 _EOF_GRACE = _TERM_GRACE = 2.0
 _CLI_TIMEOUT = 5.0
+_stopping: set[ConnectionContainer] = set()
+
+
+def stop_now(timeout: float = 3.0) -> None:
+    """Before a hard exit, which waits for no thread: end the containers still in their grace period."""
+    deadline = time.monotonic() + timeout
+    for container in tuple(_stopping):
+        container.hurry()
+    for container in tuple(_stopping):
+        container.join(max(0.0, deadline - time.monotonic()))
 
 
 def _run_index(command: str, args: list) -> int | None:
@@ -51,7 +61,7 @@ class ConnectionContainer:
         self._server_name, self._env, self._cwd = server_name, env, cwd
         # The user's global options, environment and directory: the daemon the container was started on.
         self._cli = [command, *(args[:run - 1] if args[run - 1:run] == ["container"] else args[:run])]
-        self._client_gone = threading.Event()
+        self._client_gone, self._no_grace = threading.Event(), False
         self._stopper = threading.Thread(target=self._stop, name="mcp-container-stop", daemon=False)
 
     @classmethod
@@ -62,21 +72,35 @@ class ConnectionContainer:
     def begin_stop(self) -> None:
         """The session is over and the SDK is about to close stdin."""
         if self._stopper.ident is None:
+            _stopping.add(self)
             self._stopper.start()
+
+    def hurry(self) -> None:
+        self._no_grace = True
+        self._client_gone.set()
+
+    def join(self, timeout: float | None = None) -> None:
+        self._stopper.join(timeout)
 
     def finish_stop(self) -> None:
         """The ``run`` client is gone, or never started: wait until its container is too."""
         self._client_gone.set()
         self.begin_stop()
-        self._stopper.join()
+        self.join()
 
     def _stop(self) -> None:
+        try:
+            self._stop_container()
+        finally:
+            _stopping.discard(self)
+
+    def _stop_container(self) -> None:
         self._client_gone.wait(_EOF_GRACE)
         deadline = asked = None
         while found := self._containers():
             running = [cid for cid, state in found if state != "created"]  # created: the daemon may still start it
             deadline = deadline or time.monotonic() + _TERM_GRACE
-            if time.monotonic() >= deadline:
+            if self._no_grace or time.monotonic() >= deadline:
                 if running:
                     killed = self._run("kill", *running) is not None or not self._containers()
                     logger.log(logging.INFO if killed else logging.WARNING, "MCP server '%s': container %s %s",
@@ -96,7 +120,7 @@ class ConnectionContainer:
     def _run(self, *args: str) -> str | None:
         """Output of one bounded CLI call; None when it failed. Cleanup never fails the connection."""
         try:
-            done = subprocess.run([*self._cli, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            done = subprocess.run([*self._cli, *args], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   stdin=subprocess.DEVNULL, timeout=_CLI_TIMEOUT, env=self._env, cwd=self._cwd)
         except (subprocess.TimeoutExpired, OSError) as exc:
             logger.warning("MCP server '%s': %s %s failed: %s", self._server_name, self._cli[0], args[0], exc)

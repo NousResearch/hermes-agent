@@ -704,6 +704,8 @@ async def _start_gateway_shutdown_tail(
     # leaving every MCP connection and the shared loop up while the gateway reported a clean exit).
     try:
         await _shutdown_mcp_servers_nonblocking(config=getattr(runner, "config", None))
+        from tools.mcp.docker_containers import stop_now  # health: allow PLC0415 -- shutdown only
+        await asyncio.to_thread(stop_now)  # the exit that follows waits for no thread
     except Exception:
         logger.warning("MCP shutdown failed; connections may be left open", exc_info=True)
 

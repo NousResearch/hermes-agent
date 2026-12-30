@@ -56,7 +56,10 @@ afterEach(() => {
   Reflect.deleteProperty(Range.prototype, 'getClientRects')
 })
 
-const edit = async () => {
+const pressSave = () => void fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+const saveAndStay = (view: EditorView) => void fireEvent.keyDown(view.contentDOM, { ctrlKey: true, key: 's' })
+
+const edit = async (save: (view: EditorView) => void = pressSave) => {
   const { container } = render(
     <LocalFilePreview
       reloadKey={0}
@@ -67,7 +70,9 @@ const edit = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
   const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
   act(() => view.dispatch({ changes: { from: 1, insert: 'X' } }))
-  fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+  save(view)
+
+  return view
 }
 
 const notices = () => $notifications.get().map(({ kind, message }) => ({ kind, message }))
@@ -97,7 +102,24 @@ it('still says it when the editor was closed while the save ran', async () => {
   holdWrites = true
   await edit()
   await waitFor(() => expect(answerWrite).not.toBeNull())
-  fireEvent.click(screen.getByRole('button', { name: /Cancel/ }))
+  cleanup()
   answerWrite!()
   await waitFor(() => expect(notices()).toEqual([{ kind: 'warning', message: en.preview.savedOwnerNotKept(path) }]))
+})
+
+it('says it once for saves that keep the editor open', async () => {
+  notKept = ['owner']
+  const view = await edit(saveAndStay)
+  const said = [{ kind: 'warning', message: en.preview.savedOwnerNotKept(path) }]
+  await waitFor(() => expect(notices()).toEqual(said))
+  await screen.findByRole('button', { name: en.common.done })
+  expect(view.dom.isConnected).toBe(true)
+
+  // The file now belongs to the saving account, so the next save keeps its owner.
+  notKept = undefined
+  act(() => view.dispatch({ changes: { from: 1, insert: 'Y' } }))
+  saveAndStay(view)
+  await waitFor(() => expect(disk).toBe('aYX\nb\n'))
+  await screen.findByRole('button', { name: en.common.done })
+  expect(notices()).toEqual(said)
 })

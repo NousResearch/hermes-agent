@@ -1169,10 +1169,6 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def process_command(self, command: str, *, redispatch: bool = False) -> bool:
         """Dispatch a slash command; returns False to exit the REPL. ``redispatch`` marks an internal
         re-entry (quick-command alias, prefix expansion) so the user's command is counted once."""
-        # Arguments can carry a collapsed long-paste placeholder (collapsed while the composer was
-        # empty, or recalled from history): hand handlers the content, not a local paste path.
-        if _PASTE_REF_RE.search(command):
-            command = self._expand_paste_references(command)
         cmd_lower = command.lower().strip()  # lowercase only for matching; args keep their case
         cmd_original = command.strip()
 
@@ -1302,6 +1298,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
 
     def _run_plugin_slash_command(self, base_cmd: str, user_args: str):
         from hermes_cli import gateway_plugin_commands
+        user_args = self._expand_paste_references(user_args)  # free text here: the command name is already resolved
         answered = gateway_plugin_commands.run(self, base_cmd.lstrip("/"), user_args)
         if answered:
             return answered  # ran beside the plugin's hooks, tools and MCP servers in the gateway, or GONE

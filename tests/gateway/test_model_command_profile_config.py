@@ -90,11 +90,13 @@ async def test_model_picker_rehydrates_persisted_session_override_after_restart(
     hermes_home = tmp_path / ".hermes"
     hermes_home.mkdir()
     (hermes_home / "config.yaml").write_text(
-        "model:\n  default: global-model\n  provider: global-provider\n",
+        "model:\n  default: global-model\n  provider: global-provider\n"
+        "providers:\n  venice:\n    base_url: https://api.venice.test/v1\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(gateway_run, "_hermes_home", hermes_home)
-    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda: {})
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
     monkeypatch.setattr(
         gateway_run,
         "_resolve_runtime_agent_kwargs_for_provider",

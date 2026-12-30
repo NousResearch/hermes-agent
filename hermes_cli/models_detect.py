@@ -123,3 +123,44 @@ def provider_has_credentials(provider: str) -> bool:
         return bool(pool.has_credentials() and pool.has_available())
     except Exception:
         return False
+
+
+def has_stored_login(provider: str) -> bool:
+    """Whether *provider* has a renewable login on disk, expired or not. Nothing is renewed or written."""
+    from hermes_cli.auth import get_provider_auth_state, read_credential_pool
+
+    state = get_provider_auth_state(provider) or {}
+    logins = [state, state.get("tokens"), *read_credential_pool(provider)]
+    return any(isinstance(login, dict) and login.get("refresh_token") for login in logins)
+
+
+def stored_login_status(provider: str) -> dict:
+    """``get_auth_status`` for a display: a stored login counts as it is, where some status readers renew it."""
+    from hermes_cli.auth import get_auth_status
+
+    return {"logged_in": True} if has_stored_login(provider) else get_auth_status(provider)
+
+
+def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> bool:
+    """Whether a saved route's *provider* was removed from the config or has no stored login or key at
+    all. Read-only: a stored login that expired counts as present, since only its next use renews it."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.runtime_provider_custom import has_named_custom_provider, is_routable_provider
+
+    pid = (provider or "").strip().lower()
+    if pid == "custom":
+        return not base_url
+    if not is_routable_provider(provider):
+        return True
+    row = PROVIDER_REGISTRY.get(pid)
+    if has_named_custom_provider(provider) or (pid != "openrouter" and (
+            row is None or not row.auth_type.startswith(("api_key", "oauth")))):
+        return False  # a configured endpoint, or a login only its own tool can judge
+    if has_stored_login(pid):
+        return False
+    if pid == "anthropic":
+        from hermes_cli.inventory import _anthropic_oauth_credentials_present
+        if _anthropic_oauth_credentials_present():
+            return False
+    from hermes_cli.doctor_config import _provider_credential_present
+    return not _provider_credential_present(pid)

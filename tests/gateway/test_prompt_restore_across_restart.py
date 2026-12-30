@@ -600,3 +600,78 @@ async def test_a_question_acknowledged_after_its_wait_ended_is_never_shown(owner
     await asyncio.to_thread(authority.register_clarify, ref.session_id, generation, entry, timeout_s=None)
     assert requests == [] and (await authority.attach(ACTOR, ref, history=False)).prompts == ()
     assert _record(authority, ref, 'q-closed') is None, 'nothing a later owner could restore'
+
+
+_JOBS_CARD = {'command': '<cronjob_manage>', 'description': 'Schedule 3 jobs', 'kind': 'schedule', 'timeout_s': 600,
+              'jobs': [{'index': i, 'name': f'job {i}', 'summary': 'daily'} for i in (1, 2, 3)]}
+
+
+async def _worker_card(authority, ref, generation, request_id):
+    """The batched card a managed worker sends its owner; returns the worker's queued controls."""
+    from gateway.session_managed_worker import ManagedWorker, _prompt_frame
+    worker, data = ManagedWorker(SimpleNamespace()), {k: v for k, v in _JOBS_CARD.items() if k != 'timeout_s'}
+    authority.sessions[ref.session_id].subscribers.setdefault('viewer', ACTOR)  # somebody can answer it
+    frame = {'type': 'approval', 'data': {**data, 'request_id': request_id}}
+    row = {'generation': generation, 'request_id': 'turn', 'payload': {'text': 'plan my week'}}
+    assert await asyncio.to_thread(_prompt_frame, authority, ref, row, worker, frame)
+    return worker.commands
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('runs_in', ['gateway', 'worker'])
+async def test_a_batched_answer_keeps_its_jobs_and_obeys_the_cards_deadline(owner, tmp_path, monkeypatch, runs_in):
+    from gateway import session_prompt_ledger as ledger
+    _runner, authority, ref = await owner()
+    generation = await _running_turn(authority, ref)
+    await authority.attach(ACTOR, ref, history=False)
+    route = authority.sessions[ref.session_id].route
+    if runs_in == 'gateway':
+        entry = _ApprovalEntry(dict(_JOBS_CARD))
+        approval._gateway_queues.setdefault(route, []).append(entry)
+        await asyncio.to_thread(authority.register_approval, ref.session_id, generation, route, entry.data)
+        card = entry.data['request_id']
+        taken = lambda: [(entry.result, entry.include)] if entry.event.is_set() else []
+    else:
+        card, controls = 'card-worker', await _worker_card(authority, ref, generation, 'card-worker')
+        # A worker's card has no viewer timeout: give its record the deadline the gate must hold.
+        await asyncio.to_thread(ledger._update, authority.persistence.state_meta, ref.session_id, lambda records: (
+            [{**r, 'deadline_at': r['created_at'] + 600} if r['prompt_id'] == card else r for r in records], None))
+        taken = lambda: [(c['value'], c['include']) for c in list(controls.queue)]
+    answer = {'choice': 'once', 'include': [3, 1]}
+    deadline = _record(authority, ref, card)['deadline_at']
+    with monkeypatch.context() as late:
+        late.setattr('gateway.session_prompt_restore.time', SimpleNamespace(time=lambda: deadline + 1))
+        with pytest.raises(AuthorityRefusal) as refused:
+            await authority.respond(ACTOR, ref, generation, card, answer)
+    assert (refused.value.reason, refused.value.field) == ('stale_generation', 'deadline_at')
+    for selection in ([], [4], [True]):  # still the card's own rows only, and a refusal takes nothing
+        with pytest.raises(AuthorityRefusal, match='invalid_params'):
+            await authority.respond(ACTOR, ref, generation, card, {'choice': 'once', 'include': selection})
+    assert taken() == [] and _record(authority, ref, card)['state'] == ledger.OPEN
+
+    assert (await authority.respond(ACTOR, ref, generation, card, answer))['status'] == 'resolved'
+    assert taken() == [('once', [1, 3])], 'exactly the jobs the person kept'
+    assert _record(authority, ref, card)['state'] == ledger.ANSWERED
+    _runner, authority = await _restart(tmp_path, monkeypatch, authority)
+    await authority.attach(ACTOR, ref, history=False)
+    retry = await authority.respond(ACTOR, ref, generation, card, {'choice': 'once', 'include': [2]})
+    assert retry['status'] == 'already_resolved' and taken() == [('once', [1, 3])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reattached', [True, False])
+async def test_a_batched_answer_never_approves_an_earlier_owners_card(owner, tmp_path, monkeypatch, reattached):
+    _runner, authority, ref = await owner()
+    generation = await _running_turn(authority, ref)
+    await authority.attach(ACTOR, ref, history=False)
+    await _worker_card(authority, ref, generation, 'card-old')
+    _runner, authority = await _restart(tmp_path, monkeypatch, authority)
+    await authority.attach(ACTOR, ref, history=False)
+    controls = None
+    if reattached:  # the turn's worker outlived its owner and shows the same card to the next one
+        authority.executing[ref.session_id] = generation
+        controls = await _worker_card(authority, ref, generation, 'card-old')
+    with pytest.raises(FenceStale) as stale:
+        await authority.respond(ACTOR, ref, generation, 'card-old', {'choice': 'once', 'include': [2]})
+    assert stale.value.reason == 'stale_epoch'
+    assert controls is None or controls.empty(), 'the worker hears no approval'

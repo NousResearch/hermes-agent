@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const jaApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes ゲートウェイが接続されていません',
   sendFailed: '承認応答を送信できませんでした',
+  alreadyAnswered: 'このリクエストは回答済みです。今回の選択は確認できませんでした。',
+  permanentUnconfirmed: 'このリクエストは回答済みです。常に許可されたかどうかは確認できませんでした。',
   run: '実行',
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',
@@ -46,6 +48,35 @@ export const jaApproval: Partial<ApprovalCopy> = {
     allow: '許可',
     deny: '許可しない',
     askFailed: '回答を保存できませんでした'
+  },
+  fileEdit: {
+    title: 'このファイル変更を許可しますか？',
+    partial: 'この変更は長すぎるため全体を表示できません。中間部分は省略されています。'
+  },
+  spend: {
+    title: 'この有料動画を開始しますか？',
+    timedOutSystemLine:
+      '承認がタイムアウトしました — 動画は開始されず、料金も発生していません。まだ必要なら Hermes にもう一度依頼してください。'
+  },
+  schedule: {
+    title: 'このジョブをスケジュールしますか？',
+    allowSession: 'このチャットで許可',
+    alwaysAllowMenu: '新しいジョブを常に許可…',
+    alwaysTitle: '新しいスケジュールジョブを常に許可しますか？',
+    alwaysDescription:
+      'Hermes は確認せずにスケジュールジョブを作成します。config.yaml の command_allowlist から cron_create を削除すると、確認が再び有効になります。',
+    timedOutSystemLine:
+      '承認がタイムアウトしました — ジョブは作成されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
+    editTitle: 'このジョブを変更しますか？',
+    editTimedOutSystemLine:
+      '承認がタイムアウトしました — ジョブは変更されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
+    batchTitle: 'これらのジョブをスケジュールしますか？',
+    batchSelected: (kept: number, total: number) => `${total} 件中 ${kept} 件を選択`,
+    batchNone: '許可するジョブを 1 つ以上選択してください',
+    savedJob: (name: string) => `「${name}」を保存しました`,
+    undo: '元に戻す',
+    undone: '削除しました',
+    undoFailed: '削除できませんでした'
   },
   runsOn: {
     device: 'あなたのコンピューターで実行',

@@ -37,6 +37,11 @@ export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
   const setSortQuiet = useCallback((value: CatalogSortChoice) => setSortState(value), [])
 
   const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
+  // A source whose descriptor was retired leaves the rail with its selection.
+  const dropSources = useCallback(
+    (ids: string[]) => update(current => ({ ...current, sources: current.sources.filter(id => !ids.includes(id)) })),
+    [update]
+  )
   // A category row may fold several raw feed keys (case/slug duplicates); it
   // toggles them as one unit. `null` clears the whole facet.
   const toggleCategory = useCallback(
@@ -84,6 +89,7 @@ export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
     setSort,
     setSortQuiet,
     toggleSource,
+    dropSources,
     toggleCategory,
     toggleTag,
     toggleInstalled,
@@ -91,5 +97,26 @@ export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
     chooseCategory,
     clear,
     restore
+  }
+}
+
+/** Descriptor-driven sources come and go with their provider. A retired source
+ *  leaves the rail together with its selection, so the list does not stay
+ *  narrowed to a source that no longer exists. Derived during render from the
+ *  previously offered set, so there is no effect and no extra frame. */
+export function useSourceRetirement(sources: Record<string, string> | undefined, selected: string[], drop: (ids: string[]) => void) {
+  const offered = Object.keys(sources ?? {})
+  const offeredKey = offered.join('\n')
+  const [knownKey, setKnownKey] = useState(offeredKey)
+
+  if (knownKey === offeredKey) {
+    return
+  }
+
+  setKnownKey(offeredKey)
+  const retired = knownKey.split('\n').filter(id => id && !offered.includes(id) && selected.includes(id))
+
+  if (retired.length) {
+    drop(retired)
   }
 }

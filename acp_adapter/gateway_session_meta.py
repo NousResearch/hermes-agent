@@ -1,7 +1,6 @@
-"""Editor session metadata on the gateway path, projected from the gateway's existing reads.
+"""Editor session metadata, projected from the gateway's existing reads.
 
-Main's in-process server read these off its live agent (``server.py`` ``_session_response_fields``,
-``_build_usage_update``, ``_send_session_info_update``); here every figure comes from a snapshot's
+Every figure comes from a snapshot's
 ``info`` (``session.info``), ``session.stats``, a ``message.complete`` ``usage`` or ``state.db``.
 """
 from __future__ import annotations

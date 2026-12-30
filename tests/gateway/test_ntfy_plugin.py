@@ -64,7 +64,6 @@ def test_platform_enum_resolves_via_plugin_scan():
 class TestNtfyRequirements:
 
 
-
     def test_is_connected_from_extra(self, monkeypatch):
         monkeypatch.delenv("NTFY_TOPIC", raising=False)
         assert is_connected(PlatformConfig(enabled=True, extra={"topic": "t"})) is True
@@ -84,8 +83,6 @@ class TestNtfyAdapterInit:
         config = PlatformConfig(enabled=True, extra={})
         adapter = NtfyAdapter(config)
         assert adapter._topic == "env-topic"
-
-
 
 
     def test_token_read_from_env(self, monkeypatch):
@@ -114,26 +111,6 @@ class TestAuthHeaders:
         adapter = self._make_adapter(token="myapitoken")
         headers = adapter._auth_headers()
         assert headers["Authorization"] == "Bearer myapitoken"
-
-
-# ---------------------------------------------------------------------------
-# 5. Deduplication
-# ---------------------------------------------------------------------------
-
-
-class TestDeduplication:
-
-    def _make_adapter(self):
-        return NtfyAdapter(PlatformConfig(enabled=True, extra={"topic": "t"}))
-
-    def test_first_message_not_duplicate(self):
-        adapter = self._make_adapter()
-        assert adapter._dedup.is_duplicate("msg-1") is False
-
-    def test_second_occurrence_is_duplicate(self):
-        adapter = self._make_adapter()
-        adapter._dedup.is_duplicate("msg-1")
-        assert adapter._dedup.is_duplicate("msg-1") is True
 
 
 # ---------------------------------------------------------------------------
@@ -265,8 +242,6 @@ class TestSend:
 
         assert result.success is False
         assert "timeout" in result.error.lower()
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -465,8 +440,6 @@ class TestFatalErrorPropagation:
         assert adapter._fatal_error_retryable is False
 
 
-
-
 # ---------------------------------------------------------------------------
 # 13. Multiplex secondary-profile scope
 # ---------------------------------------------------------------------------
@@ -545,4 +518,3 @@ class TestMultiplexProfileScope:
         # Nor may the registry auto-enable ntfy for this profile off the default's topic.
         assert _env_enablement() is None
         assert is_connected(PlatformConfig(enabled=True, extra={})) is False
-

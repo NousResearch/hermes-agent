@@ -48,16 +48,18 @@ import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startAct
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
-import { openMachinesSettings } from '../redesign/portal-update-row'
+import { machinesLabel, openMachinesSettings } from '../redesign/portal-update-row'
 import { CRON_ROUTE, NEW_CHAT_ROUTE } from '../routes'
 import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
 import { refOf, selectRoutine } from '../routines/routines-store'
 import { TRANSFER_SETTINGS_HREF } from '../settings/backup-palette'
 import { useBillingApi } from '../settings/billing/api'
+import { useMachineVersionCopy } from '../settings/machine-version-copy'
 
 import { useDiscoveryCopy } from './discovery-copy'
 import { useFirstTimeCopy } from './first-time-copy'
+import { MOBILE_APP_DOWNLOAD_URL, type TrayCardQr, TrayQrAttachment } from './tray-qr'
 import { useUsageStatsCopy } from './usage-stats-copy'
 
 export interface TrayCardProps {
@@ -107,6 +109,8 @@ export interface TrayCardData {
   sourceLabel?: string
   publishedAt?: string
   badge?: { label: string; tone: FreeTierNoticeTone }
+  /** Optional scannable QR code attached to the card (reusable across native and editorial cards). */
+  qr?: TrayCardQr
   cta?: { label: string; run: () => void; emphasis?: TrayCtaEmphasis; external?: boolean }
   /** Optional second action beside the primary CTA (e.g. Hermes Cloud transfer on mobile promo). */
   secondaryCta?: { label: string; run: () => void; emphasis?: TrayCtaEmphasis; external?: boolean }
@@ -240,6 +244,7 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
       <div className="discovery-tray-card-content">
         <TrayCardHeading badge={data.badge} headline={data.headline} unseen={unseen} />
         <TrayCardLines sourceLabel={data.sourceLabel} summary={data.summary} />
+        {data.qr && <TrayQrAttachment qr={data.qr} />}
         <TrayCardFoot
           cta={data.cta}
           emphasis={ctaEmphasis(data, unseen)}
@@ -320,19 +325,21 @@ function TrayCta({ cta, emphasis, onRun }: { cta: NonNullable<TrayCardData['cta'
 
 /** The waiting update (store/update-signal.ts), while nothing is installing it: the rail's update row
  *  carries the install itself. */
-const $pendingUpdate = computed($updateSignal, signal =>
-  signal && signal.phase !== 'installing' ? { news: signal.news, target: signal.target } : null
-)
+const $pendingUpdate = computed($updateSignal, signal => (signal && signal.phase !== 'installing' ? signal : null))
 
 function AppUpdateCard({ close, unseen }: TrayCardProps) {
   const copy = useDiscoveryCopy().updateItem
+  const { t } = useI18n()
+  const machineCopy = useMachineVersionCopy()
+  const update = useStore($pendingUpdate)
+  const machines = update?.target === 'machines' ? update.machines : null
 
   return (
     <TrayCard
       data={{
         category: 'update',
         cta: {
-          label: copy.action,
+          label: machines ? t.profiles.connectGateway : copy.action,
           run: () => {
             close()
             const target = $pendingUpdate.get()?.target
@@ -345,8 +352,8 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
             }
           }
         },
-        headline: copy.title,
-        summary: copy.description
+        headline: machines ? machineCopy.machineUpdates : copy.title,
+        summary: machines ? machinesLabel(machines, machineCopy) : copy.description
       }}
       unseen={unseen}
     />
@@ -700,7 +707,8 @@ const $mobileAppItem = computed($gatewayState, (state): null | TrayItemState =>
 
 /** The mobile app's download page, and for a person on a paid Nous Portal plan a way to move their
  *  agents to Hermes Cloud, where they stay on for the app. The plan is read while the row shows,
- *  again for each route or account the window moves to. */
+ *  again for each route or account the window moves to. The card brings news rather than demanding
+ *  anything, so its action is the quiet one: the loud primary is for the update that needs doing. */
 function MobileAppCard({ close, unseen }: TrayCardProps) {
   const copy = useDiscoveryCopy().mobileApp
   const api = useBillingApi()
@@ -723,6 +731,7 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
       data={{
         category: 'mobile',
         cta: {
+          emphasis: 'secondary',
           external: true,
           label: copy.action,
           run: () => {
@@ -731,6 +740,10 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
           }
         },
         headline: copy.title,
+        qr: {
+          label: copy.qrLabel,
+          url: MOBILE_APP_DOWNLOAD_URL
+        },
         secondaryCta: offerCloud
           ? {
               emphasis: 'secondary',

@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const ruApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Шлюз Hermes не подключён',
   sendFailed: 'Не удалось отправить ответ на подтверждение',
+  alreadyAnswered: 'На этот запрос уже ответили. Ваш выбор не подтверждён.',
+  permanentUnconfirmed: 'На этот запрос уже ответили. Постоянный доступ не подтверждён.',
   run: 'Выполнить',
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',
@@ -45,6 +47,35 @@ export const ruApproval: Partial<ApprovalCopy> = {
     allow: 'Разрешить',
     deny: 'Не разрешать',
     askFailed: 'Не удалось сохранить ответ'
+  },
+  fileEdit: {
+    title: 'Разрешить это изменение файла?',
+    partial: 'Изменение слишком длинное, чтобы показать его целиком: середина пропущена.'
+  },
+  spend: {
+    title: 'Запустить это платное видео?',
+    timedOutSystemLine:
+      'Время на одобрение истекло — видео не запущено, деньги не списаны. Попросите Hermes повторить, если оно всё ещё нужно.'
+  },
+  schedule: {
+    title: 'Запланировать это задание?',
+    allowSession: 'Разрешить в этом чате',
+    alwaysAllowMenu: 'Всегда разрешать новые задания…',
+    alwaysTitle: 'Всегда разрешать новые запланированные задания?',
+    alwaysDescription:
+      'Hermes будет создавать запланированные задания без вопроса. Чтобы снова включить подтверждение, удалите cron_create из command_allowlist в config.yaml.',
+    timedOutSystemLine:
+      'Время на подтверждение истекло — задание не создано. Попросите Hermes попробовать снова или увеличьте лимит в Настройки → Безопасность → Время на подтверждение.',
+    editTitle: 'Изменить это задание?',
+    editTimedOutSystemLine:
+      'Время на подтверждение истекло — задание не изменено. Попросите Hermes попробовать снова или увеличьте лимит в Настройки → Безопасность → Время на подтверждение.',
+    batchTitle: 'Запланировать эти задания?',
+    batchSelected: (kept: number, total: number) => `Выбрано ${kept} из ${total}`,
+    batchNone: 'Выберите хотя бы одно задание, чтобы разрешить',
+    savedJob: (name: string) => `«${name}» сохранено`,
+    undo: 'Отменить',
+    undone: 'Удалено',
+    undoFailed: 'Не удалось удалить'
   },
   runsOn: {
     device: 'Выполнится на вашем компьютере',

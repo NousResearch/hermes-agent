@@ -19,6 +19,7 @@ from hermes_cli.auth_plugin_providers import pool_is_per_profile
 from hermes_constants import get_hermes_home
 
 LoginState = Literal["active", "ready", "rate_limited", "signed_out"]
+"""Whether a pooled login is in use, ready, rate limited or signed out."""
 SOURCE_PREFIX = "manual:"
 
 
@@ -66,16 +67,19 @@ class ExternalLogins:
         return load_pool(self.provider)
 
     def logins(self) -> tuple[ExternalLogin, ...]:
+        """Every pooled login with its current state."""
         pool = self._pool()
         current = pool.peek()
         now = time.time()
         return tuple(_view(entry, current.id if current else None, now) for entry in pool.entries())
 
     def find(self, login_id: str) -> ExternalLogin | None:
+        """Return the login with this ID, or `None`."""
         return next((login for login in self.logins() if login.id == login_id), None)
 
     def add(self, reference: str, *, label: str, kind: str, login_dir: str = "",
             priority: int | None = None) -> ExternalLogin:
+        """Add a login the CLI already holds. `priority` sets its place in the rotation."""
         pool = self._pool()
         entry = pool.add_entry(PooledCredential(
             provider=self.provider, id=uuid.uuid4().hex[:6], label=label, auth_type=AUTH_TYPE_OAUTH, priority=0,
@@ -94,7 +98,9 @@ class ExternalLogins:
             status_code=401, credential_id=login_id, error_context={"reason": "invalid_token", "message": message})
 
     def reinstate(self, login_id: str) -> bool:
+        """Return a login to rotation. `False` when the ID is unknown."""
         return self._pool().reset_status(login_id) is not None
 
     def record_login_dir(self, login_id: str, login_dir: str) -> bool:
+        """Save the CLI's config folder for a login. `False` when the ID is unknown."""
         return self._pool().set_extra(login_id, login_dir=login_dir) is not None

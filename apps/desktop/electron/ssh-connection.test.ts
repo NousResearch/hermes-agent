@@ -21,6 +21,7 @@ import {
   createSshProbeConnection,
   forwardSpec,
   hostArgs,
+  posixExecCommand,
   redactSecrets,
   REMOTE_PROBE_TIMEOUT_SECS,
   resolveSshBudgetMs,
@@ -29,6 +30,7 @@ import {
   SshConnection,
   stopTunnelChild,
   target,
+  unframeExecOutput,
   validateSshTarget,
   withRemoteTimeout
 } from './ssh-connection'
@@ -178,14 +180,6 @@ test('hostArgs adds -p only for non-default port and -i only with a key', () => 
 test('target builds user@host or bare host', () => {
   assert.equal(target('me', 'box'), 'me@box')
   assert.equal(target('', 'box'), 'box')
-})
-
-test('buildExecArgs ends with host then the remote command', () => {
-  const conn = { user: 'me', host: 'box', port: 22, keyPath: '', controlPath: '/tmp/x.sock' }
-  const args = buildExecArgs(conn, 'command -v hermes', 15000)
-  assert.equal(args[args.length - 1], 'command -v hermes')
-  assert.equal(args[args.length - 2], 'me@box')
-  assert.ok(args.includes('BatchMode=yes'))
 })
 
 test('buildControlArgs places -O <op> first and never appends a remote command', () => {
@@ -1512,6 +1506,35 @@ test('exec wraps POSIX payloads in sh -c so a fish login shell never parses them
   const cmd = spawnFn.calls[1].at(-1)
   assert.match(cmd, /^sh -c '/)
   assert.match(cmd, /help="\$\(true\)"/)
+})
+
+test.runIf(process.platform !== 'win32')('exec returns only the payload stdout, byte for byte, whatever the login shell prints first', async () => {
+  const scripts = [
+    'uname -s; uname -m',
+    `printf '<%s>' 'a\\n\\\\b%z' \\\n  "$(echo q)" '$HOME' "it's"`,
+    'if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent',
+    "printf 'no trailing newline'",
+    'echo out; echo err >&2; exit 3',
+    `x=1; [ ! -z "$x" ] && echo 'hi!' "\${x}!1"`
+  ]
+
+  for (const script of scripts) {
+    const run = (command: string) => execFileAsync('sh', ['-c', command]).catch((error: any) => error)
+    const direct: any = await run(script)
+    // No trailing newline: a banner printed with printf must not join the begin line.
+    const noisy: any = await run(`printf 'Welcome to the build box'; ${posixExecCommand(script)}`)
+
+    // tcsh/csh refuse a newline inside quotes, so the login shell gets one line.
+    assert.doesNotMatch(posixExecCommand(script), /\n/)
+    assert.equal(unframeExecOutput(noisy.stdout), direct.stdout, script)
+    assert.equal(noisy.code, direct.code, script)
+
+    // `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
+    const crlf = (text: string) => text.replaceAll('\n', '\r\n')
+    assert.equal(unframeExecOutput(crlf(noisy.stdout)), crlf(direct.stdout), script)
+  }
+
+  assert.equal(unframeExecOutput('Linux\n'), 'Linux\n', 'unframed (Windows) output passes through')
 })
 
 test('exec leaves Windows PowerShell payloads unwrapped', async () => {

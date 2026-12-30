@@ -2,12 +2,13 @@
 # Consumes receipt-verified bytes; never builds, repairs, or relaxes AppImage mount isolation.
 set -euo pipefail
 fail() { printf '%s\n' "bundle smoke: $*" >&2; exit 1; }
-artifact= arch= commit= tag= channel_request= work= out=
+artifact= arch= commit= tag= channel_request= work= out= variant=bundled python=
 while (($#)); do
   (($# >= 2)) || fail "Missing value for $1"
   case "$1" in
     --artifact) artifact=$2;; --arch) arch=$2;; --commit) commit=$2;;
     --channel-request) channel_request=$2;; --tag) tag=$2;; --work) work=$2;; --out) out=$2;;
+    --variant) variant=$2;; --python) python=$2;;
     *) fail "Unknown argument: $1";;
   esac
   shift 2
@@ -16,6 +17,7 @@ done
 [[ $artifact == *.AppImage ]] || fail 'Expected a receipt-selected .AppImage artifact'
 [[ $arch == arm64 || $arch == x64 ]] || fail 'Expected arm64 or x64'
 [[ $commit =~ ^[a-f0-9]{40}$ ]] || fail 'Expected exact lowercase full commit SHA'
+[[ $variant == bundled || ($variant == light && -x $python) ]] || fail 'Expected bundled, or light with the --python its gateway runs on'
 [[ $(uname -s) == Linux ]] || fail 'Linux bundle smoke must run on Linux'
 expected_machine=x86_64
 if [[ $arch == arm64 ]]; then expected_machine=aarch64; fi
@@ -29,7 +31,7 @@ assets=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/e2e-assets" && pwd -P)
 node=$(command -v node)
 [[ $("$node" -p 'process.arch') == "$arch" ]] || fail 'Driver Node must also use the native architecture'
 metadata=$assets/bundle-smoke-metadata.mjs
-identity_args=(--commit "$commit")
+identity_args=(--commit "$commit" --variant "$variant")
 if [[ -n $tag ]]; then identity_args+=(--tag "$tag"); fi
 if [[ -n $channel_request ]]; then identity_args+=(--channel-request "$channel_request"); fi
 "$node" "$metadata" identity "${identity_args[@]}" >/dev/null
@@ -105,6 +107,16 @@ chmod 0755 "$installed"
 
 "$node" "$metadata" verify-linux --appimage "$installed" --arch "$arch" "${identity_args[@]}" \
   --stamp-out "$out/installed-stamp.json" --out "$out/installed-identity.json"
+
+if [[ $variant == light ]]; then
+  # Light mounts, connects to a gateway and leaves; it owns no payload copy, CLI link or gateway to check.
+  (cd "$work" && "$node" "$assets/light-smoke.ts" --exe "$installed" --python "$python" --work "$work" --out "$out" --expect-commit "$commit")
+  [[ ! -e $bundles_root ]] || fail "Hermes Light unpacked an agent payload under $bundles_root"
+  sha256sum "$artifact" > "$out/artifact-after.sha256"
+  cmp "$out/artifact-before.sha256" "$out/artifact-after.sha256"
+  exit 0
+fi
+
 cli_name=$("$node" -e 'console.log(require(process.argv[1]).cliName)' "$out/installed-identity.json")
 payload_key=$("$node" -e 'console.log(require(process.argv[1]).payloadKey)' "$out/installed-identity.json")
 copy_dir="$bundles_root/$payload_key"

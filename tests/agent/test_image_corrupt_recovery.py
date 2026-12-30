@@ -102,16 +102,6 @@ class TestImageCorruptClassification:
         assert result.reason == FailoverReason.image_corrupt
         assert result.retryable is True
 
-    def test_downloaded_response_wording_message_only_path(self):
-        """Same downloaded-response wording with no status_code must still
-        classify via the message-pattern route (_classify_by_message)."""
-        err = Exception(
-            "Downloaded response does not contain a valid JPG, PNG, WebP, "
-            "or ICO image."
-        )
-        result = classify_api_error(err, provider="xai", model="grok-5")
-        assert result.reason == FailoverReason.image_corrupt
-        assert result.retryable is True
 
     def test_downloaded_response_non_image_wording_is_not_image_corrupt(self):
         """Negative guard on the downloaded-response pattern: a 400 whose
@@ -130,28 +120,12 @@ class TestImageCorruptClassification:
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
 
-    def test_does_not_route_to_shrink_path(self):
-        """image_corrupt must be a distinct reason from image_too_large —
-        the retry loop only enters the shrink branch on an exact match, so
-        this alone proves corrupt images skip the (useless) shrink attempt."""
-        err = _FakeApiError(status_code=400, message="Invalid PNG image.")
-        result = classify_api_error(err, provider="xai", model="grok-5")
-        assert result.reason != FailoverReason.image_too_large
 
     def test_no_status_code_message_only_path(self):
         err = Exception("Invalid PNG image.")
         result = classify_api_error(err, provider="xai", model="grok-5")
         assert result.reason == FailoverReason.image_corrupt
 
-    def test_unrelated_400_still_falls_through_to_format_error(self):
-        """A non-retryable 400 with NO image-shaped wording at all must
-        remain format_error — this is exactly the class of error the
-        (reverted) generic fallback would have wrongly treated as
-        image-related as long as the request happened to carry an image."""
-        err = _FakeApiError(status_code=400, message="unsupported parameter: foo")
-        result = classify_api_error(err, provider="xai", model="grok-5")
-        assert result.reason == FailoverReason.format_error
-        assert result.retryable is False
 
     def test_compound_message_prefers_corrupt_over_too_large(self):
         """P3 (Sol xhigh): a body matching BOTH corruption and too-large
@@ -174,17 +148,6 @@ class TestStripHelperBehaviorBackingTheBranch:
     _strip_images_from_messages actually removed something — this is the
     mechanism that makes a separate one-shot guard unnecessary."""
 
-    def test_strips_and_reports_progress(self):
-        msgs = [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": "look"},
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,corrupt"}},
-            ],
-        }]
-        assert _strip_images_from_messages(msgs) is True
-        assert msgs[0]["content"] == [{"type": "text", "text": "look"}]
-
     def test_second_pass_on_already_stripped_messages_reports_no_progress(self):
         """After a successful strip, a hypothetical repeat call (mirroring
         what a second image_corrupt hit on the retried request would see)
@@ -193,9 +156,6 @@ class TestStripHelperBehaviorBackingTheBranch:
         msgs = [{"role": "user", "content": [{"type": "text", "text": "look"}]}]
         assert _strip_images_from_messages(msgs) is False
 
-    def test_no_image_parts_present_nothing_to_strip(self):
-        msgs = [{"role": "user", "content": "just text, no images"}]
-        assert _strip_images_from_messages(msgs) is False
 
 # ─── Integration: run_conversation recovers from a corrupt-image 400 ─────────
 

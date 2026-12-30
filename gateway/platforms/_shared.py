@@ -24,6 +24,7 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
+from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,27 @@ def bridge_env_skipped() -> bool:
     return profile_scoped() or _foreign_home_load()
 
 
+# Set while one plugin's platforms are re-read (``bridge_env_only``): the names that load may write or retract.
+_BRIDGE_ONLY: contextvars.ContextVar[Optional[Callable[[str], bool]]] = contextvars.ContextVar(
+    "_BRIDGE_ONLY", default=None)
+
+
+@contextlib.contextmanager
+def bridge_env_only(owns: Callable[[str], bool]):
+    """Loads inside bridge YAML settings into ``os.environ`` only for names *owns* accepts."""
+    token = _BRIDGE_ONLY.set(owns)
+    try:
+        yield
+    finally:
+        _BRIDGE_ONLY.reset(token)
+
+
+def bridges_env(name: str) -> bool:
+    """Whether this load may write or retract *name* (see :func:`bridge_env_only`)."""
+    owns = _BRIDGE_ONLY.get()
+    return owns is None or owns(name)
+
+
 def _supplied_by_operator(name: str) -> bool:
     """True when ``name`` came from the launch profile's ``.env`` or an external secret source (vault,
     1Password...): a deliberate value that wins (#109032).
@@ -271,7 +293,7 @@ class _YamlEnvLoad:
             return
         for name, digest in self.before.items():
             marker = bridged_env_marker(name)
-            if (name not in self.seen and os.getenv(marker) == digest
+            if (name not in self.seen and bridges_env(name) and os.getenv(marker) == digest
                     and _is_bridge_leftover(name, digest) and not _supplied_by_operator(name)):
                 self.prior.setdefault(name, (os.getenv(name), digest))
                 os.environ.pop(name, None)
@@ -388,7 +410,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
 
     def set_env(name: str, value: Any) -> None:
         check_bridged_env(name, value)
-        if value is None or skip:
+        if value is None or skip or not bridges_env(name):
             return
         with _YAML_ENV_LOCK:
             load = getattr(_YAML_ENV_LOAD, "current", None)
@@ -640,12 +662,14 @@ class DeliveryOutcome:
 def delivery_state(result: Any) -> str:
     """DELIVERED / PARTIAL / UNCERTAIN / NONE for a standalone sender's result dict. Senders that
     predate ``DeliveryOutcome`` are read by their envelope: success, an explicit ``retryable``
-    (``send_error(nothing_sent=True)``: nothing sent), else a failure that may have landed."""
+    (``send_error(nothing_sent=True)``: nothing sent) or a refusal until the peer writes
+    (``is_peer_wait``, no landed ids), else a failure that may have landed."""
     if not isinstance(result, dict) or not result.get("error"):
         return DELIVERED
     if result.get("delivery") in (PARTIAL, UNCERTAIN, NONE):
         return result["delivery"]
-    return NONE if result.get("retryable") is True else UNCERTAIN
+    held = is_peer_wait(result["error"]) and not delivered_message_ids(result)
+    return NONE if held or result.get("retryable") is True else UNCERTAIN
 
 
 def delivered_message_ids(result: Any) -> list[str]:

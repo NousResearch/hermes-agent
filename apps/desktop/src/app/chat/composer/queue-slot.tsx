@@ -10,8 +10,9 @@ import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/st
 
 import type { QueueEditState } from './composer-utils'
 import { DetachedWorkerPause } from './detached-worker-pause'
-import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue, steerQueuedPrompt } from './discard-lost-prompt'
+import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue } from './discard-lost-prompt'
 import { QueuePanel } from './queue-panel'
+import { steerServerQueued } from './steer-server-queued'
 
 export interface ComposerQueueSlotInputs {
   activeQueueSessionKey: null | string
@@ -177,13 +178,9 @@ export function renderComposerQueueSlot({
           return
         }
 
-        // A server row is steered by its owner, which consumes the admission so it never also runs;
-        // the pending fanout retires the card.
         if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
           if (gateway) {
-            steerQueuedPrompt(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch(
-              (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
-            )
+            void steerServerQueued(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway), t)
           }
 
           return

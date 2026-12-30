@@ -227,7 +227,7 @@ agent 通过 `IterationBudget` 追踪迭代次数：
 | `run_agent.py` | AIAgent 类——完整的 agent loop |
 | `agent/prompt_builder.py` | 从内存、技能、上下文文件和个性组装系统 prompt |
 | `agent/context_engine.py` | ContextEngine ABC——可插拔的上下文管理 |
-| `agent/context_compressor.py` | 默认引擎——有损摘要算法 |
+| `agent/compaction/context_compressor.py` | 默认引擎——有损摘要算法 |
 | `agent/prompt_caching.py` | Anthropic prompt 缓存标记和缓存指标 |
 | `agent/auxiliary_client.py` | 用于辅助任务的辅助 LLM 客户端（视觉、摘要） |
 | `tools/schemas.py`, `tools/calls.py` | 工具 schema 集合，`handle_function_call()` 分发 |

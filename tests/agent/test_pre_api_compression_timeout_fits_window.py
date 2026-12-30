@@ -8,6 +8,7 @@ sends a fitting request after a timeout (#113646, #114594); the pre-API gate mus
 
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -73,7 +74,7 @@ def _run_with_timed_out_compression(agent):
 
     def _timed_out(messages, _system_message, **_kwargs):
         compression_calls.append(1)
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             mark_context_compression_timed_out,
             reset_context_compression_timeout_outcome,
         )
@@ -114,10 +115,10 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
     """A proactive pass falls through to the API call and undoes the pass's bookkeeping
     (attempt, progress baseline, prepared MoA request); a provider-proven overflow still
     fails closed."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         mark_context_compression_timed_out, reset_context_compression_timeout_outcome,
     )
-    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 
     def _timed_out(messages, _system, **_kwargs):
         reset_context_compression_timeout_outcome(agent)
@@ -130,8 +131,10 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
     agent = SimpleNamespace(
         context_compressor=compressor, compression_enabled=True, model="m", provider="openrouter",
         base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
         _emit_status=lambda _msg: None, _compress_context=_timed_out,
         iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
+        _compression_skipped_due_to_lock=None, _compression_blocked_transient=None,
     )
     messages = [{"role": "user", "content": "old"}, {"role": "user", "content": "ask"}]
     prepared_moa = {"messages": messages, "guidance": "for this request only"}
@@ -148,6 +151,7 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
         provider_overflow_preflight=provider_overflow_preflight, defer_preflight=lambda _tokens: False,
         moa_prepared_request=prepared_moa, system_message="sys", user_message="ask",
         max_compression_attempts=3, effective_task_id="task",
+        turn_compaction_guard=TurnCompactionGuard(),
     )
 
     if provider_overflow_preflight:

@@ -207,38 +207,35 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
       }
     }
 
-    watcher = options.watch(
-      (eventType, filename) => {
-        if (state !== 'watch') {
+    watcher = options.watch((eventType, filename) => {
+      if (state !== 'watch') {
+        return
+      }
+
+      if (armed) {
+        const t = now()
+
+        if (t - windowStart >= windowMs) {
+          windowStart = t
+          count = 0
+        }
+
+        count += 1
+
+        if (count > maxEvents) {
+          // Trip first so the baseline snapshot is taken before the consumer
+          // reacts, then forward this event: it may be the one change the
+          // consumer cares about (a target-file write after 1000 sibling
+          // events), and the poll baseline already includes it.
+          trip()
+          options.onEvent(eventType, filename)
+
           return
         }
+      }
 
-        if (armed) {
-          const t = now()
-
-          if (t - windowStart >= windowMs) {
-            windowStart = t
-            count = 0
-          }
-
-          count += 1
-
-          if (count > maxEvents) {
-            // Trip first so the baseline snapshot is taken before the consumer
-            // reacts, then forward this event: it may be the one change the
-            // consumer cares about (a target-file write after 1000 sibling
-            // events), and the poll baseline already includes it.
-            trip()
-            options.onEvent(eventType, filename)
-
-            return
-          }
-        }
-
-        options.onEvent(eventType, filename)
-      },
-      onWatchError
-    )
+      options.onEvent(eventType, filename)
+    }, onWatchError)
   }
 
   return {

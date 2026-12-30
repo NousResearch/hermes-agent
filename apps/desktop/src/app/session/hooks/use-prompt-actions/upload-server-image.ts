@@ -38,7 +38,8 @@ export async function uploadServerOwnedImage(
   // chat's owner first and refuse an unresolved SSH/remote one rather than
   // falling back to this machine's local pool (HADESK-1362). The runtime id
   // lets the same event-owner hint text submissions use pin this upload.
-  const owner = (await destination.assertResolved(clip ? 'media.attach' : 'image.attach', runtimeId)) ?? destination.owner
+  const owner =
+    (await destination.assertResolved(clip ? 'media.attach' : 'image.attach', runtimeId)) ?? destination.owner
   const ownerObj = typeof owner === 'object' && owner ? owner : null
   const rawConnectionId = ownerObj ? ownerObj.connectionId : destination.source.connectionId
   const mode = ownerObj?.mode ?? destination.connectionMode
@@ -57,7 +58,9 @@ export async function uploadServerOwnedImage(
   assertUnnamedPrimaryUnchanged()
 
   const profile =
-    typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || destination.source.profile || $activeGatewayProfile.get()
+    typeof owner === 'object' && owner
+      ? owner.targetProfile || owner.profile
+      : owner || destination.source.profile || $activeGatewayProfile.get()
 
   const route = clip ? '/api/chat/media-upload' : '/api/chat/image-upload'
   const inHand = !clip && attachment.previewUrl?.includes(';base64,') ? attachment.previewUrl : null

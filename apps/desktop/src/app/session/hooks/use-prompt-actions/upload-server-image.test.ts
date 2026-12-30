@@ -9,7 +9,11 @@ import { $connection, $sessions } from '@/store/session'
 import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/store/session-runtime-owners'
 import { $sessionStates } from '@/store/session-states'
 
-import { captureSubmissionDestination, destinationAfterCreate, type SubmissionDestination } from './submission-destination'
+import {
+  captureSubmissionDestination,
+  destinationAfterCreate,
+  type SubmissionDestination
+} from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 
 const STORED = { mime_type: 'image/png', path: '/gateway/images/a.png' }
@@ -52,7 +56,12 @@ test.each([
 ])('a file on this machine is named to main, its bytes never read here (clip: %s)', async (clip, path) => {
   expect(await send({}, clip)).toMatchObject({ attachedSessionId: 's1', mime: STORED.mime_type, path: STORED.path })
   expect(uploadLocalFile).toHaveBeenCalledExactlyOnceWith({
-    connectionId: 'c1', filename: 'a.png', filePath: '/local/a.png', passive: undefined, path, profile: 'work'
+    connectionId: 'c1',
+    filename: 'a.png',
+    filePath: '/local/a.png',
+    passive: undefined,
+    path,
+    profile: 'work'
   })
 
   for (const unused of [api, readFileDataUrl, readFileDataUrlForAttach]) {
@@ -83,14 +92,27 @@ test('an image already in hand is sent as its bytes', async () => {
   await send({ previewUrl: JPEG })
   expect(uploadLocalFile).not.toHaveBeenCalled()
   expect(readFileDataUrl).not.toHaveBeenCalled()
-  expect(api).toHaveBeenCalledWith(expect.objectContaining({ body: { data_url: JPEG, filename: 'a.png' }, path: '/api/chat/image-upload' }))
+  expect(api).toHaveBeenCalledWith(
+    expect.objectContaining({ body: { data_url: JPEG, filename: 'a.png' }, path: '/api/chat/image-upload' })
+  )
 })
 
 test.each([
-  ['a shell without the bridge method', () => { window.hermesDesktop = { ...window.hermesDesktop, uploadLocalFile: undefined } as never }],
-  ['a main process from before the update', () => uploadLocalFile.mockRejectedValue(
-    new Error("Error invoking remote method 'hermes:uploadLocalFile': Error: No handler registered for 'hermes:uploadLocalFile'")
-  )]
+  [
+    'a shell without the bridge method',
+    () => {
+      window.hermesDesktop = { ...window.hermesDesktop, uploadLocalFile: undefined } as never
+    }
+  ],
+  [
+    'a main process from before the update',
+    () =>
+      uploadLocalFile.mockRejectedValue(
+        new Error(
+          "Error invoking remote method 'hermes:uploadLocalFile': Error: No handler registered for 'hermes:uploadLocalFile'"
+        )
+      )
+  ]
 ])('%s gets the data URL path', async (_name, arrange) => {
   arrange()
   await send()
@@ -137,7 +159,9 @@ test('an image stages on the owner proven by the bound runtime event', async () 
     )
 
     expect(staged).toMatchObject({ attachedSessionId: 'runtime-a', mime: STORED.mime_type, path: STORED.path })
-    expect(uploadLocalFile).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-homelab', profile: 'work' }))
+    expect(uploadLocalFile).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'ssh-homelab', profile: 'work' })
+    )
   } finally {
     deleteRuntimeSessionOwner('runtime-a')
     $sessionStates.set({})
@@ -163,7 +187,15 @@ test('a bound runtime belonging to another stored session cannot lend its owner'
 
   try {
     await expect(
-      uploadServerOwnedImage({ ...attachment }, captureSubmissionDestination('stored-a', vi.fn(), undefined, { ambient: true }), '/local/a.png', 'a.png', 'runtime-b', false, 'runtime-b')
+      uploadServerOwnedImage(
+        { ...attachment },
+        captureSubmissionDestination('stored-a', vi.fn(), undefined, { ambient: true }),
+        '/local/a.png',
+        'a.png',
+        'runtime-b',
+        false,
+        'runtime-b'
+      )
     ).rejects.toThrow(/could not be resolved/i)
   } finally {
     deleteRuntimeSessionOwner('runtime-b')

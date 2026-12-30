@@ -189,11 +189,7 @@ export function noteSessionVisit(
 /** Navigate to the tab a Chats return landed on, carrying its visit on the SAME entry: one entry, so
  *  Back and Forward replay the tab instead of falling back to the workspace. A page entry can carry
  *  a visit of its own, which names the page — the return replaces it. */
-export function navigateToSessionVisit(
-  navigate: SessionHistoryNavigate,
-  route: string,
-  tile: SessionTile
-): void {
+export function navigateToSessionVisit(navigate: SessionHistoryNavigate, route: string, tile: SessionTile): void {
   const state = { ...historyState() }
 
   state[SESSION_VISIT_STATE_KEY] = tileSessionVisit(tile)

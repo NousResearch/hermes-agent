@@ -568,15 +568,9 @@ def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | N
 
 
 def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, str]:
-    """Create or replace the Scheduled Task. Returns (success, detail). Always delete+create, never
+    """Create or replace the Scheduled Task. Returns (success, detail). ``/Create /F /XML`` replaces the
+    whole definition in one step, so a failure leaves the working registration in place. Never
     ``/Change``: it preserves stale repeat/restart settings that relaunch the gateway every minute."""
-    delete_code, delete_out, delete_err = _exec_schtasks(["/Delete", "/F", "/TN", task_name])
-    delete_detail = (delete_err or delete_out or "").strip()
-    if "cannot find" in delete_detail.lower():
-        delete_detail = ""
-    if delete_code != 0 and delete_detail and _is_access_denied(delete_detail):
-        return (False, f"schtasks /Delete failed (code {delete_code}): {delete_detail}")
-    # Other /Delete failures are non-fatal: /Create /F may still replace it; keep the detail.
     user = _resolve_task_user()
     launcher_path = launcher_spec_path(script_path)
     xml_path = script_path.with_name(f"{Path(task_base_path(str(script_path))).name}.task.xml")
@@ -594,8 +588,6 @@ def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, st
             xml_path.unlink(missing_ok=True)
         except OSError:
             pass
-    if delete_detail:
-        last_err = f"{last_err.strip()} (delete detail: {delete_detail})"
     return (False, f"schtasks /Create failed (code {last_code}): {last_err.strip()}")
 
 
@@ -1537,9 +1529,17 @@ def reconcile_scheduled_task(task_name: str) -> bool:
     """Re-register the task from the current template when it drifts (#113670) — the Windows sibling
     of ``gateway.py::refresh_systemd_unit_if_needed``. Template hardening (``RestartOnFailure``, logon
     ``Delay``) otherwise only ever reaches fresh installs. False when aligned/unqueryable or when
-    ``schtasks`` refused (typically Access Denied — the elevating ``hermes gateway install`` is the fallback)."""
+    ``schtasks`` refused (typically Access Denied — the elevating ``hermes gateway install`` is the fallback).
+    Only this home's enabled task is replaced: the template would re-enable a disabled one."""
+    from hermes_cli.gateway_migrate_backends_windows import foreign_task, task_state
+
     drift = scheduled_task_drift(task_name)
     if not drift:
+        return False
+    state = task_state(task_name)
+    if state != "enabled" or (why := foreign_task(_hermes_home())) is not None:
+        reason = why if state == "enabled" else "is disabled" if state == "disabled" else "cannot be read"
+        print(f"ℹ Kept Scheduled Task {task_name} unchanged: it {reason} (replace it with: hermes gateway install)")
         return False
     try:
         script = task_launcher_script()

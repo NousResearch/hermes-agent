@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_cli import gateway_migrate_backends_windows as migrate_win
 from hermes_cli import gateway_windows, gateway_windows_launcher as launcher, gateway_windows_shortcut
 
 
@@ -141,6 +142,8 @@ def test_reconcile_removes_legacy_vbs_only_after_task_reregistration_succeeds(tm
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway")
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
     monkeypatch.setattr(gateway_windows, "scheduled_task_drift", lambda _n: ["launcher command differs"])
+    monkeypatch.setattr(migrate_win, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(migrate_win, "task_state", lambda _name: "enabled")
     monkeypatch.setattr(gateway_windows, "_launcher_settings", lambda h=None: (sys.executable, str(home), str(home), ""))
     monkeypatch.setattr(gateway_windows, "_install_scheduled_task", lambda _n, _s: (False, "denied"))
 

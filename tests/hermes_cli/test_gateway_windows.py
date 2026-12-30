@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli import gateway
-from hermes_cli import gateway_windows
+from hermes_cli import gateway_migrate_backends_windows, gateway_windows
 from hermes_cli import setup
 
 
@@ -322,7 +322,8 @@ def test_elevated_gateway_command_uses_hidden_console_python(monkeypatch):
 
 
 def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_path):
-    """Install must delete+create so stale minute-repeat task settings are not preserved.
+    """Install replaces the whole definition so stale minute-repeat task settings are not preserved,
+    in one step: a refused or failed write must leave the registration that works today in place.
 
     Host-agnostic on purpose: ``_install_scheduled_task`` only renders the task
     XML and shells out through ``_exec_schtasks`` (mocked here as the genuine
@@ -336,8 +337,6 @@ def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_pat
 
     def fake_schtasks(args):
         calls.append(tuple(args))
-        if args[0] == "/Delete":
-            return (0, "SUCCESS", "")
         if args[0] == "/Create":
             xml_path = Path(args[args.index("/XML") + 1])
             xml_seen["text"] = xml_path.read_text(encoding="utf-16")
@@ -349,10 +348,9 @@ def test_install_scheduled_task_recreates_instead_of_change(monkeypatch, tmp_pat
 
     assert ok is True
     assert "/Change" not in [arg for call in calls for arg in call]
-    assert calls[0][:4] == ("/Delete", "/F", "/TN", "Hermes_Gateway_alice")
-    assert calls[1][0] == "/Create"
-    assert "/XML" in calls[1]
-    assert "/SC" not in calls[1]
+    assert [call[0] for call in calls] == ["/Create"]
+    assert "/F" in calls[0] and "/XML" in calls[0]
+    assert "/SC" not in calls[0]
     assert "<Delay>PT30S</Delay>" in xml_seen["text"]
     assert "<StartWhenAvailable>true</StartWhenAvailable>" in xml_seen["text"]
     assert "<StopOnIdleEnd>false</StopOnIdleEnd>" in xml_seen["text"]
@@ -612,9 +610,32 @@ def test_reconcile_warns_when_legacy_entry_cannot_be_removed(monkeypatch, tmp_pa
     assert [p.suffix for p in gateway_windows.redundant_autostart_entries()] == [".cmd"]
 
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_startup_entry", lambda _home: None)
     f = Finding()
     doctor_platform._check_windows_gateway_autostart(True, f)
     assert f.fixed == 0 and len(f.manual_issues) == 1
+
+
+@pytest.mark.parametrize("reason, kept", [("runs HERMES_HOME=/other", True), ("cannot be read, so whose home it runs is unknown", False)])
+def test_doctor_keeps_another_homes_login_item_and_clears_a_dead_leftover(monkeypatch, tmp_path, reason, kept):
+    import sys
+    from hermes_cli import doctor_platform
+    from hermes_cli.doctor_report import Finding
+
+    startup, _script = _startup_with_fallback_and_legacy_entries(monkeypatch, tmp_path)
+    before = sorted(p.name for p in startup.iterdir())
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_startup_entry", lambda _home: f"entry {reason}")
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    f = Finding()
+    doctor_platform._check_windows_gateway_autostart(True, f)
+
+    assert sorted(p.name for p in startup.iterdir()) == (before if kept else [])
+    assert bool(f.manual_issues) is kept
 
 
 def test_status_names_and_uninstall_removes_pre_suffix_launchers(monkeypatch, tmp_path, capsys):
@@ -804,9 +825,43 @@ def test_scheduled_task_drift_flags_an_s4u_principal():
     assert gateway_windows.compare_scheduled_task_drift(no_logon, template) == []
 
 
+@pytest.mark.parametrize("enabled, launcher_home, replaced", [
+    ("true", "own", True), ("false", "own", False), ("true", "other", False)])
+def test_automatic_repair_replaces_only_this_homes_enabled_task(monkeypatch, tmp_path, enabled, launcher_home, replaced):
+    """``gateway start`` repairs every legacy task; the template enables it, and the task name does not say
+    whose home it runs."""
+    home = tmp_path / "own"
+    svc = home / "gateway-service"
+    svc.mkdir(parents=True)
+    vbs = svc / "Hermes_Gateway.vbs"
+    vbs.write_text(f'env.Item("HERMES_HOME") = "{tmp_path / launcher_home}"\r\n', encoding="utf-16")
+    xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", svc / "Hermes_Gateway.cmd", r"PC\me")
+    command, arguments = xml.split("<Command>")[1].split("</Command>")[0], xml.split("<Arguments>")[1].split("</Arguments>")[0]
+    xml = xml.replace(command, "wscript.exe").replace(arguments, f'//B //Nologo "{vbs}"')
+    head, settings = xml.split("<AllowStartOnDemand>")
+    xml = head + "<AllowStartOnDemand>" + settings.replace("<Enabled>true", f"<Enabled>{enabled}")
+    created = []
+
+    def fake_schtasks(args, timeout=None):
+        if "/Create" in args:
+            created.append(args)
+        return (0, xml if "/XML" in args else "", "")
+
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
+    monkeypatch.setattr(gateway_windows, "_exec_schtasks", fake_schtasks)
+    monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: home)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway")
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: svc / "Hermes_Gateway.cmd")
+    monkeypatch.setattr(gateway_windows, "_resolve_task_user", lambda: r"PC\me")
+
+    assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is replaced
+    assert bool(created) is replaced
+    assert vbs.exists() is not replaced
+
+
 def test_reconcile_scheduled_task_reregisters_only_on_drift(monkeypatch, tmp_path):
     """The Windows sibling of ``refresh_systemd_unit_if_needed`` (#113670): a pre-hardening
-    registration is deleted and re-created from the current template (so ``RestartOnFailure`` and the
+    registration is replaced from the current template (so ``RestartOnFailure`` and the
     logon ``Delay`` reach existing installs), while an aligned one is left alone."""
     script_path = tmp_path / "gateway.cmd"
     launcher = script_path.with_suffix(".vbs")
@@ -827,9 +882,12 @@ def test_reconcile_scheduled_task_reregisters_only_on_drift(monkeypatch, tmp_pat
     monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: script_path)
     monkeypatch.setattr(gateway_windows, "_resolve_task_user", lambda: r"PC\me")
     monkeypatch.setattr("builtins.print", lambda *a, **k: None)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(gateway_migrate_backends_windows, "task_state", lambda _name: "enabled")
+    monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
 
     assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is True
-    assert [c[0] for c in calls if c[0] in ("/Delete", "/Create")] == ["/Delete", "/Create"]
+    assert [c[0] for c in calls if c[0] in ("/Delete", "/Create")] == ["/Create"]
     assert "<RestartOnFailure>" in registered["xml"]
     assert gateway_windows.compare_scheduled_task_drift(registered["xml"], template) == []
 

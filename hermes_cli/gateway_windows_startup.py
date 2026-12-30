@@ -52,8 +52,7 @@ logger = logging.getLogger(__name__)
 RESTARTS_PER_HOUR = 5
 #: Pause before each relaunch, so a gateway that exits 75 at once does not spin.
 RESTART_DELAY_MS = 15_000
-#: How long a logon waits for a live update (marker.ps1's release wait), and how often it asks.
-UPDATE_WAIT_SECONDS = 7200
+#: How often a logon asks again while a live update runs.
 UPDATE_POLL_MS = 2_000
 #: ``relaunch-decision`` exit codes. A wait is :data:`WAIT` when no generation has been read yet, else
 #: :data:`WAIT_KNOWN` plus the lowest generation read so far, which the entry passes back as

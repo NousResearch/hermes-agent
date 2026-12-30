@@ -4,6 +4,7 @@ import time
 import pytest
 
 from hermes_cli import gateway, gateway_windows, gateway_windows_store
+from hermes_cli import gateway_migrate_backends_windows as migrate_win
 from hermes_cli import gateway_runtime_service as service
 from hermes_cli import gateway_runtime_service_identity as identity
 from hermes_cli.gateway_runtime_service_identity import launcher_spec_identity
@@ -85,6 +86,49 @@ def test_store_reconcile_preserves_working_unpackaged_legacy_vbs_without_spec(st
     assert startup_vbs.is_file() and legacy_vbs.is_file()
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["spec", "vbs"])
+@pytest.mark.parametrize("alias_on", [True, False])
+def test_a_script_update_leaves_the_store_apps_working_login_item_alone(store, monkeypatch, tmp_path, drifted, legacy, alias_on):
+    """A script install and the Store app share one home: a script update used to rewrite the Store app's
+    launcher files and then replace its task."""
+    from hermes_cli import update_launch_files
+
+    store.present.add(PER_PACKAGE_GATEWAY)
+    name = f"Hermes_Gateway_{service.service_suffix(store.home)}"
+    cmd = store.home / "gateway-service" / f"{name}.cmd"
+    cmd.parent.mkdir(exist_ok=True)
+    gateway_windows._write_launcher_scripts(gateway_windows._render_launchers(gateway_windows._launcher_settings(store.home), cmd))
+    launcher = gateway_windows.launcher_spec_path(cmd)
+    xml = gateway_windows._build_scheduled_task_xml(name, launcher, "DESKTOP-1\\owner")
+    if legacy:
+        launcher.unlink()
+        launcher = cmd.with_suffix(".vbs")
+        launcher.write_text(f'env.Item("HERMES_HOME") = "{store.home}"\r\nIf Not CreateObject("Scripting.FileSystemObject").FileExists("{PER_PACKAGE}") '
+                            "Then WScript.Quit 0\r\n", encoding="utf-16")
+        store.present.add(PER_PACKAGE)
+        command, arguments = (xml.split(f"<{tag}>")[1].split(f"</{tag}>")[0] for tag in ("Command", "Arguments"))
+        xml = xml.replace(command, "wscript.exe", 1).replace(f"<Arguments>{arguments}", f'<Arguments>//B //Nologo "{launcher}"')
+    if not alias_on:
+        store.present.clear()
+    before = {path.name: path.read_bytes() for path in cmd.parent.iterdir()}
+
+    monkeypatch.setattr(gateway, "get_python_path", lambda: str(tmp_path / "hermes-agent" / "venv" / "Scripts" / "python.exe"))
+    monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
+    monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
+    monkeypatch.setattr(gateway_windows, "_query_scheduled_task_xml", lambda _name: xml)
+    monkeypatch.setattr(gateway_windows, "get_task_name", lambda: name)
+    monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: cmd)
+    replaced = []
+    monkeypatch.setattr(gateway_windows, "reconcile_scheduled_task", replaced.append)
+    monkeypatch.setattr(gateway_windows, "reconcile_autostart_launchers", lambda: ([], []))
+
+    update_launch_files._refresh_windows_launcher_scripts()
+
+    after = {path.name: path.read_bytes() for path in cmd.parent.iterdir()}
+    assert (after == before) is alias_on
+    assert replaced == ([] if alias_on else [name])
+
+
 def _script_install(store, monkeypatch, tmp_path, python_exists=True):
     """A script install's launcher in the shared home, as its own ``gateway install`` wrote it."""
     script_python = tmp_path / "hermes-agent" / "venv" / "Scripts" / "python.exe"
@@ -147,6 +191,8 @@ def drifted(store, monkeypatch):
     registered = []
     monkeypatch.setattr(gateway_windows, "_assert_windows", lambda: None)
     monkeypatch.setattr(gateway_windows, "scheduled_task_drift", lambda _name: ["LogonTrigger Delay differs"])
+    monkeypatch.setattr(migrate_win, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(migrate_win, "task_state", lambda _name: "enabled")
     monkeypatch.setattr(gateway_windows, "_install_scheduled_task", lambda name, script: registered.append(script) or (True, "ok"))
     return registered
 

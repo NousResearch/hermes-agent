@@ -21,6 +21,7 @@ import logging
 import ntpath
 import os
 from pathlib import Path
+import re
 import sys
 
 from hermes_cli.gateway_runtime_service_identity import (
@@ -29,7 +30,7 @@ from hermes_cli.gateway_runtime_service_identity import (
     launcher_text,
     read_definition,
 )
-from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, task_base_path
+from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX, parse_launcher_spec, task_base_path
 from hermes_platform.resolver.windows_package import (
     alias_present,
     app_execution_alias,
@@ -281,7 +282,7 @@ def autostart_problem() -> str | None:
         return None
     # The alias is there, so a launcher that cannot start runs Python inside the package.
     return ("the launcher runs Python inside the app package, which Windows does not allow at sign-in. "
-            "Repair: hermes gateway install (opening the desktop app repairs it too)")
+            "Repair: hermes gateway install")
 
 
 def _needs_repair(program: str) -> bool:
@@ -348,7 +349,8 @@ def task_launcher_script() -> Path | None:
     Normally re-rendered for this install. On a Store install, a working launcher that runs another
     install's program (a script install sharing the home) is left untouched by returning ``None``:
     automatic paths never take auto-start over from it or rewrite its registration with a versioned
-    Store ``gateway_windows_launcher.py`` path; only an explicit ``hermes gateway install`` does.
+    Store ``gateway_windows_launcher.py`` path; only an explicit ``hermes gateway install`` does. The
+    other way round, a script install leaves a Store install's working launcher alone too.
     """
     w = _w()
     if is_packaged_program(_python()):
@@ -363,7 +365,33 @@ def task_launcher_script() -> Path | None:
                 and _exists(program)
             ):
                 return None
+    elif runs_store_launcher(w._hermes_home(), w.get_task_name()):
+        return None
     return w._write_task_script()
+
+
+_VBS_ALIAS_GUARD = re.compile(
+    r'If Not CreateObject\("Scripting\.FileSystemObject"\)\.FileExists\("((?:[^"\r\n]|"")*)"\) Then WScript\.Quit 0')
+
+
+def runs_store_launcher(home: Path, task_name: str) -> bool:
+    """Whether the login item of ``home`` starts a Store install through an alias that is still there, seen
+    from an install outside the package: its update must not take auto-start over from the Store app."""
+    if is_packaged_program(_python()):
+        return False
+    registered, _command = _registered_launcher_info(home, task_name)
+    if registered is None:
+        return False
+    try:
+        text = launcher_text(read_definition(registered))
+        if registered.name.lower().endswith(LAUNCHER_SUFFIX):
+            alias = parse_launcher_spec(text).requires
+        else:
+            guard = _VBS_ALIAS_GUARD.search(text)
+            alias = guard[1].replace('""', '"') if guard else None
+    except (OSError, ValueError):
+        return False
+    return alias is not None and alias_present(alias)
 
 
 def _exists(program: str) -> bool:

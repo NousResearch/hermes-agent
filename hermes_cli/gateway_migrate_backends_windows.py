@@ -788,30 +788,16 @@ def in_package_folder(path: str) -> bool:
 
 
 def _launcher_interpreter(home: Path) -> Optional[str]:
-    """The interpreter this home's gateway sign-in launcher runs: the installed ``.launcher.json``
-    (or legacy ``.vbs``) launcher's, else the one ``hermes gateway install`` would write into it."""
+    """The program this home's gateway sign-in launcher runs: the one the installed task or Startup entry
+    starts, else a launcher file on disk, else the one ``hermes gateway install`` would write into it."""
     from hermes_cli import gateway_windows as w
-    from hermes_cli.gateway_runtime_service_identity import (
-        Unverified,
-        _vbs_identity,
-        launcher_spec_identity,
-        launcher_text,
-        read_definition,
-    )
-    from hermes_cli.gateway_windows_launcher import LAUNCHER_SUFFIX
+    from hermes_cli.gateway_windows_store import _launcher_identity, _registered_launcher_info
 
-    safe = w._sanitize_filename(w.get_task_name())
-    service_dir = Path(home) / "gateway-service"
-    spec = service_dir / f"{safe}{LAUNCHER_SUFFIX}"
-    with contextlib.suppress(OSError, ValueError, Unverified):
-        _configured, argv, _requires = launcher_spec_identity(read_definition(spec))
-        if argv:
-            return argv[0]
-    vbs = service_dir / f"{safe}.vbs"
-    with contextlib.suppress(OSError, ValueError, Unverified):
-        _configured, argv = _vbs_identity(launcher_text(read_definition(vbs)))
-        if argv:
-            return argv[0]
+    name = w.get_task_name()
+    registered, _command = _registered_launcher_info(Path(home), name)
+    found = _launcher_identity(Path(home), name, launcher_path=registered)
+    if found is not None and found[2]:
+        return found[2]
     with contextlib.suppress(Exception):
         return w._resolve_detached_python(w._launcher_settings(Path(home))[0])[0]
     return None
@@ -1136,6 +1122,19 @@ def foreign_startup_entry(home) -> Optional[str]:
     return None
 
 
+def other_home_autostart(home) -> Optional[str]:
+    """Which registration provably runs another home, else None. Unlike the checks above, one that cannot
+    be read does not count: ``doctor --fix`` must still clear a leftover entry whose launcher is gone."""
+    from hermes_cli import gateway_windows as w
+    for label, why in ((f"Scheduled Task {w.get_task_name()}", foreign_task(home)), ("", foreign_startup_entry(home))):
+        if why is not None and _OTHER_HOME in why:
+            return f"{label} {why}".strip()
+    return None
+
+
+_OTHER_HOME = "runs HERMES_HOME="
+
+
 def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
                         homes: Iterable[str] = ()) -> Optional[str]:
     """Why *definition* (a task's XML, a Startup-folder entry) does not run *home*, else None: the launchers it
@@ -1154,7 +1153,7 @@ def _foreign_definition(definition: str, home, commands: Iterable[str] = (),
     mine = _resolve(home)
     for other in homes:
         if mine is None or _resolve(other.strip().strip('"')) != mine:
-            return f"runs HERMES_HOME={other.strip()}"
+            return f"{_OTHER_HOME}{other.strip()}"
     return None
 
 

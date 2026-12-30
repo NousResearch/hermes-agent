@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.gateway as gateway_cli
-from hermes_cli import gateway_windows, source_build, update_cmd, update_cmd_windows, update_completion
+from hermes_cli import gateway_windows, gateway_windows_store, source_build, update_cmd, update_cmd_windows, update_completion
 
 STALE_UNIT = "[Service]\nEnvironment=\"PATH=/usr/bin:/bin\"\nRestartSec=30\n"
 
@@ -165,14 +165,15 @@ def test_windows_launcher_scripts_are_rewritten_when_their_contents_drift(tmp_pa
     (None, None, "enabled", ["task:Hermes_Gateway_work", "autostart"]),
     ("runs HERMES_HOME=C:\\other", None, "enabled", []),
     (None, "runs HERMES_HOME=C:\\other", "enabled", ["task:Hermes_Gateway_work"]),
-    (None, None, "disabled", ["autostart"]),
-    (None, None, None, ["autostart"]),
+    # reconcile_scheduled_task keeps such a task itself; a Startup entry may be the one that works.
+    (None, None, "disabled", ["task:Hermes_Gateway_work"]),
+    (None, None, None, ["task:Hermes_Gateway_work"]),
 ])
 def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
-    tmp_path, monkeypatch, capsys, resume, foreign_task_msg, foreign_startup_msg, task_state_val, expected_events
+    tmp_path, monkeypatch, resume, foreign_task_msg, foreign_startup_msg, task_state_val, expected_events
 ):
     """Per-profile update refresh reconciles owned enabled Scheduled Tasks and owned Startup entries,
-    leaving foreign/unverifiable registrations alone and never re-enabling a disabled task."""
+    leaving foreign/unverifiable registrations and Startup entries beside an idle task alone."""
     from hermes_cli import gateway_migrate_backends_windows as migrate_win
     from hermes_cli import update_launch_files
 
@@ -182,7 +183,7 @@ def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
     monkeypatch.setattr(gateway_windows, "is_task_registered", lambda: True)
     monkeypatch.setattr(gateway_windows, "get_task_name", lambda: "Hermes_Gateway_work")
     monkeypatch.setattr(gateway_windows, "_hermes_home", lambda: tmp_path)
-    monkeypatch.setattr(gateway_windows, "scheduled_task_drift", lambda _n: ["launcher command differs"])
+    monkeypatch.setattr(gateway_windows_store, "runs_store_launcher", lambda _h, _n: False)
     monkeypatch.setattr(gateway_windows, "reconcile_scheduled_task", lambda name: events.append(f"task:{name}") or True)
     monkeypatch.setattr(gateway_windows, "reconcile_autostart_launchers", lambda: events.append("autostart") or ([], []))
     monkeypatch.setattr(migrate_win, "foreign_task", lambda _h: foreign_task_msg)
@@ -201,5 +202,3 @@ def test_refresh_windows_launcher_scripts_reconciles_owned_enabled_entries_only(
         update_launch_files._refresh_windows_launcher_scripts()
 
     assert events == ["check-startup", *expected_events]
-    if task_state_val == "disabled":
-        assert "Kept disabled Scheduled Task" in capsys.readouterr().out

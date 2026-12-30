@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from hermes_cli import gateway_migrate_backends_windows as migrate_win
 from hermes_cli import gateway_windows
 from hermes_cli.gateway_runtime_service_identity import launcher_spec_identity
 from hermes_cli.gateway_windows_store import AliasUnavailable
@@ -121,6 +122,8 @@ def test_install_refuses_without_the_alias_and_writes_nothing(windows, capsys, s
 
 def test_repairs_and_drift_report_the_missing_alias_without_raising(windows, monkeypatch, capsys):
     monkeypatch.setattr(gateway_windows, "scheduled_task_drift", lambda _name: ["launcher arguments differs"])
+    monkeypatch.setattr(migrate_win, "foreign_task", lambda _home: None)
+    monkeypatch.setattr(migrate_win, "task_state", lambda _name: "enabled")
     assert gateway_windows.reconcile_scheduled_task("Hermes_Gateway") is False
     assert "⚠ Windows starts this Microsoft Store install" in capsys.readouterr().out
     assert gateway_windows.launcher_script_drift() == []

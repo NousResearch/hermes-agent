@@ -32,6 +32,7 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
+from agent.turn_failure_copy import classify_turn_outcome
 from agent.compaction.conversation_compression import (
     COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS, COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE,
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
@@ -2871,11 +2872,7 @@ def _should_clear_resume_pending_after_turn(agent_result: dict) -> bool:
     """True only when a gateway turn really completed successfully.
     ``resume_pending`` is a durable restart-recovery marker; a soft interrupt can look like a normal
     empty result, and clearing then loses the signal."""
-    if not isinstance(agent_result, dict) or agent_result.get("interrupted"):
-        return False
-    if agent_result.get("failed") or agent_result.get("partial") or agent_result.get("error"):
-        return False
-    return agent_result.get("completed") is not False
+    return classify_turn_outcome(agent_result) == "complete"
 
 
 def _preserve_queued_followup_history_offset(
@@ -3579,7 +3576,7 @@ class GatewayRunner(
     # Plugin-migrated platforms declare ``allow_update_command=True`` on their ``PlatformEntry`` instead.
     _UPDATE_ALLOWED_PLATFORMS = frozenset({
         Platform.TELEGRAM, Platform.SLACK, Platform.WHATSAPP, Platform.SIGNAL, Platform.MATRIX,
-        Platform.EMAIL, Platform.SMS,
+        Platform.EMAIL,
         Platform.BLUEBUBBLES, Platform.LOCAL,
     })
 

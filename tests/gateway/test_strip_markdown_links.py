@@ -12,7 +12,6 @@ from plugins.platforms.irc.adapter import _MARKDOWN_RULES
 from plugins.platforms.line.adapter import strip_markdown_preserving_urls
 from plugins.platforms.matrix.adapter import MatrixAdapter
 from plugins.platforms.slack.adapter import SlackAdapter
-from plugins.platforms.sms.adapter import SmsAdapter
 
 
 def test_keep_link_targets_keeps_http_urls_only() -> None:
@@ -42,7 +41,6 @@ _FORMATTERS = {
     "google_chat": (google_chat_format, "<{url}|{label}>"),
     "line": (strip_markdown_preserving_urls, "{label} ({url})"),
     "irc": (_irc, "{label} ({url})"),
-    "sms": (lambda t: object.__new__(SmsAdapter).format_message(t), "{label}"),
     "matrix": (MatrixAdapter._markdown_to_html_fallback, '<a href="{url}">{label}</a>'),
 }
 

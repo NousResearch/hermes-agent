@@ -109,6 +109,8 @@ def test_historical_batch_preserves_bounds_and_fails_closed(tmp_path, monkeypatc
     def traced_run(argv, *args, **kwargs):
         if argv[:2] == ["git", "cat-file"]:
             assert "input" not in kwargs, "batch requests must not block while writing a pipe"
+            assert "capture_output" not in kwargs, "raw batch output must be file-backed"
+            assert kwargs["stdout"].seekable()
             request_file = kwargs["stdin"]
             assert request_file.seekable()
             batches.append(request_file.read())
@@ -120,7 +122,8 @@ def test_historical_batch_preserves_bounds_and_fails_closed(tmp_path, monkeypatc
     assert [part.count(b"\0") for part in batches] == [2, 1]
 
     def truncated_run(argv, *args, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, b"bad", b"")
+        kwargs["stdout"].write(b"bad")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
 
     monkeypatch.setattr(subprocess, "run", truncated_run)
     with pytest.raises(RuntimeError, match="truncated header"):
@@ -135,7 +138,8 @@ def test_historical_batch_preserves_bounds_and_fails_closed(tmp_path, monkeypatc
 ])
 def test_historical_batch_rejects_complete_malformed_headers(tmp_path, monkeypatch, header, payload):
     def malformed(argv, *args, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, header + b"\0" + payload + b"\0", b"")
+        kwargs["stdout"].write(header + b"\0" + payload + b"\0")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
     monkeypatch.setattr(subprocess, "run", malformed)
     with pytest.raises(RuntimeError, match="malformed object header"):
         gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
@@ -145,7 +149,8 @@ def test_historical_batch_rejects_oversized_decimal_size(tmp_path, monkeypatch):
     header = b"a" * 40 + b" blob " + b"9" * 4301
 
     def malformed(argv, *args, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, header + b"\0", b"")
+        kwargs["stdout"].write(header + b"\0")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
 
     monkeypatch.setattr(subprocess, "run", malformed)
     old_limit = sys.get_int_max_str_digits()
@@ -155,6 +160,19 @@ def test_historical_batch_rejects_oversized_decimal_size(tmp_path, monkeypatch):
             gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
     finally:
         sys.set_int_max_str_digits(old_limit)
+
+
+def test_historical_batch_declared_size_cannot_exceed_spool(tmp_path, monkeypatch):
+    # A canonical but enormous declared size must fail before any allocation.
+    header = b"a" * 40 + b" blob " + b"9" * 400
+
+    def truncated(argv, *args, **kwargs):
+        kwargs["stdout"].write(header + b"\0")
+        return subprocess.CompletedProcess(argv, 0, None, b"")
+
+    monkeypatch.setattr(subprocess, "run", truncated)
+    with pytest.raises(RuntimeError, match="truncated object"):
+        gitio.read_files(tmp_path, "HEAD", ["pkg/a.py"])
 
 
 def test_historical_batch_older_git_fallback_is_locale_stable(tmp_path, monkeypatch):

@@ -10,9 +10,8 @@ existing skills (bundled, hub, user) are modified in place. Layout:
 from hermes_cli.skill_catalog import provenance
 
 import contextvars as _ctxvars
-import hashlib
 import json
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import logging
 import os
 import re
@@ -27,7 +26,6 @@ import hermes_yaml as yaml
 from cron import jobs as cron_jobs
 
 from utils import atomic_write_text, is_truthy_value
-from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
@@ -44,6 +42,9 @@ from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
+from tools.skill_manager_locks import (
+    _enter_single_skill_locks, _enter_skill_locks, _skill_lock_path, _skill_mutation_lock,
+    _skill_mutation_locks, _skill_target_lock_path, _unlocked_folder_refusal)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
     _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
@@ -51,7 +52,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
-from tools.skill_usage import _held_locks, skill_file_lock
+from tools.skill_usage import skill_file_lock
 from utils.files import read_regular_text
 from utils.path_safety import validate_within_dir
 
@@ -93,47 +94,6 @@ def _security_scan_skill(skill_dir: Path, baseline: Optional[Counter] = None,
         logger.warning("Security scan failed for %s: %s", skill_dir, e, exc_info=True)
         return f"Security scan could not complete, so this skill was blocked: {e}"
     return None
-
-
-def _skill_lock_path(name: str) -> Path:
-    """Per-skill lock file under ``<skills>/.locks/`` (same idiom as the usage ledger's
-    ``.usage.json.lock``), never inside the skill dir so delete/recreate cannot unlink it under a
-    waiting writer. Keyed by a digest of the basename so ``foo`` and ``category/foo`` share one
-    lock and no name can hit a filesystem limit (callers validate the basename first)."""
-    digest = hashlib.sha256(Path(name).name.encode("utf-8", "surrogatepass")).hexdigest()
-    return _skills_dir() / ".locks" / f"{digest}.lock"
-
-
-def _skill_target_lock_path(name: str) -> Optional[Path]:
-    """Lock keyed on an existing skill dir's real path under the shared Hermes root, so profiles
-    whose skills roots symlink one shared skill serialize on it. None for a not-yet-created skill."""
-    try:
-        found = _find_skill(name)
-        real = os.path.normcase(os.path.realpath(found["path"])) if found else None
-    except (OSError, ValueError):
-        return None
-    if real is None:
-        return None
-    digest = hashlib.sha256(real.encode("utf-8", "surrogatepass")).hexdigest()
-    return get_default_hermes_root() / "skills" / ".locks" / "targets" / f"{digest}.lock"
-
-
-def _skill_mutation_lock(name: str):
-    """Exclusive lock held across one skill's whole read-modify-write; thread-re-entrant."""
-    return _skill_mutation_locks([name])
-
-
-def _skill_mutation_locks(names):
-    """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
-    path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
-    batch) already holds this skill's target lock, so it is not looked up again."""
-    held = getattr(_held_locks, "paths", set())
-    name_locks = {n: _skill_lock_path(n) for n in names}
-    targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
-    stack = ExitStack()
-    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
-        stack.enter_context(skill_file_lock(lock_path))
-    return stack
 
 
 MAX_NAME_LENGTH = 64
@@ -456,8 +416,25 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
     if not existing:
         return None, _err(_skill_not_found_error(name, not_found_suffix))
     skill_dir = existing["path"]
+    guard = _unlocked_folder_refusal(name, skill_dir)
+    if guard:
+        return None, _err(guard)
     guard = _background_review_delete_guard(name, skill_dir) if action == "delete" else None
     return (None, guard) if guard else (skill_dir, None)
+
+
+class _CatalogLockUnavailable(OSError):
+    """An acquisition failure, distinct from filesystem errors in the write itself."""
+
+
+@contextmanager
+def _catalog_write_lock():
+    with ExitStack() as held:
+        try:
+            held.enter_context(skill_file_lock(provenance.lock_path()))
+        except OSError as exc:
+            raise _CatalogLockUnavailable(f"Cannot acquire the skill catalog lock: {exc}") from exc
+        yield
 
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
@@ -477,7 +454,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         return _err(scan_error)
     from hermes_constants import mkdir_under_hermes_home
     try:
-        with skill_file_lock(provenance.lock_path()):
+        with _catalog_write_lock():
             provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
             mkdir_under_hermes_home(target.parent)
             claim = _provider_claim(skill_dir)
@@ -488,7 +465,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     if not scan_error:
         return None
     try:
-        with skill_file_lock(provenance.lock_path()):
+        with _catalog_write_lock():
             # Edit permission on a new provider publication cannot authorize restoring old bytes.
             if _provider_changed(claim, skill_dir):
                 return _err(f"{scan_error}\nSkipped restore: provider ownership changed during the scan.")
@@ -497,6 +474,8 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
                 atomic_write_text(target, original, preserve_mode=True)
             else:  # a dangling symlink's write created its destination: remove that, keep the link
                 target.resolve().unlink(missing_ok=True)
+    except _CatalogLockUnavailable as exc:
+        return _err(f"{scan_error}\nSkipped restore: {exc}")
     except provenance.CatalogError as exc:
         # Preserve the new owner’s files and let the batch undo its earlier operations.
         return _err(str(exc))
@@ -560,10 +539,14 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")
     skill_dir = _resolve_skill_dir(name, category)
+    if guard := _unlocked_folder_refusal(name, skill_dir):
+        return _err(guard)
     from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(skill_dir.parent)
+    created = False
     try:
         skill_dir.mkdir(exist_ok=False)
+        created = True
     except FileExistsError:
         # mkdir raised EEXIST for a file, symlink (live or dangling) or dir alike; only an EMPTY
         # real directory (leftover of an earlier create whose SKILL.md write failed) may be used.
@@ -577,7 +560,14 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
             return _err(f"Cannot create skill '{name}': {skill_dir} already exists (not an empty "
                         "directory, or unreadable). Choose another name, or move/remove that path and retry.")
     skill_md = skill_dir / "SKILL.md"
-    if guard := _guarded_write(name, skill_dir, skill_md, "create", "SKILL.md", content):
+    try:
+        guard = _guarded_write(name, skill_dir, skill_md, "create", "SKILL.md", content)
+    except _CatalogLockUnavailable:
+        if created:
+            with suppress(OSError):
+                skill_dir.rmdir()
+        raise
+    if guard:
         with suppress(OSError):  # rmdir, not rmtree: only an empty dir goes, anything foreign stays
             skill_dir.rmdir()
         return guard
@@ -707,7 +697,7 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
                 "message": f"Skill '{name}' archived ({archive_msg}).{absorbed_note}",
                 "_archived": True}
     try:
-        with skill_file_lock(provenance.lock_path()):
+        with _catalog_write_lock():
             provenance.refuse(skill_dir)
             try:
                 shutil.rmtree(skill_dir)
@@ -771,7 +761,7 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
     try:
-        with skill_file_lock(provenance.lock_path()):
+        with _catalog_write_lock():
             provenance.refuse(skill_dir, target)
             target.unlink()
             _rmdir_if_empty(target.parent, skill_dir)
@@ -958,7 +948,9 @@ def skill_manage(
     # A mutation is read-modify-write even when its action eventually delegates
     # to a helper: guards, ledger capture, patch matching, validation, rollback,
     # and the atomic replacement all belong to the same ownership window.
-    with _skill_mutation_lock(name):
+    with ExitStack() as held:
+        if (refusal := _enter_single_skill_locks(held, name, action, category)) is not None:
+            return json.dumps(_err(refusal), ensure_ascii=False)
         # Ledger pre-capture: telemetry, not a gate — failures must NEVER block the mutation. delete
         # destroys the whole package (consolidation may have re-homed support files first), so
         # complete it from the newest curator backup or a restore is hollow.
@@ -975,7 +967,10 @@ def skill_manage(
                 "name. This batch has no copy of that skill to undo to. Name it by its folder and retry."))
         handler = _ACTION_HANDLERS.get(action, lambda a: _err(
             f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
-        result = handler({"name": name, **args})
+        try:
+            result = handler({"name": name, **args})
+        except _CatalogLockUnavailable as exc:
+            return json.dumps(_err(str(exc)), ensure_ascii=False)
         if isinstance(result, str):
             return result  # tool_error JSON for argument-shape problems (patch)
         if result.get("success"):

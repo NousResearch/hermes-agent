@@ -97,6 +97,8 @@ export interface BargeMonitorCallbacks {
    * it. Omitted: every trip is a barge-in at once.
    */
   onDoubt?: (audio: Blob | null) => void
+  /** Such a sound has begun: `onDoubt` or `onSpeech` follows, unless the monitor is stopped. */
+  onDoubtOpen?: () => void
   /**
    * Is TTS audio flowing RIGHT NOW? Drives the phase-aware trigger. Omitted
    * (legacy playback-only callers) means "always playing", which preserves
@@ -334,9 +336,12 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           return
         }
 
+        const undecided = doubt !== null
         cleanup()
 
-        if (tripped) {
+        if (undecided) {
+          callbacks.onDoubt?.(null)
+        } else if (tripped) {
           // Release the conversation's pending capture without transcribing a
           // potentially truncated command. Explicit cancellation stays silent.
           callbacks.onUtterance?.(null)
@@ -479,6 +484,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         if (playing && echoPossible && callbacks.onDoubt && callbacks.silencePlayback) {
           doubt = { at: now, heardAt: now, quietSince: null, speechMs: 0 }
           callbacks.silencePlayback(true)
+          callbacks.onDoubtOpen?.()
         } else {
           trip(now, playing || now <= playbackStoppedAt)
         }

@@ -507,7 +507,9 @@ class TestWhisperHallucinationFilter:
         assert is_whisper_hallucination("Thank you for your help with the project.") is False
         assert is_whisper_hallucination("Can you explain this code?") is False
         # Short answers stay answers.
-        for answer in ("yes", "No.", "stop", "All right.", "You?", "All right, do it.", "Thank you, now stop."):
+        for answer in ("yes", "No.", "stop", "All right.", "You?", "All right, do it.", "Thank you, now stop.",
+                       "Thank you very much.", "Thank you so much!", "All right, thank you.", "All right, bye.",
+                       "Nein.", "Non, merci.", "Sí.", "Va bene.", "はい。", "いいえ", "不要。"):
             assert is_whisper_hallucination(answer) is False, answer
 
     def test_noise_written_as_captions_and_sign_offs_is_not_speech(self):

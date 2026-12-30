@@ -38,7 +38,7 @@ from agent.completion_notices.rendering import (
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
-from terminal_backends.process_owner import conversation_home, started_in_profile, started_in_this_profile
+from terminal_backends.process_owner import conversation_home, started_in_profile
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
 from terminal_backends.process_registry_results import (
@@ -1858,11 +1858,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """O(1) running count for status-bar polling; dict ``len()`` is atomic, no lock."""
         return len(self._running)
 
-    def list_sessions(self, task_id: str | None = None, session_key: str | None = None, *, include_retained: bool = False) -> list:
+    def list_sessions(self, task_id: str | None = None, session_key: str | None = None, *, include_retained: bool = False,
+                      home: str | None = None) -> list:
         """Processes spawned by ``task_id`` or sharing ``session_key``; with both given,
-        another task's entry under the same key carries ``"session_scoped": true``.
-        Explicit tool lists keep to the caller's profile and also follow a retained receipt's
-        verified parent across compression. Status bars and gateway liveness scans stay in memory.
+        another task's entry under the same key carries ``"session_scoped": true``. The ids count in the
+        profile ``home`` records (default: the caller's; "" = any). Explicit tool lists also follow a retained
+        receipt's verified parent across compression. Status bars and gateway liveness scans stay in memory.
         """
         retained = load_completed_results() if include_retained else {}
         with self._lock:
@@ -1874,11 +1875,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             ) if refreshed is not None and not self._uncollected_gone(refreshed)
         ]
         if task_id or session_key:
-            all_sessions = [
-                s for s in all_sessions if (not include_retained or started_in_this_profile(s)) and (
-                    (task_id and s.owner_task_id == task_id) or (session_key and s.session_key == session_key)
-                    or (retained and continued_result(retained.get(s.id), s, task_id, session_key)))
-            ]
+            home = conversation_home() if home is None else home
+            all_sessions = [s for s in all_sessions if started_in_profile(s, home) and (
+                (task_id and s.owner_task_id == task_id) or (session_key and s.session_key == session_key)
+                or (retained and continued_result(retained.get(s.id), s, task_id, session_key)))]
         result = []
         for s in all_sessions:
             # List-only refreshes must observe child exit even while descendants

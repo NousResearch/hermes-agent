@@ -468,7 +468,9 @@ def test_internal_callers_and_plain_lists_still_see_every_profile(reg, monkeypat
     try:
         with two_profiles("bob"):
             assert _call(monkeypatch, "poll", "", "", session_id=sess.id)["status"] == "running"
-            assert [p["session_id"] for p in reg.list_sessions(session_key="main")] == [sess.id]
+            assert [p["session_id"] for p in reg.list_sessions()] == [sess.id]
+            assert reg.list_sessions(session_key="main") == [] == reg.list_sessions(task_id="main")
+            assert [p["session_id"] for p in reg.list_sessions(session_key="main", home=sess.owner_home)] == [sess.id]
             del sess.owner_home  # an object made before the field existed (gateway updated in place)
             monkeypatch.delattr(ProcessSession, "owner_home")
             assert _call(monkeypatch, "poll", "main", "main", session_id=sess.id)["status"] == "running"

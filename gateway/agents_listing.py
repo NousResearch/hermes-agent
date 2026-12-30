@@ -20,6 +20,7 @@ from gateway.session import _session_key_namespace
 from gateway.session_authorities import active_authority
 from gateway.session_detached import detached_key
 from gateway.slash_access import authorizing_profile, primary_profile
+from hermes_constants import get_process_hermes_home
 
 _LIST_CAP = 12  # /agents shows at most this many rows per section
 
@@ -63,6 +64,8 @@ class _Scope:
     store: Any
     prefix: str | None  # ``--all``: keys starting with it are listed too; None = only the chat's own
     ownerless: bool  # ``--all``: count the async jobs no chat is recorded for
+    own_home: str  # the profile (``process_owner`` record) the chat's own turns run in
+    all_home: str  # ``--all``: the profile whose sessions *prefix* names
 
     def owners(self, key: str) -> set[str]:
         """The session keys *key* belongs to; itself when it is one, or names nothing known. Several chats
@@ -72,9 +75,18 @@ class _Scope:
         stored = self.store.session_keys_for(key) if self.store is not None else ()
         return self.aliases.get(key, set()).union(stored) or {key}
 
+    def homes(self, key: str) -> list[str]:
+        """The profiles whose *key* is listed; none = not listed. An API client names its session, so a bare id
+        can be a conversation in several. "" = any: a route names its profile itself."""
+        owners = self.owners(key)
+        own = any(owner in self.own for owner in owners)
+        others = self.prefix is not None and any(owner.startswith(self.prefix) for owner in owners)
+        if key.startswith("agent:"):
+            return [""] if own or others else []
+        return [home for listed, home in ((own, self.own_home), (others, self.all_home)) if listed]
+
     def lists(self, key: str) -> bool:
-        return any(owner in self.own or (self.prefix is not None and owner.startswith(self.prefix))
-                   for owner in self.owners(key))
+        return bool(self.homes(key))
 
 
 def _own_keys(runner, route: str) -> frozenset[str]:
@@ -89,18 +101,23 @@ def _own_keys(runner, route: str) -> frozenset[str]:
 
 
 def _scope(runner, source, *, show_all: bool) -> _Scope:
+    from gateway.run import _multiplex_profile_homes
+    from terminal_backends.process_owner import profile_record
     aliases = {run_id: {key} for run_id, key in _BG_CHATS.items()}
     for key, agent in (getattr(runner, "_running_agents", None) or {}).items():
         if isinstance(sid := getattr(agent, "session_id", None), str) and sid:
             aliases.setdefault(sid, set()).add(key)
     prefix, ownerless = ("" if show_all else None), show_all
+    own_home = all_home = profile_record(runner._resolve_profile_home_for_source(source))
     if show_all and getattr(getattr(runner, "config", None), "multiplex_profiles", False):
         # The admin check read this profile's config, so ``--all`` reaches this profile's sessions only,
         # also when ``profile_routes`` runs the caller's own chat in another profile.
         profile = authorizing_profile(runner, source)
         prefix, ownerless = _session_key_namespace(profile) + ":", profile == primary_profile(runner)
+        all_home = profile_record(dict(_multiplex_profile_homes(runner.config)).get(profile) or get_process_hermes_home())
     return _Scope(own=_own_keys(runner, runner._session_key_for_source(source)), aliases=aliases,
-                  store=getattr(runner, "session_store", None), prefix=prefix, ownerless=ownerless)
+                  store=getattr(runner, "session_store", None), prefix=prefix, ownerless=ownerless,
+                  own_home=own_home, all_home=all_home)
 
 
 def _running_processes(scope: _Scope) -> list[dict]:
@@ -108,8 +125,10 @@ def _running_processes(scope: _Scope) -> list[dict]:
     with suppress(Exception):
         # By key: list_sessions() may wait on each process it returns to observe its exit.
         rows = process_registry.list_sessions() if scope.prefix == "" else [
-            row for key in _process_keys() if scope.lists(key) for row in process_registry.list_sessions(session_key=key)]
-        return [row for row in rows if row.get("status") == "running"]
+            row for key in _process_keys() for home in scope.homes(key)
+            for row in process_registry.list_sessions(session_key=key, home=home)]
+        # By id: a process that recorded no profile is listed for each.
+        return list({row["session_id"]: row for row in rows if row.get("status") == "running"}.values())
     return []
 
 

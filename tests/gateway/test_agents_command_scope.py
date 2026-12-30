@@ -173,6 +173,35 @@ async def test_agents_all_for_an_admin_of_the_primary_profile(busy_runner, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "runtime", "listed"), [
+    ("/agents", "beta", ["beta"]), ("/agents", "default", ["default"]),
+    ("/agents --all", "beta", ["beta"]), ("/agents --all", "default", ["beta", "default"])])
+async def test_agents_lists_a_resumed_api_sessions_jobs_of_its_own_profile_only(
+        busy_runner, monkeypatch, tmp_path, command, runtime, listed):
+    """An API client names its session: ``main`` exists in both profiles, each with a job, and chats of both resumed
+    it. The bot is beta's, so ``--all`` covers beta's sessions, and the caller's own chat wherever it runs."""
+    from terminal_backends.process_owner import profile_record
+
+    _multiplexed(busy_runner, monkeypatch, primary="default", admins={"beta"})
+    homes = {name: tmp_path / name for name in ("default", "beta")}
+    for home in homes.values():
+        home.mkdir()
+    busy_runner.config._runtime_profile_homes = list(homes.items())
+    monkeypatch.setattr(process_registry, "_running", {
+        f"job-{name}": ProcessSession(id=f"job-{name}", command="sleep", session_key="main", started_at=time.time(),
+                                      owner_home=profile_record(home)) for name, home in homes.items()})
+    source = _source(_ADMIN)
+    source._identity = RoutingIdentity(transport_profile="beta", runtime_profile=runtime,
+                                       authorization_home=homes["beta"], runtime_home=homes[runtime])
+    chats = {busy_runner._session_key_for_source(source), *busy_runner._running_agents}
+    monkeypatch.setattr(busy_runner, "session_store", SimpleNamespace(
+        session_keys_for=lambda sid: sorted(chats) if sid == "main" else [],
+        lookup_by_session_key=lambda key: None, _entries={}), raising=False)
+    text = await busy_runner._handle_agents_command(MessageEvent(text=command, source=source))
+    assert [name for name in ("beta", "default") if f"job-{name}" in text] == listed
+
+
+@pytest.mark.asyncio
 async def test_agents_leaves_other_chats_processes_unexamined(busy_runner, monkeypatch):
     """Observing an exit can wait on a reader, so a chat's /agents does it for its own processes only."""
     examined = []

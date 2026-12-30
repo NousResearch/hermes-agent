@@ -29,17 +29,18 @@ _PID1 = "kill PID 1 (init or container supervisor)"
     ("sh -c 'kill 1'", _PID1),
 ])
 def test_supervisor_stop_asks(command, description):
-    dangerous, _, found = detect_dangerous_command(command)
-    assert dangerous
-    if not command.startswith("sh -c"):  # the shell row reports first there
-        assert found == description
+    assert detect_dangerous_command(command) == (True, description, description)
+
+
+def test_kill_of_every_process_keeps_its_own_rule():
+    assert detect_dangerous_command("kill -9 -1 1")[2] == "kill all processes"
 
 
 @pytest.mark.parametrize("command", [
     "s6-svc -u /run/service/x", "s6-svc -wU -T 5000 -u /run/service/x", "s6-svc -w u -u /run/service/x",
     "s6-svc -a /run/service/x/log", "s6-svc -u /run/service/x; ls -t", "s6-svstat /run/service/x", "s6-svwait -d /run/service/x",
     "s6-svscanctl -a /run/service", "s6-svscanctl -za /run/service",
-    "kill 1234", "kill -9 12", "kill -0 1", "kill -s 0 1", "kill -l 1", "kill -s 1 4321", "kill -n 1 4321", "kill %1",
+    "kill 1234", "kill -9 12", "kill -0 1", "kill -s 0 1", "kill -l 1", "kill -L 1", "kill -p 1", "kill --pid 1", "kill --table 1", "kill -s 1 4321", "kill -n 1 4321", "kill %1",
     "kill 4321 || exit 1", "kill $PID; sleep 1", "kill -9 4321 && head -n 1 log", "echo kill 1", "git commit -m 'kill 1 flaky test'",
 ])
 def test_starts_reads_and_other_targets_stay_quiet(command):

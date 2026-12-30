@@ -15,8 +15,8 @@ import { normalize } from '@/lib/text'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
+import { SavedChats, useArtifactTabs } from '../artifacts/saved-chats'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
-import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
@@ -226,7 +226,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const copy = useLibraryCopy()
   const navigate = useNavigate()
   const index = useItemIndex()
-  const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
+  const { active, chat, extra, filter: tab, select: setTab } = useArtifactTabs()
+  const [chatQuery, setChatQuery] = useState('')
   const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
   const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
   const [preview, setPreview] = useState<null | string>(null)
@@ -300,7 +301,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     closePreview()
   }
   const selectTab = useCallback(
-    (next: ArtifactFilter) => {
+    (next: typeof active) => {
       closePreview()
       setTab(next)
     },
@@ -354,12 +355,16 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       containerClassName="library-search"
       escapeClears
       inputRef={searchRef}
-      onChange={value => {
-        setQueries(current => ({ ...current, [tab]: value }))
-        setPages(current => ({ ...current, [tab]: 1 }))
-      }}
+      onChange={
+        chat
+          ? setChatQuery
+          : value => {
+              setQueries(current => ({ ...current, [tab]: value }))
+              setPages(current => ({ ...current, [tab]: 1 }))
+            }
+      }
       placeholder={copy.search[tab]}
-      value={queries[tab]}
+      value={chat ? chatQuery : queries[tab]}
       variant="box"
     />
   )
@@ -424,24 +429,28 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               tabs={
                 <PageTabs
                   label={t.simplifiedAgents.library}
-                  onChange={id => selectTab(id as ArtifactFilter)}
-                  tabs={tabItems}
-                  value={tab}
+                  onChange={id => selectTab(id as typeof active)}
+                  tabs={[...tabItems, ...extra]}
+                  value={active}
                 />
               }
               title={t.simplifiedAgents.library}
             >
               {search}
-              {refresh}
+              {!chat && refresh}
             </PageStickyBar>
-            <LibraryState
-              body={body}
-              error={index.error}
-              loading={loading}
-              noMatches={query ? queries[tab] : ''}
-              onRetry={() => void index.refresh()}
-              shown={images.length + rows.length}
-            />
+            {chat ? (
+              <SavedChats query={chatQuery} saved={chat} />
+            ) : (
+              <LibraryState
+                body={body}
+                error={index.error}
+                loading={loading}
+                noMatches={query ? queries[tab] : ''}
+                onRetry={() => void index.refresh()}
+                shown={images.length + rows.length}
+              />
+            )}
           </>
         )}
       </div>

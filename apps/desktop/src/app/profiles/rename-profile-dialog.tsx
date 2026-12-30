@@ -18,8 +18,9 @@ import { useI18n } from '@/i18n'
 import { AlertTriangle } from '@/lib/icons'
 import { slug } from '@/lib/sanitize'
 import { migrateAgentSidebarPreferences } from '@/store/agent-sidebar-preferences'
-import { retireLocalProfileGateways } from '@/store/gateway'
+import { activeGatewayConnectionId, retireLocalProfileGateways } from '@/store/gateway'
 import { rekeyPortalAgentProjects } from '@/store/portal-projects'
+import { migrateSavedMessages } from '@/store/saved-messages'
 import { migrateTilesForProfile } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -33,36 +34,30 @@ const identity = (raw: string) => raw
 async function migrateRenamedProfileState(
   currentName: string,
   nextName: string,
-  target: { local: boolean; owner?: ProfileOwnerRoute; scope?: ProfileScope }
+  target: { owner?: ProfileOwnerRoute; connectionId: string }
 ): Promise<void> {
-  if (target.local) {
+  const { connectionId } = target
+  if (connectionId === 'local') {
     await migrateTilesForProfile(currentName, nextName)
 
     return
   }
 
-  if (target.owner) {
-    const remoteFrom = { connectionId: target.owner.connectionId, profile: currentName }
-    migrateAgentSidebarPreferences(remoteFrom, nextName)
-    rekeyPortalAgentProjects(remoteFrom, { connectionId: target.owner.connectionId, profile: nextName })
-
+  if (!connectionId) {
     return
   }
 
-  const scopedConnectionId =
-    target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
-
-  if (scopedConnectionId && scopedConnectionId !== 'local') {
-    rekeyPortalAgentProjects(
-      { connectionId: scopedConnectionId, profile: currentName },
-      { connectionId: scopedConnectionId, profile: nextName }
-    )
+  const remoteFrom = { connectionId, profile: currentName }
+  const remoteTo = { connectionId, profile: nextName }
+  migrateSavedMessages(remoteFrom, remoteTo)
+  rekeyPortalAgentProjects(remoteFrom, remoteTo)
+  if (target.owner) {
+    migrateAgentSidebarPreferences(remoteFrom, nextName)
   }
 }
 
-/** Who the rename belongs to, as for DeleteProfileDialog. `scope` is a profile on a gateway other than
- *  this window's: nothing local is retired or migrated. `owner` is an agent page's resolved route: a
- *  local owner retires and migrates like an unscoped rename, a remote one moves its sidebar state. */
+/** The fleet sidebar supplies a scope, the agent page an owner. Either can name
+ *  this device, including when a remote gateway is in the foreground. */
 type RenameProfileOwnership = { owner: ProfileOwnerRoute; scope?: never } | { owner?: never; scope?: ProfileScope }
 
 // Self-contained rename (owns the renameProfile call) so every caller just
@@ -142,14 +137,16 @@ export function RenameProfileDialog({
 
     setStatus('saving')
     setError(null)
-    const local = owner ? owner.connectionId === 'local' : scope == null
+    // Capture the machine before the request; focus can move during the PATCH.
+    const scopedConnection = typeof scope === 'object' ? scope?.connectionId : undefined
+    const connectionId = (owner?.connectionId ?? scopedConnection ?? activeGatewayConnectionId() ?? 'local').trim()
 
     try {
       // A retained renderer socket for the old name would treat the rename's
       // backend teardown as a transient drop and redial, resurrecting the
       // old-name backend whose ensure_hermes_home() recreates the directory
       // the rename just moved (same class as the delete path, #88638).
-      if (!isDefault && local) {
+      if (!isDefault && connectionId === 'local') {
         retireLocalProfileGateways(currentName)
       }
 
@@ -161,7 +158,7 @@ export function RenameProfileDialog({
       // remembered ids keyed by the old name must follow, or every open
       // dials a backend that no longer exists (#111868).
       if (!isDefault) {
-        await migrateRenamedProfileState(currentName, trimmed, { local, owner, scope })
+        await migrateRenamedProfileState(currentName, trimmed, { owner, connectionId })
       }
 
       await onRenamed?.(trimmed)

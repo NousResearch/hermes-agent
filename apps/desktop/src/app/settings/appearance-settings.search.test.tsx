@@ -127,6 +127,18 @@ describe('Appearance page search', () => {
     expect(container.querySelector('details')).toBeNull()
   })
 
+  it.each([false, true])('indexes the local saved messages switch in chat display (portal=%s)', portal => {
+    $shellChoice.set(portal)
+    renderPage('chat-display')
+    const entry = appearanceSearchEntries(en, 'en', portal).find(item => item.label === en.artifacts.savedMessages)
+    expect(entry?.id).toBe('setting:appearance.saved-messages')
+    const toggle = screen.getByRole('switch', { name: en.artifacts.savedMessages })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
   it('keeps redesign-only rows out of the classic shell', () => {
     const classicIds = appearanceSearchEntries(en, 'en', false).map(entry => entry.id)
     const redesignIds = appearanceSearchEntries(en, 'en', true).map(entry => entry.id)

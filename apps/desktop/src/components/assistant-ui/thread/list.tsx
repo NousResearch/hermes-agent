@@ -58,6 +58,7 @@ import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommi
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
+import { useSavedMessageJump } from './saved-message'
 import { holdSessionSwitching } from './session-switching'
 import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
@@ -1805,6 +1806,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       stopScroll()
     }
   })
+
+  useSavedMessageJump(scrollRef, paneVisible)
 
   useLayoutEffect(() => {
     const appliedInCommit = restoreCommit.takeApplied()

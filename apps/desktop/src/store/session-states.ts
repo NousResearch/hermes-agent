@@ -70,6 +70,7 @@ import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './recon
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import { roomMemberStoredId } from './room-views'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
+import { dropSavedMessages, migrateSavedMessages } from './saved-messages'
 import {
   $activeSessionId,
   $connection,
@@ -2415,7 +2416,8 @@ export function discardSessionTile(storedSessionId: string) {
  */
 export function dropTilesForProfile(
   profile: string,
-  route?: { connectionId?: string; profile?: string; targetProfile?: string }
+  route?: { connectionId?: string; profile?: string; targetProfile?: string },
+  deletedConnectionId?: string
 ): void {
   // A route without profile has no owner side to match: it would silently fall
   // into the local-delete branch below and require `ownerConnection === 'local'`,
@@ -2444,6 +2446,11 @@ export function dropTilesForProfile(
   const droppedOwner = {
     connectionId: route ? routeConnection || null : ambientConnection,
     profile: routeTarget || routeProfile || name
+  }
+  // Bookmark buckets use the Desktop name, never its remote target alias.
+  const savedConnection = route ? routeConnection : (deletedConnectionId ?? ambientConnection)
+  if (savedConnection) {
+    dropSavedMessages({ connectionId: savedConnection, profile: routeProfile || name })
   }
   dropAgentSidebarPreferences(droppedOwner)
   dropPortalAgentProjects(droppedOwner)
@@ -2565,6 +2572,7 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   migrateTranscriptTailsForProfile(from, to)
   migrateRememberedNavigationForProfile(from, to)
   migrateSessionOwnerHintsForProfile(from, to)
+  migrateSavedMessages({ connectionId: LOCAL_CONNECTION_ID, profile: from }, { connectionId: LOCAL_CONNECTION_ID, profile: to })
   migratePreviewArtifactsForProfile(from, to)
   migrateStatusDrawersForProfile(from, to)
   // Sibling family: the rail's profile-keyed buckets move with the rename, or

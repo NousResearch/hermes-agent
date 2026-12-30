@@ -3,7 +3,12 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { renameProfile } from '@/hermes'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
-import { gatewayRouteState, requestGatewayForAgent, retireLocalProfileGateways } from '@/store/gateway'
+import {
+  activeGatewayConnectionId,
+  gatewayRouteState,
+  requestGatewayForAgent,
+  retireLocalProfileGateways
+} from '@/store/gateway'
 import {
   $portalNonExplicitShelfSessions,
   $portalProjectSessions,
@@ -14,6 +19,7 @@ import {
   setPortalProjectSessionsLoaded
 } from '@/store/portal-projects'
 import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
+import { readSavedMessages, setMessageSaved } from '@/store/saved-messages'
 import { migrateTilesForProfile } from '@/store/session-states'
 
 import { RenameProfileDialog } from './rename-profile-dialog'
@@ -26,6 +32,7 @@ import { RenameProfileDialog } from './rename-profile-dialog'
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.clearAllMocks()
   $hiddenSidebarAgents.set([])
   $portalNonExplicitShelfSessions.set({})
@@ -139,8 +146,36 @@ it('moves a remote hidden preference and rekeys Portal project/shelf state witho
   expect(isPortalSyncCurrent(remote, syncEpoch)).toBe(false)
 })
 
-it('treats any scope as another gateway: nothing local retired, migrated or moved', async () => {
+it('moves only local bookmarks on a fleet rename while a remote gateway is active', async () => {
+  const state = await vi.importActual<{ migrateTilesForProfile: typeof migrateTilesForProfile }>(
+    '@/store/session-states'
+  )
+  vi.mocked(migrateTilesForProfile).mockImplementationOnce(state.migrateTilesForProfile)
+  vi.mocked(activeGatewayConnectionId).mockReturnValue('studio')
   const scope = { connectionId: 'local', profile: 'selena' }
+  const remote = { connectionId: 'studio', profile: 'selena' }
+  const row = { sessionId: 'same', rowId: 1, role: 'user' as const, timestamp: 1, title: 'title', preview: 'local' }
+  const other = { ...row, preview: 'remote' }
+  setMessageSaved(scope, row, true)
+  setMessageSaved(remote, other, true)
+  try {
+    render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open scope={scope} />)
+    fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+    await waitFor(() => expect(readSavedMessages({ ...scope, profile: 'renamed' })).toEqual([row]))
+    expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', scope)
+    expect(retireLocalProfileGateways).toHaveBeenCalledWith('selena')
+    expect(readSavedMessages(scope)).toEqual([])
+    expect(readSavedMessages(remote)).toEqual([other])
+    expect(readSavedMessages({ ...remote, profile: 'renamed' })).toEqual([])
+  } finally {
+    vi.mocked(activeGatewayConnectionId).mockReturnValue('local')
+  }
+})
+
+it('keeps local state untouched when a fleet rename targets a remote gateway', async () => {
+  const scope = { connectionId: 'studio', profile: 'selena' }
+  const local = { connectionId: 'local', profile: 'selena' }
   const localShelf = {
     cwd: '/repo',
     ended_at: null,
@@ -157,16 +192,16 @@ it('treats any scope as another gateway: nothing local retired, migrated or move
     title: 'Local shelf chat',
     tool_call_count: 0
   }
-  setSidebarAgentHidden(scope, true)
-  setPortalNonExplicitShelfSessions(scope, [localShelf])
+  setSidebarAgentHidden(local, true)
+  setPortalNonExplicitShelfSessions(local, [localShelf])
   render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open scope={scope} />)
   fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
   fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
   await waitFor(() => expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', scope))
   expect(retireLocalProfileGateways).not.toHaveBeenCalled()
   expect(migrateTilesForProfile).not.toHaveBeenCalled()
-  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey(scope)])
-  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(scope)]).toHaveLength(1)
+  expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey(local)])
+  expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(local)]).toHaveLength(1)
 })
 
 it('invalidates and rekeys remote Portal shelf/project state for scope-only callers (fleet profile switcher) and discards pending tree replies (A1)', async () => {
@@ -257,4 +292,25 @@ it('invalidates and rekeys remote Portal shelf/project state for scope-only call
 
   // Late reply for the pre-rename remote scope must not repopulate the old profile's shelf cache.
   expect($portalNonExplicitShelfSessions.get()[agentSidebarKey(remoteScope)]).toBeUndefined()
+})
+
+it.each(['owner', 'scope', 'ambient'])('isolates remote bookmark rename on name reuse (%s)', async kind => {
+  const remote = { connectionId: 'studio', profile: 'selena' }
+  const local = { connectionId: 'local', profile: 'selena' }
+  const row = { sessionId: 'same', rowId: 1, role: 'user' as const, timestamp: 1, title: 'title', preview: 'private' }
+  setMessageSaved(local, row, true)
+  setMessageSaved(remote, row, true)
+  if (kind === 'ambient') {
+    vi.mocked(activeGatewayConnectionId).mockReturnValueOnce(remote.connectionId)
+  }
+  const props = kind === 'owner' ? { owner: remote } : kind === 'scope' ? { scope: remote } : {}
+  render(<RenameProfileDialog currentName="selena" onClose={vi.fn()} open {...props} />)
+  fireEvent.change(screen.getByLabelText(/new name/i), { target: { value: 'renamed' } })
+  fireEvent.click(screen.getByRole('button', { name: /^rename$/i }))
+  await waitFor(() =>
+    expect(renameProfile).toHaveBeenCalledWith('selena', 'renamed', ...(kind === 'ambient' ? [] : [remote]))
+  )
+  expect(readSavedMessages({ ...remote, profile: 'renamed' })).toEqual([row])
+  expect(readSavedMessages(remote)).toEqual([])
+  expect(readSavedMessages(local)).toEqual([row])
 })

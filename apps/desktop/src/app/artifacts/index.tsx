@@ -38,14 +38,12 @@ import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
-import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { LibraryPage } from '../library/library-page'
 import { openSessionFromPicker } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
 import {
-  ARTIFACT_FILTERS,
   type ArtifactFilter,
   artifactImageSrc,
   type ArtifactRecord,
@@ -53,6 +51,7 @@ import {
   openArtifactRecord,
   paginationItems
 } from './artifact-utils'
+import { SavedChats, useArtifactTabs } from './saved-chats'
 
 function formatArtifactTime(timestamp: number): string {
   return fmtDayTime.format(new Date(timestamp))
@@ -101,7 +100,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const [artifacts, setArtifacts] = useState<ArtifactRecord[] | null>(null)
   const [query, setQuery] = useState('')
 
-  const [kindFilter, setKindFilter] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
+  const { active, chat, extra, filter: kindFilter, select } = useArtifactTabs()
 
   const [failedImageIds, setFailedImageIds] = useState<Set<string>>(() => new Set())
   const [imagePage, setImagePage] = useState(1)
@@ -293,35 +292,42 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   return (
     <PageSearchShell
       {...props}
-      activeTab={kindFilter}
+      activeTab={active}
       onSearchChange={setQuery}
-      onTabChange={id => setKindFilter(id as typeof kindFilter)}
-      searchHidden={counts.all === 0}
-      searchHints={searchHints}
+      onTabChange={id => select(id as typeof active)}
+      searchHidden={!chat && counts.all === 0}
+      searchHints={chat ? undefined : searchHints}
       searchPlaceholder={a.search}
       searchTrailingAction={
-        <Tip label={refreshing ? a.refreshing : a.refresh}>
-          <Button
-            aria-label={refreshing ? a.refreshing : a.refresh}
-            className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing !== false}
-            onClick={() => void refreshArtifacts()}
-            size="icon-titlebar"
-            variant="ghost"
-          >
-            {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
-          </Button>
-        </Tip>
+        chat ? undefined : (
+          <Tip label={refreshing ? a.refreshing : a.refresh}>
+            <Button
+              aria-label={refreshing ? a.refreshing : a.refresh}
+              className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+              disabled={refreshing !== false}
+              onClick={() => void refreshArtifacts()}
+              size="icon-titlebar"
+              variant="ghost"
+            >
+              {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
+            </Button>
+          </Tip>
+        )
       }
       searchValue={query}
       tabs={[
         { id: 'all', label: a.tabAll, meta: artifacts ? counts.all : null },
         { id: 'image', label: a.tabImages, meta: artifacts ? counts.image : null },
         { id: 'file', label: a.tabFiles, meta: artifacts ? counts.file : null },
-        { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null }
+        { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null },
+        ...extra
       ]}
     >
-      {!artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
+      {chat ? (
+        <div className="h-full overflow-y-auto">
+          <SavedChats query={query} saved={chat} />
+        </div>
+      ) : !artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
         <PageLoader label={a.indexing} />
       ) : visibleArtifacts.length === 0 ? (
         <div className="grid h-full place-items-center px-6 text-center">

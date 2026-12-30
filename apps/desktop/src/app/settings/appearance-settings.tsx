@@ -37,6 +37,7 @@ import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } fro
 import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
+import { $savedMessagesEnabled, setSavedMessagesEnabled } from '@/store/saved-messages'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
@@ -1268,6 +1269,25 @@ function ComposerPopoutRow() {
   )
 }
 
+function SavedMessagesRow() {
+  const { t } = useI18n()
+  const enabled = useStore($savedMessagesEnabled)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={t.artifacts.savedMessagesDesc}
+      id={settingElementId(ids.savedMessages)}
+      label={t.artifacts.savedMessages}
+      onChange={value => {
+        if (!setSavedMessagesEnabled(value)) {
+          notifyError(null, t.artifacts.bookmarkFailed)
+        }
+      }}
+    />
+  )
+}
+
 function ReactionsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1407,6 +1427,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
       {show('general') && <ResumeLastSessionSetting />}
       {show('chat-display') && <ComposerAutopredictRow />}
       {show('chat-display') && <ReactionsRow />}
+      {show('chat-display') && <SavedMessagesRow />}
       {show('general') && <TipsRow />}
       {show('general') && <ToursRow />}
       {show('chat-display') && <AppearanceChatInteractionSettings />}
@@ -1445,6 +1466,7 @@ export function AppearanceAdvancedSettings() {
           <CollapseThinkingRow copy={copy.collapseThinking} />
           <LinkPreviewsRow copy={copy.linkPreviews} />
           <ReactionsRow copy={copy.reactions} />
+          <SavedMessagesRow />
           {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
           <BubbleRow copy={copy.bubble} />
         </SettingsCard>

@@ -1,11 +1,21 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { _resetItemIndexForTests } from '@/store/item-index'
+import { $savedMessageJump, setMessageSaved, setSavedMessagesEnabled } from '@/store/saved-messages'
+import { $sessionResumeRequest } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { ArtifactsView } from './index'
+
+const openSession = vi.hoisted(() => vi.fn())
+vi.mock('../open-session', async () => ({ ...(await vi.importActual('../open-session')), openSession }))
+
+vi.mock('@/store/focused-agent', async () => ({
+  ...(await vi.importActual('@/store/focused-agent')),
+  $focusedAgentOwner: (await import('nanostores')).atom({ connectionId: 'studio', profile: 'work' })
+}))
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
@@ -18,6 +28,8 @@ vi.mock('@/hermes', async () => ({
 
 afterEach(() => {
   cleanup()
+  $savedMessageJump.set(null)
+  setSavedMessagesEnabled(true)
   $shellChoice.set(null)
   window.localStorage.clear()
   _resetItemIndexForTests()
@@ -56,3 +68,41 @@ it.each([false, true])('keeps an indexed library recoverable after a search has 
   fireEvent.change(search, { target: { value: '' } })
   expect(await screen.findByRole('button', { name: 'report.md' })).toBeTruthy()
 })
+it.each([false, true])(
+  'searches and removes private chat cards independently of the file index (portal=%s)',
+  async portal => {
+    $shellChoice.set(portal)
+    setSavedMessagesEnabled(true)
+    const owner = { connectionId: 'studio', profile: 'work', mode: 'remote' as const, targetProfile: 'backend' }
+    const row = { sessionId: 'original', title: 'Field notes', timestamp: 1700000000000 }
+    setMessageSaved(owner, { ...row, role: 'user', rowId: 1, preview: 'Which trail?' }, true)
+    setMessageSaved(owner, { ...row, role: 'assistant', rowId: 2, preview: 'Northern route' }, true)
+    render(
+      <MemoryRouter initialEntries={['/?tab=chat']}>
+        <ArtifactsView />
+      </MemoryRouter>
+    )
+    expect(await screen.findByText('Which trail?')).toBeTruthy()
+    const search = screen.getByRole('textbox')
+    fireEvent.change(search, { target: { value: 'NORTH' } })
+    expect(await screen.findByText('Northern route')).toBeTruthy()
+    expect(screen.queryByText('Which trail?')).toBeNull()
+    fireEvent.click(screen.getByText('Northern route'))
+    expect($sessionResumeRequest.get()?.ownerRoute).toEqual(owner)
+    expect(openSession).toHaveBeenCalledWith(
+      'original',
+      expect.any(Function),
+      'in-place',
+      expect.objectContaining({ ownerRoute: owner })
+    )
+    expect($savedMessageJump.get()).toEqual({ ...owner, sessionId: 'original', rowId: 2 })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove bookmark' }))
+    fireEvent.change(search, { target: { value: '' } })
+    expect(await screen.findByText('Which trail?')).toBeTruthy()
+    expect(screen.queryByText('Northern route')).toBeNull()
+    await act(async () => {
+      setSavedMessagesEnabled(false)
+    })
+    expect(screen.queryByText('Which trail?')).toBeNull()
+  }
+)

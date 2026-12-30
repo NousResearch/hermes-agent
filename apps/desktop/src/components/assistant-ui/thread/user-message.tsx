@@ -10,6 +10,7 @@ import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-li
 import { messageAttachmentRefs, messageContentText } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
+import { SavedMessageButton } from '@/components/assistant-ui/thread/saved-message'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
@@ -322,6 +323,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       data-slot="aui_user-bubble-tail"
     >
       {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !onReply && 'pr-0.5')} />}
+      <SavedMessageButton role="user" text={fullText} />
       {onReply ? <UserReplyActionButton label={copy.reply} onReply={onReply} touch={touch} /> : null}
       {showStop ? (
         <button

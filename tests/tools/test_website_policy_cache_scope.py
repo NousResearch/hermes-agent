@@ -21,7 +21,7 @@ def _profile(home: Path):
         reset_hermes_home_override(token)
 
 
-def _write_policy(home: Path, *, enabled: bool, domains: list[str] | None = None, **extra) -> None:
+def _write_policy(home: Path, *, enabled: object, domains: list[str] | None = None, **extra) -> None:
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(
         yaml.safe_dump(
@@ -268,3 +268,18 @@ def test_kept_managed_rules_are_the_newest_for_every_profile(tmp_path, monkeypat
     monkeypatch.setenv("POLICY_HOST", "idle.test")
     assert blocked("idle", "idle.test")
     assert not blocked("idle", "old.test") and not blocked("idle", "busy.test")
+
+
+@pytest.mark.parametrize(
+    ("enabled", "still_blocked"),
+    [("false", False), (" Off ", False), ("no", False), (0, False), ("maybe", True), ([], True)],
+)
+def test_enabled_written_as_another_false_value_turns_an_active_blocklist_off(tmp_path, enabled, still_blocked):
+    home = tmp_path / "profile"
+    _write_policy(home, enabled=True, domains=["blocked.test"])
+
+    with _profile(home):
+        assert website_policy.check_website_access("https://blocked.test") is not None
+        _write_policy(home, enabled=enabled, domains=["blocked.test"])
+        _expire_cache()
+        assert (website_policy.check_website_access("https://blocked.test") is not None) is still_blocked

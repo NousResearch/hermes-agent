@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 from hermes_cli.managed_scope import apply_managed_overlay
 from hermes_constants import get_hermes_home
+from utils.booleans import parse_bool
 from utils.url_safety import _normalize_hostname as _normalize_host
 
 logger = logging.getLogger(__name__)
@@ -143,6 +144,8 @@ def _require_type(policy: dict[str, Any], key: str, kind: type, default: Any) ->
     value = policy.get(key, default)
     if kind is list:
         value = value or []
+    if kind is bool and not parse_bool(value, default=True):  # quoted 'false' / 'off', 0: the user turned it off
+        return False
     if not isinstance(value, kind):
         kind_name = "boolean" if kind is bool else "list"
         raise WebsitePolicyError(f"security.website_blocklist.{key} must be a {kind_name}")

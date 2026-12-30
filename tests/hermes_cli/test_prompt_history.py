@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import stat
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -82,6 +83,7 @@ def test_history_file_is_owner_only(tmp_path):
 
     # A home its group shares (the NixOS module's 2770): the other members keep their access.
     path.chmod(0o660)
+    os.chown(tmp_path, -1, os.getgid())  # macOS drops setgid on a folder of a group the user is not in
     tmp_path.chmod(0o2770)
     CredentialSafeFileHistory(str(path)).store_string("from another member")
     assert stat.S_IMODE(path.stat().st_mode) == 0o660

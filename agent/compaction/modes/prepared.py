@@ -952,9 +952,16 @@ class PreparedCompaction:
                 turns = worker._scan_window_handoffs(source, start, end, source[start:end]).turns_to_summarize
                 from agent.compaction.modes.warm_fork import allow_warm_compaction_fork, try_warm_fork_summary
 
-                warm_messages = copy.deepcopy(messages[:end]) if allow_warm_compaction_fork(agent, compressor) else None
+                prefix_slice = messages[:end]
+                warm_messages = (
+                    copy.deepcopy(prefix_slice)
+                    if allow_warm_compaction_fork(agent, compressor, prefix_slice)
+                    else None
+                )
                 warm_fn = (
-                    (lambda: try_warm_fork_summary(agent, compressor, warm_messages, focus_topic=focus))
+                    (lambda: try_warm_fork_summary(
+                        agent, compressor, warm_messages, focus_topic=focus, cancel_event=token.cancelled,
+                    ))
                     if warm_messages is not None else None
                 )
                 thread = spawn_context_thread(
@@ -985,13 +992,13 @@ class PreparedCompaction:
             from agent.compaction.modes.summary_call_state import SummaryCallState, summary_failure_class
 
             window = token.window
-            summary: Optional[str] = None
+            if token.cancelled.is_set():
+                raise _PassFailed("cancelled before summarize", None)
             if warm_fork_fn is not None:
-                fork_body = warm_fork_fn()
-                if fork_body:
-                    worker._previous_summary = fork_body
-                    summary = worker._with_summary_prefix(fork_body)
-            if not summary:
+                # Route warm-fork text through _generate_summary so redaction, output caps,
+                # [SKILL_PRUNED] restoration, snapshot grounding, and lean user quotes all run.
+                summary = worker._generate_summary(turns, focus_topic=focus, warm_fork_fn=warm_fork_fn)
+            else:
                 summary = worker._generate_summary(turns, focus_topic=focus)
             if not summary:
                 raise _PassFailed(

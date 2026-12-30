@@ -1276,6 +1276,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
     def _generate_summary(
         self, turns_to_summarize: list[dict[str, Any]], focus_topic: Optional[str] = None,
         memory_context: str = "", bypass_cooldown: bool = False,
+        warm_fork_fn: Optional[Callable[[], Optional[str]]] = None,
     ) -> Optional[str]:
         """Structured summary of the turns (iterative update when a previous summary exists); None if all attempts fail."""
         prompt_started_at = self._summary_monotonic()
@@ -1326,7 +1327,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         messages[1:1] = typed_turns
         messages[-1]["content"] += self._summary_language_anchor(turns_to_summarize) if has_user_turn else ""
         try:
-            content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
+            content = warm_fork_fn() if warm_fork_fn is not None else None
+            if not content:
+                content = self._call_summary_llm(messages, prompt_started_at, data_use_requirement(turns_to_summarize))
             # Strip <think> blocks: they would be stored, injected, and compounded on every iterative update.
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content

@@ -50,6 +50,13 @@ def _final_entries(entries: list[str]) -> list[str]:
     return list(dict.fromkeys(map(_disk_text, entries)))
 
 
+def _merged_entries(entries: list[str]) -> dict[str, Any]:
+    """Result field naming the copies ``_final_entries`` drops: masked, the replay in ``agent.memory_delta`` cannot tell
+    them from two different credentials that look the same."""
+    extra = Counter(map(_disk_text, entries)) - Counter(_final_entries(entries))
+    return {"merged_entries": list(extra.elements())} if extra else {}
+
+
 def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
     # Disk reads normalize CRLF and bare CR. A patch can also assemble the
     # separator across the boundary of its replacement and existing text.
@@ -850,6 +857,7 @@ class MemoryStore:
             if after is None:
                 return _error(message, failure_class)
             patched = entries[:idx] + [after] + entries[idx + 1:]
+            merged = _merged_entries(patched)
             patched = _final_entries(patched)
             new_total = len(ENTRY_DELIMITER.join(patched))
             if new_total > limit:
@@ -858,7 +866,7 @@ class MemoryStore:
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
-                "patched_entry_before": before, "patched_entry_after": after}
+                "patched_entry_before": before, "patched_entry_after": after, **merged}
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -1096,6 +1104,7 @@ class MemoryStore:
                     f"entries into a shorter one instead of removing the last one. To delete the "
                     f"final entry deliberately, remove it alone in a one-item batch."), "would_empty")
             # Match reload order only after every op has seen the full working list.
+            merged = _merged_entries(working)
             working = _final_entries(working)
             if _lost_value(entries, working):
                 return self._batch_failure(target, "A new *** may replace a hidden credential. "
@@ -1130,7 +1139,7 @@ class MemoryStore:
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
-            return working, f"Applied {len(operations)} operation(s).", replaced_fields
+            return working, f"Applied {len(operations)} operation(s).", {**replaced_fields, **merged}
         return self._mutate(target, _apply, skip_drift=not commit, dropped=dropped)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:

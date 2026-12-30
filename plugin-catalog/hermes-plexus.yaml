@@ -1,0 +1,30 @@
+name: hermes-plexus
+repo: https://github.com/mr-september/hermes-plexus
+sha: fc616bf534204845c7703768f8a6d161cba9354a
+version: "0.5.0"
+title: Plexus
+description: "Your local markdown vault as a note graph, file tree and tabbed editor in one Hermes Desktop workspace tab, with Obsidian-style wikilinks, nested folder regions in the graph, link rewriting on rename, image and note embeds, and a ::vault chat link. Skills can be drawn as graph nodes (alone or linked to notes), sourced read-only from the installed skill catalog. Disclosure — reads and writes markdown files (and images for previews) only inside the one folder you grant, through Hermes Desktop's folder-scoped file API (ctx.files); once you open the Skills or Both graph view it also reads your installed skills' SKILL.md text (and, for a self-chosen skills folder, that folder's files) read-only; deletes go to the OS trash. No network calls unless you turn on loading of images that notes link from the web (off by default; the image's host then sees your IP address). No shell commands, background processes, telemetry, agent tools or stored credentials."
+maintainer: mr-september
+tier: community
+category: desktop
+docs_url: https://github.com/mr-september/hermes-plexus#readme
+readme: true
+image: https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/screenshots/overview-dark.png
+  - https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/screenshots/nested-folders-dark.png
+  - https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/screenshots/editor-dark.png
+  - https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/screenshots/preview-dark.png
+  - https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/screenshots/search-dark.png
+  - https://raw.githubusercontent.com/mr-september/hermes-plexus/fc616bf534204845c7703768f8a6d161cba9354a/docs/screenshots/local-graph-dark.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.22.6"
+known_issues:
+  - "Desktop only: it needs host.openWorkspace and the folder-scoped file API (ctx.files)."
+  - "No live file watching; the vault rescans when the window regains focus and after saves."
+  - "Notes larger than 4 MiB (the ctx.files read limit) cannot be opened."
+  - "The skills view loads on demand (roughly ten seconds for a couple of hundred skills) and needs the reload button after skill edits or profile switches."

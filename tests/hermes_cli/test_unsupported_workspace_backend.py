@@ -69,8 +69,7 @@ def _use_backend(monkeypatch, name: str) -> None:
     monkeypatch.setattr(files, "load_env", dict)
 
 
-_READS = ["/api/fs/list", "/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/stat", "/api/fs/download",
-          "/api/files/stream"]
+_READS = ["/api/fs/list", "/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/stat", "/api/fs/download"]
 
 # A sandbox elsewhere, a remote machine, a container on this machine, and a plugin that is not loaded.
 _ELSEWHERE = {
@@ -255,16 +254,22 @@ def test_the_file_that_opens_is_the_one_that_is_judged(desk, monkeypatch, regist
     assert (work / "notes.txt").read_text(encoding="utf-8") == "THIS MACHINE'S NOTES"
 
 
-def test_a_pasted_file_saves_under_its_home_relative_name(desk, monkeypatch, registry):
-    home, _work, client = desk
+@pytest.mark.parametrize("path", ["~/.hermes/cache/images/paste.txt", "cache/images/paste.txt"])
+def test_a_pasted_file_saves_under_the_name_it_opened_by(desk, monkeypatch, registry, chat, path):
+    home, work, client = desk
     _register(registry, "sandbox")
     _use_backend(monkeypatch, "sandbox")
     pasted = _save(home, "cache/images/paste.txt")
 
-    saved = client.post("/api/fs/write-text", json={"path": "~/.hermes/cache/images/paste.txt", "content": "edited"})
+    named = {"path": path, "session_id": chat}
+    assert client.get("/api/fs/read-text", params=named).json()["text"] == "SAVED BY HERMES"
+    saved = client.post("/api/fs/write-text", json={**named, "content": "edited"})
 
     assert saved.status_code == 200, saved.text
     assert pasted.read_text(encoding="utf-8") == "edited"
+    refused = client.post("/api/fs/write-text", json={**named, "path": "../project/notes.txt", "content": "edited"})
+    assert refused.status_code == 501, refused.text
+    assert (work / "notes.txt").read_text(encoding="utf-8") == "THIS MACHINE'S NOTES"
 
 
 @pytest.mark.parametrize("path", ["cache/generated/videos/a.mp4", "~/.hermes/cache/generated/videos/a.mp4"])
@@ -283,7 +288,76 @@ def test_a_saved_clip_plays_by_its_name_under_a_locked_files_root(desk, monkeypa
     assert minted.status_code == 200, minted.text
     played = client.get("/api/files/stream", params={"path": path, "ticket": minted.json()["ticket"]})
     assert played.content == b"SAVED BY HERMES"
-    assert client.get("/api/files/stream", params={"path": "a.mp4"}).status_code == 501
+
+
+@pytest.mark.parametrize("backend", ["remotehost", "local"])
+@pytest.mark.parametrize("locked", [False, True], ids=["unlocked", "locked-root"])
+def test_an_uploaded_clip_plays_where_it_lists_and_downloads(desk, monkeypatch, registry, chat, backend, locked):
+    """``/api/files*`` without a chat manages the gateway machine's own files: every route of it answers for the
+    same file, and refuses the same ones. A clip a chat names is still the agent's."""
+    _home, work, client = desk
+    _register(registry, "remotehost")
+    _use_backend(monkeypatch, backend)
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    if locked:
+        monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(work))
+    clip = {"path": str(work / "clip.mp4")}
+    uploaded = client.post("/api/files/upload", json={**clip, "data_url": "data:video/mp4;base64,Q0xJUA=="})
+    assert uploaded.status_code == 200, uploaded.text
+
+    listed = client.get("/api/files", params={"path": str(work)}).json()["entries"]
+    assert "clip.mp4" in [entry["name"] for entry in listed]
+    minted = client.post("/api/files/ticket", json={"route": "stream", **clip})
+    assert minted.status_code == 200, minted.text
+    for query in (clip, {**clip, "ticket": minted.json()["ticket"]}):
+        assert client.get("/api/files/stream", params=query).content == b"CLIP"
+    for name, status in (("clip.mp4", 200), ("gone.mp4", 404)):
+        for route in ("/api/files/stream", "/api/files/download"):
+            assert client.get(route, params={"path": str(work / name)}).status_code == status, (route, name)
+
+    in_chat = {**clip, "session_id": chat}
+    elsewhere = 501 if backend == "remotehost" else 200
+    assert client.get("/api/files/stream", params=in_chat).status_code == elsewhere
+    assert client.post("/api/files/ticket", json={"route": "stream", **in_chat}).status_code == elsewhere
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("route", ["/api/files/stream", "/api/files/download"])
+def test_a_link_out_of_the_locked_files_root_does_not_play(desk, monkeypatch, registry, route):
+    _home, work, client = desk
+    _register(registry, "remotehost")
+    _use_backend(monkeypatch, "remotehost")
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(work))
+    (work.parent / "elsewhere.mp4").write_bytes(b"ELSEWHERE")
+    (work / "out.mp4").symlink_to(work.parent / "elsewhere.mp4")
+
+    assert client.get(route, params={"path": str(work / "out.mp4")}).status_code == 403
+
+
+@pytest.mark.parametrize("sent", ["uploads/web-0123456789abcdef-report.md", f"native/{'a' * 64}/report.md"])
+def test_an_exported_copy_of_a_sent_report_opens(desk, monkeypatch, registry, sent):
+    from gateway import session_ingress_media
+
+    home, work, client = desk
+    monkeypatch.setattr(session_ingress_media, "native_inputs_store", lambda: home / "native")
+    _register(registry, "sandbox")
+    _use_backend(monkeypatch, "sandbox")
+    source = _save(home, sent)
+
+    for _attempt in ("first", "again"):  # a second export gets a folder of its own
+        exported = client.post("/api/fs/export-report", json={"path": str(source), "content": "# Report\n",
+                                                              "formats": ["md"]})
+        assert exported.status_code == 200, exported.text
+        copy = Path(exported.json()["out_dir"]) / source.name
+        for route in ("/api/fs/read-text", "/api/fs/stat", "/api/fs/download"):
+            assert client.get(route, params={"path": str(copy)}).status_code == 200, route
+        assert client.get("/api/fs/download", params={"path": str(copy)}).content == b"# Report\n"
+        saved = client.post("/api/fs/write-text", json={"path": str(copy), "content": "changed"})
+        assert saved.status_code == 501, saved.text
+
+    for other in (_save(home, "uploads/stray-export/a.md"), _save(home, "uploads/web-1-folder/a.md"),
+                  _save(home, "native/other/report-export/a.md"), _save(work, "report-export/a.md")):
+        assert client.get("/api/fs/read-text", params={"path": str(other)}).status_code == 501, other
 
 
 def test_a_download_ticket_finds_a_saved_file_by_its_relative_name(desk, monkeypatch, registry, chat):

@@ -315,13 +315,12 @@ def _saved_file_dirs(home: Path) -> tuple[Path, ...]:
 
 def opened_for_plugin_chat(
     path: str, profile: Optional[str], backend_of: Callable[[Optional[str]], str], session: Optional[dict] = None,
-    *, managed: Optional[Request] = None, decode_fallback: bool = True,
+    *, decode_fallback: bool = True,
 ) -> Optional[str]:
     """The file of this host a route looks up for *path*, links followed, when *profile*'s terminal backend
     (*backend_of* it) is a plugin; ``""`` when the route refuses *path*. Who owns a file is judged on this, never on the
     request's spelling (``~/``, relative, percent-encoded, padded). None for a built-in backend: an SSH machine
-    resolves ``~`` and relative paths itself. *session* and *decode_fallback* are what the route resolves with;
-    *managed* is the request of a route that, without a session, resolves by the managed files rules."""
+    resolves ``~`` and relative paths itself. *session* and *decode_fallback* are what the route resolves with."""
     from terminal_backends.config import _BUILTIN_BACKENDS
 
     try:
@@ -330,12 +329,8 @@ def opened_for_plugin_chat(
     except HTTPException:  # an unknown profile: ``_fs_backend`` refuses it, as it does for every path
         return None
     try:
-        if managed is not None and session is None and not path.lower().startswith("file:"):
-            opened = _resolve_managed_path(path, managed, create_root=False)[1]
-        else:
-            cwd = None if session is None else session.get("cwd") or ""
-            opened = _fs_path(path, cwd=cwd, decode_fallback=decode_fallback)
-        return str(opened)
+        cwd = None if session is None else session.get("cwd") or ""
+        return str(_fs_path(path, cwd=cwd, decode_fallback=decode_fallback))
     except (HTTPException, OSError, RuntimeError, ValueError):
         return ""
 
@@ -361,16 +356,32 @@ def is_sent_copy(path: str, profile: Optional[str]) -> bool:
         return False
 
 
+def _in_export_beside_a_sent_file(target: Path, home: Path) -> bool:
+    """Whether *target* is in the folder a report export writes (``report_export._delivery_folder``) beside a
+    staged upload or a retained native input of *home* (the active one): the copy "Open copy" reads back."""
+    from gateway.session_ingress_media import native_inputs_root
+    from hermes_cli.staged_uploads import is_staged_export
+
+    folder = target.parent
+    if not re.fullmatch(r".+-export(-[0-9a-f]{10})?", folder.name):
+        return False
+    native_input = folder.parent.parent == native_inputs_root() and re.fullmatch(r"[0-9a-f]{64}", folder.parent.name)
+    return bool(native_input) or is_staged_export(home, folder)
+
+
 def saved_by_hermes(target: str, profile: Optional[str]) -> bool:
     """Whether *target*, a resolved path, is a file Hermes saved on this host (``_saved_file_dirs`` of
-    *profile*). It says only that a read is this host's to answer: it lifts no credential guard and no
+    *profile*, or an export beside a sent file). It says only that a read is this host's to answer: it lifts no credential guard and no
     locked files root, and writes never ask it."""
     from hermes_cli.config import get_hermes_home
     from hermes_cli.web_server_profiles import _config_profile_scope
 
     try:
         with _config_profile_scope(profile):
-            folders = _saved_file_dirs(get_hermes_home())
+            home = get_hermes_home()
+            folders = _saved_file_dirs(home)
+            if _in_export_beside_a_sent_file(Path(target), home):
+                return True
         return any(Path(target).is_relative_to(folder.resolve()) for folder in folders)
     except (OSError, RuntimeError):
         return False

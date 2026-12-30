@@ -523,22 +523,26 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
     return is_staged_upload(home, target)
 
 
-def _remote_fs_backend(path: str, profile: Optional[str]):
+def _remote_fs_backend(path: str, profile: Optional[str], session: Optional[dict] = None):
     """The SSH workspace reader for *path*, or None when this host owns it. The host's pastes and
     staged uploads are checked before the SSH machine is dialed, so they read back while that
     machine is down; every other path is the SSH machine's to answer (see ``_fs_backend``)."""
-    # {}: a session's relative path is not resolved here, so it never counts as a file of this host's own.
-    opened = opened_for_plugin_chat(path, profile, _configured_terminal_backend, {}, decode_fallback=False)
+    # {}: without its session a relative path is not resolved, so it never counts as a file of this host's own.
+    opened = opened_for_plugin_chat(path, profile, _configured_terminal_backend, session or {}, decode_fallback=False)
     if _is_host_file(path if opened is None else opened, profile):
         return None
     return _fs_backend(profile) or refuse_off_host_backend(_configured_terminal_backend(profile), profile)
 
 
 def _remote_read_backend(
-    path: str, profile: Optional[str], session: Optional[dict] = None, managed: Optional[Request] = None,
+    path: str, profile: Optional[str], session: Optional[dict] = None, managed: bool = False,
 ):
-    """``_remote_fs_backend`` for reads, which also finds sent files' copies and files Hermes saved on this host."""
-    opened = opened_for_plugin_chat(path, profile, _configured_terminal_backend, session, managed=managed)
+    """``_remote_fs_backend`` for reads, which also finds sent files' copies and files Hermes saved on this host.
+    *managed*: an ``/api/files`` route. Without a chat it is this host's file manager for a plugin backend, as
+    the list, read, download and upload beside it are; a ``file:`` URL is read by the workspace rules."""
+    opened = opened_for_plugin_chat(path, profile, _configured_terminal_backend, session)
+    if managed and opened is not None and session is None and not path.lower().startswith("file:"):
+        return None
     path = path if opened is None else opened
     here = is_sent_copy(path, profile) or (opened and saved_by_hermes(opened, profile))
     return None if here else _remote_fs_backend(path, profile)
@@ -1042,7 +1046,7 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
         else:
             # An SSH profile's clip is captured on its SSH machine; a host-staged file on this host.
             authority = await _remote_file_authority(
-                payload.path, payload.profile, owner, _remote_stream_target, session, request)
+                payload.path, payload.profile, owner, _remote_stream_target, session, managed=True)
             path = payload.path
             if authority is None and (payload.session_id is not None or path.lower().startswith("file:")):
                 path = str(await _fs_download_path(path, payload.profile, payload.session_id, session=session))
@@ -1107,7 +1111,7 @@ async def stream_managed_file(
         target, size = await _ticketed_remote_target(authority, _remote_stream_target)
         return remote_media_response(request, authority.workspace, target, size, _fs_mime_type(Path(target)))
     if authority is None:
-        backend = await asyncio.to_thread(_remote_read_backend, path, profile, session, request)
+        backend = await asyncio.to_thread(_remote_read_backend, path, profile, session, True)
         if backend is not None:
             target, size = await asyncio.to_thread(_remote_stream_target, backend, path)
             return remote_media_response(request, backend, target, size, _fs_mime_type(Path(target)))
@@ -1424,7 +1428,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
     session = await _fs_owned_session(payload.session_id, profile)
     # Save where read-text read: a staged paste or pick on this host, all else on the SSH machine.
-    backend = await asyncio.to_thread(_remote_fs_backend, payload.path, profile)
+    backend = await asyncio.to_thread(_remote_fs_backend, payload.path, profile, session)
     if backend is not None:
         # The SSH write replaces the lexical path (mv onto a link swaps the link), so judge that
         # path exactly as the adapter writes it: stripped, ``~`` and cwd expanded, ``..`` folded.
@@ -1846,7 +1850,7 @@ def _remote_stream_target(backend, path: str) -> tuple[str, int]:
 
 
 async def _remote_file_authority(
-    path: str, profile: Optional[str], owner: Path, inspect, session: Optional[dict], managed: Optional[Request] = None,
+    path: str, profile: Optional[str], owner: Path, inspect, session: Optional[dict], managed: bool = False,
 ) -> Optional[file_tickets.FileAuthority]:
     """A ticket's authority for *path* on the profile's SSH workspace, checked by *inspect*
     (download's or the stream's rules), or None when this host owns the path."""

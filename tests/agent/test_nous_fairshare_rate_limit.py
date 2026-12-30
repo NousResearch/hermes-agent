@@ -34,7 +34,7 @@ def turn(tmp_path, monkeypatch):
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
                                   text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
         return httpx.Response(429, headers={"Retry-After": str(run.retry_after)}, json={
-            **run.reset, "status": 429, "message": "This model is at its fair-share limit.", "reason": "rate_limited",
+            **run.reset, "status": 429, "message": "This model is at its fair-share limit.", "reason": run.reason,
             "retry_after": run.retry_after, "alternates": ["a/one:free", "b/two:free"],
             "upgrade_url": "https://portal.example/upgrade"})
 
@@ -47,7 +47,9 @@ def turn(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", serve)
     monkeypatch.setattr(turn_api_error, "compute_error_backoff", no_sleep)
 
-    def run(platform="desktop", retry_after=835, provider="nous", resets_in_seconds=None, **kwargs):
+    def run(platform="desktop", retry_after=835, provider="nous", resets_in_seconds=None,
+            reason="rate_limited", **kwargs):
+        run.reason = reason
         run.retry_after = retry_after
         run.reset = {} if resets_in_seconds is None else {"resets_in_seconds": resets_in_seconds}
         agent = AIAgent(provider=provider, model=LIMITED, base_url=NAMED, api_key=key, session_id="s", quiet_mode=True,
@@ -72,6 +74,13 @@ def test_a_person_is_told_what_to_use_instead_of_waiting(turn, provider):
 def test_an_unattended_run_or_a_short_limit_waits(turn, platform, retry_after):
     _result, asked, waits = turn(platform, retry_after)
     assert len(asked) == 3 and waits == [min(retry_after, 600)] * 2
+
+
+def test_other_signed_in_refusals_do_not_get_fair_share_handling(turn):
+    result, asked, waits = turn(reason="model_not_free", retry_after=158)
+    assert asked == [LIMITED] * 3
+    assert waits == [158, 158]
+    assert "Available now with /model" not in result["final_response"]
 
 
 def test_an_opted_in_wait_is_kept(turn, tmp_path):

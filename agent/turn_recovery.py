@@ -1563,7 +1563,8 @@ def _fair_share_refusal(provider: Any, api_error: Exception) -> Optional[dict[st
     """The Nous gateway's structured refusal: one model is at its limit, the account's others are not."""
     from hermes_cli.anon_auth import parse_welcome_refusal
     nous = provider in {"nous", "nous-portal", "nousresearch"}
-    return parse_welcome_refusal(_extract_error_body(api_error)) if nous else None
+    refusal = parse_welcome_refusal(_extract_error_body(api_error)) if nous else None
+    return refusal if refusal and refusal["reason"] == "rate_limited" else None
 
 
 def _fair_share_copy(provider: Any, api_error: Exception) -> str:

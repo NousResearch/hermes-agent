@@ -243,6 +243,20 @@ def checkpoint_agent_kwargs(config):
         "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"])}
 
 
+def worker_disabled_toolsets(policy, config):
+    """``agent.disabled_toolsets`` of the frozen config, as the in-process turn passes it: a disabled
+    toolset's tools stay out even when another enabled toolset carries them. A card's worker always keeps
+    the tools it reports its result with, so an entry that would remove one is left out there."""
+    from agent.skill_utils import parse_config_string_list
+    from tools.toolsets import _select_tool_names, resolve_toolset
+    names = parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets"))
+    if policy.kanban_json is not None:
+        card_tools = set(resolve_toolset("kanban"))
+        # Asked of the real subtraction: a platform bundle lists the Kanban tools but does not remove them.
+        names = [name for name in names if card_tools <= _select_tool_names(["kanban"], [name], quiet_mode=True)]
+    return names or None
+
+
 def routing_agent_kwargs(config, model, provider, base_url):
     """The provider-routing ``AIAgent`` arguments every in-process surface passes (the CLI's
     ``provider_routing`` / ``openrouter.min_coding_score`` / ``agent.service_tier``, a static fast

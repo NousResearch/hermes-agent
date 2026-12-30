@@ -671,7 +671,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn, snapshot_text
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
@@ -5454,7 +5454,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     snapshot_text_parts.append(snap.content.strip())
                 snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
             if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
+                raw_content = snapshot_text(snapshot_text_parts)
                 normalized_content = raw_content
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True

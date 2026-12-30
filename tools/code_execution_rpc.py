@@ -231,17 +231,19 @@ def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: lis
     Perplexity Agent API Code Mode, where one program fans tool calls out with ``Promise.all``."""
     if not isinstance(calls, list) or not calls:
         return tool_error("parallel() takes a non-empty list of (tool_name, args) pairs.")
-    calls = [{"tool": c.get("tool", ""), "args": c.get("args") if isinstance(c.get("args"), dict) else {}}
-             if isinstance(c, dict) else {"tool": "", "args": {}} for c in calls]
-    results: list = [None] * len(calls)
-    run: list = []
+    requests = [c if isinstance(c, dict) else {} for c in calls]
+    batch: list[tuple[str, dict]] = [
+        (str(r.get("tool", "")), args if isinstance(args := r.get("args"), dict) else {}) for r in requests]
+    results: list = [None] * len(batch)
+    run: list[int] = []
 
     def one(i: int, counter: list) -> str:
-        if calls[i]["tool"] == PARALLEL_RPC:
+        tool, args = batch[i]
+        if tool == PARALLEL_RPC:
             return tool_error("parallel() calls cannot be nested.")
         if stop_event is not None and stop_event.is_set():
             return tool_error("execute_code cell ended before this parallel() call started.")
-        return _handle_rpc_request(calls[i], allowed_tools=allowed_tools, tool_call_counter=counter,
+        return _handle_rpc_request({"tool": tool, "args": args}, allowed_tools=allowed_tools, tool_call_counter=counter,
                                    max_tool_calls=max_tool_calls, dispatch=dispatch,
                                    tool_call_log=tool_call_log, call_start=call_start, where=where)
 
@@ -260,8 +262,8 @@ def _handle_rpc_batch(calls, *, allowed_tools: frozenset, tool_call_counter: lis
             tool_call_counter[0] += sum(counters[i][0] - start for i in run[:room])
         run.clear()
 
-    for i, call in enumerate(calls):
-        admission = classify_admission(call["tool"], call["args"], None) if call["tool"] in allowed_tools else None
+    for i, (tool, args) in enumerate(batch):
+        admission = classify_admission(tool, args, None) if tool in allowed_tools else None
         if admission is not None and admission.barrier is None and not admission.is_writer:
             run.append(i)
             continue

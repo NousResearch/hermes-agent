@@ -44,6 +44,7 @@ def posted(tmp_path_factory):
 
 @pytest.mark.platforms('posix')
 @pytest.mark.parametrize('mode, scenario, comments', [
+    ('agent', 'markdown-401', [f'Findings:\n- First\n- Second\n\n{NEUTRAL}']),
     ('agent', 'dropped-401', [KEPT]),
     ('agent', 'dropped-402', [KEPT]),
     ('agent', 'dropped-invalid', [KEPT]),
@@ -54,6 +55,7 @@ def posted(tmp_path_factory):
     ('agent', 'quoting-401', [f'{QUOTING}\n\n{NEUTRAL}']),
     ('agent', 'plain-401', [NEUTRAL]),
     ('agent', 'answered', [REVIEW]),
+    ('proxy', 'single-review', [KEPT]),
     ('proxy', 'streamed-error', [KEPT]),
     ('proxy', 'streamed-cancelled', [KEPT]),
     ('proxy', 'bare-error', [KEPT]),
@@ -130,6 +132,15 @@ async def _probe(mode, home):
             if 'HOLD' in json.dumps(body['messages']):
                 await gate.wait()
             frames, done = [*_WORDS, _chunk({}, 'stop')], True
+        elif mode == 'proxy' and scenario == 'single-review':
+            from gateway.platforms.api_server import APIServerAdapter, ThreadSafeAsyncQueue
+            remote = APIServerAdapter(PlatformConfig(enabled=True, token='loopback-only'))
+            queue = ThreadSafeAsyncQueue()
+            queue.put_nowait(REVIEW)
+            queue.put_nowait(None)
+            result = asyncio.get_running_loop().create_future()
+            result.set_result((_HERMES['hermes'], {}))
+            return await remote._write_sse_chat_completion(request, 'c', 'stub-model', 1, queue, result)
         elif mode == 'proxy':
             frames, done = _PROXY_STREAMS[scenario]
         elif scenario == 'empty':
@@ -147,6 +158,8 @@ async def _probe(mode, home):
                                      status=402 if scenario == 'dropped-402' else 401)
         else:  # the stream dies after some of the review
             frames, done = ([_chunk({'content': QUOTING})] if scenario == 'quoting-401' else _WORDS), False
+            if scenario == 'markdown-401':
+                frames = [_chunk({'content': part}) for part in ('Findings:', '\n', '- First', '\n- Second')]
             if scenario == 'stalled-tool-401':
                 frames = [*_WORDS, _chunk({'tool_calls': [{'index': 0, 'id': 't', 'type': 'function', 'function': {
                     'name': 'read_file', 'arguments': '{"pa'}}]})]
@@ -238,8 +251,8 @@ async def _probe(mode, home):
                 gate.set()
                 await settled()
             else:
-                names = {'proxy': [*_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty'], 'agent': [
-                    'dropped-401', 'dropped-402', 'dropped-invalid', 'closed-401', 'stalled-tool-401', 'window-full', 'quoting-401',
+                names = {'proxy': ['single-review', *_PROXY_STREAMS, 'log:error-as-content'], 'budget': ['empty'], 'agent': [
+                    'markdown-401', 'dropped-401', 'dropped-402', 'dropped-invalid', 'closed-401', 'stalled-tool-401', 'window-full', 'quoting-401',
                     'plain-401', 'answered', 'recovered', 'log:closed-401']}[mode]
                 for name in names:
                     route, _, scenario = name.rpartition(':')

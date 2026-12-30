@@ -45,6 +45,10 @@ def end_turn_on_expired_deadline(
     agent._codex_reasoning_only_streak = 0
     interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
     partial_text = (interim_msg.get("content") or "").strip() if isinstance(interim_msg.get("content"), str) else ""
+    if partial_text and getattr(agent, "_hold_stream", False) is True:
+        from agent.turn_finalizer import apply_llm_output_transform
+        partial_text, _, _ = apply_llm_output_transform(agent, partial_text, turn_id=getattr(agent, "_current_turn_id", "") or "")
+        interim_msg["content"] = partial_text
     if partial_text or interim_msg.get("reasoning") or interim_msg.get("codex_reasoning_items"):
         append_message(messages, interim_msg)
     logger.warning("%sPersistent reasoning deadline exceeded; ending turn without continuation.", agent.log_prefix)

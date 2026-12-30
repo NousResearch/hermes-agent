@@ -792,3 +792,11 @@ it('keeps the model key choice when only the name was taken', async () => {
   await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull())
   expect(sheet.getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
 })
+
+it('keeps Agent settings and Start chat together, with Start chat last', async () => {
+  api.installed = [{ id: paper.name, name: 'morning' }]
+  const sheet = await details()
+  const group = sheet.getByRole('link', { name: 'Agent settings' }).parentElement!
+  expect(group.lastElementChild).toBe(sheet.getByRole('button', { name: 'Start chat' }))
+  expect(group.contains(sheet.getByRole('button', { name: 'Add another copy' }))).toBe(false)
+})

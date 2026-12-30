@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, type RefObject, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useEffectEvent, useRef, useState } from 'react'
 
 import type { AgentStarter, CatalogProfile } from '@/api/profiles'
 import { Badge } from '@/components/ui/badge'
@@ -369,6 +369,24 @@ function CopyProblem({ market, outdated }: { market: Market; outdated: boolean }
   )
 }
 
+/** To Start chat, or to the first thing to set up when that has to come first. */
+function focusNextStep(content: HTMLElement | null, primary: HTMLElement | null) {
+  const sheet = content?.closest<HTMLElement>('[role=dialog]')
+  const next = primary ?? sheet?.querySelector<HTMLElement>('[data-required] button[data-variant=default]') ?? sheet
+  next?.focus({ preventScroll: next === primary })
+}
+
+/** Runs `onArrive` once after `landing` turns true, when none of `waits` holds any more. */
+function useLanding(landing: boolean, waits: readonly (boolean | undefined)[], onArrive: () => void) {
+  const arrived = landing && !waits.some(Boolean)
+  const land = useEffectEvent(onArrive)
+  useEffect(() => {
+    if (arrived) {
+      land()
+    }
+  }, [arrived])
+}
+
 interface DetailsProps {
   recipe: AgentRecipe
   market: Market
@@ -423,6 +441,9 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   const [error, setError] = useState<string>()
   const [warnings, setWarnings] = useState<Record<string, string[]>>({})
   const [useKey, setUseKey] = useState(false)
+  /** An Add or an update has just worked. The focus goes to what comes next once the setup says what that is. */
+  const [landing, setLanding] = useState(false)
+  const [asking, setAsking] = useState(false)
   const scroll = useRef<HTMLDivElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
   const another = useRef<HTMLButtonElement>(null)
@@ -436,9 +457,13 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
   /** Added while this sheet was open. */
   const isNew = created.some(row => row.name === installed?.name)
   const starters = useStarters(recipe, installed, market.connectionId)
-  const setup = useMarketSetup(recipe, installed?.name, market, busy, setBusy)
+  const setup = useMarketSetup(recipe, installed?.name, market, busy, setBusy, {
+    onUpdated: () => setLanding(true)
+  })
   // The page keeps showing the copy that is here. Only the dialog looks at the release a new one gets.
-  const preview = useMarketSetup(recipe, undefined, market, busy, setBusy, Boolean(installed) && naming.open)
+  const preview = useMarketSetup(recipe, undefined, market, busy, setBusy, {
+    active: Boolean(installed) && naming.open
+  })
   const next = installed ? preview : setup
   const blocker = useProblem(market, next, refused)
   useRecovery(Boolean(market.error || setup.failed || (naming.open && next.failed)), () => {
@@ -463,6 +488,11 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
       ? `${title} · ${row.name}`
       : title
   }
+
+  useLanding(landing, [busy, asking, setup.waiting, market.loading, review?.open], () => {
+    focusNextStep(scroll.current, primary.current)
+    setLanding(false)
+  })
 
   function settle() {
     setBusy(false)
@@ -501,10 +531,12 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
       setWarnings(all => ({ ...all, [result.name]: result.warnings }))
       setUseKey(false)
       setNaming(old => ({ ...old, open: false }))
+      setLanding(true)
     } catch (reason) {
       if (reason instanceof AgentNameTaken) {
         setTaken(rows => [...rows, id])
         setNaming(old => (old.open ? old : { open: true, taken: true }))
+        setAsking(true)
         return
       }
       const answer = refusal(reason)
@@ -539,6 +571,7 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
     setError(undefined)
     setRefused(false)
     setNaming({ open: true, taken })
+    setAsking(true)
   }
 
   const failure = error && !naming.open && (
@@ -623,7 +656,13 @@ export function AgentDetails({ recipe, market, open, busy, setBusy, onClose }: D
             setUseKey(false)
           }
         }}
-        onClosed={() => (naming.taken && !installed ? primary : another.current ? another : primary).current?.focus()}
+        onClosed={() => {
+          setAsking(false)
+          if (!landing) {
+            const opener = installed && another.current ? another : primary
+            opener.current?.focus()
+          }
+        }}
         onSubmit={name => void add(name)}
         open={naming.open}
         suggestion={suggestion}

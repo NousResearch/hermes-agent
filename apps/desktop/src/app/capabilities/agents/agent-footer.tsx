@@ -155,29 +155,31 @@ export function CopyFooter({
         </Button>
       )}
       {market.remoteName && <bdi className="market-quiet">{market.remoteName}</bdi>}
-      <Button asChild variant="secondary">
-        <Link
-          aria-disabled={busy}
-          onClick={event => {
-            if (busy) {
-              event.preventDefault()
-            }
-          }}
-          to={agentPageHref({ connectionId: market.connectionId, profile: installed.name })}
-        >
-          {t.settings.pluginPages.agentSettings}
-        </Link>
-      </Button>
-      {canChat && (
-        <Button
-          disabled={busy || market.loading || Boolean(market.error)}
-          loading={busy}
-          onClick={onChat}
-          ref={primary}
-        >
-          {copy.chat}
+      <div className="market-main-actions">
+        <Button asChild variant="secondary">
+          <Link
+            aria-disabled={busy}
+            onClick={event => {
+              if (busy) {
+                event.preventDefault()
+              }
+            }}
+            to={agentPageHref({ connectionId: market.connectionId, profile: installed.name })}
+          >
+            {t.settings.pluginPages.agentSettings}
+          </Link>
         </Button>
-      )}
+        {canChat && (
+          <Button
+            disabled={busy || market.loading || Boolean(market.error)}
+            loading={busy}
+            onClick={onChat}
+            ref={primary}
+          >
+            {copy.chat}
+          </Button>
+        )}
+      </div>
     </Footer>
   )
 }

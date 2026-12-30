@@ -441,6 +441,14 @@ button.market-plugin-name {
 .market-actions {
   justify-content: flex-end;
 }
+/* Agent settings and Start chat move to the next line together. */
+.market-main-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
 .market-actions > .market-quiet,
 .market-another:not(:has(+ .market-quiet)) {
   margin-inline-end: auto;

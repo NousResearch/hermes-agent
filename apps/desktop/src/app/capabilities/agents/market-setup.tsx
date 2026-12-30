@@ -153,8 +153,14 @@ export function useMarketSetup(
   market: Market,
   busy: boolean,
   onBusyChange: (busy: boolean) => void,
-  /** Off for a preview that nobody looks at yet. */
-  active = true
+  {
+    active = true,
+    onUpdated
+  }: {
+    /** Off for a preview that nobody looks at yet. */
+    active?: boolean
+    onUpdated?: () => void
+  } = {}
 ) {
   const copy = useMarketCopy()
   const labels = useAppPackCopy()
@@ -359,6 +365,7 @@ export function useMarketSetup(
         queryKey: agentOverviewQueries.routines({ connectionId: target.connectionId, profile: target.profile }).queryKey
       })
       market.refresh()
+      onUpdated?.()
     },
     async enableMcp(target, item) {
       assertOwner(target)

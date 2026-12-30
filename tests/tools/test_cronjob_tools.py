@@ -276,6 +276,30 @@ class TestUnifiedCronjobTool:
         assert len(updated["upcoming"]) == 3
         assert updated["upcoming"][0] == updated["job"]["next_run_at"]
 
+    def test_upcoming_never_lists_a_time_off_the_current_schedule(self):
+        """A paused job keeps its old ``next_run_at`` across a schedule edit, and a retry parks one
+        off the schedule: neither may show up as the first of the new schedule's runs."""
+        pytest.importorskip("croniter")
+        from datetime import datetime, timedelta
+
+        from cron.jobs import _hermes_now, compute_next_run, get_job, update_job
+
+        job_id = json.loads(cronjob(action="create", prompt="Report", schedule="every monday 9am"))["job_id"]
+        cronjob(action="pause", job_id=job_id)
+        edited = json.loads(cronjob(action="update", job_id=job_id, schedule="every friday 5pm"))
+        fires = [datetime.fromisoformat(v) for v in edited["upcoming"]]
+        assert [(f.weekday(), f.hour) for f in fires] == [(4, 17)] * 3
+        assert any("paused" in note for note in edited["guidance"])
+
+        cronjob(action="resume", job_id=job_id)
+        rung = (_hermes_now() + timedelta(minutes=5, seconds=7)).isoformat()
+        friday = compute_next_run(get_job(job_id)["schedule"], rung)
+        update_job(job_id, {"next_run_at": rung, "unreachable_retry": {
+            "attempt": 1, "at": rung, "expr": "0 17 * * 5", "cause": "model_unreachable"}})
+        renamed = json.loads(cronjob(action="update", job_id=job_id, name="Friday report"))
+        assert renamed["job"]["next_run_at"] == rung
+        assert renamed["upcoming"][0] == friday
+
     def test_update_to_natural_weekday_schedule(self):
         pytest.importorskip("croniter")
         created = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))

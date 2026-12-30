@@ -146,7 +146,9 @@ Hermes will use the unified `cronjob_manage` tool internally. The tool's create 
 results carry `upcoming` — the next three fire times (a one-shot has one; a bounded `repeat` stops
 at its budget) — so the agent can check a schedule it authored ("weekdays at 9", a cron expression)
 against what you asked for before the first run, instead of discovering a wrong weekday rule when
-it fires.
+it fires. The list holds slots of the current schedule: a paused job shows the runs it would get if
+resumed now, a job with [jitter](#jitter) starts up to its delay after each listed time, and an extra
+run (an automatic retry, a run-now) appears only in `next_run_at`.
 
 ## Pre-dispatch configuration validation
 

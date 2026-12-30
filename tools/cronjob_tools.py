@@ -44,6 +44,7 @@ from cron.jobs import (
     resume_job,
     trigger_job,
     update_job)
+from cron.occurrences import upcoming_runs
 from cron import jobs as cron_jobs
 from tools import cronjob_consent as consent
 from cron.constants import NOT_RUNNABLE_ERROR
@@ -728,8 +729,6 @@ def _try_dispatch_background_run(
 def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optional[str]) -> dict[str, Any]:
     """Attach mode/delivery guidance and the ``upcoming`` fire-time preview (create and update
     echo the same notes)."""
-    from cron.occurrences import upcoming_runs
-
     _notes = _mode_guidance_notes(job, deliver)
     if _notes:
         result["guidance"] = _notes

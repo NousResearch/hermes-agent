@@ -228,27 +228,46 @@ def record_catch_up_occurrence() -> None:
 UPCOMING_RUNS_PREVIEW = 3
 
 
+def _first_upcoming(job):
+    """Where the preview starts: the stored ``next_run_at`` only while it is a coming slot of the
+    CURRENT schedule. A paused job keeps the instant of its old schedule across an edit, and a
+    retry, provider-hold recovery or run-now parks an extra instant off the schedule."""
+    from cron import extra_fire, jobs, jobs_time, unreachable_retry
+
+    schedule, zone = job.get("schedule") or {}, job.get("timezone")
+    state = jobs.effective_job_state(job)
+    if state == "completed":
+        return None
+    stored = extra_fire.restore_target(job)
+    if state != "paused" and stored:
+        if unreachable_retry.is_retry_fire(job, stored):  # an interval restarts from its re-run
+            stored = jobs.compute_next_run(schedule, stored, timezone=zone)
+        at = jobs._parse_aware(stored, jobs_time.zone_for_job(job))
+        if (at is not None and jobs._instant_after(at, jobs._hermes_now())
+                and jobs._cron_next_run_matches_expr(schedule, at)):
+            return stored
+    return jobs.compute_next_run(schedule, timezone=zone)
+
+
 def upcoming_runs(job, count=UPCOMING_RUNS_PREVIEW):
-    """The next ``count`` fire instants of ``job`` as stored ISO strings, starting at its
-    ``next_run_at`` and walking :func:`cron.jobs.compute_next_run` forward; a finite repeat budget
-    caps the list and a one-shot has at most one. Returned to the agent on create/update so a
-    schedule it authored ("weekdays at 9", a cron expression) can be checked against the user's
-    intent BEFORE the first fire — the single ``next_run_at`` cannot show a wrong weekday rule."""
+    """The next ``count`` slots of ``job``'s schedule as ISO strings (for a paused job, the ones it
+    would get if resumed now); a finite repeat budget caps the list and a one-shot has at most one.
+    Returned to the agent on create/update so a schedule it authored ("weekdays at 9", a cron
+    expression) can be checked against the user's intent BEFORE the first fire — the single
+    ``next_run_at`` cannot show a wrong weekday rule."""
     from cron.jobs import compute_next_run
 
-    schedule = job.get("schedule") or {}
-    repeat = job.get("repeat") if isinstance(job.get("repeat"), dict) else {}
-    times = repeat.get("times")
-    if times is not None:
-        try:
-            count = min(count, max(0, int(times) - int(repeat.get("completed") or 0)))
-        except (TypeError, ValueError):
-            pass
+    repeat = job.get("repeat") or {}
+    if repeat.get("times") is not None:
+        count = min(count, repeat["times"] - (repeat.get("completed") or 0))
     runs = []
-    next_run = job.get("next_run_at")
-    while isinstance(next_run, str) and next_run and len(runs) < count:
-        if next_run in runs:  # a schedule that cannot advance must not spin
-            break
-        runs.append(next_run)
-        next_run = compute_next_run(schedule, next_run, timezone=job.get("timezone"))
+    try:
+        next_run = _first_upcoming(job)
+        while next_run and next_run not in runs and len(runs) < count:
+            runs.append(next_run)
+            next_run = compute_next_run(job["schedule"], next_run, timezone=job.get("timezone"))
+    except (ValueError, OverflowError):
+        # No further date (a six-field expression can run out, an interval can pass year 9999). The
+        # job is already saved: an error here would read as a failed create and invite a duplicate.
+        logger.debug("Upcoming runs of job %s end early", job.get("id"), exc_info=True)
     return runs

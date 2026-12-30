@@ -436,12 +436,19 @@ def _format_live_reasoning_output(sid: str, session: dict, arg: str) -> str | No
 
 def _format_live_yolo_output(sid: str, session: dict, arg: str) -> str | None:
     from agent.i18n import t
-    from approval.gate import _YOLO_MODE_FROZEN
+    from approval.gate import _YOLO_MODE_FROZEN, is_session_yolo_enabled
     if _YOLO_MODE_FROZEN:
         return t("cli.session.yolo_locked", state=t("cli.session.yolo_state_locked_on"))
-    if _session_uses_compute_host(session) or (result := _live_setting(sid, "yolo", arg.strip())) is None:  # ty: ignore[unresolved-reference]  # rebound from server.py
+    if _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
         return None
-    on = str(result.get("value")) == "1"
+    word = arg.strip().lower()
+    if word and word not in _BOOL_WORDS:  # ty: ignore[unresolved-reference]  # rebound from server.py
+        # config.set toggles on a word it does not know; a typo must not turn approvals off, so only report.
+        on = is_session_yolo_enabled(session["session_key"])
+    elif (result := _live_setting(sid, "yolo", word)) is None:
+        return None
+    else:
+        on = str(result.get("value")) == "1"
     return t("cli.session.yolo_on" if on else "cli.session.yolo_off",
              state=t("cli.shared.label_on_upper" if on else "cli.shared.label_off_upper"))
 

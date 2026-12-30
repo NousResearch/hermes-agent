@@ -34,6 +34,8 @@ def test_slash_reasoning_and_yolo_reach_the_live_session() -> None:
             assert "high" in out and agent.reasoning_config == {"enabled": True, "effort": "high"}
             write_key.assert_not_called()  # session scope: config.yaml untouched
 
+            assert "OFF" in _exec("s1", "/yolo of")["result"]["output"]  # a typo never turns approvals off
+            assert not is_session_yolo_enabled("live-key")
             assert "ON" in _exec("s1", "/yolo")["result"]["output"]
             assert is_session_yolo_enabled("live-key")
             assert "OFF" in _exec("s1", "/yolo off")["result"]["output"]

@@ -495,6 +495,16 @@ def unwrap_error_list(body: Any) -> Any:
     return body
 
 
+# Requests or tokens per window ("x-ratelimit-limit-req-minute", "-tokens-month"), not audio seconds or pages.
+_MODEL_LIMIT_HEADER_RE = re.compile(r"x-ratelimit-limit-(?:req|requests|tokens)(?:-(?:second|minute|hour|day|month))?")
+
+
+def zero_model_allowance(headers: Any) -> bool:
+    """Whether a 429's headers grant zero requests or tokens: no wait refills an allowance the plan never had."""
+    return any(_MODEL_LIMIT_HEADER_RE.fullmatch(str(name).lower()) and str(value).strip() == "0"
+               for name, value in (headers.items() if headers else ()))
+
+
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
     body = unwrap_error_list(body)

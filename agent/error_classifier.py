@@ -21,7 +21,7 @@ from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
-    reset_envelope, unwrap_error_list,
+    reset_envelope, unwrap_error_list, zero_model_allowance,
 )
 
 logger = logging.getLogger(__name__)
@@ -414,17 +414,15 @@ _MALFORMED_TOOL_ARGS_PATTERNS = (
     "function call arguments are invalid", "function_call arguments are invalid",
 )
 
-# Malformed request, identical on every retry. Some gateways (codex.nekos.me)
-# return these as 5xx, so the 5xx path also checks them.
+# Malformed request, identical on every retry. The 5xx path checks them too: some gateways (codex.nekos.me) say 5xx.
 _REQUEST_VALIDATION_PATTERNS = (
     "unknown parameter", "unsupported parameter", "unrecognized request argument",
     "invalid_request_error", "unknown_parameter", "unsupported_parameter",
 )
 
-# Parameters Hermes sends on SOME routes only → hosts where that is deliberate.
-# A rejection from any other host means the provider's gateway injected the
-# field itself: a server-side flake, not our request shape. prompt_cache_retention
-# is only sent for api.meta.ai / bedrock-mantle (agent/transports/codex.py).
+# Parameters Hermes sends on SOME routes only → hosts where that is deliberate. A rejection from any other host means
+# the provider's gateway injected the field itself: a server-side flake, not our request shape.
+# prompt_cache_retention is only sent for api.meta.ai / bedrock-mantle (agent/transports/codex.py).
 _SERVER_INJECTED_PARAM_SENDERS: dict[str, tuple] = {
     "prompt_cache_retention": ("meta", "muse", "msl", "model-api", "bedrock", "mantle"),
 }
@@ -1449,6 +1447,8 @@ def _status_429(c: _Ctx) -> Verdict:
     transient = _has_usage_limit_transient_signal(c.msg, body, c.headers)
     if not transient and any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_BILLING
+    if c.code == "1300" and zero_model_allowance(c.headers):  # Mistral: the plan leaves this model out
+        return _ERROR_CODE_VERDICTS["model_credits"]
     # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing phrases) are billing ONLY
     # when the body is not itself a rate-limit phrase and carries no reset/retry signal (#93419, #39441).
     quota_wall = c.code == "usage_limit_reached" or any(

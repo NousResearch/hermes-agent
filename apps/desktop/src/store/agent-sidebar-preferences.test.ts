@@ -58,21 +58,38 @@ it('moves local preferences on profile rename and deletes only the exact target 
   expect(prefs.$hiddenSidebarAgents.get()).toEqual([prefs.agentSidebarKey({ connectionId: null, profile: 'final' })])
 })
 
-it("carries an agent's Show all through a rename and drops it with the agent, so a recreated agent starts folded", async () => {
+it("carries an agent's Show more position through a rename and drops it with the agent", async () => {
   const prefs = await import('./agent-sidebar-preferences')
   const owner = { connectionId: null, profile: 'research' }
-  const renamed = { connectionId: null, profile: 'renamed' }
-  const remote = { connectionId: 'remote', profile: 'research' }
-  prefs.setAgentShowAll(owner, true)
-  prefs.setAgentShowAll(remote, true)
+  const renamed = prefs.agentSidebarKey({ connectionId: null, profile: 'renamed' })
+  const remote = prefs.agentSidebarKey({ connectionId: 'remote', profile: 'research' })
+  const position = { extra: 20, window: 100 }
+  prefs.setAgentChatExpansion(prefs.agentSidebarKey(owner), 20, 100)
+  prefs.setAgentChatExpansion(remote, 20, 100)
 
   prefs.migrateAgentSidebarPreferences(owner, 'renamed')
-  expect(prefs.$portalAgentShowAll.get()).toEqual({
-    [prefs.agentSidebarKey(renamed)]: true,
-    [prefs.agentSidebarKey(remote)]: true
-  })
+  expect(prefs.$portalAgentChatExpansion.get()).toEqual({ [renamed]: position, [remote]: position })
 
-  prefs.dropAgentSidebarPreferences(renamed)
-  prefs.migrateAgentSidebarPreferences(owner, 'renamed')
-  expect(prefs.$portalAgentShowAll.get()).toEqual({ [prefs.agentSidebarKey(remote)]: true })
+  prefs.dropAgentSidebarPreferences({ connectionId: null, profile: 'renamed' })
+  expect(prefs.$portalAgentChatExpansion.get()).toEqual({ [remote]: position })
+})
+
+it('reopens an expanded list as deep as it was loaded after a relaunch or machine switch, until Show less', async () => {
+  let prefs = await import('./agent-sidebar-preferences')
+  const key = prefs.agentSidebarKey({ connectionId: 'remote', profile: 'research' })
+  prefs.setAgentChatExpansion(key, 70, 150)
+
+  vi.resetModules()
+  prefs = await import('./agent-sidebar-preferences')
+  const layout = await import('./layout')
+  expect(prefs.$portalAgentChatExpansion.get()[key]?.extra).toBe(70)
+  expect(layout.$sessionsLimit.get()).toBe(150)
+
+  layout.bumpSessionsLimit()
+  layout.resetSessionsLimit()
+  expect(layout.$sessionsLimit.get()).toBe(150)
+
+  prefs.setAgentChatExpansion(key, 0, 150)
+  layout.resetSessionsLimit()
+  expect(layout.$sessionsLimit.get()).toBe(layout.SIDEBAR_SESSIONS_PAGE_SIZE)
 })

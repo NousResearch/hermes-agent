@@ -199,6 +199,18 @@ export function delegationTurn(
   return { prompt: own || restated || heard.prompt, restatement }
 }
 
+/** A strict word prefix after the hold is evidence of a missing tail. A paraphrase isn't.
+ *  Never fill the gap with model-generated text. */
+export function missingTranscriptTail(said: string, handoffText?: string): boolean {
+  if (!handoffText) {
+    return false
+  }
+
+  const prefix = requestKey(said)
+
+  return Boolean(prefix && requestKey(handoffText)?.startsWith(`${prefix} `))
+}
+
 /** An engine's request in comparable form (case, punctuation and spacing are not what was
  *  asked); null when it named none. */
 export function requestKey(request: string | undefined): null | string {

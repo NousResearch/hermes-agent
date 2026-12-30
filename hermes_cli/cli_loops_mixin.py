@@ -31,10 +31,13 @@ class AutomaticPrompt(str):
 
     verify_at: float = 0.0
     human_text: str = ""
+    typed: bool = False  # a person asked for this turn: a command they typed built it (``/goal``, ``/plan``, ``/retry``)
 
     def __new__(cls, text, *, verify_at=0.0, human_text=""):
         item = super().__new__(cls, text)
         item.verify_at, item.human_text = verify_at, human_text
+        origin = _slash_origin.get()
+        item.typed = bool(human_text or (origin.typed if isinstance(origin, AutomaticPrompt) else origin))
         return item
 
 
@@ -58,7 +61,9 @@ def preserve_slash_origin(dispatch):
 def queued_text(text, source=None):
     origin = _slash_origin.get() if source is None else source
     if isinstance(origin, AutomaticPrompt):
-        return AutomaticPrompt(text)
+        item = AutomaticPrompt(text)
+        item.typed = origin.typed
+        return item
     return SubmittedPrompt(text, submitted_at=getattr(origin, "submitted_at", None))
 
 

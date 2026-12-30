@@ -109,7 +109,7 @@ def run(leg):
     send(leg, f"{token} click [[stream: 60]]")
     settle(leg, 8)
     point = leg._center("[...document.querySelectorAll('p')].filter(p => /Line \\d+ of the long reply/.test(p.innerText)"
-                        " && p.getBoundingClientRect().bottom < innerHeight - 200).pop()")
+                        " && p.getBoundingClientRect().bottom < innerHeight - 200).slice(-1)")
     leg.record("click_on_text", point is not None)
     if point is not None:
         leg._press(point)

@@ -383,3 +383,38 @@ def test_retiring_a_room_owes_its_routes_or_forgets_its_revoked_held_grants(back
     due = peers.due_room_grant_revokes(placement="shared", limit=10, now=30.0)
     assert sorted(row["grant"] for row in due) == sorted([_grant(soon, nonce="o"), "held-o"])
     assert peers.held_room_grant_revokes(placement="shared", room_id="other", now=30.0) == []
+
+
+# ── saved-machine links ───────────────────────────────────────────────────────
+
+
+def _seated(store, digest: str):
+    member = {"member_id": "m1", "profile": "p1", "handle": "m1", "target": {
+        "kind": "peer", "peer_id": "peer", "installation_id": "target", "profile": "p1", "capability_digest": digest}}
+    return store.hosted_rooms.create_room(
+        placement="profile", room_id="room", name="Room", members=[member], authority_gateway_id="gw", now=100.0)
+
+
+def _catalog(digest: str, installation_id: str = "target") -> str:
+    return json.dumps({"installation_id": installation_id, "catalog_digest": digest})
+
+
+def test_a_repinned_link_and_its_members_digest_are_one_write(backend, scope_a):
+    store = backend.open(scope_a)
+    peers, before = store.hosted_room_peers, _seated(store, "a" * 64)
+
+    def state():
+        room = store.hosted_rooms.room_state(placement="profile", room_id="room")
+        return room["members"][0]["target"]["capability_digest"], room["revision"]
+    link = _link(connection_id="saved-1", catalog_json=_catalog("b" * 64))
+    peers.upsert_room_link_record(placement="profile", record=link, max_links=512, repin_member=True)
+    assert state() == ("b" * 64, before["revision"] + 1)
+    peers.upsert_room_link_record(placement="profile", record=link, max_links=512, repin_member=True)
+    assert state() == ("b" * 64, before["revision"] + 1)  # the same digest is no roster change
+
+    # Another machine may never take the seat, and a refused pin leaves the stored link as it was.
+    other = _link(connection_id="saved-2", catalog_json=_catalog("c" * 64, "other-machine"))
+    with pytest.raises(RoomNotFoundError):
+        peers.upsert_room_link_record(placement="profile", record=other, max_links=512, repin_member=True)
+    (row,) = peers.list_room_link_records(placement="profile")
+    assert row["connection_id"] == "saved-1" and state() == ("b" * 64, before["revision"] + 1)

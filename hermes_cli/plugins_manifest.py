@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
-from utils import fast_safe_load
+from utils.files import read_regular_text
+from pm.plugin_declarations import parsed_manifest
 from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
 from hermes_cli.plugin_identity import tree_key
 
@@ -639,6 +640,13 @@ def declared_version(text: str) -> str:
     return version.strip() if isinstance(version, str) else ""
 
 
+def _mapping_version(data: Mapping, text: str) -> str:
+    """:func:`declared_version` of *text* already parsed to *data*. The text is read again (by the pure-Python
+    parser, about 5 ms a manifest) only when YAML gave the version another type than the text it was written as."""
+    version = data.get("version", "")
+    return version.strip() if isinstance(version, str) else declared_version(text)
+
+
 def package_manifest_version(package_dir: Path) -> str:
     """:func:`declared_version` of the package's first manifest (:data:`MANIFEST_FILES` order); ``""``
     when it has none or it does not parse (the inventory warns about a broken one)."""
@@ -646,7 +654,7 @@ def package_manifest_version(package_dir: Path) -> str:
         return ""
     for name in MANIFEST_FILES:
         try:
-            text = (package_dir / name).read_text(encoding="utf-8-sig")
+            text = read_regular_text(package_dir / name)
         except (OSError, UnicodeError):  # One unreadable manifest must not break a listing that reads every one.
             continue
         try:
@@ -664,8 +672,8 @@ def parse_manifest_file(
         if yaml is None:
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
-        text = manifest_file.read_text(encoding="utf-8-sig")
-        data = fast_safe_load(text) or {}
+        text = read_regular_text(manifest_file)
+        data = parsed_manifest(text) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",
                            manifest_file, type(data).__name__)
@@ -680,7 +688,7 @@ def parse_manifest_file(
         for own_name in (str(name), key):  # a category plugin's id comes from its folder, not its name
             legacy_config_key(legacy_key, own_name)
         return PluginManifest(
-            name=name, version=declared_version(text),
+            name=name, version=_mapping_version(data, text),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
             requires_env=_env_name_list(data.get("requires_env")),
             optional_env=_env_name_list(data.get("optional_env")),

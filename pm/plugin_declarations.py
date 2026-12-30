@@ -33,19 +33,6 @@ def native_manifest_file(plugin_dir: Path) -> Path | None:
 _PARSED_TOML: dict[str, dict] = {}
 _PARSED_MANIFESTS: dict[str, object] = {}
 _PARSED_MAX = 1024
-_IMMUTABLE_PARSED_TYPES = (str, int, float, bool, type(None))
-
-
-def _clone_parsed(value):
-    """Fast copy of plain YAML/TOML structures (dict/list/scalars), falling back to deepcopy."""
-    value_type = type(value)
-    if value_type in _IMMUTABLE_PARSED_TYPES:
-        return value
-    if value_type is dict:
-        return {k: _clone_parsed(v) for k, v in value.items()}
-    if value_type is list:
-        return [_clone_parsed(v) for v in value]
-    return copy.deepcopy(value)
 
 
 def _parsed_readonly(cache: dict, text: str, parse):
@@ -59,12 +46,20 @@ def _parsed_readonly(cache: dict, text: str, parse):
 
 def _parsed(cache: dict, text: str, parse):
     """A copy of ``parse(text)``, parsed once per distinct *text*."""
-    return _clone_parsed(_parsed_readonly(cache, text, parse))
+    return copy.deepcopy(_parsed_readonly(cache, text, parse))
 
 
 def _load_toml_readonly(path: Path) -> dict:
     """Read-only cached ``tomllib.loads`` of *path*; callers must not mutate or return the mapping."""
     return _parsed_readonly(_PARSED_TOML, path.read_text(encoding="utf-8-sig"), tomllib.loads)
+
+
+def parsed_manifest(text: str) -> object:
+    """``safe_load`` of a plugin manifest's *text*, the caller's own copy. Plugin discovery runs once per
+    profile over the same bundled manifests, so each distinct text is parsed once per process."""
+    import hermes_yaml as yaml
+
+    return _parsed(_PARSED_MANIFESTS, text, yaml.safe_load)
 
 
 def _load_toml(path: Path) -> dict:
@@ -76,9 +71,10 @@ def _load_toml(path: Path) -> dict:
 def _read_native_manifest_readonly(path: Path) -> dict:
     """Read-only cached native manifest mapping; callers must not mutate or expose it."""
     import hermes_yaml as yaml
+    from utils.files import read_regular_text
 
     try:
-        data = _parsed_readonly(_PARSED_MANIFESTS, path.read_text(encoding="utf-8-sig"), yaml.safe_load)
+        data = _parsed_readonly(_PARSED_MANIFESTS, read_regular_text(path), yaml.safe_load)
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise ValueError(f"Could not read plugin manifest {path}: {exc}") from exc
     if data is None:
@@ -90,7 +86,7 @@ def _read_native_manifest_readonly(path: Path) -> dict:
 
 def read_native_manifest(path: Path) -> dict:
     data = _read_native_manifest_readonly(path)
-    return _clone_parsed(data) if data else {}
+    return copy.deepcopy(data) if data else {}
 
 
 def manifest_version_error(manifest: dict, name: str) -> str | None:

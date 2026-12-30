@@ -270,3 +270,52 @@ async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch):
     release.set()
     assert await asyncio.wait_for(task, 5) == (True, None)
     assert committed == []
+
+
+@pytest.mark.asyncio
+async def test_a_viewers_stop_ends_setup_and_the_message_stays_in_the_chat(monkeypatch, tmp_path):
+    """Desktop's Stop goes through the session authority, not /stop: it must end a turn still loading its
+    references too, and the accepted message is stored rather than dropped with the turn."""
+    import gateway.run_turn_setup_guard as guard
+    from gateway.session import SessionStore
+    from persistence_assembly import close_stores_under
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
+
+    monkeypatch.setattr(guard, "STOP_GRACE_S", 0.05)
+    db, authority = _authority(tmp_path, monkeypatch)
+    runner, source, key, task, entered = _wedged_turn(monkeypatch, "600", "_persist_prompt_pins")
+    store = runner.session_store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    sid = store.get_or_create_session(source).session_id
+
+    async def _resolved(event, source):
+        return source, SimpleNamespace(session_id=sid, session_key=key), key
+    runner._hmwa_resolve_session = _resolved
+    await asyncio.wait_for(entered.wait(), 5)
+
+    from gateway import session_finite
+    claimed, release = asyncio.Event(), asyncio.Event()
+
+    async def _execute(*_args):
+        claimed.set()
+        await release.wait()
+        return "done"
+    monkeypatch.setattr(session_finite, "execute_finite_admission", _execute)
+    authority.runner._peek_session_state = lambda _route: runner._peek_session_state(key)
+    authority.runner._cached_agent_for = lambda _route: None  # setup: no agent yet
+    with db:
+        await _submit(authority, "stopped")
+        await asyncio.wait_for(claimed.wait(), 5)
+        await authority.interrupt(ACTOR, REF, authority._handle(REF).execution_generation)
+        try:
+            await asyncio.wait_for(asyncio.shield(task), 10)
+        finally:
+            release.set()
+            await asyncio.wait_for(authority.sessions["s"].task, 5)
+
+    handle = store._persistence_for_session_id(sid)
+    rows = [(m["role"], m["content"], m["display_metadata"]["content_refused"]["notice"])
+            for m in transcript_rows(handle, sid, TranscriptRead(view=TranscriptView.DISPLAY))]
+    close_stores_under(handle.scope.profile_dir)
+    assert rows == [("user", "hello", "Stopped before this turn started. Your message was not processed.")]

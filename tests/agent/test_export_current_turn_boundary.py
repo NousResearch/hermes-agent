@@ -2,8 +2,7 @@
 addresses, and only when that row is this turn's user message verbatim.
 
 Hosts that settle a transcript by index (hermes-webui) must not guess the current-turn
-row after the loop rewrote history (alternation repair, compaction, post-turn
-micro-compaction): with a repeated prompt a guessed index or a text match relabels the
+row after the loop rewrote history (alternation repair, compaction): with a repeated prompt a guessed index or a text match relabels the
 historical copy and claims its old answer. The producer therefore proves the coordinate on
 the final list; when it cannot, the keys are omitted and hosts fail closed.
 """

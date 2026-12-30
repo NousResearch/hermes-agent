@@ -177,7 +177,7 @@ def test_agents_rows_name_each_running_task(monkeypatch):
     """/agents (gateway and CLI) lists each running task by its own number and real
     api-call count, never the monitor token's wrapper tuple ("child 2: (1, None, 0) api calls")."""
     from agent.subagents.background import list_async_delegations
-    from gateway.slash_commands_status import _agents_delegation_lines
+    from gateway.agents_listing import delegation_lines
     from tests.tools.test_async_delegation import _drain_one
 
     release, started = threading.Event(), set()
@@ -195,7 +195,7 @@ def test_agents_rows_name_each_running_task(monkeypatch):
     try:
         wait_until(lambda: started == {0, 1}, timeout=30)
         (unit,) = [d for d in list_async_delegations() if d.get("status") == "running"]
-        rows = _agents_delegation_lines(unit)[1:]
+        rows = delegation_lines(unit)[1:]
         assert [r.split("·")[0].strip() for r in rows] == ["- child 1: 7 api calls", "- child 2: 7 api calls"]
         assert [(c["task_index"], c["api_calls"]) for c in unit["children_activity"]] == [(0, 7), (1, 7)]
     finally:

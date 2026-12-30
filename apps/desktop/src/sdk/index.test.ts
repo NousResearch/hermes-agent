@@ -304,6 +304,29 @@ describe('host.connections', () => {
     expect(connections[1]).toMatchObject({ kind: 'remote', label: 'Homelab', url: 'https://homelab.example' })
   })
 
+  it('leaves a tool-only SSH machine out of the plugin connection list', async () => {
+    stubBridge(async () => ({
+      connections: [
+        connection('local', 'This Mac'),
+        {
+          agentExec: true,
+          agentToolsOnly: true,
+          host: 'hass.lan',
+          id: 'hass',
+          kind: 'ssh',
+          label: 'Hass',
+          tokenPreview: null,
+          tokenSet: false
+        }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    }))
+
+    expect((await host.connections()).map(entry => entry.id)).toEqual(['local'])
+  })
+
   it('folds the envelope-level primary id down onto the row that owns it', async () => {
     stubBridge(async () => ({
       connections: [connection('local', 'This Mac'), connection('homelab', 'Homelab')],

@@ -102,11 +102,14 @@ async def approve_pairing(body: PairingApprove):
     if not platform or not target:
         raise HTTPException(status_code=400, detail="platform and request_id or code are required")
 
+    from gateway.pairing import PairingStoreUnreadableError
+
     by_request_id = bool(body.request_id) or store.looks_like_request_id(target)
-    if by_request_id:
-        result = await asyncio.to_thread(store.approve_request, platform, target)
-    else:
-        result = await asyncio.to_thread(store.approve_code, platform, target.upper())
+    approve = store.approve_request if by_request_id else store.approve_code
+    try:
+        result = await asyncio.to_thread(approve, platform, target if by_request_id else target.upper())
+    except PairingStoreUnreadableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if result:
         return {"ok": True, "user": result}
     # Lockout only gates the code path — a stale request id must not surface
@@ -520,6 +523,8 @@ _MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
 @router.get("/api/memory")
 async def get_memory_status(profile: Optional[str] = None):
     def _run():  # load_config(), stats and discovery are disk reads — off-loop
+        from approval import write_approval as wa
+
         cfg = load_config()
         mem = cfg.get("memory")
         active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
@@ -528,7 +533,8 @@ async def get_memory_status(profile: Optional[str] = None):
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
             files[key] = path.stat().st_size if path.exists() else 0
-        return {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+        return {"active": active, "providers": _discover_memory_provider_statuses(),
+                "builtin_files": files, "pending_count": wa.pending_count(wa.MEMORY)}
 
     return await config_scoped_to_thread(profile, _run)
 

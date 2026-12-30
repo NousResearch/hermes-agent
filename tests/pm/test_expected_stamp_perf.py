@@ -247,3 +247,20 @@ def test_workspace_member_does_not_mutate_cached_shared_inputs(tmp_path, label, 
 
     assert workspace.members_stamp([plugin]) == members_before
     assert Venv(core).expected_stamp([], plugin_dirs=[plugin]) == expected_before
+
+
+def test_manifest_copies_keep_yaml_aliases_and_cycles(tmp_path):
+    """A cached manifest is copied like ``copy.deepcopy``: YAML aliases stay shared and a cycle terminates."""
+    manifest = tmp_path / "plugin.yaml"
+    manifest.write_text(
+        "name: demo\nshared: &shared {values: [1, 2]}\nalias: *shared\nloop: &loop [*loop]\n", encoding="utf-8",
+    )
+
+    first = declarations.read_native_manifest(manifest)
+    assert first["alias"] is first["shared"]
+    assert first["loop"][0] is first["loop"]
+
+    first["shared"]["values"].append(3)
+    second = declarations.read_native_manifest(manifest)
+    assert second["shared"] == {"values": [1, 2]}
+    assert second["loop"] is not first["loop"]

@@ -1,6 +1,7 @@
-import type { SetupBeat } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, type SetupBeat } from '@hermes/shared'
 
 import { $apiRequestScope } from '@/api/client'
+import { activePreviewInput } from '@/app/chat/right-rail/preview-input'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
@@ -15,6 +16,7 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
+import { $hiddenTreePanes } from '@/components/pane-shell/tree/store'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
@@ -24,8 +26,10 @@ import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
+import { $rightRailActiveTabId } from '@/store/layout'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import { previewTabIdsVisibleTo } from '@/store/preview'
+import { openPreview, previewTabIdsVisibleTo, previewTabsFor } from '@/store/preview'
+import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { normalizeProfileKey } from '@/store/profile'
 import {
@@ -114,6 +118,19 @@ const previewReaderFor = (sessionId: string, isActiveSession: boolean): PreviewO
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
 
+const previewActionFrom = (p: Record<string, unknown>) => ({
+  allowShortcut: p.allow_shortcut === true,
+  amount: p.amount as never,
+  key: p.key as never,
+  kind: str(p.action),
+  max: p.max as never,
+  ref: p.ref as never,
+  selector: p.selector as never,
+  submit: p.submit as never,
+  text: p.text as never,
+  to: p.to as PreviewActAction['to']
+})
+
 /** Answer a string-valued request with a JSON-encoded result ('' = nothing / unavailable). */
 const answerValue = (request: ScopedServerRequest, result: unknown) =>
   request.respond({ value: result ? JSON.stringify(result) : '' })
@@ -129,8 +146,10 @@ type PreviewSessionRoute = 'ignore' | 'retry' | 'run'
  */
 const WINDOW_OWNED_REQUESTS = new Set([
   'preview.act',
+  'preview.open_tab',
   'preview.read',
   'preview.tab',
+  'preview.tab_operation',
   'terminal.read',
   'theme.apply',
   'window.read',
@@ -490,6 +509,134 @@ const terminalRead: Handler = ({ request }) => {
   answerValue(request, readActiveTerminal({ count: num(request.params.count), start: num(request.params.start) }))
 }
 
+function isExactPreviewRoute(request: ScopedServerRequest) {
+  const scope = $apiRequestScope.get()
+  return (
+    (scope.connectionId || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID &&
+    (request.connectionId || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID &&
+    normalizeProfileKey(scope.profile) === normalizeProfileKey(request.profile)
+  )
+}
+
+function exactPreviewChatIsFocused(deps: ServerRequestContext['deps'], sessionId: string) {
+  const focused = $focusedSessionIsTile.get() ? $focusedRuntimeId.get() : deps.activeSessionIdRef.current
+  return requestNames(deps, sessionId, focused)
+}
+
+const previewOpenTab: Handler = ({ deps, request, sessionId }) => {
+  if (!exactPreviewChatIsFocused(deps, sessionId) || !isExactPreviewRoute(request)) {
+    declineNotShown(request)
+    return
+  }
+
+  const url = URL.parse(str(request.params.url))
+
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    answerValue(request, { error: 'A browser tab requires an HTTP or HTTPS URL without credentials.', success: false })
+    return
+  }
+
+  const label = str(request.params.label).trim() || url.hostname
+  const id = openPreview(
+    { kind: 'url', label, source: url.href, url: url.href },
+    storedSessionIdForRuntimeId(sessionId),
+    sessionId,
+    previewScopeForRuntime(sessionId),
+    request.connectionId,
+    false,
+    true
+  )
+  answerValue(request, { success: true, tab_id: id, url: url.href })
+}
+
+const previewTabOperation: Handler = ({ deps, request, sessionId }) => {
+  if (!exactPreviewChatIsFocused(deps, sessionId) || !isExactPreviewRoute(request)) {
+    declineNotShown(request)
+    return
+  }
+
+  const requester = previewOwnerFor(sessionId, true)
+  const tabId = str(request.params.tab_id)
+  const unavailable = { error: 'The requested preview tab is unavailable to this chat.', success: false }
+  if (!requester || !tabId || tabId !== tabId.trim()) {
+    answerValue(request, unavailable)
+    return
+  }
+  const owner = { ...requester, tabId }
+  const mayUseTab = () =>
+    isExactPreviewRoute(request) &&
+    exactPreviewChatIsFocused(deps, sessionId) &&
+    previewScopeForRuntime(sessionId) === owner.profile &&
+    previewTabsFor(owner).some(
+      tab =>
+        tab.id === tabId &&
+        !tab.pinned &&
+        tab.target.kind === 'url' &&
+        (tab.connectionId || LOCAL_CONNECTION_ID) === LOCAL_CONNECTION_ID
+    )
+
+  if (!mayUseTab()) {
+    answerValue(request, unavailable)
+    return
+  }
+
+  const action = previewActionFrom(request.params)
+  if (action.kind === 'read') {
+    const { count, start } = request.params
+    void readActivePreview({ count: num(count), start: num(start) }, owner).then(
+      result => answerValue(request, (mayUseTab() && result) || unavailable),
+      () => answerValue(request, unavailable)
+    )
+    return
+  }
+
+  const needsSelectedTab = ['click', 'hover', 'type', 'scroll', 'press', 'strobe'].includes(action.kind)
+  if (!needsSelectedTab && !['elements', 'back', 'forward', 'reload'].includes(action.kind)) {
+    answerValue(request, { error: 'Unsupported exact preview action.', success: false })
+    return
+  }
+  const isAvailable = () => mayUseTab() && !deps.sessionInterrupted(sessionId)
+  if (!isAvailable()) {
+    answerValue(request, unavailable)
+    return
+  }
+  const selectTabError = {
+    error: 'Select the requested browser tab before sending pointer or keyboard input.',
+    success: false
+  }
+  const isSelectedForInput = () =>
+    !needsSelectedTab ||
+    ($rightRailActiveTabId.get() === tabId &&
+      !$hiddenTreePanes.get().has(`${PREVIEW_TILE_PREFIX}:${tabId}`) &&
+      Boolean(activePreviewInput(owner)))
+  if (!isSelectedForInput()) {
+    answerValue(request, selectTabError)
+    return
+  }
+  const mayAct = () => isAvailable() && isSelectedForInput()
+  const signal = trackPreviewTyping(request.id)
+  const failureResult = () => (isAvailable() && !signal.aborted && !isSelectedForInput() ? selectTabError : unavailable)
+  void loadPreviewEngine()
+    .then(async run => {
+      if (!mayAct() || signal.aborted) {
+        return failureResult()
+      }
+      try {
+        return await run(action, signal, owner, mayAct)
+      } catch {
+        return {
+          error: 'The preview action outcome is unknown. Inspect the requested tab before retrying.',
+          success: false
+        }
+      }
+    })
+    .then(
+      result => answerValue(request, result || unavailable),
+      () => answerValue(request, unavailable)
+    )
+    .finally(() => releasePreviewTyping(request.id, signal))
+}
+
 const previewRead: Handler = ({ isActiveSession, request, sessionId }) => {
   // read_preview tool: the active preview tab's page text is async. Empty = nothing open.
   // The window that passes the session gate may be the chat window while the
@@ -653,18 +800,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       }, 50)
     : undefined
 
-  const action = {
-    allowShortcut: p.allow_shortcut === true,
-    amount: p.amount as never,
-    key: p.key as never,
-    kind: (str(p.action) || '') as never,
-    max: p.max as never,
-    ref: p.ref as never,
-    selector: p.selector as never,
-    submit: p.submit as never,
-    text: p.text as never,
-    to: p.to as PreviewActAction['to']
-  }
+  const action = previewActionFrom(p)
 
   void (async () => {
     try {
@@ -895,7 +1031,8 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =
@@ -941,8 +1078,10 @@ export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   'display.install.sudo': displayInstallSudo,
   'plugin.request': pluginRequest,
   'preview.act': previewAct,
+  'preview.open_tab': previewOpenTab,
   'preview.read': previewRead,
   'preview.tab': previewTab,
+  'preview.tab_operation': previewTabOperation,
   secret,
   setup_beat: setupBeat,
   sudo,

@@ -27,8 +27,15 @@ def drive_preview_tool(
     key: Optional[str] = None, submit: Optional[bool] = None, amount: Optional[int] = None,
     to: Optional[str] = None, limit: Optional[int] = None, full: Optional[bool] = None,
     allow_shortcut: Optional[bool] = None,
-    callback: Optional[Callable] = None) -> str:
+    callback: Optional[Callable] = None, tab_id: Optional[str] = None,
+    exact_callback: Optional[Callable] = None) -> str:
     """Dispatch one interaction to the desktop renderer and return its outcome."""
+    if tab_id is not None:
+        if not isinstance(tab_id, str) or not tab_id or tab_id != tab_id.strip():
+            return tool_error("tab_id must be an exact preview tab identifier.")
+        if exact_callback is None:
+            return tool_error("This Desktop connection does not support exact preview tabs.")
+        callback = exact_callback
     if callback is None:
         return tool_error("drive_preview is only available in the Hermes desktop app.")
     verb = (action or "").strip().lower()
@@ -47,6 +54,7 @@ def drive_preview_tool(
             ("action", verb), ("ref", ref), ("selector", selector), ("text", text), ("key", key),
             ("submit", submit), ("full", full), ("to", to), ("allow_shortcut", allow_shortcut),
             ("amount", None if amount is None else int(amount)), ("max", None if limit is None else int(limit)),
+            ("tab_id", tab_id),
         )
     except (TypeError, ValueError):
         return tool_error("amount and max must be integers.")
@@ -97,6 +105,10 @@ ACT_PREVIEW_SCHEMA = {
                 "enum": list(ACTIONS),
                 "description": "Start with 'elements'.",
             },
+            "tab_id": {
+                "type": "string",
+                "description": "Use this exact private Browser tab in the visible local chat. Pointer and keyboard input require it to be selected.",
+            },
             "ref": {
                 "type": "string",
                 "description": "Element ref from an earlier elements call.",
@@ -142,13 +154,20 @@ ACT_PREVIEW_SCHEMA = {
 }
 
 
+def dispatch_drive_preview(args: dict, *, callback=None, exact_callback=None) -> str:
+    if "tab_id" in args and args["tab_id"] is None:
+        return tool_error("tab_id must be an exact preview tab identifier.")
+    return drive_preview_tool(
+        action=args.get("action", ""), limit=args.get("max"), callback=callback,
+        tab_id=args.get("tab_id"), exact_callback=exact_callback,
+        **{k: args.get(k) for k in (
+            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
+    )
+
+
 registry.register(
     name="drive_preview",
     toolset="desktop_ui",
     schema=ACT_PREVIEW_SCHEMA,
-    handler=lambda args, **kw: drive_preview_tool(
-        action=args.get("action", ""), limit=args.get("max"), callback=kw.get("callback"),
-        **{k: args.get(k) for k in (
-            "ref", "selector", "text", "key", "submit", "amount", "to", "full", "allow_shortcut")},
-    ),
+    handler=lambda args, **kw: dispatch_drive_preview(args, callback=kw.get("callback")),
     emoji="🖱️")

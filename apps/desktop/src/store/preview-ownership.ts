@@ -80,7 +80,7 @@ function tabVisibleTo(
 export type PreviewOwner =
   | null
   | string
-  | { ownOnly?: boolean; profile?: null | string; runtimeId: null | string; sessionId: null | string }
+  | { ownOnly?: boolean; profile?: null | string; runtimeId: null | string; sessionId: null | string; tabId?: string }
 
 export interface OwnerIdentity {
   /** Leave out the pins of other chats: a chat tab working in the background

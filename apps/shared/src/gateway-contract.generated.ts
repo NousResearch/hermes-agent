@@ -6591,6 +6591,11 @@ export interface ReadRangeRequestParams {
   room_id?: string | null
   profile?: string | null
 }
+export interface PreviewOpenTabRequestParams {
+  session_id: string
+  url: string
+  label?: string
+}
 /** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
 export interface PreviewTabRequestParams {
   session_id: string
@@ -6607,7 +6612,6 @@ export interface EmptyRequestParams {
 /** ``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets. */
 export interface PreviewActRequestParams {
   session_id: string
-  action: string
   ref?: string | null
   selector?: string | null
   text?: string | null
@@ -6618,6 +6622,7 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  action: string
   room_id?: string | null
   profile?: string | null
   vault?: PreviewVaultOperation | null
@@ -6627,6 +6632,23 @@ export interface PreviewVaultOperation {
   operation: 'open' | 'evaluate' | 'close'
   target?: string | null
   expression?: string | null
+}
+export interface PreviewTabOperationRequestParams {
+  session_id: string
+  ref?: string | null
+  selector?: string | null
+  text?: string | null
+  key?: string | null
+  submit?: boolean | null
+  full?: boolean | null
+  to?: string | null
+  amount?: number | null
+  max?: number | null
+  allow_shortcut?: boolean | null
+  tab_id: string
+  action: 'read' | 'elements' | 'back' | 'forward' | 'reload' | 'click' | 'hover' | 'type' | 'scroll' | 'press' | 'strobe'
+  count?: number | null
+  start?: number | null
 }
 /** ``tools/tour_tool.py`` field set. */
 export interface TourRequestParams {
@@ -8380,10 +8402,14 @@ export interface ServerRequestMap {
   'plugin.request': { params: PluginRequestParams; result: PluginRequestResult }
   /** Click / type / scroll / annotate inside the in-app browser preview. */
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
+  /** Open a separate in-app browser tab and acknowledge its ID. */
+  'preview.open_tab': { params: PreviewOpenTabRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
   'preview.read': { params: ReadRangeRequestParams; result: ValueResult }
   /** Open or close a preview tab in the window showing the member's group chat (JSON text answer). */
   'preview.tab': { params: PreviewTabRequestParams; result: ValueResult }
+  /** Read or drive an exact private in-app browser tab without active-tab fallback. */
+  'preview.tab_operation': { params: PreviewTabOperationRequestParams; result: ValueResult }
   /** Masked value for a named env var (skills / setup flows). */
   secret: { params: SecretRequestParams; result: ValueResult }
   /** The onboarding chat's card for one beat; blocks setup_beat until answered (300 s). */
@@ -8418,8 +8444,10 @@ export const SERVER_REQUEST_METHODS = [
   'display.install.sudo',
   'plugin.request',
   'preview.act',
+  'preview.open_tab',
   'preview.read',
   'preview.tab',
+  'preview.tab_operation',
   'secret',
   'setup_beat',
   'sudo',

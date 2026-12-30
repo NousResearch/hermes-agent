@@ -226,13 +226,37 @@ _read_preview = _callback_tool(
 
 
 def _desktop_preview(agent, args: dict, ctx: InlineToolContext) -> Any:
-    # action=read needs the GUI callback (agent-level); open/close go through the
-    # registry handler like any other tool.
-    if (args.get("action") or "").strip() == "read":
-        return _read_preview(agent, args, ctx)
-    from tools.preview_tool import _handle_preview
+    action = (args.get("action") or "").strip()
+    if action == "read":
+        if "tab_id" in args:
+            from tools.read_preview_tool import read_preview_tool
+            from tools.registry import tool_error
 
+            tab_id = args["tab_id"]
+            callback = getattr(agent, "preview_tab_operation_callback", None)
+            if not isinstance(tab_id, str) or not tab_id or tab_id != tab_id.strip():
+                return tool_error("tab_id must be an exact preview tab identifier.")
+            if callback is None:
+                return tool_error("This Desktop connection does not support exact preview tabs.")
+            return read_preview_tool(
+                start=args.get("start"), count=args.get("count"),
+                callback=lambda **fields: callback({"action": "read", "tab_id": tab_id, **fields}),
+            )
+        return _read_preview(agent, args, ctx)
+    from tools.preview_tool import _handle_preview, open_preview_tab
+
+    if action == "open_tab" and "tab_id" not in args:
+        return open_preview_tab(args, getattr(agent, "open_preview_tab_callback", None))
     return _handle_preview(args)
+
+
+def _drive_preview(agent, args: dict, ctx: InlineToolContext) -> Any:
+    from tools.drive_preview_tool import dispatch_drive_preview
+
+    return dispatch_drive_preview(
+        args, callback=getattr(agent, "drive_preview_callback", None),
+        exact_callback=getattr(agent, "preview_tab_operation_callback", None),
+    )
 
 
 def _preview_is_default_vault_target(agent, task_id: str) -> bool:
@@ -402,11 +426,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     ),
     "desktop_preview": _desktop_preview,
     "browser_vault": _browser_vault,
-    "drive_preview": _callback_tool(
-        "tools.drive_preview_tool", "drive_preview_tool", "drive_preview_callback",
-        ("action", "action", ""), ("ref", "ref"), ("selector", "selector"), ("text", "text"),
-        ("key", "key"), ("submit", "submit"), ("amount", "amount"), ("to", "to"), ("limit", "max"),
-    ),
+    "drive_preview": _drive_preview,
     "annotate_preview": _callback_tool(
         "tools.annotate_preview_tool", "annotate_preview_tool", "drive_preview_callback",
         ("action", "action", "add"), ("ref", "ref"), ("selector", "selector"), ("label", "label"),

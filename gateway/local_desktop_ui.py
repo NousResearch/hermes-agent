@@ -48,7 +48,8 @@ from home_retirement import on_retire
 logger = logging.getLogger(__name__)
 
 # Agent attributes ``wire`` installs for one local-viewer turn (restored by ``local_viewer_events``).
-CALLBACK_ATTRS = ("read_terminal_callback", "read_preview_callback", "drive_preview_callback",
+CALLBACK_ATTRS = ("read_terminal_callback", "read_preview_callback", "drive_preview_callback", "open_preview_tab_callback",
+                  "preview_tab_operation_callback",
                   "read_window_below_callback", "theme_callback", "tour_callback", "setup_beat_callback",
                   "connection_callback")
 
@@ -354,6 +355,13 @@ def wire(turn, agent):
     agent.read_terminal_callback = _read_block(turn, agent, "terminal.read", _TERMINAL_READ_TIMEOUT_S)
     agent.read_preview_callback = _read_block(turn, agent, "preview.read", _PREVIEW_READ_TIMEOUT_S, room)
     agent.drive_preview_callback = lambda payload: _preview_action(turn, agent, dict(payload or {}), room)
+    if room is None:
+        agent.open_preview_tab_callback = lambda payload: _ask(
+            turn, agent, "preview.open_tab", payload, _PREVIEW_ACTION_TIMEOUT_S,
+        )
+        agent.preview_tab_operation_callback = lambda payload: _ask(
+            turn, agent, "preview.tab_operation", payload, _PREVIEW_ACTION_TIMEOUT_S,
+        )
     agent.read_window_below_callback = lambda: _ask(turn, agent, "window.read", {}, _WINDOW_READ_TIMEOUT_S)
     agent.theme_callback = lambda payload: _theme(turn, agent, dict(payload or {}))
     agent.tour_callback = lambda payload: _tour(turn, agent, dict(payload or {}))

@@ -34405,8 +34405,322 @@
             "title": "Session Id",
             "type": "string"
           },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ref"
+          },
+          "selector": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selector"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Key"
+          },
+          "submit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submit"
+          },
+          "full": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Full"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "To"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Amount"
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max"
+          },
+          "allow_shortcut": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allow Shortcut"
+          },
           "action": {
             "title": "Action",
+            "type": "string"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "vault": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreviewVaultOperation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "session_id",
+          "action"
+        ],
+        "title": "PreviewActRequestParams",
+        "type": "object"
+      },
+      "PreviewClosePayload": {
+        "additionalProperties": false,
+        "description": "``tools/preview_tool.py``; ``url`` '' closes every tab.",
+        "properties": {
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "title": "PreviewClosePayload",
+        "type": "object"
+      },
+      "PreviewOpenPayload": {
+        "additionalProperties": false,
+        "description": "``tools/open_preview_tool.py``.",
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "PreviewOpenPayload",
+        "type": "object"
+      },
+      "PreviewOpenTabRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "url"
+        ],
+        "title": "PreviewOpenTabRequestParams",
+        "type": "object"
+      },
+      "PreviewRestartParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Context"
+          }
+        },
+        "required": [
+          "session_id",
+          "url"
+        ],
+        "title": "PreviewRestartParams",
+        "type": "object"
+      },
+      "PreviewRestartProgressPayload": {
+        "additionalProperties": false,
+        "description": "``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``.",
+        "properties": {
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Level"
+          }
+        },
+        "required": [
+          "task_id",
+          "text"
+        ],
+        "title": "PreviewRestartProgressPayload",
+        "type": "object"
+      },
+      "PreviewTabOperationRequestParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
             "type": "string"
           },
           "ref": {
@@ -34529,167 +34843,58 @@
             "default": null,
             "title": "Allow Shortcut"
           },
-          "room_id": {
+          "tab_id": {
+            "title": "Tab Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "read",
+              "elements",
+              "back",
+              "forward",
+              "reload",
+              "click",
+              "hover",
+              "type",
+              "scroll",
+              "press",
+              "strobe"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "count": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "title": "Room Id"
+            "title": "Count"
           },
-          "profile": {
+          "start": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "title": "Profile"
-          },
-          "vault": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/PreviewVaultOperation"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "title": "Start"
           }
         },
         "required": [
           "session_id",
+          "tab_id",
           "action"
         ],
-        "title": "PreviewActRequestParams",
-        "type": "object"
-      },
-      "PreviewClosePayload": {
-        "additionalProperties": false,
-        "description": "``tools/preview_tool.py``; ``url`` '' closes every tab.",
-        "properties": {
-          "url": {
-            "default": "",
-            "title": "Url",
-            "type": "string"
-          }
-        },
-        "title": "PreviewClosePayload",
-        "type": "object"
-      },
-      "PreviewOpenPayload": {
-        "additionalProperties": false,
-        "description": "``tools/open_preview_tool.py``.",
-        "properties": {
-          "url": {
-            "title": "Url",
-            "type": "string"
-          },
-          "label": {
-            "default": "",
-            "title": "Label",
-            "type": "string"
-          }
-        },
-        "required": [
-          "url"
-        ],
-        "title": "PreviewOpenPayload",
-        "type": "object"
-      },
-      "PreviewRestartParams": {
-        "additionalProperties": false,
-        "properties": {
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "profile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Profile"
-          },
-          "url": {
-            "title": "Url",
-            "type": "string"
-          },
-          "cwd": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Cwd"
-          },
-          "context": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Context"
-          }
-        },
-        "required": [
-          "session_id",
-          "url"
-        ],
-        "title": "PreviewRestartParams",
-        "type": "object"
-      },
-      "PreviewRestartProgressPayload": {
-        "additionalProperties": false,
-        "description": "``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``.",
-        "properties": {
-          "task_id": {
-            "title": "Task Id",
-            "type": "string"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
-          },
-          "level": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Level"
-          }
-        },
-        "required": [
-          "task_id",
-          "text"
-        ],
-        "title": "PreviewRestartProgressPayload",
+        "title": "PreviewTabOperationRequestParams",
         "type": "object"
       },
       "PreviewTabRequestParams": {
@@ -59475,6 +59680,24 @@
       }
     },
     {
+      "name": "preview.open_tab",
+      "summary": "Open a separate in-app browser tab and acknowledge its ID.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewOpenTabRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ValueResult"
+        }
+      }
+    },
+    {
       "name": "preview.read",
       "summary": "Read the in-app browser preview's text (JSON text answer).",
       "params": [
@@ -59500,6 +59723,24 @@
           "name": "params",
           "schema": {
             "$ref": "#/components/schemas/PreviewTabRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ValueResult"
+        }
+      }
+    },
+    {
+      "name": "preview.tab_operation",
+      "summary": "Read or drive an exact private in-app browser tab without active-tab fallback.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewTabOperationRequestParams"
           }
         }
       ],

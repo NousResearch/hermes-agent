@@ -351,6 +351,15 @@ server_request("preview.read", params=ReadRangeRequestParams, result=ValueResult
                doc="Read the in-app browser preview's text (JSON text answer).")
 
 
+class PreviewOpenTabRequestParams(ServerRequestParams):
+    url: str
+    label: str = ""
+
+
+server_request("preview.open_tab", params=PreviewOpenTabRequestParams, result=ValueResult,
+               doc="Open a separate in-app browser tab and acknowledge its ID.")
+
+
 class PreviewTabRequestParams(ServerRequestParams):
     """``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and
     ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``
@@ -378,10 +387,9 @@ class PreviewVaultOperation(Params):
     expression: str | None = None
 
 
-class PreviewActRequestParams(ServerRequestParams):
-    """``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."""
+class PreviewInputRequestParams(ServerRequestParams):
+    """Shared target and input fields for in-app browser preview operations."""
 
-    action: str
     ref: str | None = None
     selector: str | None = None
     text: str | None = None
@@ -392,6 +400,12 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+
+
+class PreviewActRequestParams(PreviewInputRequestParams):
+    """``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."""
+
+    action: str
     #: A group-chat member's action, as in ``ReadRangeRequestParams``.
     room_id: str | None = None
     profile: str | None = None
@@ -400,6 +414,29 @@ class PreviewActRequestParams(ServerRequestParams):
 
 server_request("preview.act", params=PreviewActRequestParams, result=ValueResult,
                doc="Click / type / scroll / annotate inside the in-app browser preview.")
+
+
+class PreviewTabOperationRequestParams(PreviewInputRequestParams):
+    tab_id: str
+    action: Literal[
+        "read",
+        "elements",
+        "back",
+        "forward",
+        "reload",
+        "click",
+        "hover",
+        "type",
+        "scroll",
+        "press",
+        "strobe",
+    ]
+    count: int | None = None
+    start: int | None = None
+
+
+server_request("preview.tab_operation", params=PreviewTabOperationRequestParams, result=ValueResult,
+               doc="Read or drive an exact private in-app browser tab without active-tab fallback.")
 
 
 class TourStep(Params):

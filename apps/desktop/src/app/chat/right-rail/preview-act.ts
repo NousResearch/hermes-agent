@@ -823,6 +823,10 @@ export async function actOnActivePreview(
   mayStart: () => boolean = () => true
 ): Promise<PreviewActResult> {
   const nav = NAV_ACTIONS.find(verb => verb === action.kind)
+  const exact = owner && typeof owner === 'object' && owner.tabId !== undefined
+  if (exact && !mayStart()) {
+    return { error: CHAT_CLOSED, success: false }
+  }
 
   if (nav) {
     const handle = activePreviewNav(owner)
@@ -850,7 +854,7 @@ export async function actOnActivePreview(
   // Asked before every script and input event: the page was looked up once, and
   // the user can switch chats or unpin it while the action is still running.
   const requireAccess = () => {
-    if (!mayAct()) {
+    if (!mayAct() || (exact && !mayStart())) {
       throw new Error(NO_LONGER_SHARED)
     }
   }

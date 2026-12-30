@@ -111,7 +111,7 @@ def _tokenize(text: str) -> list[str]:
     if not text:
         return []
     words = _words(text)
-    if len(words) >= 8:
+    if len(words) >= 4:
         _, nytro_batch = _get_nytro_stemmer()
         if nytro_batch is not None:
             try:

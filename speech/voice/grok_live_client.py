@@ -425,7 +425,7 @@ def _rms(frame: bytes) -> int:
     sample_bytes = len(frame) - (len(frame) % 2)
     if not sample_bytes:
         return 0
-    if isinstance(frame, (bytes, bytearray, memoryview)) and sample_bytes >= 512:
+    if isinstance(frame, (bytes, bytearray, memoryview)) and sample_bytes >= 128:
         pcm_to_f32, rms_f32 = _get_nytro_rms_fns()
         if pcm_to_f32 is not None and rms_f32 is not None:
             try:

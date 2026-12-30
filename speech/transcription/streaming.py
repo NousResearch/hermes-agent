@@ -87,7 +87,7 @@ class Resampler:
         if self.src == self.dst or not pcm:
             return pcm
         sample_bytes = len(pcm) - (len(pcm) % 2)
-        if sample_bytes >= 512 and isinstance(pcm, (bytes, bytearray, memoryview)):
+        if sample_bytes >= 128 and isinstance(pcm, (bytes, bytearray, memoryview)):
             nytro_fn = _get_nytro_stream_resample()
             if nytro_fn is not None:
                 try:

@@ -1381,11 +1381,12 @@ class DockerEnvironment(BaseEnvironment):
         """Where the running container's own links lead each of ``paths`` (``readlink -f`` in there). One bounded
         ``docker exec`` beside the session: ``execute`` would move its cwd and start a container that is gone
         again. A container that is gone or does not answer gives no answers. ``-w /`` as in ``_run_bash``."""
-        if not self._container_id or not paths:
+        container_id = self._container_id  # read once: cleanup on another thread sets it to None
+        if not container_id or not paths:
             return {}
         script = 'for p; do printf "%s\\0" "$(readlink -f -- "$p" 2>/dev/null)"; done'
         result = _docker_query(
-            [self._docker_exe, "exec", "-w", "/", self._container_id, "sh", "-c", script, "sh", *paths], timeout=5,
+            [self._docker_exe, "exec", "-w", "/", container_id, "sh", "-c", script, "sh", *paths], timeout=5,
             fail="docker exec readlink failed: %s", nonzero="docker exec readlink returned %d: %s",
             exc_types=(subprocess.TimeoutExpired, OSError, ValueError))  # ValueError: a path no argument can spell
         answers = result.stdout.split("\0")[:-1] if result is not None else []

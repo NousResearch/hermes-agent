@@ -357,6 +357,15 @@ def test_real_paths_are_the_containers_own_answers(docker, make_env, monkeypatch
     assert env.real_paths(asked) == {} and not seen
 
 
+def test_real_paths_of_a_container_removed_during_the_call(docker, make_env, monkeypatch):
+    """Idle cleanup on another thread clears the id at any moment; an argument that is None raises TypeError."""
+    env = make_env()
+    ids = iter(["own"])
+    monkeypatch.setattr(type(env), "_container_id", property(lambda self: next(ids, None)), raising=False)
+    env.real_paths(["/root/.netrc"])
+    assert docker.ran("exec")[-1][4] == "own"
+
+
 @pytest.mark.platforms("linux")
 def test_real_paths_script_follows_links(docker, make_env, tmp_path, monkeypatch):
     """``sh`` here in place of ``docker exec``: a container is Linux, and macOS ``readlink`` answers a loop or a

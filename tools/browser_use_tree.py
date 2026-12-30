@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import hashlib
 import json
 import os
+import re
 from typing import Any
 
 #: Roles a script acts on: these lines carry a ``[ref=N]``.
@@ -44,13 +46,24 @@ def _value(node: dict, key: str) -> Any:
     return (node.get(key) or {}).get("value")
 
 
+def _shown_value(value: Any) -> str:
+    """A field's text, in a form Hermes's exact-match secret redaction still recognizes: never cut short, and a
+    card number the page has grouped (``4111 1111 …``) only by its last digits."""
+    text = str(value).replace("\n", " ")
+    digits = re.sub(r"[ -]", "", text)
+    if re.fullmatch(r"\d{13,19}", digits) and sum(
+            sum(divmod(int(d) * 2, 10)) if i % 2 else int(d) for i, d in enumerate(reversed(digits))) % 10 == 0:
+        return f"(card number ending {digits[-4:]})"
+    return text if len(text) <= 80 else f"({len(text)} characters)"
+
+
 def _line(node: dict, role: str, name: str) -> str:
     bits = [role]
     if name:
         bits.append(f'"{name[:_NAME_CAP]}{"…" if len(name) > _NAME_CAP else ""}"')
     value = _value(node, "value")
     if value not in (None, ""):
-        bits.append(f"value={str(value)[:80]!r}")
+        bits.append(f"value='{_shown_value(value)}'")
     for prop in node.get("properties") or []:
         pname, pval = prop.get("name"), (prop.get("value") or {}).get("value")
         if pname in _STATES and pval not in (None, False, "false"):
@@ -90,28 +103,50 @@ def tree_lines(nodes: list[dict], interactive: bool = True) -> list[str]:
     return out
 
 
-def tree_diff(old: list[str], new: list[str]) -> str:
-    """What changed between two reads of one page, by ordered line sequence (a moved row or one more copy of
-    a repeated line counts): added lines with ``+``, removed with ``-``."""
-    added: list[str] = []
-    removed: list[str] = []
-    unchanged = 0
-    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+_VALUE = re.compile(r" value='.*'")
+_REF = re.compile(r"\[ref=(\d+)\]$")
+
+
+def remember(lines: list[str]) -> list[list[str]]:
+    """What the state file keeps of a read: per line a hash without its field value, and its ref. The file
+    outlives the page, and a field may hold a card number or a one-time code, short enough to guess from a hash."""
+    return [[hashlib.sha256(_VALUE.sub(" value", line).encode("utf-8", "replace")).hexdigest()[:16],
+             (_REF.search(line) or ["", ""])[1]] for line in lines]
+
+
+def tree_diff(old: list[list[str]], new: list[str]) -> str:
+    """What changed since the ``remember``-ed read, by ordered line sequence (a moved row or one more copy of a
+    repeated line counts): added lines with ``+``, removed ones by ref. Values are not remembered, so a field
+    that has one is always listed (``=`` when the rest of its line is unchanged)."""
+    rows = remember(new)
+    listed: list[str] = []
+    gone: list[str] = []
+    removed = added = unchanged = 0
+    matcher = difflib.SequenceMatcher(a=[r[0] for r in old], b=[r[0] for r in rows], autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
         if op == "equal":
             unchanged += i2 - i1
+            listed.extend("= " + line for line in new[j1:j2] if _VALUE.search(line))
             continue
-        removed.extend(old[i1:i2])
-        added.extend(new[j1:j2])
+        removed, added = removed + i2 - i1, added + j2 - j1
+        gone.extend(ref for _, ref in old[i1:i2] if ref)
+        listed.extend("+ " + line for line in new[j1:j2])
+    note = "; = fields with a value" if any(line.startswith("= ") for line in listed) else ""
     if not added and not removed:
-        return (f"(unchanged since the last read_tree() of this page: {len(new)} lines; "
-                "read_tree(full=True) prints them)")
+        head = f"(unchanged since the last read_tree() of this page: {len(new)} lines; read_tree(full=True) prints them{note})"
+        return "\n".join([head, *listed])
     head = (f"(changes since the last read_tree() of this page; {unchanged} lines unchanged; "
-            "read_tree(full=True) prints all)")
-    return "\n".join([head] + ["+ " + line for line in added] + ["- " + line.strip() for line in removed])
+            f"read_tree(full=True) prints all{note})")
+    here = {ref for _, ref in rows}
+    gone = [ref for ref in gone if ref not in here]
+    tail = [f"- {removed} old lines" + (f", refs gone: {', '.join(gone)}" if gone else "")] if removed else []
+    return "\n".join([head, *listed, *tail])
 
 
 def _state_path() -> str:
-    name = "".join(c if c.isalnum() or c in "-_" else "_" for c in os.environ.get("BU_NAME", "default"))
+    # BH_OWNER is the conversation: two of them can share a workspace and a browser name.
+    name = "".join(c if c.isalnum() or c in "-_" else "_" for c in "-".join(
+        (os.environ.get("BU_NAME") or "default", os.environ.get("BH_OWNER") or "default")))
     return os.path.join(os.environ.get("BH_AGENT_WORKSPACE") or os.getcwd(), _STATE_FILE.format(name=name))
 
 
@@ -125,7 +160,7 @@ def _swap_last_read(key: str, lines: list[str]):
         prev = {}
     try:
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({key: lines}, f)
+            json.dump({key: remember(lines)}, f)
     except OSError:
         pass
     return prev.get(key) if isinstance(prev, dict) else None
@@ -144,7 +179,8 @@ def make_helpers(h: Any) -> dict[str, Any]:
             h.cdp("Accessibility.enable")
         nodes = h.cdp("Accessibility.getFullAXTree").get("nodes") or []
         lines = tree_lines(nodes, interactive=filter != "all")
-        key = f"{filter}|{(h.page_info() or {}).get('url', '')}"
+        # Hashed: a URL can carry a token.
+        key = hashlib.sha256(f"{filter}|{(h.page_info() or {}).get('url', '')}".encode("utf-8", "replace")).hexdigest()
         previous = _swap_last_read(key, lines)
         if full or previous is None:
             return "\n".join(lines)
@@ -162,25 +198,33 @@ def make_helpers(h: Any) -> dict[str, Any]:
         xs, ys = quad[0::2], quad[1::2]
         return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
 
+    def _call_on(ref, js, *arguments):
+        obj = h.cdp("DOM.resolveNode", backendNodeId=int(ref))["object"]["objectId"]
+        res = h.cdp("Runtime.callFunctionOn", objectId=obj, arguments=list(arguments), returnByValue=True,
+                    functionDeclaration=js)
+        return (res.get("result") or {}).get("value")
+
     def _covering_element(ref, x, y):
         """The element on top at (x, y) when it is neither the target nor inside/around it, else ''."""
         try:
-            hit = h.cdp("DOM.getNodeForLocation", x=int(x), y=int(y), includeUserAgentShadowDOM=True)
+            # The hit test takes document coordinates; the box and the click are in viewport ones.
+            scroll_x, scroll_y = _call_on(ref, "function(){return [window.scrollX,window.scrollY]}")
+            hit = h.cdp("DOM.getNodeForLocation", x=int(x + scroll_x), y=int(y + scroll_y),
+                        includeUserAgentShadowDOM=True)
             hit_id = hit.get("backendNodeId")
             if not hit_id or hit_id == int(ref):
                 return ""
-            target = h.cdp("DOM.resolveNode", backendNodeId=int(ref))["object"]["objectId"]
             top = h.cdp("DOM.resolveNode", backendNodeId=hit_id)["object"]["objectId"]
-            res = h.cdp("Runtime.callFunctionOn", objectId=target, arguments=[{"objectId": top}],
-                        returnByValue=True, functionDeclaration=_DESCRIBE_COVER_JS)
-            return str((res.get("result") or {}).get("value") or "")
+            return str(_call_on(ref, _DESCRIBE_COVER_JS, {"objectId": top}) or "")
         except (RuntimeError, KeyError, TypeError):
             return ""  # no hit-test on this browser: click and let the page decide
 
     def click_ref(ref, force=False):
         """Click the element read_tree() listed as [ref=N]. Raises with the reason when it cannot
-        (gone, no layout box, covered by another element; force=True clicks the covered spot anyway)."""
+        (gone, no layout box, disabled, covered by another element; force=True clicks the spot anyway)."""
         x, y = _box_center(ref)
+        if not force and _call_on(ref, "function(){return !!this.matches&&this.matches(':disabled')}"):
+            raise RuntimeError(f"ref={ref} is disabled")
         cover = "" if force else _covering_element(ref, x, y)
         if cover:
             raise RuntimeError(f"ref={ref} is covered by <{cover[:80]}> at ({int(x)},{int(y)}): close that overlay or "
@@ -189,12 +233,10 @@ def make_helpers(h: Any) -> dict[str, Any]:
         return {"clicked": int(ref), "x": int(x), "y": int(y)}
 
     def fill_ref(ref, text):
-        """Replace the contents of the text field read_tree() listed as [ref=N] (fires input + change)."""
+        """Replace the contents of the text field read_tree() listed as [ref=N], or pick a dropdown's option by
+        its label or value (fires input + change). Raises when the field cannot take the text or did not keep it."""
         _box_center(ref)
-        obj = h.cdp("DOM.resolveNode", backendNodeId=int(ref))["object"]["objectId"]
-        res = h.cdp("Runtime.callFunctionOn", objectId=obj, arguments=[{"value": str(text)}], returnByValue=True,
-                    functionDeclaration=_FILL_JS)
-        outcome = (res.get("result") or {}).get("value")
+        outcome = _call_on(ref, _FILL_JS, {"value": str(text)})
         if outcome != "ok":
             raise RuntimeError(f"ref={ref}: {outcome or 'fill failed'}")
         return {"filled": int(ref)}
@@ -202,24 +244,38 @@ def make_helpers(h: Any) -> dict[str, Any]:
     return {"read_tree": read_tree, "click_ref": click_ref, "fill_ref": fill_ref}
 
 
-# Containment walks out of shadow roots (``parentNode`` or the root's ``host``): a control whose hit test lands
-# on its own shadow content is not covered, nor is an input under its own <label>.
+# Containment follows what is rendered: out of a <slot> to the component around it, and out of a shadow root to its
+# host. A control under its own (slotted) content is not covered, nor is an input under its own <label>.
 _DESCRIBE_COVER_JS = (
-    "function(t){const inside=(a,b)=>{for(let n=a;n;n=n.parentNode||n.host)if(n===b)return true;return false};"
-    "if(inside(t,this)||inside(this,t))return '';const l=t.closest&&t.closest('label');"
-    "if(l&&l.control===this)return '';"
+    "function(t){const up=n=>n.assignedSlot||n.parentNode||n.host;"
+    "for(let n=t;n;n=up(n))if(n===this||(n.localName==='label'&&n.control===this))return '';"
+    "for(let n=this;n;n=up(n))if(n===t)return '';"
     "const c=typeof t.className==='string'&&t.className.trim()?'.'+t.className.trim().split(/\\s+/).join('.'):'';"
     "return (t.tagName||'').toLowerCase()+(t.id?'#'+t.id:'')+c}"
 )
 # The native value setter, so framework-managed inputs (React, Vue) see the change; composed events reach a
-# listener on a shadow host or the document.
-_FILL_JS = (
-    "function(v){this.focus();const d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this),'value');"
-    "if(!d||!d.set){if(this.isContentEditable){this.textContent=v;"
-    "this.dispatchEvent(new InputEvent('input',{bubbles:true,composed:true}));return 'ok'}return 'not a text field'}"
-    "d.set.call(this,v);this.dispatchEvent(new Event('input',{bubbles:true,composed:true}));"
-    "this.dispatchEvent(new Event('change',{bubbles:true,composed:true}));return 'ok'}"
-)
+# listener on a shadow host or the document. A page may reformat what it is given, so only an emptied or replaced
+# field counts as a failed fill.
+_FILL_JS = """function(v){
+  const tag=this.localName, type=(this.type||'').toLowerCase();
+  const fire=k=>this.dispatchEvent(new (k==='input'?InputEvent:Event)(k,{bubbles:true,composed:true}));
+  if(this.matches&&this.matches(':disabled'))return 'this field is disabled';
+  if(this.readOnly)return 'this field is read-only';
+  if(tag==='select'){
+    const open=[...this.options].filter(o=>!o.matches(':disabled')), label=o=>o.label.trim();
+    const pick=open.find(o=>label(o)===v.trim())||open.find(o=>o.value===v);
+    if(!pick)return 'no option '+JSON.stringify(v)+' to pick; options: '+open.slice(0,40).map(label).join(', ');
+    this.focus();pick.selected=true;
+  }else if(tag==='textarea'||(tag==='input'&&!/^(checkbox|radio|button|submit|reset|image|file|hidden)$/.test(type))){
+    const set=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this),'value').set, old=this.value;
+    this.focus();set.call(this,v);
+    if(v&&!this.value){set.call(this,old);return 'a '+type+' field does not take '+JSON.stringify(v)}
+  }else if(this.isContentEditable){this.focus();this.textContent=v}
+  else return 'not a text field or dropdown (use click_ref)';
+  fire('input');if(!this.isContentEditable)fire('change');
+  if(!this.isConnected)return 'the page replaced this field during the fill: call read_tree() to see what it holds';
+  if(v&&tag!=='select'&&!(this.isContentEditable?this.textContent:this.value))return 'the page emptied this field after the fill';
+  return 'ok'}"""
 
 
 def install(helpers: Any) -> None:

@@ -73,6 +73,8 @@ from agent.compaction.stubs import (
     tool_calls_by_result_index,
     unfinished_outcome,
 )
+from session_rules.tool_result_pairing import UNPAIRED
+from agent.compaction.web_stubs import fallback_summary_turns, fallback_web_result, is_web_stub_tool
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.protocols import MessageRoleReader, MessageWatermarkReader, class_provides
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
@@ -899,13 +901,14 @@ class SummaryGenerationMixin:
         blockers: list[str] = []
         last_dropped_turns: list[str] = []
         # Keyed by result position: a reused tool_call_id must not label an old result with a later call.
-        call_for_result = tool_calls_by_result_index(turns_to_summarize)
+        call_for_result = tool_calls_by_result_index(turns_to_summarize, protect_web_outcomes=True)
         for msg in turns_to_summarize:
             if msg.get("role") != "assistant":
                 continue
             for tc in msg.get("tool_calls") or []:
-                args = _redact_compaction_text(_extract_tool_call_name_and_args(tc)[1])
-                if args:
+                name, raw_args = _extract_tool_call_name_and_args(tc)
+                args = _redact_compaction_text(raw_args)
+                if args and not is_web_stub_tool(name):
                     try:
                         parsed = json.loads(args)
                     except Exception:
@@ -916,6 +919,15 @@ class SummaryGenerationMixin:
             source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
             content = msg.get("content")
+            if web_result := fallback_web_result(msg, call_for_result.get(position, UNPAIRED)):
+                stub, outcome = web_result
+                tool_actions.append(stub)
+                if outcome:
+                    blockers.append(stub)
+                age = f"{OLD_QUOTE_LABEL} " if is_before_summary(msg) else ""
+                last_dropped_turns.append(f"{age}TOOL: {stub}")
+                del last_dropped_turns[:-8]
+                continue
             if source is not None and not synthetic_user:
                 content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
             # Keep results as internal evidence, but do not recursively embed old summaries.
@@ -1013,15 +1025,17 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # routinely cuts [SKILL_PRUNED: ...] markers out of the compacted turns. Re-derive the ghosted
         # skills from the raw turn contents and re-inject deterministically, exactly like the LLM-summary
         # path.
-        # The previous summary's markers too: its snapshot above may be cut, and lean drops its code-built sections.
+        calls = tool_calls_by_result_index(turns_to_summarize, protect_web_outcomes=True)
+        safe_turns = fallback_summary_turns(turns_to_summarize, calls)
+        # Scan filtered rows, but also recover prior markers that the bounded snapshot may have lost.
         _pruned_names = list(dict.fromkeys(
-            _collect_ghosted_skill_names(turns_to_summarize) + _extract_pruned_skill_names(self._previous_summary or "")))
+            _collect_ghosted_skill_names(safe_turns) + _extract_pruned_skill_names(self._previous_summary or "")))
         del _pruned_names[_MAX_PRUNED_SKILL_MARKERS:]
         summary = self._with_summary_prefix(_redact_compaction_text(body.strip()))
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, _pruned_names)
-        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
+        return self._augment_summary_lean(summary, self._section_turns(safe_turns))
 
     # The in-flight user row compress() restates after this summary, bound only while compress() writes
     # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right

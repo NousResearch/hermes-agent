@@ -20,7 +20,7 @@ from agent.compaction.stubs import (
     _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _extract_pruned_skill_names, _is_demotable_text,
     _is_protected_skill_row, _is_summary_stub, _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify,
     _summarize_tool_result, _summarize_tool_result_unguarded, _json_dict, _result_failure_suffix, ProactivePruneMixin,
-    shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
+    pruned_result_stub, shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
@@ -39,7 +39,7 @@ from agent.compaction.attempt import (
     _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish,
     _compact_fallback_turn, _content_length_for_budget, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
     _last_assistant_index, _last_index_with_role, _memory_provider_section, _model_threshold_key_rank,
-    _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get, _tool_calls_by_id,
+    _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text, _tc_get,
     resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset, summary_view,
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, elide_keeping_skill_safety_rule,
     with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
@@ -1385,11 +1385,10 @@ class ContextCompressor(
             return new_msg is not None
         if not _is_demotable_text(content, min_prune_chars):
             return False
-        tool_name, tool_args = calls.get(idx, ("unknown", ""))
-        if _is_protected_skill_row(tool_name, tool_args, protected_skills):
+        call = calls.get(idx, ("unknown", ""))
+        if _is_protected_skill_row(*call, protected_skills):
             return False
-        result[idx] = shortened_result(
-            msg, _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition")), tool_name)
+        result[idx] = shortened_result(msg, pruned_result_stub(msg, call), call[0])
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:
@@ -1412,7 +1411,7 @@ class ContextCompressor(
         if not messages:
             return messages, 0
         result = [m.copy() for m in messages]
-        calls = tool_calls_by_result_index(result)
+        calls = tool_calls_by_result_index(result, protect_web_outcomes=True)
         prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
         # The pending tool round is output the model asked for and has not read yet: a stub makes it re-run the
         # call (side effects included) or answer blind. Passes 2-4 spare it, call args included, unless it alone

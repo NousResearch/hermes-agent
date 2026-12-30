@@ -87,6 +87,7 @@ import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { pageRectInPane, usePageZoom } from './preview-page-zoom'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
@@ -449,6 +450,7 @@ export function PreviewPane({
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
   const noteGuestReady = usePreviewGuestOffscreen(webviewRef, tabId)
+  const { noteReady: noteZoomReady, zoom: pageZoom } = usePageZoom(webviewRef)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -1372,6 +1374,7 @@ export function PreviewPane({
     // #101880: never let a guest reach the native print panel.
     webview.addEventListener('dom-ready', armPrintGuard)
     webview.addEventListener('dom-ready', noteGuestReady)
+    webview.addEventListener('dom-ready', noteZoomReady)
     host.appendChild(webview)
     navigationRef.current = webview
     webviewRef.current = webview
@@ -1402,10 +1405,11 @@ export function PreviewPane({
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
+      webview.removeEventListener('dom-ready', noteZoomReady)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteZoomReady, tabId, target.kind])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1528,6 +1532,7 @@ export function PreviewPane({
             onToggleDevTools={toggleDevTools}
             tabId={tabId}
             url={currentUrl}
+            zoom={isBlankPage ? undefined : pageZoom}
           />
         )}
 
@@ -1591,6 +1596,7 @@ export function PreviewPane({
             onFlushComments={() => void flushComments()}
             onSaveDraft={() => void saveAnnotateDraft()}
             onStopAnnotate={stopAnnotate}
+            pageZoom={pageZoom}
             portal={portal}
             previewContentRef={previewContentRef}
             startConsoleResize={startConsoleResize}
@@ -1618,6 +1624,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments,
   onSaveDraft,
   onStopAnnotate,
+  pageZoom,
   portal,
   previewContentRef,
   startConsoleResize,
@@ -1642,6 +1649,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments: () => void
   onSaveDraft: () => void
   onStopAnnotate: () => void
+  pageZoom: ReturnType<typeof usePageZoom>['zoom']
   portal: boolean
   previewContentRef: React.RefObject<HTMLDivElement | null>
   startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
@@ -1654,7 +1662,7 @@ function PreviewAnnotateAndConsoleOverlays({
           {...placeAnnotateCard({
             paneHeight: previewContentRef.current?.clientHeight || 360,
             paneWidth: previewContentRef.current?.clientWidth || 360,
-            rect: annotate.draft.rect
+            rect: pageRectInPane(annotate.draft.rect, pageZoom)
           })}
           note={draftNote}
           number={annotate.stack.nextNumber}

@@ -4230,6 +4230,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showConsole: string
       hideDevTools: string
       openDevTools: string
+      zoom: string
+      zoomIn: string
+      zoomOut: string
+      resetZoom: (percent: number) => string
       goBack: string
       goForward: string
       reload: string

@@ -630,6 +630,12 @@ declare global {
         setPercent: (percent: number) => void
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
       }
+      /** Zoom of one Browser page (`webContentsId` of its `<webview>`), separate from the window's. */
+      pageZoom?: {
+        get: (webContentsId: number) => Promise<number>
+        change: (webContentsId: number, action: 'zoom-in' | 'zoom-out' | 'zoom-reset') => void
+        onChanged: (callback: (payload: { percent: number; webContentsId: number }) => void) => () => void
+      }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
       /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
       takeCrashRecoveryNotices?: () => Promise<

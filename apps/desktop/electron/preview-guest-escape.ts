@@ -94,7 +94,7 @@ export function previewGuestInputAction(
     return hostIsFullscreen ? 'exit-fullscreen' : null
   }
 
-  if (!isWKey(input)) {
+  if (!isLetterKey(input, 'w')) {
     return null
   }
 
@@ -112,19 +112,22 @@ export function previewGuestInputAction(
 }
 
 /**
- * Whether the key is W, with the same layout rule as the renderer's
+ * Whether the key is `letter`, with the same layout rule as the renderer's
  * `comboFromEvent` (src/lib/keybinds/combo.ts): a Latin letter in `key` is
  * the user's layout and wins (Dvorak / AZERTY follow the typed character);
  * anything else — a non-Latin script such as Russian `ц` — falls back to the
  * physical `code`. Keys typed in a guest never reach that renderer fallback,
  * so it has to be mirrored here. IME composition keystrokes are never chords.
  */
-function isWKey({ code, isComposing, key }: PreviewGuestInput): boolean {
+export function isLetterKey(
+  { code, isComposing, key }: Pick<PreviewGuestInput, 'code' | 'isComposing' | 'key'>,
+  letter: string
+): boolean {
   if (/^[a-z]$/i.test(key)) {
-    return key.toLowerCase() === 'w'
+    return key.toLowerCase() === letter
   }
 
-  return !isComposing && /^\p{L}$/u.test(key) && code === 'KeyW'
+  return !isComposing && /^\p{L}$/u.test(key) && code === `Key${letter.toUpperCase()}`
 }
 
 /**

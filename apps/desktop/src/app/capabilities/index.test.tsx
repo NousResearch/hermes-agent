@@ -1330,7 +1330,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
       { replace: true }
     )
     expect(slot('capability-scope')).toBeNull()
-    expect(screen.queryByRole('link', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeNull()
+    expect(screen.queryByRole('link', { name: EN_CATALOG.skills.openAgentSettings })).toBeNull()
     expect(
       screen.getByText('Add independent agents to this device. Each has its own chats, tools, and instructions.')
     ).toBeTruthy()
@@ -1349,7 +1349,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(screen.getByRole('combobox').textContent).toContain('ops')
     fireEvent.click(screen.getByRole('tab', { name: /^Skills/ }))
     expect(screen.getByRole('combobox').textContent).toContain('ops')
-    expect(screen.getByRole('link', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeTruthy()
+    expect(screen.getByRole('link', { name: EN_CATALOG.skills.openAgentSettings })).toBeTruthy()
     expect(getCatalogProfiles).toHaveBeenCalledTimes(1)
   })
 

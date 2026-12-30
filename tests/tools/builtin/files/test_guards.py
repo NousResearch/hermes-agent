@@ -13,6 +13,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_stat
 
 from agent.file_safety import get_write_denied_error, is_pseudo_filesystem_write_path, is_write_approval_required
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from terminal_backends import workspace_paths
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import (
     guards as file_tools_write_guards,
@@ -24,7 +25,7 @@ from tools.builtin.files.operations import ExecuteResult, ShellFileOperations
 from tools.builtin.files.guards import _check_sensitive_path
 from tools.builtin.files import tool as tool_module
 from tools.builtin.files.tool import patch_tool, read_file_tool, write_file_tool
-from tools.terminal_tool import set_approval_callback
+from tools.terminal_tool import record_session_cwd, set_approval_callback
 
 
 def _j(raw: str) -> dict:
@@ -1021,3 +1022,92 @@ def test_write_approval_gate_follows_a_link_the_path_anchoring_left_in_place(tmp
         assert f"{store}.write_approval is on" in (refused.get("error") or ""), (rel, refused)
         assert (home / rel).read_text(encoding="utf-8") == "original\n"
 
+
+@pytest.mark.require_symlinks
+@pytest.mark.parametrize("cwd, spelling", [
+    ("", "{home}/skills/linked/SKILL.md"),
+    ("", ".hermes/skills/linked/SKILL.md"),
+    ("project", "../.hermes/skills/linked/SKILL.md"),
+    (".hermes/skills/linked", "SKILL.md"),
+    (".hermes/skills/linked", "references/new.md"),
+    (".hermes/skills/linked/scripts", "../SKILL.md"),
+], ids=["absolute", "relative", "dotdot", "inside", "inside-new-file", "inside-dotdot"])
+def test_write_approval_gate_covers_a_skill_linked_into_the_store(tmp_path, monkeypatch, cwd, spelling):
+    """A skill kept in a development checkout is reached through its entry in the skills directory, whatever the
+    spelling, also when the Hermes home is itself behind a link."""
+    _bind_local(monkeypatch, tmp_path)
+    home = tmp_path / ".hermes"
+    _write_approval_home(tmp_path / "disk" / "hermes", skills=True, memory=False)
+    home.symlink_to(tmp_path / "disk" / "hermes", target_is_directory=True)
+    checkout = tmp_path / "dev" / "linked"
+    (checkout / "scripts").mkdir(parents=True)
+    (checkout / "SKILL.md").write_text("original\n", encoding="utf-8")
+    (home / "skills/linked").symlink_to(checkout, target_is_directory=True)
+    (tmp_path / "project").mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path / cwd))
+    path = spelling.format(home=home)
+    read_file_tool(path, task_id="tlinked")
+    attempts = [write_file_tool(path, "changed\n", task_id="tlinked"),
+                patch_tool(path=path, old_string="original", new_string="changed", task_id="tlinked")]
+    if ".." not in path:  # patch headers never take one
+        attempts.append(patch_tool(patch=f"*** Begin Patch\n*** Delete File: {path}\n*** End Patch\n", task_id="tlinked"))
+    for refused in map(_j, attempts):
+        assert "skills.write_approval is on" in (refused.get("error") or ""), refused
+    assert (checkout / "SKILL.md").read_text(encoding="utf-8") == "original\n"
+    assert not (checkout / "references").exists()
+
+
+@pytest.mark.require_symlinks
+def test_write_approval_gate_holds_the_removal_of_a_linked_entry(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=False)
+    (tmp_path / "notes.md").write_text("original\n", encoding="utf-8")
+    entry = home / "skills/demo/notes.md"
+    entry.symlink_to(tmp_path / "notes.md")
+    for header in ("*** Delete File: .hermes/skills/demo/notes.md\n",
+                   "*** Move File: .hermes/skills/demo/notes.md -> moved.md\n"):
+        refused = _j(patch_tool(patch=f"*** Begin Patch\n{header}*** End Patch\n", task_id="tentry"))
+        assert "skills.write_approval is on" in (refused.get("error") or ""), refused
+    assert entry.is_symlink()
+
+
+@pytest.mark.require_symlinks
+def test_write_approval_gate_knows_a_linked_working_directory_after_a_command(tmp_path, monkeypatch):
+    """A finished terminal command records the working directory with its links resolved."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=False)
+    checkout = tmp_path / "dev" / "linked"
+    checkout.mkdir(parents=True)
+    (home / "skills/linked").symlink_to(checkout, target_is_directory=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(home / "skills/linked"))
+    record_session_cwd("trecorded", os.path.realpath(checkout))
+    refused = _j(write_file_tool("SKILL.md", "changed\n", task_id="trecorded"))
+    assert "skills.write_approval is on" in (refused.get("error") or ""), refused
+    assert not (checkout / "SKILL.md").exists()
+    (tmp_path / "project").mkdir()
+    record_session_cwd("trecorded", str(tmp_path / "project"))  # after a ``cd`` the configured directory is history
+    assert not _j(write_file_tool("SKILL.md", "fine\n", task_id="trecorded")).get("error")
+
+
+@pytest.mark.require_symlinks
+@pytest.mark.platforms("posix")
+def test_write_approval_gate_judges_dotdot_where_the_write_lands(tmp_path, monkeypatch):
+    """From inside a linked skill ``..`` is the checkout's parent, not the skills directory."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=False)
+    (tmp_path / "dev" / "linked").mkdir(parents=True)
+    (home / "skills/linked").symlink_to(tmp_path / "dev" / "linked", target_is_directory=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(home / "skills/linked"))
+    assert not _j(write_file_tool("../notes.txt", "fine\n", task_id="tdotdot")).get("error")
+    assert (tmp_path / "dev" / "notes.txt").read_text(encoding="utf-8") == "fine\n"
+
+
+def test_write_approval_gate_never_anchors_a_remote_path_on_this_host(tmp_path, monkeypatch):
+    """A relative SSH path starts in the remote directory, not in this process's (here the Hermes home)."""
+    _bind_local(monkeypatch, tmp_path)
+    home = _write_approval_home(tmp_path / ".hermes", skills=True, memory=False)
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.delenv("TERMINAL_CWD")
+    monkeypatch.setattr(workspace_paths, "_ssh_remote_home", lambda task_id: "/home/remote")
+    monkeypatch.chdir(home)
+    assert _check_sensitive_path("skills/demo/SKILL.md", "tremote") is None

@@ -693,8 +693,10 @@ patch / delete / write_file / remove_file) is **staged** instead of committed â€
 a SKILL.md is too large to review inline, so staging applies regardless of
 whether the write came from a foreground turn or the background review. While
 the gate is on, the generic file tools (`write_file`, `patch`) refuse to edit
-files in your skills directories and point the agent to `skill_manage`. The
-terminal is not covered.
+files in your skills directories and point the agent to `skill_manage`. That
+includes a skill linked there from another folder, such as a development
+checkout; editing it at its own location stays possible. The terminal is not
+covered.
 Staged writes survive restarts under `~/.hermes/pending/skills/` and are
 reviewed with the same familiar approve/deny flow as dangerous commands:
 

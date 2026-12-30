@@ -466,7 +466,7 @@ _TURN_STATE: dict[str, Any] = {
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
     "_turn_started_at": None,  # epoch start of the running turn; heartbeats carry it to ``sessions.turn_started_at``
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
-    "_current_tool": None,
+    "_current_tool": None, "_active_session_turn_lease_holder": None,  # the latter: set while a turn holds the session
     "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
     # Opt-out for the between-turns MCP refresh; set on forks that need byte-identical tools[].
     "_skip_mcp_refresh": False,

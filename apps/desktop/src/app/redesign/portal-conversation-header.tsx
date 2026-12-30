@@ -15,6 +15,7 @@ import type { GroupNode } from '@/components/pane-shell/tree/model'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderChrome, ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
+import { showTreePane } from '@/components/pane-shell/tree/show-pane'
 import {
   $layoutTree,
   $narrowViewport,
@@ -214,6 +215,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const conversationZones = useStore($portalConversationZones)
+  const narrow = useStore($narrowViewport)
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
   const tree = $layoutTree.get()
@@ -240,7 +242,14 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         id,
         label,
         onClose: closeable ? () => closeTabPane(id) : undefined,
+        // The sheet lists tabs of other zones too, and has to move to the one picked.
         onSelect: () => {
+          if (narrow && zoneKind === 'side-panel') {
+            showTreePane(id)
+
+            return
+          }
+
           activateTreePane(node.id, id)
           enterPane(node.id, id)
         }

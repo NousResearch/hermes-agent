@@ -189,6 +189,7 @@ class TurnCompactionGuard:
         self._total_chars = 0
         self.strikes = 0
         self.paused = False
+        self.waits = 0  # other paths' compactions this turn waited out (``turn.deferral``)
 
     def observe_tool_rows(self, rows: Iterable[Any]) -> None:
         """Fingerprint the tool results one round appended (deduping within each row)."""

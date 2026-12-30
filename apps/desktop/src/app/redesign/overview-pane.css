@@ -58,6 +58,12 @@
   inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
 }
 
+:root[data-shell='portal']
+  [data-tree-group][data-window-controls-reach='part']:not([data-window-end])
+  > .portal-panel-floating-tools {
+  right: max(0.75rem, var(--zone-controls-reach));
+}
+
 .portal-overview-inner {
   display: flex;
   width: 100%;

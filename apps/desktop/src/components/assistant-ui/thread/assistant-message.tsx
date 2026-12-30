@@ -1138,13 +1138,22 @@ const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({
   const detailsId = useId()
   const { body, title } = errorCardText(copy, effectiveSurface)
   const severity = errorCardSeverity(effectiveSurface)
-  // A plan limit is not a fault: no diagnostics to bury the actions that fix it.
+  const deferred = effectiveSurface?.code === 'compression_deferred'
   const diagnostics = errorCardShowsDiagnostics(effectiveSurface)
 
   return (
-    <ErrorPrimitive.Root className="aui-error-card" data-severity={severity} data-slot="aui_error-card" role="alert">
+    <ErrorPrimitive.Root
+      className="aui-error-card"
+      data-severity={severity}
+      data-slot="aui_error-card"
+      role={deferred ? 'status' : 'alert'}
+    >
       <div className="aui-error-card-head">
-        <SquareAlertIcon className="aui-error-card-icon" />
+        {deferred ? (
+          <Codicon aria-hidden className="aui-error-card-icon" name="info" />
+        ) : (
+          <SquareAlertIcon className="aui-error-card-icon" />
+        )}
         <div className="aui-error-card-text">
           <div className="aui-error-card-title">{title}</div>
           <div className="aui-error-card-body">{body}</div>
@@ -1527,8 +1536,8 @@ function useReadAloudAction({
   const isSpeaking = readAloudStatus === 'speaking'
   const anyPlaybackActive = voicePlayback.status !== 'idle'
 
-  // Default reads the current reply only; Shift-click reads the whole response
-  // group — the read-aloud mirror of the two copy scopes (#118864).
+  // Default reads the current reply's answer only; Shift-click reads the whole response
+  // group, notes included (#118864, #178467).
   const read = useCallback(
     async (full: boolean) => {
       const text = full ? getFullText() : getText()
@@ -1608,10 +1617,22 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
 
+  // Read aloud says the answer: the notes a "Worked for" line holds are left to Shift-click, whether
+  // or not the reader opened that line. A reply that is nothing but notes is read as it is.
+  const messageRuntime = useMessageRuntime()
+  const notes = use(TurnWorkFoldContext)?.notes?.[messageId]
+
+  const getSpokenText = useCallback(
+    () =>
+      messageContentText(messageRuntime.getState().content.filter((_, index) => !notes?.includes(index))) ||
+      getMessageText(),
+    [getMessageText, messageRuntime, notes]
+  )
+
   const readAloud = useReadAloudAction({
-    fullResponseAvailable,
+    fullResponseAvailable: fullResponseAvailable || Boolean(notes?.length),
     getFullText: getFullResponseText,
-    getText: getMessageText,
+    getText: getSpokenText,
     messageId
   })
 

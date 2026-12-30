@@ -30,6 +30,7 @@ import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyTitle } from '../redesign/page-header'
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
+import { ItemSourceDialog } from './item-source-dialog'
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
 import { attachLibraryItemToDraft } from './library-attach'
 import {
@@ -44,6 +45,7 @@ import {
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { filePreviewKind } from './library-file-kind'
+import { LibraryHistory } from './library-history'
 import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
 import { useLibraryPreviewCopy } from './library-preview-copy'
@@ -335,9 +337,13 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [scrollNode]
   )
 
-  // The previewed item left the list (a refresh dropped its chat): close it here, so neither view
-  // reopens by itself should the item come back.
-  if (preview !== null && !previewed) {
+  // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
+  // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
+  // newest mention of a repeated file, while a filtered source lists its own older mention.
+  const stillIndexed =
+    preview === null || Object.values(chats).some(chat => chat.items.some(item => item.id === preview))
+
+  if (!stillIndexed) {
     closePreview()
   }
 
@@ -418,6 +424,25 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [chats, openPreview]
   )
 
+  // An item picked in another's details: list its own kind unfiltered, so its preview has a place.
+  const openRelated = useCallback(
+    (item: ArtifactRecord) => {
+      const listed = items.find(entry => entry.id === item.id)
+
+      if (!listed || (item.kind !== 'image' && !filePreviewKind(item))) {
+        void openFileItem(item, chatOfItem(chats, item))
+
+        return
+      }
+
+      setSearchText('')
+      setBrowse(current => ({ ...current, chat: '', connection: '', days: '', profile: '' }))
+      selectTab(tab === 'all' ? tab : item.kind)
+      openPreview(listed)
+    },
+    [chats, items, openPreview, selectTab, tab]
+  )
+
   const loading = items.length === 0 && (index.checkedAt === null || index.refreshing) && !index.error
   const refresh = (
     <Tip label={index.refreshing ? copy.refreshing : copy.refresh}>
@@ -442,6 +467,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       escapeClears
       inputRef={searchRef}
       onChange={value => {
+        // A preview this list no longer shows must not come back with the next search.
+        setPreview(null)
         setSearchText(value)
         setPages({ all: 1, image: 1, file: 1, link: 1 })
       }}
@@ -537,6 +564,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               chats={chats}
               filters={filters}
               onChange={next => {
+                setPreview(null)
                 setBrowse(next)
                 setPages({ all: 1, image: 1, file: 1, link: 1 })
               }}
@@ -551,11 +579,19 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             onRetry={() => void refreshItems()}
             shown={images.length + rows.length}
           />
+          <LibraryHistory
+            checkedAt={index.checkedAt}
+            history={index.history}
+            loading={loading}
+            onRetry={refreshItems}
+          />
         </div>
       )}
 
       {/* One element in both places: moving the preview would reload its document and restart its clip. */}
       {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
+
+      <ItemSourceDialog chats={chats} onOpen={openRelated} />
     </section>
   )
 }

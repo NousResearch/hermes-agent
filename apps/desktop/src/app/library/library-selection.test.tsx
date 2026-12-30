@@ -87,7 +87,8 @@ async function selectAll(count: number) {
   const boxes = screen.getAllByRole('checkbox')
   fireEvent.click(boxes[0]!)
   fireEvent.click(boxes.at(-1)!, { shiftKey: true })
-  expect(screen.getByRole('status').textContent).toBe(`${count} selected`)
+  // The Library's history foot is a status too; this text names the selection's own.
+  expect(screen.getByText(`${count} selected`)).toBeTruthy()
 }
 
 it('zips a shift-selected range, keeps both files that share a name, and names the one it could not read', async () => {
@@ -111,7 +112,7 @@ it('attaches all selected files or none, and keeps the selection when one cannot
   fireEvent.click(screen.getByRole('button', { name: 'Attach to draft' }))
   await waitFor(() => expect($notifications.get()).toHaveLength(1))
   expect(takeSessionDraft('chat-a').attachments).toEqual([])
-  expect(screen.getByRole('status').textContent).toBe('3 selected')
+  expect(screen.getByText('3 selected')).toBeTruthy()
 
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select gone.csv' }))
   fireEvent.click(screen.getByRole('button', { name: 'Attach to draft' }))

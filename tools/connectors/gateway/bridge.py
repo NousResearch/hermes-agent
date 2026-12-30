@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
 
+from agent.redaction.exception_text import mask_exception_text
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_constants import get_hermes_home
 from tools.connectors.gateway.client import agent_off
@@ -367,7 +368,7 @@ def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str], 
         return _refused(planned, exc)
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
-        entries = fill_remote_failure(planned, f"The connector gateway request failed: {exc}")
+        entries = fill_remote_failure(planned, mask_exception_text(f"The connector gateway request failed: {exc}"))
         for entry, trace in zip(entries, traces):
             # Only a failure carrying no gateway answer (no attempt got an HTTP response, or Hermes refused it
             # here first: no origin, no Nous identity yet) says nothing about the account, unless the call's

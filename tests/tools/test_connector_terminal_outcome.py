@@ -8,6 +8,8 @@ import json
 import time
 
 import pytest
+import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from tests.tools import _connector_effect_fixtures as fixtures
 from tests.tools._connector_effect_fixtures import (
@@ -345,6 +347,15 @@ def test_two_proven_pre_connect_failures_keep_the_ordinary_failure_and_the_recor
     assert out == {"error": {"code": "PROVIDER_ERROR", "message": (
         f"The connector gateway request failed: transport failure: {type(last).__name__}: {last}")}}
     assert _recorded() == "a@example.com"
+
+
+def test_a_transport_failure_shows_no_credential_it_quotes(monkeypatch):
+    key = "opaquevalue12345"
+    text = f"refused, sent {{'x-api-key': '{key}'}} to the gateway"
+    refused = requests.ConnectionError(MaxRetryError(None, "/v1/connectors/execute", NewConnectionError(None, text)))
+    _wire, out = _send_through(monkeypatch, [lambda: refused, lambda: refused], False)
+    assert key not in json.dumps(out)
+    assert "to the gateway" in out["error"]["message"]
 
 
 _LEGACY_EXPIRED_TEXT = {"code": "CONNECTION_EXPIRED", "message": "Reconnect, then retry the call.",

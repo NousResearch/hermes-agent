@@ -38,6 +38,7 @@ from tools.code_execution_rpc import (
 )
 from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import clean_cut
+from agent.redaction.exception_text import mask_exception_text
 from tools.results import head_tail_split, truncation_notice
 from tools.code_output_advice import saved_output_advice
 
@@ -564,7 +565,7 @@ def _remote_failure(exc: BaseException, exec_start: float, tool_calls_made: int)
     duration = round(time.monotonic() - exec_start, 2)
     logger.error("execute_code remote failed after %ss with %d tool calls: %s: %s",
                  duration, tool_calls_made, type(exc).__name__, exc, exc_info=exc)
-    return _error_result(str(exc), tool_calls_made=tool_calls_made, duration=duration)
+    return _error_result(mask_exception_text(str(exc)), tool_calls_made=tool_calls_made, duration=duration)
 
 
 _REMOTE_EXIT_STATUS = {124: "timeout", 130: "interrupted"}

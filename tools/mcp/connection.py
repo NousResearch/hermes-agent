@@ -151,6 +151,7 @@ class MCPServerTask:
         self._parked_tool_names: set[str] = set()
         self._adopter_tool_names: dict[str, set[str]] = {}
         self._in_connect_attempt: bool = False
+        self._transport_closing: bool = False
         self._connect_failure_seq: int = 0
         self._woken_by_call: bool = False
         self._outage_wait_until: Optional[float] = None
@@ -1104,7 +1105,11 @@ class MCPServerTask:
             await self._ready.wait()
         except asyncio.CancelledError:
             if self._task and not self._task.done():
-                self._task.cancel()
+                if self._transport_closing:
+                    self._shutdown_event.set()
+                    self._reconnect_event.set()
+                else:
+                    self._task.cancel()
             raise
         if self._error:
             raise self._error
@@ -1117,18 +1122,26 @@ class MCPServerTask:
         try:
             if task is not None and not task.done():
                 already_cancelling = bool(hasattr(task, "cancelling") and task.cancelling())
-                cancel_now = already_cancelling or self._in_connect_attempt or not self._ready.is_set()
+                closing_transport = self._transport_closing
+                cancel_now = (
+                    not closing_transport
+                    and (
+                        already_cancelling
+                        or self._in_connect_attempt
+                        or (not self._ever_connected and not self._ready.is_set())
+                    )
+                )
                 if cancel_now and not already_cancelling:
                     task.cancel()
-                wait_timeout = (4.0 if cancel_now else 10.0) if timeout is None else timeout
+                wait_timeout = (4.0 if (cancel_now or already_cancelling) else 10.0) if timeout is None else timeout
                 _, pending = await asyncio.wait({task}, timeout=wait_timeout)
-                if pending and not cancel_now:
+                if pending and not cancel_now and not already_cancelling and not self._transport_closing:
                     logger.warning("MCP server '%s' shutdown timed out, cancelling task", self.name)
                     task.cancel()
                     wait_timeout = min(wait_timeout, 4.0)
                     _, pending = await asyncio.wait({task}, timeout=wait_timeout)
                 if pending:
-                    logger.warning("MCP server '%s' task did not exit after cancellation within %.1fs", self.name, wait_timeout)
+                    logger.warning("MCP server '%s' task did not exit within %.1fs", self.name, wait_timeout)
             if self._pending_refresh_tasks:
                 refresh_tasks = list(self._pending_refresh_tasks)
                 for refresh_task in refresh_tasks:
@@ -1140,7 +1153,10 @@ class MCPServerTask:
                     if not tracked.cancelled():
                         tracked.exception()
                 else:
-                    if not (hasattr(tracked, "cancelling") and tracked.cancelling()):
+                    in_teardown = bool(hasattr(tracked, "cancelling") and tracked.cancelling()) or (
+                        tracked is task and self._transport_closing
+                    )
+                    if not in_teardown:
                         tracked.cancel()
                     else:
                         handle = asyncio.get_running_loop().call_later(
@@ -1475,16 +1491,17 @@ class MCPServerTask:
                 pids_before = _lifecycle._snapshot_child_pids()
                 read_stream, write_stream = await transport.enter_async_context(
                     stdio_client(server_params, errlog=stderr.sink))
-                new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
-                if new_pids:
-                    _track_spawned_children(self.name, new_pids)
-                self._stdio_child_pids = set(new_pids)
-                read_stream, write_stream = self._guard_session_streams(read_stream, write_stream)
                 try:
+                    new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
+                    if new_pids:
+                        _track_spawned_children(self.name, new_pids)
+                    self._stdio_child_pids = set(new_pids)
+                    read_stream, write_stream = self._guard_session_streams(read_stream, write_stream)
                     async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                         connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                         return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
                 finally:
+                    self._transport_closing = True
                     if container is not None:
                         container.begin_stop()
         except Exception as exc:
@@ -1493,6 +1510,7 @@ class MCPServerTask:
                 raise abi_error from exc
             raise
         finally:
+            self._transport_closing = False
             stderr.close(timeout=0)
             if new_pids:
                 _release_spawned_children(self.name, new_pids)

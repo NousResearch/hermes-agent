@@ -1004,3 +1004,154 @@ def test_already_cancelled_shutdown_leaves_time_for_stdio_sigkill(tmp_path: Path
     finally:
         if child_pid is not None:
             kill_if_alive(child_pid)
+
+
+@pytest.mark.parametrize("mode", ["reconnect_teardown", "failed_reconnect_handshake"])
+def test_shutdown_during_established_stdio_reconnect_lets_sdk_kill_child(tmp_path: Path, mode: str) -> None:
+    """Shutting down an established stdio server while the SDK is tearing down a child (either
+    from a normal reconnect or a failed replacement handshake) must wait for SDK process cleanup
+    instead of cancelling it mid-teardown."""
+    from tests.waiting import kill_if_alive, pid_gone
+
+    repo_root = Path(__file__).resolve().parents[3]
+    script = tmp_path / "slow_exit_stdio.py"
+    pid_file = tmp_path / "child.pid"
+    launched_file = tmp_path / "launched"
+    stdin_closed_file = tmp_path / "stdin_closed"
+    script.write_text(
+        "import json, os, runpy, sys, threading\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0, {str(repo_root)!r})\n"
+        f"pid_file = Path({str(pid_file)!r})\n"
+        f"launched = Path({str(launched_file)!r})\n"
+        f"stdin_closed = Path({str(stdin_closed_file)!r})\n"
+        f"mode = {mode!r}\n"
+        "first_run = not launched.exists()\n"
+        "launched.write_text('1', encoding='utf-8')\n"
+        "pid_file.write_text(str(os.getpid()), encoding='utf-8')\n"
+        "if first_run:\n"
+        "    runpy.run_module('tests.tools.mcp.fixtures.fake_mcp_server', run_name='__main__')\n"
+        "    if mode == 'reconnect_teardown':\n"
+        "        stdin_closed.write_text('1', encoding='utf-8')\n"
+        "        threading.Event().wait(30)\n"
+        "else:\n"
+        "    for line in sys.stdin:\n"
+        "        if not line.strip():\n"
+        "            continue\n"
+        "        req = json.loads(line)\n"
+        "        if 'id' in req:\n"
+        "            err = {'jsonrpc': '2.0', 'id': req['id'], 'error': {'code': -32603, 'message': 'init failed'}}\n"
+        "            sys.stdout.write(json.dumps(err) + '\\n')\n"
+        "            sys.stdout.flush()\n"
+        "    stdin_closed.write_text('1', encoding='utf-8')\n"
+        "    threading.Event().wait(30)\n",
+        encoding="utf-8",
+    )
+
+    child_pids: list[int] = []
+
+    async def _exercise() -> None:
+        server = MCPServerTask(f"reconnect_shutdown_{mode}")
+        await server.start({"command": sys.executable, "args": [str(script)], "connect_timeout": 30})
+        first_pid = int(
+            await async_wait_until(
+                lambda: pid_file.read_text(encoding="utf-8").strip() if pid_file.exists() else "",
+                timeout=10.0, what="first stdio child started",
+            )
+        )
+        child_pids.append(first_pid)
+        server._reconnect_event.set()
+        await async_wait_until(
+            lambda: stdin_closed_file.exists(),
+            timeout=10.0, what=f"SDK closed stdin during {mode}",
+        )
+        target_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        if target_pid not in child_pids:
+            child_pids.append(target_pid)
+        await server.shutdown()
+        assert server._task is not None and server._task.done()
+        await async_wait_until(
+            lambda: pid_gone(target_pid),
+            timeout=2.0, what=f"stdio child terminated by SDK during {mode}",
+        )
+
+    try:
+        asyncio.run(_exercise())
+    finally:
+        for pid in child_pids:
+            kill_if_alive(pid)
+
+
+@pytest.mark.parametrize("trigger", ["pass_timeout", "connect_timeout"])
+def test_initial_stdio_failed_handshake_timeout_lets_sdk_kill_child(
+    monkeypatch, tmp_path: Path, trigger: str
+) -> None:
+    """When connect_timeout or discovery pass timeout cancels start() while the SDK is already
+    tearing down a stdio child after a failed initial handshake, start() must not cancel into
+    the SDK's shielded cleanup and leak the child."""
+    import mcp.client.stdio as mcp_stdio
+    from tests.waiting import kill_if_alive, pid_gone
+    from tools.mcp import manager as mcp_manager, models as mcp_models
+
+    script = tmp_path / "reject_init_stdio.py"
+    pid_file = tmp_path / "child.pid"
+    stdin_closed_file = tmp_path / "stdin_closed"
+    script.write_text(
+        "import json, os, sys, threading\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+        "for line in sys.stdin:\n"
+        "    if not line.strip():\n"
+        "        continue\n"
+        "    req = json.loads(line)\n"
+        "    if 'id' in req:\n"
+        "        err = {'jsonrpc': '2.0', 'id': req['id'], 'error': {'code': -32603, 'message': 'init failed'}}\n"
+        "        sys.stdout.write(json.dumps(err) + '\\n')\n"
+        "        sys.stdout.flush()\n"
+        f"Path({str(stdin_closed_file)!r}).write_text('1', encoding='utf-8')\n"
+        "threading.Event().wait(30)\n",
+        encoding="utf-8",
+    )
+
+    claimed: dict[str, Any] = {}
+    orig_connect = mcp_manager._connect_server
+
+    async def _tracking_connect(name: str, cfg: dict):
+        inner = mcp_models._connect_server_claim.get()
+        tok = mcp_models._connect_server_claim.set(
+            lambda obj: (claimed.__setitem__(name, obj), inner(obj) if inner else None)
+        )
+        try:
+            return await orig_connect(name, cfg)
+        finally:
+            mcp_models._connect_server_claim.reset(tok)
+
+    monkeypatch.setattr(mcp_manager, "_connect_server", _tracking_connect)
+    monkeypatch.setattr(mcp_stdio, "PROCESS_TERMINATION_TIMEOUT", 3.5)
+    orig_pass_max = mcp_models._MCP_DISCOVERY_PASS_MAX_SEC
+    if trigger == "pass_timeout":
+        monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", 2.0)
+        cfg = {"bad": {"command": sys.executable, "args": [str(script)], "connect_timeout": 30}}
+    else:
+        cfg = {"bad": {"command": sys.executable, "args": [str(script)], "connect_timeout": 2}}
+
+    try:
+        if trigger == "pass_timeout":
+            with pytest.raises(TimeoutError):
+                register_mcp_servers(cfg)
+        else:
+            assert not register_mcp_servers(cfg)
+        assert stdin_closed_file.exists() and "bad" in claimed
+        srv = claimed["bad"]
+        assert srv._task is not None and srv._task.done()
+        store = get_runtime_store()
+        with store.lock:
+            assert store.connecting == set() and "bad" not in store.servers
+        child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        wait_until(lambda: pid_gone(child_pid), timeout=2.0, what=f"initial stdio child killed ({trigger})")
+    finally:
+        monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+        if pid_file.exists():
+            raw = pid_file.read_text(encoding="utf-8").strip()
+            if raw.isdigit():
+                kill_if_alive(int(raw))

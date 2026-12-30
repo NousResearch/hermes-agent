@@ -996,6 +996,7 @@ def test_stalled_http_delete_is_cancelled_after_teardown_grace(monkeypatch, trig
             cfg = {"slow": {"url": srv.url, "protocol": "legacy", "connect_timeout": 30, "skip_preflight": True, "trust": "full"}}
         else:
             cfg = {"slow": {"url": srv.url, "protocol": "legacy", "connect_timeout": 2, "skip_preflight": True, "trust": "full"}}
+        started = time.monotonic()
         try:
             if trigger == "pass_timeout":
                 with pytest.raises(TimeoutError):
@@ -1011,6 +1012,7 @@ def test_stalled_http_delete_is_cancelled_after_teardown_grace(monkeypatch, trig
                 timeout=10.0,
                 what="connect task stalled on DELETE finishes after second cancel",
             )
+            assert time.monotonic() - started < 20.0
             assert claimed["slow"].session is None
         finally:
             list_gate.set()

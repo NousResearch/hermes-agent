@@ -1,13 +1,13 @@
 name: agentiker-code-intel
 repo: https://github.com/IVRZ-da/agentiker-code-intel
-sha: 44adf76c1e4b9649333f24011f3972e8a1999405
-description: "AST-aware code intelligence for the local repository: symbol outlines and structural search (tree-sitter), ast-grep pattern queries, LSP go-to-definition and find-all-references, call graphs and dependency analysis, plus safe cross-file refactoring (rename, replace body, insert, move, delete) for 9 languages. Ships 7 namespace dispatchers with an op parameter instead of 70 individual tools, so the schema cost per turn stays small. Works fully offline; LSP servers are optional and only installed when the user opts in, otherwise the tools fall back to AST analysis. Disclosure — the edit tools rewrite source files in place (keeping `.bak` backups) after a dry-run preview, refusing the same protected paths as Hermes' own write tools; setting `CODE_INTEL_LSP_AUTO_INSTALL=1` lets it install missing language servers globally with npm, pip, go or rustup; it adds a short code-intelligence section to the system prompt and logs each of its tool calls (tool, op, session id) to a local usage file."
+sha: 5139f386c0f0e53691385b72179665a7d72ad74c
+description: "AST-aware code intelligence for the local repository: symbol outlines and structural search (tree-sitter), ast-grep pattern queries, LSP go-to-definition and find-all-references, call graphs and dependency analysis, safe cross-file refactoring (rename, replace body, insert, move, delete), review/security/unused scans and a bughunt workflow (67 patterns). Ships 8 namespace dispatchers (code_search, code_lsp, code_graph, code_edit, code_review, code_git, code_meta, bughunt) with an op parameter instead of 70+ individual tools; all ops are listed in the schema. `code_meta` also manages a local project registry (op `projects` / `project`: show, create, use, discover, cache cleanup with dry-run default). Works fully offline; LSP servers are optional and only installed when the user opts in, otherwise the tools fall back to AST analysis. Disclosure — the edit tools rewrite source files in place (keeping `.bak` backups) after a dry-run preview, refusing the same protected paths as Hermes' own write tools; setting `CODE_INTEL_LSP_AUTO_INSTALL=1` lets it install missing language servers globally with npm, pip, go or rustup; it registers a system-prompt section; its tool_execution middleware replaces read_file/search_files calls on source files with code_search output and can block git commit without a code_review call (opt-out CODE_INTEL_POLICY=0); it logs each tool call (tool, op, session id) to a local usage file; it keeps per-project graph caches and the project registry under its plugin data directory (Hermes projects.db, JSON fallback); two opt-in settings (both default off) supply a default `path` from the active project (`project_default_path`) or one context line per pre_llm_call (`project_context_line`)."
 maintainer: IVRZ-da
 tier: community
 category: tools
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/IVRZ-da/agentiker-code-intel#readme
-version: "0.6.37"
+version: "0.6.175"
 platforms: []
 capabilities:
   provides_tools:
@@ -18,9 +18,15 @@ capabilities:
     - code_review
     - code_git
     - code_meta
+    - bughunt
   provides_hooks:
     - on_session_end
     - pre_llm_call
     - post_tool_call
-  provides_middleware: []
+    - pre_tool_call
+    - on_session_finalize
+    - transform_tool_result
+    - transform_terminal_output
+  provides_middleware:
+    - tool_execution
   requires_env: []

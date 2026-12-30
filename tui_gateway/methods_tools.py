@@ -470,8 +470,9 @@ def _(rid, params: dict) -> dict:
     _compat = _tools_mod("hermes_cli._subprocess_compat")
     return _captured_exec(
         rid, [sys.executable, "-P", "-m", "hermes_cli.main", *argv], min(int(params.get("timeout", 240)), 600),
-        on_result=lambda r: _ok(rid, {
-            "blocked": False, "code": r.returncode, "output": (_joined_output(r) or "(no output)")[:48_000]}),
+        on_result=lambda r: _ok(rid, {"blocked": False, "code": r.returncode,
+            "output": _tools_mod("agent.redaction.cut").hidden_head(_joined_output(r) or "(no output)", 48_000,
+                lambda text: _tools_mod("agent.redact").redact_for_egress(text, urls=True, keep_phone_numbers=True))}),
         timeout_err=(5016, "cli.exec: timeout"), fail_code=5017,
         env=_compat.restore_ambient_pythonpath(hermes_subprocess_env(inherit_credentials=True)))
 

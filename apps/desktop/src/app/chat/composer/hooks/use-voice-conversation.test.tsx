@@ -366,6 +366,28 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     expect(stopMonitor).toHaveBeenCalled()
   })
 
+  it('muting while the task runs only closes the mic: the answer is still read aloud (#173407)', async () => {
+    let reply: { id: string; pending: boolean; text: string } | null = null
+    const { hook } = renderConversation({ pendingResponse: () => reply })
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
+    startSpeechStreamMock.mockClear()
+    const armed = monitorCalls.length
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+    expect(hook.result.current.status).toBe('thinking')
+
+    reply = { id: 'reply-muted', pending: false, text: 'Lisbon is sunny today.' }
+    hook.rerender({ busy: false })
+
+    await waitFor(() => expect(startSpeechStreamMock).toHaveBeenCalled())
+    // Muted: nothing listens for the user while it is read.
+    expect(monitorCalls.length).toBe(armed)
+  })
+
   it('unmuting while the task still runs reopens the mic, so the user can interrupt by voice again', async () => {
     const { hook, onInterrupt } = renderConversation()
 
@@ -375,7 +397,6 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     act(() => {
       hook.result.current.toggleMute()
     })
-    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
     const armed = monitorCalls.length
 
     act(() => {

@@ -828,15 +828,19 @@ def _persist_session_title(session_db, session_id, title, *, source, dedupe=True
             raise RuntimeError(f"session {session_id} not found when storing title")
         return candidate
 
-    try:
-        return _set(title)
-    except ValueError:
-        next_title_fn = (persistence.sessions.next_title_in_lineage if persistence is not None
-                         else getattr(session_db, "get_next_title_in_lineage", None))
-        deduped = next_title_fn(title) if dedupe and next_title_fn is not None else None
-        if not deduped or deduped == title:
-            raise
-        return _set(deduped)
+    next_title_fn = (persistence.sessions.next_title_in_lineage if persistence is not None
+                     else getattr(session_db, "get_next_title_in_lineage", None))
+    candidate = title
+    while True:
+        try:
+            return _set(candidate)
+        except ValueError:
+            refused = candidate
+            candidate = next_title_fn(title) if dedupe and next_title_fn is not None else None
+            # Parallel subagents ask for the same #N and only one gets it, so the others ask again.
+            # The same answer twice means the store refused the title itself, not its uniqueness.
+            if not candidate or candidate == refused:
+                raise
 
 
 def apply_subagent_title(session_db, session_id: str, goal: str, *, persistence=None) -> Optional[str]:

@@ -1020,3 +1020,35 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+    def test_subagent_title_outlasts_siblings_that_claim_each_suffix_first(self, handle):
+        """Subagents started together ask for the same ``#N``; a loser used to stay untitled (#171795)."""
+        from agent.title_generator import apply_subagent_title
+
+        siblings = ["sibling-1", "sibling-2", "sibling-3"]
+        for session_id in [*siblings, "sess-1"]:
+            self._create(handle, session_id)
+        goal = "Audit the billing module"
+        apply_subagent_title(MagicMock(), siblings.pop(0), goal, persistence=handle)
+        suggest = handle.sessions.next_title_in_lineage
+
+        def suggest_then_lose_the_race(title):
+            suggestion = suggest(title)
+            if siblings:
+                handle.sessions.set_title(siblings.pop(0), suggestion)
+            return suggestion
+
+        with patch.object(handle.sessions, "next_title_in_lineage", suggest_then_lose_the_race):
+            title = apply_subagent_title(MagicMock(), "sess-1", goal, persistence=handle)
+        assert title == "Subagent: Audit the billing module #4"
+        assert handle.sessions.get_title("sess-1") == title
+
+    def test_title_refused_for_another_reason_is_not_retried_forever(self):
+        from agent.title_generator import _persist_session_title
+
+        db = MagicMock()
+        db.set_auto_title.side_effect = ValueError("title too long")
+        db.get_next_title_in_lineage.return_value = "A title #2"
+        with pytest.raises(ValueError, match="too long"):
+            _persist_session_title(db, "sess-1", "A title", source="llm")
+        assert db.set_auto_title.call_count == 2

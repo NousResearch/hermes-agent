@@ -1020,6 +1020,32 @@ describe('locate aims at the part of the target that is on screen', () => {
     expect(locate().blocked).toBe('is covered by div "Cookie notice" (selector to click it: #word)')
   })
 
+  it('lists and keeps a control with something over its middle, and clicks it by its ref', () => {
+    const holder = page(
+      '<div><button id="pay" style="width: 300px">Pay</button><span id="chip">New</span></div><button>Other</button>'
+    )
+
+    const [pay, chip] = ['pay', 'chip'].map(id => document.getElementById(id)!)
+    const other = document.querySelectorAll('button')[1]
+    const clicked = vi.fn()
+    pay.addEventListener('click', clicked)
+    other.style.left = '400px'
+    document.elementFromPoint = x => (x >= 400 ? other : pay)
+    const { ref } = inventory(holder).elements![0]
+
+    document.elementFromPoint = x => (x >= 400 ? other : x > 100 && x < 200 ? chip : pay)
+
+    expect(inventory(holder).delta).toEqual({ same: 2 })
+    expect(inventory({}).elements!.map(e => e.label)).toEqual(['Pay', 'Other'])
+    expect(actInPage(document, holder, { kind: 'locate', ref }).point!.x).toBeLessThanOrEqual(100)
+    expect(actInPage(document, holder, { kind: 'click', ref }).success).toBe(true)
+    expect(clicked).toHaveBeenCalledOnce()
+
+    document.elementFromPoint = x => (x >= 400 ? other : chip)
+
+    expect(inventory(holder).delta).toEqual({ removed: [ref], same: 1 })
+  })
+
   it.each([
     ['a sibling with no id', '<p><input id="t"><span class="c">Message</span></p><p><span>Other</span></p>'],
     [

@@ -1364,17 +1364,20 @@ def row_is_external(row: Any) -> bool:
     return isinstance(row, dict) and row.get("state") in (EXTERNAL_STATE, OTHER_ACCOUNT_STATE)
 
 
-def _settle_other_account(row: dict[str, Any]) -> dict[str, Any]:
-    """*row*, marked ``other_account`` when its live gateway was left to another account. Older code
+def _settle_other_accounts(rows: list[dict[str, Any]]) -> None:
+    """Mark those of *rows* ``other_account`` whose live gateway was left to another account. Older code
     there is neither a missed restart nor a gateway to signal, so that state changes as well; a
-    ``current`` row keeps its state, which the pending-restart checks read."""
-    if row["state"] in ("current", "stale", "unknown"):
-        from hermes_cli.update_fleet_scope import split_gateway_pids_by_account
-        if split_gateway_pids_by_account([row["pid"]])[1]:
+    ``current`` row keeps its state, which the pending-restart checks read.
+
+    One call for the whole snapshot, after every row was read: the service managers are asked once."""
+    from hermes_cli.update_fleet_scope import split_gateway_pids_by_account
+    rows = [row for row in rows if row["state"] in ("current", "stale", "unknown")]
+    left = split_gateway_pids_by_account([row["pid"] for row in rows])[1]
+    for row in rows:
+        if row["pid"] in left:
             row["other_account"] = True
             if row["state"] != "current":
                 row["state"] = OTHER_ACCOUNT_STATE
-    return row
 
 
 def _fleet_row(
@@ -1438,6 +1441,7 @@ def collect_fleet_versions(
     _pre_restart = {int(p) for p in (pre_restart_pids or []) if isinstance(p, int)}
     _pending = {int(p) for p in (self_restart_pending or ()) if isinstance(p, int)}
     results: list[dict[str, Any]] = []
+    verified: list[dict[str, Any]] = []  # the rows whose PID is proven to be that home's gateway
     expected_sha = _code_identity(refresh=True).get("sha")
     expected_root = _updater_code_root()
     try:
@@ -1457,7 +1461,9 @@ def collect_fleet_versions(
                     code_root=_gateway_code_root(pid, home), expected_root=expected_root,
                     self_restart_pending=_pending,
                 )
-                results.append({**_settle_other_account(row), "source": "socket"})
+                row["source"] = "socket"
+                results.append(row)
+                verified.append(row)
                 continue
             record = read_runtime_status(home / "gateway_state.json")
             if not record:
@@ -1470,14 +1476,14 @@ def collect_fleet_versions(
             # its own PID only when the profile's canonical identity resolver
             # verifies that same live gateway.
             if live_gateway_pid_for_home(home) == pid:
-                results.append(_settle_other_account(
-                    _fleet_row(
-                        profile, pid, record.get("code_sha"), record.get("code_version"), expected_sha,
-                        served_profiles=record.get("served_profiles"),
-                        code_root=_gateway_code_root(pid, home), expected_root=expected_root,
-                        self_restart_pending=_pending,
-                    )
-                ))
+                row = _fleet_row(
+                    profile, pid, record.get("code_sha"), record.get("code_version"), expected_sha,
+                    served_profiles=record.get("served_profiles"),
+                    code_root=_gateway_code_root(pid, home), expected_root=expected_root,
+                    self_restart_pending=_pending,
+                )
+                results.append(row)
+                verified.append(row)
                 continue
             # A live non-gateway (or a gateway for another profile) can write a
             # plausible state file. Keep the fail-open visibility row, but never
@@ -1499,6 +1505,10 @@ def collect_fleet_versions(
                 results.append(_fleet_row(profile, pid, None, record.get("code_version"), None, state="down"))
     except Exception as exc:
         logger.debug("Fleet version probe failed: %s", exc)
+    try:
+        _settle_other_accounts(verified)
+    except Exception as exc:  # health: allow BLE001 -- the rows then keep the state their code gives them
+        logger.debug("Could not read the accounts of the fleet's gateways: %s", exc)
     return results
 
 

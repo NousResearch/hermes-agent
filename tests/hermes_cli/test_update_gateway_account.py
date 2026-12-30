@@ -165,6 +165,33 @@ def test_current_gateway_of_another_account_is_not_owed_on_catch_up(gateway, mon
     assert row["state"] == "current" and not update_receipt.row_is_external(row)
 
 
+@pytest.mark.platforms("posix")
+def test_service_managers_are_asked_once_per_fleet_snapshot(tmp_path, monkeypatch):
+    """Whatever the number of rows, and after the last one was read; the next snapshot asks again."""
+    pids = {"one": 4000001, "two": 4000002, "three": 4000003, "service": 4000004, "unverified": 4000005}
+    asked = []
+
+    def identity(home):
+        asked.append("row")
+        return None if home.name == "unverified" else (pids[home.name], {"code_sha": "b" * 40})
+
+    monkeypatch.setattr(update_receipt, "_profile_homes", lambda: [(name, tmp_path / name) for name in pids])
+    monkeypatch.setattr(update_receipt, "_socket_identity", identity)
+    monkeypatch.setattr(update_receipt, "_code_identity", lambda **kw: {"sha": "a" * 40})
+    monkeypatch.setattr(update_receipt, "_gateway_code_root", lambda pid, home: None)
+    monkeypatch.setattr("gateway.status.read_runtime_status", lambda path: {"pid": pids[path.parent.name]})
+    monkeypatch.setattr("gateway.status.live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr("gateway.status.runtime_status_pid_is_live", lambda record: True)
+    monkeypatch.setattr(process_identity, "process_account", lambda pid: "other")
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=False: asked.append("services") or {pids["service"]})
+
+    for _snapshot in range(2):
+        asked.clear()
+        states = {row["profile"]: row["state"] for row in update_receipt.collect_fleet_versions()}
+        assert states == dict.fromkeys(("one", "two", "three"), "other_account") | {"service": "stale", "unverified": "unknown"}
+        assert asked == ["row"] * 5 + ["services"]
+
+
 @_lookalike
 def test_other_account_isolated_owner_protects_checkout_without_replay(gateway, monkeypatch):
     _report_ids(monkeypatch, gateway.pid, lambda: (ME + 1,) * 3)

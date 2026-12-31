@@ -38,6 +38,15 @@ def ledger(tmp_path, monkeypatch):
     f"API_KEY={OPAQUE} pnpm run test",
     f"pnpm run test --base-url 'https://bob:{OPAQUE}@example.com/'",
     f"pnpm run test --base-url 'https://example.com/?access_token={OPAQUE}'",
+    f'API_KEY="Bearer {OPAQUE}" pnpm run test',
+    f"api_key='two {OPAQUE}' pnpm run test",
+    f'password="pass {OPAQUE}" pnpm run test',
+    f'PGPASSWORD="a\\"b {OPAQUE}" pnpm run test',
+    f"api_key='it'\\''s {OPAQUE}' pnpm run test",
+    f'API_KEY="" DB_PASSWORD="pass {OPAQUE}" pnpm run test',
+    f'SIGNING_KEY="-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{OPAQUE * 3}\n-----END PGP PRIVATE KEY BLOCK-----" pnpm run test',
+    f"api_key={OPAQUE} pnpm run test --base-url https://example.com",
+    f"BASE_URL=https://example.com db_password={OPAQUE} pnpm run test",
 ])
 def test_a_credential_in_the_command_is_not_stored(ledger, command):
     root, stored = ledger
@@ -48,7 +57,14 @@ def test_a_credential_in_the_command_is_not_stored(ledger, command):
     assert "pnpm run test" in evidence["command"]
 
 
-@pytest.mark.parametrize("line", [f"token {TOKEN}", f"DB_PASSWORD={OPAQUE}", f"GET https://example.com/?api_key={OPAQUE}"])
+@pytest.mark.parametrize("line", [f"token {TOKEN}", f"DB_PASSWORD={OPAQUE}", f"GET https://example.com/?api_key={OPAQUE}",
+    f'DB_PASSWORD="pass {OPAQUE}"', f'API_KEY="Bearer {OPAQUE}',
+    f'API_KEY=\x1b[32m"two {OPAQUE}"\x1b[0m', f'{{"cmd": "API_KEY=", "password": "{OPAQUE}"}}',
+    f'["API_KEY=", "--token", "{OPAQUE}"]',
+    f'API_KEY="-----BEGIN PRIVATE KEY-----\n{OPAQUE * 3}\n{OPAQUE * 3}',
+    f"db_password={OPAQUE}\nlistening on http://localhost:3000", f"http://localhost:3000\nspring.datasource.password={OPAQUE}",
+    f"open http://localhost:3000 with api_key={OPAQUE}", f"password: {OPAQUE}\nhttp://localhost:3000",
+])
 def test_a_credential_in_the_output_of_hermes_verify_is_not_stored(ledger, line):
     root, stored = ledger
     record_verify_run(root=root, session_id="s1", ok=False, output=f"booting\n{line}\ndone")
@@ -75,9 +91,20 @@ def test_the_cut_of_a_phase_output_does_not_part_a_value_from_its_name(ledger):
     assert OPAQUE not in stored()
 
 
-def test_the_reminder_about_a_run_without_a_status(ledger):
+def test_ordinary_text_of_a_run_is_stored_as_it_is(ledger):
+    root, stored = ledger
+    command = 'API_KEY="" pnpm run test --grep "two words" --base-url https://example.com/a?page=2'
+    evidence = record_terminal_result(command=command, cwd=root, session_id="s1", exit_code=0, output="ok")
+    assert evidence["command"].endswith(command.partition(" ")[2])
+    output = 'NAME="two words" https://example.com/a?page=2 expected token count=5, got "6 7"\nmonkey="a b"'
+    record_verify_run(root=root, session_id="s1", ok=False, output=output)
+    assert json.dumps(output)[1:-1] in stored()
+
+
+@pytest.mark.parametrize("setting", [f"API_KEY={OPAQUE}", f'API_KEY="Bearer {OPAQUE}"', f"U=https://example.com api_key={OPAQUE}"])
+def test_the_reminder_about_a_run_without_a_status(ledger, setting):
     root, _ = ledger
-    record_terminal_result(command=f"API_KEY={OPAQUE} pnpm run test || true", cwd=root, session_id="s1", exit_code=0)
+    record_terminal_result(command=f"{setting} pnpm run test || true", cwd=root, session_id="s1", exit_code=0)
     mark_workspace_edited(session_id="s1", cwd=root, paths=[str(root / "app.js")])
     nudge = build_verify_on_stop_nudge(session_id="s1", changed_paths=[str(root / "app.js")])
     assert "pnpm run test || true" in nudge and OPAQUE not in nudge

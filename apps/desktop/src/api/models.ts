@@ -67,6 +67,19 @@ export function getGlobalModelOptions(
   })
 }
 
+/** Whether the agent itself says `provider` no longer resolves in its config. The provider LIST cannot say so: it
+ *  folds entries that share an endpoint into one row. A backend that predates the question answers with the list
+ *  and no verdict, which is false. */
+export async function isProviderRemoved(provider: string, profile?: ProfileScope): Promise<boolean> {
+  const answer = await window.hermesDesktop.api<{ provider_removed?: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/model/options?${new URLSearchParams({ removed_provider: provider })}`,
+    timeoutMs: STARTUP_REQUEST_TIMEOUT_MS
+  })
+
+  return answer?.provider_removed === true
+}
+
 export interface RecommendedDefaultModel {
   provider: string
   model: string

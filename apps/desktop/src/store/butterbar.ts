@@ -24,6 +24,8 @@ export interface ButterbarItem {
   priority?: number
   /** Autoplay dwell for this slide when the bar holds several. */
   durationMs?: number
+  /** Something is going on that the user must be able to see: no other notice rotates in while it lasts. */
+  holds?: boolean
 }
 
 const sanitizeKeys = (value: unknown): string[] =>
@@ -40,12 +42,15 @@ export const $butterbarDismissed = persistentAtom<string[]>(
 
 export const $butterbarItems = computed(
   [$registered, $closedThisRun, $butterbarDismissed],
-  (items, closed, dismissed) =>
-    items
+  (items, closed, dismissed) => {
+    const held = items.filter(item => item.holds)
+
+    return (held.length ? held : items)
       .filter(item => !closed.includes(item.id) && !(item.persistKey && dismissed.includes(item.persistKey)))
       .map((item, order) => ({ item, order }))
       .sort((a, b) => (b.item.priority ?? 0) - (a.item.priority ?? 0) || a.order - b.order)
       .map(({ item }) => item)
+  }
 )
 
 /** Put a notice in the bar from anywhere. Re-registering an id replaces it in

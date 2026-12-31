@@ -3,11 +3,13 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from terminal_backends.remote_common import ssh_connect_timeout
 from terminal_backends.ssh import SSHEnvironment
 from terminal_backends import ssh as ssh_env
 
@@ -493,3 +495,20 @@ class TestRealSSHBackend:
         assert _run(f"wc -c < {shlex.quote(path)}")["output"].strip() == str(len(content.encode()))
         read = json.loads(read_file_tool(path, task_id="ssh_test"))
         assert "beta: ünïcödé ✓" in read["content"], read
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(not shutil.which("ssh"), reason="needs an OpenSSH client")
+def test_connect_timeout_follows_the_users_ssh_config(tmp_path, monkeypatch):
+    """``-o ConnectTimeout`` beats ssh_config, so ours must not replace the user's. Without one every host
+    keeps the caller's default, behind a jump host too: a dead server there must fail as fast."""
+    config, shim = tmp_path / "ssh_config", tmp_path / "bin" / "ssh"
+    config.write_text("Host slow\n  ConnectTimeout 75\n  ProxyJump hop\nHost behind\n  ProxyJump hop\n", encoding="utf-8")
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\nexec {shutil.which("ssh")} -F {config} "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
+
+    assert ssh_connect_timeout(["u@slow"], default=10) == ([], 75)
+    assert ssh_connect_timeout(["u@behind"], default=10) == (["-o", "ConnectTimeout=10"], 10)
+    assert ssh_connect_timeout(["u@plain"], default=10) == (["-o", "ConnectTimeout=10"], 10)

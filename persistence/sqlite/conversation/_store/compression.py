@@ -522,22 +522,14 @@ def _publish_compression_child_on_conn(
         _unarchive_auto_archived_lineage(conn, child_session_id)
 
 
-def _write_sql_logged(holder: StoreHolder, op: str, session_id: str, sql: str, params) -> None:
-    """``_write_sql`` that logs (never raises) on ``sqlite3.Error``."""
-    try:
-        holder._write_sql(sql, params)
-    except sqlite3.Error as exc:
-        logger.warning("%s(%s) failed: %s", op, session_id, exc)
-
-
 def record_compression_failure_cooldown(
     holder: StoreHolder, session_id: str, cooldown_until: float, error: Optional[str] = None) -> None:
     """Persist the active compression-failure cooldown. Merge-max with any longer live deadline so a
-    later shorter write can't reopen the thrash window; error always takes the latest diagnostic."""
+    later shorter write can't reopen the thrash window; error always takes the latest diagnostic.
+    A store failure raises: the compressor keeps a local cooldown only when it learns the row was not written."""
     if not session_id:
         return
-    _write_sql_logged(holder,
-        "record_compression_failure_cooldown", session_id,
+    holder._write_sql(
         # Merge-max with any longer live deadline so a later shorter write cannot reopen the thrash
         # window (#96775). The error column always takes the latest diagnostic.
         "UPDATE sessions SET compression_failure_cooldown_until = CASE "
@@ -563,8 +555,8 @@ def get_compression_failure_cooldown_row(holder: StoreHolder, session_id: str) -
 
 
 def restore_compression_failure_cooldown_row(holder: StoreHolder, session_id: str, snapshot: dict[str, Any]) -> None:
-    """Restore and verify an exact cooldown-row snapshot. Unlike record/clear this
-    rollback API propagates write and verification failures: cancellation must not be
+    """Restore and verify an exact cooldown-row snapshot. Like record/clear this
+    rollback API propagates write failures, and verification failures too: cancellation must not be
     reported mutation-free when compensation failed. The tolerated exception is a
     session row that vanished mid-attempt — before or after the compensating write —
     since its cooldown died with it and there is nothing left to restore (#106271)."""
@@ -593,11 +585,10 @@ def restore_compression_failure_cooldown_row(holder: StoreHolder, session_id: st
 
 
 def clear_compression_failure_cooldown(holder: StoreHolder, session_id: str) -> None:
-    """Clear any persisted compression-failure cooldown for a session."""
+    """Clear any persisted compression-failure cooldown for a session. A store failure raises."""
     if not session_id:
         return
-    _write_sql_logged(holder,
-        "clear_compression_failure_cooldown", session_id,
+    holder._write_sql(
         "UPDATE sessions SET compression_failure_cooldown_until = NULL, "
         "compression_failure_error = NULL WHERE id = ?", (session_id,))
 

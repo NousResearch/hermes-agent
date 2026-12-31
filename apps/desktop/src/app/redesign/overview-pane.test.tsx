@@ -247,7 +247,7 @@ describe('OverviewPane', () => {
     fireEvent.click(toggle)
 
     await waitFor(() =>
-      expect(api.pauseCronJob).toHaveBeenCalledWith('brief', { connectionId: null, profile: 'default' })
+      expect(api.pauseCronJob).toHaveBeenCalledWith('brief', { connectionId: null, listed: true, profile: 'default' })
     )
     await waitFor(() => expect(screen.queryByRole('switch', { name: 'Disable Morning brief' })).toBeNull())
   })

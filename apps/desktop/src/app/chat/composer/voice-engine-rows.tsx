@@ -1,3 +1,4 @@
+import { engineKeySettings } from '@/app/settings/provider-settings-route'
 import {
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -7,7 +8,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { engineKeyRoute, isLiveEngineMode, LIVE_ENGINE_MODES, LIVE_ENGINE_SIGN_IN, type VoiceChatMode } from '@/lib/voice-live'
+import { isLiveEngineMode, LIVE_ENGINE_MODES, LIVE_ENGINE_SIGN_IN, type VoiceChatMode } from '@/lib/voice-live'
 import { ENGINE_COPY, engineShortName } from '@/lib/voice-live-copy'
 import { notifyError } from '@/store/notifications'
 import { requestRoute } from '@/store/recovery-requests'
@@ -94,7 +95,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           key={mode}
           onSelect={() => {
             triggerHaptic('open')
-            requestRoute(engineKeyRoute(mode))
+            requestRoute(engineKeySettings(mode, owner))
           }}
         >
           {ENGINE_COPY[mode](c).needsKey}

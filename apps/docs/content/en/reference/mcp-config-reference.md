@@ -398,8 +398,12 @@ an actionable error rather than silently falling back to a different flow.
 Device login requests the device and refresh grants during dynamic registration, or uses
 your configured `oauth.client_id`, `oauth.client_secret`, and `oauth.token_endpoint_auth_method`.
 The registered client must permit device authorization. The browser CIMD document is not used.
-`oauth.scope` is sent on the device authorization request; `oauth.user_agent` also applies
-to token polling. Tokens, registration, and issuer metadata stay in the active agent's
+`oauth.scope` is sent on the device authorization request exactly as you wrote it. If you leave it
+unset and the authorization server lists `offline_access` in `scopes_supported` (and does not exclude
+the `refresh_token` grant), Hermes asks for `offline_access` plus the scope in the server's 401
+challenge, else the scopes the resource advertises, so the sign-in keeps working after the first access
+token expires. If the server refuses that, the request is sent once more without a scope. With your own
+`oauth.scope`, add `offline_access` to it on such a server. `oauth.user_agent` also applies to token polling. Tokens, registration, and issuer metadata stay in the active agent's
 MCP token store and the existing runtime refresh path reuses them after a restart.
 Failed device grants do not replace previously saved credentials.
 
@@ -450,9 +454,11 @@ mcp_servers:
 
 `client_metadata_url` must be an HTTPS URL with a path (no bare origin, no fragment, no userinfo, no `.`/`..` segments) that returns `200` and `Content-Type: application/json` with **no redirect** — authorization servers are forbidden from following redirects when fetching it. Hermes still pins its callback to the same `27890`–`27894` range, so a self-hosted document must declare all ten loopback URIs (`http://127.0.0.1:<port>/callback` and `http://localhost:<port>/callback` for each port), and its `client_id` must be its own URL.
 
-`user_agent` replaces the default `User-Agent` on **token-endpoint requests only** (authorization-code exchange, refresh and the device-flow token poll). Without it Hermes sends `Hermes-Agent/<version>` — never a header-less request, which WAF-fronted authorization servers answer with `403`. It never applies to MCP traffic, and no other token-request headers are configurable. Empty or null values are ignored. A failed exchange reports the status plus a short, redacted excerpt of the error body (a WAF's "Request blocked" page vs the issuer's `invalid_grant`), so the cause is visible without packet captures. `hermes mcp login` clears the stale grant and client registration before re-authorizing but keeps the cached authorization-server metadata, so the announced authorize URL stays the discovered one even when the metadata document cannot be re-fetched.
+`user_agent` replaces the default `User-Agent` on **token-endpoint requests only** (authorization-code exchange, refresh and the device-flow token poll). Without it Hermes sends `Hermes-Agent/<version>` — never a header-less request, which WAF-fronted authorization servers answer with `403`. It never applies to MCP traffic, and no other OAuth-only headers are configurable (the server's `headers` reach OAuth requests on its own origin, see below). Empty or null values are ignored. A failed exchange reports the status plus a short, redacted excerpt of the error body (a WAF's "Request blocked" page vs the issuer's `invalid_grant`), so the cause is visible without packet captures. `hermes mcp login` clears the stale grant and client registration before re-authorizing but keeps the cached authorization-server metadata, so the announced authorize URL stays the discovered one even when the metadata document cannot be re-fetched.
 
 OAuth discovery and dynamic-client-registration requests (the `/.well-known/...` metadata documents and the `registration_endpoint` POST) always carry `User-Agent: Hermes-Agent/<version>`. The MCP SDK builds those requests without any client default headers, and WAF-fronted authorization servers answer a header-less request with `403` — the metadata document then looks unreadable, registration falls back to a guessed `/register` on the MCP host, and the login fails with `Registration failed: 404`. When every metadata fetch does fail, the error now leads with those statuses (`Could not read authorization-server metadata (403 from https://…/.well-known/oauth-authorization-server; …)`) before the registration fallback's own error.
+
+A server's configured `headers` also go on every OAuth request to the **MCP server's own origin** (same scheme, host and port as its `url`): metadata discovery, client registration, the token exchange and refresh, and the device flow. This lets `hermes mcp login` reach a server behind an auth proxy that turns away requests without its headers, such as Cloudflare Access service tokens (`CF-Access-Client-Id` / `CF-Access-Client-Secret`) or an API-gateway key. Without them, each OAuth request got the proxy's `302` to its login page. They are never sent to an authorization server on another origin, and OAuth requests do not follow a redirect that leaves the origin. A `User-Agent` in `headers` replaces Hermes' default there; `oauth.user_agent` still wins on token requests. `Accept`, `Authorization`, `Content-Type`, `Host`, `Mcp-Session-Id` and `Mcp-Protocol-Version` are never copied.
 
 ## Add to Hermes link
 

@@ -44,6 +44,8 @@ from typing import Any, Callable
 from gateway import room_windows
 from hermes_constants import hermes_home_key
 from home_retirement import on_retire
+from tools.context import window_request_stopped
+from tui_gateway.server_requests import NOT_SHOWN_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +68,11 @@ _PREVIEW_ACTION_BRIDGE_UNAVAILABLE = json.dumps({
               "separately from this backend, so an app build older than the tool has nothing "
               "listening. Update the Hermes Desktop app, open a page with desktop_preview, and try "
               "again in this session after a short cooldown.")})
+
+# Every window said that it does not show the chat: the app is there, and not too old.
+_NOT_SHOWN_ANSWER = json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})
+_PAGE_EVENTS = frozenset({"preview.open", "preview.close"})
+_CLAIM_TIMEOUT_S = 5
 
 # main: tui_gateway/theme_bridge.py and tui_gateway/server.py's tour ladder.
 _THEME_TIMEOUT_S = 15
@@ -289,22 +296,49 @@ def _setup_beat(turn, agent, payload):
 
 def _ask(turn, agent, method, params, timeout):
     """One ``ValueResult`` server request to the session's attached viewers; "" when none answered."""
-    from gateway.session_server_requests import ask_viewer
+    return _ask_window(turn, agent, method, params, timeout)[0]
+
+
+def _ask_window(turn, agent, method, params, timeout) -> tuple[str, bool]:
+    """:func:`_ask`, and whether it stayed unanswered because no window shows the chat."""
+    from gateway.session_server_requests import ask_window
     authority, session_id, _generation = turn._approval_owner
     live = authority.sessions.get(session_id)
     if live is None:
-        return ""
+        return "", False
     # Automatic window requests (reads, a preview click, the tour) are not handed to a reconnecting
     # viewer again: a second delivery would repeat the action.
-    value = ask_viewer(live.event_stream, session_id, method, dict(params), timeout=timeout, replay=False,
-                       cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return ask_window(live.event_stream, session_id, method, dict(params), timeout=timeout,
+                      cancelled=lambda: window_request_stopped(agent))
+
+
+def _publish_page(turn, agent, event, payload):
+    """A preview open or close, which only a window showing the chat carries out. It is asked first (a claim
+    changes nothing), so the agent is not told of a page that nobody opened, nor that a page closed which
+    asked to stay. An app too old to say gets the plain event, as before."""
+    if event in _PAGE_EVENTS:
+        from gateway.session_controls import _profile_label
+        chat = {"room_id": "", "profile": _profile_label(turn._approval_owner[0].profile_id)}
+        claimed, not_shown = _ask_window(turn, agent, "preview.tab", {**chat, "action": "claim"}, _CLAIM_TIMEOUT_S)
+        if not_shown:
+            raise RuntimeError(NOT_SHOWN_MESSAGE)
+        if claimed == "reports" and event == "preview.close":
+            closed = json.loads(_ask(turn, agent, "preview.tab", {**payload, **chat, "action": "close"},
+                                     _PREVIEW_ACTION_TIMEOUT_S) or "null")
+            if closed:
+                if not closed.get("success"):
+                    raise RuntimeError(str(closed.get("error")))
+                return True
+    return turn._publish_execution(event, payload)
 
 
 def _read_block(turn, agent, method, timeout, room=None):
     def read(start=None, count=None):
         params = {k: v for k, v in (("start", start), ("count", count)) if v is not None}
-        return room.read(params, timeout) if room is not None else _ask(turn, agent, method, params, timeout)
+        if room is not None:
+            return room.read(params, timeout)
+        answer, not_shown = _ask_window(turn, agent, method, params, timeout)
+        return _NOT_SHOWN_ANSWER if not_shown else answer
     return read
 
 
@@ -321,11 +355,15 @@ def _preview_action(turn, agent, payload, room=None) -> str:
         if state == "unanswered":
             bridge["retry_at"] = now + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
     timeout = _PREVIEW_ACTION_TIMEOUT_S if state == "answered" else _PREVIEW_ACTION_PROBE_TIMEOUT_S
-    answer = room.act(payload, timeout) if room is not None else _ask(turn, agent, "preview.act", payload, timeout)
+    if room is not None:
+        answer = room.act(payload, timeout)
+    else:
+        answer, not_shown = _ask_window(turn, agent, "preview.act", payload, timeout)
+        answer = _NOT_SHOWN_ANSWER if not_shown else answer
     with _lock:
         if answer:
             bridge["state"] = "answered"
-        elif bridge.get("state") != "answered" and not getattr(agent, "_interrupt_requested", False):
+        elif bridge.get("state") != "answered" and not window_request_stopped(agent):
             bridge["state"] = "unanswered"
             bridge["retry_at"] = time.monotonic() + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
     return answer or _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
@@ -345,7 +383,7 @@ def wire(turn, agent):
         logger.warning("Desktop UI sink install failed", exc_info=True)
     key = str(getattr(turn._ctx, "session_id", "") or owner[1])
     room = room_windows.for_turn(turn, agent)
-    publish = turn._publish_execution if room is None else room.publish
+    publish = room.publish if room else lambda event, payload: _publish_page(turn, agent, event, payload)
     process_key = str(getattr(turn._ctx, "session_key", "") or "")
     with _lock:
         _turns[key] = publish

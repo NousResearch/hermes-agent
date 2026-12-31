@@ -106,6 +106,7 @@ from hermes_cli.backup_restore import (
     _auth_restore_target,
     _before_member_publish,
     _extract_member_atomically,
+    _memory_store_lock,
     _restored_file_metadata,
 )
 from hermes_cli.config import _env_write_lock, atomic_config_replace
@@ -713,7 +714,8 @@ class KeepHostImport:
             if sandbox := sandbox_location(path, rel.parts):
                 remove_sandbox_file(sandbox)
             else:
-                path.unlink()
+                with _memory_store_lock(path):
+                    path.unlink(missing_ok=True)
         for folder in sorted({p.parent for p in stale}, key=lambda p: len(p.parts), reverse=True):
             while folder not in homes and folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()

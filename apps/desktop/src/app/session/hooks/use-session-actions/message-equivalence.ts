@@ -37,6 +37,7 @@ const COMPARED_FIELDS = [
   'asyncResult',
   'asyncResultKind',
   'legacyProcessNotice',
+  'processNotice',
   'pluginCard',
   'id',
   'role',
@@ -117,7 +118,7 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
   }
 
   if (aPart.type === 'text' || aPart.type === 'reasoning') {
-    if (aPart.sourceRowId !== bPart.sourceRowId) {
+    if (aPart.sourceRowId !== bPart.sourceRowId || aPart.sourceMessageUid !== bPart.sourceMessageUid) {
       return false
     }
 

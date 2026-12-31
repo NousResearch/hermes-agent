@@ -128,29 +128,28 @@ async def test_transport_descriptor_map_resets_on_redial(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "frame", [{"type": "descriptor", "descriptor": []}, {"type": "descriptor"}]
+    "frame",
+    [
+        {"type": "descriptor", "descriptor": []},
+        {"type": "descriptor"},
+        {"type": "descriptor", "descriptor": {}},
+        {"type": "descriptor", "descriptor": {"platform": ""}},
+    ],
 )
-async def test_malformed_descriptor_frame_resolves_handshake_with_safe_default(frame):
-    """A descriptor frame whose payload is not an object (or is missing) must not
-    raise out of the transport's read loop, which would end the handshake; it
-    resolves handshake() with the default descriptor advertising no capability."""
+async def test_malformed_descriptor_frame_is_rejected_not_a_finished_handshake(frame):
+    """A descriptor frame whose payload is not an object, or names no platform,
+    is not a usable handshake: it must not resolve handshake() with the blank
+    fallback (which pinned platform="" and skipped the re-dial that recovers a
+    transiently broken connector). The frame handler raises, ending this
+    connection's read loop so the reconnect supervisor re-dials and the next
+    descriptor wins."""
     t = _make_transport()
     t._descriptor_ready = asyncio.get_running_loop().create_future()
-    await t._handle_frame(json.dumps(frame))
-    assert t._descriptor_ready.done()
-    descriptor = t._descriptor_ready.result()
-    assert descriptor == CapabilityDescriptor(
-        contract_version=CONTRACT_VERSION,
-        platform="",
-        label="",
-        max_message_length=4096,
-        supports_draft_streaming=False,
-        supports_edit=False,
-        supports_threads=False,
-        markdown_dialect="plain",
-        len_unit="chars",
-    )
-    assert t._descriptor is descriptor
+    with pytest.raises(ValueError, match="malformed"):
+        await t._handle_frame(json.dumps(frame))
+    assert not t._descriptor_ready.done()
+    assert t._descriptor is None
+    assert t._descriptors_by_platform == {}
 
 
 # ───────────────────── adapter per-chat capability surface ─────────────────────

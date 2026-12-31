@@ -1198,12 +1198,26 @@ class WebSocketRelayTransport:
             await handler(self, frame)
 
     async def _on_descriptor(self, frame: dict[str, Any]) -> None:
-        descriptor = CapabilityDescriptor.from_json(json.dumps(frame.get("descriptor", {})))
+        raw_descriptor = frame.get("descriptor")
+        descriptor = CapabilityDescriptor.from_json(json.dumps(raw_descriptor))
+        platform_ok = isinstance(descriptor.platform, str) and bool(descriptor.platform)
+        if not isinstance(raw_descriptor, dict) or not platform_ok:
+            # A malformed descriptor (non-object payload, or an object naming no
+            # platform) is not a usable handshake: the connector answered the
+            # hello with something this gateway cannot understand. Treated as
+            # success it would pin the blank fallback descriptor as the session
+            # default and leave every announced platform un-ready. Instead the
+            # failure ends this connection's read loop and arms the reconnect
+            # supervisor, which re-dials and applies the next descriptor — the
+            # same recovery the corrupt-payload crash used to give.
+            raise ValueError(
+                "relay descriptor is malformed or names no platform: "
+                f"{type(raw_descriptor).__name__}"
+            )
         platform = descriptor.platform
         newly_ready = self._bot_id_for(platform) is not None and platform not in self._descriptors_by_platform
         # One descriptor per hello'd identity, keyed by platform for per-chat caps.
-        if descriptor.platform:
-            self._descriptors_by_platform[descriptor.platform] = descriptor
+        self._descriptors_by_platform[platform] = descriptor
         # The FIRST descriptor of this generation is the session default; later
         # arrivals must NOT overwrite it (else last-writer-wins across platforms).
         if self._descriptor is None:

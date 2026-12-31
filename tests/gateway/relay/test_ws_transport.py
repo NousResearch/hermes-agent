@@ -109,6 +109,162 @@ async def test_handshake_negotiates_descriptor(server):
         await t.disconnect()
 
 
+class _BadThenGoodDescriptorServer:
+    """Connector stub whose first ``bad_dials`` dials answer hello with ``[]``
+    (a malformed descriptor) and whose later dials answer with the real
+    ``DESCRIPTOR``. Counts dials and records outbound sends, and acks
+    going_idle so a wake can be exercised."""
+
+    def __init__(self, bad_dials: set[int]):
+        self._server = None
+        self.url = ""
+        self.dials = 0
+        self.bad_dials = bad_dials
+        self.outbound: list[dict] = []
+
+    async def start(self):
+        self._server = await websockets.serve(self._handle, "127.0.0.1", 0)
+        port = next(iter(self._server.sockets)).getsockname()[1]
+        self.url = f"ws://127.0.0.1:{port}"
+
+    async def stop(self):
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+
+    async def _handle(self, ws):
+        self.dials += 1
+        dial = self.dials
+        try:
+            async for raw in ws:
+                for line in str(raw).split("\n"):
+                    if not line.strip():
+                        continue
+                    frame = json.loads(line)
+                    kind = frame.get("type")
+                    if kind == "hello":
+                        payload = [] if dial in self.bad_dials else DESCRIPTOR
+                        await ws.send(json.dumps({"type": "descriptor", "descriptor": payload}) + "\n")
+                    elif kind == "going_idle":
+                        await ws.send(json.dumps({"type": "going_idle_ack"}) + "\n")
+                    elif kind == "outbound":
+                        self.outbound.append(frame)
+                        await ws.send(json.dumps({
+                            "type": "outbound_result", "requestId": frame["requestId"],
+                            "result": {"success": True, "message_id": "m1"},
+                        }) + "\n")
+        except Exception:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_bad_descriptor_then_good_recovers_by_redial_and_serves_wake():
+    """A connector answering hello with ``[]`` on its first dials and the good
+    descriptor afterwards must recover the way main does: the malformed frame
+    ends the read loop, the reconnect supervisor re-dials, and the good
+    descriptor becomes the session default with the platform ready. A malformed
+    frame must not count as a finished handshake (that pinned platform="" /
+    limit 4096, skipped the re-dial, and failed wake sends). Regression for
+    review of #180266.
+    """
+    srv = _BadThenGoodDescriptorServer(bad_dials={1, 2})
+    await srv.start()
+    t = WebSocketRelayTransport(
+        srv.url, "discord", "appShared", reconnect=True,
+        reconnect_backoff_s=0.05, reconnect_max_backoff_s=0.05,
+    )
+    t._dormant_redial_s = 0.05
+    try:
+        await t.connect()
+        desc = await asyncio.wait_for(t.handshake(), 10)
+        assert srv.dials == 3
+        assert desc.platform == "discord" and desc.max_message_length == 2000
+        assert t.is_platform_ready("discord")
+        assert t.descriptor_for_platform("discord") == desc
+
+        # Wake after go_dormant: the next dial answers with a good descriptor
+        # and the wake send must go out (platform ready, _wake_pending cleared).
+        assert await t.go_dormant()
+        result = await asyncio.wait_for(
+            t.send_outbound({"op": "send", "chat_id": "c1", "content": "wake"}), 10
+        )
+        assert result == {"success": True, "message_id": "m1"}
+        assert len(srv.outbound) == 1
+    finally:
+        await t.disconnect()
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_bad_descriptor_on_wake_dial_recovers_to_the_next_good_one():
+    """The bad descriptor lands on the wake dial (dial 2): the wake send still
+    goes out once the supervisor re-dials and gets dial 3's good descriptor."""
+    srv = _BadThenGoodDescriptorServer(bad_dials={2})
+    await srv.start()
+    t = WebSocketRelayTransport(
+        srv.url, "discord", "appShared", reconnect=True,
+        reconnect_backoff_s=0.05, reconnect_max_backoff_s=0.05,
+    )
+    t._dormant_redial_s = 0.05
+    try:
+        await t.connect()
+        desc = await asyncio.wait_for(t.handshake(), 10)
+        assert desc.platform == "discord"
+        assert await t.go_dormant()
+        result = await asyncio.wait_for(
+            t.send_outbound({"op": "send", "chat_id": "c1", "content": "wake"}), 10
+        )
+        assert result == {"success": True, "message_id": "m1"}
+        assert t.is_platform_ready("discord")
+        assert len(srv.outbound) == 1
+    finally:
+        await t.disconnect()
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_real_adapter_recovers_descriptor_and_serves_replies_after_bad_handshake():
+    """The reviewer's end-to-end probe: a real RelayAdapter + WebSocketRelayTransport
+    whose connector sends one malformed descriptor (``[]``) then good ones. The
+    adapter must end up on the good descriptor (platform ``discord``, limit 2000,
+    platform ready) and both a reply and a post-go_dormant wake reply must be
+    delivered, instead of pinning the blank fallback with platform never ready."""
+    from gateway.config import PlatformConfig
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
+
+    srv = _BadThenGoodDescriptorServer(bad_dials={1})
+    await srv.start()
+    transport = WebSocketRelayTransport(
+        srv.url, "discord", "appShared", reconnect=True,
+        reconnect_backoff_s=0.05, reconnect_max_backoff_s=0.05,
+    )
+    transport._dormant_redial_s = 0.05
+    placeholder = CapabilityDescriptor(
+        contract_version=CONTRACT_VERSION, platform="discord", label="Relay",
+        max_message_length=4096, supports_draft_streaming=False, supports_edit=True,
+        supports_threads=False, markdown_dialect="plain", len_unit="chars",
+    )
+    adapter = RelayAdapter(PlatformConfig(enabled=True), placeholder, transport=transport)
+    try:
+        assert await adapter.connect()
+        assert srv.dials == 2
+        assert adapter.descriptor.platform == "discord"
+        assert adapter.MAX_MESSAGE_LENGTH == 2000
+        assert transport.is_platform_ready("discord")
+
+        first = await asyncio.wait_for(adapter.send("c1", "reply"), 10)
+        assert first.success
+        assert await adapter.go_dormant()
+        second = await asyncio.wait_for(adapter.send("c1", "wake reply"), 10)
+        assert second.success
+        assert len(srv.outbound) == 2
+        assert transport.is_platform_ready("discord")
+    finally:
+        await adapter.disconnect()
+        await srv.stop()
+
+
 # ── Phase 7 Unit 7d-B: terminal 4401 (opt-out revocation) ────────────────────
 
 

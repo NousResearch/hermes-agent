@@ -22,7 +22,10 @@ DEFAULT_MAX_MESSAGE_LENGTH = 4096
 
 # Fallback values for the required fields (the ones with no dataclass default):
 # a payload that is corrupt, not a JSON object, or omits them still yields a
-# descriptor. The fallback names no platform and advertises no optional capability.
+# descriptor. The fallback names no platform and advertises no optional
+# capability; the relay transport refuses a descriptor with no platform, so a
+# malformed handshake fails over to a re-dial rather than becoming the session
+# default (gateway/relay/ws_transport.py::_on_descriptor).
 _REQUIRED_FIELD_DEFAULTS = {
     "contract_version": CONTRACT_VERSION,
     "platform": "",
@@ -90,11 +93,13 @@ class CapabilityDescriptor:
         """Deserialize a handshake JSON string; unknown keys ignored, missing keys default.
 
         Trust-boundary normalization (malformed input never breaks the handshake):
-        corrupt JSON or a non-object payload falls back to the defaults (a
-        descriptor that advertises no capability); a non-positive/garbage
-        ``max_message_length`` ("no limit", or hostile) maps to the documented
-        4096 default so the adapter can always chunk; ``supported_ops`` becomes a
-        tuple of non-empty strings, or () (legacy fallback) when malformed.
+        corrupt JSON, a non-object payload, or missing required fields fall back
+        to the defaults (a descriptor naming no platform and advertising no
+        capability; the relay transport treats that as a failed handshake and
+        re-dials); a non-positive/garbage ``max_message_length`` ("no limit", or
+        hostile) maps to the documented 4096 default so the adapter can always
+        chunk; ``supported_ops`` becomes a tuple of non-empty strings, or ()
+        (legacy fallback) when malformed.
         """
         try:
             raw = json.loads(data)

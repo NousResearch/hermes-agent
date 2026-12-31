@@ -278,6 +278,16 @@ def test_a_planted_case_fails_the_diff_only_when_its_rule_blocks(repo, path, sou
     assert code == int(blocks or any(f["rule"] == "BLE001" for f in added))
 
 
+def test_prose_about_a_suppression_is_not_one(repo):
+    prose = ("# Import it instead of adding # noqa here.\n"
+             "# mypy wanted # type: ignore\n"
+             "X = 1  # better than # type: ignore on every use\n")
+    (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
+    assert _report(repo, "--base", "HEAD") == (0, [])
+    (repo / "pkg/b.py").write_text(prose + "Y = 1  # why # noqa\nZ = 1  # type: ignore # why\n", encoding="utf-8")
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 4), ("PGH003", 5)]
+
+
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
     waive = "# health: allow {} -- why"
     live = _SWALLOW.replace("Exception:", "Exception:  " + waive.format("BLE001, S110"))
@@ -291,7 +301,8 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
         "pkg/base_dependent.py": f"X = 1  {waive.format('HX002')}\n",
         "pkg/several.py": f"X = 1  {waive.format('BLE001, S110')}\n",
         **{f"pkg/directive_{i}.py": f"X = 1  # health: allow BLE001 -- {why}\n"
-           for i, why in enumerate(("noqa", "type: ignore", "see # noqa", "pragma: no cover", "/// script"))},
+           for i, why in enumerate(("noqa", "type: ignore", "see # noqa", "pragma: no cover", "/// script",
+                                     "not `health: allow F821 -- x` here"))},
     })
     _, standing = _report(repo)
     assert [(f["file"], f["rule"]) for f in standing if f["remediation"] == "mechanical"] == [("pkg/stale.py", "HX026")]

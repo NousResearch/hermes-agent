@@ -20,8 +20,8 @@ def waived_rules(comment: str) -> tuple[list[str], str]:
 
 
 # What may not be left behind when a directive is dropped: another directive (`noqa`, `type: ignore`,
-# `/// script`). Prose starts with a word or a quote.
-_DIRECTIVE = re.compile(r"""#|noqa|coding[:=]|^[\w-]+:|^[^\w`'"(]""", re.IGNORECASE)
+# `/// script`, a quoted `health: allow`). Prose starts with a word or a quote.
+_DIRECTIVE = re.compile(r"""#|noqa|coding[:=]|:\s*(?:allow|ignore|disable|skip)\b|^[\w-]+:|^[^\w`'"(]""", re.IGNORECASE)
 
 
 def without_waiver(comment: str) -> str | None:

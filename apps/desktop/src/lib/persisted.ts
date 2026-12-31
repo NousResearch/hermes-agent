@@ -71,6 +71,15 @@ function decodeOr<T>(raw: null | string, fallback: T, codec: Codec<T>): T {
   }
 }
 
+// The atoms taking over a stored value right now.
+const adoptingAtoms = new Set<unknown>()
+
+/** Whether `$value` is changing because another window, or the machine's shared preferences, stored a
+ *  new value: nobody answered in this window. True only while its listeners run. */
+export function isAdoptingStored($value: unknown): boolean {
+  return adoptingAtoms.has($value)
+}
+
 /** `follow`: track what another window stores under the key. Shared preferences always do; a key that
  *  stays in this browser opts in when every open window must show the same value. */
 export function persistentAtom<T>(
@@ -94,10 +103,8 @@ export function persistentAtom<T>(
   // A value adopted from storage (another window, or the machine's shared
   // preferences store) is already persisted; writing it back would turn a
   // peer's "back to default" removal into a stored fallback.
-  let adopting = false
-
   $value.subscribe(value => {
-    if (creationEmission || adopting) {
+    if (creationEmission || isAdoptingStored($value)) {
       creationEmission = false
 
       return
@@ -113,14 +120,14 @@ export function persistentAtom<T>(
         return
       }
 
-      adopting = true
+      adoptingAtoms.add($value)
 
       try {
         // The stored value, not the event's: events from other windows queue,
         // and an older one must not undo a newer edit made here meanwhile.
         $value.set(decodeOr(readKey(key), fallback, codec))
       } finally {
-        adopting = false
+        adoptingAtoms.delete($value)
       }
     })
   }

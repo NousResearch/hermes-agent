@@ -1,14 +1,19 @@
+import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
+
+export type LocalSetupKind = 'none' | 'installed' | 'bundled'
+
 interface FirstRunSetupBackend {
   activeRoot?: string
   kind?: string
   platform?: string
   /** What the local setup card represents: 'none' = installer offer, the rest = use existing. */
-  local?: 'none' | 'installed' | 'bundled'
+  local?: LocalSetupKind
 }
 
 interface FirstRunSetupGateOptions {
   hideChoice?: () => void
   log?: (message: string) => void
+  onChosen?: () => void
   onStuck?: (backend: FirstRunSetupBackend, stuckAfterMs: number) => void
   promptChoice?: (backend: FirstRunSetupBackend) => void
   stuckAfterMs?: number
@@ -16,14 +21,20 @@ interface FirstRunSetupGateOptions {
 
 export type FirstRunSetupDecision = 'continue-local' | 'remote-applied' | 'reset'
 
+/** Setup starts in the main window, but a second Light window can be showing it too. */
+export const reachesEveryWindow = (eventType: string): boolean =>
+  eventType === 'dismissed' || (eventType === 'setup-choice' && isLightVariant())
+
 export function createFirstRunSetupGate({
   hideChoice,
   log,
+  onChosen,
   onStuck,
   promptChoice,
   stuckAfterMs = 120000
 }: FirstRunSetupGateOptions = {}) {
   let localBootstrapConfirmed = false
+  let localGatewayWasReady = false
 
   let waiter: {
     promise: Promise<FirstRunSetupDecision>
@@ -59,20 +70,31 @@ export function createFirstRunSetupGate({
     }
   }
 
-  const shouldGate = (backend?: FirstRunSetupBackend | null) =>
-    Boolean(backend && backend.kind === 'bootstrap-needed' && !localBootstrapConfirmed)
+  // A failed probe during reconnect does not undo a successful local boot. Every
+  // installer entry (primary, secondary profiles, gateway restarts) asks this first:
+  // never wait for setup or reuse consent from an earlier first-run install.
+  const refuseReinstallAfterReady = (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
+    if (backend?.kind === 'bootstrap-needed' && localGatewayWasReady && !repairRequested) {
+      throw new Error('Could not verify the existing local Hermes installation. Retry the gateway connection.')
+    }
+  }
 
-  const wait = async (backend?: FirstRunSetupBackend | null) => {
-    if (!shouldGate(backend)) {
-      return 'continue-local' as const
+  const wait = async (backend?: FirstRunSetupBackend | null, repairRequested = false) => {
+    if (!isLightVariant()) {
+      refuseReinstallAfterReady(backend, repairRequested)
+
+      if (backend?.kind !== 'bootstrap-needed' || localBootstrapConfirmed) {
+        return 'continue-local' as const
+      }
     }
 
     if (waiter) {
       return waiter.promise
     }
 
-    promptChoice?.(backend)
-    armStuckTimer(backend)
+    const choice = backend ?? {}
+    promptChoice?.(choice)
+    armStuckTimer(choice)
 
     let resolveWaiter: (decision: FirstRunSetupDecision) => void = () => {}
 
@@ -96,10 +118,15 @@ export function createFirstRunSetupGate({
     waiter = null
     activeWaiter.resolve(decision)
 
+    if (decision !== 'reset') {
+      onChosen?.()
+    }
+
     return true
   }
 
   const continueLocal = () => {
+    assertLocalBackendAllowed()
     localBootstrapConfirmed = true
     settleWaiter('continue-local')
   }
@@ -135,14 +162,22 @@ export function createFirstRunSetupGate({
   const isLocalBootstrapConfirmed = () => localBootstrapConfirmed
   const hasWaiter = () => Boolean(waiter)
 
+  const markLocalGatewayReady = () => {
+    localGatewayWasReady = true
+  }
+
+  const wasLocalGatewayReady = () => localGatewayWasReady
+
   return {
     abandonForRemoteApply,
     continueLocal,
     hasWaiter,
     isLocalBootstrapConfirmed,
+    markLocalGatewayReady,
+    refuseReinstallAfterReady,
     resetForRepair,
     resetForRetry,
-    shouldGate,
-    wait
+    wait,
+    wasLocalGatewayReady
   }
 }

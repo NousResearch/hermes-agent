@@ -2,8 +2,9 @@
 
 Each entry translates the unified inputs (prompt + aspect_ratio) into the model's native
 payload. ``size_style``: ``"image_size_preset"`` (FAL preset enum), ``"aspect_ratio"`` (ratio
-enum), ``"gpt_literal"`` (literal "WxH"). ``supports`` / ``edit_supports`` are whitelists —
-other keys are stripped so models never receive rejected parameters. ``upscale`` is False
+enum). ``supports`` / ``edit_supports`` are whitelists —
+other keys are stripped so models never receive rejected parameters. ``pinned`` keys are applied
+after caller overrides, so no caller can change them (cost-bearing knobs). ``upscale`` is False
 everywhere: Clarity redraws content (creativity 0.35) and degraded text/CJK/faces when
 default-on, so upscaling is strictly per-call opt-in. Pricing strings may drift.
 """
@@ -17,17 +18,20 @@ _DEFAULT_SIZES = {"image_size_preset": _PRESET_SIZES, "aspect_ratio": _ASPECT_SI
 
 def _model(
     display: str, speed: str, strengths: str, price: str, *, style: str = "image_size_preset",
-    sizes: Optional[Dict[str, Any]] = None, defaults: Dict[str, Any], supports: set,
+    sizes: Optional[dict[str, Any]] = None, defaults: dict[str, Any], supports: set,
     edit_endpoint: Optional[str] = None, edit_supports: Optional[set] = None,
     max_reference_images: Optional[int] = None, edit_image_param: Optional[str] = None,
-) -> Dict[str, Any]:
+    pinned: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """Build one catalog entry; edit keys are present only for edit-capable models. ``edit_image_param``
     names the source-image key when the edit endpoint takes a singular ``image_url`` instead of ``image_urls``."""
-    entry: Dict[str, Any] = {
+    entry: dict[str, Any] = {
         "display": display, "speed": speed, "strengths": strengths, "price": price,
         "size_style": style, "sizes": sizes if sizes is not None else _DEFAULT_SIZES[style],
         "defaults": defaults, "supports": supports, "upscale": False,
     }
+    if pinned:
+        entry["pinned"] = pinned
     if edit_endpoint:
         entry["edit_endpoint"] = edit_endpoint
         entry["edit_supports"] = edit_supports
@@ -37,7 +41,7 @@ def _model(
     return entry
 
 
-FAL_MODELS: Dict[str, Dict[str, Any]] = {
+FAL_MODELS: dict[str, dict[str, Any]] = {
     "fal-ai/flux-2/klein/9b": _model(
         "FLUX 2 Klein 9B", "<1s", "Fast, crisp text", "$0.006/MP",
         defaults={
@@ -119,29 +123,10 @@ FAL_MODELS: Dict[str, Dict[str, Any]] = {
         },
         max_reference_images=14,
     ),
-    "fal-ai/gpt-image-1.5": _model(
-        "GPT Image 1.5", "~15s", "Prompt adherence", "$0.034/image",
-        style="gpt_literal", sizes={
-            "landscape": "1536x1024", "square": "1024x1024", "portrait": "1024x1536",
-        },
-        # quality pinned to medium (also for gpt-image-2) so portal billing stays
-        # predictable: low is too rough, high is 3-6x the per-image cost.
-        defaults={"quality": "medium", "num_images": 1, "output_format": "png"},
-        supports={
-            "prompt", "image_size", "quality", "num_images", "output_format", "background", "sync_mode",
-        },
-        edit_endpoint="fal-ai/gpt-image-1.5/edit",
-        edit_supports={
-            "prompt", "image_urls", "image_size", "quality", "num_images", "output_format", "sync_mode",
-        },
-        max_reference_images=16,
-    ),
-    # GPT Image 2 uses FAL's preset enum (unlike 1.5's literal dims) mapped to the
-    # 4:3 variants: the 16:9 presets (1024x576) fall below its 655,360 min-pixel
-    # requirement. openai_api_key (BYOK) is deliberately not in `supports` — all
-    # users go through the shared FAL billing path. Its edit endpoint lives under
-    # the OpenAI namespace (NOT fal-ai/) and auto-infers size, so no image_size.
-    "fal-ai/gpt-image-2": _model(
+    # The 16:9 preset falls below GPT Image 2's 655,360 pixel minimum. Pin quality to
+    # medium for predictable billing and keep openai_api_key out of FAL requests.
+    # Edits infer size from the input, so edit_supports excludes image_size.
+    "openai/gpt-image-2": _model(
         "GPT Image 2", "~20s", "SOTA text rendering + CJK, world-aware photorealism", "$0.04–0.06/image",
         style="image_size_preset", sizes={
             "landscape": "landscape_4_3", "square": "square_hd", "portrait": "portrait_4_3",
@@ -179,6 +164,31 @@ FAL_MODELS: Dict[str, Dict[str, Any]] = {
         for variant, speed, strengths in (
             ("flare", "Fast", "Everyday creation, natural lighting and textures"),
             ("sunburst", "Slower", "Precision editing, subject and composition consistency"),
+        )
+    },
+    # Images 2.6 (Nov 4): same token pricing and size/quality keys as 2.5, plus GIF/SVG output and reasoning_effort
+    # knobs the tool surface doesn't expose (formats stay raster). Its edit schema declares no input_fidelity.
+    **{
+        f"openai/gpt-image-2.6/{variant}/text-to-image": _model(
+            f"GPT Image 2.6 {variant.title()}", speed, strengths, "Token-based pricing",
+            sizes={
+                "landscape": "landscape_4_3", "square": "square_hd", "portrait": "portrait_4_3",
+            },
+            defaults={"quality": "medium", "num_images": 1, "output_format": "png"},
+            supports={
+                "prompt", "image_size", "quality", "num_images", "output_format", "background",
+                "output_compression", "sync_mode",
+            },
+            edit_endpoint=f"openai/gpt-image-2.6/{variant}/edit",
+            edit_supports={
+                "prompt", "image_urls", "image_size", "quality", "num_images", "output_format",
+                "background", "output_compression", "sync_mode", "mask_url",
+            },
+            max_reference_images=16,
+        )
+        for variant, speed, strengths in (
+            ("flare", "Fast", "Latest OpenAI image model, everyday creation and editing"),
+            ("sunburst", "Slower", "Latest OpenAI image model, precision editing and consistency"),
         )
     },
     "fal-ai/ideogram/v3": _model(
@@ -325,6 +335,25 @@ FAL_MODELS: Dict[str, Dict[str, Any]] = {
         },
         max_reference_images=4,
     ),
+    # Token-billed on FAL (input, thinking and output-image tokens), so the price is an
+    # estimate. Resolution and thinking drive the cost, and limit_generations=False lets one
+    # request return (and bill) more images than num_images, so all three are pinned.
+    "google/nano-banana-3": _model(
+        "Nano Banana 3", "~20s", "Gemini's newest image model, precise multi-image edits, 1K output", "~$0.05/image (1K)",
+        style="aspect_ratio",
+        defaults={"num_images": 1, "output_format": "png", "safety_tolerance": "4"},
+        pinned={"resolution": "1K", "thinking_level": "medium", "limit_generations": True},
+        supports={
+            "prompt", "aspect_ratio", "num_images", "output_format", "safety_tolerance", "seed", "sync_mode",
+            "system_prompt", "resolution", "thinking_level", "limit_generations", "background",
+        },
+        edit_endpoint="google/nano-banana-3/edit",
+        edit_supports={
+            "prompt", "image_urls", "aspect_ratio", "num_images", "output_format", "safety_tolerance", "seed",
+            "sync_mode", "system_prompt", "resolution", "thinking_level", "limit_generations", "background",
+        },
+        max_reference_images=14,
+    ),
     "fal-ai/recraft/v4.1/text-to-image": _model(
         "Recraft V4.1", "~8s", "Design-first raster, brand systems, editorial", "$0.035/image",
         defaults={"enable_safety_checker": False},
@@ -378,6 +407,31 @@ FAL_MODELS: Dict[str, Dict[str, Any]] = {
         max_reference_images=10,
     ),
 }
+
+
+# GPT Image 1.5 was retired and GPT Image 2 moved namespaces on FAL. Resolve both
+# directly to the live catalog entry, never through another retired id.
+RETIRED_FAL_MODELS = {
+    "fal-ai/gpt-image-1.5": "openai/gpt-image-2",
+    "fal-ai/gpt-image-2": "openai/gpt-image-2",
+}
+
+
+def current_model_id(model_id: Optional[str]) -> Optional[str]:
+    """Normalize a FAL selection before catalog lookup, including legacy saved ids."""
+    if not isinstance(model_id, str):
+        return None
+    model_id = model_id.strip()
+    return RETIRED_FAL_MODELS.get(model_id, model_id)
+
+
+def picker_model_id(model_id: Optional[str], provider: Optional[str], catalog: dict) -> Optional[str]:
+    """Keep the saved selection on its own provider when the picker reopens."""
+    if provider in (None, "", "fal", "nous"):
+        return current_model_id(model_id)
+    if isinstance(model_id, str) and model_id not in catalog:
+        return next((mid for mid, row in catalog.items() if row.get("replaces") == model_id.strip()), model_id)
+    return model_id
 
 
 # Fastest reasonable option; cheap and sub-1s.

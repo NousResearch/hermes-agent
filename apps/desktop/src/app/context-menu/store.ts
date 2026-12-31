@@ -41,6 +41,14 @@ export interface GuestMenuHandle {
   copyImage: () => void
   editCommand: (command: 'copy' | 'cut' | 'paste' | 'selectAll') => void
   inspectElement: () => void
+  /** The page as a whole. A step or a save that is not possible now is left out. */
+  page?: {
+    back?: () => void
+    forward?: () => void
+    print: () => void
+    reload: () => void
+    save?: () => void
+  }
   replaceMisspelling: (word: string) => void
 }
 

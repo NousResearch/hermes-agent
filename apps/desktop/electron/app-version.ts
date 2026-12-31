@@ -38,14 +38,53 @@ export function packagedReleaseChannel(stamp: Readonly<InstallStamp> | null): st
   return isCanaryTag(stamp.tag) ? 'canary' : 'stable'
 }
 
-/** The backend may live on another machine and run a different release. */
+/** Values that mean "no version known" rather than a real release: the empty
+ *  backend reply, the backend's own unknown marker, and the 0.0.0 placeholder
+ *  both package.json files carry on main (real releases are date-based, and
+ *  channel builds override the version at pack time). Repeating any of these
+ *  in About is how the panel ends up reporting Version 0.0.0 (#124581). */
+const PLACEHOLDER_VERSIONS = new Set(['', '0.0.0', 'v0.0.0', 'unknown'])
+
+function firstRealVersion(candidates: Array<string | null | undefined>): string {
+  for (const candidate of candidates) {
+    if (candidate && !PLACEHOLDER_VERSIONS.has(candidate)) {
+      return candidate
+    }
+  }
+
+  return ''
+}
+
+/** Map version info to the native About panel string. Unlike the renderer —
+ *  which renders '' as its localized "unavailable" copy — an empty
+ *  applicationVersion falls back to the bundle version (the 0.0.0 placeholder
+ *  on local builds), so unknown must become an explicit label. Commit
+ *  spelling matches the backend's untagged-checkout display_version
+ *  (`git.<short>[.dirty]`).
+ *  ponytail: English-only fallback; localize if the native panel ever needs it. */
+export function nativeAboutVersion(info: AppVersionInfo): string {
+  const version = firstRealVersion([info.appVersion, info.baseVersion])
+
+  if (version) {
+    return version
+  }
+
+  if (info.commit && !/^0+$/.test(info.commit)) {
+    return `git.${info.commit.slice(0, 7)}${info.dirty ? '.dirty' : ''}`
+  }
+
+  return 'unknown'
+}
+
+/** `clientVersion` is THIS machine's install (the launcher's `--version`), never
+ *  the connected backend's: a remote may run a different release. */
 export function appVersionInfo(
   stamp: Readonly<InstallStamp> | null,
-  runtimeVersion: string,
+  clientVersion: string,
   packageVersion: string
 ): AppVersionInfo {
   if (!stamp) {
-    return { appVersion: runtimeVersion, baseVersion: packageVersion }
+    return { appVersion: firstRealVersion([clientVersion, packageVersion]), baseVersion: packageVersion }
   }
 
   const build = stamp.channelBuild
@@ -54,8 +93,8 @@ export function appVersionInfo(
     appVersion: build
       ? `${build.sourceVersion} (${build.channel} #${build.sequence}, ${build.commit.slice(0, 8)})`
       : stamp.payload === 'bootstrap'
-        ? runtimeVersion
-        : stamp.displayVersion || packageVersion,
+        ? firstRealVersion([clientVersion, stamp.displayVersion, stamp.baseVersion, packageVersion])
+        : firstRealVersion([stamp.displayVersion, stamp.baseVersion, packageVersion, clientVersion]),
     baseVersion: build?.sourceVersion ?? stamp.baseVersion ?? undefined,
     sequence: build?.sequence,
     buildId: build?.buildId,
@@ -68,6 +107,20 @@ export function appVersionInfo(
     updateMechanism: stamp.updateMechanism,
     payload: stamp.payload,
     dirty: stamp.dirty
+  }
+}
+
+/** The `hermes:version` reply: the app labels itself with its own install in every
+ *  topology, and the active connection's runtime rides beside it as `backendVersion`. */
+export function desktopVersionInfo(
+  stamp: Readonly<InstallStamp> | null,
+  versions: { backend: string; client: string },
+  packageVersion: string
+): AppVersionInfo & { backendVersion: string; clientVersion: string } {
+  return {
+    ...appVersionInfo(stamp, versions.client, packageVersion),
+    backendVersion: versions.backend,
+    clientVersion: versions.client
   }
 }
 

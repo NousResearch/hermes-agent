@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useI18n } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { ownerItems } from '@/store/item-index'
+import { keepKey, type KeepList } from '@/store/library-keep'
 
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -102,6 +103,18 @@ export const browseChatsFor = (
   chats: Record<string, IndexedChat>,
   scoped: Record<string, IndexedChat>
 ) => (view === 'all' ? chats : scoped)
+
+/** Everything keeps each chat's own mentions, but never an item Hidden leaves out. */
+export function chatsWithoutHidden(chats: Record<string, IndexedChat>, hidden: KeepList) {
+  const keys = new Set(Object.keys(hidden))
+
+  return Object.fromEntries(
+    Object.entries(chats).map(([key, chat]) => [
+      key,
+      { ...chat, items: chat.items.filter(item => !keys.has(keepKey(chat.connectionId, item))) }
+    ])
+  )
+}
 
 export function browseItems(items: ArtifactRecord[], chats: Record<string, IndexedChat>, filters: Browse) {
   if (filters === initialBrowse) {

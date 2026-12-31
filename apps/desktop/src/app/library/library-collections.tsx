@@ -164,6 +164,8 @@ export function ImageGrid({ chats, items, onOpen }: ImageGridProps) {
 }
 
 export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
+  const keep = useLibraryKeepContext()
+
   return (
     <div className="library-grid">
       {items.map(item => {
@@ -193,7 +195,7 @@ export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
         return (
           <div className="library-card-frame" key={item.id}>
             {item.kind === 'link' ? (
-              <ExternalLink className="library-card" href={item.href} title={item.value}>
+              <ExternalLink className="library-card" href={item.href} onClick={() => keep?.noteOpened(item)} title={item.value}>
                 {card}
               </ExternalLink>
             ) : (

@@ -15,6 +15,8 @@ import {
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { $widthClass } from '../redesign/breakpoints'
+
 import { LibraryPage } from './library-page'
 
 // Radix Select scrolls its highlighted option into view; jsdom has no layout.
@@ -75,6 +77,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $shellChoice.set(null)
+  $widthClass.set('wide')
   clearNotifications()
   window.localStorage.clear()
   _resetItemIndexForTests()
@@ -270,6 +273,55 @@ it('remembers each item stepped through in the preview', async () => {
   fireEvent.keyDown(await screen.findByRole('heading', { name: 'notes.txt' }), { key: 'ArrowRight' })
 
   await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(2))
+})
+
+it('never brings a hidden item back with an All items source filter', async () => {
+  mount()
+  await itemMenu('brief.txt')
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Hide from Library' }))
+  await waitFor(() => expect(file('brief.txt')).toBeNull())
+
+  fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+  fireEvent.click(screen.getByRole('combobox', { name: 'All chats' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Moodboard' }))
+
+  expect(file('notes.txt')).toBeTruthy()
+  expect(file('brief.txt')).toBeNull()
+})
+
+it('remembers a link opened from a grid card', async () => {
+  const guide = chat('Guide', ['https://example.com/guide'])
+  storeIndex({ ...guide, items: guide.items.map(item => ({ ...item, kind: 'link' as const })) })
+  vi.stubGlobal('open', vi.fn())
+  render(
+    <MemoryRouter initialEntries={['/?tab=link']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
+  fireEvent.click(await screen.findByRole('link', { name: /guide/i }))
+
+  await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(1))
+  vi.unstubAllGlobals()
+})
+
+it('remembers a link opened from a compact row menu', async () => {
+  const guide = chat('Guide', ['https://example.com/guide'])
+  storeIndex({ ...guide, items: guide.items.map(item => ({ ...item, kind: 'link' as const })) })
+  $widthClass.set('compact')
+  vi.stubGlobal('open', vi.fn())
+  render(
+    <MemoryRouter initialEntries={['/?tab=link']}>
+      <LibraryPage />
+    </MemoryRouter>
+  )
+
+  fireEvent.keyDown(screen.getByRole('button', { name: /^Actions for/ }), { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Open link' }))
+
+  await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(1))
+  vi.unstubAllGlobals()
 })
 
 it('offers Organize on grid cards too', async () => {

@@ -122,7 +122,6 @@ function ItemMenuItems({ item, view }: { item: ArtifactRecord; view: LibraryKeep
 export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
   const view = useLibraryKeepContext()
   const copy = useLibraryKeepCopy()
-  const nameId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
 
   if (!view) {
@@ -131,9 +130,6 @@ export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
 
   return (
     <span className="library-keep-item">
-      <span hidden id={nameId}>
-        {item.label}
-      </span>
       {view.keyOf(item) in view.keep.favorites && (
         <span className="library-keep-star">
           <PixelIcon name="star-filled" />
@@ -142,7 +138,7 @@ export function KeepItemMenu({ item }: { item: ArtifactRecord }) {
       )}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button aria-describedby={nameId} aria-label={copy.organize} ref={triggerRef} size="icon-xs" variant="ghost">
+          <Button aria-label={copy.organize} ref={triggerRef} size="icon-xs" variant="ghost">
             <PixelIcon name="more-horizontal" />
           </Button>
         </DropdownMenuTrigger>

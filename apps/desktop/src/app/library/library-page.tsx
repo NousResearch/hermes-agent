@@ -40,6 +40,7 @@ import {
   browseItems,
   browseScope,
   bulkBrowse,
+  chatsWithoutHidden,
   initialBrowse,
   LibraryBrowse,
   type LibraryView,
@@ -289,6 +290,20 @@ function LibraryState({
   )
 }
 
+/** Whether the open preview still names an item the view lists or a chat still holds. */
+function previewStillListed(
+  preview: null | string,
+  items: readonly ArtifactRecord[],
+  chats: Record<string, IndexedChat>,
+  keyOf: (item: ArtifactRecord) => string
+) {
+  return (
+    preview === null ||
+    items.some(item => keyOf(item) === preview) ||
+    Object.values(chats).some(chat => chat.items.some(item => keyOf(item) === preview))
+  )
+}
+
 function previewContainer(beside: boolean, label: string) {
   return beside
     ? { 'aria-label': label, className: 'library-pane', role: 'complementary' }
@@ -321,7 +336,8 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // list's rules. Scope each chat to the view's items, including older saved ones it no longer lists.
   const viewChats = useMemo(() => scopedChats(items, chats), [chats, items])
   // Everything keeps every source's own mention; a saved list scopes the chats to its own items.
-  const browseChats = browseChatsFor(keep.view, chats, viewChats)
+  const allChats = useMemo(() => chatsWithoutHidden(chats, keep.keep.hidden), [chats, keep.keep.hidden])
+  const browseChats = browseChatsFor(keep.view, allChats, viewChats)
   // A refresh can drop the agent, machine, or chat a filter named; set it aside then.
   const filters = reconcileBrowse(browseChats, browse)
   const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
@@ -436,25 +452,17 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   // Stepping through the preview remembers each opened item too.
   const stepPreview = useCallback(
-    (id: string) => {
-      const item = [...images, ...rows].find(entry => entry.id === id)
-
-      setPreview(item ? itemKey(item) : id)
-
-      if (item) {
-        noteOpened(item)
-      }
+    (item: ArtifactRecord) => {
+      setPreview(itemKey(item))
+      noteOpened(item)
     },
-    [images, itemKey, noteOpened, rows]
+    [itemKey, noteOpened]
   )
 
   // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
   // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
   // newest mention of a repeated file, while a filtered source lists its own older mention.
-  const stillIndexed =
-    preview === null ||
-    items.some(item => itemKey(item) === preview) ||
-    Object.values(chats).some(chat => chat.items.some(item => itemKey(item) === preview))
+  const stillIndexed = previewStillListed(preview, items, chats, itemKey)
 
   if (!stillIndexed) {
     closePreview()

@@ -502,7 +502,10 @@ function renamedBrowse(browse: SavedBrowse, change: AgentChange): SavedBrowse {
   const chat = browse.chat.split('\u0000')
   const chatRenamed =
     chat.length >= 3 && chat[0] === change.connectionId && normalizeProfileKey(chat[1]) === change.from
-  const profileRenamed = Boolean(browse.profile) && normalizeProfileKey(browse.profile) === change.from
+  const profileRenamed =
+    browse.connection === change.connectionId &&
+    Boolean(browse.profile) &&
+    normalizeProfileKey(browse.profile) === change.from
 
   if (!chatRenamed && !profileRenamed) {
     return browse

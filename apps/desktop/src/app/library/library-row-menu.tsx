@@ -19,6 +19,7 @@ import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { downloadItem, itemOrigin, openFileItem } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
 import { itemHasHistory, openItemHistory } from './library-versions'
+import { useLibraryKeepContext } from './use-library-keep'
 
 interface RowMenuProps {
   item: ArtifactRecord
@@ -64,6 +65,7 @@ export function LibraryRowMenu({ chat, item, onOpenChat }: RowMenuProps) {
   const copy = useLibraryCopy()
   const historyTitle = useI18n().t.preview.versionHistory.title
   const pane = useContext(LinkPaneContext)
+  const keep = useLibraryKeepContext()
   const link = item.kind === 'link'
   const title = useLinkTitle(link ? item.href : null)
   const label = copy.itemActions(link ? title || urlSlugTitleLabel(item.href) : item.label)
@@ -79,7 +81,10 @@ export function LibraryRowMenu({ chat, item, onOpenChat }: RowMenuProps) {
         ? renderActionItem(kit, {
             iconNode: <PixelIcon name="external-link" />,
             label: copy.openLink,
-            onSelect: () => openLink(item.href, { pane })
+            onSelect: () => {
+              keep?.noteOpened(item)
+              openLink(item.href, { pane })
+            }
           })
         : fileItems(kit, copy, item, chat)}
       {/* The location column's History button is hidden below 640, so the menu carries it. */}

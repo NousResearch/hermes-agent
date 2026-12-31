@@ -308,8 +308,15 @@ it('renames a saved search agent and chat filters with the agent', () => {
     ...keep,
     searches: [
       {
-        browse: { ...DEFAULT_SAVED_BROWSE, chat, profile: 'design' },
+        browse: { ...DEFAULT_SAVED_BROWSE, chat, connection: 'studio', profile: 'design' },
         id: 's',
+        query: 'brief',
+        tab: 'file',
+        view: 'all'
+      },
+      {
+        browse: { ...DEFAULT_SAVED_BROWSE, connection: 'local', profile: 'design' },
+        id: 'other',
         query: 'brief',
         tab: 'file',
         view: 'all'
@@ -321,7 +328,14 @@ it('renames a saved search agent and chat filters with the agent', () => {
   expect($libraryKeep.get().studio.searches[0].browse).toEqual({
     ...DEFAULT_SAVED_BROWSE,
     chat: chatKey('studio', 'writer', 'session-1'),
+    connection: 'studio',
     profile: 'writer'
+  })
+  // Another machine's agent of the same name keeps its own filter.
+  expect($libraryKeep.get().studio.searches[1].browse).toEqual({
+    ...DEFAULT_SAVED_BROWSE,
+    connection: 'local',
+    profile: 'design'
   })
 })
 

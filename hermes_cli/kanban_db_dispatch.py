@@ -1860,17 +1860,22 @@ class _DispatchBudget:
 
     def claim(self, conn: sqlite3.Connection, task_id: str, assignee: str, lane: str,
               ttl_seconds: Optional[int], board: Optional[str]) -> Optional[Task]:
-        """The tick budget is a snapshot. Serialize the final recount through claim commit only."""
+        """Take the host lock after the board writer and workspace checks, hold it through commit."""
         claim = _kb.claim_review_task if lane == "review" else _kb.claim_task
-        guard = _kbc._dispatch_admission_lock() if self.host_cap is not None else contextlib.nullcontext(True)
-        with guard as held:
-            if self.host_cap is not None:
-                if not held or (
-                    count_running_tasks(conn) + count_running_tasks_other_boards(board, conn=conn) >= self.host_cap
-                ):
-                    self.slots = 0  # Defer both lanes; don't rescan every board for every queued row.
-                    return None
+        cap = self.host_cap
+        if cap is None:
             return claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee)
+        with contextlib.ExitStack() as locks:
+            def admit() -> bool:
+                # Nonblocking: never wait for another board's admission while holding our writer.
+                if locks.enter_context(_kbc._dispatch_admission_lock()) and (
+                    count_running_tasks(conn) + count_running_tasks_other_boards(board, conn=conn) < cap
+                ):
+                    return True
+                self.slots = 0  # Defer both lanes without rescanning for each queued row.
+                return False
+
+            return claim(conn, task_id, ttl_seconds=ttl_seconds, expect_assignee=assignee, _admit=admit)
 
 
 def _dispatch_lane_task(
@@ -1890,10 +1895,7 @@ def _dispatch_lane_task(
     per_profile_running: dict[str, int],
     preview_dirs: set[str],
 ) -> bool:
-    """Guard, claim, resolve the workspace and spawn one ready/review row.
-    Returns True when a spawn slot was consumed (real or ``dry_run``); every
-    skip is recorded on ``result``.
-    """
+    """Return True for a real or preview spawn in either lane; record skips on ``result``."""
     task_id = row["id"]
     # Non-profile assignees (control-plane lanes that pull via ``claim_task``)
     # would fail ``hermes -p <assignee>`` at startup and loop ready→crash→ready
@@ -2036,12 +2038,8 @@ def _tick_spawn_budget(
 ) -> tuple[bool, Optional[int]]:
     """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
 
-    ``max_spawn`` is a live per-board concurrency cap (running + this tick's
-    spawns), not a per-tick budget — a per-tick reading would grow concurrency
-    by N every tick. ``max_in_progress`` is a HOST-level cap: running workers on
-    every other board count against the same budget, else N boards multiply the
-    cap by N — exactly the fan-out the memory-derived default exists to prevent.
-    """
+    ``max_spawn`` caps running plus new workers on this board, not starts per tick.
+    ``max_in_progress`` caps them across boards; recheck at admission before claiming."""
     running_count = count_running_tasks(conn) if max_spawn is not None or max_in_progress is not None else 0
     spawn_budget: Optional[int] = None
 

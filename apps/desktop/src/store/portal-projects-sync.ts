@@ -936,8 +936,9 @@ export function fetchPortalProjectSessions(
   return job
 }
 
-/** Fetch the next 25 older chats for a paged backend project and append without duplicates. */
-export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string): Promise<void> {
+/** Fetch the next 25 older chats for a paged backend project and append without duplicates. `retries`: how often it
+ *  asks again by itself when a refresh outdates the answer; after that the click ends and Load older stays. */
+export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectId: string, retries = 2): Promise<void> {
   if (!isPortalOwnerRegistered(owner)) {
     return Promise.resolve()
   }
@@ -1014,8 +1015,8 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
       }
 
       // A refresh moved the page's start meanwhile: ask from the new one, or the click did nothing.
-      if (outdated) {
-        void loadMorePortalProjectSessions(owner, projectId)
+      if (outdated && retries > 0) {
+        void loadMorePortalProjectSessions(owner, projectId, retries - 1)
       }
     })
 

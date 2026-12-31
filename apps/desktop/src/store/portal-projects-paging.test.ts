@@ -492,6 +492,33 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     )
   })
 
+  it('stops asking for older chats after two retries and leaves Load older', async () => {
+    const rows = Array.from({ length: 25 }, (_, i) => makeSession(`s-${60 - i}`, 1_700_000_000 - i * 10))
+    const refresh = (nextCursor: string) =>
+      setPortalProjectSessionsLoaded(owner, 'p_big', rows, [], 60, { hasMore: true, nextCursor })
+    let asked = 0
+    // Every answer comes after another refresh moved the page's start.
+    gatewayMock.requestGatewayForAgent.mockImplementation(async () => {
+      asked += 1
+
+      if (asked < 20) {
+        refresh(`moved-${asked}`)
+      }
+
+      return { project: { hasMore: true, id: 'p_big', nextCursor: 'later', previewSessions: [], repos: [], sessionCount: 60 } }
+    })
+    refresh('start')
+    await loadMorePortalProjectSessions(owner, 'p_big')
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    expect(asked).toBe(3)
+    expect($portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_big')]).toMatchObject({
+      hasMore: true,
+      loadingMore: false,
+      nextCursor: 'moved-3'
+    })
+  })
+
   it('clips older $sessions rows behind the 25-row page tail in Portal view without double-counting', () => {
     const clipProject: PortalProject = { backend: true, createdAt: 1, id: 'p_clip', name: 'Clip', path: '/repo' }
     $portalAgentProjects.set({ [agentSidebarKey(owner)]: { projects: [clipProject], sessionProject: {} } })

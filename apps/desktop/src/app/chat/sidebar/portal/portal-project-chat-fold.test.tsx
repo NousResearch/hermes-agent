@@ -13,6 +13,7 @@ import {
   agentSidebarKey,
   migrateAgentSidebarPreferences
 } from '@/store/agent-sidebar-preferences'
+import { patchPortalProjectSessionRow } from '@/store/portal-project-delta'
 import {
   $portalAgentProjects,
   $portalProjectExpanded,
@@ -233,6 +234,38 @@ it('folds a chat away once the backend no longer calls it running', () => {
   // A row the window got from a live update says the same, and does not count either.
   act(() => $sessions.set([...$sessions.get(), { ...older[5]!, is_running: true }]))
   expect(titles()).toEqual(names(3))
+})
+
+it('lists a chat at once when another client starts it, and one an older page calls running', () => {
+  const { titles } = mount()
+  act(() => void patchPortalProjectSessionRow(owner, { ...filed[15]!, is_running: true }))
+  expect(titles()).toEqual([...names(3), 'filed 15', 'filed 22'])
+  act(() => void patchPortalProjectSessionRow(owner, { ...filed[15]!, is_running: false }))
+  expect(titles()).toEqual([...names(3), 'filed 22'])
+
+  const older = chats('older', 40, 'p_work')
+    .slice(25)
+    .map((row, i) => ({ ...row, is_running: i === 3 }))
+
+  act(() => {
+    appendPortalProjectSessionsPage(owner, 'p_work', older, {
+      expectedCursor: 'older',
+      hasMore: false,
+      nextCursor: null,
+      sessionCount: 40,
+      sessionIds: []
+    })
+  })
+  expect(titles()).toEqual([...names(3), 'filed 22', 'older 28'])
+})
+
+it.each([
+  ['machine', { connectionId: 'other', profile: 'default' }],
+  ['profile', { connectionId: null, profile: 'second' }]
+])('keeps an idle chat folded when the same id runs on another %s', (_, other) => {
+  const twin = { ...filed[10]!, connection_id: other.connectionId ?? undefined, is_running: true, profile: other.profile }
+  setPortalProjectSessionsLoaded(other, 'p_work', [twin], [twin.id], 1, { hasMore: false, nextCursor: null })
+  expect(mount().titles()).toEqual([...names(3), 'filed 22'])
 })
 
 it('gives each folder its own share of the rows', () => {

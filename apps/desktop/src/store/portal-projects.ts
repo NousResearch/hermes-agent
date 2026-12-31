@@ -1093,7 +1093,10 @@ export function appendPortalProjectSessionsPage(
       loadingMore: false,
       nextCursor: meta.nextCursor,
       paged: true,
-      runningIds: (prev?.runningIds ?? []).filter(id => !pageRows.some(row => row.id === id && !row.is_running)),
+      runningIds: [
+        ...(prev?.runningIds ?? []).filter(id => !pageRows.some(row => row.id === id)),
+        ...runningIdsOf(pageRows)
+      ],
       sessionCount: Math.max(merged.length, meta.sessionCount),
       sessionIds: combinedIds,
       sessions: merged,

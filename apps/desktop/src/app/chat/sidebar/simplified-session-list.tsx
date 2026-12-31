@@ -18,7 +18,7 @@ import {
   useState
 } from 'react'
 
-import { $apiRequestScope } from '@/api/client'
+import { $apiRequestScope, ambientOwnerConnectionId } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
@@ -50,7 +50,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $newChatShown } from '@/store/launch-restore'
 import { useListedChats } from '@/store/mark-all-read'
-import { $portalRunningChatIds } from '@/store/portal-running-chats'
+import { $portalRunningChats, portalRunningKey } from '@/store/portal-running-chats'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
@@ -1343,14 +1343,15 @@ export function SimplifiedSessionList({
   // Rows paint their own dot; the list reads live status for its fold alone, as one letter per
   // session, so it re-renders when a chat's fold standing changes and not on every other flip.
   // A chat running in another process has no live state here: the backend's newest answer says so.
-  const foldStatus = useStoresSelector([$listedSessionStatusById, $portalRunningChatIds], () => {
+  const foldStatus = useStoresSelector([$listedSessionStatusById, $portalRunningChats], () => {
     const states = $listedSessionStatusById.get()
-    const running = $portalRunningChatIds.get()
+    const running = $portalRunningChats.get()
+    const ambient = ambientOwnerConnectionId()
 
     return cap && !props.searching
       ? sessions
           .map(row => {
-            const state = states[row.id] ?? (running.has(row.id) ? 'working' : 'idle')
+            const state = states[row.id] ?? (running.has(portalRunningKey(row, ambient)) ? 'working' : 'idle')
 
             return hasLiveTurn(state) ? 'l' : state === 'unread' ? 'u' : '-'
           })

@@ -170,7 +170,9 @@ describe('ConfirmingModelPanel sign-in result', () => {
     render(<Harness />)
 
     expect(screen.getByText('ChatGPT or Codex Subscription connected')).toBeTruthy()
-    expect(screen.getByText("Your default model wasn't changed. New models are ready in the model picker.")).toBeTruthy()
+    expect(
+      screen.getByText("Your default model wasn't changed. New models are ready in the model picker.")
+    ).toBeTruthy()
     expect(screen.getByText('claude-opus-5-6')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Begin' })).toBeNull()
@@ -259,7 +261,7 @@ describe('discontinued Qwen OAuth sign-in step', () => {
 })
 
 describe('a failed CLI account sign-in', () => {
-  it('Try again signs the same account in again, never the profile\'s own login', async () => {
+  it("Try again signs the same account in again, never the profile's own login", async () => {
     const starts: unknown[] = []
     const claude = {
       ...makeOAuthProvider('claude-cli', 'Claude'),
@@ -274,7 +276,13 @@ describe('a failed CLI account sign-in', () => {
           if (path.endsWith('/start')) {
             starts.push(body)
 
-            return { account: (body as { account: string }).account, expires_in: 900, flow: 'cli_login', poll_interval: 1, session_id: `s${starts.length}` }
+            return {
+              account: (body as { account: string }).account,
+              expires_in: 900,
+              flow: 'cli_login',
+              poll_interval: 1,
+              session_id: `s${starts.length}`
+            }
           }
 
           if (path.includes('/poll/')) {

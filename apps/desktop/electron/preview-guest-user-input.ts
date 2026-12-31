@@ -7,7 +7,11 @@
 export const GUEST_USER_INPUT_CHANNEL = 'preview-user-input'
 
 export interface GuestUserInputHost {
-  addEventListener(type: 'click' | 'keydown', listener: (event: { isTrusted?: boolean }) => void, capture?: boolean): void
+  addEventListener(
+    type: 'click' | 'keydown',
+    listener: (event: { isTrusted?: boolean }) => void,
+    capture?: boolean
+  ): void
   sendToHost(channel: string): void
 }
 

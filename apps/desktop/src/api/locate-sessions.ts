@@ -27,7 +27,8 @@ const LOCATE_TIMEOUT_MS = 30_000
 // would get one request more than before, on every pass.
 const locatesSessions = new Set<string>()
 
-const machine = (connectionId?: null | string) => connectionId || getApiRequestConnection() || 'local'
+/** The machine a request goes to: the one it names, else the one in front. */
+export const machine = (connectionId?: null | string): string => connectionId || getApiRequestConnection() || 'local'
 
 /** What `GET /api/profiles` said, for the machine that request goes to (read when it is sent). */
 export function locateSupportFor(connectionId?: null | string): (supported: boolean) => void {
@@ -52,6 +53,7 @@ const saysNoRoute = (error: unknown): boolean => {
 /** Null when the gateway turns out not to have the route (it was replaced by an older one). */
 export async function locateSessions(ids: readonly string[], rows = false): Promise<LocatedSessions | null> {
   const noteSupport = locateSupportFor()
+  const from = machine()
 
   try {
     const answer = await hermesApi<LocatedSessions>({
@@ -63,7 +65,8 @@ export async function locateSessions(ids: readonly string[], rows = false): Prom
 
     for (const held of Object.values(answer.rows ?? {})) {
       for (const [agent, row] of Object.entries(held)) {
-        held[agent] = withBooleanFlags(row)
+        // Named as the browser bridge names a by-id read's row, or opening the chat asks the serving machine.
+        held[agent] = { ...withBooleanFlags(row), connection_id: from }
       }
     }
 

@@ -10,6 +10,7 @@ import type { ProfileInfo, SessionInfo } from '@/types/hermes'
 import { stashSessionDraft, takeSessionDraft } from './composer'
 import { __runDeadSessionPrunePass, resetDeadSessionPrune } from './dead-session-prune'
 import { $pinnedSessionIds } from './layout'
+import { readPendingSubmissions, trackPendingSubmission } from './pending-submissions'
 import { $activeGatewayProfile, $profiles } from './profile'
 import { $sessions, forgetSessionOwnerHintsForConnection, setSessionOwnerHint } from './session'
 import { $sessionTiles } from './session-states'
@@ -26,6 +27,8 @@ let held: Record<string, string[]>
 let heldOnStudio: Record<string, string[]>
 /** Agents whose store cannot be read. */
 let broken: string[]
+/** Agents whose store lags this version: only a read by id brings it up to date. */
+let lagging: string[]
 /** Agents the gateway serves. */
 let served: string[]
 /** An older gateway has no such route and does not claim one. */
@@ -33,6 +36,8 @@ let hasRoute: boolean
 let locateError: Error | null
 /** What answers every request instead of the gateway. */
 let proxy: Error | null
+/** What refuses the requests of one machine only. */
+let refuses: (request: Request) => boolean
 let beforeAnswer: () => void
 let calls: string[]
 
@@ -47,7 +52,8 @@ const row = (id: string, profile: string) =>
   ({ archived: 0, id, message_count: 1, pinned: 0, profile, title: `${profile} copy` }) as unknown as SessionInfo
 
 function locate({ ids, rows }: { ids: string[]; rows?: boolean }) {
-  const agents = served.filter(candidate => !broken.includes(candidate))
+  const unread = [...broken, ...lagging]
+  const agents = served.filter(candidate => !unread.includes(candidate))
 
   const found = Object.fromEntries(
     ids.flatMap(id => {
@@ -61,9 +67,9 @@ function locate({ ids, rows }: { ids: string[]; rows?: boolean }) {
 
   return {
     agents,
-    errors: broken.map(profile => ({ error: 'busy', profile })),
+    errors: unread.map(profile => ({ error: 'busy', profile })),
     found,
-    missing: broken.length ? [] : ids.filter(id => !found[id]),
+    missing: unread.length ? [] : ids.filter(id => !found[id]),
     ...(rows && {
       rows: Object.fromEntries(
         Object.entries(found).map(([id, holders]) => [id, Object.fromEntries(holders.map(name => [name, row(id, name)]))])
@@ -77,8 +83,8 @@ const api = vi.fn(async (request: Request) => {
   const name = url.searchParams.get('profile') ?? 'default'
   calls.push(request.connectionId ? `${request.connectionId} ${request.path}` : request.path)
 
-  if (proxy) {
-    throw proxy
+  if (proxy || refuses(request)) {
+    throw proxy ?? new Error('403: blocked')
   }
 
   if (url.pathname === '/api/profiles') {
@@ -96,6 +102,12 @@ const api = vi.fn(async (request: Request) => {
   if (broken.includes(name)) {
     throw new Error('503: {"detail":"Session store is busy"}')
   }
+
+  if (!served.includes(name)) {
+    throw new Error(`404: {"detail":"Profile '${name}' does not exist."}`)
+  }
+
+  lagging = lagging.filter(candidate => candidate !== name)
 
   const id = decodeURIComponent(url.pathname.split('/').pop() ?? '')
   const store = request.connectionId === 'studio' ? heldOnStudio : held
@@ -140,6 +152,8 @@ beforeEach(async () => {
   held = {}
   heldOnStudio = {}
   broken = []
+  lagging = []
+  refuses = () => false
   hasRoute = true
   locateError = null
   proxy = null
@@ -212,24 +226,40 @@ describe('the clean-up of chats no list names', () => {
     expect(takeSessionDraft('hidden').text).toBe('unsent words')
   })
 
+  it('asks an agent whose store lags this version once by id, and takes its answer', async () => {
+    held = { theirs: ['cedar'] }
+    lagging = ['cedar']
+
+    expect(await swept('a', 'theirs', 'b')).toBe(3)
+    expect(calls).toEqual([LOCATE, ...reads('a', 'cedar'), LOCATE])
+    expect($pinnedSessionIds.get()).toEqual(['theirs'])
+
+    lagging = ['cedar', 'sage']
+    expect(await swept('c')).toBe(4)
+    expect(calls).toEqual(['/api/sessions/c', LOCATE, ...reads('c', 'cedar', 'sage')])
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
   it('splits what does not fit in one request', async () => {
     expect(await swept(...Array.from({ length: 201 }, (_, index) => `orphan-${index}`))).toBe(2)
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
   it.each([
-    ['one agent gives no answer', () => (broken = ['cedar'])],
-    ['the app lists an agent the gateway did not read', () => (served = AGENTS.slice(1))],
+    ['one agent gives no answer', 2, () => (broken = ['cedar'])],
+    ['an agent the app does not list gives no answer', 1, () => (lagging = ['left-over', 'cedar'])],
+    ['the app lists an agent the gateway does not serve', 2, () => (served = AGENTS.slice(0, -1))],
     [
-      'an agent is added while the answer is out',
+      'an agent the gateway does not serve is added while the answer is out',
+      2,
       () => (beforeAnswer = () => $profiles.set([...AGENTS, 'new'].map(agent)))
     ],
-    ['the agent list is emptied while the answer is out', () => (beforeAnswer = () => $profiles.set([]))],
-    ['the gateway is unreachable', () => (proxy = new Error('fetch failed'))]
-  ])('keeps everything when %s', async (_name, arrange) => {
+    ['the agent list is emptied while the answer is out', 1, () => (beforeAnswer = () => $profiles.set([]))],
+    ['the gateway is unreachable', 1, () => (proxy = new Error('fetch failed'))]
+  ])('keeps everything when %s', async (_name, requests, arrange) => {
     arrange()
 
-    expect(await swept('a', 'b', 'c')).toBe(1)
+    expect(await swept('a', 'b', 'c')).toBe(requests)
     expect($pinnedSessionIds.get()).toEqual(['a', 'b', 'c'])
   })
 
@@ -266,6 +296,49 @@ describe('a chat last seen on another machine', () => {
 
     expect($pinnedSessionIds.get()).toEqual(['theirs'])
     expect(calls).toEqual([LOCATE, 'studio /api/sessions/theirs?profile=ember'])
+  })
+})
+
+describe('a refusal of one machine', () => {
+  const onStudio = ({ connectionId }: Request) => connectionId === 'studio'
+  const ember = { connectionId: 'studio', profile: 'ember' }
+
+  beforeEach(() => setSessionOwnerHint('theirs', ember))
+
+  it('keeps the chats of that machine and still clears those of the machine in front', async () => {
+    refuses = onStudio
+    for (const more of ['theirs2', 'theirs3', 'theirs4', 'theirs5']) {
+      setSessionOwnerHint(more, ember)
+    }
+
+    await swept('theirs', 'theirs2', 'theirs3', 'theirs4', 'theirs5', 'orphan')
+    expect($pinnedSessionIds.get()).toEqual(['theirs', 'theirs2', 'theirs3', 'theirs4', 'theirs5'])
+    // Four chats are looked for at a time; once refused, the fifth is not asked for.
+    expect(calls.filter(call => call.startsWith('studio '))).toHaveLength(4)
+    expect(calls).toHaveLength(6)
+  })
+
+  it.each([[['orphan']], [['orphan', 'orphan2']]])('in front keeps %j and still clears those of the other', async pins => {
+    refuses = request => !onStudio(request)
+
+    await swept(...pins, 'theirs')
+    expect($pinnedSessionIds.get()).toEqual(pins)
+    expect(calls.filter(call => !call.startsWith('studio '))).toHaveLength(1)
+  })
+
+  it('at the last question about an unsettled send keeps that send, and nothing else', async () => {
+    const sent = ['theirs', 'theirs2', 'theirs3', 'theirs4']
+    // The third read of the same agent is the one that asks for the send itself.
+    refuses = request => onStudio(request) && calls.filter(call => call === `studio ${request.path}`).length > 2
+
+    for (const id of sent) {
+      setSessionOwnerHint(id, ember)
+      trackPendingSubmission(id, { id: `sub-${id}`, status: 'queued', text: 'go' })
+    }
+
+    await swept(...sent, 'orphan', 'orphan2')
+    expect($pinnedSessionIds.get()).toEqual(sent)
+    sent.forEach(id => expect(Object.keys(readPendingSubmissions(id))).toEqual([`sub-${id}`]))
   })
 })
 
@@ -355,6 +428,12 @@ describe('a chat opened without its agent', () => {
 
     broken = []
     expect(await opened('gone')).toBe('gone')
+
+    lagging = ['ember']
+    expect(await opened('gone')).toBe('gone')
+
+    lagging = ['left-over']
+    expect(await opened('gone')).toBe('inconclusive')
   })
 
   it('falls back to asking by id when the lookup fails for another reason', async () => {

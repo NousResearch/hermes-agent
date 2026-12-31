@@ -131,6 +131,17 @@ def test_an_unread_store_is_an_error_and_is_left_as_it_was(client, homes, monkey
     assert (path.read_bytes() if path.exists() else None) == before
 
 
+def test_a_by_id_read_makes_a_store_that_lags_readable_again(client, homes, monkeypatch):
+    """The Webapp asks such an agent once by id, then locates again."""
+    _behind(homes["alpha"] / "state.db", monkeypatch)
+    assert _locate(client, "gone")["missing"] == []
+
+    response = client.get("/api/sessions/gone", params={"profile": "alpha"})
+    assert (response.status_code, response.json()) == (404, {"detail": "Session not found"})
+    body = _locate(client, "gone", "alphas")
+    assert body["missing"] == ["gone"] and body["found"] == {"alphas": ["alpha"]} and body["errors"] == []
+
+
 def test_a_locked_store_is_an_error(client, homes):
     path = homes["alpha"] / "state.db"
     with closing(sqlite3.connect(path, isolation_level=None)) as holder:

@@ -16,12 +16,12 @@ import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-r
 import { knownOwnerForSession } from './session-states'
 
 export interface ChatHolders {
-  /** False while any agent gave no answer: then nothing is proven gone. */
-  complete: boolean
   holders: ReadonlySet<string>
   /** The agents whose chats were read. */
   read: ReadonlySet<string>
   rows: ReadonlyMap<string, SessionInfo>
+  /** The agents that gave no answer, listed here or not: while there is one, nothing is proven gone. */
+  unread: ReadonlySet<string>
 }
 
 type Located = Map<string, ChatHolders>
@@ -47,10 +47,10 @@ export async function locateChats(ids: readonly string[], rows = false): Promise
 
     for (const id of asked) {
       located.set(id, {
-        complete: answer.errors.length === 0,
         holders: names(answer.found[id]),
         read,
-        rows: new Map(Object.entries(answer.rows?.[id] ?? {}).map(([agent, row]) => [normalizeProfileKey(agent), row]))
+        rows: new Map(Object.entries(answer.rows?.[id] ?? {}).map(([agent, row]) => [normalizeProfileKey(agent), row])),
+        unread: names(answer.errors.map(error => error.profile))
       })
     }
   }

@@ -20,11 +20,12 @@
  * Any non-404 probe failure (gateway mid-restart, network) is inconclusive:
  * the id is deferred to a later pass instead of being dropped.
  *
- * The Webapp asks its gateway about all of them in one request (`locate-chats.ts`), and a refusal ends its
- * pass with everything kept.
+ * The Webapp asks its gateway about all of them in one request (`locate-chats.ts`), and a machine that
+ * refuses is not asked again in that pass: its chats are kept.
  */
 
 import { sessionReadOwnerPin } from '@/api/client'
+import { machine } from '@/api/locate-sessions'
 import { getSession } from '@/hermes'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { mapPool } from '@/lib/pool'
@@ -126,21 +127,72 @@ async function sessionVerdict(id: string): Promise<Verdict> {
   return $profiles.get().length === 0 ? 'unknown' : 'dead'
 }
 
-/** One Webapp pass. A refusal of any of its requests ends it. */
+/** One Webapp pass. */
 interface WebappPass {
   located: Map<string, ChatHolders> | null
-  refused: boolean
+  /** The machines that refused, or gave the shared request no answer: not asked again, their chats kept. */
+  silent: Set<string>
 }
 
+const listedAgents = () => [...new Set($profiles.get().map(profile => normalizeProfileKey(profile.name)))]
+
+/** The machine that is asked about this chat. */
+const machineOf = (id: string) => machine(sessionReadOwnerPin(id).connectionId)
+
 /** Every agent the app lists NOW must have been read: one added since the answer may hold the chat. */
-function locatedVerdict({ complete, holders, read }: ChatHolders): Verdict {
+function locatedVerdict({ holders, read, unread }: ChatHolders): Verdict {
   if (holders.size > 0) {
     return 'alive'
   }
 
-  const agents = $profiles.get().map(profile => normalizeProfileKey(profile.name))
+  const agents = listedAgents()
 
-  return complete && agents.length > 0 && agents.every(agent => read.has(agent)) ? 'dead' : 'unknown'
+  return unread.size === 0 && agents.length > 0 && agents.every(agent => read.has(agent)) ? 'dead' : 'unknown'
+}
+
+/** The agents whose own answer could still settle this chat. None while one the app does not list was not read. */
+function agentsToAsk({ holders, read, unread }: ChatHolders): string[] {
+  const agents = listedAgents()
+  const settled = holders.size > 0 || [...unread].some(agent => read.has(agent) || !agents.includes(agent))
+
+  return settled ? [] : agents.filter(agent => !read.has(agent))
+}
+
+/** `locateChats`, which leaves out a store that lags this version. Reading one chat by id brings such a store
+ *  up to date, so each agent left out is asked once, and after a definite answer the others are located again. */
+async function locateForPass(ids: readonly string[]): Promise<Map<string, ChatHolders> | null> {
+  const located = await locateChats(ids)
+  const [first, ...rest] = ids.filter(id => located && agentsToAsk(located.get(id)!).length > 0)
+
+  if (!located || !first) {
+    return located
+  }
+
+  let answered = false
+
+  for (const agent of agentsToAsk(located.get(first)!)) {
+    const { holders, read, rows, unread } = located.get(first)!
+
+    try {
+      await getSession(first, agent)
+      located.set(first, { holders: new Set([...holders, agent]), read, rows, unread })
+      answered = true
+    } catch (error) {
+      if (gatewayRefused(error)) {
+        throw error
+      }
+
+      if (probeSaysGone(error)) {
+        const stillUnread = new Set([...unread].filter(name => name !== agent))
+        located.set(first, { holders, read: new Set([...read, agent]), rows, unread: stillUnread })
+        answered = true
+      }
+    }
+  }
+
+  const again = answered && rest.length > 0 ? await locateChats(rest) : null
+
+  return again ? new Map([...located, ...again]) : located
 }
 
 /** `sessionVerdict` for the Webapp: the agent the chat was last seen on first, and once the first request
@@ -152,7 +204,7 @@ async function webappVerdict(id: string, pass: WebappPass): Promise<Verdict> {
     return locatedVerdict(located)
   }
 
-  const agents = [...new Set($profiles.get().map(profile => normalizeProfileKey(profile.name)))]
+  const agents = listedAgents()
 
   if (agents.length === 0) {
     return 'unknown'
@@ -165,19 +217,20 @@ async function webappVerdict(id: string, pass: WebappPass): Promise<Verdict> {
     scopes.unshift(remembered)
   }
 
+  const asked = machineOf(id)
   // This machine cannot speak for a chat of another one.
   const canLocate = canLocateChat(id) && !sessionReadOwnerPin(id).connectionId
 
   for (const [index, scope] of scopes.entries()) {
     try {
-      const rest = index === 1 && scopes.length > 2 && canLocate ? await locateChats([id]) : null
+      const rest = index === 1 && scopes.length > 2 && canLocate ? await locateForPass([id]) : null
       const holders = rest?.get(id)
 
       if (holders) {
         return locatedVerdict(holders)
       }
 
-      if (pass.refused) {
+      if (pass.silent.has(asked)) {
         return 'unknown'
       }
 
@@ -185,7 +238,11 @@ async function webappVerdict(id: string, pass: WebappPass): Promise<Verdict> {
 
       return 'alive'
     } catch (error) {
-      pass.refused ||= gatewayRefused(error)
+      if (gatewayRefused(error)) {
+        pass.silent.add(asked)
+
+        return 'unknown'
+      }
 
       if (!probeSaysGone(error)) {
         return 'unknown'
@@ -196,17 +253,17 @@ async function webappVerdict(id: string, pass: WebappPass): Promise<Verdict> {
   return $profiles.get().length === 0 ? 'unknown' : 'dead'
 }
 
-/** Null when the pass ended here: the gateway gave no answer. */
-async function startWebappPass(candidates: readonly string[]): Promise<null | WebappPass> {
+async function startWebappPass(candidates: readonly string[]): Promise<WebappPass> {
+  const inFront = machine()
   const here = candidates.filter(id => canLocateChat(id) && !sessionReadOwnerPin(id).connectionId)
 
   try {
     // One chat is tried directly first: most often that finds it.
-    const located = here.length > 1 && $profiles.get().length > 0 ? await locateChats(here) : null
+    const located = here.length > 1 && $profiles.get().length > 0 ? await locateForPass(here) : null
 
-    return { located, refused: false }
+    return { located, silent: new Set() }
   } catch {
-    return null
+    return { located: null, silent: new Set([inFront]) }
   }
 }
 
@@ -228,8 +285,8 @@ async function pendingOwnerSaysGone(id: string, pass: null | WebappPass): Promis
 
     return false
   } catch (error) {
-    if (pass) {
-      pass.refused ||= gatewayRefused(error)
+    if (gatewayRefused(error)) {
+      pass?.silent.add(owner.connectionId.trim())
     }
 
     return probeSaysGone(error)
@@ -347,15 +404,12 @@ async function sweepOnce(requireLoaded = true): Promise<void> {
   }
 
   try {
-    const webapp = isBrowserHostedDesktop()
-    const pass = webapp ? await startWebappPass(candidates) : null
-
-    if (webapp && !pass) {
-      return
-    }
+    const pass = isBrowserHostedDesktop() ? await startWebappPass(candidates) : null
 
     await mapPool(candidates, SWEEP_CONCURRENCY, async id => {
-      if (epoch !== sweepEpoch || pass?.refused) {
+      const asked = machineOf(id)
+
+      if (epoch !== sweepEpoch || pass?.silent.has(asked)) {
         return
       }
 
@@ -372,7 +426,7 @@ async function sweepOnce(requireLoaded = true): Promise<void> {
       } else if (verdict === 'dead') {
         const ownerSaysGone = journaledPendingSessions().includes(id) && (await pendingOwnerSaysGone(id, pass))
 
-        if (epoch === sweepEpoch && !pass?.refused) {
+        if (epoch === sweepEpoch && !pass?.silent.has(asked)) {
           dropDeadId(id, ownerSaysGone)
         }
       }

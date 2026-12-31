@@ -158,7 +158,10 @@ export async function findOwnerlessChat(
       }
     }
 
-    return { status: gone && located?.complete !== false && $profiles.get().length > 0 ? 'gone' : 'inconclusive' }
+    // An agent the lookup could not read was asked by id above, unless the app does not list it.
+    const allAnswered = [...(located?.unread ?? [])].every(agent => asked.has(agent) && !located?.read.has(agent))
+
+    return { status: gone && allAnswered && $profiles.get().length > 0 ? 'gone' : 'inconclusive' }
   } finally {
     looking -= 1
   }

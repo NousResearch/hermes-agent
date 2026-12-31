@@ -137,6 +137,44 @@ describe('dictation on/off', () => {
     expect(onTranscriptAndSend).not.toHaveBeenCalled()
   })
 
+  it('Enter while the words are recorded or written down sends one message, words included', async () => {
+    let settle!: (text: string) => void
+    const { onTranscript, onTranscriptAndSend, view } = mount(() => new Promise(resolve => (settle = resolve)))
+
+    // Nothing dictated: the caller sends as usual.
+    expect(view.result.current.sendWithTake()).toBe(false)
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    act(() => expect(view.result.current.sendWithTake()).toBe(true))
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('transcribing'))
+    expect(rig.handle.stop).toHaveBeenCalledTimes(1)
+    await act(async () => settle('book a table'))
+    expect(onTranscriptAndSend).toHaveBeenCalledExactlyOnceWith('book a table')
+
+    // Turned off first, Enter while the words are still being written down.
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('transcribing'))
+    act(() => expect(view.result.current.sendWithTake()).toBe(true))
+    await act(async () => settle('for two'))
+    expect(onTranscriptAndSend).toHaveBeenLastCalledWith('for two')
+    expect(onTranscript).not.toHaveBeenCalled()
+  })
+
+  it('a transcription that fails after Enter sends nothing', async () => {
+    const { onTranscriptAndSend, view } = mount(vi.fn().mockRejectedValue(new Error('offline')))
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    act(() => void view.result.current.sendWithTake())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('idle'))
+    expect(rig.handle.stop).toHaveBeenCalledTimes(1)
+    expect(onTranscriptAndSend).not.toHaveBeenCalled()
+  })
+
   it("streams nothing to the provider when the agent's speech-to-text is off or cannot be checked", async () => {
     for (const gate of ['off', 'unchecked'] as const) {
       rig.gate = gate

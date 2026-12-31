@@ -959,12 +959,18 @@
   padding: 0;
 }
 
-/* Nothing typed yet: the empty field folds away, so the words lead the card. */
+/* Nothing typed yet: the empty field folds away, so the words lead the card. It keeps the caret
+   (`display: none` drops it), so Enter still sends and typing still lands in the draft. */
 :root[data-shell='portal']
   [data-portal-composer]
   .portal-composer-body[data-dictating][data-empty]
   .portal-composer-field {
-  display: none;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  position: absolute;
+  width: 1px;
 }
 
 /* A call is the strip, with the caller's live words riding in above it (like dictation's). */

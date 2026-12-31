@@ -7,6 +7,7 @@ import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
+import { isTouchInteraction } from '@/lib/touch-interaction'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
 import { type DictationStreamSession, openDictationStream } from '@/lib/voice-stream'
 import { recordFeatureUse } from '@/store/desktop-metrics'
@@ -47,6 +48,8 @@ interface VoiceRecorderOptions {
 interface Dictation {
   opening?: Promise<void>
   stopping?: Promise<void>
+  /** The words go out as a message once they are written down, not only into the draft. */
+  send?: boolean
   owner: ResolvedOwner
   warmup: Promise<void>
   /** Live STT session (stt.streaming): resolves to null when the host has no live wire. */
@@ -78,6 +81,9 @@ export function useVoiceRecorder({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = owner ?? scope
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
+  // The newest render's: files and words added while the take is written down belong to the message.
+  const sendRef = useRef(onTranscriptAndSend)
+  sendRef.current = onTranscriptAndSend
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('idle')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [partial, setPartial] = useState('')
@@ -141,13 +147,15 @@ export function useVoiceRecorder({
       return Promise.resolve()
     }
 
-    dictation.stopping ??= stopTake(dictation, andSend, quiet)
+    // A send asked for while the take is already being transcribed still counts.
+    dictation.send ||= andSend
+    dictation.stopping ??= stopTake(dictation, quiet)
 
     return dictation.stopping
   }
 
   // `quiet`: a take turned off for another reason (a call starting) says nothing about silence.
-  const stopTake = async (dictation: Dictation, andSend: boolean, quiet: boolean) => {
+  const stopTake = async (dictation: Dictation, quiet: boolean) => {
     const live = () => dictationRef.current === dictation
     const wanted = () => live() || Boolean(dictation.left)
 
@@ -170,8 +178,8 @@ export function useVoiceRecorder({
         return
       }
 
-      if (andSend && whole) {
-        onTranscriptAndSend?.(text, dictation)
+      if (dictation.send && whole) {
+        sendRef.current?.(text, dictation)
 
         return
       }
@@ -339,6 +347,14 @@ export function useVoiceRecorder({
     retire()
   }
 
+  /** A mouse press leaves the mic button focused, where Enter would only flip dictation: back to the draft.
+   *  Dictation started any other way leaves focus where it is. */
+  const focusAfterMouse = () => {
+    if (!isTouchInteraction() && document.activeElement?.matches('[data-dictation]:not(:focus-visible)')) {
+      focusInput()
+    }
+  }
+
   const start = async () => {
     if (!onTranscribeAudio) {
       notify({ kind: 'warning', title: voiceCopy.unavailable, message: voiceCopy.transcriptionUnavailable })
@@ -403,6 +419,9 @@ export function useVoiceRecorder({
       setPartial('')
       setElapsedSeconds(0)
       setVoiceStatus('recording')
+
+      focusAfterMouse()
+
       recordFeatureUse('voice_dictation')
 
       // `0` = no cap: the take runs until the user stops it, as in the CLI and TUI.
@@ -497,10 +516,22 @@ export function useVoiceRecorder({
   // Dictation is one on/off switch: on streams the words in, off leaves the transcript in the draft.
   const dictate = () => {
     if (recording) {
+      focusAfterMouse()
       void stop()
     } else if (voiceStatus === 'idle') {
       void start()
     }
+  }
+
+  /** Esc after Enter: the words stay in the draft instead of being sent. False when no send is waiting. */
+  const keepAsDraft = (): boolean => {
+    if (!dictationRef.current?.send) {
+      return false
+    }
+
+    dictationRef.current.send = false
+
+    return true
   }
 
   /** Turn dictation off for a hand-off (a call starting): resolves once the mic is released and the
@@ -515,6 +546,11 @@ export function useVoiceRecorder({
       return Promise.resolve()
     }
 
+    // Stop or a call in this chat takes back an Enter still waiting for its words.
+    if (!superseded) {
+      keepAsDraft()
+    }
+
     return stop(false, true)
   }
 
@@ -524,6 +560,21 @@ export function useVoiceRecorder({
     }
   }
 
+  /** Enter or Send while words are still being recorded or written down: the message waits for them
+   *  and goes out with them. False when no words are on their way, so the caller sends as usual. */
+  const sendWithTake = (): boolean => {
+    const dictation = dictationRef.current
+
+    // Still opening the mic: nothing was said yet.
+    if (!dictation || dictation.opening) {
+      return false
+    }
+
+    void stop(true)
+
+    return true
+  }
+
   const voiceActivityState: VoiceActivityState = {
     elapsedSeconds,
     levelStore,
@@ -531,7 +582,7 @@ export function useVoiceRecorder({
     status: voiceStatus
   }
 
-  return { cancel, dictate, finishDictation, hasDictation, leave, stopAndSend, voiceActivityState, voiceStatus }
+  return { cancel, dictate, finishDictation, hasDictation, keepAsDraft, leave, sendWithTake, stopAndSend, voiceActivityState, voiceStatus }
 }
 
 /** The dictation owner's cap. Bot tiles can outlive foreground profile changes, so it comes from

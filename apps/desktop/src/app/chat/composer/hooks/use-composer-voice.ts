@@ -219,6 +219,8 @@ export function useComposerVoice({
     finishDictation,
     hasDictation,
     leave: leaveDictation,
+    keepAsDraft,
+    sendWithTake,
     stopAndSend,
     voiceActivityState,
     voiceStatus
@@ -1014,6 +1016,8 @@ export function useComposerVoice({
     dictate,
     endConversation,
     handleToggleAutoSpeak,
+    keepAsDraft,
+    sendWithTake,
     startConversation,
     stopDictation: dictate,
     stopAndSend,

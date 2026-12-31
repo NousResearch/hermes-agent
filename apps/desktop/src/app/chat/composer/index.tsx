@@ -424,11 +424,17 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   busy: boolean
   exitQueuedEdit: (action: 'cancel' | 'save') => boolean
   haltRun: () => unknown
+  keepAsDraft: () => boolean
   pendingReply: boolean
   queueEdit: boolean
   replySessionKey: null | string | undefined
   sessionLoading: boolean
 }): void {
+  // An idle Enter still waiting for its dictated words; with a reply running, Esc is Stop and does it.
+  if (!state.busy && state.keepAsDraft()) {
+    return event.preventDefault()
+  }
+
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
     event.preventDefault()
@@ -799,10 +805,13 @@ export const ChatBar = memo(function ChatBar({
   const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
   const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
 
-  const blockEnter = composerEnterGuard({
+  const refuseEnter = composerEnterGuard({
     blockPendingPaste, disabled, replyPaused, sessionLoading, placeholder,
     notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
   })
+
+  // Words still being dictated go out with the message: the dictation sends it once they are written down.
+  const holdEnter = (hasPayload: boolean) => refuseEnter(hasPayload) || sendWithTake()
 
   const { dropHeldEnter, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
@@ -1395,7 +1404,7 @@ export const ChatBar = memo(function ChatBar({
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
-      if (blockEnter(hasLivePayload)) {
+      if (holdEnter(hasLivePayload)) {
         return
       }
 
@@ -1434,7 +1443,7 @@ export const ChatBar = memo(function ChatBar({
         awaitingInput,
         busy,
         exitQueuedEdit,
-        haltRun,
+        haltRun, keepAsDraft,
         pendingReply,
         queueEdit: Boolean(queueEdit),
         replySessionKey,
@@ -1452,6 +1461,8 @@ export const ChatBar = memo(function ChatBar({
     dictate,
     endConversation,
     handleToggleAutoSpeak,
+    keepAsDraft,
+    sendWithTake,
     startConversation,
     stopAndSend,
     voiceActivityState,
@@ -1800,7 +1811,11 @@ export const ChatBar = memo(function ChatBar({
               // The send clears the text an open completion list was built
               // from; a list left open would take the next Enter or Tab.
               closeTrigger()
-              submitDraft()
+
+              // With a reply running and nothing typed, this button is Stop.
+              if ((busy && !hasComposerPayload) || !sendWithTake()) {
+                submitDraft()
+              }
             }}
             ref={composerRef}
           >

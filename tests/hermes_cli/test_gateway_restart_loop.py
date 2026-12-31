@@ -1735,6 +1735,57 @@ class TestLifecycleGuardDataArgumentExemption:
         check_gateway_lifecycle(prompt, str(script))
 
 
+class TestLifecycleGuardArgumentTextExemption:
+    """Lifecycle words inside an argument the executable stores or prints as DATA
+    (a git commit message, an echo/printf label) must not block; the same words in
+    command position — or smuggled into execution — must. Live false positive
+    (Dec 2026): committing a docs change whose message quotes ``hermes gateway
+    restart`` was refused inside the gateway, though git stores the message as
+    data and never executes it."""
+
+    def _scan(self, command, **kwargs):
+        from cron.lifecycle_guard import (
+            contains_gateway_lifecycle_command_or_referenced_script,
+        )
+        return contains_gateway_lifecycle_command_or_referenced_script(
+            command, **kwargs
+        )
+
+    @pytest.mark.parametrize("command", [
+        # The live FP shape: a commit message quoting the lifecycle command.
+        'git commit -m "docs: hermes gateway restart route"',
+        "git commit -m 'fix: systemctl restart hermes-gateway'",
+        'git commit -m "pkill hermes gateway"',
+        'git log --grep="hermes gateway restart"',
+        # Printers: the label is printed, never executed.
+        'echo "run: hermes gateway restart"',
+        'echo "a human can run hermes gateway restart from a shell"',
+        'printf "hermes gateway restart\\n"',
+    ])
+    def test_argument_text_not_blocked(self, command):
+        assert self._scan(command) is False
+
+    @pytest.mark.parametrize("command", [
+        # Execution smuggled through or around the argument text must still block.
+        'git commit -m "see docs" && hermes gateway restart',
+        'git commit -m "$(hermes gateway restart)"',
+        'git commit -m "`hermes gateway restart`"',
+        'echo "x" | sh -c "hermes gateway restart"',
+        'echo "hermes gateway restart" | bash',
+        # Output redirected to a file may be executed later: fail closed.
+        'echo "hermes gateway restart" > f; bash f',
+        'echo "hermes gateway restart" &> f && bash f',
+        'git commit -m "hermes gateway restart" > /tmp/msg; bash /tmp/msg',
+        # A wrapper in front keeps the sink out of command position: fail closed.
+        'sudo git commit -m "hermes gateway restart"',
+        # Plain lifecycle commands are unaffected by the exemption.
+        "hermes gateway restart",
+        "systemctl restart hermes-gateway",
+    ])
+    def test_execution_routes_still_blocked(self, command):
+        assert self._scan(command) is True
+
+
 class TestLifecycleGuardNeverRaises:
     """The guard must return a verdict for every input — binary referenced
     paths, NUL bytes, non-UTF-8, /dev/* nodes, directories, missing files —

@@ -82,6 +82,15 @@ export function parseCodeFences(source: string): CopyBloxFence[] {
     const fenceChar = match[1]![0] as '`' | '~'
     const fenceLength = match[1]!.length
     const infoString = match[2]!.trim()
+
+    // CommonMark: a backtick fence's info string may not contain a backtick, so an inline span
+    // such as ```code``` is paragraph text, never an opener. Tilde info strings allow them.
+    if (fenceChar === '`' && infoString.includes('`')) {
+      i++
+
+      continue
+    }
+
     const openLineIndex = i
     i++
 

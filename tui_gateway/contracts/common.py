@@ -218,7 +218,8 @@ class TranscriptMessage(OpenModel):
     """One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``):
     ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id``
     rewind targets, and for tool rows raw ``content``, ``tool_call_id``, ``name``, ``context`` and ``args``,
-    with ``not_run`` on a ``terminal`` row whose command was denied or blocked.
+    with ``not_run`` on a shell-tool (``terminal`` or Codex ``exec_command``) row whose command was denied,
+    blocked or declined.
     Assistant detail sidecars (``reasoning``, …) ride as extra keys."""
 
     role: str

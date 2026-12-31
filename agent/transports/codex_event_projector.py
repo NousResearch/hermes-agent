@@ -14,6 +14,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from session_rules.shell_tool_names import CODEX_EXEC_COMMAND_TOOL_NAME
+
 
 def _deterministic_call_id(item_type: str, item_id: str) -> str:
     """Stable tool_call id: the codex item id, else a hash so replay keeps prefix caches valid."""
@@ -99,7 +101,17 @@ class CodexEventProjector:
             tool_calls=[{"id": call_id, "type": "function", "function": {"name": name, "arguments": _format_tool_args(args)}}],
         )
         tool_msg = {"role": "tool", "tool_call_id": call_id, "content": content}
+        if disposal := self._result_disposition(item):
+            tool_msg["effect_disposition"] = disposal
         return ProjectionResult(messages=[assistant_msg, tool_msg], is_tool_iteration=True)
+
+    @staticmethod
+    def _result_disposition(item: dict) -> Optional[str]:
+        """Codex's CommandExecutionStatus.Declined means the command never started: record the same
+        no-effect marker Hermes' own refused terminal calls carry, so history and /copy cmd skip it."""
+        if item.get("type") == "commandExecution" and item.get("status") == "declined":
+            return "none"
+        return None
 
     @staticmethod
     def _command_spec(item: dict) -> tuple[str, str, dict, str]:
@@ -110,7 +122,7 @@ class CodexEventProjector:
             # Preserve executor status so successful marker-like output is not an interrupt.
             output = json.dumps({"exit_code": exit_code, "output": output}, ensure_ascii=False)
         # Unknown exit status keeps the legacy text shape and conservative replay handling.
-        return "exec", "exec_command", args, output
+        return "exec", CODEX_EXEC_COMMAND_TOOL_NAME, args, output
 
     @staticmethod
     def _file_change_spec(item: dict) -> tuple[str, str, dict, str]:

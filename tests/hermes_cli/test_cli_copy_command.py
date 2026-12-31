@@ -160,3 +160,45 @@ def test_copy_scopes_copy_raw_code_block_and_executed_command():
 
     assert [c.args[0] for c in mock_copy.call_args_list] == [
         "  pip install x", "print(1)", "git status", "make  test"]
+
+
+def test_copy_cmd_reads_codex_exec_command_and_skips_declined_ones():
+    """Codex's projected ``exec_command`` is a shell tool; a declined CommandExecutionStatus is
+    recorded as effect_disposition none and skipped both by the CLI selector and the gateway's
+    ``not_run`` projection, exactly like a refused Hermes terminal call."""
+    from agent.transports.codex_event_projector import CodexEventProjector
+    from tui_gateway import server
+
+    projector = CodexEventProjector()
+
+    def project(item):
+        return projector.project({"method": "item/completed", "params": {"item": item}}).messages
+
+    ran = project({"type": "commandExecution", "id": "ran-1", "command": "pytest -q", "cwd": "/w",
+                   "status": "completed", "exitCode": 0, "aggregatedOutput": "ok"})
+    declined = project({"type": "commandExecution", "id": "den-1", "command": "rm -rf /", "cwd": "/w",
+                        "status": "declined", "aggregatedOutput": None, "exitCode": None})
+
+    assert ran[0]["tool_calls"][0]["function"]["name"] == "exec_command"
+    assert declined[0]["tool_calls"][0]["function"]["name"] == "exec_command"
+    assert ran[1].get("effect_disposition") is None
+    assert declined[1].get("effect_disposition") == "none"
+
+    history = [
+        {"role": "user", "content": "check"},
+        *ran,
+        *declined,
+    ]
+    projected = [m for m in server._history_to_messages(history) if m.get("name") == "exec_command"]
+    assert [(m["args"]["command"], m.get("not_run", False)) for m in projected] == [
+        ("pytest -q", False),
+        ("rm -rf /", True),
+    ]
+
+    cli_obj = _make_cli()
+    cli_obj.conversation_history = history
+    with patch("hermes_cli.clipboard.write_clipboard_text", return_value=True) as mock_copy, \
+         patch("hermes_cli.clipboard.is_remote_shell_session", return_value=False):
+        cli_obj.process_command("/copy cmd 1")
+
+    mock_copy.assert_called_once_with("pytest -q")

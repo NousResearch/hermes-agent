@@ -55,7 +55,7 @@ from gateway.platforms.webhook_mcp_events import (
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home
 from persistence import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -1282,8 +1282,8 @@ class WebhookAdapter(BasePlatformAdapter):
                 if not home:
                     return SendResult(success=False, error=f"No chat_id or home channel for {platform_name}")
                 chat_id = home.chat_id
-            elif not profile or profile == (getattr(self.gateway_runner, "_primary_profile_name", None) or "default"):
-                # The gateway keeps a channel list for its own profile only; another profile's file is absent
+            elif get_hermes_home().resolve() == get_routing_process_hermes_home().resolve():
+                # The gateway keeps a channel list in the home it was started from; another profile's file is absent
                 # or left over from when it ran alone, so its routes need an id.
                 chat_id, named_thread = _named_target(platform_name, chat_id)
             thread_id = extra.get("message_thread_id") or extra.get("thread_id") or named_thread  # Telegram forum topics

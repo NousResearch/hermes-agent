@@ -329,7 +329,7 @@ def test_moved_platform_refusal_keeps_the_whole_install_command_for_a_longest_pr
 
 
 @pytest.mark.asyncio
-async def test_channel_name_resolves_and_never_guesses(profile_homes):
+async def test_channel_name_resolves_and_never_guesses(profile_homes, monkeypatch):
     """``chat_id: "#ops"`` posts to that channel's id. A name that is shared, partial, a person's DM, or already
     an address (IRC) reaches the adapter as written, as does any name on another profile's route: the gateway
     keeps no channel list for that profile."""
@@ -348,3 +348,11 @@ async def test_channel_name_resolves_and_never_guesses(profile_homes):
             assert (await adapter._deliver_cross_platform(
                 "slack", "hi", {"deliver": "slack", "deliver_extra": {"chat_id": ref}, "profile": profile})).success
         assert [c.args[0] for c in target.send.await_args_list] == expected
+
+    # Started from ``sec``: its list is the live one, and the default profile's is a leftover.
+    monkeypatch.setenv("HERMES_HOME", str(home / "profiles" / "sec"))
+    own.send.reset_mock()
+    for profile in (None, "default"):
+        await adapter._deliver_cross_platform(
+            "slack", "hi", {"deliver": "slack", "deliver_extra": {"chat_id": "#ops"}, "profile": profile})
+    assert [c.args[0] for c in own.send.await_args_list] == ["C0OPS00001", "#ops"]

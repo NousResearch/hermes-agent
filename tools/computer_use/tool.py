@@ -1352,20 +1352,38 @@ _VERIFY_EFFECT = ("Verify the effect using a trusted file, log or app state, or 
                   "Do not repeat the input unless you confirm it had no effect.")
 
 
+def _incomplete_typing_verdict(res: ActionResult) -> dict[str, Any]:
+    """A confirmed effect can describe a prefix. It does not establish completion."""
+    meta = res.meta if isinstance(res.meta, dict) else {}
+    delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")
+    # Only an explicit, consistent zero justifies replacing the field. JSON booleans are not counts.
+    if type(delivered) is int and type(requested) is int and 0 <= delivered < requested:
+        if delivered:
+            return {"decision": "verify_fresh_state", "hint": (
+                "Some text landed. Check the field and type only the missing suffix if you can identify it. "
+                "Do not retype the whole text.")}
+        if res.effect != "confirmed" and res.verified is not True:
+            return {"decision": "escalate", "recommended": "set_value", "hint": (
+                "0 characters landed: this input drops synthetic keystrokes, so no delivery rung will fix it. "
+                "Climb to the set_value action on the field's element index instead — it is an action, not a "
+                "delivery mode, and sets the value through the accessibility API, bypassing event filtering. "
+                "Re-capture first if the index is stale.")}
+    return {"decision": "verify_fresh_state", "hint": (
+        "The driver reported incomplete typing with unclear delivery counts. Check the field before continuing. "
+        "Do not repeat or replace text without checking what landed.")}
+
+
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     """Next ladder step from semantic evidence, in precedence order. Escalation is advisory: it never overrides
     a confirmed effect nor licenses repeating input."""
+    if res.action in ("type", "type_text") and res.code == "type_text_incomplete":
+        return _incomplete_typing_verdict(res)
     if res.effect == "confirmed" or res.verified is True:
         return {"decision": "done"}
     if res.code in ("timeout_outcome_unknown", "transport_outcome_unknown"):
         return {"decision": "verify_fresh_state", "hint": ("The reply was lost. The input may have taken effect. "
                 "Check fresh state before retrying. If the outcome is still unclear, do not repeat the input.")}
     meta = res.meta if isinstance(res.meta, dict) else {}
-    delivered = meta.get("delivered_chars")
-    if res.code == "type_text_incomplete" and isinstance(delivered, int) and delivered > 0:
-        return {"decision": "verify_fresh_state", "hint": (
-            "Some text landed. Check the field and type only the missing suffix if you can identify it. "
-            "Do not retype the whole text.")}
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": "Input was delivered but not confirmed. " + _VERIFY_EFFECT}
     if res.code in ("window_target_required", "bring_to_front_target_required"):
@@ -1382,32 +1400,6 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
             "No input was sent: the target is covered, moved or out of view. Capture again and clear what the message "
             "describes first; do not click the old coordinates or only switch delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
-        requested = meta.get("requested_chars")
-        if (
-            res.action in ("type", "type_text")
-            and res.code == "type_text_incomplete"
-            and isinstance(delivered, int)
-            and isinstance(requested, int)
-            and requested > 0
-            and delivered <= 0
-        ):
-            # Zero delivery on the driver's own partial-delivery verdict: the field swallowed every
-            # synthetic keystroke (trusted-event checks on web inputs do this). Neither rung of the
-            # delivery ladder can fix a target that drops events at the source — the AX set_value
-            # path writes the value directly and bypasses event filtering. The code gate matters:
-            # `type_text_synthesis_budget_exceeded` also reports delivered 0, but that is the bounded
-            # synthesis budget declining to emit at all, and the driver's own `chunk` recommendation
-            # stays the right next step there.
-            return {
-                "decision": "escalate",
-                "recommended": "set_value",
-                "hint": (
-                    "0 characters landed: this input drops synthetic keystrokes, so no delivery rung will fix it. "
-                    "Climb to the set_value action on the field's element index instead — it is an action, not a "
-                    "delivery mode, and sets the value through the accessibility API, bypassing event filtering. "
-                    "Re-capture first if the index is stale."
-                ),
-            }
         return {"decision": "escalate", **({"recommended": res.escalation.get("recommended")}
                                            if isinstance(res.escalation, dict) else {}), "hint": (
             (_VERIFY_EFFECT + " " if res.effect == "suspected_noop" else "") +

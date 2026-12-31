@@ -5,22 +5,27 @@ set_value path, which bypasses synthetic-event filtering."""
 
 from __future__ import annotations
 
+import pytest
+
 from tools.computer_use.backend import ActionResult
 from tools.computer_use.tool import _classify_action_result
 
 
-def _result(delivered):
+def _result(delivered, *, effect=None, verified=None):
     return ActionResult(
         ok=True,
         action="type",
+        effect=effect,
+        verified=verified,
         message="type_text incomplete",
         code="type_text_incomplete",
         meta={"delivered_chars": delivered, "requested_chars": 11},
     )
 
 
-def test_zero_delivery_recommends_set_value():
-    verdict = _classify_action_result(_result(0))
+@pytest.mark.parametrize("effect", [None, "unverifiable"])
+def test_zero_delivery_recommends_set_value(effect):
+    verdict = _classify_action_result(_result(0, effect=effect))
     assert verdict["decision"] == "escalate"
     assert verdict["recommended"] == "set_value"
     assert "set_value" in verdict["hint"]
@@ -31,6 +36,20 @@ def test_partial_delivery_verifies_before_completing_only_the_suffix():
     assert verdict["decision"] == "verify_fresh_state"
     assert "recommended" not in verdict
     assert "field" in verdict["hint"] and "suffix" in verdict["hint"]
+
+
+@pytest.mark.parametrize("delivered", [None, False, -1, "7", 11, 12])
+def test_uncertain_delivery_does_not_suggest_replaying_or_replacing_text(delivered):
+    verdict = _classify_action_result(_result(delivered))
+    assert verdict["decision"] == "verify_fresh_state"
+    assert "recommended" not in verdict and "suffix" not in verdict["hint"]
+
+
+@pytest.mark.parametrize("status", [{"effect": "confirmed"}, {"verified": True}])
+def test_contradictory_zero_count_requires_verification(status):
+    verdict = _classify_action_result(_result(0, **status))
+    assert verdict["decision"] == "verify_fresh_state"
+    assert "recommended" not in verdict
 
 
 def test_synthesis_budget_refusal_keeps_driver_recommendation():

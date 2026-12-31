@@ -253,6 +253,8 @@ def finish_publication(project: Path) -> None:
     """Persist a commit even when code/config changed without a new generation."""
     journal = install_state_dir(project) / "publication.json"
     row = _read_publication(journal, required=True)
+    if row is None:
+        raise RuntimeError(f"cannot recover dependency publication: {journal}: publication journal is missing")
     try:
         _validate_publication_record(row)
     except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:

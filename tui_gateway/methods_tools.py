@@ -464,6 +464,15 @@ def _(rid, params: dict) -> dict:
 @method("cli.exec")
 def _(rid, params: dict) -> dict:
     """Run `python -m hermes_cli.main` with argv; capture stdout/stderr (non-interactive only)."""
+    # Owner-only control surface (design §3/§7): a headless CLI run executes `config set`,
+    # tools/vault/skills/plugins verbs as the gateway process's own OS user — a second path
+    # around the D2-gated config.set / tools.configure / shell.exec surfaces. The gate sits
+    # before the blocklist: that list is a UX hint, not a permission boundary. cli.exec has
+    # no session and no profile scope, so the launch policy decides (the CLI run inherits
+    # the launch env it executes under).
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     argv = params.get("argv", [])
     if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
         return _err(rid, 4003, "argv must be list[str]")
@@ -499,6 +508,12 @@ def _dispatch_quick(rid, params, session, name, arg):
     if qc is None:
         return None
     if qc.get("type") == "exec":
+        # Owner-only control surface (design §3/§7): an exec quick command is shell execution
+        # outside the D2-gated shell.exec (4005). The snippet comes from config, but running
+        # it can write config/state or launch processes, so the owner definition gates it.
+        from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+        if owner_denied(session):
+            return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
         if refused := _tools_mod("hermes_cli.profiles_run_elsewhere").run_elsewhere_refusal():
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
         # Sanitized env: the TUI server process holds every API key in os.environ.
@@ -1065,6 +1080,149 @@ def _cmd_exec_session(params, rid):
     return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
 
 
+_STATUS_READ_WORDS = frozenset({"status", "show", "?"})
+_REASONING_SAVE_TOGGLES = frozenset({"show", "hide", "on", "off", "full", "all", "clamp", "collapse", "short"})
+_CONFIG_TOGGLE_TARGETS = frozenset({"on", "enable", "enabled", "true", "yes", "1",
+                                    "off", "disable", "disabled", "false", "no", "0", "toggle"})
+_PET_READ_SUBS = frozenset({"list", "gallery", "browse", "all"})
+# ``/memory|/skills approval <on|off>`` (``mode`` is the back-compat alias) persist
+# ``<subsystem>.write_approval`` — the config key the D2-gated ``config.set`` owns.
+_WRITE_APPROVAL_WORDS = frozenset({"approval", "mode"})
+# ``/skills <action>`` hub actions that write the profile's skills tree (the D2-gated
+# ``skills.manage`` class: install/update/uninstall/reset, snapshot import/export, publish).
+_SKILLS_HUB_WRITES = frozenset({"install", "update", "uninstall", "reset", "publish", "snapshot"})
+_TOOLS_CONFIG_WRITES = frozenset({"disable", "enable"})  # tools.configure class
+
+
+def _worker_lane_config_write(base: str, arg: str) -> bool:
+    """Whether the slash worker's run of ``/base <arg>`` persists profile config or session state.
+
+    The worker is a full HermesCLI: several of its command handlers persist from the worker
+    process — ``/personality X`` (display.personality), ``/model --global`` (the model route),
+    ``/model --runtime`` (model.openai_runtime + the ~/.codex migration), ``/model X --reasoning
+    persistent`` (agent.reasoning_effort) and the display/behavior toggles below — exactly the
+    writes the D2-gated ``config.set`` owns. ``/tools disable|enable`` writes the platform
+    toolset pin (``tools.configure``), ``/skills`` hub writes (incl. ``tap add|remove`` ->
+    ``skills/.hub/taps.json``), ``/plugins update`` and ``/login`` (auth store + model-route
+    settle -> ``model.default``/``model.base_url``) change the profile's capabilities or route
+    (``skills.manage`` / ``plugins.manage``), ``/memory|/skills approval`` flips a
+    write-approval gate, ``/mcp`` is the add/remove manager and ``/reload mcp`` is the gated
+    ``reload.mcp``. ``/yolo`` persists the session row's approval bypass
+    (``model_config.yolo_mode``), which re-arms on every resume. Read-only and explicitly
+    session-scoped forms stay open.
+    Fail closed: an unreadable persistence decision counts as a write."""
+    if base == "login":
+        return True  # signs in (auth store) and settles the model route into config: no read form
+    if base == "personality" and arg.strip():
+        return True
+    if base == "yolo":
+        return True  # every form mutates the session row's approval bypass; there is no read form
+    if base == "skin":
+        return bool(arg.strip())  # bare /skin only lists
+    if base == "verbose":
+        return _worker_lane_verbose_focus_write(arg)
+    if base == "model":
+        if not arg.strip():
+            return False
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        if runtime_flag_args(arg) is not None:
+            return True
+        from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
+        parsed = parse_model_switch_args(arg)
+        if getattr(parsed, "errors", ()):
+            return False  # malformed flags never reach the worker's switch either
+        if parsed.is_global or (parsed.reasoning_effort or "").strip().lower() == "persistent":
+            return True
+        try:
+            return bool(resolve_persist_behavior(
+                parsed.is_global, parsed.is_session, is_once=parsed.is_once,
+                explicit_provider=parsed.explicit_provider))
+        except Exception:
+            return True
+    # ``/statusbar battery|indicator`` persists display.battery / display.tui_status_indicator;
+    # the bare /statusbar toggle is an in-memory bar visibility flip only. (The retired
+    # /battery//indicator spellings never reach the worker: slash.exec answers the rename notice.)
+    if base in {"statusbar", "sb"}:
+        sub, _, rest = arg.strip().partition(" ")
+        if sub not in {"battery", "indicator"}:
+            return False  # unknown sub / bare: usage line or the in-memory toggle
+        return rest.strip().lower() not in _STATUS_READ_WORDS if rest.strip() else True
+    if base == "reasoning":
+        word = arg.strip().split(maxsplit=1)[0].lower() if arg.strip() else ""
+        if word in _REASONING_SAVE_TOGGLES:
+            return True  # the display toggles save unconditionally
+        return "--global" in arg.lower()  # a bare level is session-scoped; bare /reasoning only reads
+    if base == "fast":
+        return "--global" in arg.lower()  # session-scoped tiers and bare/status stay session-only
+    if base == "wake":
+        word = arg.strip().lower()
+        return word in _CONFIG_TOGGLE_TARGETS or not word  # bare /wake toggles and persists
+    if base == "pet":
+        return arg.strip().lower() not in _PET_READ_SUBS  # list/gallery/browse/all only read
+    if base == "busy":
+        return arg.strip().lower() in {"queue", "steer", "interrupt"}  # the modes persist display.busy_input_mode
+    if base in {"timestamps", "footer"}:
+        word = arg.strip().lower()
+        return word in _CONFIG_TOGGLE_TARGETS or not word
+    if base == "autoprune":
+        # on|off|later|snooze decide; bare and ``status`` only read.
+        return arg.strip().lower() in _CONFIG_TOGGLE_TARGETS | {"later", "snooze"}
+    # The shared write-approval gate: ``/memory approval|mode <on|off>`` (``/skills`` in the
+    # branch below keeps its hub actions) writes ``memory.write_approval`` via ``save_config_value``.
+    if base == "memory":
+        parts = arg.strip().split()
+        return len(parts) >= 2 and parts[0].lower() in _WRITE_APPROVAL_WORDS
+    if base == "skills":
+        parts = arg.strip().split()
+        if not parts:
+            return False  # bare /skills prints the hub help
+        head = parts[0].lower()
+        if head in _WRITE_APPROVAL_WORDS:
+            return len(parts) >= 2  # the gate toggle; a bare ``/skills approval`` prints the state
+        if head == "tap":
+            # ``/skills tap add|remove`` writes skills/.hub/taps.json (TapsManager); bare
+            # ``/skills tap`` and ``tap list`` only read the taps.
+            return len(parts) >= 2 and parts[1].lower() != "list"
+        return head in _SKILLS_HUB_WRITES
+    if base == "tools":
+        # ``/tools disable|enable <name...>`` writes the platform toolset pin and resets the
+        # session (the gated ``tools.configure`` write); bare/list only render.
+        parts = arg.strip().split()
+        return len(parts) >= 2 and parts[0].lower() in _TOOLS_CONFIG_WRITES
+    if base == "plugins":
+        # ``/plugins update`` installs plugin updates and ``/plugins auto-update on|off`` writes
+        # the auto-update config (the gated ``plugins.manage`` class); bare / list only render.
+        parts = arg.strip().split()
+        if not parts:
+            return False
+        head = parts[0].lower()
+        if head == "update":
+            return len(parts) == 1  # a named update is a usage line in the worker
+        return head == "auto-update" and len(parts) >= 2 and parts[1].lower() in {"on", "off"}
+    if base == "mcp":
+        return True  # the bare command opens the add/remove manager: no read-only invocation
+    # ``/reload mcp`` never reaches the worker: the live route answers it through the gated
+    # ``reload.mcp`` RPC (methods_slash._format_live_reload_output); bare ``/reload`` and
+    # ``/reload skills`` only reload .env / rescan skills in the worker process (no write).
+    return False
+
+
+def _worker_lane_verbose_focus_write(arg: str) -> bool:
+    """/verbose: the registry's own /focus parse decides (single owner, no drift).
+
+    A ``set`` form (bare = toggle, on/off words) writes ``display.focus_view`` unless the
+    worker happens to be idempotent — fail closed on that unknown. ``status`` and an
+    unknown word print without writing. A bare ``/verbose`` cycles and takes the focus key
+    back when focus view was on, so it counts as a write too."""
+    if not arg.strip():
+        return True  # the cycle conditionally rewrites the focus key
+    word, _, rest = arg.strip().partition(" ")
+    if word.lower() == "focus":
+        from hermes_cli.focus_view import resolve_focus_arg
+        return resolve_focus_arg(rest, False)[0] == "set"
+    return word.lower() in {"off", "new", "all", "verbose"}
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
     session, err = _cmd_exec_session(params, rid)
@@ -1111,6 +1269,18 @@ def _(rid, params: dict) -> dict:
                 return _ok(rid, {"output": plugin_output or "(no output)"})
         except Exception as e:
             return _ok(rid, {"output": f"Plugin command error: {e}"})
+    # Owner-only control surface (design §3/§7): the worker is a full CLI subprocess whose
+    # /personality, /model, /yolo and the display/behavior toggles (see the classifier)
+    # persist profile config or the session's approval bypass straight from the worker
+    # process — the same writes the D2-gated config.set / approvals gates own.
+    # Gate at the one worker entry, BEFORE the subprocess starts (the live mirror below runs
+    # after the worker has already written). Benign and read-only commands stay open. The policy
+    # consulted is the SESSION's profile (its ``profile_home``), never the launch profile: a
+    # multiplex host runs sessions of several profiles through this one handler.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if _worker_lane_config_write(base, arg) and owner_denied(
+            session, profile_home=(session or {}).get("profile_home")):
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     worker, err = _slash_worker_for(rid, sid, session)
     if err:
         return err
@@ -1541,6 +1711,14 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Add ``name`` from ``preset`` (a CLI preset) and/or ``config`` (url/command/args/env/headers/auth/
     tools); ``bearer_token`` goes to the profile's .env (only the header template persists). Dup → 4090."""
+    # Owner-only control surface (design §3/§7): an MCP server entry is a credential surface
+    # (bearer_token → .env) and, for stdio, a code-execution surface (spawned as the gateway's
+    # child) — the same class the manage_connections tool gate covers. The profile scope is
+    # bound here, so the TARGET profile's policy decides while the identity stays the calling
+    # dashboard login's.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     mc = _tools_mod("hermes_cli.mcp_config")
     name, preset = _str_arg(params, "name"), _str_arg(params, "preset")
     servers, plugins = _mcp_server_rows()
@@ -1576,6 +1754,11 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     """Secret → profile .env under ``env_var`` (default ``MCP_<NAME>_API_KEY``); config.yaml gets only
     a ``${ENV}`` reference (Bearer header for http, ``env`` entry for stdio)."""
+    # Owner-only control surface (design §3/§7): this writes a credential into the profile's
+    # .env and re-points the server's auth — the .env half of the B3 surface.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     hc, mc = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.mcp_config")
     name, servers, err = _mcp_config_server_or_error(rid, params)
     if err:
@@ -1618,6 +1801,10 @@ def _(rid, params: dict) -> dict:
 @_mcp_rpc("remove")
 def _(rid, params: dict) -> dict:
     """Remove a server from the profile's config.yaml → ``{ok: true, removed: true}``."""
+    # Owner-only control surface (design §3/§7): same write class as mcp.servers.add.
+    from tui_gateway.rbac_owner_gate import OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE, owner_denied
+    if owner_denied():
+        return _err(rid, OWNER_ONLY_CODE, OWNER_ONLY_MESSAGE)
     name = _str_arg(params, "name")
     if err := _mcp_plugin_write_error(rid, name, _mcp_server_rows()[1]):
         return err

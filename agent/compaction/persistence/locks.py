@@ -916,21 +916,29 @@ def _stall_source_fingerprint(agent: Any, messages: Any, approx_tokens: Optional
 
 def _record_stall_interrupted_backoff(
     agent: Any, *, commit_fence: Optional[CompressionCommitFence], started_at: float, messages: Any,
-    approx_tokens: Optional[int],
+    approx_tokens: Optional[int], attempt_generation: Optional[int] = None,
 ) -> bool:
     """Persist a stall-interrupted cooldown after snapshot restore, on the same ladder as summary-LLM timeouts
-    (#62452). Must run *after* ``_restore_compressor_attempt_state`` so rollback cannot wipe the new row. Returns True
-    when the backoff was recorded."""
+    (#62452). Must run *after* ``_restore_compressor_attempt_state`` so rollback cannot wipe the new row. One stall
+    adds one strike: when the host already recorded *attempt_generation*'s timeout (and the rollback replayed it), no
+    second strike is added. Returns True when the stall's backoff is on record (here or by the host)."""
     compressor = agent.context_compressor
     if (not compression_attempt_stalled(commit_fence=commit_fence, started_at=started_at)
             or not isinstance(compressor, _TimeoutRecorder)):
         return False
+    from agent.compaction.attempt import _record_worker_stall_failure
     error = f"{STALL_INTERRUPTED_FAILURE_CLASS}:{_stall_source_fingerprint(agent, messages, approx_tokens)}"
     try:
-        compressor.record_timeout_failure(error, failure_kind="stall_interrupted")
+        recorded = _record_worker_stall_failure(compressor, error, "stall_interrupted", attempt_generation)
     except Exception:
         logger.debug("stall-interrupted compression cooldown persist failed", exc_info=True)
         return False
+    if not recorded:
+        logger.info(
+            "Stall-interrupted compression backoff already recorded by the host (session=%s, generation=%s)",
+            agent.session_id or "none", attempt_generation,
+        )
+        return True
     logger.info(
         "Recorded stall-interrupted compression backoff (session=%s, %s)", agent.session_id or "none", error)
     return True

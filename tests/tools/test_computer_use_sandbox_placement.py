@@ -8,7 +8,9 @@ the host binary. The permission mode changes what the driver may do, never which
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -43,6 +45,7 @@ def machines(monkeypatch):
     ran: list[list[str]] = []
     mcp: list[list[str]] = []
     mcp_env: list[dict[str, str]] = []
+    probed: list[tuple[object, list[str]]] = []
     process = Mock()
     process.poll.return_value = None
     process.stderr = []
@@ -64,6 +67,10 @@ def machines(monkeypatch):
     monkeypatch.setattr(sandbox_host, "_user_for", lambda env: "pn")
     monkeypatch.setattr(streams, "exec_prefix", lambda env, *, user=None, interactive=True:
                         ["docker", "exec", *(["-i"] if interactive else []), "-u", user, env._container_id])
+    # The sandbox's own driver is a current one: its manifest names the legacy per-action MCP surface.
+    sandbox_manifest = json.dumps({"mcp_invocation": {"command": "cua-driver", "args": ["mcp", "--legacy-mcp"]}})
+    monkeypatch.setattr(streams, "run_in", lambda env, argv, **kw: probed.append((env, list(argv))) or
+                        subprocess.CompletedProcess(argv, 0, stdout=sandbox_manifest.encode(), stderr=b""))
     monkeypatch.setattr(cua_backend_daemon, "spawn_owned", lambda argv, **kw: spawned.append(argv) or process)
     monkeypatch.setattr(cua_backend_daemon, "release_process_group_once_empty", lambda *a, **kw: None)
     monkeypatch.setattr(cua_backend, "_run_quiet",
@@ -83,7 +90,8 @@ def machines(monkeypatch):
     def host_commands() -> list[list[str]]:
         return [argv for argv in [*spawned, *ran, *mcp] if HOST_DRIVER in argv]
 
-    return SimpleNamespace(use=use, spawned=spawned, ran=ran, mcp=mcp, mcp_env=mcp_env, host_commands=host_commands)
+    return SimpleNamespace(use=use, spawned=spawned, ran=ran, mcp=mcp, mcp_env=mcp_env, probed=probed,
+                           host_commands=host_commands)
 
 
 def _backend_for(monkeypatch, tmp_path, approvals: str, manifest_version: int = 0):
@@ -129,7 +137,9 @@ def test_a_sandboxed_screen_is_driven_from_inside_the_sandbox_whatever_the_appro
 
     (launch,) = machines.mcp
     assert launch[:6] == ["docker", "exec", "-i", "-u", "pn", "c0ffee"], launch
-    assert "cua-driver mcp" in launch[-1] and "export DISPLAY=:20" in launch[-1]
+    assert "cua-driver mcp --legacy-mcp" in launch[-1] and "export DISPLAY=:20" in launch[-1]
+    # The args come from the SANDBOX driver's manifest, asked once at launch (never per placement check).
+    assert [(type(env), argv) for env, argv in machines.probed] == [(_FakeDocker, ["cua-driver", "manifest"])]
     assert machines.spawned == [], "a private daemon was started on the gateway host for a sandboxed screen"
     assert machines.host_commands() == []
 

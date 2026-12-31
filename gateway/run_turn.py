@@ -32,7 +32,7 @@ from gateway.platforms.event import MessageEvent, abandon_processing, closing_tu
 from gateway.run_turn_followup_ack import _cancel_abandoned_tasks, _close_superseded_followup, _followup_cancel_outcome, _run_followup_processing_hook
 from gateway.run_turn_deferred_followup import defers_to_admission, finish_without_recursion
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
-from gateway.reply_delivery import settle_queued_local_reply, settle_stale_local_reply
+from gateway.reply_delivery import settle_queued_local_reply
 from gateway.response_filters import (
     display_kind_for_event, display_metadata_for_event, is_machinery_display_kind, persisted_user_metadata_for_event,
     reply_expected_metadata,
@@ -160,12 +160,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         history, message_text = prepared.history, prepared.message_text
 
         try:
-            # Capture the launch session id so post-run compression publication is identity-guarded
-            # (a /new may move session_entry.session_id while the old run is still unwinding).
+            # /new may move session_entry.session_id before post-run compression publication.
             _run_start_session_id = session_entry.session_id
             _turn_started_monotonic = time.monotonic()
-            # Admission/typing is not execution. All routing, authorization and
-            # turn preparation gates have passed when the agent runner is entered.
+            # Admission/typing is not execution: all turn preparation gates have now passed.
             event._heartbeat_execution_started = True
             _turn_channel_prompt, _turn_source = channel
             agent_result = await self._run_agent(
@@ -202,11 +200,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
             await self._hmwa_stop_typing_for_turn(event, source)
 
-            if not self._is_session_run_current(_quick_key, run_generation):
-                if source.platform == Platform.LOCAL:
-                    await settle_stale_local_reply(self, agent_result, prepared.persist_user_display_kind, event.reply_expected)
-                self._hmwa_discard_stale_result(source, _quick_key, run_generation)
-                return None
+            def is_current():
+                return self._is_session_run_current(_quick_key, run_generation)
+
+            if not is_current():
+                return await self._hmwa_discard_stale_result(source, _quick_key, run_generation, agent_result, prepared, event)
 
             response, _intentional_silence, agent_messages = await self._hmwa_shape_agent_response(
                 agent_result, source, history, session_entry, session_key,
@@ -226,9 +224,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(agent_result.get("queued_terminal_source", source)):
                 response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
-            response, session_entry = await self._hmwa_compression_exhaustion_reset(
-                agent_result, response, session_entry, session_key, source, event=event,
-            )
+            reset = await self._hmwa_compression_exhaustion_reset(
+                agent_result, response, session_entry, session_key, source, event=event, is_current=is_current)
+            if reset is None:
+                return await self._hmwa_discard_stale_result(source, _quick_key, run_generation, agent_result, prepared, event)
+            response, session_entry = reset
             await self._hmwa_persist_turn_transcript(
                 event=event, source=source, session_entry=session_entry, session_key=session_key,
                 agent_result=agent_result, agent_messages=agent_messages, prepared=prepared,

@@ -22,6 +22,7 @@ from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.bot_peer_notices import automatic_notices_allowed, public_failure_notice, reply_for_author
 from gateway.config import Platform
+from gateway.reply_delivery import settle_stale_local_reply
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
@@ -457,12 +458,12 @@ class GatewayTurnPersistenceMixin:
         return agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure
 
     async def _hmwa_compression_exhaustion_reset(
-        self, agent_result, response, session_entry, session_key, source, event=None,
+        self, agent_result, response, session_entry, session_key, source, event=None, *, is_current=lambda: True,
     ):
         """Auto-reset a permanently oversized session so the next message starts fresh instead of
         replaying the oversized context forever. Never on a lock-contended defer — that is the
         OPPOSITE case (a concurrent path holds the lock and is shrinking it). Returns
-        ``(response, session_entry)``."""
+        ``(response, session_entry)`` or ``None`` if superseded during reset."""
         # When compression is exhausted, the session is permanently too large to process. (#9893) Never wipe
         # the session for that — retry-next-message semantics apply (#69870 lock-skip consumer; salvaged
         # from #49874).
@@ -484,8 +485,14 @@ class GatewayTurnPersistenceMixin:
             if guidance not in (response or ""):
                 response = f"{response}\n\n{guidance}" if response else guidance
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
-            if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
-                session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
+            # Post-turn hooks can yield the route after the worker-result check.
+            if not is_current():
+                return None
+            if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source, is_current):
+                session_entry = await self._hmwa_rotate_exhausted_session(
+                    session_entry, session_key, source, event, is_current=is_current)
+                if not is_current():
+                    return None
                 self._hmwa_replay_exhausted_request(event, agent_result, session_entry, session_key, source)
             else:  # the deferred reset evicts after settlement: return a buffered steer with this result
                 self._queue_steer_after_eviction(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -567,7 +574,7 @@ class GatewayTurnPersistenceMixin:
         owner = authority.logical_owner(session_entry.session_id)
         return bool(authority_persistence(authority).admissions.list(session_id=owner))
 
-    def _hmwa_defer_exhaustion_reset(self, session_entry, session_key, source):
+    def _hmwa_defer_exhaustion_reset(self, session_entry, session_key, source, is_current):
         """True when the reset was handed to the authority drain. A LOCAL session (the Bot Chat a
         ``hermes peer dm`` lands in) resets its target in the store, which refuses while an admission
         on it is started (``session_busy``): this turn's own. The drain runs the reset right after it
@@ -580,18 +587,28 @@ class GatewayTurnPersistenceMixin:
         if authority is None:
             return False
         authority.deferred_resets[session_key] = lambda: self._hmwa_rotate_exhausted_session(
-            session_entry, session_key, source)
+            session_entry, session_key, source, is_current=is_current)
         return True
 
-    async def _hmwa_rotate_exhausted_session(self, session_entry, session_key, source, event=None):
+    async def _hmwa_rotate_exhausted_session(
+        self, session_entry, session_key, source, event=None, *, is_current=lambda: True,
+    ):
         """The compression-exhaustion auto-reset itself; returns the route's (fresh) entry. A steer
         still buffered on the evicted agent runs on the fresh session as its next turn."""
+        # A deferred reset runs only after the authority settles the turn.
+        if not is_current():
+            return session_entry
         logger.info("Auto-resetting session %s after compression exhaustion.", session_entry.session_id)
         from gateway.session_automation import move_route_wakes, reset_and_rehome_messages
         # Messages queued behind the exhausted turn still run, on the fresh session (unlike /new).
-        new_entry, release_fresh = await reset_and_rehome_messages(self, session_key, session_entry.session_id)
+        new_entry, release_fresh = await reset_and_rehome_messages(
+            self, session_key, session_entry.session_id, is_current=is_current)
         try:
+            if not is_current():
+                return session_entry
             await move_route_wakes(self, session_key, session_entry.session_id)
+            if not is_current():
+                return session_entry
             steer = self._take_steer_before_eviction(session_key, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             self._evict_cached_agent(session_key)
             # The /queue overflow behind the deferred head slot is queued user input, like the
@@ -1130,8 +1147,10 @@ class GatewayTurnPersistenceMixin:
             "⚠️ " + content_policy_copy(label=label, summary=ApiErrorSummaryMixin._summarize_api_error(e)),
             "content_policy_blocked")
 
-    def _hmwa_discard_stale_result(self, source, _quick_key, run_generation):
+    async def _hmwa_discard_stale_result(self, source, _quick_key, run_generation, agent_result, prepared, event):
         """A newer run generation superseded this turn: drop its deferred post-delivery callback."""
+        if source.platform == Platform.LOCAL:
+            await settle_stale_local_reply(self, agent_result, prepared.persist_user_display_kind, event.reply_expected)
         logger.info(
             "Discarding stale agent result for %s — generation %d is no longer current",
             _quick_key or "?", run_generation,

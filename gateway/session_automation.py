@@ -934,7 +934,7 @@ def _local_owner(authority, session_key):
     return None
 
 
-async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner):
+async def _reset_and_retarget_local(authority, runner, session_key, old_session_id, owner, reset_kwargs):
     """A LOCAL route (the Bot Chat ``hermes peer dm`` lands in) keeps its FIFO owner across the
     reset, so nothing moves between FIFOs. Its queued automation rows (a DM that arrived while the
     exhausted turn ran) still name the pre-reset transcript and are retargeted at the fresh one,
@@ -946,7 +946,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
 
     def rotate_and_retarget():
         old_targets = store.lineage.lineage(old_session_id) or [old_session_id]
-        entry = runner.session_store.reset_session(session_key)
+        entry = runner.session_store.reset_session(session_key, **reset_kwargs)
         if entry is None or entry.session_id in old_targets:
             return entry, []
         return entry, store.admissions.retarget_local_automation(
@@ -960,7 +960,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
     return entry
 
 
-async def reset_and_rehome_messages(runner, session_key, old_session_id):
+async def reset_and_rehome_messages(runner, session_key, old_session_id, *, is_current=None):
     """The compression-exhaustion auto-reset: rotate the route to a fresh session and move the old
     owner's still-queued native ``messaging:*`` rows onto it, same order and request ids. Left
     behind they pause the old FIFO (``admission_conflict``) and never run, while a later message
@@ -980,10 +980,12 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     old = SessionRef(authority.profile_id, authority.logical_owner(old_session_id)) if authority else None
     live = authority.sessions.get(old.session_id) if old and old_session_id else None
     local = _local_owner(authority, session_key) if authority else None
+    # The ordered worker can start after a different run took the route.
+    reset_kwargs = {"if_current": is_current} if is_current is not None else {}
     if local is not None:
-        return await _reset_and_retarget_local(authority, runner, session_key, old_session_id, local), lambda: None
+        return await _reset_and_retarget_local(authority, runner, session_key, old_session_id, local, reset_kwargs), lambda: None
     if old is None or live is None:
-        return await runner.async_session_store.reset_session(session_key), lambda: None
+        return await runner.async_session_store.reset_session(session_key, **reset_kwargs), lambda: None
     source_id, source_held = old.session_id, live.held_requests
     import asyncio
     from gateway.session_authority import LiveSession
@@ -998,7 +1000,7 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
 
     def rotate_and_move():
         moving.update((row.admission_id, row.request_id) for row in store.admissions.list(session_id=source_id))
-        entry = runner.session_store.reset_session(session_key)
+        entry = runner.session_store.reset_session(session_key, **reset_kwargs)
         if entry is None:
             return None, None, []
         new = SessionRef(authority.profile_id, authority.logical_owner(entry.session_id))

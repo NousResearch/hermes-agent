@@ -163,6 +163,17 @@ def access_status(access: EngineAccess, preference: str, subscription: Optional[
     }
 
 
+def vendor_json(engine: str, raw: bytes) -> dict[str, Any]:
+    """Decode a successful vendor reply. Keep upstream failures distinct from invalid caller input."""
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise RuntimeError(f"{engine} returned invalid JSON.") from None
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{engine} did not return a JSON object.")
+    return payload
+
+
 def vendor_reason(body: str) -> str:
     """The vendor's own sentence in an error body: ``detail``/``error`` as text or as an object's
     ``message`` (ElevenLabs, OpenAI, xAI and Google shapes), else the body itself."""

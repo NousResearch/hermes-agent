@@ -335,7 +335,7 @@ def _api_session(cred: LiveCredential, sdp_offer: str, history: Optional[list], 
         f"{cred.base_url}/live/sessions", data=body, method="POST",
         headers={"Authorization": f"Bearer {cred.bearer}", "Content-Type": "application/json"})
     with open_credentialed_url(req, timeout=timeout_s) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return live_auth.vendor_json(ACCESS.engine, resp.read())
 
 
 def _vendor_detail(raw: str) -> str:

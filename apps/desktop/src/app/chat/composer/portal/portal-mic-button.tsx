@@ -1,5 +1,3 @@
-import type { ReadableAtom } from 'nanostores'
-
 import { Button } from '@/components/ui/button'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -11,21 +9,17 @@ import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from '../control-classes'
 import { useTouchTapClick } from '../touch-text-entry'
 import type { VoiceStatus } from '../types'
 
-import { PortalMicWaveform } from './portal-mic-waveform'
 import { PORTAL_TIP_DELAY } from './tip'
 
 interface PortalMicButtonProps {
   disabled: boolean
-  /** The dictation mic's loudness, drawn inside the button while dictation is on. */
-  levelStore: ReadableAtom<number>
   onDictate: () => void
   status: VoiceStatus
 }
 
-/** Dictation's on/off switch. On: pressed, with the mic's waveform, and the words stream into the
- *  composer; off: the transcript stays in the draft. The split `▾` beside it carries the voice
- *  OPTIONS; this button is the switch. */
-export function PortalMicButton({ disabled, levelStore, onDictate, status }: PortalMicButtonProps) {
+/** Dictation's on/off switch. In the composer `PortalDictationBar` takes its place while dictation is
+ *  on. The split `▾` beside it carries the voice OPTIONS; this button is the switch. */
+export function PortalMicButton({ disabled, onDictate, status }: PortalMicButtonProps) {
   const { t } = useI18n()
   const c = t.composer
   const tap = useTouchTapClick()
@@ -57,7 +51,6 @@ export function PortalMicButton({ disabled, levelStore, onDictate, status }: Por
         variant="ghost"
       >
         <Mic className={iconSize.sm} />
-        {on && <PortalMicWaveform levelStore={levelStore} muted={false} />}
       </Button>
     </Tip>
   )

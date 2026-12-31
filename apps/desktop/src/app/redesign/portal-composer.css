@@ -887,8 +887,8 @@
   row-gap: 2px;
 }
 
-/* Dictation on: the card keeps every control; the live words get their own row under the draft,
-   so the speech reads as the draft's next paragraph. */
+/* Dictation on: the live words get their own row under the draft, so the speech reads as the draft's
+   next paragraph, and the dictation bar takes the control row. */
 :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-dictating] {
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas:
@@ -896,7 +896,7 @@
     'chips chips chips'
     'field field field'
     'words words words'
-    'add . tools';
+    'add dictation dictation';
   row-gap: 2px;
 }
 
@@ -904,29 +904,9 @@
   grid-area: words;
 }
 
-/* The status stays mounted for assistive technology without taking up space when empty. */
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-feedback {
-  display: contents;
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-feedback[data-pending] {
-  display: block;
-  grid-area: words;
-  min-width: 0;
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-meta-size);
-  padding-inline: 6px;
-}
-
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-pending:empty {
-  position: absolute;
-  padding: 0;
+/* The usual controls wait behind the dictation bar. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-tools[hidden] {
+  display: none;
 }
 
 /* Nothing typed yet: the empty field folds away, so the words lead the card. */
@@ -1127,7 +1107,7 @@
 }
 
 :root[data-shell='portal']
-  [data-portal-composer]
+  :is([data-portal-composer], [data-room-composer])
   :is(.portal-dictation-strip, .portal-voice-strip)
   button:not(.portal-composer-send):not(.portal-voice-end) {
   border-radius: var(--portal-radius-composer-control) !important;
@@ -1220,7 +1200,7 @@
 }
 
 /* ── Primary circles: Send (brand) · Talk / Stop (high contrast) ──────────── */
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-send {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-composer-send {
   width: var(--composer-control-size);
   height: var(--composer-control-size);
   padding: 0;
@@ -1229,11 +1209,11 @@
   color: var(--portal-text-on-brand);
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-send:hover:not(:disabled) {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-composer-send:hover:not(:disabled) {
   background: var(--portal-surface-brand-hover);
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-send:disabled {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-composer-send:disabled {
   background: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
   opacity: var(--portal-opacity-disabled);
@@ -1448,7 +1428,8 @@
 }
 
 /* ── Dictation strip (yuna-proto-3-dictating) ─────────────────────────────── */
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-strip {
+/* Group chats draw the same strip in their own composer, so these rules cover both. */
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-composer-strip {
   grid-area: strip;
   display: flex;
   min-width: 0;
@@ -1457,10 +1438,15 @@
   min-height: 2.25rem;
 }
 
+/* The status region wraps the lane for screen readers only; the lane itself is the flex item. */
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-status {
+  display: contents;
+}
+
 /* The middle lane is one box in both states: the live waveform while recording, the
    transcription spinner afterwards. It stays `flex: 1`, so the timer and the two
    trailing 36px actions never move as only the lane's CONTENT swaps. */
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-lane {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-lane {
   flex: 1;
   height: 28px;
   min-width: 0;
@@ -1468,7 +1454,7 @@
 
 /* Dense, retrograde waveform: 3px bars sized to the lane (at least 76) hugging
    the right edge, the oldest scrolling out of the left. */
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-waveform {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-waveform {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -1477,7 +1463,7 @@
   padding: 0 6px;
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-processing {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-processing {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1488,7 +1474,7 @@
   white-space: nowrap;
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-wave-bar {
   flex: 0 0 auto;
   width: 3px;
   height: calc(3px + var(--wave-level, 0) * 25px);
@@ -1497,11 +1483,11 @@
   transition: height var(--portal-motion-dictation-bar) var(--portal-ease);
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar[data-hot] {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-wave-bar[data-hot] {
   background: var(--portal-raw-ink-85);
 }
 
-:root[data-shell='portal'] [data-portal-composer] .portal-dictation-timer {
+:root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-timer {
   flex-shrink: 0;
   min-width: 34px;
   color: var(--portal-text-secondary);
@@ -1510,43 +1496,16 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Dictation on: the mic grows into a pill holding its live waveform. */
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-mic[data-dictation='on'] {
-  width: auto;
-  gap: 4px;
-  padding-inline: 10px 6px;
-  /* The group paints the pill (below); a second 10% fill here would show the mic's own edge. */
-  background-color: transparent !important;
+/* Dictating in the chat composer: the waveform runs from `+` to Stop and Send. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-bar {
+  grid-area: dictation;
 }
 
-/* The mic, its waveform and the `▾` are one lit pill, in the fills of ACTIVE_ICON_BTN. */
-:root[data-shell='portal'] [data-portal-composer] .portal-composer-voice:has(.portal-composer-mic[data-dictation='on']) {
-  background-color: color-mix(in oklab, var(--dt-primary) 10%, transparent);
-}
-
-:root[data-shell='portal']
-  [data-portal-composer]
-  .portal-composer-voice:has(.portal-composer-mic[data-dictation='on']):has(
-    .portal-composer-voice-toggle:is([aria-expanded='true'], [data-state='open'])
-  ) {
-  background-color: color-mix(in oklab, var(--dt-primary) 15%, transparent);
-}
-
-/* `:has()` on the toggle ties the resting hover rule's specificity, so the lit fill wins by order. */
-@media (hover: hover) {
-  :root[data-shell='portal']
-    [data-portal-composer]
-    .portal-composer-voice:has(.portal-composer-mic[data-dictation='on']):has(.portal-composer-voice-toggle):hover {
-    background-color: color-mix(in oklab, var(--dt-primary) 15%, transparent);
-  }
-}
-
-/* The resting tuck assumes a square mic with a centred glyph; the wide mic ends in its own padding. */
-:root[data-shell='portal']
-  [data-portal-composer]
-  .portal-composer-mic[data-dictation='on']
-  ~ .portal-composer-voice-toggle {
-  margin-inline-start: 0;
+/* A flat square beside the round Send, filled so it reads as a button and not as part of the wave. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-stop {
+  border-radius: var(--portal-radius-composer-control) !important;
+  background: var(--portal-raw-ink-10);
+  color: var(--ui-text-primary);
 }
 
 /* ── Call mic waveform: 2px bars on a 4px pitch, 16px tall, a 2px dot at rest ─ */
@@ -1828,7 +1787,7 @@
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb,
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-art,
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-avatar > .portal-agent-orb > .portal-agent-orb-photo,
-  :root[data-shell='portal'] [data-portal-composer] .portal-dictation-wave-bar,
+  :root[data-shell='portal'] :is([data-portal-composer], [data-room-composer]) .portal-dictation-wave-bar,
   :root[data-shell='portal'] [data-portal-composer] .portal-mic-wave-bar,
   :root[data-shell='portal'] [data-portal-composer] .portal-dictation-transcript[data-live] .portal-dictation-transcript-word,
   :root[data-shell='portal'] [data-portal-composer] .portal-voice-glow {
@@ -1874,7 +1833,7 @@
   .portal-voice-avatar
   > .portal-agent-orb
   > .portal-agent-orb-photo,
-:root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-dictation-wave-bar,
+:root[data-shell='portal'][data-renderer-animations-paused] :is([data-portal-composer], [data-room-composer]) .portal-dictation-wave-bar,
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-mic-wave-bar,
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-dictation-transcript[data-live] .portal-dictation-transcript-word,
 :root[data-shell='portal'][data-renderer-animations-paused] [data-portal-composer] .portal-voice-glow {

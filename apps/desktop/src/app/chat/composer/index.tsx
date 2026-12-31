@@ -73,6 +73,7 @@ import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-n
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
+import { sendIfDictatedPaste } from './dictation-paste'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import { escapeHaltsTurn } from './escape-halts-turn'
@@ -1001,6 +1002,7 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
+    void sendIfDictatedPaste(event.clipboardData.getData('text'), submitDraft)
     event.preventDefault()
 
     // Pasting exactly one link while composer text is selected turns that text

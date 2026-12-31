@@ -49,11 +49,13 @@ def _interpreter_version() -> str:
 
 
 def static_verdicts(entries: list[Entry], python_version: str,
-                    extras: list[str]) -> tuple[dict[Path, str], dict[Path, str]]:
+                    extras: list[str],
+                    host_overrides: tuple[str, ...] | None = None) -> tuple[dict[Path, str], dict[Path, str]]:
     """``(disable, sit out)`` reasons found without a resolver, keyed by resolved dir."""
     from pm.plugin_declarations import manifest_version_error, read_python_declaration
-    from pm.workspace import hermes_fit_error
+    from pm.workspace import hermes_fit_error, host_override_conflict, host_override_dependencies
 
+    overrides = host_override_dependencies() if host_overrides is None else host_overrides
     reasons: dict[Path, str] = {}
     waiting: dict[Path, str] = {}
     for _plugins_dir, _name, plugin_dir in entries:
@@ -72,7 +74,8 @@ def static_verdicts(entries: list[Entry], python_version: str,
             continue
         manifest = manifest_version_error(declaration.manifest, plugin_dir.name)
         reason = (manifest.removeprefix(f"Plugin '{plugin_dir.name}' ") if manifest
-                  else declaration.python_error(python_version))
+                  else declaration.python_error(python_version)
+                  or host_override_conflict(declaration, overrides, extras=extras))
         if reason:
             reasons[key] = reason
     return reasons, waiting

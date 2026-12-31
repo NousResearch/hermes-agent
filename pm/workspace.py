@@ -317,6 +317,71 @@ def _merge_override_dependencies(uv_policy: dict, overrides: Sequence[str]) -> N
     uv_policy["override-dependencies"] = [*existing, *overrides]
 
 
+def host_override_conflict(
+    declaration,
+    overrides: Sequence[str] | None = None,
+    *,
+    extras: Iterable[str] | None = None,
+    target: Mapping[str, str] | None = None,
+) -> Optional[str]:
+    """Why a plugin's active requirement conflicts with a host ISA override, or ``None``.
+
+    When ``overrides`` pins a package to a legacy-CPU version (e.g. ``numpy==2.3.5``),
+    a plugin declaring ``numpy>=2.4`` cannot be satisfied without either violating the
+    plugin's minimum or installing a wheel that crashes with SIGILL. Because
+    ``pm.pip_check`` trusts workspace overrides, callers must refuse or evict the
+    conflicting plugin explicitly before generating the workspace.
+    """
+    active_overrides = host_override_dependencies() if overrides is None else tuple(overrides)
+    if not active_overrides:
+        return None
+    import tomllib
+
+    from packaging.markers import default_environment
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
+
+    from pm.install import _extra_key
+
+    pinned: dict[str, tuple[str, Version]] = {}
+    for spec in active_overrides:
+        try:
+            req = Requirement(spec)
+        except InvalidRequirement:
+            continue
+        exact = [item.version for item in req.specifier if item.operator == "=="]
+        if len(exact) != 1:
+            continue
+        try:
+            pinned[canonicalize_name(req.name)] = (spec, Version(exact[0]))
+        except InvalidVersion:
+            continue
+    if not pinned:
+        return None
+
+    environment = default_environment() if target is None else target
+    specs, installed = list(declaration.requirements), set()
+    if declaration.pyproject is not None:
+        document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
+        installed = selected_member_extras(document, _recorded_extras() if extras is None else extras, environment)[0]
+        specs += [spec for name, values in document.get("project", {}).get("optional-dependencies", {}).items()
+                  if _extra_key(name) in installed for spec in values]
+    active_extras = ("", *sorted(installed))
+    for raw in specs:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        match = pinned.get(canonicalize_name(req.name))
+        if match is None or not req.specifier or not reference_active(req, active_extras, environment):
+            continue
+        override_spec, version = match
+        if not req.specifier.contains(version, prereleases=True):
+            return f"requires {req}, but this CPU lacks x86-64-v2 so Hermes pins {override_spec}"
+    return None
+
+
 def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Path, *, source: Path,
                         python: Path, extras: Iterable[str] = (),
                         host_overrides: Sequence[str] | None = None) -> None:
@@ -348,6 +413,17 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
         if host_overrides is not None
         else host_override_dependencies(None if members else core_source / "uv.lock")
     )
+    if overrides and candidates:
+        conflicts = []
+        for entry in candidates.values():
+            reason = host_override_conflict(read_python_declaration(entry), overrides, extras=extras, target=target)
+            if reason:
+                conflicts.append(f"{entry.name}: {reason}")
+        if conflicts:
+            raise InstallError(
+                "venv",
+                "plugin dependency conflicts with host CPU compatibility override: " + "; ".join(conflicts),
+            )
 
     if members or overrides:
         import tomllib

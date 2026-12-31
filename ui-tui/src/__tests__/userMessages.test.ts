@@ -247,17 +247,10 @@ describe('isVersionSkewError', () => {
 })
 
 describe('slash.exec fallback policy', () => {
-  it('falls back to command.dispatch only for the two "slash.exec does not own this" 4018 refusals', () => {
+  it('falls back to command.dispatch only for the "slash.exec does not own this" 4018 refusal', () => {
     expect(
       shouldFallbackToDispatch(new JsonRpcGatewayError('skill command: use command.dispatch for /x', { code: 4018 }))
     ).toBe(true)
-
-    for (const spelling of ['/backup snapshot restore', '/snapshot restore']) {
-      const raw = `snapshot restore mutates live config/state; use command.dispatch for ${spelling}`
-      expect(shouldFallbackToDispatch(new JsonRpcGatewayError(raw, { code: 4018 }))).toBe(true)
-      expect(shouldFallbackToDispatch(new JsonRpcGatewayError(raw, { code: 5030 }))).toBe(false)
-    }
-
     expect(shouldFallbackToDispatch(new JsonRpcGatewayError('slash worker timed out', { code: 5030 }))).toBe(false)
     expect(shouldFallbackToDispatch(new JsonRpcGatewayError('session not found', { code: 4001 }))).toBe(false)
   })
@@ -268,13 +261,9 @@ describe('slash.exec fallback policy', () => {
       'bundle dispatch failed: boom',
       'not a quick/plugin/bundle/skill command: zzz',
       'quick command failed with exit code 1',
-      'bundle dispatch failed: use command.dispatch for /snapshot restore',
-      'bundle dispatch failed: use command.dispatch for /backup snapshot restore',
       'bundle dispatch failed: skill command: use command.dispatch for /x',
-      'bundle dispatch failed: snapshot restore mutates live config/state; use command.dispatch for /backup snapshot restore',
-      'snapshot restore mutates live config/state; use command.dispatch for /backup snapshot restore: boom',
-      'snapshot restore mutates live config/state; use command.dispatch for /backup snapshot list',
-      'snapshot restore failed: boom'
+      'snapshot restore mutates live config/state; use command.dispatch for /snapshot restore',
+      'snapshot restore mutates live config/state; use command.dispatch for /backup snapshot restore'
     ]) {
       expect(shouldFallbackToDispatch(new JsonRpcGatewayError(raw, { code: 4018 }))).toBe(false)
     }

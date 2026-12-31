@@ -1329,11 +1329,8 @@ class ShellFileOperations(FileOperations):
         variant = self._unicode_variant_match(path)
         if variant is not None:
             result = self.read_file(variant, offset=offset, limit=limit)
-            note = (
-                f"Note: '{path}' not found byte-for-byte; resolved to "
-                f"the unicode-equivalent file '{variant}' (invisible "
-                "encoding difference: NFC/NFD or special space/quote "
-                "characters).")
+            note = (f"Note: '{path}' not found byte-for-byte; resolved to the unicode-equivalent file '{variant}' "
+                    "(invisible encoding difference: NFC/NFD or special space/quote characters).")
             result.hint = f"{note} {result.hint}" if result.hint else note
             result._variant_path = variant
             return result

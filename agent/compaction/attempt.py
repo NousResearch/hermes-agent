@@ -30,12 +30,9 @@ import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Optional, Protocol, cast, runtime_checkable
+from typing import TYPE_CHECKING, Any, Optional, cast
 
-from agent.compaction.protocols import (
-    AttemptOwner, CooldownClearer, CooldownRecorder, CooldownRowReader, ModelConfigPatcher, ModelConfigReader,
-    class_provides,
-)
+from agent.compaction.protocols import AttemptOwner
 # Re-exported API; in-tree callers import agent.compaction._feasibility directly (its docstring says why).
 from agent.compaction._feasibility import (
     check_compression_model_feasibility,
@@ -67,7 +64,6 @@ _FALLBACK_TURN_MAX_CHARS = 700
 _PATH_MENTION_RE = re.compile(r"(?:/|~/?|[A-Za-z]:\\)[^\s`'\")\]}<>]+")
 _MEDIA_DIRECTIVE_RE = re.compile(r"MEDIA:\S+")
 
-_REPLAY_BUDGET_KEYS = ("reasoning", "reasoning_content", "codex_reasoning_items", "codex_message_items")
 _ALWAYS_REPLAYED_BUDGET_KEYS = ("codex_reasoning_items", "codex_message_items")
 _NEWEST_TURN_ONLY_BUDGET_KEYS = ("reasoning", "reasoning_content")
 
@@ -167,18 +163,17 @@ def _content_length_for_budget(raw_content: Any) -> int:
     from agent.compaction.context_accounting import current_image_token_cost
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
-    return sum(
-        (
-            image_chars
-            if _is_image_part(p)
-            else audio_part_context_tokens(p) * _CHARS_PER_TOKEN
-            if p.get("type") in AUDIO_PART_TYPES
-            else len(p.get("text", "") or "")
-        )
-        if isinstance(p, dict)
-        else len(str(p))
-        for p in raw_content
-    )
+    total = 0
+    for part in raw_content:
+        if not isinstance(part, dict):
+            total += len(str(part))
+        elif _is_image_part(part):
+            total += image_chars
+        elif part.get("type") in AUDIO_PART_TYPES:
+            total += audio_part_context_tokens(part) * _CHARS_PER_TOKEN
+        else:
+            total += len(part.get("text", "") or "")
+    return total
 
 
 def _serialized_length_for_budget(value: Any) -> int:
@@ -193,17 +188,11 @@ def _serialized_length_for_budget(value: Any) -> int:
 
 def _reasoning_details_text_chars(value: Any) -> int:
     """Thinking-text chars inside a ``reasoning_details`` envelope (never the signed/base64 envelope blobs)."""
-    if isinstance(value, str):
-        return len(value)
-    parts = [value] if isinstance(value, dict) else value if isinstance(value, list) else []
-    return sum(
-        len(part)
-        if isinstance(part, str)
-        else sum(len(t) for t in (part.get(k) for k in ("thinking", "text", "summary")) if isinstance(t, str))
-        if isinstance(part, dict)
-        else 0
-        for part in parts
-    )
+    total = 0
+    for part in value if isinstance(value, list) else [value]:
+        texts = [part.get(key) for key in ("thinking", "text", "summary")] if isinstance(part, dict) else [part]
+        total += sum(len(text) for text in texts if isinstance(text, str))
+    return total
 
 
 def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -> int:
@@ -212,11 +201,8 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 
     sidecar, content = msg.get("api_content"), msg.get("content") or ""
-    content = (
-        sidecar
-        if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") and isinstance(content, str)
-        else content
-    )
+    if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") and isinstance(content, str):
+        content = sidecar
     text_tokens = (
         estimate_tokens_rough(content)
         if isinstance(content, str)
@@ -229,11 +215,9 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     tokens += codex_reasoning_replay_tokens(msg)
     if not charge_stale_thinking:
         return tokens
-    _rc = msg.get("reasoning_content")
-    _skip_reasoning_dup = isinstance(_rc, str) and bool(_rc.strip())
-    for key in _NEWEST_TURN_ONLY_BUDGET_KEYS:
-        if key == "reasoning" and _skip_reasoning_dup:
-            continue
+    thinking = msg.get("reasoning_content")
+    restates_reasoning = isinstance(thinking, str) and bool(thinking.strip())
+    for key in ("reasoning_content",) if restates_reasoning else _NEWEST_TURN_ONLY_BUDGET_KEYS:
         tokens += _serialized_length_for_budget(msg.get(key)) // _CHARS_PER_TOKEN
     if not (msg.get("reasoning") or msg.get("reasoning_content")):
         tokens += _reasoning_details_text_chars(msg.get("reasoning_details")) // _CHARS_PER_TOKEN
@@ -257,13 +241,8 @@ def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
 
 
 def _restated_request_text(content: Any) -> str:
-    """A user turn's text, stripped, after the last in-flight replay header if present."""
-    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _content_text_for_contains
-
-    text = _content_text_for_contains(content).strip()
-    if _INFLIGHT_TASK_REPLAY_HEADER in text:
-        text = text.rsplit(_INFLIGHT_TASK_REPLAY_HEADER, 1)[1].strip()
-    return text
+    """:func:`_request_text_as_typed`, stripped."""
+    return _request_text_as_typed(content).strip()
 
 
 def _request_text_as_typed(content: Any) -> str:
@@ -405,6 +384,20 @@ def _regated_demoted_stub(content: str, session_id: str, searchable: bool) -> st
     return content
 
 
+def _newest_tool_rounds(messages: list[dict[str, Any]], tail_start: int) -> set[int]:
+    """Tail indices of the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` runs of adjacent tool results."""
+    kept: set[int] = set()
+    rounds = 0
+    for i in range(len(messages) - 1, tail_start - 1, -1):
+        if messages[i].get("role") != "tool":
+            continue
+        rounds += i + 1 not in kept
+        if rounds > _LEAN_TAIL_KEEP_TOOL_ROUNDS:
+            break
+        kept.add(i)
+    return kept
+
+
 def demote_stale_tail_tools(
     messages: list[dict[str, Any]], tail_start: int, session_id: str, *, searchable: bool = True,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -420,15 +413,7 @@ def demote_stale_tail_tools(
     )
     from agent.compaction.stubs import shortened_result, tool_calls_by_result_index
 
-    rounds_seen = 0
-    protected: set[int] = set()
-    prev_idx = None
-    for i in (i for i in range(len(messages) - 1, tail_start - 1, -1) if messages[i].get("role") == "tool"):
-        rounds_seen += prev_idx is None or prev_idx - i > 1
-        prev_idx = i
-        if rounds_seen > _LEAN_TAIL_KEEP_TOOL_ROUNDS:
-            break
-        protected.add(i)
+    protected = _newest_tool_rounds(messages, tail_start)
     result = list(messages)
     demoted = 0
     calls = tool_calls_by_result_index(messages)
@@ -594,24 +579,26 @@ class RefillWatch:
         self.reset()
 
     def reset(self) -> None:
+        self._clear_strikes()
+        self._armed = self._marginal = self._large_step = False
+        self._calls = self._last_reading = 0
+        self.floor = self.calls_at_trip = 0
+
+    def _clear_strikes(self) -> None:
         self.strikes = 0
         self.tripped = self.warned = False
-        self._armed = False
-        self._marginal = False
-        self._large_step = False
-        self._calls = 0
-        self._last_reading = 0
-        self.floor = self.calls_at_trip = 0
+
+    def _is_large_step(self, tokens: int, threshold: int) -> bool:
+        return threshold > 0 and tokens - self._last_reading >= threshold * LARGE_INPUT_FRACTION
 
     def note_cleared(self, tokens: int, threshold: int) -> None:
         """First real reading after a completed compaction, under the threshold."""
         self._armed, self._calls, self._last_reading, self._large_step = True, 0, tokens, False
         self._marginal = threshold > 0 and (threshold - tokens) < threshold * MARGINAL_HEADROOM_FRACTION
-        if not self._marginal:
-            # A compaction with real headroom proves summaries help again.
-            self.strikes, self.tripped, self.warned = 0, False, False
-        else:
+        if self._marginal:
             self.floor = tokens
+        else:  # real headroom proves summaries help again
+            self._clear_strikes()
 
     def note_not_cleared(self) -> None:
         """A compaction that failed to clear is the ineffective breaker's verdict, not ours."""
@@ -622,7 +609,7 @@ class RefillWatch:
     def note_reading(self, tokens: int, threshold: int = 0) -> None:
         """A later provider response: one more useful call since the last compaction."""
         if self._armed:
-            if threshold > 0 and tokens - self._last_reading >= threshold * LARGE_INPUT_FRACTION:
+            if self._is_large_step(tokens, threshold):
                 self._large_step = True
             self._calls += 1
             self._last_reading = tokens
@@ -636,13 +623,13 @@ class RefillWatch:
         safe while the request still fits."""
         self._score_crossing(tokens, threshold)
         if self.tripped and window > 0 and tokens >= window:
-            self.strikes, self.tripped, self.warned = 0, False, False
+            self._clear_strikes()
 
     def _score_crossing(self, tokens: int, threshold: int) -> None:
         if not self._armed:
             return
         self._armed = False
-        if self._large_step or (threshold > 0 and tokens - self._last_reading >= threshold * LARGE_INPUT_FRACTION):
+        if self._large_step or self._is_large_step(tokens, threshold):
             return
         if not (self._marginal and self._calls <= RAPID_REFILL_CALLS):
             self.strikes = 0
@@ -666,126 +653,57 @@ class RefillWatch:
 
 # =========================================================================== Durable state
 
-# Lane-private store roles for the durable lineage counters (the shared store roles live in ``protocols``). Judged on
-# the class like every store capability (``class_provides``): an auto-created instance attribute is not a method.
-@runtime_checkable
-class _CompressionCountReader(Protocol):
-    def get_compression_count(self, session_id: str) -> Any: ...
-
-
-@runtime_checkable
-class _CompressionCountWriter(Protocol):
-    def set_compression_count(self, session_id: str, count: int) -> Any: ...
-
-
-@runtime_checkable
-class _FallbackStreakReader(Protocol):
-    def get_compression_fallback_streak(self, session_id: str) -> Any: ...
-
-
-@runtime_checkable
-class _FallbackStreakWriter(Protocol):
-    def set_compression_fallback_streak(self, session_id: str, streak: int) -> Any: ...
-
-
-@runtime_checkable
-class _IneffectiveCountReader(Protocol):
-    def get_compression_ineffective_count(self, session_id: str) -> Any: ...
-
-
-@runtime_checkable
-class _IneffectiveCountWriter(Protocol):
-    def set_compression_ineffective_count(self, session_id: str, count: int) -> Any: ...
-
-
-@runtime_checkable
-class _OverloadStreakReader(Protocol):
-    def get_compression_overload_streak(self, session_id: str) -> Any: ...
-
-
-@runtime_checkable
-class _OverloadStreakIncrementer(Protocol):
-    def increment_compression_overload_streak(self, session_id: str) -> Any: ...
-
-
-@runtime_checkable
-class _OverloadStreakWriter(Protocol):
-    def set_compression_overload_streak(self, session_id: str, streak: int) -> Any: ...
-
-
-@runtime_checkable
-class _RecoveryDeadlineReader(Protocol):
-    def get_compression_recovery_deadline(self, session_id: str) -> Any: ...
-
-
-@runtime_checkable
-class _RecoveryDeadlineWriter(Protocol):
-    def set_compression_recovery_deadline(self, session_id: str, deadline: float) -> Any: ...
-
-
-def _legacy(role: type, verb: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """``verb`` of a legacy session store whose class implements ``role``; None for any other store."""
-    return lambda session_db: verb(session_db) if class_provides(session_db, role) else None
-
-
 # Each durable per-session read or write: (the verb on a writer's storage interface handle, the legacy store's method).
 _DURABLE_VERBS: dict[str, tuple[Callable[[Any], Any], Callable[[Any], Any]]] = {
     "get_compression_count": (
-        lambda store: store.lineage.compression_count,
-        _legacy(_CompressionCountReader, lambda db: db.get_compression_count)),
+        lambda store: store.lineage.compression_count, lambda db: db.get_compression_count),
     "get_compression_fallback_streak": (
-        lambda store: store.lineage.compression_fallback_streak,
-        _legacy(_FallbackStreakReader, lambda db: db.get_compression_fallback_streak)),
+        lambda store: store.lineage.compression_fallback_streak, lambda db: db.get_compression_fallback_streak),
     "get_compression_ineffective_count": (
-        lambda store: store.lineage.compression_ineffective_count,
-        _legacy(_IneffectiveCountReader, lambda db: db.get_compression_ineffective_count)),
+        lambda store: store.lineage.compression_ineffective_count, lambda db: db.get_compression_ineffective_count),
     "get_compression_overload_streak": (
-        lambda store: store.lineage.compression_overload_streak,
-        _legacy(_OverloadStreakReader, lambda db: db.get_compression_overload_streak)),
+        lambda store: store.lineage.compression_overload_streak, lambda db: db.get_compression_overload_streak),
     "get_compression_recovery_deadline": (
-        lambda store: store.lineage.compression_recovery_deadline,
-        _legacy(_RecoveryDeadlineReader, lambda db: db.get_compression_recovery_deadline)),
+        lambda store: store.lineage.compression_recovery_deadline, lambda db: db.get_compression_recovery_deadline),
     "increment_compression_overload_streak": (
         lambda store: store.lineage.increment_compression_overload_streak,
-        _legacy(_OverloadStreakIncrementer, lambda db: db.increment_compression_overload_streak)),
+        lambda db: db.increment_compression_overload_streak),
     "set_compression_count": (
-        lambda store: store.lineage.set_compression_count,
-        _legacy(_CompressionCountWriter, lambda db: db.set_compression_count)),
+        lambda store: store.lineage.set_compression_count, lambda db: db.set_compression_count),
     "set_compression_fallback_streak": (
-        lambda store: store.lineage.set_compression_fallback_streak,
-        _legacy(_FallbackStreakWriter, lambda db: db.set_compression_fallback_streak)),
+        lambda store: store.lineage.set_compression_fallback_streak, lambda db: db.set_compression_fallback_streak),
     "set_compression_ineffective_count": (
-        lambda store: store.lineage.set_compression_ineffective_count,
-        _legacy(_IneffectiveCountWriter, lambda db: db.set_compression_ineffective_count)),
+        lambda store: store.lineage.set_compression_ineffective_count, lambda db: db.set_compression_ineffective_count),
     "set_compression_overload_streak": (
-        lambda store: store.lineage.set_compression_overload_streak,
-        _legacy(_OverloadStreakWriter, lambda db: db.set_compression_overload_streak)),
+        lambda store: store.lineage.set_compression_overload_streak, lambda db: db.set_compression_overload_streak),
     "set_compression_recovery_deadline": (
-        lambda store: store.lineage.set_compression_recovery_deadline,
-        _legacy(_RecoveryDeadlineWriter, lambda db: db.set_compression_recovery_deadline)),
+        lambda store: store.lineage.set_compression_recovery_deadline, lambda db: db.set_compression_recovery_deadline),
     "get_session_model_config_value": (
-        lambda store: store.sessions.get_model_config_value,
-        _legacy(ModelConfigReader, lambda db: db.get_session_model_config_value)),
+        lambda store: store.sessions.get_model_config_value, lambda db: db.get_session_model_config_value),
     "patch_session_model_config": (
-        lambda store: store.sessions.patch_model_config,
-        _legacy(ModelConfigPatcher, lambda db: db.patch_session_model_config)),
+        lambda store: store.sessions.patch_model_config, lambda db: db.patch_session_model_config),
     "record_compression_failure_cooldown": (
-        lambda store: store.messages.record_compression_cooldown,
-        _legacy(CooldownRecorder, lambda db: db.record_compression_failure_cooldown)),
+        lambda store: store.messages.record_compression_cooldown, lambda db: db.record_compression_failure_cooldown),
     "clear_compression_failure_cooldown": (
-        lambda store: store.messages.clear_compression_cooldown,
-        _legacy(CooldownClearer, lambda db: db.clear_compression_failure_cooldown)),
+        lambda store: store.messages.clear_compression_cooldown, lambda db: db.clear_compression_failure_cooldown),
     "get_compression_failure_cooldown_row": (
         lambda store: store.messages.read_compression_cooldown_snapshot,
-        _legacy(CooldownRowReader, lambda db: db.get_compression_failure_cooldown_row)),
+        lambda db: db.get_compression_failure_cooldown_row),
 }
 
 
 def _durable_verb(store: Any, session_db: Any, method: str) -> Any:
     """What a durable read or write named ``method`` calls: the interface verb on ``store`` (a writer handle), else
-    ``session_db``'s own method (None when its class has none)."""
+    ``session_db``'s own method. None when its class lacks that one: a legacy store may declare any subset, and
+    an instance attribute is not a capability (``protocols.class_provides``)."""
     on_interface, on_legacy_store = _DURABLE_VERBS[method]
-    return on_interface(store) if store is not None else on_legacy_store(session_db)
+    if store is not None:
+        return on_interface(store)
+    try:
+        declared = on_legacy_store(type(session_db)) is not None
+    except AttributeError:
+        return None
+    return on_legacy_store(session_db) if declared else None
 
 
 class DurableStateMixin:
@@ -814,10 +732,9 @@ class DurableStateMixin:
         (unbound, or no store) leaves memory as it was."""
         if not carry:
             self._unsaved_committed_compactions = 0
-        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
-        if not found:
+        stored = self._durable_value_or(None, "get_compression_count", "compression count", int, 0)
+        if stored is None:
             return
-        stored = stored or 0
         if not carry or stored > self.compression_count:
             self.compression_count = stored
         elif self.compression_count > stored and self._durable_write(
@@ -845,9 +762,9 @@ class DurableStateMixin:
         caller then refused or rolled back, and only committed compactions belong on the row. When the row cannot
         be read or written (unbound, or a store that does not take the write) memory keeps ``compress()``'s count,
         and the compaction waits in ``_unsaved_committed_compactions`` for the next write that succeeds."""
-        found, stored = self._durable_read("get_compression_count", "compression count", int, 0)
+        stored = self._durable_value_or(None, "get_compression_count", "compression count", int, 0)
         count = (stored or 0) + 1 + self._unsaved_committed_compactions
-        if found and self._durable_write("set_compression_count", "compression count", count):
+        if stored is not None and self._durable_write("set_compression_count", "compression count", count):
             self.compression_count, self._unsaved_committed_compactions = count, 0
         else:
             self._unsaved_committed_compactions += 1
@@ -924,11 +841,11 @@ class DurableStateMixin:
         stamp outlives its cooldown. A compressor rebuilt for the session (gateway turn, Desktop resume,
         restart) would otherwise start at zero and never take the deterministic stall fallback that a
         long-lived agent takes once a summary has burned a full window (#112420)."""
-        found, row = self._durable_read("get_compression_failure_cooldown_row", "compression timeout streak", None, None)
+        _, row = self._durable_read("get_compression_failure_cooldown_row", "compression timeout streak", None, None)
         from persistence.conversation.messages import CooldownSnapshot
 
         error = row.get("error") if isinstance(row, dict) else row.error if isinstance(row, CooldownSnapshot) else None
-        return int(found and isinstance(error, str) and error.startswith("backoff:"))
+        return int(isinstance(error, str) and error.startswith("backoff:"))
 
 
 # =========================================================================== Attempt ownership
@@ -965,22 +882,11 @@ def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
     return copy.deepcopy(selected)
 
 
-# Attempt ownership: stall-fallback detaches a timed-out worker and reuses the compressor, so its late unwind could
-# restore a stale snapshot or clear the fallback's cancel check. Generation guards ATTRIBUTE writes; fence, COMMITs.
-
-# --------------------------------------------------------------------------- Attempt ownership (#96634
-# follow-up). The stall-fallback path deliberately DETACHES a timed-out primary worker (fence cancel wins;
-# the future stays on the shared pool) and immediately starts a fallback attempt against the SAME
-# ContextCompressor. Two races follow from that overlap: 1. The late primary's unwind still calls
-# _restore_compressor_attempt_state with the PRIMARY's pre-attempt snapshot. Landing after the fallback's
-# commit, it rolls _previous_summary / cooldown / provenance / telemetry back to pre-primary values —
-# silently discarding fallback-owned state. 2. _compression_cancelled_check is one shared attribute: the
-# late primary's ``finally`` clears the callback the fallback just installed, so the fallback's F4
-# cancellation consult reads None. Both are fixed with a monotonic per-compressor attempt generation,
-# claimed under one module lock. Restores and callback set/clear are keyed to the claiming generation and
-# no-op when a newer attempt owns the compressor. The commit fence still owns COMMIT admission; the
-# generation owns compressor-ATTRIBUTE writes — two different boundaries.
-# ---------------------------------------------------------------------------
+# Attempt ownership (#96634). The stall fallback detaches a timed-out primary worker (its future stays on the shared
+# pool) and starts a second attempt on the SAME compressor. The primary's late unwind would then roll the
+# fallback's state back to its own pre-attempt snapshot, and clear the cancel check the fallback just installed.
+# So each attempt claims a monotonic per-compressor generation, and a restore or cancel-check clear from an older
+# one is a no-op. The generation guards compressor-ATTRIBUTE writes; the commit fence still owns COMMIT admission.
 _COMPRESSOR_ATTEMPT_LOCK = threading.Lock()
 
 # The calling attempt's generation rides a ContextVar (not a compressor attribute) so compressor code
@@ -1042,9 +948,7 @@ def _compressor_attempt_serial_lock(compressor: Any) -> Any:
 
 
 def _claim_compressor_attempt(compressor: Any) -> int:
-    """Claim the compressor for a new attempt; return its monotonic generation id.
-    Restores or cancelled-check mutations stamped with an OLDER generation no-op, so a detached late attempt
-    cannot clobber its successor's state."""
+    """Claim the compressor for a new attempt; return its monotonic generation id (0: unguarded)."""
     with _compressor_attempt_serial_lock(compressor), _COMPRESSOR_ATTEMPT_LOCK:
         slots = _attempt_slots(compressor)
         if slots is None:
@@ -1113,11 +1017,12 @@ def _working_attempt_is_current(compressor: Any, generation: Any) -> bool:
         return True
     with _COMPRESSOR_ATTEMPT_LOCK:
         slots = _attempt_slots(compressor)
-        marker = slots._compression_working_attempt_generation if slots is not None else None
-        if marker is None:
-            entry_generation = _entry_generation(compressor)
-            return not entry_generation or entry_generation == generation
-        return int(marker) == int(generation)
+        if slots is None:
+            return True
+        marker = slots._compression_working_attempt_generation
+        if marker is not None:
+            return int(marker) == int(generation)
+        return int(slots._compression_attempt_generation or 0) in (0, generation)
 
 
 def _install_compression_cancelled_check(compressor: Any, check: Any, generation: int) -> None:
@@ -1131,8 +1036,7 @@ def _install_compression_cancelled_check(compressor: Any, check: Any, generation
 
 
 def _clear_compression_cancelled_check_if_owner(compressor: Any, generation: int) -> bool:
-    """Clear the cancellation consult only when *generation* installed it.
-    Prevents a detached late primary from tearing down a newer fallback's callback. Returns True when cleared."""
+    """Clear the cancellation consult unless another attempt than *generation* installed it; True when cleared."""
     with _COMPRESSOR_ATTEMPT_LOCK:
         slots = _attempt_slots(compressor)
         if slots is None:
@@ -1150,14 +1054,10 @@ def _restore_compressor_attempt_state(
     compressor: Any, snapshot: dict[str, Any], *, durable_cooldown_authoritative: Optional[bool] = None,
     durable_cooldown_state: Optional[dict[str, Any]] = None, attempt_generation: Optional[int] = None,
 ) -> None:
-    """Restore the per-attempt snapshot after a pre-commit hard cancel.
-    A restore stamped with a stale ``attempt_generation`` no-ops so a timed-out primary's late unwind cannot
-    roll back state owned by the fallback attempt.
-
-    ``attempt_generation`` (when provided) is the claim the calling attempt took via
-    :func:`_claim_compressor_attempt`. See #96634.
-    """
-    if attempt_generation is not None and not _compressor_attempt_is_current(compressor, attempt_generation):
+    """Restore the per-attempt snapshot after a pre-commit hard cancel, unless ``attempt_generation`` (the calling
+    attempt's :func:`_claim_compressor_attempt`) no longer owns the compressor."""
+    generation = attempt_generation or 0
+    if not _compressor_attempt_is_current(compressor, generation):
         logger.warning(
             "Skipping stale compressor attempt-state restore: attempt "
             "generation %s no longer owns the compressor (current: %s). A newer (stall-fallback) attempt's state is preserved.",
@@ -1165,17 +1065,10 @@ def _restore_compressor_attempt_state(
         )
         return
     restored = copy.deepcopy(snapshot)
-    # Re-validate AND run the durable rollback under this compressor's serial lock: the slow DB
-    # write used to sit between the first ownership check and this re-check, so a fallback
-    # claiming mid-restore could have its freshly written cooldown row overwritten by this
-    # attempt's stale snapshot row. _claim_compressor_attempt takes the same per-compressor
-    # lock, so the write is serialized against claims on THIS compressor without stalling
-    # every other compressor behind the process-wide claim lock. The row still lands BEFORE
-    # the in-memory restore so the next refresh cannot overwrite the rollback.
+    # Re-check, then write the durable row, under the lock a claim on this compressor also takes: a fallback claiming
+    # mid-restore would otherwise have its fresh cooldown row overwritten by this attempt's snapshot row.
     with _compressor_attempt_serial_lock(compressor):
-        with _COMPRESSOR_ATTEMPT_LOCK:
-            lost = attempt_generation and _entry_generation(compressor) != attempt_generation
-        if lost:
+        if not _compressor_attempt_is_current(compressor, generation):
             logger.warning(
                 "Skipping stale compressor attempt-state restore at write "
                 "time: attempt generation %s lost the compressor mid-restore.", attempt_generation,
@@ -1198,11 +1091,6 @@ def _restore_compressor_attempt_state(
 
 
 # =========================================================================== Window
-
-
-def _restart_probe_extra() -> int:
-    from agent.compaction.context_compressor import _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
-    return _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
 
 
 #: Tools whose pruned form is a correctness filter, not a size cut: a clarify one-liner keeps only real user
@@ -1278,13 +1166,6 @@ class CompactionWindowMixin:
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
 
-    def _restart_handoff_probe_bounds(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
-        """Return the bounded transcript region that can indicate restart decay."""
-        if not messages or self.protect_first_n <= 0:
-            return 0, 0
-        first_non_system = 1 if messages[0].get("role") == "system" else 0
-        return first_non_system, min(len(messages), first_non_system + self.protect_first_n + _restart_probe_extra())
-
     def _effective_protect_first_n(self, messages: Optional[list[dict[str, Any]]] = None) -> int:
         """``protect_first_n``, decayed to 0 once the session has been compressed so early turns don't fossilize.
         After a restart the decayed state is inferred from handoff summaries in the resumed head.
@@ -1296,9 +1177,12 @@ class CompactionWindowMixin:
         if self.compression_count >= 1 or self._previous_summary:
             return 0
         if messages and self.protect_first_n > 0:
+            from agent.compaction.context_compressor import _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
+
             # Probe only the early resumed-handoff shape; summary-like tail content must not decay protection.
-            probe_start, probe_end = self._restart_handoff_probe_bounds(messages)
-            if any(map(self._is_context_summary_message, messages[probe_start:probe_end])):
+            start = 1 if messages[0].get("role") == "system" else 0
+            end = start + self.protect_first_n + _RESTART_HANDOFF_PROBE_EXTRA_MESSAGES
+            if any(map(self._is_context_summary_message, messages[start:end])):
                 return 0
         return self.protect_first_n
 
@@ -1343,13 +1227,9 @@ class CompactionWindowMixin:
         """
         from agent.compaction.context_compressor import _template_visible_role
 
-        if compress_end >= len(messages):
+        if compress_end >= len(messages) or self._head_has_visible_turn(messages, compress_start):
             return compress_end
-        if self._head_has_visible_turn(messages, compress_start):
-            return compress_end
-        if _template_visible_role(messages[compress_end]) is not None:
-            return compress_end
-        for idx in range(compress_end + 1, len(messages)):
+        for idx in range(compress_end, len(messages)):
             role = _template_visible_role(messages[idx])
             if role is not None:
                 return idx if role == "user" else compress_end
@@ -1367,7 +1247,6 @@ class CompactionWindowMixin:
             return len(messages), len(messages)
         compress_start = self._align_boundary_forward(messages, head_size)
         compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
-        head_has_visible_turn = self._head_has_visible_turn(messages, compress_start)
         # A role collision can merge the summary into the first tail row; keep an actionable user
         # event out of that slot by retaining an older assistant/tool bridge. The bridge never moves
         # the cut below the progress floor: a bridge that leaves only handoff rows in the window
@@ -1375,20 +1254,17 @@ class CompactionWindowMixin:
         # visible non-system turn, only a template-visible assistant text bridge avoids a leading
         # ``assistant(tool_calls)`` collision (#121880).
         latest_actionable_idx = self._find_last_user_message_idx(messages, 0)
-        if compress_end == latest_actionable_idx:
+        if compress_end == latest_actionable_idx > 0:
             bridge_idx = latest_actionable_idx - 1
-            bridge_role = messages[bridge_idx].get("role") if bridge_idx >= 0 else None
+            bridge_role = messages[bridge_idx].get("role")
             if bridge_role == "tool":
                 bridge_idx = self._align_boundary_backward(messages, latest_actionable_idx)
-            elif bridge_role != "assistant":
-                bridge_idx = -1
             if (
-                bridge_idx >= 0
-                and not head_has_visible_turn
-                and _template_visible_role(messages[bridge_idx]) is None
+                bridge_role in ("assistant", "tool")
+                and bridge_idx >= progress_floor(messages, compress_start, bridge_idx, self._is_context_summary_message)
+                and (_template_visible_role(messages[bridge_idx]) is not None
+                     or self._head_has_visible_turn(messages, compress_start))
             ):
-                bridge_idx = -1
-            if bridge_idx >= progress_floor(messages, compress_start, bridge_idx, self._is_context_summary_message):
                 compress_end = bridge_idx
         compress_end = self._user_leading_tail_cut(messages, compress_start, compress_end)
         return compress_start, compress_end
@@ -1479,11 +1355,13 @@ class CompactionWindowMixin:
         for i in range(start, end):
             if self._demote_tool_result_at(demoted, i, calls, _PRUNE_MIN_CHARS):
                 changed += 1
-            elif (plan[i].get("role") == "tool" and plan[i].get("content")
-                  and (isinstance(plan[i]["content"], (list, dict))
-                       or isinstance(plan[i]["content"], str) and not has_archive_pointer(plan[i]["content"]))):
+                continue
+            row, content = plan[i], plan[i].get("content")
+            if row.get("role") == "tool" and content and (
+                isinstance(content, (list, dict)) or isinstance(content, str) and not has_archive_pointer(content)
+            ):
                 # The summary replaces small strings too, even when the size prune left them alone.
-                demoted[i] = _rewritten(plan[i], "[Tool output archived]")
+                demoted[i] = _rewritten(row, "[Tool output archived]")
                 changed += 1
         if not changed:
             return plan, 0, [], 0

@@ -3,7 +3,7 @@ import { type QueryClient, type QueryKey } from '@tanstack/react-query'
 import { useCallback, useRef } from 'react'
 
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
-import { getGlobalModelInfo } from '@/hermes'
+import { getGlobalModelInfo, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isBusySessionModelSwitch } from '@/lib/gateway-rpc'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
@@ -13,9 +13,9 @@ import {
   markCatalogPending,
   moaPickRemoved,
   modelOptionsQueryKey,
-  modelSetupOwner,
   queueCatalogPick,
   requestModelOptions,
+  setupScope,
   withoutRouteUsage
 } from '@/lib/model-options'
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
@@ -52,7 +52,8 @@ import {
   setCurrentReasoningEffortWire,
   setCurrentServiceTier
 } from '@/store/session'
-import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { $sessionStates, knownOwnerForSession, sessionTileDelegate } from '@/store/session-states'
 import { trackChange } from '@/store/unanswered-changes'
 
 import {
@@ -189,6 +190,20 @@ function paintLiveSessionState(
       ...(modelRevision !== undefined ? { modelRevision } : {})
     }
   })
+}
+
+/** Who signs in again after a refused pick: a tile's given agent, else the one that owns the chat. The window's
+ *  only stands in for a chat nobody is known to own. */
+function pickSetupScope(
+  liveSessionId: null | string,
+  setupProfile: string | undefined,
+  ambient: { connectionId?: string; profile: string }
+): ProfileScope {
+  const known = setupProfile ? undefined : knownOwnerForSession(liveSessionId)
+
+  return isSessionOwnerRoute(known)
+    ? { connectionId: known.connectionId, profile: known.profile }
+    : setupScope({ ...ambient, profile: setupProfile ?? known ?? ambient.profile })
 }
 
 function isConfirmedRouteTimeout(confirmedSameRoute: boolean, err: unknown): boolean {
@@ -584,7 +599,10 @@ export function useModelControls({
       const before = readSnapshot()
       const baseRevision = liveSessionId ? $sessionStates.get()[liveSessionId]?.revision : undefined
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
-      const owner = modelSetupOwner(cacheOwnerConnectionId, liveGatewayProfile, setupProfile)
+      const owner = pickSetupScope(liveSessionId, setupProfile, {
+        connectionId: cacheOwnerConnectionId,
+        profile: liveGatewayProfile
+      })
 
       const paintSelection = () => {
         if (touchesPrimary) {

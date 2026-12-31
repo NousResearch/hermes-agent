@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
+import { engineKeySettings } from '@/app/settings/provider-settings-route'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -12,7 +13,6 @@ import { adoptSpokenReplySession } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
 import {
-  engineKeyRoute,
   isLiveEngineMode,
   LIVE_ENGINE_SIGN_IN,
   LIVE_ENGINE_VENDOR,
@@ -523,7 +523,7 @@ export function useComposerVoice({
           label: t.notifications.actions.openKeys,
           onClick: retainVoiceAction(
             voiceActionHost,
-            () => requestRoute(engineKeyRoute(refused)),
+            () => requestRoute(engineKeySettings(refused, owner)),
             voiceLiveOwnerKeysEditable,
             pin
           )
@@ -585,7 +585,7 @@ export function useComposerVoice({
             label: t.notifications.actions.openKeys,
             onClick: retainVoiceAction(
               voiceActionHost,
-              () => requestRoute(engineKeyRoute(refused)),
+              () => requestRoute(engineKeySettings(refused, owner)),
               voiceLiveOwnerKeysEditable,
               pin
             )

@@ -912,7 +912,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   // Soft gateway-mode apply finished tearing down the primary backend. Renderer
   // should wipe session lists + re-dial without a window reload. `detail.profile`
-  // names the one profile whose route moved (a plugin's setProfileBackend).
+  // names the one profile whose route moved (a plugin's setProfileBackend);
+  // `detail.renamed` is an agent another window renamed.
   onConnectionApplied: callback => {
     const listener = (_event, detail) => callback(detail && typeof detail === 'object' ? detail : {})
     ipcRenderer.on('hermes:connection:applied', listener)

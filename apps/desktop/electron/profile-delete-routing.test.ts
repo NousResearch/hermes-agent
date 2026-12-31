@@ -7,7 +7,9 @@ import {
   assertLocalProfileCanStart,
   decideProfileDeleteAction,
   dispatchConnectionScopedProfileDelete,
+  type LocalProfileDeleteDeps,
   localProfilePoolKeys,
+  prepareLocalProfileDelete,
   ProfileDeletionGate,
   profileNameFromDeleteRequest,
   resolveRouteProfile
@@ -353,4 +355,31 @@ test('connection-scoped invalid-name DELETE rejects before gate, preparation, te
   )
 
   assert.deepEqual(events, [])
+})
+
+// ---------------------------------------------------------------------------
+// prepareLocalProfileDelete
+// ---------------------------------------------------------------------------
+
+function localDeleteDeps(events: string[]): LocalProfileDeleteDeps {
+  return {
+    ...deps,
+    teardownPoolBackendAndWait: async profile => {
+      events.push(`teardown-pool:${profile}`)
+    },
+    teardownPrimaryBackendAndWait: async () => {
+      events.push('teardown-primary')
+    },
+    writeActiveDesktopProfile: profile => {
+      events.push(`write-active:${profile}`)
+    }
+  }
+}
+
+test('prepareLocalProfileDelete re-homes to default and stops every backend of the primary profile', async () => {
+  const events: string[] = []
+  const request = { method: 'DELETE', path: '/api/profiles/primary-profile' }
+
+  assert.equal(await prepareLocalProfileDelete(request, localDeleteDeps(events)), 'primary-profile')
+  assert.deepEqual(events, ['write-active:default', 'teardown-primary', 'teardown-pool:primary-profile'])
 })

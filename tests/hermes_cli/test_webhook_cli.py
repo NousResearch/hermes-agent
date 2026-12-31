@@ -18,6 +18,7 @@ from hermes_cli.webhook import (
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_DASHBOARD_PUBLIC_URL", raising=False)
     # Default: webhooks enabled (most tests need this)
     monkeypatch.setattr(
         "hermes_cli.webhook._is_webhook_enabled", lambda: True
@@ -48,6 +49,58 @@ def test_webhook_base_url_maps_wildcard_hosts_to_localhost(monkeypatch, host):
         lambda: {"extra": {"host": host, "port": 9123}},
     )
     assert _get_webhook_base_url() == "http://localhost:9123"
+
+
+def test_webhook_base_url_uses_cloud_dashboard_public_url(monkeypatch):
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://agent-123--dash.agents.nousresearch.com/")
+    monkeypatch.setattr("hermes_cli.webhook._get_webhook_config", lambda: {"extra": {"port": 8644}})
+    assert _get_webhook_base_url() == "https://agent-123--dash.agents.nousresearch.com"
+
+
+def test_webhook_base_url_explicit_public_url_overrides_dashboard_env(monkeypatch):
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://dash.example.com")
+    monkeypatch.setattr(
+        "hermes_cli.webhook._get_webhook_config",
+        lambda: {"extra": {"public_url": "https://hooks.example.com/", "port": 8644}},
+    )
+    assert _get_webhook_base_url() == "https://hooks.example.com"
+
+
+def test_webhook_base_url_falls_back_to_dashboard_config_public_url(tmp_path, monkeypatch):
+    (tmp_path / "config.yaml").write_text("dashboard:\n  public_url: https://cfg.example.com/\n")
+    monkeypatch.setattr("hermes_cli.webhook._get_webhook_config", lambda: {"extra": {"port": 8644}})
+    assert _get_webhook_base_url() == "https://cfg.example.com"
+
+
+def test_webhook_base_url_ignores_malformed_public_url(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.webhook._get_webhook_config",
+        lambda: {"extra": {"public_url": "javascript:alert(1)", "port": 8644}},
+    )
+    assert _get_webhook_base_url() == "http://localhost:8644"
+
+
+def test_webhook_test_posts_to_local_listener_even_when_public_url_is_set(monkeypatch, capsys):
+    monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://agent-123--dash.agents.nousresearch.com")
+    monkeypatch.setattr("hermes_cli.webhook._get_webhook_config", lambda: {"extra": {"port": 8644}})
+    webhook_command(_make_args(webhook_action="subscribe", name="plain"))
+    assert "https://agent-123--dash.agents.nousresearch.com/webhooks/plain" in capsys.readouterr().out
+
+    sent = []
+
+    class _Resp:
+        status = 202
+        def read(self): return b'{"status":"accepted"}'
+        def __enter__(self): return self
+        def __exit__(self, *exc): return False
+
+    def _urlopen(req, timeout):
+        sent.append(req.full_url)
+        return _Resp()
+
+    monkeypatch.setattr("hermes_cli.webhook.urllib.request.urlopen", _urlopen)
+    webhook_command(_make_args(webhook_action="test", name="plain"))
+    assert sent == ["http://localhost:8644/webhooks/plain"]
 
 class TestSubscribe:
 

@@ -18,6 +18,7 @@ import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { type ReactElement, useMemo, useRef, useState } from 'react'
 
+import type { ChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { useI18n } from '@/i18n'
 import {
@@ -25,8 +26,8 @@ import {
   compareCatalogProviders,
   findCatalogProvider,
   modelOptionsQueryKey,
-  modelSetupOwner,
-  requestModelOptions
+  requestModelOptions,
+  setupScope
 } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
@@ -70,8 +71,8 @@ interface ModelPickerDialogProps {
   onSelect: (selection: { provider: string; model: string }) => void
   ownerConnectionId?: null | string
   profile?: string
-  /** Desktop route profile for provider setup; `profile` may be the backend-side target. */
-  setupProfile?: string
+  /** Whose provider setup this opens; the listed owner by default. `profile` may be a backend-side target. */
+  setupOwner?: ChatSetupOwner
   request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   /**
    * Optional class for DialogContent. Use it to lift the picker onto a higher
@@ -113,7 +114,7 @@ export function ModelPickerDialog({
   ownerConnectionId,
   profile = 'default',
   request,
-  setupProfile,
+  setupOwner,
   contentClassName
 }: ModelPickerDialogProps): ReactElement {
   const { t } = useI18n()
@@ -225,8 +226,7 @@ export function ModelPickerDialog({
   // model-confirm) instead of duplicating provider UI here. Closes the picker
   // so the onboarding overlay isn't rendered underneath it.
   const openProviderSetup = (slug?: string) => {
-    const target = modelSetupOwner(ownerConnectionId, profile, setupProfile)
-    const scope = ownerConnectionId === undefined ? target.profile : target
+    const scope = setupScope(setupOwner ?? { connectionId: ownerConnectionId, profile })
 
     if (slug === undefined) {
       startManualOnboarding(undefined, scope)

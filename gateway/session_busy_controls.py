@@ -229,24 +229,23 @@ async def yolo_config(connection, ref, params, write):
     if write and value is not None and str(value).strip().lower() not in _YOLO_WORDS:
         raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
+    from gateway.session_approval_mode import publish_session_yolo
     from gateway.session_policy import policy_for_source
-    from approval.gate import is_session_yolo_enabled
-    from approval.yolo import restore_gateway_yolo, toggle_session_yolo
+    from approval.yolo import gateway_yolo_enabled, restore_gateway_yolo, toggle_session_yolo
     live = connection.authority.sessions[ref.session_id]
     runner = connection.authority.runner
     policy = policy_for_source(runner, live.source)
     store = getattr(runner, 'session_store', None)
     entry = await runner.async_session_store.lookup_by_session_key(live.route) if store is not None else None
-    restore_gateway_yolo(live.route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo))
-    # After a restart only the persisted copy is set until the next turn re-arms it: still ON.
-    persisted = getattr(entry, 'yolo', False) is True
-    enabled = is_session_yolo_enabled(live.route) or persisted
+    stored, launch = getattr(entry, 'yolo', None), bool(policy is not None and policy.yolo)
+    enabled = gateway_yolo_enabled(live.route, stored, launch=launch)
     if write:
+        restore_gateway_yolo(live.route, stored, launch=launch)
+        enabled = not enabled if value is None else _YOLO_WORDS[str(value).strip().lower()]
         persist = (lambda on: store.set_session_yolo(live.route, on)) if store is not None else None
         # Off the loop: the persist is a routing-store write (thread-safe), as in the messaging /yolo.
-        enabled = await asyncio.to_thread(
-            toggle_session_yolo, live.route, None if value is None else _YOLO_WORDS[str(value).strip().lower()],
-            persisted=persisted, persist=persist)
+        await asyncio.to_thread(toggle_session_yolo, live.route, enabled, persist=persist)
+        await asyncio.to_thread(publish_session_yolo, runner, live.route)
     return {'key': 'yolo', 'value': '1' if enabled else '0', 'scope': 'session'}
 
 

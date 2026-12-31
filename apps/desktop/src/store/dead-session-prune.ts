@@ -30,7 +30,7 @@ import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
 import { dropPendingSubmissions, journaledPendingSessions } from '@/store/pending-submissions'
 import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
-import { isSessionNotFoundError } from '@/store/session-gone-latch'
+import { isSessionNotFoundError, sessionRefusalReason } from '@/store/session-gone-latch'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
@@ -64,6 +64,15 @@ let sweepTimer: ReturnType<typeof setTimeout> | undefined
 
 type Verdict = 'alive' | 'dead' | 'unknown'
 
+/** A probe refusal that proves the stored session is gone: `not_found`, or
+ *  `receipt_missing` — the gateway's terminal answer for a purged local session
+ *  whose receipt no longer exists (#176757). Every other refusal, the transient
+ *  `storage_unavailable` included, stays inconclusive so a healthy chat is never
+ *  pruned. */
+function probeSaysGone(error: unknown): boolean {
+  return isSessionNotFoundError(error) || sessionRefusalReason(error) === 'receipt_missing'
+}
+
 /**
  * A stored id is dead only if a by-id lookup 404s unscoped AND on every named
  * profile. The unscoped probe reads the gateway's launch profile, which need not
@@ -88,7 +97,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
     return 'alive'
   } catch (error) {
-    if (!isSessionNotFoundError(error)) {
+    if (!probeSaysGone(error)) {
       return 'unknown'
     }
   }
@@ -101,7 +110,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
       return 'alive'
     } catch (error) {
-      if (!isSessionNotFoundError(error)) {
+      if (!probeSaysGone(error)) {
         return 'unknown'
       }
     }
@@ -129,7 +138,7 @@ async function pendingOwnerSaysGone(id: string): Promise<boolean> {
 
     return false
   } catch (error) {
-    return isSessionNotFoundError(error)
+    return probeSaysGone(error)
   }
 }
 

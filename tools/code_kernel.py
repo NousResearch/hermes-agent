@@ -65,6 +65,11 @@ _RUNNER_CAPTURE_BYTES = 1_000_000
 # Runner-side cap on a cell's full-stdout spill, in characters (the runner slices str).
 _RUNNER_SPILL_CHARS = 5_000_000
 
+# Where a running cell's printed text is mirrored, in the kernel's own directory. At most this many
+# characters are shown from it; the runner keeps 8192 more, to spot a secret the cut goes through.
+_LIVE_OUTPUT_NAME = "cell_live_output.txt"
+_LIVE_OUTPUT_CHARS = 1_000_000
+
 # Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
 # characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
 # name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
@@ -75,7 +80,7 @@ _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 # stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
 _STDERR_END_WAIT_S = 2.0
 
-# Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
+# Shared by both generated runners (which define _CAPTURE_LIMIT and _LIVE_PATH first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
 import linecache
@@ -139,6 +144,60 @@ def _move_to_terminal_cwd(new_cwd):
     _PYTHONPATH_BLOCK = moved
 
 
+# Up to the last cut (only the local runner saves a file), and the 8192 characters behind it that the
+# host needs to spot a secret the cut went through.
+_KEEP_LIMIT = max(_CAPTURE_LIMIT, globals().get("_SPILL_CAP", 0)) + 8192
+
+
+class _CappedText(io.StringIO):
+    """Captured cell text that stops growing at _KEEP_LIMIT and counts what it drops: a print loop
+    must not fill the memory with text nobody reads."""
+    dropped = 0
+
+    def write(self, text):
+        room = max(_KEEP_LIMIT - self.tell(), 0)
+        super().write(text if len(text) <= room else text[:room])
+        self.dropped += max(len(text) - room, 0)
+        return len(text)
+
+
+class _Mirror:
+    """The start of what a cell prints, stdout and stderr together, on disk as it is printed: a cell
+    killed at its time limit never replies, so the host reads it from there."""
+    def __init__(self):
+        self._file, self._room = None, 1_000_000 + 8192
+        try:
+            self._file = os.fdopen(os.open(_LIVE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb", buffering=0)
+        except OSError:
+            self._room = 0
+
+    def add(self, text):
+        if self._room > 0:
+            try:
+                self._file.write(text[:self._room].encode("utf-8", "replace"))
+                self._room -= len(text)
+            except Exception:  # closed, or disk full: the capture still holds the text
+                self._room = 0
+
+    def drop(self):
+        try:
+            self._file.close()
+            os.unlink(_LIVE_PATH)
+        except Exception:
+            pass
+
+
+class _LiveText(_CappedText):
+    def __init__(self, mirror):
+        super().__init__()
+        self._mirror = mirror
+
+    def write(self, text):
+        written = super().write(text)
+        self._mirror.add(text)
+        return written
+
+
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
 
@@ -193,9 +252,10 @@ def _starting_directory():
 
 
 def run_cell(request, execution_count):
-    """Exec one cell; returns (response payload, FULL stdout text)."""
+    """Exec one cell; returns (response payload, stdout text up to _KEEP_LIMIT)."""
     global _LAST_TERMINAL_CWD
-    out, err = io.StringIO(), io.StringIO()
+    mirror = _Mirror()
+    out, err = _LiveText(mirror), _LiveText(mirror)
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
@@ -220,11 +280,12 @@ def run_cell(request, execution_count):
     except BaseException as exc:
         # Drop this runner frame: the model should see its own code, not the kernel's exec call.
         status, trace = "error", "".join(traceback.format_exception(type(exc), exc, exc.__traceback__.tb_next))
+    mirror.drop()
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
     if stderr_clipped:
-        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) + err.dropped - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
@@ -249,6 +310,7 @@ _SENTINEL = os.environ["HERMES_KERNEL_SENTINEL"]
 _CAPTURE_LIMIT = {_RUNNER_CAPTURE_BYTES}
 _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
 _SPILL_CAP = {_RUNNER_SPILL_CHARS}
+_LIVE_PATH = os.path.join(_SPILL_DIR, "{_LIVE_OUTPUT_NAME}")
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
 
 
@@ -512,10 +574,14 @@ class SessionKernel:
         dead made every racer replace it, orphaning the winner's process outside the registry."""
         return self.proc is not None and self.proc.poll() is not None
 
-    def teardown(self) -> None:
+    def stop(self) -> None:
+        """End the cell and its tool calls; the kernel's directory stays until teardown."""
         self.stop_event.set()
         if self.alive():
             _kill_process_group(self.proc)
+
+    def teardown(self) -> None:
+        self.stop()
         if self.proc is not None and not _IS_WINDOWS:
             from hermes_cli.process_identity import release_process_group_once_empty
             release_process_group_once_empty(self.proc.pid, proc=self.proc)
@@ -1109,6 +1175,29 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = ""
         return ""
 
 
+def live_output_payload(text: str) -> dict[str, Any]:
+    """The reply a killed cell never sent, from the *text* it mirrored; says so when more was printed."""
+    shown, after = text[:_LIVE_OUTPUT_CHARS], text[_LIVE_OUTPUT_CHARS:]
+    if after:
+        shown = captured_stream({"stdout": shown, "stdout_after": after}, "stdout")
+        shown += f"\n\n... [OUTPUT TRUNCATED - only the first {_LIVE_OUTPUT_CHARS:,} chars were kept] ...\n"
+    return {"stdout": shown, "stdout_clipped": bool(after)}
+
+
+def _read_live_output(kernel: SessionKernel) -> str:
+    """What a cell that never replied had printed. Cell code can replace the file, so only a
+    bounded regular file is read (a FIFO would park this thread)."""
+    try:
+        fd = os.open(os.path.join(kernel.tmpdir or "", _LIVE_OUTPUT_NAME),
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            return fh.read(_CELL_SPILL_READ_CAP).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[str, Any], *,
                  timeout: int, sandbox_tools: frozenset, reused: bool,
                  state_reset: bool, exec_start: float, lost_why: str = "") -> dict[str, Any]:
@@ -1121,6 +1210,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     in_flight = in_flight_fields(kernel.tool_call_log)  # snapshot before teardown can finish a call
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
+        kernel.stop()  # first: nothing may run past the limit while its output is read
+        payload = {**payload, **live_output_payload(_read_live_output(kernel))}
         _REGISTRY.discard(key, kernel)
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
@@ -1173,6 +1264,11 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
                 "Cell stdout exceeded the inline cap; head shown. "
                 "Re-run with a narrower output slice for the omitted middle."
             )
+    elif payload.get("stdout_clipped"):  # a killed cell: the text came from its capped live file
+        result["warning"] = f"Only the first {_LIVE_OUTPUT_CHARS:,} chars the cell printed were kept."
+        if path := result.get("stdout_spill_path"):
+            result["stdout_spill_capped"] = True
+            result["warning"] += f" The file at {path} is INCOMPLETE too."
     stale_warning = stale_modules_warning(payload)
     if stale_warning:
         result["warning"] = " ".join(filter(None, [result.get("warning"), stale_warning]))

@@ -20,13 +20,14 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.i18n import t
+from gateway.bot_peer_notices import mark_public_followup, public_failure_notice
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
+from gateway.run_inbound_media import clarify_reply, record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
@@ -402,7 +403,7 @@ class GatewayInboundMixin(
         if _pending_clarify is None or self._refused_clarify(event, _pending_clarify.clarify_id):
             return None  # another member's message is their own message, not this clarify's answer
         _clarify_has_audio = bool(self._pending_event_audio_paths(event))
-        _raw_clarify_reply = await self._prepare_clarify_reply_text(event)
+        _typed_reply, _raw_clarify_reply, _has_file = await clarify_reply(self, event, source, _pending_clarify)
 
         def _retain(why: str) -> str:
             logger.info(
@@ -411,11 +412,15 @@ class GatewayInboundMixin(
             )
             return ""
 
-        if _clarify_has_audio and not _raw_clarify_reply:
+        if _clarify_has_audio and not _raw_clarify_reply and not _has_file:
             return _retain("voice transcription produced no usable text")
         # Slash commands: the user wanted a command, not to answer the clarify. Leave it pending so
         # they can retry; on timeout the agent unblocks with an empty response.
-        if not _raw_clarify_reply or _raw_clarify_reply.startswith("/"):
+        if _typed_reply.startswith("/"):
+            return None
+        # A file with no text still goes on: a prompt that takes only its choices rejects it below, which
+        # releases the question and leaves the file to a normal turn.
+        if not _raw_clarify_reply and not _has_file:
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
@@ -440,8 +445,8 @@ class GatewayInboundMixin(
                         await _clarify_adapter.retire_clarify_card(
                             _pending_clarify.clarify_id,
                             t("gateway.clarify.answered",
-                              response=_raw_clarify_reply if _pending_clarify.response == _clarify_mod.SKIPPED
-                              else _pending_clarify.response or _raw_clarify_reply))
+                              response=(_typed_reply or "📎") if _pending_clarify.response in (
+                                  _clarify_mod.SKIPPED, _raw_clarify_reply) else _pending_clarify.response))
                     except Exception:
                         logger.debug("Failed to retire clarify card after typed answer", exc_info=True)
             return ""
@@ -1417,7 +1422,7 @@ class GatewayInboundMixin(
             # only fall to zero. Reversible.
             if self._external_drain_active:
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
-                return t("gateway.busy.draining_maintenance")
+                return public_failure_notice(event) or t("gateway.busy.draining_maintenance")
 
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them
@@ -1425,7 +1430,8 @@ class GatewayInboundMixin(
         _active_session_lease, _limit_message = self._claim_active_session_slot(_quick_key, source)
         if _limit_message is not None:
             logger.info("Rejecting new active session %s: max_concurrent_sessions reached", _quick_key)
-            return _limit_message
+            mark_public_followup(event, self._delivery_adapter_for(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return public_failure_notice(event) or _limit_message
 
         event, source, is_internal = self._hm_rescue_orphaned_fifo(event, source, is_internal, _quick_key)
 
@@ -1727,7 +1733,8 @@ class GatewayInboundMixin(
         _msg_custom_providers = []
         with suppress(Exception):
             _msg_cfg = _load_gateway_config()
-            _msg_model_cfg = _msg_cfg.get("model", {})
+            from hermes_cli.model_switch_providers import expand_default_alias
+            _msg_model_cfg = expand_default_alias(_msg_cfg).get("model", {})
             if isinstance(_msg_model_cfg, dict):
                 _msg_raw_ctx = _msg_model_cfg.get("context_length")
                 if _msg_raw_ctx is not None:
@@ -1747,14 +1754,14 @@ class GatewayInboundMixin(
             _msg_configured_model = _msg_model_cfg.get("default") or _msg_model_cfg.get("model")
         else:
             _msg_configured_model = _msg_model_cfg  # (no dict → no pin was read; ctx is already None)
-        if _msg_model != _msg_configured_model:
+        if not _msg_configured_model:
             _msg_config_ctx = None
         if _msg_config_ctx is not None:
             try:
                 from hermes_cli.route_identity import should_clear_context_pin_async
 
                 if await should_clear_context_pin_async(
-                    None, None,  # model match already checked above
+                    _msg_configured_model, _msg_model,
                     _msg_model_cfg.get("base_url"), _msg_base_url,
                     _msg_model_cfg.get("provider"), _msg_runtime.get("provider"),
                 ):

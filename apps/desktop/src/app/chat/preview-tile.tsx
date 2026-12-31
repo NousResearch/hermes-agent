@@ -11,18 +11,20 @@
  */
 
 import { useStore } from '@nanostores/react'
+import { useState } from 'react'
 
 import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
-  hiddenByPanelToggle,
   hideDeveloperToolPanel,
   inDeveloperToolPanel,
   portalPreviewHostPane,
-  prepareDeveloperToolPanel
+  prepareDeveloperToolPanel,
+  sideOpenedByPage
 } from '@/app/redesign/developer-tool-panel'
 import { DiscardChangesDialog } from '@/components/chat/discard-changes'
 import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $activeTreeGroup,
@@ -40,7 +42,12 @@ import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $browserPages, type BrowserPage, forgetBrowserPage } from '@/store/browser-pages'
+import {
+  $browserPageIcons,
+  $browserPages,
+  type BrowserPage,
+  forgetBrowserPage
+} from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
@@ -61,17 +68,25 @@ import {
   preferredVisibleTabId,
   previewTabInAnyProfile,
   type PreviewTarget,
+  rememberActiveTab,
   setPreviewTabPinned
 } from '@/store/preview'
 import { watchPreviewDraftScope } from '@/store/preview-draft-scope'
 import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
-import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import {
+  $previewOpening,
+  explicitOpenBlocksZone,
+  noteExplicitPreviewOpen,
+  PREVIEW_TILE_PREFIX
+} from '@/store/preview-explicit'
 import { pageTabOpener } from '@/store/preview-ownership'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
 
+import { watchCoveredChatRequests } from './covered-chat-requests'
 import { paneMirror } from './pane-mirror'
+import { isPreviewPutAway, watchPutAwayPreviews } from './preview-put-away'
 import { PreviewTilePane } from './right-rail/preview'
 import { forgetPreviewConsole } from './right-rail/preview-console-store'
 import { previewPageHeld } from './right-rail/preview-page-hold'
@@ -236,7 +251,7 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
   }
 
   if (target.kind === 'url') {
-    return <ToolIcon className="opacity-70" name="globe" size="0.6875rem" />
+    return <BrowserTabIcon tabId={tabId} />
   }
 
   return (
@@ -244,6 +259,18 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
       <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
       <PreviewDraftDot tabId={tabId} />
     </span>
+  )
+}
+
+/** The page's own icon; the globe while it has none, or one that cannot be drawn. */
+function BrowserTabIcon({ tabId }: { tabId: string }) {
+  const icon = useStoreSelector($browserPageIcons, icons => icons[tabId])
+  const [broken, setBroken] = useState<string>()
+
+  return icon && icon !== broken ? (
+    <img alt="" className="size-3 shrink-0 rounded-xs object-contain" onError={() => setBroken(icon)} src={icon} />
+  ) : (
+    <ToolIcon className="opacity-70" name="globe" size="0.6875rem" />
   )
 }
 
@@ -324,17 +351,32 @@ function existingPreviewAnchor(tabId: string): string | undefined {
   return head && head.id !== tabId ? previewPaneId(head.id) : undefined
 }
 
+/** A popped-out Browser's window closed (Pop in, or its ✕): its page returns to the front of its own
+ *  chat's previews. Popping out had moved the selection on, so docking alone left it behind a tab. */
+function dockPoppedBrowserTab(tabId: string): void {
+  adoptPersistedBrowserTab(tabId)
+  markBrowserTabPopped(tabId, false)
+  const tab = $previewTabs.get().find(item => item.id === tabId)
+
+  if (tab && $visiblePreviewTabs.get().includes(tab)) {
+    $previewOpening.set({ browser: true, tabId })
+    noteExplicitPreviewOpen(tab.id)
+    selectRightRailTab(tab.id)
+    $previewReveal.set({ id: tab.id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+  } else if (tab) {
+    rememberActiveTab(tab.sessionId ?? null, tab.id)
+  }
+}
+
 /** Keep pane contributions mirroring `$previewTabs`, keep the store's selection
  *  and the tree's active pane agreeing, and front a tile when its tab is
  *  selected. Call once from the root. */
 export function watchPreviewTiles(): void {
   watchPreviewDraftScope()
+  watchPutAwayPreviews()
+  watchCoveredChatRequests()
   watchPreviewTileMirror()
-
-  window.hermesDesktop?.onBrowserPopoutClosed?.(tabId => {
-    adoptPersistedBrowserTab(tabId)
-    markBrowserTabPopped(tabId, false)
-  })
+  window.hermesDesktop?.onBrowserPopoutClosed?.(dockPoppedBrowserTab)
 
   // The reveal analog of session tiles (session-states calls revealTreePane on
   // open): `openPreview` selects the tab, and the TREE must front its pane —
@@ -345,9 +387,9 @@ export function watchPreviewTiles(): void {
     const tabId = $rightRailActiveTabId.get()
     const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
 
-    // A tab the panel toggle hid in this chat stays hidden: an explicit open reveals through
-    // `$previewReveal` below.
-    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld() && !hiddenByPanelToggle(paneId)) {
+    // A tab the user put away in this chat stays away: an explicit open clears that first, or
+    // reveals through `$previewReveal` below.
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld() && !isPreviewPutAway(paneId)) {
       revealTreePane(paneId)
     }
   }
@@ -412,7 +454,13 @@ export function watchPreviewTiles(): void {
     }
 
     revealTreePane(paneId)
-    togglePaneReveal(paneId, 'open')
+
+    if (!togglePaneReveal(paneId, 'open')) {
+      // An agent's open: the page starts behind the closed sheet, for the agent's next call to act on.
+      $offscreenPreviewOpen.set({ id: request.id })
+
+      return
+    }
 
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
@@ -471,6 +519,16 @@ export function watchPreviewTiles(): void {
 
   $layoutTree.listen(follow)
   $activeTreeGroup.listen(follow)
+
+  // Below wide the page in the sheet is the one in view, however it got there: the shortcut and the
+  // agent act on the selected tab, so it is that one.
+  $narrowOverlayPaneIds.listen(([shown]) => {
+    const tabId = shown?.startsWith(`${PREVIEW_TILE_PREFIX}:`) ? shown.slice(PREVIEW_TILE_PREFIX.length + 1) : null
+
+    if (tabId && targetFor(tabId) && $rightRailActiveTabId.get() !== tabId) {
+      selectRightRailTab(tabId as RightRailTabId)
+    }
+  })
 }
 
 /** Hidden sessions' live pages kept mounted at once. WHY a cap: every kept
@@ -572,6 +630,7 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
   const paneId = previewPaneId(tabId)
   const wasInPanel = inDeveloperToolPanel(paneId)
   const lastDocked = $dockedVisiblePreviewTabs.get().length <= 1
+  const pageOpenedSide = sideOpenedByPage()
 
   close(tabId)
 
@@ -585,8 +644,9 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
 
   // A page opened into the side panel must leave a usable panel behind:
   // closing its last page fronts the pinned Overview rather than an empty
-  // strip (a visible sibling tool stays put).
-  if (wasInPanel && lastDocked && !$developerToolShown.get()) {
+  // strip (a visible sibling tool stays put). A side the page itself opened has shut again instead,
+  // and below wide the sheet picks its next tab.
+  if (wasInPanel && lastDocked && !pageOpenedSide && !$narrowViewport.get() && !$developerToolShown.get()) {
     openOverviewPane()
     revealTreePane(OVERVIEW_PANE_ID)
   }

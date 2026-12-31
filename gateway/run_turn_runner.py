@@ -50,6 +50,12 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def streams_reply_text(adapter: Any) -> bool:
+    """Whether a reply may be shown on ``adapter`` while it is written. A platform that can neither edit a sent
+    message nor stream natively would keep the first piece forever and then get the whole answer again."""
+    return bool(getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True) or getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
+
+
 async def run_turn_stream_consumer(stream_consumer_holder: list, task_id: str | None) -> None:
     """Wait up to 10s for run_sync's consumer; bind the task ID in the stream's separate context."""
     for _ in range(200):
@@ -463,8 +469,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # stream, never the projected block). getattr: a partial test runner has no resolver → stream.
         _resolve_reasoning = getattr(self._runner, "_show_reasoning_for_source", None)
         _reasoning_leads = bool(_resolve_reasoning(ctx.source)) if callable(_resolve_reasoning) else False
+        from gateway.session_context import turn_replies_on_github  # a PR comment cannot be edited: no previews
         want_stream_deltas = (not held and not ctx.scheduled_heartbeat and not _reasoning_leads
-                              and scfg.enabled_for(plat_streaming))
+                              and not turn_replies_on_github() and scfg.enabled_for(plat_streaming))
         # A finite (`-z`, `chat -q`) viewer prints only the terminal reply, like the classic quiet
         # CLI that never wired commentary. Commentary it cannot see must not be recorded as a
         # delivery, or a final that arrives as commentary (codex app-server) suppresses the reply.
@@ -474,19 +481,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             try:
                 from gateway.stream_consumer import GatewayStreamConsumer
                 adapter = self._runner._delivery_adapter_for(ctx.source)
-                if adapter:
-                    supports_incremental_stream = (
-                        getattr(adapter, "SUPPORTS_MESSAGE_EDITING", True)
-                        or bool(getattr(adapter, "SUPPORTS_NATIVE_STREAMING", False))
-                    )
-                    consumer_stream_deltas = want_stream_deltas and supports_incremental_stream
+                consumer_stream_deltas = want_stream_deltas and streams_reply_text(adapter)
+                # Complete commentary messages need no editing.  Keeping them on the consumer
+                # records what reached non-editable platforms, so an interim callback carrying
+                # the final answer participates in final-send dedup.
+                if adapter and (consumer_stream_deltas or want_interim_messages):
                     consumer_cfg, pause_typing_before_finalize = self._runner._build_stream_consumer_config(
-                        ctx.source, scfg, adapter,
-                        # A complete commentary message needs no edit cursor.  Keeping it on the
-                        # consumer records what reached non-editable platforms, so an interim
-                        # callback carrying the final answer participates in final-send dedup.
-                        on_missing_cursor="fallback" if want_interim_messages else "raise",
-                    )
+                        ctx.source, scfg, adapter)
                     stream_consumer = GatewayStreamConsumer(
                         adapter=adapter, chat_id=ctx.source.chat_id, config=consumer_cfg,
                         metadata=ctx._status_thread_metadata,
@@ -728,6 +729,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.run_turn_progress import local_viewer_turn
         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
+        from gateway.slash_access import is_private_chat
+        agent._shared_chat_turn = not local_viewer_turn(self) and not is_private_chat(ctx.source)
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
         if self._approval_owner is not None:
             from gateway.session_api_turn import api_execution, wire_api_observers
@@ -785,6 +788,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._attach_session_title_callback(agent, ctx)
         # Publish turn ownership for /stop, /new, disconnect and shutdown interrupts; older session
         # processes are outside this baseline and remain alive.
+        agent._process_owner_home = ctx.process_home  # first: an interrupt that sees the task id reads it
         agent._gateway_turn_process_task_id, agent._gateway_turn_process_baseline = ctx.process_task_id, ctx.process_baseline
         ctx.tools_holder[0] = getattr(agent, "tools", None)  # transcript logging
 
@@ -1849,7 +1853,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
-            **{key: result[key] for key in ("silence_turn_id",) if key in result},
+            **{key: result[key] for key in ("silence_turn_id", "answer_text") if key in result},
+            # Not ``answer_kept`` itself: settlement reads that key, and the API reports the ``partial`` it derives.
+            **({"runtime_reply": True} if result.get("answer_kept") is False else {}),
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),
@@ -1896,7 +1902,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "response_transformed": bool(result.get("response_transformed")),
                     "agent_persisted": _agent_persisted_flag(result, agent),
                 }
-            return {"final_response": final_response, **common,
+            return {"final_response": final_response, **common, "runtime_reply": True,
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
         media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}

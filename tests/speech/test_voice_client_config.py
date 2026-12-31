@@ -99,6 +99,72 @@ def test_client_direct_gate_forces_relay(voice_home, monkeypatch):
     assert "client_direct" in result["stt"]["reason"]
 
 
+@pytest.mark.parametrize("client_direct", [0, []])
+def test_client_direct_unrecognized_values_force_relay(voice_home, monkeypatch, client_direct):
+    """Regression for #140123: only explicit enabled values may expose direct credentials."""
+    voice_home({
+        "voice": {"client_direct": client_direct},
+        "stt": {"provider": "groq"},
+        "tts": {"provider": "openai"},
+    })
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    result = _resolve()
+    assert result["stt"]["mode"] == "relay"
+    assert result["tts"]["mode"] == "relay"
+
+
+@pytest.mark.parametrize("voice", ["client_direct: false", ["client_direct"], False, 0, "", []])
+def test_voice_section_that_is_not_a_mapping_forces_relay(voice_home, monkeypatch, voice):
+    voice_home({"voice": voice, "tts": {"provider": "openai"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    assert _resolve()["tts"]["mode"] == "relay"
+
+
+@pytest.mark.parametrize("had_a_good_read", [True, False], ids=["older-copy", "defaults"])
+def test_config_file_that_cannot_be_parsed_forces_relay(voice_home, monkeypatch, had_a_good_read):
+    """The loader answers a broken file from an older copy or the defaults; neither knows the switch."""
+    import os
+    from pathlib import Path
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    good = {"tts": {"provider": "openai"}}
+    voice_home(good)
+    if had_a_good_read:
+        assert _resolve()["tts"]["mode"] == "direct"
+    broken = yaml.safe_dump({**good, "voice": {"client_direct": False}}) + "tts: [unclosed\n"
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(broken)
+    tts = _resolve()["tts"]
+    assert tts["mode"] == "relay" and "api_key" not in tts and "client_direct" in tts["reason"]
+
+
+@pytest.mark.parametrize("client_direct", [1, "on", None])
+def test_client_direct_written_as_one_or_on_or_left_empty_stays_direct(voice_home, monkeypatch, client_direct):
+    voice_home({"voice": {"client_direct": client_direct}, "tts": {"provider": "openai"}})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    assert _resolve()["tts"]["mode"] == "direct"
+
+
+def test_client_direct_config_read_failure_forces_relay(voice_home, monkeypatch):
+    voice_home({
+        "stt": {"provider": "groq"},
+        "tts": {"provider": "openai"},
+    })
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_test")
+    from hermes_cli import config
+
+    def fail_load_config():
+        raise OSError("config unavailable")
+
+    monkeypatch.setattr(config, "load_config", fail_load_config)
+    result = _resolve()
+    assert result["stt"]["mode"] == "relay"
+    assert result["tts"]["mode"] == "relay"
+    # The gate itself relayed: no provider resolution ran with a config that could not be read.
+    assert "client_direct" in result["stt"]["reason"] and "client_direct" in result["tts"]["reason"]
+
+
 def test_stt_disabled_relays(voice_home, monkeypatch):
     voice_home({"stt": {"enabled": False, "provider": "groq"}})
     monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")

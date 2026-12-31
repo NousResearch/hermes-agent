@@ -42,6 +42,7 @@ import {
 import { $sessionTiles } from '@/store/session-states'
 
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
+import { primaryEditCases } from '../../../test/primary-edit'
 import { sharedHistoryCases } from '../../../test/shared-history'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
@@ -424,10 +425,15 @@ describe('shared history', () => {
   })
 })
 
-it.each(['primary', 'request', 'secondary', 'leased', 'wake', 'active'])(
+primaryEditCases(fakeDesktop, primaryConn, async () => {
+  render(<Harness />)
+  await flushAsync()
+})
+
+it.each(['primary', 'startup', 'request', 'secondary', 'leased', 'wake', 'active'])(
   'isolates ambient and routed history after a material edit (%s)',
   async mode => {
-    const primary = mode === 'primary' || mode === 'request'
+    const primary = mode === 'primary' || mode === 'request' || mode === 'startup'
     const pinned = mode === 'wake' || mode === 'active'
     const connectionId = primary ? primaryConn.connectionId : 'second'
     const owner = { connectionId, profile: 'default' }
@@ -435,18 +441,22 @@ it.each(['primary', 'request', 'secondary', 'leased', 'wake', 'active'])(
     let changed!: (event: { connectionId: string; reason: 'updated' }) => void
     const desktop = {
       ...fakeDesktop(),
-      connections: {
-        onChanged(cb: typeof changed) {
-          changed = cb
-
-          return () => undefined
-        }
-      },
+      connections: { onChanged: (cb: typeof changed) => void (changed = cb) },
       getConnectionFor: async () => target,
       getGatewayWsUrlFor: async () => target.wsUrl
     }
 
-    if (primary) {
+    if (mode === 'startup') {
+      // A registry primary opened by getConnection still has a healthy cached descriptor in main.
+      let cached = target
+      desktop.revalidateConnection.mockImplementation(async (opts?: { force?: boolean; connectionId?: string }) => {
+        cached = opts?.force && opts.connectionId === connectionId ? target : cached
+
+        return { ok: true, rebuilt: cached === target }
+      })
+      desktop.getConnection.mockImplementation(async () => ({ ...cached, registryScoped: false, source: 'registry' }))
+      desktop.getGatewayWsUrl.mockImplementation(async () => cached.wsUrl)
+    } else if (primary) {
       desktop.getConnection.mockResolvedValue(target)
     }
 
@@ -477,11 +487,7 @@ it.each(['primary', 'request', 'secondary', 'leased', 'wake', 'active'])(
       release?.()
     }
 
-    if (mode === 'primary') {
-      await act(async () => {
-        await reconnectGateway()
-      })
-    } else if (mode === 'request') {
+    if (mode === 'request') {
       const { result } = renderHook(() => useGatewayRequest())
       gateway.close()
       await result.current.requestGateway('ping')

@@ -21,7 +21,10 @@ export const PREVIEW_BROWSER_ATTR = 'data-preview-browser'
 export interface PreviewNavHandle {
   back: () => void
   forward: () => void
+  /** Skips the cache. */
   reload: () => void
+  /** The user's Cmd/Ctrl+R: may use what is still fresh. */
+  reloadCached?: () => void
 }
 
 const handles = new Map<string, PreviewNavHandle>()
@@ -54,13 +57,17 @@ export function activePreviewNav(owner?: PreviewOwner): PreviewNavHandle | null 
 
 /** Run `command` on the browser pane holding DOM focus. False = focus is
  *  elsewhere in the app, so the caller falls back to the app-level meaning. */
-export function commandFocusedPreview(command: keyof PreviewNavHandle): boolean {
+export function commandFocusedPreview(command: 'back' | 'forward' | 'hard-reload' | 'reload'): boolean {
   const host = document.activeElement?.closest(`[${PREVIEW_BROWSER_ATTR}]`)
 
   const nav =
     host && !isElementInHiddenPane(host) ? handles.get(host.getAttribute(PREVIEW_BROWSER_ATTR) || '') : undefined
 
-  nav?.[command]()
+  if (command === 'reload' || command === 'hard-reload') {
+    ;((command === 'reload' && nav?.reloadCached) || nav?.reload)?.()
+  } else {
+    nav?.[command]()
+  }
 
   return Boolean(nav)
 }

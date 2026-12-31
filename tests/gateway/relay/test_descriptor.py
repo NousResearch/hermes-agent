@@ -1,5 +1,7 @@
 """Tests for the experimental CapabilityDescriptor (relay Phase 0, Task 0.2)."""
 
+from dataclasses import dataclass
+
 import pytest
 
 from gateway.relay.descriptor import CONTRACT_VERSION, CapabilityDescriptor
@@ -136,7 +138,6 @@ def test_from_json_honors_a_field_added_to_the_dataclass():
     """Normalization walks the dataclass fields, so an optional field added to
     ``CapabilityDescriptor`` is read from the frame (and keeps its own default
     when absent) instead of being silently dropped."""
-    from dataclasses import dataclass
 
     @dataclass(frozen=True)
     class Extended(CapabilityDescriptor):

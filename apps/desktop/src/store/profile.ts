@@ -398,6 +398,42 @@ export function setProfileColor(name: string, color: null | string): void {
   $profileColors.set(next)
 }
 
+// Carry the rail preferences keyed by profile name across a rename. The stored
+// order is what ⌘N resolves against, so a name that stops matching drops the
+// profile into the alphabetical tail and silently reassigns every slot below it
+// (#130397) — rewrite the entry in place so the position, and the shortcut, hold.
+// A new name that already holds a slot absorbs the old one instead of duplicating it.
+export function renameProfileInRailPrefs(from: string, to: string): void {
+  if (from === to) {
+    return
+  }
+
+  const order = $profileOrder.get()
+  const at = order.indexOf(from)
+
+  if (at >= 0) {
+    setProfileOrder(
+      order.includes(to) ? order.filter(name => name !== from) : [...order.slice(0, at), to, ...order.slice(at + 1)]
+    )
+  }
+
+  const colors = $profileColors.get()
+  const color = colors[normalizeProfileKey(from)]
+
+  if (color !== undefined) {
+    const next = { ...colors }
+
+    delete next[normalizeProfileKey(from)]
+
+    // The surviving name is the surviving identity, so a colour it already carries wins.
+    if (next[normalizeProfileKey(to)] === undefined) {
+      next[normalizeProfileKey(to)] = color
+    }
+
+    $profileColors.set(next)
+  }
+}
+
 interface ActiveProfileResponse {
   active: string
   current: string
@@ -720,9 +756,17 @@ export function resolveActiveSourceOwnerRoute(profile: string): AgentProfileRout
 // currently-open session (store/projects). The chat controller subscribes and
 // resets to the intro draft, so we never strand the user in an orphaned view.
 export const $freshSessionRequest = atom(0)
-export const $freshSessionRequestOptions = atom<{ preserveRoute?: boolean }>({})
+export interface FreshSessionRequestOptions {
+  /** The user's own New chat, not a reset after a switch or a delete. */
+  byHand?: boolean
+  preserveRoute?: boolean
+  /** False keeps the unsent message of the new chat on screen. */
+  rotateFreshDraftKey?: boolean
+}
 
-export function requestFreshSession(options: { preserveRoute?: boolean } = {}): void {
+export const $freshSessionRequestOptions = atom<FreshSessionRequestOptions>({})
+
+export function requestFreshSession(options: FreshSessionRequestOptions = {}): void {
   invalidateNewChatIntent()
   $freshSessionRequestOptions.set(options)
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
@@ -1622,13 +1666,13 @@ function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
   $newChatConnectionId.set(owner.connectionId)
 }
 
-export function newSessionInProfile(name: string): void {
+export function newSessionInProfile(name: string, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
-  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
   const pickConnectionId = profilePickConnectionId(target)
@@ -1686,13 +1730,13 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 /** Start a draft owned by a specific registry agent. Foreground activation is
  * only a presentation step; the route stays attached to the draft for the
  * eventual session.create request. */
-export function newSessionInAgent(route: AgentProfileRoute): void {
+export function newSessionInAgent(route: AgentProfileRoute, { byHand = true }: { byHand?: boolean } = {}): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
   const preservedDraftOwner = browserDraftOwnerFromHash()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
-  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  requestFreshSession({ byHand, ...(preservedDraftOwner && { preserveRoute: true }) })
   const intent = currentNewChatIntent()
   const request = $freshSessionRequest.get()
 

@@ -7,14 +7,14 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type CSSProperties, type MouseEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type MouseEventHandler, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from '@/components/ui/pane-tab'
 import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { contributionById } from '@/contrib/registry'
+import { contributionById, registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
 import { hostHas } from '@/lib/host-capabilities'
@@ -28,14 +28,26 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
-import { $narrowOverlayPaneIds } from '../../narrow-overlay-state'
+import { $narrowOverlayPaneIds, $shownOverlayPane } from '../../narrow-overlay-state'
 import { NO_PANE_GROUP } from '../../pane-visibility'
-import { allPaneIds, findGroupOfPane, type LayoutNode } from '../model'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '../store'
+import { $expandedPane } from '../expanded-pane'
+import { allPaneIds, findGroupOfPane, group, type GroupNode, type LayoutNode } from '../model'
+import {
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  activateTreePane,
+  isCollapsePane,
+  noteActiveTreeGroup
+} from '../store'
 import { $routeCollapsedPanes } from '../store-route-collapse'
 
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { fixedTrackSize, paneChrome, type TrackContext } from './track-model'
+import { useZoneHeader } from './zone-header-provider'
+
+/** A zone as the overlay draws it: open, however it is folded in the docked layout. */
+const opened = (zone: GroupNode): GroupNode => (zone.minimized ? { ...zone, minimized: undefined } : zone)
 
 /** The width a revealed narrow overlay sizes itself to: the SAME resolution
  *  the pane's zone uses while docked — declared max() refined by the live
@@ -50,12 +62,14 @@ export function narrowOverlayWidth(ctx: TrackContext, tree: LayoutNode | null, r
   }
 
   const zone = findGroupOfPane(tree, revealed.id)
-  const track = zone ? fixedTrackSize(zone, 'row', ctx) : null
+  const track = zone ? fixedTrackSize(opened(zone), 'row', ctx) : null
 
   return track ?? paneChrome(revealed).width ?? '18rem'
 }
 
 interface OverlayStyleInput {
+  /** The page in it fills the window (tree/expanded-pane.ts). */
+  expanded?: boolean
   /** The revealed zone is the chat sidebar's (it holds the core `sessions` pane). */
   chatSidebar: boolean
   overlayWidth: string | null
@@ -72,14 +86,18 @@ interface OverlayStyleInput {
  *  redesign's left overlay is a sheet (portal-shell.css places it past the rail): the chat sidebar
  *  takes the sheet token; any other pane (a plugin's) keeps the width it declared, within the room
  *  a sheet may take. */
-export function overlayStyle({
+export function overlayStyle({ expanded, ...input }: OverlayStyleInput): CSSProperties {
+  return { ...sheetStyle(input), ...(expanded && { maxWidth: '100%', width: '100%' }) }
+}
+
+function sheetStyle({
   chatSidebar,
   overlayWidth,
   portal,
   side,
   titlebarHeight,
   wcOverlap
-}: OverlayStyleInput): CSSProperties {
+}: Omit<OverlayStyleInput, 'expanded'>): CSSProperties {
   const underBand = portal || hostHas('narrowOverlayChrome')
   const controlsTop = wcOverlap ? wcOverlap.y + wcOverlap.height : undefined
 
@@ -116,6 +134,75 @@ const dismissesOnTapOutside = (portal: boolean) => portal || hostHas('tapOutside
 export const revealsOnHover = (portal: boolean, touch: boolean, edgeHoverReveal: boolean) =>
   edgeHoverReveal && !(portal && touch)
 
+const sideOf = (pane: Contribution) => (paneChrome(pane).placement === 'left' ? 'left' : 'right')
+
+/** The panes `active`'s overlay has tabs for, in layout order: its zone's. The redesign's right sheet is
+ *  the whole side instead. A layout may keep each tool in a zone of its own, and the sheet is the only
+ *  place they show; listing them here is what keeps the saved layout out of it. */
+export function overlayPanes(
+  tree: LayoutNode | null,
+  collapsibles: readonly Contribution[],
+  active: Contribution,
+  portal: boolean
+): Contribution[] {
+  const zone = tree ? findGroupOfPane(tree, active.id) : null
+
+  if (!tree || !zone) {
+    return [active]
+  }
+
+  const chats = findGroupOfPane(tree, 'sessions')
+  const wholeSide = portal && zone !== chats && sideOf(active) === 'right'
+
+  const ids = wholeSide ? allPaneIds(tree).filter(id => !chats?.panes.includes(id)) : zone.panes
+
+  return ids
+    .map(id => collapsibles.find(pane => pane.id === id))
+    .filter((pane): pane is Contribution => pane !== undefined && (!wholeSide || sideOf(pane) === 'right'))
+}
+
+const NO_ZONE = group([])
+
+interface OverlayStripProps {
+  activeId: string
+  children: ReactNode
+  /** The strip's own tools were pressed: a menu they open must not lose the overlay to a hover-out. */
+  onUseTools: () => void
+  shown: readonly string[]
+  zone: GroupNode | null
+}
+
+/** The overlay's tab row, with the zone's own tools at its end: the redesign's side panel has its "+"
+ *  there. A lone pane in a zone with no such tools keeps the stripless form. */
+function OverlayStrip({ activeId, children, onUseTools, shown, zone }: OverlayStripProps) {
+  const panes = useContributions('panes')
+
+  const { stripTrailing } = useZoneHeader(zone ? opened(zone) : NO_ZONE, {
+    active: activeId,
+    isCollapsePane,
+    paneFor: id => contributionById(panes, id),
+    shown
+  })
+
+  if (shown.length <= 1 && !stripTrailing) {
+    return null
+  }
+
+  return (
+    <PaneTabStrip
+      trailing={
+        stripTrailing && (
+          <div className="flex shrink-0 items-center" onPointerDownCapture={onUseTools}>
+            {stripTrailing}
+          </div>
+        )
+      }
+    >
+      {children}
+    </PaneTabStrip>
+  )
+}
+
 /** Hover-intent strips on each edge that has a collapsed pane. */
 function EdgeStrips({ onEnter, sides }: { onEnter: (side: string) => void; sides: readonly string[] }) {
   return sides.map(side => (
@@ -143,6 +230,7 @@ export function NarrowOverlays() {
   const stableHosts = useStablePaneHosts()
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
+  const expandedPane = useStore($expandedPane)
   const [reveal, setReveal] = useState<{ id: string; pinned: boolean } | null>(null)
 
   // A chat opened from this drawer is an explicit open intent: dismiss the
@@ -205,21 +293,27 @@ export function NarrowOverlays() {
     [solo, panes, inTree, hiddenPanes, routeCollapsed]
   )
 
-  const panesRef = useRef(panes)
-  panesRef.current = panes
-
   useEffect(() => {
     const active = narrow && !solo && reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
-    const zone = active && tree ? findGroupOfPane(tree, active.id) : null
-    const visible = active ? collapsibles.filter(p => (zone ? zone.panes.includes(p.id) : p.id === active.id)) : []
+    const visible = active ? overlayPanes(tree, collapsibles, active, portal) : []
     // The REVEALED pane's ids lead, its zone mates and aliases behind (the set's readers name the
     // sheet on screen from its first entry: closeOpenSheet, the band's side buttons). Only the
     // revealed pane's own id closes the overlay on a native window, so the order is load-bearing.
     const ordered = active ? [active, ...visible.filter(p => p.id !== active.id)] : []
+    const before = [...$narrowOverlayPaneIds.get()]
     $narrowOverlayPaneIds.set(new Set(ordered.flatMap(p => [p.id, ...(paneChrome(p).revealAliases ?? [])])))
 
-    return () => $narrowOverlayPaneIds.set(new Set())
-  }, [narrow, solo, reveal, collapsibles, tree])
+    // The pane on show left (its tab closed): go on to a tab in front of its zone, else any, else close.
+    // Left armed, the overlay would come back by itself with the pane. One asked for before React has
+    // rendered it was not on show yet, and waits.
+    if (reveal && !active && before.includes(reveal.id)) {
+      const left = portal ? before.filter(id => collapsibles.some(p => p.id === id)) : []
+      const id = left.find(mate => tree && findGroupOfPane(tree, mate)?.active === mate) ?? left[0]
+      setReveal(id ? { ...reveal, id } : null)
+    }
+  }, [narrow, solo, reveal, collapsibles, tree, portal])
+
+  useEffect(() => () => $narrowOverlayPaneIds.set(new Set()), [])
 
   // ⌘B / ⌘G's narrow branch dispatches the app's toggle-reveal event with the
   // REAL pane id — accept those via each contribution's revealAliases.
@@ -241,7 +335,8 @@ export function NarrowOverlays() {
       // Open actions can unhide a pane and dispatch before React paints that change.
       const currentTree = $layoutTree.get()
 
-      const match = panesRef.current.find(
+      // The registry, not the last render's panes: "+" makes a Browser and shows it in one press.
+      const match = registry.getArea('panes').find(
         p =>
           paneChrome(p).collapsible &&
           !$hiddenTreePanes.get().has(p.id) &&
@@ -283,6 +378,11 @@ export function NarrowOverlays() {
         return
       }
 
+      // Nothing on show: the key is the chat's.
+      if (!$shownOverlayPane.get()) {
+        return
+      }
+
       event.preventDefault()
       setReveal(null)
     }
@@ -296,7 +396,6 @@ export function NarrowOverlays() {
     }
   }, [narrow, solo])
 
-  const sideOf = (c: Contribution) => (paneChrome(c).placement === 'left' ? 'left' : 'right')
   const revealed = reveal ? collapsibles.find(p => p.id === reveal.id) : undefined
   const sides = [...new Set(collapsibles.map(sideOf))]
 
@@ -316,17 +415,18 @@ export function NarrowOverlays() {
   // stacks SESSIONS | BOTS): the overlay mirrors the zone's tab strip so a
   // pane docked into a collapsed zone stays reachable on narrow viewports —
   // without this, only the zone's first pane ever surfaces again.
-  const zonePanes = (() => {
-    if (!revealed || !tree) {
-      return [revealed].filter((p): p is Contribution => Boolean(p))
+  const zonePanes = revealed ? overlayPanes(tree, collapsibles, revealed, portal) : []
+
+  const pickTab = (id: string) => {
+    setReveal(current => ({ id, pinned: current?.pinned ?? false }))
+    const zone = portal && tree ? findGroupOfPane(tree, id) : null
+
+    // The docked strip's own activation, so tab keys, close and the wide window follow the pick.
+    if (zone) {
+      noteActiveTreeGroup(zone.id)
+      activateTreePane(zone.id, id)
     }
-
-    const zone = findGroupOfPane(tree, revealed.id)
-    const mates = zone ? zone.panes.map(id => collapsibles.find(p => p.id === id)) : []
-    const shown = mates.filter((p): p is Contribution => Boolean(p))
-
-    return shown.length > 0 ? shown : [revealed]
-  })()
+  }
 
   const tabKeyboardProps = usePaneTabKeyboard(
     zonePanes.map(pane => pane.id),
@@ -407,6 +507,7 @@ export function NarrowOverlays() {
           ref={overlayRef}
           style={overlayStyle({
             chatSidebar: zonePanes.some(pane => pane.id === 'sessions'),
+            expanded: expandedPane === revealed.id,
             overlayWidth,
             portal,
             side: sideOf(revealed),
@@ -423,29 +524,32 @@ export function NarrowOverlays() {
           )}
           {/* Zone-mates share the overlay through the zone's own tab strip
               (SESSIONS | BOTS) — a lone pane keeps the stripless form. */}
-          {zonePanes.length > 1 && (
-            <PaneTabStrip>
-              {zonePanes.map(pane => (
-                <PaneTab
-                  {...tabKeyboardProps(pane.id)}
-                  active={pane.id === revealed.id}
-                  aria-selected={pane.id === revealed.id}
-                  data-narrow-overlay-tab={pane.id}
-                  key={pane.id}
-                  onActivate={() => setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))}
-                  onPointerDown={event => {
-                    if (event.button === 0) {
-                      event.preventDefault()
-                      setReveal(current => ({ id: pane.id, pinned: current?.pinned ?? false }))
-                    }
-                  }}
-                  role="tab"
-                >
-                  <PaneTabLabel>{pane.title ?? pane.id}</PaneTabLabel>
-                </PaneTab>
-              ))}
-            </PaneTabStrip>
-          )}
+          <OverlayStrip
+            activeId={revealed.id}
+            onUseTools={() => setReveal(current => current && { ...current, pinned: true })}
+            shown={zonePanes.map(pane => pane.id)}
+            zone={tree && findGroupOfPane(tree, revealed.id)}
+          >
+            {zonePanes.map(pane => (
+              <PaneTab
+                {...tabKeyboardProps(pane.id)}
+                active={pane.id === revealed.id}
+                aria-selected={pane.id === revealed.id}
+                data-narrow-overlay-tab={pane.id}
+                key={pane.id}
+                onActivate={() => pickTab(pane.id)}
+                onPointerDown={event => {
+                  if (event.button === 0) {
+                    event.preventDefault()
+                    pickTab(pane.id)
+                  }
+                }}
+                role="tab"
+              >
+                <PaneTabLabel>{pane.title ?? pane.id}</PaneTabLabel>
+              </PaneTab>
+            ))}
+          </OverlayStrip>
           {stableHosts && paneChrome(revealed).lifecycleKeepAlive ? (
             <div className="relative min-h-0 min-w-0 flex-1">
               <KeepAlivePaneSlot

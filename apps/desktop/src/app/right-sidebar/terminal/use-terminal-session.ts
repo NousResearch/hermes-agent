@@ -19,6 +19,7 @@ import { observeActiveTerminalResize } from './active-resize'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
+import { terminalFocusHeld } from './focus-hold'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
 import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
@@ -314,7 +315,7 @@ export function useTerminalSession({
       // OSC 8 hyperlinks (gh, cargo, npm, ls --hyperlink) activate through this
       // handler; without it xterm shows a raw confirm() and then a window.open
       // Electron denies.
-      linkHandler: terminalLinkHandler,
+      linkHandler: terminalLinkHandler(gateway ?? null),
       // Full-screen TUIs (hermes --tui, vim) grab the mouse, so a plain drag
       // can't select — ⌥-drag (macOS) / Shift-drag (else) forces a native
       // selection over mouse-mode apps, which ⌘/Ctrl+L then sends to chat.
@@ -337,7 +338,7 @@ export function useTerminalSession({
     term.loadAddon(fit)
     term.loadAddon(serialize)
     term.loadAddon(new Unicode11Addon())
-    term.loadAddon(terminalWebLinksAddon())
+    term.loadAddon(terminalWebLinksAddon(gateway ?? null))
     term.unicode.activeVersion = '11'
 
     const stripBootGap = createBootGapFilter()
@@ -701,7 +702,10 @@ export function useTerminalSession({
 
       mountedRef.current = true
       mounted = true
-      term.focus()
+
+      if (!terminalFocusHeld()) {
+        term.focus()
+      }
 
       // Join the shared-atlas refresh fan-out before WebGL exists. The getter
       // reads webglRef, so a sibling clear in the gap is a no-op and the DOM
@@ -846,7 +850,10 @@ export function useTerminalSession({
       }
 
       redrawAllTerminals()
-      term?.focus()
+
+      if (!terminalFocusHeld()) {
+        term?.focus()
+      }
     })
 
     return () => cancelAnimationFrame(frame)

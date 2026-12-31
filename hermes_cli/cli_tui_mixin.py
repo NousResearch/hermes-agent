@@ -53,6 +53,7 @@ from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPU
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
+from hermes_cli.cli_stream_mixin import COMPOSER_PASTES, expand_paste_references
 from hermes_cli.cli_approval_panel import approval_digit, approval_enter, fit_approval_panel
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
@@ -1538,8 +1539,12 @@ class CLITuiMixin:
     def _tui_enter_clarify_freetext(self, event) -> None:
         """Clarify "Other": lock the typed answer; empty input skips the question."""
         buf = event.app.current_buffer
+        state: dict = self._clarify_state or {}
         text = buf.text.strip()
-        state = self._clarify_state
+        earlier = (state.get("answer_meta") or {}).get(state["questions"][state["active"]]["qid"]) or {}
+        # Expanded once, before the multi-select JSON is built: the agent may not reach a local paste path.
+        if text != earlier.get("other_text"):  # an unchanged earlier answer already holds the text
+            text = expand_paste_references(text)
         base = getattr(self, '_clarify_multi_base', None)
         if not text:
             self._clarify_freetext = False
@@ -1579,18 +1584,20 @@ class CLITuiMixin:
         event.app.invalidate()
 
     def _tui_collapse_paste(self, text: str, line_count: int, *, fallback: bool) -> str:
-        """Save a large paste under ~/.hermes/pastes and return the placeholder for the buffer."""
+        """Save a large paste under ~/.hermes/pastes (shared by every session: names are random) and return its placeholder."""
         from cli import _hermes_home, datetime, logger
         self._tui_paste_counter += 1
         paste_dir = _hermes_home / "pastes"
         paste_dir.mkdir(parents=True, exist_ok=True)
-        paste_file = paste_dir / f"paste_{self._tui_paste_counter}_{datetime.now().strftime('%H%M%S')}.txt"
+        paste_file = paste_dir / f"paste_{self._tui_paste_counter}_{datetime.now().strftime('%H%M%S')}_{os.urandom(4).hex()}.txt"
         paste_file.write_text(text, encoding="utf-8")
         logger.info(
             "Collapsed paste #%d: %d lines, %d chars -> %s" + (" (fallback)" if fallback else ""),
             self._tui_paste_counter, line_count + 1, len(text), paste_file)
         self._tui_paste_just_collapsed = True
-        return f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
+        placeholder = f"[Pasted text #{self._tui_paste_counter}: {line_count + 1} lines \u2192 {paste_file}]"
+        COMPOSER_PASTES.add(placeholder)
+        return placeholder
 
     def _tui_paste_over_threshold(self, text: str, line_count: int, threshold_key: str) -> bool:
         from hermes_cli.config_defaults import DEFAULT_CONFIG

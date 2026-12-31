@@ -1,12 +1,14 @@
 import { getSession, type ProfileScope, type SessionInfo } from '@/hermes'
 import { sameCronSignature } from '@/lib/session-signatures'
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { syncArchivedOwnerRow } from '@/store/archived-owner-rows'
 import {
   changeNoticeConnectionMatches,
   changeNoticeOwnerKey,
   normalizeChangeConnectionId,
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
+import { dropClosedChat } from '@/store/closed-tabs'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   beginDeltaFenceRead,
@@ -553,6 +555,7 @@ function routePatchedSessionRow(
   subagentVisibleInSidebar = false
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
+  syncArchivedOwnerRow(row)
 
   if (shouldRemoveFromSidebar(row, hidden)) {
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
@@ -751,6 +754,7 @@ export async function applySessionsChangeDelta(
 
       advanceDeltaWriteFence(owner, deletedId)
       const removed = removeSessionEverywhere(owner, deletedId, true)
+      dropClosedChat([deletedId], { ...owner, connectionId: owner.connectionId ?? '' })
       touchedArchived ||= removed.removedArchived
       needsProjectTreeRefresh ||= removed.needsProjectTreeRefresh
     }

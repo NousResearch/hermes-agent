@@ -50,6 +50,7 @@ import { safeConnectionId, traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
+import { frontFor, type OpenWatch, watchOpen } from '@/store/fronted-chat'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -88,6 +89,7 @@ import {
   setResumeExhaustedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { $userRequest } from '@/store/session-card-wait'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
@@ -255,6 +257,8 @@ export interface PluginOpenSessionOptions {
    *  itself because only this SDK layer sees $resumeExhaustedSessionId. */
   retryHydrationTimeoutOnce?: boolean
   tabTitle?: string
+  /** From `prepareUserOpen`, when the click came before this call. */
+  watch?: OpenWatch
 }
 
 export interface PluginNewChatOptions {
@@ -758,9 +762,14 @@ export const host = {
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
 
   /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
-   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
-  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
-    redialWindowMachineForUserOpen(connectionId),
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`).
+   *  Pass the result to `openSession` as `watch`: it knows whether the user moved on since the click. */
+  prepareUserOpen: async (connectionId: null | string | undefined): Promise<OpenWatch> => {
+    const watch = watchOpen()
+    await redialWindowMachineForUserOpen(connectionId)
+
+    return watch
+  },
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -781,6 +790,7 @@ export const host = {
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
     const generation = ++openSessionGeneration
+    const watch = options.refreshInPlace ? null : (options.watch ?? watchOpen())
 
     // A new wake owns the syncing affordance — a lingering badge from an
     // earlier paint-first wake must not survive into this one.
@@ -983,14 +993,16 @@ export const host = {
           }
 
           if (options.workspaceMode === 'bots') {
-            openSession(storedSessionId, navigate, intent, {
-              ownerRoute: ownerRoute ?? undefined,
-              workspaceMode: 'bots',
-              workspaceOwnerKey: options.workspaceOwnerKey,
-              ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
-            })
+            frontFor(watch, () =>
+              openSession(storedSessionId, navigate, intent, {
+                ownerRoute: ownerRoute ?? undefined,
+                workspaceMode: 'bots',
+                workspaceOwnerKey: options.workspaceOwnerKey,
+                ...(options.tabTitle ? { workspaceTabTitle: options.tabTitle } : {})
+              })
+            )
           } else {
-            openSession(storedSessionId, navigate, intent)
+            frontFor(watch, () => openSession(storedSessionId, navigate, intent))
           }
 
           // Judge the main surface AFTER the open: on a cold start the persisted
@@ -1116,15 +1128,14 @@ export const host = {
     }
   },
 
-  /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile — the same
-   *  surface a session tile or a preview occupies: a closeable tab docked
-   *  beside the main workspace, taking over the chat area when active. This is
-   *  the generic main-view door for plugins whose surface is not a stored
-   *  session (`openSession` stays the door for those). Re-opening the same
-   *  `id` refreshes `render`/`title` in place and fronts the existing tab
-   *  instead of stacking a duplicate. Returns a disposer that closes the tab;
-   *  the tab's own Close (⌘W / strip ✕) routes through the same teardown and
-   *  fires `onClose`. Feature-detect on older desktops
+  /** A card in this pane now waits for the user: a page expanded over it gives the layout back. */
+  paneNeedsUser: (paneId: string): void => $userRequest.set({ paneId }),
+
+  /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile: a closeable tab docked beside the
+   *  main workspace, as a session tile is. The main-view door for plugins whose surface is not a
+   *  stored session (`openSession` is the door for those). Re-opening the same `id` refreshes
+   *  `render`/`title` in place and fronts the existing tab. Returns a disposer that closes the tab;
+   *  the tab's own Close (⌘W / strip ✕) does the same and fires `onClose`. Feature-detect on older desktops
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),

@@ -45,7 +45,7 @@ def clip(tmp_path):
 
 
 def _explicit(monkeypatch, tools, provider):
-    monkeypatch.setattr(tools, "_load_stt_config", lambda: {"enabled": True, "provider": provider})
+    monkeypatch.setattr(tools, "_load_stt_config", lambda: {"enabled": True, "provider": provider, "local": {"model": "base"}})
     monkeypatch.setattr(tools, "read_selection", lambda _section: provider)
 
 
@@ -59,9 +59,9 @@ def test_chosen_local_whisper_installs_on_first_transcription(no_faster_whisper,
 
     result = tools.transcribe_audio(clip)
 
-    assert attempts == [1], "choosing Local Whisper never reached its on-demand install"
+    assert attempts == [1], "choosing a Whisper model never reached its on-demand install"
     assert result["success"] is False
-    assert "faster-whisper not installed" in result["error"]
+    assert "its engine is not installed" in result["error"]
     assert "No STT provider available" not in result["error"]
 
 
@@ -104,7 +104,7 @@ def test_a_failed_install_reports_its_reason_and_runs_once_per_dictation(monkeyp
     warmed = warm_stt_provider()
     result = transcription_tools.transcribe_audio(clip)
 
-    assert installs == ["stt-whisper"]
+    assert installs == ["whisper"]
     for message in (warmed["error"], result["error"]):
         assert "restart Hermes" in message
 

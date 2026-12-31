@@ -131,6 +131,7 @@ def _side_agent(authority, policy, live, task_id, **overrides):
     """A fresh ``AIAgent`` on the session's frozen route (call inside ``_side_scope``)."""
     from agent.skill_utils import parse_config_string_list
     from gateway.run import _checkpoint_agent_kwargs
+    from gateway.session_execution import coding_score_floor
     from run_agent import AIAgent
     runner = authority.runner
     model, runtime = _resolve_runtime(authority, policy)
@@ -150,13 +151,15 @@ def _side_agent(authority, policy, live, task_id, **overrides):
         providers_allowed=pr.get('only'), providers_ignored=pr.get('ignore'), providers_order=pr.get('order'),
         provider_sort=pr.get('sort'), provider_require_parameters=pr.get('require_parameters', False),
         provider_data_collection=pr.get('data_collection'),
+        openrouter_min_coding_score=coding_score_floor(None, config, policy),
         # Its own session in the owning profile's store, like the sidecar's ``bg_*`` rows.
         session_id=task_id, platform=policy.platform, persistence=authority.persistence,
         fallback_model=refresh_fallback() if callable(refresh_fallback) else None,
         load_soul_identity=not policy.ignore_rules, skip_memory=policy.ignore_rules,
+        skip_memory_prompt=policy.ignore_rules,
         side_agent=True)
     kwargs.update(overrides)
-    return AIAgent(**kwargs)
+    return AIAgent(**kwargs)  # ty: ignore[invalid-argument-type] -- a mixed-value dict
 
 
 def _abandoned(holder):

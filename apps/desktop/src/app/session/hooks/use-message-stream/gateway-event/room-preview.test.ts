@@ -11,6 +11,7 @@ import {
   openPreview,
   previewTabIdsVisibleTo
 } from '@/store/preview'
+import { askPageBeforeClose } from '@/store/preview-page-close'
 import { noteRoomMemberSession, trackRoomView } from '@/store/room-views'
 import { setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
 
@@ -132,5 +133,27 @@ it("keeps a group-chat bot out of other chats' pinned pages, and other chats out
   expect(previewTabIdsVisibleTo('my-chat')).toEqual([mine.id])
   expect(previewTabIdsVisibleTo('other-member')).toEqual([])
   expect(previewTabIdsVisibleTo('member')).toEqual([botPage])
+  leave()
+})
+
+it.each([undefined, 'https://bot.test/'])('tells a group-chat bot when its page asked to stay (url: %s)', async url => {
+  const leave = trackRoomView('room-1', false)
+  const opened = ask({ action: 'open', url: 'https://bot.test/' })
+  await vi.waitFor(() => expect(opened.respond).toHaveBeenCalled())
+  const askers: boolean[] = []
+
+  const stop = askPageBeforeClose($previewTabs.get()[0].id, ({ byAgent, settle }) => {
+    askers.push(byAgent)
+    settle(false)
+
+    return true
+  })
+
+  const { respond } = ask({ action: 'close', url })
+  await vi.waitFor(() => expect(respond).toHaveBeenCalled())
+  expect(JSON.parse(respond.mock.lastCall![0].value)).toMatchObject({ success: false })
+  expect(askers).toEqual([true])
+  expect($previewTabs.get()).toHaveLength(1)
+  stop()
   leave()
 })

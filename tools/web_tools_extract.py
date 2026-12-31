@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 from agent.redaction.url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
-from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
+from tools.web_tools_rescue import _mask_keys, _mask_result_error, _rescue_eligible, _rescue_extract
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -242,8 +242,9 @@ async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[s
     except Exception as exc:
         if not _rescue_eligible(provider):
             raise
-        failed = [_result_entry(u, str(exc)) for u in fetch_urls]
+        failed = [_result_entry(u, _mask_keys(exc)) for u in fetch_urls]
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
+    results = [_mask_result_error(r) for r in results]
     if _backend_failed_whole_batch(results) and _rescue_eligible(provider):
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, results), True
     return results, False

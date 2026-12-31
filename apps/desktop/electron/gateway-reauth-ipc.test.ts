@@ -56,14 +56,27 @@ test("a gateway 401 from the ticket mint reaches the renderer as a re-auth, mess
   assert.equal((rejected as { message?: string }).message, main.message);
 });
 
-test("on the REST channel only a chat-history read carries the verdict; the rest stay readable Errors", async () => {
+test("on the REST channel single-session and chat-history reads carry the verdict; the rest stay readable Errors", async () => {
   const api = withCloudSignInSentinel(
-    async (_request: { path: string }) => expired401(),
+    async (_request: { method?: string; path: string }) => expired401(),
     { gatewayReauth: isTranscriptRead },
   );
 
   const history = await api({ path: "/api/sessions/s1/messages?limit=500" });
   assert.equal(history.hermesIpc, "gateway-reauth");
+
+  const metadata = await api({ path: "/api/sessions/s1?profile=default" });
+  assert.equal(metadata.hermesIpc, "gateway-reauth");
+
+  await assert.rejects(
+    api({ path: "/api/sessions/search?q=hello" }),
+    (error) => error instanceof Error && /sign/i.test(error.message),
+  );
+
+  await assert.rejects(
+    api({ method: "PATCH", path: "/api/sessions/s1" }),
+    (error) => error instanceof Error && /sign/i.test(error.message),
+  );
 
   await assert.rejects(
     api({ path: "/api/profiles" }),

@@ -65,6 +65,11 @@
 #        finalizer's cleanup; a completed turn schedules one.
 #   P17. Manual ``compress_now``: a plain ``/compress`` splices the prepared summary (or waits for the running
 #        pass); ``/compress <focus>`` and ``/compress here N`` write their own.
+#   P18. A candidate that would reclaim under half of what the fresh window would and leave the prompt in the
+#        prepare band (an early pass, then fast growth) does not splice: the compaction summarises its fresh
+#        window inline and lands under the trigger. One that reclaims as little but lands below the band splices.
+#   P19. P18 prices rows as the window planner does: stale reasoning keeps a candidate worth splicing only on a
+#        route that replays it, not on a strict route that never sends it.
 #
 # Kept legacy test (see the coordinator report): test_join_counts_only_loopback_sleep_during_silent_prefill needs
 # the machine to suspend (or an injected monotonic clock inside ``_PendingPass``) to make ``CompressionClock``
@@ -488,7 +493,7 @@ def test_p5_candidate_splices_at_its_boundary_wherever_the_fresh_plan_cuts(r2b_l
 
     srv, _home = r2b_llm
     with _agent(srv) as (agent, _store, summariser):
-        cc, msgs = agent.context_compressor, _transcript()
+        cc, msgs = agent.context_compressor, _transcript(60)
         state = cc.prepared_compaction
         if running:
             thread = _start_held(agent, msgs, summariser)
@@ -586,9 +591,9 @@ def _tool_rounds(n: int) -> list[dict[str, Any]]:
 
 
 @_SLOW
-@example(rounds=12, grow=2, stub=False)
-@example(rounds=12, grow=2, stub=True)
-@given(rounds=st.integers(11, 13), grow=st.integers(2, 4), stub=st.booleans())
+@example(rounds=16, grow=2, stub=False)
+@example(rounds=16, grow=4, stub=True)
+@given(rounds=st.integers(16, 18), grow=st.integers(2, 4), stub=st.booleans())
 def test_p7_prune_and_blank_echo_drop_keep_the_candidate(r2b_llm, rounds, grow, stub):
     srv, _home = r2b_llm
     with _agent(srv) as (agent, _store, summariser):
@@ -597,7 +602,7 @@ def test_p7_prune_and_blank_echo_drop_keep_the_candidate(r2b_llm, rounds, grow, 
         working, pruned, _, _ = cc._plan_compaction_window(msgs)
         assert pruned > 0 and len(working) == len(msgs) - 1, "the prune ran and the trailing blank echo was dropped"
         entry = _prepared(agent, msgs)
-        live = msgs + _rows(2 * grow, "new")  # a newer user turn: the old echo is no longer trailing, so it stays
+        live = msgs + _rows(2 * grow, "new", 200)  # a newer user turn: the old echo is no longer trailing, so it stays
         live_working, live_pruned, start, end = cc._plan_compaction_window(live)
         assert len(live_working) == len(live) and live_pruned >= pruned
         assert start == entry.compress_start and end >= entry.compress_end
@@ -650,7 +655,7 @@ def test_p8_identity_survives_a_store_round_trip_and_catches_a_rewind(r2b_llm, n
 def test_p9_compaction_waits_for_a_running_pass_and_forwards_its_progress(r2b_llm, grow):
     srv, _home = r2b_llm
     with _agent(srv) as (agent, _store, summariser):
-        cc, msgs = agent.context_compressor, _transcript()
+        cc, msgs = agent.context_compressor, _transcript(60)
         thread = _start_held(agent, msgs, summariser)
         state = cc.prepared_compaction
         compacting = threading.current_thread()
@@ -1109,3 +1114,79 @@ def test_p17_plain_manual_compress_splices_the_prepared_summary(r2b_llm, args, r
         assert summariser.count == (2 if fresh else 1)
         assert ("Summary 2" if fresh else "Summary 1") in summary
         assert _empty(state)
+
+
+# -- P18. an undersized candidate is summarised inline ----------------------------------------------------------
+
+
+@_SLOW
+@example(grow=60)
+@given(grow=st.integers(50, 70))
+def test_p18_undersized_candidate_is_dropped_and_the_fresh_window_summarised(r2b_llm, grow):
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    srv, _home = r2b_llm
+    with _agent(srv) as (agent, _store, summariser):
+        cc, msgs = agent.context_compressor, _transcript(26)
+        entry = _prepared(agent, msgs)
+        later = msgs + _rows(grow, "new")
+        assert pc._no_shrink(entry, later, entry.compress_start) is None, "the summary alone would shrink its window"
+        _, _, start, end = cc._plan_compaction_window(later)
+        assert start == entry.compress_start and end > entry.compress_end
+        compressed = _compress(cc, later)
+        assert summariser.count == 2, "the candidate is dropped and the compaction writes its own summary"
+        assert "Summary 2" in _summary_text(compressed)
+        assert estimate_messages_tokens_rough(compressed) < _THRESHOLD
+        assert _empty(cc.prepared_compaction)
+
+
+@_SLOW
+@example(grow=40)
+@given(grow=st.integers(36, 44))
+def test_p18_candidate_that_lands_below_the_band_splices_however_little_it_reclaims(r2b_llm, grow):
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    srv, _home = r2b_llm
+    with _agent(srv) as (agent, _store, summariser):
+        cc, msgs = agent.context_compressor, _transcript(60)
+        entry = _prepared(agent, msgs)
+        later = msgs + _rows(grow, "new")
+        _, _, start, end = cc._plan_compaction_window(later)
+        summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
+        reclaimed = estimate_messages_tokens_rough(later[start:entry.compress_end]) - summary
+        assert reclaimed < (estimate_messages_tokens_rough(later[start:end]) - summary) / 2
+        assert _THRESHOLD - reclaimed < _THRESHOLD * (1 - pc.PREPARE_BAND_RATIO)
+        compressed = _compress(cc, later)
+        assert summariser.count == 1, "the ready summary is used"
+        assert "Summary 1" in _summary_text(compressed)
+
+
+# -- P19. stale reasoning sizes the candidate only where the route replays it -----------------------------------
+
+_ROUTES = {
+    "strict": ("custom", "gpt-oss-120b", "https://api.groq.com/openai/v1"),
+    "replays": ("openrouter", "deepseek/deepseek-r1", "https://openrouter.ai/api/v1"),
+}
+
+
+@_PINNED
+@example(route="strict")
+@example(route="replays")
+@given(route=st.sampled_from(sorted(_ROUTES)))
+def test_p19_stale_reasoning_sizes_the_candidate_as_the_planner_prices_it(r2b_llm, route):
+    srv, _home = r2b_llm
+    with _agent(srv) as (agent, _store, summariser):
+        cc = agent.context_compressor
+        msgs = [{**m, "reasoning_content": "r" * 12_000} if m["role"] == "assistant" else m for m in _transcript(26)]
+        entry = _prepared(agent, msgs)
+        later = msgs + _rows(24, "new")
+        # Only the splice decision runs on this route: nothing is sent to it.
+        cc.provider, cc.model, cc.base_url = _ROUTES[route]
+        cc.api_mode = "chat_completions"
+        _, _, start, end = cc._plan_compaction_window(later)
+        assert start == entry.compress_start and end > entry.compress_end
+        taken = cc._take_prepared_summary(
+            later, start, end, fresh=False, provider_context=False, prompt_tokens=60_000, unpruned=later,
+        )
+        assert (taken is not None) == (route == "replays")
+        assert summariser.count == 1

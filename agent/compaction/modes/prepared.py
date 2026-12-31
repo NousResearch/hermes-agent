@@ -19,10 +19,11 @@ messages it would replace never splices either (the window it was planned on was
 compaction now sees): the commit would refuse the grown transcript and strike the anti-thrash breaker,
 so the compaction summarises its fresh window inline instead. On a hit the summary replaces
 ``messages[start:candidate_end]`` and every message after the candidate
-boundary, however many arrived since the pass started, stays verbatim in the
-tail. Where the fresh plan would cut does not matter, earlier or later: the
-summary is never redone over a moved cut, and the candidate boundary is the
-tail's start. On a miss compaction runs inline exactly as without the flag.
+boundary stays verbatim in the tail. A fresh cut that moved earlier or later
+does not redo the summary, and the candidate boundary is the tail's start,
+unless the candidate would reclaim under half of what the fresh window would and
+leave the prompt in the prepare band (``undersized``): then the compaction
+summarises its fresh window inline. On a miss compaction runs inline exactly as without the flag.
 
 When no completed summary exists but a running pass fits, compaction waits for
 that pass instead of starting the same summary over: the pass's streamed
@@ -125,6 +126,9 @@ _SAVED_VERSION = 1
 _Identity = tuple[str, Optional[str], str]
 # Why a compaction stopped waiting on a running pass; the pass then records it as its cancel reason.
 _WAIT_CANCEL_REASONS = frozenset({"wait_timeout", "host_cancelled"})
+# A splice that stays in the prepare band and reclaims less than this share of what the fresh window would is
+# a miss (#170975).
+_MIN_RECLAIM_SHARE = 0.5
 
 
 class _Miss(str):
@@ -493,6 +497,37 @@ def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: in
     return _Miss("would_grow", "prepared summary is not smaller than the messages it replaces")
 
 
+@dataclass(frozen=True)
+class FreshPlan:
+    """What the compaction would do without a prepared summary, for ``_undersized`` to weigh a splice against."""
+
+    end: int  # where the fresh window ends
+    price: Callable[[int], int]  # the window planner's per-row pricer (reasoning a route never replays is free)
+    prompt_tokens: int  # the prompt this compaction starts from, less what its no-LLM prune saved
+    threshold_tokens: int
+
+
+def _undersized(
+    entry: PreparedSummary, messages: list[dict[str, Any]], start: int, fresh: Optional[FreshPlan],
+) -> Optional[_Miss]:
+    """Why *entry* must not splice although its messages match: the transcript grew so far past the pass's
+    window that the splice reclaims under half of what the fresh window would AND leaves the prompt in the
+    prepare band. The next few compactions would then not hold and strike the anti-thrash breaker (#170975),
+    so the fresh window is summarised inline instead. A splice that lands below the band is kept, however
+    little it reclaims: the summary is ready and does its job."""
+    if fresh is None or fresh.end <= entry.compress_end:
+        return None
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    summary = estimate_messages_tokens_rough([{"role": "user", "content": entry.summary}])
+    reclaimed = sum(map(fresh.price, range(start, entry.compress_end))) - summary
+    if fresh.prompt_tokens - reclaimed < int(fresh.threshold_tokens * (1 - PREPARE_BAND_RATIO)):
+        return None
+    if reclaimed >= (sum(map(fresh.price, range(start, fresh.end))) - summary) * _MIN_RECLAIM_SHARE:
+        return None
+    return _Miss("undersized", "prepared window reclaims too little and leaves the prompt near the threshold")
+
+
 def _worker_copy(compressor: Any) -> Any:
     """A compressor copy whose writes stay off the live one: no durable row, private attempt
     telemetry, no host cancel consult (those belong to a foreground attempt), and the per-call
@@ -735,13 +770,15 @@ class PreparedCompaction:
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
+        fresh: Optional[FreshPlan] = None,
     ) -> Optional[PreparedSummary]:
         """The text summary ``compress()`` splices, under the rules of ``_take``; a held checkpoint is dropped."""
-        taken = self._take(messages, session_id, start, eligible=eligible, route=None)
+        taken = self._take(messages, session_id, start, eligible=eligible, route=None, fresh=fresh)
         return taken if isinstance(taken, PreparedSummary) else None
 
     def _take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool, route: Optional[str],
+        fresh: Optional[FreshPlan] = None,
     ) -> Optional[_Prepared]:
         """The completed candidate when it still covers the same messages after ``compress()``'s head, else
         what a running pass whose window does publishes while this compaction waits for it, else None. Either way the state is
@@ -773,7 +810,7 @@ class PreparedCompaction:
                         "running_not_fit", "running pass does not fit",
                     ) if pending is not None else _Miss("none", "no candidate")
             if reason is None and isinstance(entry, PreparedSummary):
-                reason = _no_shrink(entry, messages, start)
+                reason = _no_shrink(entry, messages, start) or _undersized(entry, messages, start, fresh)
         finally:
             with self._lock:
                 if self._pending is pending:

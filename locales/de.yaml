@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "Bild: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent wird heruntergefahren"
-    standalone_quit: "zugestellt"
   relay:
     confirm_approve_once: "Einmalig genehmigen"
     confirm_always_approve: "Immer genehmigen"

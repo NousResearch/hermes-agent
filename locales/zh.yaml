@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "图片：{url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent 正在关闭"
-    standalone_quit: "已送达"
   relay:
     confirm_approve_once: "批准一次"
     confirm_always_approve: "始终批准"

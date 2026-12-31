@@ -61,7 +61,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | LINE | — | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
 | Raft (Labs plugin) | — | — | — | — | — | — | — |
-| IRC | — | — | — | — | — | — | — |
+| IRC (Labs plugin) | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
 | SimpleX (Labs plugin) | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | A2A (agent-to-agent) | — | — | — | — | — | — | — |
@@ -1210,7 +1210,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [SimpleX Chat](simplex.md) (Hermes Labs plugin)
 - [Open WebUI + API Server](open-webui.md)
 - [Raft](raft.md) (Hermes Labs plugin)
-- [IRC Setup](irc.md)
+- [IRC](irc.md) (Hermes Labs plugin)
 - [Buzz Setup](buzz.md)
 - [A2A (Agent-to-Agent) Setup](a2a.md)
 - [Webhooks](webhooks.mdx)

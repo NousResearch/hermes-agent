@@ -12,7 +12,9 @@ import os
 import shutil
 import stat
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import uuid
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -21,9 +23,10 @@ if TYPE_CHECKING:
     from pm.environment import PythonEnvironment  # noqa: TID251
 
 from pm import paths
-from pm.filesystem import long_root
+from pm.filesystem import is_junction, long_root, remove_tree, retry_held
 from pm.package import InstallError
 from pm.plugin_declarations import (
+    SHARED_UV_KEYS,
     manifest_version_error,
     needs_workspace_member,
     read_python_declaration,
@@ -89,10 +92,9 @@ def members_stamp(plugin_dirs) -> str:
 
 
 # What uv reads from a metadata-only (virtual) member: it never builds one, so no other file of
-# the plugin reaches the lock. Any other [tool.uv] setting may name a path or steer resolution,
-# so a member carrying one stays bound to its own tree.
+# the plugin reaches the lock. A member with a [tool.uv] setting outside SHARED_UV_KEYS stays bound
+# to its own tree.
 _SHARED_PROJECT_KEYS = frozenset({"name", "version", "requires-python", "dependencies", "optional-dependencies"})
-_SHARED_UV_KEYS = frozenset({"package", "conflicts", "default-groups", "dev-dependencies", "dependency-groups"})
 
 
 def _shared_member_inputs(declaration) -> dict | None:
@@ -111,7 +113,7 @@ def _shared_member_inputs(declaration) -> dict | None:
     project = document["project"]
     uv = document.get("tool", {}).get("uv", {})
     if ("build-system" in document or uv.get("package") is True or project.get("dynamic")
-            or not uv.keys() <= _SHARED_UV_KEYS):
+            or not uv.keys() <= SHARED_UV_KEYS):
         return None
     inputs = {**_requirements_inputs(declaration),
               "project": {key: value for key, value in project.items() if key in _SHARED_PROJECT_KEYS}}
@@ -998,6 +1000,34 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
     return member
 
 
+@contextmanager
+def _plugin_local_node_modules(node_modules: Path) -> Iterator[Callable[[], None]]:
+    """Let npm build a real folder where *node_modules* is a link (a symlink or a Windows junction): the link
+    is set aside for the run, and what it points to is never touched. The yielded call keeps the new folder
+    and drops the link; without it the link comes back. A real folder is left to npm as it is."""
+    if not (node_modules.is_symlink() or is_junction(node_modules)):
+        yield lambda: None
+        return
+    aside = node_modules.with_name(f".node_modules-{uuid.uuid4().hex}")
+    retry_held(lambda: node_modules.rename(aside))
+    kept = False
+
+    def keep() -> None:
+        nonlocal kept
+        retry_held(aside.unlink)
+        kept = True
+
+    try:
+        yield keep
+    finally:
+        if not kept:
+            if node_modules.is_symlink() or is_junction(node_modules) or node_modules.is_file():
+                node_modules.unlink()
+            elif node_modules.is_dir():
+                remove_tree(node_modules)
+            retry_held(lambda: aside.rename(node_modules))
+
+
 def install_node_sidecar(
     plugin_dir: Path,
     *,
@@ -1006,7 +1036,8 @@ def install_node_sidecar(
     """Install plugin-local dependencies using PM's paired npm/Node context.
 
     Explicit user consent permits acquisition even when on-demand installs
-    are disabled. Returns None on success, otherwise a diagnostic.
+    are disabled. Returns None on success, otherwise a diagnostic. A linked node_modules is
+    replaced by a plugin-local folder on success and kept otherwise.
     """
     package_json = plugin_dir / "package.json"
     if not package_json.is_file():
@@ -1024,16 +1055,19 @@ def install_node_sidecar(
     try:
         runner = pm.ensure("npm", explicit=explicit)
         npm, env = pm.npm_command(runner.env, explicit=explicit)
-        proc = runner.run(
-            [npm, *install_cmd, "--no-audit", "--no-fund"],
-            cwd=str(plugin_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=900,
-            env=env,
-        )
+        with _plugin_local_node_modules(plugin_dir / "node_modules") as keep:
+            proc = runner.run(
+                [npm, *install_cmd, "--no-audit", "--no-fund"],
+                cwd=str(plugin_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=900,
+                env=env,
+            )
+            if proc.returncode == 0:
+                keep()
     except Exception as exc:
         return f"npm {install_cmd[0]} failed to run: {exc}"
     if proc.returncode != 0:

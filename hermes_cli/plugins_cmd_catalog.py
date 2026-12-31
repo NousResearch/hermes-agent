@@ -17,8 +17,9 @@ import sys
 import urllib.parse
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional
 
 from hermes_cli.plugin_catalog import (
     CATALOG_TIERS, PluginCatalogEntry, RemovedEntry, cached_removed_entries, entry_capability_summary, entry_from_mapping,
@@ -28,6 +29,9 @@ from hermes_cli.plugin_catalog import (
     _NAME_RE, _normalize_repo,
 )
 from pm.filesystem import is_junction
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_transaction import PendingConsent, ReviewGate
 
 logger = logging.getLogger(__name__)
 
@@ -768,14 +772,49 @@ def surface_delta_lines(delta: dict[str, list[str]]) -> list[str]:
     return [f"{_SURFACE_LABELS[k]}: {', '.join(v)}" for k, v in delta.items()]
 
 
-class RepinConsentRequired(Exception):
-    """The new pin widens the plugin's surface and no consent was given; nothing was changed on disk.
-    ``delta`` is :func:`surface_delta`'s mapping — surfaces hand it to the user and retry with consent."""
+def _packages_line(pending: PendingConsent) -> str:
+    return (f"Python packages it installs: {', '.join(pending.python_dependencies)}" if pending.python_dependencies
+            else "Python packages it installs: declared in its pyproject.toml")
 
-    def __init__(self, name: str, sha: str, delta: dict[str, list[str]]):
-        self.name, self.sha, self.delta = name, sha, delta
-        super().__init__(
-            f"Updating '{name}'{f' to {sha[:8]}' if sha else ''} adds {'; '.join(surface_delta_lines(delta))}. Confirm to continue.")
+
+class RepinConsentRequired(Exception):
+    """The update needs a consent nobody gave; nothing was changed on disk. ``delta`` is
+    :func:`surface_delta`'s mapping — surfaces hand it to the user and retry with consent. *pending*
+    is set for a client that reviews without a terminal (:class:`~hermes_cli.plugins_transaction.ReviewGate`):
+    ``sha`` is then the full revision and :meth:`to_result` carries the whole review."""
+
+    def __init__(self, name: str, sha: str, delta: dict[str, list[str]], pending: Optional[PendingConsent] = None):
+        self.name, self.sha, self.delta, self.pending = name, sha, delta, pending
+        what = f"adds {'; '.join(self.lines())}" if self.lines() else "is no longer the update you reviewed"
+        super().__init__(f"Updating '{name}'{f' to {sha[:8]}' if sha else ''} {what}. Confirm to continue.")
+
+    def surface_lines(self) -> list[str]:
+        """The widened surface, without the manifest's raw package list when the packages PM will really
+        install are named separately."""
+        named = self.pending is not None and self.pending.installs_python
+        return surface_delta_lines({k: v for k, v in self.delta.items() if not (named and k == "python_dependencies")})
+
+    def lines(self) -> list[str]:
+        """Everything this update asks for, one line each."""
+        lines = self.surface_lines()
+        if self.pending is not None and self.pending.installs_python:
+            lines.append(_packages_line(self.pending))
+        if self.pending is not None and self.pending.activation_required:
+            lines.append("activation: it is not enabled now, and this version turns it on (kind: model-provider)")
+        return lines
+
+    def to_result(self) -> dict[str, Any]:
+        """The non-interactive surfaces' ``consent_required`` answer. A client that knows ``update_review``
+        sends it back as the approval; an older one shows ``delta_lines``."""
+        result = {"ok": False, "consent_required": True, "error": str(self), "name": self.name, "sha": self.sha,
+                  "delta": self.delta, "delta_lines": self.lines()}
+        if self.pending is not None:
+            result["update_review"] = {
+                "revision": self.sha, "delta": self.delta, "delta_lines": self.surface_lines(),
+                "python_dependencies": list(self.pending.python_dependencies),
+                "packaging_only": self.pending.packaging_only,
+                "activation_required": self.pending.activation_required}
+        return result
 
 
 def repin_catalog_plugin(
@@ -784,6 +823,7 @@ def repin_catalog_plugin(
     *,
     interactive: bool = False,
     consent_cb=None,
+    review: Optional[ReviewGate] = None,
 ) -> RepinResult:
     """Re-pin a catalog install to the current catalog SHA (never ``git pull``).
 
@@ -803,6 +843,9 @@ def repin_catalog_plugin(
     list, ``requires_hermes``, :func:`stale_catalog_pin`, inactive-to-``model-provider`` activation
     checks, and the separate host-capability grant store. The gate runs on the update transaction's
     own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
+
+    *review* (dashboard, Desktop, Webapp) replaces ``consent_cb``: the widening, the new Python packages and
+    an activation are one question, settled right before publication against the full catalog SHA.
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
@@ -850,19 +893,27 @@ def repin_catalog_plugin(
     # Outside the plugins dir: the discovery scanners recurse into every subdirectory there.
     backup = _plugins_dir().parent / "plugins-backup" / f"{target.name}-{old_sha8}"
 
-    def _consent_gate(manifest: dict, tree: Path) -> None:
-        # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
-        # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
+    def _widening(manifest: dict, tree: Path) -> dict[str, list[str]]:
         # Active official catalog pins are Nous-maintained and reviewed in hermes-agent, so widening
         # skips the prompt while tracked local-file backup still runs; recheck installed activity so
         # a concurrent disable during clone (like disabled or inactive installs) still requires consent.
-        if not (official_active and _is_installed_active()):
-            delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
-            if delta and not (consent_cb is not None and consent_cb(delta)):
-                raise RepinConsentRequired(catalog_name, entry.sha, delta)
+        if official_active and _is_installed_active():
+            return {}
+        return surface_delta(installed_surface, plugin_surface(manifest, tree))
+
+    def _consent_gate(manifest: dict, tree: Path) -> None:
+        # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
+        # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
+        delta = _widening(manifest, tree)
+        if delta and not (consent_cb is not None and consent_cb(delta)):
+            raise RepinConsentRequired(catalog_name, entry.sha, delta)
         _stash_local_files(target, modified, backup)
 
     from hermes_cli.plugins_transaction import update_plugin
+
+    if review is not None:
+        review = replace(review, name=catalog_name, delta=_widening, assume_deps_consent=official_active,
+                         on_approved=lambda: _stash_local_files(target, modified, backup))
 
     scan_notes: list[str] = []
     update_plugin(
@@ -870,9 +921,10 @@ def repin_catalog_plugin(
         catalog_entry=entry,
         interactive=interactive,
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
-        surface_gate=_consent_gate,
         scan_notes=scan_notes,
         assume_deps_consent=official_active,
+        surface_gate=_consent_gate if review is None else lambda _manifest, _staged: None,
+        review=review,
     )
     matches = []
     for installed_name, row in _read_install_metadata().items():
@@ -911,6 +963,9 @@ def repin_catalog_plugin(
                 plugin=installed_name)
         _remove_plugin_core(target)
         warnings.append(f"Plugin renamed itself from '{target.name}' to '{installed_name}'; the old directory was removed.")
+    from hermes_cli.plugins_cmd_install import updated_node_deps_warning
+    if waiting := updated_node_deps_warning(new_target):
+        warnings.append(waiting)
     return RepinResult(entry.sha, True, installed_name, warnings)
 
 

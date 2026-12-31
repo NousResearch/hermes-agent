@@ -537,11 +537,13 @@ catalog cannot be downloaded (offline, or slower than its 60-second download
 budget) and the catalog shipped with your Hermes is older than the install, the
 update is reported as unknown and nothing changes. New Python dependencies on
 inactive `tier: official`, `verified`, `community`, or Git updates are never
-installed unattended either: that update waits for `hermes plugins update <name>`
-in a terminal. The same goes for an update that
-turns on a plugin you have not enabled (its new version declares
-`kind: model-provider`, which loads without a `plugins.enabled` entry): in a
-terminal the update asks first, and unattended it is not applied. While `hermes update` has
+installed unattended either, and neither is an update that turns on a plugin you
+have not enabled (its new version declares `kind: model-provider`, which loads
+without a `plugins.enabled` entry). Such an update waits for you: click **Update**
+on the plugin in Desktop or the Webapp, or run `hermes plugins update <name>` in a
+terminal. Desktop and the Webapp list the added surfaces, the Python packages and
+the activation in one dialog. Your approval covers exactly the commit it shows; if
+the plugin's source moves before the update is applied, you are asked again. While `hermes update` has
 replaced the code under a running gateway, the gateway waits for its restart
 before applying plugin updates. It runs on the gateway's housekeeping thread, so it
 never delays starting a session, and an offline check costs one warning.
@@ -570,7 +572,7 @@ The same switch and an "Update all" action are on every surface:
 | Web dashboard | Plugins page, **Update all** | Plugins page, **Auto-update** switch |
 
 `/plugins update`, Desktop and the dashboard update without asking per plugin,
-so a plugin that needs a review (widened `verified`/`community` or inactive `tier: official` pin, widened Git update, or caution scan of a Git update) is
+so a plugin that needs a review (widened `verified`/`community` or inactive `tier: official` pin, widened Git update, new Python dependencies, an update that turns the plugin on, or caution scan of a Git update) is
 listed as "needs review" with nothing changed; update it by name to review it.
 Each plugin they update is reloaded right away, as an update from the plugin's
 own Update action is: its MCP servers and skills reach open chats now, its
@@ -593,6 +595,8 @@ Python dependency installation has a separate consent/admission step.
 `plugins install --enable` does not bypass that step. A declined or
 non-interactive dependency install can leave the plugin installed but disabled.
 Node sidecar dependencies have a separate prompt and remain plugin-local.
+Updates refresh the Node packages an active plugin already has. When an update leaves
+packages waiting, `hermes plugins enable NAME` in a terminal offers them.
 
 PM prepares Python dependencies with core and the enabled plugin set before
 publishing the new environment and configuration. A resolution failure preserves

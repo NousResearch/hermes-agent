@@ -44,7 +44,8 @@ from hermes_cli.plugins_cmd_git import (
 from hermes_cli.plugins_cmd_install import (
     _check_manifest_version, _consent_python_deps, _display_after_install, _install_plugin_core,
     _install_plugin_python_deps, _prompt_plugin_env_vars, _python_dependency_summary,
-    _read_manifest_for_install, cmd_install, dashboard_install_plugin,
+    _read_manifest_for_install, cmd_install, dashboard_install_plugin, offer_pending_node_deps,
+    enabled_node_deps_warning,
 )
 from hermes_cli.plugins_cmd_listing import (
     _entry_status, _filter_plugin_entries, _literal, cmd_list, cmd_show,
@@ -124,6 +125,8 @@ class PluginScanBlocked(PluginOperationError):
     """Plugin failed the security scan and was not installed."""
 
     failure_class = "scan_blocked"
+    # The full commit an update scanned, so the client's override applies to that commit only.
+    revision = ""
 
     def __init__(self, message: str, scan_result=None):
         super().__init__(message)
@@ -1009,12 +1012,16 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
         _fail(console, _unknown_plugin_message(name))
     key, source = resolved
     _refuse_legacy_relay(key)
+    node_installed = False
     if source != "bundled":
+        entry = project or _find_plugin_entry(key)
         # Activating recalled code is the same act as installing it (`plugins/AGENTS.md`: kill list).
         try:
-            _refuse_recalled_entry(project or _find_plugin_entry(key))
+            _refuse_recalled_entry(entry)
         except PluginOperationError as exc:
             _fail(console, _literal("Error:", "red").append(f" {exc}"))
+        if entry and entry[4]:  # before the enable, so the plugin loads with them
+            node_installed = offer_pending_node_deps(key, Path(entry[4]), console)
 
     try:
         changed = _activate_key(key, enable=True, console=console, project=project)
@@ -1030,6 +1037,9 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
             report_activation(console, key)
     else:
         console.print(_literal(f"Plugin '{key}' is already enabled.", "dim"))
+        if node_installed:
+            from hermes_cli.plugins_activation import report_activation
+            report_activation(console, key)
     if source != "bundled":
         _enable_consent(console, key, allow_tool_override, project=project)
     if changed and not project:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
@@ -1440,18 +1450,20 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
             "unchanged": True,
             "restart_required": False,
         }
+    warning = enabled_node_deps_warning(key) if enabled else None
+    warnings = {"warnings": [warning]} if warning else {}
     if changed and enabled:
         # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs
         # deferred, and ``restart_required`` only survives when no gateway answered (#87770).
         from hermes_cli.plugins_activation import activate_plugin_now
-        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key)}
+        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key), **warnings}
         # Only now is the plugin loaded here, so its toolset key resolves: a backend that scanned
         # while the plugin was off held a placeholder and the toolset was never re-added.
         _toggle_plugin_toolset(key, enable=True)
         return result
     # Disable is config-only: there is no un-wire primitive, so a running gateway keeps the plugin's
     # handlers until restart and every UI says so — #71595/#54941.
-    return {"ok": True, "name": key, "unchanged": not changed, "restart_required": changed}
+    return {"ok": True, "name": key, "unchanged": not changed, "restart_required": changed, **warnings}
 
 
 def _user_installed_plugin_dir(name: str) -> Optional[Path]:

@@ -7,6 +7,21 @@ export interface AgentPluginScanFinding {
   description: string;
 }
 
+/** The answer to an update's review, held to its full commit (``PluginUpdateApproval`` in tui_gateway/contracts). */
+export interface AgentPluginUpdateApproval {
+  revision: string;
+  delta?: Record<string, string[]>;
+  python_dependencies?: string[];
+  packaging_only?: boolean;
+  activation_required?: boolean;
+}
+
+export interface AgentPluginUpdateOptions {
+  acceptCapabilities?: boolean;
+  force?: boolean;
+  approval?: AgentPluginUpdateApproval;
+}
+
 /** ``POST /api/dashboard/agent-plugins/{name}/update``. */
 export interface AgentPluginUpdateResponse {
   ok: boolean;
@@ -14,9 +29,10 @@ export interface AgentPluginUpdateResponse {
   output?: string;
   unchanged?: boolean;
   error?: string;
-  /** The new catalog pin widens the plugin; nothing changed until the client
-   *  retries with `accept_capabilities`. */
+  /** The update needs a yes; nothing changed until the client retries with `update_review` as
+   *  `update_approval` (`accept_capabilities` when the backend sent no review). */
   consent_required?: boolean;
+  update_review?: AgentPluginUpdateApproval & { delta_lines?: string[] };
   sha?: string;
   delta_lines?: string[];
   /** The security scan flagged the new code; nothing changed. A `caution` verdict can be applied by
@@ -24,6 +40,7 @@ export interface AgentPluginUpdateResponse {
   scan_blocked?: boolean;
   scan_verdict?: string;
   scan_findings?: AgentPluginScanFinding[];
+  warnings?: string[];
 }
 
 /** ``POST /api/dashboard/agent-plugins/update-all`` (``update_all_unattended``). ``needs_review``:

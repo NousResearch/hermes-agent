@@ -483,7 +483,7 @@ export const en: Translations = {
     autoUpdateDesc: (hours: number) =>
       `Apply plugin updates automatically when the gateway checks (every ${hours} h). Updated code loads in new sessions.`,
     updateConsentBody: (name: string, sha: string) =>
-      `The new catalog pin of ${name} (${sha}) adds surfaces the installed version does not have. Apply it only if you trust them:`,
+      `The update of ${name} (${sha}) needs your approval. Apply it only if you trust the plugin.`,
     updateScanBody: (name: string, count: number) =>
       `The security scan flagged ${count} finding${count === 1 ? "" : "s"} in the new code of ${name}. Update anyway only if you trust the source:`,
     updateScanBlocked: (name: string) =>

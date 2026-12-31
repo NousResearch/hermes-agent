@@ -10,11 +10,15 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 from agent.redaction.url_display import mask_url_credentials, reusable_source
 from hermes_cli.plugin_catalog import refresh_catalog_once
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_transaction import ReviewGate, UpdateReview
 
 
 def _pc():
@@ -24,14 +28,16 @@ def _pc():
 
 
 def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None, *, interactive: bool = False,
-                        force: bool = False, scan_decision_cb=None, surface_gate=None) -> str:
+                        force: bool = False, scan_decision_cb=None, surface_gate=None,
+                        review: ReviewGate | None = None) -> str:
     """Shared ``update`` core: refuse pinned checkouts, ``git pull`` (or re-install from the
     recorded source when the tree carries no ``.git`` — subdirectory installs), record the new
     revision. Returns the pull output; raises :class:`PluginOperationError` on any refusal.
     *pinned_msg(install_record)* / *not_git_msg()* build the caller-specific error text. Both paths
     scan the candidate tree the same way: *force* or a truthy *scan_decision_cb* accepts a caution
     verdict, nothing accepts a dangerous one. *surface_gate(manifest, tree)* may refuse the candidate
-    before publication (unattended updates: :func:`~hermes_cli.plugins_auto_update.unattended_gate`)."""
+    before publication (unattended updates: :func:`~hermes_cli.plugins_auto_update.unattended_gate`).
+    *review* settles the Python and activation questions for a client with no terminal."""
     metadata = _pc()._read_install_metadata()
     install_record = metadata.get(target.name, {})
     if install_record.get("pinned") is True:
@@ -48,13 +54,13 @@ def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None,
             before_pull()
         return _reclone_plugin_update(target, source, install_record.get("revision"), interactive=interactive,
                                       force=force, scan_decision_cb=scan_decision_cb, surface_gate=surface_gate,
-                                      allow_removed=install_record.get("allow_removed") is True)
+                                      review=review, allow_removed=install_record.get("allow_removed") is True)
     if before_pull is not None:
         before_pull()
     from hermes_cli.plugins_transaction import update_plugin
 
     return update_plugin(target, interactive=interactive, force=force, scan_decision_cb=scan_decision_cb,
-                         **({"surface_gate": surface_gate} if surface_gate else {}))
+                         review=review, **({"surface_gate": surface_gate} if surface_gate else {}))
 
 
 def _disclosing_gate(target: Path, added: list[str]):
@@ -73,7 +79,7 @@ def _disclosing_gate(target: Path, added: list[str]):
 
 def _reclone_plugin_update(target: Path, source: str, previous_revision: object, *, interactive: bool = False,
                            force: bool = False, scan_decision_cb=None, surface_gate=None,
-                           allow_removed: bool = False) -> str:
+                           review: ReviewGate | None = None, allow_removed: bool = False) -> str:
     """Update a subdirectory install by re-cloning its source and atomically replacing the tree.
 
     These installs carry no local ``.git``, so the staged replacement also carries user-owned
@@ -81,12 +87,19 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     Replacing the tree needs the install core's ``force``; accepting a caution scan is a separate
     decision (*force* / *scan_decision_cb*), the same as the git-pull path. *allow_removed* is the
     install record's saved ``--allow-removed`` exemption; the core re-records it on publication.
-    A re-clone that would turn the installed plugin on asks as a pull does (*interactive*).
+    A re-clone that would turn the installed plugin on asks as a pull does (*interactive*, or *review*,
+    which also answers the install core's Python question right before publication, and asks
+    about changed packaging).
     """
-    from hermes_cli.plugins_cmd_catalog import _carry_user_files
-    from hermes_cli.plugins_transaction import consent_turning_on
+    from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, _carry_user_files
+    from hermes_cli.plugins_transaction import (
+        _refresh_declared_dependencies, consent_turning_on, refresh_recloned_dependencies)
+    review = None if review is None else replace(review, review_packaging=True)
+    candidate = ""
 
     def _before_swap(manifest, tree):
+        nonlocal candidate
+        candidate = _pc()._git_head_revision(tree, _pc()._resolve_git_executable())
         if surface_gate is not None:
             surface_gate(manifest, tree)
         # The install core (which has parsed *source* by now) publishes under this name; a different one
@@ -95,17 +108,37 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
         default_name = subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url)
         if str(manifest.get("name") or default_name) != target.name:
             raise _pc().PluginOperationError("The updated plugin changed its installed name; reinstall it explicitly.")
-        consent_turning_on(target, tree, manifest, interactive=interactive)
+        if review is None:
+            consent_turning_on(target, tree, manifest, interactive=interactive)
         return _carry_user_files(target, tree, None)
 
-    new_target, _manifest, _name = _pc()._install_plugin_core(
-        source,
-        force=True,
-        accept_caution=force,
-        scan_decision_cb=scan_decision_cb,
-        allow_removed=allow_removed,
-        before_swap=_before_swap,
-    )
+    def _prepare_update(manifest, tree) -> bool:
+        if review is None:
+            return refresh_recloned_dependencies(target, tree, manifest, interactive=interactive)
+        return _refresh_declared_dependencies(target, tree, manifest, interactive=False,
+                                              settle=lambda final: review.settle(
+                                                  candidate, manifest, tree, final=final))
+
+    def _accepted_for_candidate(_result) -> bool:  # known only once the source is cloned
+        return force and review is not None and review.covers(candidate)
+
+    try:
+        new_target, _manifest, _name = _pc()._install_plugin_core(
+            source,
+            force=True,
+            accept_caution=force and review is None,
+            scan_decision_cb=scan_decision_cb if review is None else _accepted_for_candidate,
+            allow_removed=allow_removed,
+            before_swap=_before_swap,
+            prepare_update=_prepare_update,
+        )
+    except _pc().PluginScanBlocked as exc:
+        exc.revision = candidate
+        raise
+    except _pc().PluginOperationError as exc:
+        if isinstance(exc.__cause__, RepinConsentRequired):  # the core wraps whatever publication raises
+            raise exc.__cause__
+        raise
     revision = str(_pc()._read_install_metadata().get(new_target.name, {}).get("revision") or "")
     previous = previous_revision if isinstance(previous_revision, str) else ""
     if revision and revision == previous:
@@ -137,7 +170,7 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     """
     from rich.markup import escape
     from hermes_cli import plugins_cmd_catalog as catalog
-    from hermes_cli.plugins_cmd_install import interactive_scan_decision
+    from hermes_cli.plugins_cmd_install import interactive_scan_decision, updated_node_deps_warning
     sidecar = catalog.catalog_install_record(target, linked=True)
     if sidecar:  # catalog installs re-pin to the reviewed SHA — never `git pull`
         return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive)
@@ -179,6 +212,8 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
         return False
     console.print(f"[green]✓[/green] Plugin [bold]{name}[/bold] updated.")
     console.print(f"[dim]{out}[/dim]")
+    if waiting := updated_node_deps_warning(target):
+        added.append(waiting)
     for line in added:
         console.print(f"[yellow]⚠ {escape(line)}[/yellow]")
     return True
@@ -374,13 +409,18 @@ def cmd_check_updates(args: Any | None = None) -> None:
 
 @refresh_catalog_once()
 def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False, force: bool = False,
-                                 unattended: bool = False) -> dict[str, Any]:
+                                 unattended: bool = False,
+                                 update_approval: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The one non-interactive update for the dashboard and Desktop: ``git pull`` inside
     ``~/.hermes/plugins/<name>``; catalog installs re-pin instead. Nothing changes on a refusal:
-    a re-pin that widens the plugin returns ``{"ok": False, "consent_required": True, "delta": {...}}``
-    (retry with *accept_capabilities*), and a git update the security scan blocks returns
-    ``{"ok": False, "scan_blocked": True, "scan_verdict", "scan_findings"}`` (retry a caution verdict
-    with *force* after the user saw the findings; a dangerous verdict never updates). *unattended*
+    an update that widens a catalog plugin, installs new Python packages or turns the plugin on returns
+    ``{"ok": False, "consent_required": True, "update_review": {...}, "delta": {...}}``; retry with that
+    review as *update_approval*, which applies only while the candidate still equals it (a moved pin or
+    branch comes back as a new review). *accept_capabilities* alone, all an older client can send, accepts
+    a catalog pin's wider surface and never Python packages or an activation. A git update the security
+    scan blocks returns ``{"ok": False, "scan_blocked": True, "scan_verdict", "scan_findings", "sha"}``
+    (retry a caution verdict with *force* after the user saw the findings, plus an *update_approval* of
+    that ``sha`` to hold it to the commit they saw; a dangerous verdict never updates). *unattended*
     (Update all) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate` inside the lock: a hold
     recorded after the check returns ``{"ok": False, "held": True}``, a widening Git update
     ``consent_required``."""
@@ -388,6 +428,11 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
     target = _pc()._user_installed_plugin_dir(name)
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {_pc()._plugins_dir()}."}
+    from hermes_cli.plugins_transaction import UpdateReview
+    try:
+        approval = None if update_approval is None else UpdateReview.from_wire(update_approval)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     try:
         with plugin_update_lock(target):
             try:
@@ -395,21 +440,25 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
             except HeldWithRef as exc:
                 return {"ok": False, "held": True, "error": str(exc), "name": name}
             return _dashboard_update_locked(name, target, accept_capabilities=accept_capabilities, force=force,
-                                            surface_gate=gate)
+                                            approval=approval, surface_gate=gate)
     except _pc().PluginOperationError as exc:  # the lock is busy: another updater owns this plugin
         return {"ok": False, "error": str(exc)}
 
 
 def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bool, force: bool,
-                             surface_gate=None) -> dict[str, Any]:
+                             approval: UpdateReview | None = None, surface_gate=None) -> dict[str, Any]:
     from hermes_cli import plugins_cmd_catalog as catalog
     from hermes_cli.plugins_activation import activate_plugin_now
-    from hermes_cli.plugins_cmd_install import scan_blocked_result
+    from hermes_cli.plugins_cmd_install import scan_blocked_result, updated_node_deps_warning
+    from hermes_cli.plugins_transaction import ReviewGate
+    # A bare accept_capabilities is an older client's yes to the surface it was shown: it keeps the
+    # terminal-only refusals instead of getting a second review it cannot answer.
+    review = None if accept_capabilities and approval is None else ReviewGate(target.name, target.resolve(), approval)
     sidecar = catalog.catalog_install_record(target, linked=True)
     try:
         if sidecar:
             result = catalog.repin_catalog_plugin(
-                target, sidecar, consent_cb=(lambda _delta: True) if accept_capabilities else None)
+                target, sidecar, consent_cb=(lambda _delta: True) if review is None else None, review=review)
             warnings = list(result.warnings)
             new_target = target.parent / result.installed_name
             deps = _pc()._python_dependency_summary(new_target, warnings) if result.changed else []
@@ -425,16 +474,17 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
                 f"run `hermes plugins install {reusable_source(str(rec.get('source', '<source>')))} --force "
                 "--ref <40-character commit SHA>` to move it."),
             lambda: f"Plugin '{name}' is not a git checkout; cannot pull updates.",
-            force=force, surface_gate=surface_gate)
+            force=force, surface_gate=surface_gate, review=review)
     except catalog.RepinConsentRequired as exc:
-        return {"ok": False, "consent_required": True, "error": str(exc), "name": exc.name, "sha": exc.sha,
-                "delta": exc.delta, "delta_lines": catalog.surface_delta_lines(exc.delta)}
+        return exc.to_result()
     except _pc().PluginScanBlocked as exc:
         return {**scan_blocked_result(exc), "name": name}
     except _pc().PluginOperationError as exc:
         return {"ok": False, "error": str(exc)}
     _post_pull_housekeeping(target, _pc()._console())
     unchanged = "Already up to date" in msg
+    if not unchanged and (waiting := updated_node_deps_warning(target)):
+        added.append(waiting)
     activated = {} if unchanged else activate_plugin_now(target.name)
     return {"ok": True, "name": name, "output": msg, "unchanged": unchanged, "warnings": added, **activated}
 

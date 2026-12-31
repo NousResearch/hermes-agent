@@ -162,6 +162,12 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
     return turned_on, turned_off
 
 
+def _node_deps_warnings(turned_on: list) -> list[str]:
+    """What to say about the Node packages of the plugins a save turned on."""
+    from hermes_cli.plugins_cmd_install import enabled_node_deps_warning
+    return [warning for warning in map(enabled_node_deps_warning, turned_on) if warning]
+
+
 def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disabled, categories, console, *, expected_config=None):
     """Custom curses screen with checkboxes + category action rows."""
     from hermes_cli.curses_ui import _addnstr, flush_stdin, read_key
@@ -273,6 +279,7 @@ def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disab
     flush_stdin()
 
     from hermes_cli.plugins_admission import AdmissionRefused
+    from rich.markup import escape
 
     try:
         turned_on, turned_off = _persist_plugin_selection(plugin_keys, chosen, disabled, plugin_selected,
@@ -290,6 +297,8 @@ def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disab
     if turned_on or turned_off:
         console.print(
             f"\n[green]\u2713[/green] General plugins: {len(turned_on)} turned on, {len(turned_off)} turned off.")
+        for warning in _node_deps_warnings(turned_on):
+            console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
     elif n_plugins > 0:
         console.print("\n[dim]General plugins unchanged.[/dim]")
     if providers_changed:
@@ -347,7 +356,9 @@ def _save_plugin_selection_fallback(plugin_keys, chosen, disabled, initial, *, e
     from hermes_cli.plugins_admission import AdmissionRefused
 
     try:
-        _persist_plugin_selection(plugin_keys, chosen, disabled, initial, expected_config=expected_config)
+        turned_on, _off = _persist_plugin_selection(plugin_keys, chosen, disabled, initial, expected_config=expected_config)
+        for warning in _node_deps_warnings(turned_on):
+            print(f"  {warning}")
     except _pc().PluginOperationError as exc:  # a ticked plugin is on the kill list, an unticked one runs a profile
         print(f"  Plugin selection refused, not saved: {exc}")
     except AdmissionRefused as exc:

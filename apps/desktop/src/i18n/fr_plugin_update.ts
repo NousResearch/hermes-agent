@@ -38,6 +38,12 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   updateConsentBody: (name: string, sha: string) =>
     `Le nouvel épinglage de ${name} dans le catalogue (${sha}) ajoute des surfaces que la version installée n’a pas. Appliquez-le uniquement si vous leur faites confiance :`,
   updateConsentConfirm: 'Appliquer la mise à jour',
+  updateReviewBody: (name: string, sha: string) =>
+    `La mise à jour de ${name} (${sha}) nécessite votre accord. Appliquez-la uniquement si vous faites confiance au plugin.`,
+  updateReviewPackages: (packages: string) => `Installe des paquets Python : ${packages}`,
+  updateReviewPackaging: 'Installe des paquets Python déclarés dans son pyproject.toml',
+  updateReviewTurnsOn: (name: string) => `Active ${name}, qui n’est pas activé actuellement.`,
+  updateReviewChanged: 'La mise à jour a changé après votre vérification : rien n’a été installé.',
   updateScanTitle: (name: string) => `L’analyse de sécurité a signalé ${name}`,
   updateScanBody: (name: string, count: number) =>
     `La mise à jour de ${name} a reçu le verdict « prudence » (${count} ${count === 1 ? 'constat' : 'constats'}). Chaque mise à jour est analysée. Ne l’appliquez que si vous faites confiance à la source :`,

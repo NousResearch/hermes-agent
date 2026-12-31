@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import shlex
+import subprocess
 
 import pytest
 
@@ -131,3 +132,47 @@ def test_on_demand_sidecar_install_respects_lazy_refusal(tmp_path, monkeypatch):
     monkeypatch.setattr(pm, "ensure", lambda *args, **kwargs: InstalledRunner())
     reason = install_node_sidecar(tmp_path)
     assert reason and "disabled" in reason
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("outcome", ["installed", "exits-1", "times-out"])
+def test_a_linked_node_modules_keeps_the_folder_it_points_to(tmp_path, monkeypatch, outcome):
+    shared, plugin = tmp_path / "shared", tmp_path / "plugin"
+    (shared / "library").mkdir(parents=True)
+    (shared / "library" / "index.js").write_text("shared")
+    plugin.mkdir()
+    (plugin / "package.json").write_text("{}")
+    (plugin / "package-lock.json").write_text("{}")
+    modules = plugin / "node_modules"
+    modules.symlink_to("../shared", target_is_directory=True)
+    entries = sorted(path.name for path in plugin.iterdir())
+
+    class Npm:
+        env = {}
+
+        def run(self, argv, *, cwd, **kwargs):
+            """Empty node_modules in place, as `npm ci` does, then build a new one."""
+            folder = Path(cwd) / "node_modules"
+            for entry in folder.iterdir() if folder.is_dir() else ():
+                shutil.rmtree(entry)
+            folder.mkdir(exist_ok=True)
+            (folder / "fresh").write_text("new")
+            (folder / "linked").symlink_to(shared, target_is_directory=True)
+            if outcome == "times-out":
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return subprocess.CompletedProcess(argv, 0 if outcome == "installed" else 1, "", "npm said no")
+
+    monkeypatch.setattr(pm, "ensure", lambda *args, **kwargs: Npm())
+    monkeypatch.setattr(pm, "npm_command", lambda env=None, **kwargs: ("npm", env))
+
+    reason = install_node_sidecar(plugin, explicit=True)
+
+    assert (shared / "library" / "index.js").is_file(), "the shared folder lost its content"
+    assert sorted(path.name for path in shared.iterdir()) == ["library"]
+    assert sorted(path.name for path in plugin.iterdir()) == entries
+    if outcome == "installed":
+        assert reason is None
+        assert not modules.is_symlink() and (modules / "fresh").read_text() == "new"
+    else:
+        assert reason and ("npm said no" if outcome == "exits-1" else "timed out") in reason
+        assert modules.is_symlink() and os.readlink(modules) == "../shared"

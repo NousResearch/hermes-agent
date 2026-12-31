@@ -1,4 +1,11 @@
-import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
+import {
+  jsonRpcErrorReason,
+  JsonRpcGatewayError,
+  type PluginCheckRow,
+  type PluginsManageParams,
+  type PluginUpdateApproval,
+  type PluginUpdateReview
+} from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import {
@@ -8,7 +15,7 @@ import {
   settleAgentPluginToggleRestart
 } from '@/store/agent-plugin-restart'
 import { checkDesktopHalves, followDesktopHalves, followerFor } from '@/store/follow-desktop-halves'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 
 /**
  * Feature store for backend (agent) plugins — the native Hermes plugins plus
@@ -255,6 +262,13 @@ interface ToggleReply {
     missing_in?: ('gateway' | 'backend')[] | null
   } | null
   plugin?: AgentPluginRow | null
+  warnings?: string[] | null
+}
+
+function notifyWarnings(warnings: string[] | null | undefined): void {
+  for (const message of warnings ?? []) {
+    notify({ kind: 'warning', message })
+  }
 }
 
 /** Flip a backend plugin on/off and patch the row from the RPC's refreshed
@@ -292,6 +306,8 @@ export async function toggleAgentPlugin(
     if (!result?.ok) {
       throw new Error(failMessage)
     }
+
+    notifyWarnings(result.warnings)
 
     const restartRequired = Boolean(result.restart_required)
     const missingDependencies = result.activation?.missing_dependencies?.filter(Boolean) ?? []
@@ -703,18 +719,22 @@ export interface AgentPluginScanFinding {
 }
 
 /** Outcome of `updateAgentPlugin`: `applied` when the update landed, `unchanged`
- *  when already current, `consent` when a new catalog pin widens the plugin
- *  (retry with `acceptCapabilities`), `scan` when the security scan blocked the
- *  new code (a `caution` verdict can be retried with `force`). The backend
- *  changed nothing for `consent` and `scan`. */
+ *  when already current, `consent` when the update needs the user's yes (retry
+ *  with `approval` when it carries a `review`, else the backend predates it:
+ *  `acceptCapabilities`), `scan` when the security scan blocked the new code (a
+ *  `caution` verdict can be retried with `force`). `sha` is the full commit, empty
+ *  when the backend named none. The backend changed nothing for `consent` and `scan`. */
 export type AgentPluginUpdateOutcome =
   | { kind: 'applied' | 'unchanged' | 'failed' }
-  | { kind: 'consent'; sha: string; deltaLines: string[] }
-  | { kind: 'scan'; verdict: string; findings: AgentPluginScanFinding[] }
+  | { kind: 'consent'; sha: string; deltaLines: string[]; review?: PluginUpdateReview }
+  | { kind: 'scan'; sha: string; verdict: string; findings: AgentPluginScanFinding[] }
 
 export interface AgentPluginUpdateOptions {
-  /** Apply a catalog re-pin the user confirmed after a `consent` outcome. */
+  /** Apply a catalog re-pin the user confirmed, on a backend that sent no `review`. */
   acceptCapabilities?: boolean
+  /** The review the user confirmed (or the commit whose scan findings they accepted). A backend that
+   *  never sent one rejects the field. */
+  approval?: PluginUpdateApproval
   /** Apply an update whose scan returned caution, after the user saw the findings. */
   force?: boolean
 }
@@ -738,6 +758,10 @@ export async function updateAgentPlugin(
     params.accept_capabilities = true
   }
 
+  if (options.approval) {
+    params.update_approval = options.approval
+  }
+
   if (options.force) {
     params.force = true
   }
@@ -749,22 +773,36 @@ export async function updateAgentPlugin(
       consent_required?: boolean
       sha?: string
       delta_lines?: string[]
+      update_review?: PluginUpdateReview | null
       scan_blocked?: boolean
       scan_verdict?: string
       scan_findings?: AgentPluginScanFinding[]
+      warnings?: string[] | null
     }>('plugins.manage', withProfile({ ...params }, profile), PLUGIN_INSTALL_REQUEST_TIMEOUT_MS)
 
     if (result?.consent_required) {
-      return { kind: 'consent', sha: (result.sha ?? '').slice(0, 8), deltaLines: result.delta_lines ?? [] }
+      return {
+        kind: 'consent',
+        sha: result.sha ?? '',
+        deltaLines: result.delta_lines ?? [],
+        ...(result.update_review ? { review: result.update_review } : {})
+      }
     }
 
     if (result?.scan_blocked) {
-      return { kind: 'scan', verdict: result.scan_verdict ?? 'dangerous', findings: result.scan_findings ?? [] }
+      return {
+        kind: 'scan',
+        sha: result.sha ?? '',
+        verdict: result.scan_verdict ?? 'dangerous',
+        findings: result.scan_findings ?? []
+      }
     }
 
     if (!result?.ok) {
       throw new Error(failMessage)
     }
+
+    notifyWarnings(result.warnings)
 
     if (generation === loadGeneration && $agentPluginsOwnerKey.get() === request.ownerKey) {
       await loadAgentPlugins(request, profile)

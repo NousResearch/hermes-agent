@@ -144,7 +144,7 @@ class _ConsentRefusal(str):
 
 
 def _install_plugin_python_deps(
-    manifest: dict, target: Path, console, *, assume_yes: bool = False
+    manifest: dict, target: Path, console, *, assume_yes: bool = False, node: bool = True
 ) -> tuple[bool, Optional[str]]:
     """Consent gate for plugin python deps (settled 2026-09-02; C13 rework).
 
@@ -159,6 +159,7 @@ def _install_plugin_python_deps(
     Never raises — the caller keeps the plugin installed-but-disabled.
     *assume_yes* is ``--yes-deps``: the user's own non-interactive answer
     to the Python question, so a headless install is not refused (#122134).
+    *node* False skips the Node question (an update's re-clone settles it itself).
     """
     from pm.plugin_declarations import assess_workspace_membership, read_python_declaration
 
@@ -169,30 +170,95 @@ def _install_plugin_python_deps(
         has_python = assessment.needs_member
     except Exception as exc:
         return False, _ConsentRefusal(f"invalid Python dependency declaration: {exc}", "manifest_invalid")
-    has_package_json = (target / "package.json").is_file()
+    has_package_json = node and (target / "package.json").is_file()
     if not has_python and not has_package_json:
         return True, None  # no declared deps at all
 
     # Node sidecar (package.json): the npm ci executor — separate consent
     # question, same try-then-enable posture. Failure never blocks the
     # python path below.
-    node_reason = None
     if has_package_json:
-        console.print(f"\n[bold]{manifest.get('name', 'this plugin')}[/bold] declares Node dependencies (package.json).")
-        node_ok = sys.stdin.isatty() and sys.stdout.isatty() and _ask_yes_no(
-            ("node", manifest.get("name")), "  Install them into the plugin's own node_modules now? [y/N]: ", console)
-        if node_ok:
-            from pm.workspace import install_node_sidecar
-
-            node_reason = install_node_sidecar(target, explicit=True)
-            if node_reason:
-                console.print(f"[yellow]⚠[/yellow] Node deps: {node_reason}")
-        else:
-            console.print("[dim]Skipped Node deps — run `hermes plugins install` again to retry.[/dim]\n")
+        _offer_node_deps(manifest.get("name", "this plugin"), target, console,
+                         retry="run `hermes plugins install` again to retry")
 
     if not has_python:
         return True, None
     return _consent_python_deps(manifest.get("name", "this plugin"), deps, console, assume_yes=assume_yes)
+
+
+def _offer_node_deps(plugin_name: str, target: Path, console, *, retry: str) -> bool:
+    """The Node question every surface asks, then npm in *target* on a yes. True once installed; a no, no
+    terminal or an npm failure prints *retry*, the way to be asked again."""
+    from rich.markup import escape
+
+    console.print(f"\n[bold]{plugin_name}[/bold] declares Node dependencies (package.json).")
+    if not (sys.stdin.isatty() and sys.stdout.isatty() and _ask_yes_no(
+            ("node", plugin_name), "  Install them into the plugin's own node_modules now? [y/N]: ", console)):
+        console.print(f"[dim]Skipped Node deps — {retry}.[/dim]\n")
+        return False
+    from pm.workspace import install_node_sidecar
+
+    reason = install_node_sidecar(target, explicit=True)
+    if reason:
+        # npm's own output may hold brackets; it is never parsed as markup.
+        console.print(f"[yellow]⚠[/yellow] Node deps: {escape(reason)} — {retry}.")
+        return False
+    return True
+
+
+def _enable_command(key: str) -> str:
+    from hermes_cli.memory_provider_migration import _profile_command
+    from hermes_constants import get_hermes_home
+    return _profile_command(f"plugins enable {key}", get_hermes_home())
+
+
+def pending_node_deps_warning(key: str, plugin_dir: Path) -> Optional[str]:
+    """One line for whoever ends up with the plugin on and was not asked, when an update left its Node
+    packages; else None."""
+    from hermes_cli.plugins_transaction import node_deps_pending
+    if not node_deps_pending(plugin_dir):
+        return None
+    return f"The Node packages of '{key}' are not installed. Run `{_enable_command(key)}` in a terminal to install them."
+
+
+def enabled_node_deps_warning(key: str) -> Optional[str]:
+    """:func:`pending_node_deps_warning` for the plugin *key* that was just turned on."""
+    entry = _pc()._find_plugin_entry(key)
+    return pending_node_deps_warning(key, Path(entry[4])) if entry and entry[3] != "bundled" and entry[4] else None
+
+
+def updated_node_deps_warning(target: Path) -> Optional[str]:
+    """:func:`pending_node_deps_warning` for the plugin an update just published at *target*, if it is active."""
+    from pm.workspace import staged_plugin_active
+    warning = pending_node_deps_warning(target.name, target)
+    return warning if warning and staged_plugin_active(target.resolve(), target) else None
+
+
+def offer_pending_node_deps(key: str, plugin_dir: Path, console) -> bool:
+    """``hermes plugins enable``: offer the Node packages an update left; True once installed. Whatever the
+    outcome, the enable goes on."""
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    from hermes_cli.plugins_transaction import node_deps_pending, record_node_deps
+    from rich.markup import escape
+
+    warning = pending_node_deps_warning(key, plugin_dir)
+    if warning is None:
+        return False
+    if not _pc()._is_tty():
+        console.print(f"[yellow]⚠ {escape(warning)}[/yellow]")
+        return False
+    try:
+        with plugin_update_lock(plugin_dir):  # an update must not replace the tree while npm writes into it
+            if not node_deps_pending(plugin_dir):
+                return False
+            if not _offer_node_deps(key, plugin_dir, console, retry=f"run `{_enable_command(key)}` again to retry"):
+                return False
+            _pc()._update_install_record(
+                plugin_dir.name, lambda record: None if record is None else record_node_deps(record, pending=False))
+    except (_pc().PluginOperationError, OSError) as exc:  # another updater owns the plugin, or its record is locked
+        console.print(f"[yellow]⚠ {escape(f'{exc} {warning}')}[/yellow]")
+        return False
+    return True
 
 
 def _consent_python_deps(
@@ -441,7 +507,7 @@ def interactive_scan_decision(console, verb: str) -> Callable[[Any], bool]:
 
 def scan_blocked_result(exc) -> dict[str, Any]:
     """The non-interactive surfaces' answer to a scan block: the verdict and findings, so the client can
-    show them and, for a caution verdict, retry with ``force``."""
+    show them and, for a caution verdict, retry with ``force``. An update adds the full ``sha`` it scanned."""
     fields = ("pattern_id", "severity", "category", "file", "line", "description")
     return {
         "ok": False, "error": str(exc), "scan_blocked": True,
@@ -450,6 +516,7 @@ def scan_blocked_result(exc) -> dict[str, Any]:
             {k: getattr(f, k) for k in fields}
             for f in (exc.scan_result.findings if exc.scan_result is not None else ())
         ],
+        **({"sha": exc.revision} if exc.revision else {}),
     }
 
 
@@ -505,6 +572,7 @@ def _install_plugin_core(
     scan_notes: Optional[list] = None,
     python_deps: bool = True,
     assume_deps_consent: bool = False,
+    prepare_update: Optional[Callable[[dict, Path], bool]] = None,
     catalog: Optional[dict] = None,
     allow_removed: bool = False,
     before_swap=None,
@@ -522,7 +590,8 @@ def _install_plugin_core(
     (the caller's result ``warnings``) instead of printed. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
-    install of an active replacement is not refused non-interactively (#122134). *catalog*
+    install of an active replacement is not refused non-interactively (#122134). *prepare_update*:
+    see :func:`_publish_install`. *catalog*
     (``{"name", "repo", "tier", "pin"}``) is recorded on the install-metadata record with the
     checked-out sha — provenance lives OUTSIDE the plugin tree, so a repo cannot forge it;
     its ``pin`` is kept only when the checkout satisfies it (a ``--ref`` install is off-pin).
@@ -666,7 +735,6 @@ def _install_plugin_core(
         if allow_removed:
             record["allow_removed"] = True
         new_metadata = {**old_metadata, plugin_name: record}
-        from hermes_cli.plugins_transaction import publish_plugin
 
         if tracked_edits:
             from hermes_cli.plugins_cmd_catalog import _stash_local_files
@@ -676,18 +744,32 @@ def _install_plugin_core(
             _pc()._console().print(
                 f"[yellow]Local edits to {len(tracked_edits)} tracked file(s) were not carried over; "
                 f"copies are under {backup} (re-apply by hand).[/yellow]")
-        try:
-            publish_plugin(tmp_target, target, old_metadata, new_metadata, require_consent=True,
-                           assume_consent=assume_deps_consent)
-        except Exception as exc:
-            raise _pc().PluginOperationError(f"Plugin '{plugin_name}' was not published: {exc}",
-                                             failure_class=_publish_failure_class(exc)) from exc
+        _publish_install(tmp_target, target, old_metadata, new_metadata, assume_deps_consent=assume_deps_consent,
+                         prepare_update=prepare_update)
 
     if not _pc()._looks_like_plugin_dir(target):
         logger.warning("%s has no plugin.yaml / __init__.py; may not be a valid plugin", plugin_name)
     _pc()._copy_example_files(target, _pc()._console())
     installed_manifest = _pc()._read_manifest(target)
     return target, installed_manifest, installed_manifest.get("name") or target.name
+
+
+def _publish_install(staged: Path, target: Path, old_metadata: dict, new_metadata: dict, *,
+                     assume_deps_consent: bool, prepare_update: Optional[Callable[[dict, Path], bool]]) -> None:
+    """Publish the scanned *staged* tree. *prepare_update(manifest, staged)* (an update's re-clone) runs as the
+    last step before publication: it settles the update's questions and its Node packages, raises to refuse,
+    and returns whether those packages were left for enable, which the install record then says."""
+    from hermes_cli.plugins_transaction import publish_plugin, record_node_deps
+
+    try:
+        if prepare_update is not None:
+            pending = prepare_update(_read_manifest_for_install(staged), staged)
+            new_metadata = {**new_metadata, target.name: record_node_deps(new_metadata[target.name], pending=pending)}
+        publish_plugin(staged, target, old_metadata, new_metadata, require_consent=prepare_update is None,
+                       assume_consent=assume_deps_consent)
+    except Exception as exc:
+        raise _pc().PluginOperationError(f"Plugin '{target.name}' was not published: {exc}",
+                                         failure_class=_publish_failure_class(exc)) from exc
 
 
 # ---- iuf c1 ----
@@ -1194,6 +1276,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
     # and in the running gateway; ``activation`` says what is live now vs next session (#87770).
     from hermes_cli.plugins_activation import activate_plugin_now
     if enable:
+        if waiting := pending_node_deps_warning(installed_name, target):  # a tree reused from an earlier install
+            warnings.append(waiting)
         step(InstallPhase.loading_tools)
     activated = activate_plugin_now(installed_name) if enable else {
         "gateway_reloaded": False, "activation": None, "restart_required": False}

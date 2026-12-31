@@ -38,6 +38,12 @@ export const esPluginUpdate: PluginUpdateTranslations = {
   updateConsentBody: (name: string, sha: string) =>
     `El nuevo commit fijado de ${name} en el catálogo (${sha}) añade superficies que la versión instalada no tiene. Aplícalo solo si confías en ellas:`,
   updateConsentConfirm: 'Aplicar actualización',
+  updateReviewBody: (name: string, sha: string) =>
+    `La actualización de ${name} (${sha}) necesita tu aprobación. Aplícala solo si confías en el plugin.`,
+  updateReviewPackages: (packages: string) => `Instala paquetes de Python: ${packages}`,
+  updateReviewPackaging: 'Instala paquetes de Python declarados en su pyproject.toml',
+  updateReviewTurnsOn: (name: string) => `Activa ${name}, que ahora no está activado.`,
+  updateReviewChanged: 'La actualización cambió después de tu revisión, así que no se instaló nada.',
   updateScanTitle: (name: string) => `El análisis de seguridad marcó ${name}`,
   updateScanBody: (name: string, count: number) =>
     `La actualización de ${name} recibió el veredicto «precaución» (${count} ${count === 1 ? 'hallazgo' : 'hallazgos'}). Se analiza cada actualización. Aplícala solo si confías en la fuente:`,

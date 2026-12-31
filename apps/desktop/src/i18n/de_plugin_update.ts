@@ -37,6 +37,12 @@ export const dePluginUpdate: PluginUpdateTranslations = {
   updateConsentBody: (name: string, sha: string) =>
     `Der neue Katalog-Pin von ${name} (${sha}) fügt Oberflächen hinzu, die die installierte Version nicht hat. Wenden Sie ihn nur an, wenn Sie ihnen vertrauen:`,
   updateConsentConfirm: 'Update anwenden',
+  updateReviewBody: (name: string, sha: string) =>
+    `Das Update von ${name} (${sha}) braucht Ihre Zustimmung. Wenden Sie es nur an, wenn Sie dem Plugin vertrauen.`,
+  updateReviewPackages: (packages: string) => `Installiert Python-Pakete: ${packages}`,
+  updateReviewPackaging: 'Installiert Python-Pakete aus der pyproject.toml des Plugins',
+  updateReviewTurnsOn: (name: string) => `Schaltet ${name} ein. Es ist derzeit nicht aktiviert.`,
+  updateReviewChanged: 'Das Update hat sich nach Ihrer Prüfung geändert, daher wurde nichts installiert.',
   updateScanTitle: name => `Sicherheitsprüfung hat ${name} markiert`,
   updateScanBody: (name, count) =>
     `Das Update von ${name} erhielt das Urteil „Vorsicht“ (${count} ${count === 1 ? 'Fund' : 'Funde'}). Jedes Update wird geprüft. Wenden Sie es nur an, wenn Sie der Quelle vertrauen:`,

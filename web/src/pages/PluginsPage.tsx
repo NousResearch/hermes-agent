@@ -1104,12 +1104,10 @@ function PluginRowCard(props: PluginRowCardProps) {
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
                     const res = await api.enableAgentPlugin(row.name);
-                    showToast(
-                      res.restart_required
-                        ? t.pluginsPage.toggleTakesEffectAfterRestart
-                        : t.pluginsPage.enableRuntime,
-                      "success",
-                    );
+                    const outcome = res.restart_required
+                      ? t.pluginsPage.toggleTakesEffectAfterRestart
+                      : t.pluginsPage.enableRuntime;
+                    showToast([outcome, ...(res.warnings ?? [])].join(" "), res.warnings?.length ? "error" : "success");
                   });
                 }}
               >
@@ -1140,12 +1138,13 @@ function PluginRowCard(props: PluginRowCardProps) {
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
                     const pp = t.pluginsPage;
+                    let warnings: string[] = [];
                     const applied = await runDashboardPluginUpdate(row.name, {
                       consentBody: pp.updateConsentBody ?? en.pluginsPage.updateConsentBody!,
                       scanBody: pp.updateScanBody ?? en.pluginsPage.updateScanBody!,
                       scanBlocked: pp.updateScanBlocked ?? en.pluginsPage.updateScanBlocked!,
-                    });
-                    if (applied) showToast(pp.updateGit, "success");
+                    }, undefined, (lines) => { warnings = lines; });
+                    if (applied) showToast([pp.updateGit, ...warnings].join(" "), warnings.length ? "error" : "success");
                   });
                 }}
               >

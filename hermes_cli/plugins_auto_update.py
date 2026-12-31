@@ -103,6 +103,12 @@ def unattended_gate(name: str, target: Path):
     return gate
 
 
+def _log_waiting_node_deps(target: Path) -> None:
+    from hermes_cli.plugins_cmd_install import updated_node_deps_warning
+    if waiting := updated_node_deps_warning(target):
+        logger.warning("plugin update: %s", waiting)
+
+
 def apply_unattended(name: str) -> bool:
     """The gateway auto-apply tick's update of one plugin: ``update_one`` with no terminal; True when it
     moved. Refusals raise (``RepinConsentRequired`` for a widened pin, ``PluginOperationError``) so the
@@ -115,6 +121,7 @@ def apply_unattended(name: str) -> bool:
         raise pc.PluginOperationError(f"Plugin '{name}' is no longer installed.")
     if not update_one(name, target, pc._console(), interactive=False, unattended=True):
         return False
+    _log_waiting_node_deps(target)
     # The tick runs in the gateway: reload the plugin here, or the gateway keeps serving the old
     # version and a lazily imported file of the new one mixes in (#153300). Unless the checkout moved
     # under this gateway while the update ran (`hermes update --no-gateway-restart`): new plugin code
@@ -176,7 +183,10 @@ def _apply_one(name: str) -> dict[str, str]:
         return {"name": name, "status": "needs_review", "detail": str(res.get("error") or "")}
     if not res.get("ok"):
         return {"name": name, "status": "failed", "detail": str(res.get("error") or "")}
-    return {"name": str(res.get("name") or name), "status": "current" if res.get("unchanged") else "updated",
+    updated = str(res.get("name") or name)
+    if not res.get("unchanged"):
+        _log_waiting_node_deps(_pc()._plugins_dir() / updated)
+    return {"name": updated, "status": "current" if res.get("unchanged") else "updated",
             "detail": ""}
 
 

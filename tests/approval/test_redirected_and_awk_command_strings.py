@@ -10,16 +10,21 @@ from approval.detection.patterns import detect_dangerous_command, detect_hardlin
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _REBOOT = (True, "system shutdown/reboot")
-_REDIRECTIONS = ["2>/dev/null", "2>&1", "&>/dev/null", ">| out", ">& out", "{fd}>out", "2>> log"]
+_REDIRECTIONS = ["2>/dev/null", "2>&1", "&>/dev/null", ">| out", ">& out", "{fd}>out", "2>> log",
+                 "2> >(cat)", "> >(tee err.log)", "< <(echo x)", "2> >(grep x | tee err.log; date)", "2> >(tee >(cat))"]
 
 
 @pytest.mark.parametrize("redirection", _REDIRECTIONS)
-@pytest.mark.parametrize("form", ["bash {r} -c 'reboot'", "sudo sh -c {r} 'reboot'"])
-def test_redirection_does_not_hide_a_shell_command_string(redirection, form):
+@pytest.mark.parametrize("form", [
+    "bash {r} -c 'reboot'", "sudo sh -c {r} 'reboot'", "su -c {r} 'reboot'", "runuser {r} -c 'reboot'",
+    "script -c {r} 'reboot'", "env -S {r} 'reboot'", "env {r} -S 'reboot'", "eval {r} 'echo hi; reboot'",
+])
+def test_redirection_does_not_hide_a_command_string(redirection, form):
     assert detect_hardline_command(form.format(r=redirection)) == _REBOOT
 
 
-@pytest.mark.parametrize("command", ["python3 2>/dev/null -c 'print(1)'", "perl 2>&1 -e 'print 1'"])
+@pytest.mark.parametrize("command", ["python3 2>/dev/null -c 'print(1)'", "perl 2>&1 -e 'print 1'",
+                                     "python3 > >(tee log) -c 'print(1)'"])
 def test_redirection_does_not_hide_an_inline_script(command):
     assert detect_dangerous_command(command)[1] == "script execution via -e/-c flag"
 
@@ -95,6 +100,12 @@ def test_an_unclosed_awk_string_is_read_in_one_pass():
     "awk '/a|b/ {print \"reboot\"}' f",
     # The escaped quotes belong to the command awk runs: its `;` is text.
     "awk '{system(\"echo \\\"a; reboot\\\"\")}' f",
+    # A quoted `>` is an argument, and a number apart from the operator is one too: `-c` belongs to the script.
+    "bash -s '>' output -c reboot < parser.sh",
+    "bash -s 1 >log -c reboot < parser.sh",
+    "bash >(cat) -c reboot",
+    "eval 'echo \">\" reboot'",
+    "su -c 2>&1 'echo reboot'",
 ])
 def test_data_and_harmless_awk_commands_stay_quiet(command):
     assert detect_hardline_command(command) == (False, None)

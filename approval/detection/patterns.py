@@ -29,7 +29,7 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
-from approval.detection.shell_tokens import _shell_segment_tokens, _shell_tokens_with_spans, _without_redirections
+from approval.detection.shell_tokens import _shell_segment_tokens, _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.powershell_options import _PS_ENCODED_COMMAND_SWITCH
@@ -37,6 +37,7 @@ from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines, with_plain_redirects
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
+from approval.detection.wrappers import _argv_readings
 from approval.detection.remote_power import SshRemotePowerMatcher
 
 
@@ -1187,9 +1188,9 @@ def _is_redirect_operator_char(command: str, i: int, redirect_end: int) -> bool:
 
 def _iter_top_level_shell_segments(command: str, *, whole_redirects: bool = False):
     """Yield top-level command segments in one left-to-right pass. *whole_redirects* keeps the words after a
-    ``2>&1`` in the segment of their command."""
+    ``2>&1`` or a ``<(a | b)`` in the segment of their command."""
     start, redirect_end = 0, -1
-    for kind, i, j, quote in _scan_shell(command, comments=True):
+    for kind, i, j, quote in _scan_shell(command, comments=True, subst="p" if whole_redirects else ""):
         if whole_redirects and kind == "char" and quote is None:
             if _is_redirect_operator_char(command, i, redirect_end):
                 continue
@@ -1358,7 +1359,7 @@ def _execution_flag_findings(command: str):
 
 def _redirected_flag_findings(command: str):
     """The findings of a shell or interpreter with a redirection among its arguments (``bash 2>/dev/null -c CMD``).
-    A reading of its own: a quoted ``'>'`` argument looks like a redirection here, and the plain reading keeps it."""
+    A reading of its own next to the plain one, which keeps the redirection's words."""
     if "<" not in command and ">" not in command:
         return
     for segment in _iter_top_level_shell_segments(command, whole_redirects=True):
@@ -1367,17 +1368,14 @@ def _redirected_flag_findings(command: str):
             family = _interpreter_family(executable)
             if family is None and os.path.basename(executable).lower() not in _SHELL_NAMES:
                 continue
-            args = (_shell_segment_tokens(_shell_command_segment(segment, start), 0) or [])[1:]
-            argv = _without_redirections(args)
-            if argv == args:
-                continue
-            if family is None:
-                found, payload = _bash_exec_payload(argv)
-                if found:
-                    yield ("shell command via -c/-lc flag", payload)
-            elif _interpreter_exec_flag(family, argv):
-                yield ("script execution via -e/-c flag",
-                       _powershell_command_payload(argv) if family == "powershell" else None)
+            for argv in list(_argv_readings(_shell_command_segment(segment, start)))[1:]:
+                if family is None:
+                    found, payload = _bash_exec_payload(argv[1:])
+                    if found:
+                        yield ("shell command via -c/-lc flag", payload)
+                elif _interpreter_exec_flag(family, argv[1:]):
+                    yield ("script execution via -e/-c flag",
+                           _powershell_command_payload(argv[1:]) if family == "powershell" else None)
 
 
 def _eval_payload(args: list[str]) -> str | None:
@@ -1392,16 +1390,15 @@ def _eval_payload(args: list[str]) -> str | None:
 def _eval_payloads(command: str):
     """Yield the code each ``eval`` in *command* hands back to the shell, like a ``-c`` payload.
     Kept out of _execution_flag_findings: eval is not itself a dangerous mechanism, only its code is."""
-    for segment in _iter_top_level_shell_segments(command):
+    for segment in _iter_top_level_shell_segments(command, whole_redirects=True):
         for start, _, word in _iter_shell_command_word_spans(segment):
             if os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() != "eval":
                 continue
             # Bound to eval's own command: a `$(eval …)` / backtick nested in an outer command ends at
             # its closing `)`/`` ` ``, so the outer command's arguments are not eval code.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
-            payload = _eval_payload(tokens[1:]) if tokens else None
-            if payload:
-                yield payload
+            for argv in _argv_readings(_shell_command_segment(segment, start)):
+                if payload := _eval_payload(argv[1:]):
+                    yield payload
 
 
 def _nested_payloads(source: str, eval_depth: int, capped: list[str] | None):
@@ -1613,7 +1610,7 @@ def _shell_command_segment(command: str, start: int) -> str:
     """Bound a candidate to its command, preserving quoted argument bytes."""
     end = len(command)
     redirect_end = -1  # end of an unquoted, unescaped `<`/`>` (a quoted or escaped one is a literal)
-    for kind, i, j, quote in _scan_shell(command, start, subst="uq", brace=True, comments=True):
+    for kind, i, j, quote in _scan_shell(command, start, subst="uqp", brace=True, comments=True):
         if kind == "char" and quote is None and _is_redirect_operator_char(command, i, redirect_end):
             continue
         redirect_end = j if kind == "char" and quote is None and command[i] in "<>" else -1

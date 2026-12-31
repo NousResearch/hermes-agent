@@ -22,28 +22,6 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
         return None
 
 
-_REDIRECTED_FD_RE = re.compile(r"\d+|&|\{\w+\}")
-
-
-def _without_redirections(args: list[str]) -> list[str]:
-    """*args* from :func:`_shell_segment_tokens` as the program gets them: the shell takes a redirection out
-    wherever it stands, so in ``bash 2>/dev/null -c CMD`` the first argument is ``-c``. A process substitution
-    ``<(cmd -c x)`` is an argument, the file the program reads."""
-    kept: list[str] = []
-    index = 0
-    while index < len(args):
-        if args[index] and not args[index].strip("<>") and not "".join(args[index + 1:index + 2]).startswith("("):
-            if kept and _REDIRECTED_FD_RE.fullmatch(kept[-1]):
-                kept.pop()
-            index += 1
-            if args[index:index + 1] in (["&"], ["|"]):  # `>& file`, `>| file`
-                index += 1
-        else:
-            kept.append(args[index])
-        index += 1
-    return kept
-
-
 def _backtick_end_from(segment: str, i: int) -> int | None:
     """Index of the backtick closing the one opened at ``i``, or None when none follows."""
     j = segment.find("`", i + 1)

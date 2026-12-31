@@ -231,11 +231,12 @@ def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str
     (an opening/closing quote char) or ``"subst"`` (a ``$(...)`` / backtick / ``${...}`` span);
     With *comments*, ``"comment"`` spans are skipped without interpreting their quote syntax.
     ``quote`` is the state the step was read in (``None``, ``'`` or ``"``). Substitutions are
-    recognized unquoted when ``"u"`` is in *subst*, inside double quotes when ``"q"`` is; *brace*
-    adds unquoted ``${...}``. An unterminated substitution falls through as plain chars unless
-    *stop_unterminated*, which yields ``("subst", i, None, quote)`` and ends the scan (the caller
-    descends to *end* itself). *naive_backtick* closes a backtick at the next backtick even if
-    escaped (the quoted-prose masker's historical behavior)."""
+    recognized unquoted when ``"u"`` is in *subst*, inside double quotes when ``"q"`` is; ``"p"`` adds
+    process substitutions (``<(...)``, ``>(...)``) and *brace* unquoted ``${...}``. An unterminated
+    substitution falls through as plain chars unless *stop_unterminated*, which yields
+    ``("subst", i, None, quote)`` and ends the scan (the caller descends to *end* itself).
+    *naive_backtick* closes a backtick at the next backtick even if escaped (the quoted-prose
+    masker's historical behavior)."""
     n = len(text) if end is None else end
     quote: str | None = None
     i = start
@@ -269,6 +270,9 @@ def _scan_shell(text: str, start: int = 0, end: int | None = None, *, subst: str
             elif stop_unterminated:
                 yield ("subst", i, None, quote)
                 return
+        elif "p" in subst and quote is None and text.startswith(("<(", ">("), i) and (
+                close := memo(_dollar_paren_end, text, i, "(")):
+            kind, j = "subst", close
         yield (kind, i, j, quote)
         if kind == "quote":
             quote = None if quote else ch
@@ -280,11 +284,11 @@ def _scan_dollar_paren_end(command: str, start: int) -> int | None:
     return memo(_dollar_paren_end, command, start)
 
 
-def _dollar_paren_end(command: str, start: int) -> int | None:
+def _dollar_paren_end(command: str, start: int, opener: str = "$(") -> int | None:
     depth = 1
     for kind, i, _, quote in _scan_shell(command, start + 2):
         if kind == "char" and not quote:
-            depth += command.startswith("$(", i) - (command[i] == ")")
+            depth += command.startswith(opener, i) - (command[i] == ")")
             if depth == 0:
                 return i + 1
     return None

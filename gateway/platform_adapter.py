@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from gateway.config import PlatformConfig
     from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.plugin_webhook import WebhookEndpoint
 
 
 def _read_only(value: object) -> object:
@@ -389,6 +390,34 @@ class RouteResponse:
 
 
 @dataclass(frozen=True, slots=True)
+class WebhookRequest:
+    """One POST to the platform's webhook. Nobody has checked who sent it.
+
+    `path` is the configured path, without the `/p/<profile>` prefix. Header names are lowercase, and a
+    repeated header is joined with `, `. `body` holds the exact bytes, for a signature check. `remote` is the
+    peer's address, which behind a reverse proxy is the proxy's. The printed form leaves out headers and body.
+    """
+
+    path: str
+    headers: Mapping[str, str] = field(repr=False, hash=False)
+    body: bytes = field(repr=False)
+    remote: str | None = None
+
+
+@runtime_checkable
+class WebhookTransport(PlatformAdapter, Protocol):
+    """Receives its messages as webhooks on an endpoint that Hermes opens. Needs `PlatformTraits.webhook`."""
+
+    async def webhook(self, request: WebhookRequest) -> RouteResponse:
+        """Answer one request. Check its signature or token first: Hermes does not.
+
+        Hermes calls this only while the transport is connected, up to 4 at a time. The sender gets a 503
+        after 30 seconds without an answer, and a 500 when this raises.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
 class PolicyEnv:
     """Environment names an ``access_policy`` adapter reads for a setting ``platforms.<name>`` leaves out, and
     how it compares an allowlist entry with an ID."""
@@ -424,7 +453,8 @@ class AdapterFactory:
     """Use as ``register_platform(adapter_factory=...)``. A new transport owns each connection.
 
     ``traits`` are attributes set on every adapter. ``credential_digest`` names the account an adapter
-    signs in with, already hashed: only one profile on this machine connects with it at a time."""
+    signs in with, already hashed: only one profile on this machine connects with it at a time. ``webhook``
+    is where Hermes receives POST requests for the transport, or ``None`` when these settings open no port."""
 
     name: str
     create: Callable[["PlatformConfig"], PlatformAdapter]
@@ -434,6 +464,7 @@ class AdapterFactory:
     policy_env: PolicyEnv = PolicyEnv()
     traits: Mapping[str, object] = field(default_factory=_empty, hash=False)
     credential_digest: Callable[["PlatformConfig"], str | None] | None = None
+    webhook: Callable[["PlatformConfig"], "WebhookEndpoint | None"] | None = None
 
     def __call__(self, config: "PlatformConfig") -> "BasePlatformAdapter":
         from gateway.platforms.plugin import build_adapter

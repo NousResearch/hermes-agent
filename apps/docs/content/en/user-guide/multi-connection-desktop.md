@@ -406,7 +406,7 @@ machine is doing, with how long it has taken, in place of its description:
 | **Trying to reach it again…** | The machine has not answered for a minute; it often restarts during an update |
 | **Updated to v1.0.3** | The update finished |
 | **Updated, but one step is left** | The update is in, and the machine names something for you to do |
-| **Update failed** | The machine said the update failed, with its reason when it gave one. **Retry** starts another |
+| **Update failed** | The machine said the update failed, with its reason when it gave one. **Retry** starts another. The row keeps saying so until then, even if the machine already has the new code |
 | **Couldn't confirm this update** | Hermes lost track of it, which does not mean it failed. **Check again** asks the machine without starting another update; if nothing is running there, the row shows its version again, with **Update** if it is still behind |
 | **Sign in to see this update** | The machine no longer accepts this app's sign-in |
 

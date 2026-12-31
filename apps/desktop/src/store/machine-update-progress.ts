@@ -448,8 +448,9 @@ function dropRunsWithoutTheirMachine(): void {
   }
 }
 
-/** A failure stops mattering once the machine is up to date, however it got there, and "Updated"
- *  once a newer update waits. Right after an update the machine can still answer with the version
+/** An update that never started, or was never confirmed, stops mattering once the machine is up to
+ *  date, and "Updated" once a newer update waits. A failure the machine reported stays until it is
+ *  retried: the new code can be in, and read as current, without its dependencies. Right after an update the machine can still answer with the version
  *  before it, so what this window saw finish first has to read as current. */
 function forgetOutdatedResults(): void {
   for (const run of Object.values($runs.get())) {
@@ -463,7 +464,7 @@ function forgetOutdatedResults(): void {
       notSeenCurrent.delete(run.runId)
     }
 
-    const problemGone = (run.phase === 'failed' || run.phase === 'unknown') && !version.behind
+    const problemGone = ((run.phase === 'failed' && run.reason !== 'exit') || run.phase === 'unknown') && !version.behind
     const newerWaits = run.phase === 'done' && version.behind && !notSeenCurrent.has(run.runId)
 
     if (problemGone || newerWaits) {

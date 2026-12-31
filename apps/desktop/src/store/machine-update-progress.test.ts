@@ -384,7 +384,7 @@ it('names the step an update left to the user', async () => {
   expect($machineUpdateMessages.get()[runId]).toBe('restart the gateway')
 })
 
-it('forgets a failure once the machine is current', async () => {
+it('forgets an update that never started once the machine is current', async () => {
   const runId = beginMachineUpdate(HOMELAB)
   failMachineUpdate(runId, 'refused', 'busy')
   const known = { checked: true, cloud: false, current: '1', state: 'known', target: null, updatable: true } as const
@@ -393,6 +393,24 @@ it('forgets a failure once the machine is current', async () => {
   expect(run()?.phase).toBe('failed')
   $machineVersions.setKey('homelab', { ...known, behind: false })
   expect(run()).toBeUndefined()
+})
+
+it('keeps a failure the machine reported, though its new code already reads as current', async () => {
+  getActionStatus.mockResolvedValue(finished({ outcome: 'failed' }))
+  start()
+  await pass(100)
+  expect(run()?.phase).toBe('failed')
+
+  $machineVersions.setKey('homelab', {
+    behind: false,
+    checked: true,
+    cloud: false,
+    current: '1',
+    state: 'known',
+    target: null,
+    updatable: true
+  })
+  expect(run()?.phase).toBe('failed')
 })
 
 it('checks the same run again when asked', async () => {

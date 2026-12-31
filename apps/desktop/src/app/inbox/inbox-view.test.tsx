@@ -286,15 +286,16 @@ function layOutRows() {
   const offsets = new WeakMap<Element, number>()
 
   const top = (element: Element) => {
-    const list = element.closest('ul')
+    const row = element.matches('[data-inbox-key]') ? element.closest('li') : null
+    const list = row?.parentElement
 
-    return list && list !== element ? [...list.children].indexOf(element) * 100 - (offsets.get(list.parentElement!) ?? 0) : 0
+    return row && list ? [...list.children].indexOf(row) * 100 - (offsets.get(list.parentElement!) ?? 0) : 0
   }
 
   const fakes: PropertyDescriptorMap = {
     getBoundingClientRect: {
       value(this: HTMLElement) {
-        return new DOMRect(0, top(this), 0, this.tagName === 'LI' ? 100 : 300)
+        return new DOMRect(0, top(this), 0, this.matches('[data-inbox-key]') ? 100 : 300)
       }
     },
     scrollIntoView: {
@@ -333,7 +334,7 @@ function layOutRows() {
 const results = (...ids: string[]) => ({
   items: ids.map((id, index) => ({
     delivered_at: 1_000 - index,
-    job_id: 'job',
+    job_id: id,
     job_name: id,
     preview: 'Done',
     running: false,

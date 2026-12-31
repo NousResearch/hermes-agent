@@ -125,3 +125,9 @@
     content: '';
   }
 }
+
+@media (hover: none), (pointer: coarse) {
+  .inbox-fold-toggle {
+    min-height: var(--portal-touch-target);
+  }
+}

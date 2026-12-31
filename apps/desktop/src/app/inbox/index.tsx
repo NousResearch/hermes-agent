@@ -12,7 +12,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { ErrorState } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MINUTE, relativeTime } from '@/lib/time'
+import { MINUTE } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { $onlyAgent } from '@/store/ask-hermes'
 import {
@@ -42,7 +42,9 @@ import { CRON_ROUTE } from '../routes'
 import { resolveStoredSession } from '../session/hooks/use-session-actions/utils'
 
 import { InboxFilterTabs, InboxNoUnread } from './inbox-filter'
-import { InboxRowCard } from './inbox-row'
+import { InboxGroupCard } from './inbox-group'
+import { groupInboxResults } from './inbox-groups'
+import { InboxList } from './inbox-list'
 import { InboxScroller } from './inbox-scroller'
 import { MarkAllReadButton } from './mark-all-read-button'
 import { useInboxFilter } from './use-inbox-filter'
@@ -83,7 +85,7 @@ function useMinuteClock(): number {
 }
 
 export function InboxView(props: InboxViewProps) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const navigate = useNavigate()
   const copy = t.inbox
   const items = useStore($inboxItems)
@@ -157,7 +159,9 @@ export function InboxView(props: InboxViewProps) {
   // The name says nothing once it is known to be the only agent on any machine. Classic always keeps it.
   const showAgent = !portal || !onlyAgent
   const filtered = useInboxFilter(items)
-  const rows = portal ? filtered : items
+  // Classic keeps the whole flat list. A fold holds only what the filter kept, and counts that.
+  const groups = portal ? groupInboxResults(filtered) : items.map(item => ({ key: item.key, results: [item] }))
+  const agentLabel = (profile: string) => labels.get(profile) ?? profileLabel({ name: profile })
 
   const refreshControl = (
     <Tip label={refreshing ? copy.refreshing : copy.refresh}>
@@ -198,23 +202,23 @@ export function InboxView(props: InboxViewProps) {
           title={copy.emptyTitle}
         />
       </div>
-    ) : rows.length === 0 ? (
+    ) : groups.length === 0 ? (
       <InboxNoUnread onRetry={() => void refresh()} retrying={refreshing} />
     ) : (
       <InboxScroller>
-        <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
-          {rows.map(item => (
-            <li data-inbox-key={item.key} key={item.key}>
-              <InboxRowCard
-                age={relativeTime(item.delivered_at * 1000, now, locale)}
-                agentLabel={showAgent ? (labels.get(item.profile) ?? profileLabel({ name: item.profile })) : undefined}
-                item={item}
+        <InboxList>
+          {groups.map(group => (
+            <li key={group.key}>
+              <InboxGroupCard
+                agentLabel={showAgent ? agentLabel(group.results[0].profile) : undefined}
+                group={group}
+                now={now}
                 onArchive={archive}
                 onOpen={open}
               />
             </li>
           ))}
-        </ul>
+        </InboxList>
       </InboxScroller>
     )
 

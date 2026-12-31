@@ -1,0 +1,182 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { atom } from 'nanostores'
+import { MemoryRouter } from 'react-router'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+import * as Gateway from '@/store/gateway'
+import { _resetInboxForTests, type InboxItem, refreshInbox } from '@/store/inbox'
+import { providePortalPresentation } from '@/store/shell-presentation'
+import { $shellChoice } from '@/store/shell-variant'
+
+import { InboxView } from './index'
+
+vi.mock('@/store/gateway', async importActual => ({
+  ...(await importActual<typeof Gateway>()),
+  requestGatewayForAgent: vi.fn()
+}))
+
+afterEach(() => {
+  cleanup()
+  providePortalPresentation(atom(false))
+  $shellChoice.set(null)
+  _resetInboxForTests()
+})
+
+const result = (job: string, at: number, over: Partial<InboxItem> = {}): InboxItem => ({
+  delivered_at: at,
+  job_id: job,
+  job_name: job,
+  preview: `${job} at ${at}`,
+  running: false,
+  session_id: `${job}-${at}`,
+  unread: false,
+  ...over
+})
+
+const hourly = (job: string, count: number) => Array.from({ length: count }, (_, i) => result(job, 1000 - i))
+
+const serve = (items: InboxItem[]) =>
+  vi
+    .mocked(Gateway.requestGatewayForAgent)
+    .mockResolvedValue({ items, unread_count: items.filter(item => item.unread).length })
+
+async function renderInbox(redesign = true) {
+  providePortalPresentation(atom(redesign))
+  $shellChoice.set(redesign)
+
+  const view = render(
+    <MemoryRouter initialEntries={['/inbox']}>
+      <I18nProvider configClient={null} initialLocale="en">
+        <InboxView />
+      </I18nProvider>
+    </MemoryRouter>
+  )
+
+  await act(async () => {})
+
+  return view
+}
+
+const rows = () => screen.getAllByRole('button').filter(el => el.getAttribute('data-slot') === 'row-button').length
+const fold = (job: string) => screen.getByRole('button', { name: new RegExp(`^${job}:`) })
+
+it('shows a routine once, says what is folded, and opens it in place', async () => {
+  serve([
+    result('digest', 9),
+    result('brief', 8),
+    result('digest', 7, { unread: true }),
+    result('digest', 6, { failed: true }),
+    result('digest', 5, { running: true })
+  ])
+  await renderInbox()
+
+  expect(rows()).toBe(2)
+  expect(screen.getAllByRole('button', { expanded: false, name: /earlier/ })).toHaveLength(1)
+  expect(fold('digest').textContent).toBe('digest: 3 earlier results · 1 unread · 1 failed · 1 running')
+
+  fireEvent.click(fold('digest'))
+  expect(fold('digest').getAttribute('aria-expanded')).toBe('true')
+  expect(rows()).toBe(5)
+
+  fireEvent.click(fold('digest'))
+  expect(rows()).toBe(2)
+})
+
+it('keeps an open fold, its shown rows and the focus through a new result and a return to the page', async () => {
+  const items = hourly('keep', 25)
+  serve(items)
+  const view = await renderInbox()
+  fireEvent.click(fold('keep'))
+  expect(rows()).toBe(21)
+
+  const last = screen.getByRole('button', { name: /keep at 980/ })
+  last.focus()
+  serve([result('keep', 1001), ...items])
+  await act(() => refreshInbox())
+  expect(last.matches(':focus')).toBe(true)
+  expect(rows()).toBe(22)
+
+  view.unmount()
+  await renderInbox()
+  expect(rows()).toBe(22)
+})
+
+it('reveals a long fold in steps and hands the focus on when the last step removes the button', async () => {
+  serve(hourly('long', 42))
+  await renderInbox()
+  fireEvent.click(fold('long'))
+
+  const more = screen.getByRole('button', { name: 'Show more' })
+  more.focus()
+  fireEvent.click(more)
+  expect(rows()).toBe(41)
+  expect(more.matches(':focus')).toBe(true)
+
+  fireEvent.click(more)
+  expect(rows()).toBe(42)
+  expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+  expect(screen.getByRole('button', { name: /long at 959/ }).matches(':focus')).toBe(true)
+})
+
+it('keeps the flat list in classic', async () => {
+  serve(hourly('flat', 3))
+  await renderInbox(false)
+
+  expect(rows()).toBe(3)
+  expect(screen.queryByRole('button', { name: /earlier/ })).toBeNull()
+})
+
+/** jsdom has no layout: every result row is 100px tall, in a 300px box that starts at y=0. */
+function layOutRows() {
+  let top = 0
+  vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(() => top)
+  vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation(value => void (top = value))
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(10_000)
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(300)
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    const holder = this.closest('[data-inbox-key]')
+    const index = holder ? [...holder.ownerDocument.querySelectorAll('[data-inbox-key]')].indexOf(holder) : -1
+
+    return index === -1 ? new DOMRect(0, 0, 0, 300) : new DOMRect(0, index * 100 - top, 0, 100)
+  })
+
+  return { scrollTo: (value: number) => (top = value) }
+}
+
+it.each([
+  ['the first visible row', false],
+  ['the focused row', true]
+])('keeps %s in place when another open routine moves above it, and the top at the top', async (_, keyboard) => {
+  const page = layOutRows()
+
+  try {
+    const job = keyboard ? 'kept-focus' : 'kept-mouse'
+    const items = [...hourly(job, 10), result(`${job}-other`, 500), result(`${job}-other`, 499)]
+    serve(items)
+    await renderInbox()
+    fireEvent.click(fold(job))
+    fireEvent.click(fold(`${job}-other`))
+
+    // First visible: 995. Focused, further down: 993.
+    page.scrollTo(530)
+    const reading = () => screen.getByRole('button', { name: new RegExp(`${job} at ${keyboard ? 993 : 995}`) })
+
+    if (keyboard) {
+      reading().focus()
+    }
+
+    const before = reading().getBoundingClientRect().top
+    serve([result(`${job}-other`, 2000), ...items])
+    await act(() => refreshInbox())
+    expect(reading().getBoundingClientRect().top).toBe(before)
+    expect(reading().matches(':focus')).toBe(keyboard)
+
+    page.scrollTo(0)
+    serve([result(job, 3000), result(`${job}-other`, 2000), ...items])
+    await act(() => refreshInbox())
+    expect(screen.getByRole('button', { name: new RegExp(`${job} at 3000`) }).getBoundingClientRect().top).toBe(0)
+  } finally {
+    vi.restoreAllMocks()
+  }
+})

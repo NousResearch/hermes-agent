@@ -19,12 +19,15 @@ export interface InboxRowCardProps {
   age: string
   onArchive: (item: InboxRow) => Promise<void>
   onOpen: (item: InboxRow, intent: OpenSessionIntent) => void
+  /** Folded under its routine's card: show only what differs from it. */
+  compact?: boolean
 }
 
 /** One result in the Inbox list. */
 export const InboxRowCard = memo(function InboxRowCard({
   age,
   agentLabel,
+  compact,
   item,
   onArchive,
   onOpen
@@ -32,10 +35,20 @@ export const InboxRowCard = memo(function InboxRowCard({
   const { t } = useI18n()
   const copy = t.inbox
 
+  const preview = (
+    <span className="line-clamp-2 min-w-0 text-xs leading-relaxed text-(--ui-text-tertiary)">
+      {item.preview || copy.noPreview}
+    </span>
+  )
+
   return (
     <InboxRowActions item={item} onArchive={onArchive} onOpen={onOpen}>
       <RowButton
-        className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left group-hover/row:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+        className={cn(
+          'flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 text-left group-hover/row:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40',
+          // `relative` holds the screen-reader text inside the scroller.
+          compact ? 'relative py-2' : 'py-3'
+        )}
         onClick={event => onOpen(item, openSessionIntentFromModifiers(event))}
         {...middleClickHandlers(() => onOpen(item, 'tab'))}
       >
@@ -45,16 +58,27 @@ export const InboxRowCard = memo(function InboxRowCard({
           role={item.unread ? 'status' : undefined}
         />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-2">
-            <span
-              className={cn(
-                'min-w-0 truncate text-[0.8125rem]',
-                item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
-              )}
-            >
-              {item.job_name}
-            </span>
-            {agentLabel && <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">{agentLabel}</span>}
+          <span className={cn('flex min-w-0 gap-2', compact ? 'items-baseline' : 'items-center')}>
+            {compact ? (
+              <>
+                <span className="sr-only">{item.job_name}, </span>
+                {preview}
+              </>
+            ) : (
+              <>
+                <span
+                  className={cn(
+                    'min-w-0 truncate text-[0.8125rem]',
+                    item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
+                  )}
+                >
+                  {item.job_name}
+                </span>
+                {agentLabel && (
+                  <span className="max-w-1/3 truncate text-xs text-(--ui-text-tertiary)">{agentLabel}</span>
+                )}
+              </>
+            )}
             {item.running && (
               <Badge size="xs" variant="warn">
                 {copy.running}
@@ -69,9 +93,7 @@ export const InboxRowCard = memo(function InboxRowCard({
               {age}
             </span>
           </span>
-          <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
-            {item.preview || copy.noPreview}
-          </span>
+          {!compact && preview}
         </span>
       </RowButton>
     </InboxRowActions>

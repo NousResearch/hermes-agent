@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -117,6 +117,25 @@ it('reveals a long fold in steps and hands the focus on when the last step remov
   expect(rows()).toBe(42)
   expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
   expect(screen.getByRole('button', { name: /long at 959/ }).matches(':focus')).toBe(true)
+})
+
+it('shows only what differs in a folded row, and still names its routine and age', async () => {
+  const hourAgo = Date.now() / 1000 - 3600
+  serve([result('lean', hourAgo + 60), result('lean', hourAgo, { failed: true, preview: 'Two checks broke.' })])
+  await renderInbox()
+  fireEvent.click(fold('lean'))
+
+  const row = screen.getByRole('button', { name: /^lean, ?Two checks broke\. ?Failed ?1 hr\. ago$/ })
+  expect(within(row).getByText('lean,').className).toBe('sr-only')
+  // No agent: it stands on the card above.
+  expect(row.textContent).toBe('lean, Two checks broke.Failed1 hr. ago')
+})
+
+it('never dates a result in the future while the page clock lags', async () => {
+  serve([result('fresh', Date.now() / 1000 + 13)])
+  await renderInbox()
+
+  expect(screen.queryByText(/^in \d/)).toBeNull()
 })
 
 it('keeps the flat list in classic', async () => {

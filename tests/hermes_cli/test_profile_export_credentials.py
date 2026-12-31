@@ -427,6 +427,17 @@ def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatc
     assert _OPAQUE.encode() in (profile_dir / ".env.old").read_bytes()
 
 
+def test_an_exported_script_with_a_url_still_runs(tmp_path, monkeypatch):
+    script = "BASE = 'https://api.example/v1'\n\n\ndef login(\n    user: str,\n    password: str,\n    timeout: int = 5,\n): ...\n"
+    skill = _scrubme(tmp_path, monkeypatch) / "skills" / "s"
+    skill.mkdir(parents=True)
+    (skill / "login.py").write_bytes(script.encode())
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files["skills/s/login.py"] == script.encode()
+
+
 def _scrubme(tmp_path, monkeypatch, config="model: gpt-4\n"):
     profiles_root = tmp_path / "profiles"
     profile_dir = profiles_root / "scrubme"

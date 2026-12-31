@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import threading
+from functools import partial
 from urllib.parse import unquote_plus
 
 # Shared with agent/file_safety's read-block list so the two defenses can't
@@ -36,6 +37,7 @@ from agent.redaction.gates import (
 )
 from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redaction.process_env import looks_up_environ_through_a_pipe, prints_process_environment
+from agent.redaction.url_lines import outside_url_lines
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1294,9 +1296,10 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
 
 
-def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False) -> str:
+def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False,
+                        url_stops_key_names: bool = False) -> str:
     """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
-    that would match ``token=``/``key=`` URL params skip ``://`` text (web-URL query
+    that would match ``token=``/``key=`` URL params skip ``://`` lines (web-URL query
     params are intentionally passed through, see redact_sensitive_text).
 
     ``mask_nonreusable`` masks the assignments with the ``«redacted:…»`` sentinel that
@@ -1304,32 +1307,26 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
     that read a secret-bearing file would hold a head/tail mask shaped like a real but
     truncated key and could write it back as a dead credential (#35519)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
+    outside_urls = partial(outside_url_lines, all_or_nothing=url_stops_key_names)
     if "=" in text and may_have_assignment_key(text):
         if folded.contains(text, COOKIE_LITERALS):
             text = redact_cookie_assignments(text, mask)
-        if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
-            text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
+        if _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+`` value stops at a quoted value's space
+            text = outside_urls(text, lambda t: redact_spaced_cfg_assignments(t, mask))
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
         text = _ENV_ASSIGN_RE.sub(_redact_env, text)
-        if "://" not in text:  # lowercase names would match URL params
-            # Skip URLs — the query string may contain ``token=``/``key=`` params that are intentionally
-            # passed through (see note near the bottom of this function; _redact_strict_url_credentials
-            # handles the opt-in case). The uppercase regex above is all-caps-only, so it never matches URL
-            # params; the lowercase one would (issue #77484).
-            text = _ENV_ASSIGN_LOWER_RE.sub(_redact_env, text)
-        # The keyword pre-gate is exact and matters: _CFG_DOTTED_RE backtracks
-        # quadratically on long unbroken [A-Za-z0-9_.\-] runs.
-        # Lowercase/dotted config keys (issue #16413). Skip URLs entirely — web-URL query params are
-        # intentionally passed through (see note near the bottom of this function); _DB_CONNSTR_RE still
-        # guards connection-string passwords. Extra gate: every _CFG_*_RE match requires a secret keyword in
-        # the key, so a text without any secret keyword cannot match — skipping is exact. This matters
-        # because _CFG_DOTTED_RE backtracks quadratically on long unbroken [A-Za-z0-9_.\-] runs (e.g.
-        # base64/hex blobs in compaction payloads); the linear keyword scan prevents that pathological path
-        # on secret-free text.
-        if "://" not in text and _CFG_SECRET_WORD_RE.search(text):
-            text = _CFG_DOTTED_RE.sub(_redact_env, text)
-            text = _CFG_ANCHORED_RE.sub(_redact_env, text)
-            text = redact_spaced_cfg_assignments(text, mask)
+        # Skip URLs — the query string may contain ``token=``/``key=`` params that are intentionally
+        # passed through (_redact_strict_url_credentials handles the opt-in case). The uppercase regex above
+        # is all-caps-only, so it never matches URL params; the lowercase one would (issue #77484).
+        text = outside_urls(text, lambda t: _ENV_ASSIGN_LOWER_RE.sub(_redact_env, t))
+        # Lowercase/dotted config keys (issue #16413). Skip URLs — web-URL query params are intentionally passed
+        # through; _DB_CONNSTR_RE still guards connection-string passwords. Extra gate: every _CFG_*_RE match
+        # requires a secret keyword in the key, so skipping a text without one is exact. This matters because
+        # _CFG_DOTTED_RE backtracks quadratically on long unbroken [A-Za-z0-9_.\-] runs (e.g. base64/hex blobs
+        # in compaction payloads); the linear keyword scan prevents that path on secret-free text.
+        if _CFG_SECRET_WORD_RE.search(text):
+            text = outside_urls(text, lambda t: _CFG_ANCHORED_RE.sub(_redact_env, _CFG_DOTTED_RE.sub(_redact_env, t)))
+            text = outside_urls(text, lambda t: redact_spaced_cfg_assignments(t, mask))
 
     # Every pass below masks a ``key: value`` field whose key names a credential.
     if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
@@ -1357,7 +1354,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
 
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.
-    if "://" not in text:
+    if _YAML_CFG_WORD_RE.search(text):
         def _redact_yaml(m):
             key, sep, value = m.groups()
             quote = value[0] if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0] else ""
@@ -1375,7 +1372,7 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)
             return f"{key}{sep}{quote}{mask(inner)}{quote}"
-        text = _YAML_ASSIGN_RE.sub(_redact_yaml, text)
+        text = outside_urls(text, lambda t: _YAML_ASSIGN_RE.sub(_redact_yaml, t))
     return text
 
 
@@ -1455,7 +1452,8 @@ def _redact_exact_values(text: str) -> str:
 
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
-                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
+                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                          url_stops_key_names: bool = False) -> str:
     """Apply all redaction patterns to a block of text.
 
     Safe on any string. Enabled by default (``security.redact_secrets: false``
@@ -1470,6 +1468,8 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     (implies code_file unless ``secret_file``): prefix-matched credentials become a
     non-reusable sentinel (``«redacted:ghp_…»``) instead of a head/tail mask an agent
     could write back into config.yaml as a dead credential.
+    ``url_stops_key_names=True``: a URL anywhere in *text* turns the lower-case and YAML key-name rules off,
+    for a caller that judges those fields itself (``profiles_export_scrub``).
     Every regex sits behind a cheap substring gate that its pattern requires,
     so the gates are never false-negative.
 
@@ -1504,13 +1504,14 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
                                     secret_file=secret_file, redact_url_credentials=redact_url_credentials,
-                                    keep_phone_numbers=keep_phone_numbers)
+                                    keep_phone_numbers=keep_phone_numbers, url_stops_key_names=url_stops_key_names)
 
 
 @as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
-                             redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
+                             redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+                             url_stops_key_names: bool = False) -> str:
     """The pattern passes of ``redact_sensitive_text`` alone: no registered exact values, no preference
     gate. A classifier (does this value have a credential shape?) must not read a registry, or another
     profile's values would decide what this one treats as secret."""
@@ -1547,7 +1548,8 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
     if not code_file:
-        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, folded, mask_nonreusable=file_read))
+        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(
+            t, folded, mask_nonreusable=file_read, url_stops_key_names=url_stops_key_names))
 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and

@@ -883,10 +883,14 @@ def _stage_turn_user_message(
     if supplied_turn_uid:
         user_msg["message_uid"] = persist_user_message_uid
     # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
-    # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
+    # retry after a lost turn-start acknowledgement from inserting the prompt a second time. A CLI prompt that
+    # was withdrawn and is re-staged keeps the ownership its first staging recorded.
+    from agent.session_persistence import issued_turn_user_uid
+    restaged = (user_msg is pending_cli_message
+                and issued_turn_user_uid(agent) == (agent.session_id, message_uid_or_none(user_msg)))
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg))
-        if supplied_turn_uid or message_uid_or_none(user_msg) is None else None)
+        if supplied_turn_uid or message_uid_or_none(user_msg) is None or restaged else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
     agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
     agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset

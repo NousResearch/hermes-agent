@@ -5,7 +5,8 @@ import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/run
 import { isSignedOutStatus } from '@/lib/signed-out-status'
 import { refreshFreeTierStatus, resetFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
-import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
+import { $desktopOnboarding } from '@/store/onboarding'
+import { dismissReadinessNotices, isLocalRuntimeUnavailable } from '@/store/readiness-notices'
 import { $currentModel } from '@/store/session'
 import { hasMessagingGatewayPlatform, setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
@@ -177,7 +178,12 @@ export function useStatusSnapshot(
         // became unconfigured. Keep the last authoritative result instead
         // of flashing "Inference not ready" during a gateway flap.
         publishInferenceStatus(inference)
-        settleLocalRuntimeNotice(inference)
+
+        // Keeping the app open skips onboarding, so no onboarding round clears its notice on recovery.
+        if (inference.ready) {
+          dismissReadinessNotices()
+        }
+
         setFreeTierRoute(inference.freeTier)
       }
     }

@@ -1,0 +1,67 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import * as notifications from '@/store/notifications'
+import { markOnboardingDecided } from '@/store/onboarding-presence'
+import { $modelPickerOpen } from '@/store/session'
+
+import { $desktopOnboarding, type DesktopOnboardingState, refreshOnboarding } from './onboarding'
+
+markOnboardingDecided()
+
+const setUp = (patch: Partial<DesktopOnboardingState> = {}): DesktopOnboardingState => ({
+  configured: true,
+  flow: { status: 'idle' },
+  mode: 'oauth',
+  providers: null,
+  reason: null,
+  requested: false,
+  firstRunSkipped: false,
+  manual: false,
+  localEndpoint: false,
+  freeTierReady: false,
+  ...patch
+})
+
+const DEAD_NOUS = { ok: false, provider: 'nous', error: 'No access token found for Nous Portal login.' }
+
+const check = (runtimeCheck: Record<string, unknown>) =>
+  refreshOnboarding({
+    requestGateway: async method => (method === 'setup.status' ? { provider_configured: true } : runtimeCheck) as never
+  })
+
+beforeEach(() => {
+  window.localStorage.clear()
+  $desktopOnboarding.set(setUp())
+  Object.defineProperty(window, 'hermesDesktop', {
+    configurable: true,
+    value: { api: async () => ({ providers: [] }) }
+  })
+})
+
+afterEach(() => {
+  window.localStorage.clear()
+  $modelPickerOpen.set(false)
+  vi.restoreAllMocks()
+})
+
+it('a dead sign-in beside a working provider keeps the app open and offers its models (#176266)', async () => {
+  const notify = vi.spyOn(notifications, 'notify')
+  await check({ ...DEAD_NOUS, other_provider: 'openrouter', other_provider_label: 'OpenRouter' })
+
+  // First-time setup covers the app only on configured === false.
+  expect($desktopOnboarding.get().configured).toBe(true)
+  const notice = notify.mock.calls[0][0]
+  expect(`${notice.title} ${notice.message}`).toMatch(/Nous Portal.*OpenRouter/)
+  notice.action?.onClick()
+  expect($modelPickerOpen.get()).toBe(true)
+})
+
+it('still opens setup when no other provider works, or when a message just failed for lack of one', async () => {
+  await check(DEAD_NOUS)
+  expect($desktopOnboarding.get().configured).toBe(false)
+
+  $desktopOnboarding.set(setUp({ requested: true }))
+  await check({ ...DEAD_NOUS, other_provider: 'openrouter', other_provider_label: 'OpenRouter' })
+  expect($desktopOnboarding.get().configured).toBe(false)
+})

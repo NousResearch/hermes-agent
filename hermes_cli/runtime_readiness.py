@@ -44,6 +44,44 @@ def readiness_failure(exc) -> dict:
     return {'ok': False, 'error': str(exc), **code}
 
 
+def other_ready_provider(blamed: str) -> str | None:
+    """A provider besides *blamed* this profile holds a key or login for, or None. Reads only: no
+    login is renewed, and implicit host credentials (an AWS profile, ``gh``) never count."""
+    from hermes_cli.anon_auth import has_guest
+    from hermes_cli.auth import (
+        _env_key_auto_detected, _load_auth_store, _openrouter_auto_detected, _scoped_key_env_reader)
+    from hermes_cli.models_detect import has_stored_login
+    read_key = _scoped_key_env_reader()
+    if blamed != 'openrouter' and _openrouter_auto_detected(read_key):
+        return 'openrouter'
+    keyed = _env_key_auto_detected(read_key, None)
+    if keyed and keyed != blamed:
+        return keyed
+    store = _load_auth_store()
+    held = [*(store.get('providers') or {}), *(store.get('credential_pool') or {})]
+    return next((name for name in dict.fromkeys(held)
+                 if name != blamed and not (name == 'nous' and has_guest()) and has_stored_login(name)), None)
+
+
+def name_other_provider(answer: dict) -> dict:
+    """Add ``other_provider`` to a failed check when another provider could serve the chat, so a client
+    offers a model switch instead of first-time setup (#176266). Not for a check of one named provider."""
+    if answer.get('ok'):
+        return answer
+    from hermes_cli.config import load_config
+    model = load_config().get('model')
+    pinned = str(model.get('provider') or '') if isinstance(model, dict) else ''
+    try:
+        other = other_ready_provider(str(answer.get('provider') or pinned).strip().lower())
+    except Exception:  # health: allow BLE001 -- a hint on a failure already being reported
+        logger.debug('looking for another provider failed', exc_info=True)
+        return answer
+    if not other:
+        return answer
+    from hermes_cli.models import provider_label
+    return {'provider': pinned or None, **answer, 'other_provider': other, 'other_provider_label': provider_label(other)}
+
+
 def runtime_has_credentials(runtime) -> bool:
     """Whether a resolved runtime carries a credential a request can use: a usable secret, a key
     callable, an SDK/keyless placeholder (``aws-sdk``, ``no-key-required``) or an external-process

@@ -147,6 +147,10 @@ class SetupRuntimeCheckResult(Result):
     error: str | None = None
     #: ``local_runtime_unavailable``: the selected model is the managed local server and it is down.
     error_code: str | None = None
+    #: On failure: another provider this profile holds a key or login for, so a client can offer a
+    #: model switch instead of first-time setup. Absent when there is none or one provider was named.
+    other_provider: str | None = None
+    other_provider_label: str | None = None
     free_tier_route: bool | None = None
     profile: str | None = None
 

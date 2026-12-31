@@ -320,6 +320,11 @@ export const arBoot = {
     haveApiKey: 'لديك مفتاح API',
     chooseLater: 'سأختار مزوّدا لاحقا',
     recommended: 'موصى به',
+    otherProvider: {
+      title: provider => `لا يمكن استخدام ${provider} حالياً`,
+      message: other => `لا يزال ${other} متصلاً. اختر أحد نماذجه لمتابعة الدردشة.`,
+      chooseModel: 'اختيار نموذج'
+    },
     connected: 'متصل',
     featuredPitch: 'اشتراك واحد، أكثر من 300 نموذج متقدم — الطريقة الموصى بها لتشغيل Hermes',
     fireworksPitch: 'نماذج مفتوحة سريعة مع استضافة Fireworks.',

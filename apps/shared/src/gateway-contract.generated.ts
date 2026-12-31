@@ -684,6 +684,8 @@ export interface SetupRuntimeCheckResult {
   source?: string | null
   error?: string | null
   error_code?: string | null
+  other_provider?: string | null
+  other_provider_label?: string | null
   free_tier_route?: boolean | null
   profile?: string | null
 }

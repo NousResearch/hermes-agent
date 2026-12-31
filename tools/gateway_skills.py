@@ -91,6 +91,12 @@ GUIDES = (
         toolkit="hermes_mail",
         gate="hermes-mail",
     ),
+    GatewaySkillEntry(
+        name="gateway:triggers",
+        description="Use when the user wants to hear about things in their apps.",
+        toolkit="triggers",
+        gate="connector-events",
+    ),
 )
 
 _CACHE_LOCK = threading.Lock()

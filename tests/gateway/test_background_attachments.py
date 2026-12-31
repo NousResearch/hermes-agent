@@ -86,3 +86,21 @@ async def test_voice_note_alone_is_the_prompt(make_runner, tmp_path):
 
     _reply, given, _sent = await _run_bg(make_runner(), MessageEvent(text="/bg", source=SOURCE))
     assert given == []  # nothing to run: the usage line, as before
+
+
+@pytest.mark.asyncio
+async def test_a_recording_replied_to_is_context_never_the_senders_prompt(make_runner, tmp_path):
+    clip = tmp_path / "one.ogg"
+    clip.write_bytes(b"one")
+
+    def reply_with(text):
+        return MessageEvent(text=text, message_type=MessageType.COMMAND, source=SOURCE, message_id="7",
+                            media_urls=[str(clip)], media_types=["audio/ogg"], media_origin={str(clip): "quoted"})
+
+    reply, given, _sent = await _run_bg(make_runner(), reply_with("/bg"))
+    assert given == [] and "voice message" not in reply
+
+    _reply, given, sent = await _run_bg(make_runner(), reply_with("/bg sum this up"))
+    assert given[0].startswith("[From the message the user replied to, not sent by the user: ")
+    assert "compare the flights" in given[0]
+    assert 'Prompt: "sum this up"' in sent[-1]

@@ -1,0 +1,136 @@
+import { EventEmitter } from 'node:events'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import type { Session } from 'electron'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const electron = vi.hoisted(() => ({ created: null as ((event: unknown, contents: unknown) => void) | null }))
+
+vi.mock('electron', () => ({
+  app: { on: (_name: string, listener: typeof electron.created) => (electron.created = listener) },
+  ipcMain: { handle: vi.fn(), on: vi.fn() },
+  webContents: { fromId: () => null }
+}))
+
+import { GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL } from './preview-guest-find'
+import { applyPreviewGuestAttachPrefs, PREVIEW_GUEST_PARTITION } from './preview-guest-throttle'
+import { installPreviewPageZoom, reassertPageZooms } from './preview-page-zoom'
+import { percentToZoomLevel, zoomLevelToPercent } from './zoom'
+
+let storagePath: string
+
+function jar(): Session {
+  const session = { getUserAgent: () => '', setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), storagePath }
+
+  applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/preload.js', () => session as never)
+
+  return session as never
+}
+
+/** A guest whose level is whatever was written last, as Chromium's is. */
+class Guest extends EventEmitter {
+  hostWebContents = { isDestroyed: () => false, send: vi.fn() }
+  id = 7
+  ipc = new EventEmitter()
+  level = 0
+  mainFrame = { frameToken: 'top', origin: 'https://a.example', parent: null }
+  focusedFrame: { frameToken: string; origin: string; parent: unknown } = this.mainFrame
+  url = ''
+
+  constructor(readonly session: Session) {
+    super()
+    electron.created?.({}, this)
+  }
+
+  getType = () => 'webview'
+  getURL = () => this.url
+  getZoomLevel = () => this.level
+  isDestroyed = () => false
+  percent = () => zoomLevelToPercent(this.level)
+  setZoomLevel = (level: number) => void (this.level = level)
+
+  /** The window's 125% UI scale lands on the page, then the page commits. */
+  load(url: string) {
+    this.url = url
+    this.level = percentToZoomLevel(125)
+    this.emit('did-navigate')
+
+    return this
+  }
+
+  press(key: string) {
+    const preventDefault = vi.fn()
+
+    this.emit('before-input-event', { preventDefault }, {
+      control: process.platform !== 'darwin',
+      key,
+      meta: process.platform === 'darwin',
+      type: 'keyDown'
+    })
+
+    return preventDefault
+  }
+}
+
+beforeEach(() => {
+  storagePath = fs.mkdtempSync(path.join(os.tmpdir(), 'page-zoom-'))
+  installPreviewPageZoom()
+})
+
+afterEach(() => fs.rmSync(storagePath, { force: true, recursive: true }))
+
+it('starts a page at 100% and holds it there when the app is scaled', () => {
+  const guest = new Guest(jar()).load('https://a.example/')
+
+  expect(guest.percent()).toBe(100)
+
+  guest.level = percentToZoomLevel(125)
+  reassertPageZooms()
+
+  expect(guest.percent()).toBe(100)
+})
+
+it('zooms the page the keys were typed in and remembers it per site', () => {
+  const session = jar()
+  const guest = new Guest(session).load('https://a.example/one')
+  const sibling = new Guest(session).load('https://a.example/two')
+
+  expect(guest.press('=')).toHaveBeenCalledOnce()
+  expect([guest.percent(), sibling.percent()]).toEqual([110, 110])
+  expect(guest.load('https://b.example/').percent()).toBe(100)
+  expect(guest.load('https://a.example/three').percent()).toBe(110)
+
+  // A relaunch reads the same jar's file; another agent's jar has its own.
+  expect(new Guest(jar()).load('https://a.example/').percent()).toBe(110)
+
+  guest.press('0')
+  expect(guest.percent()).toBe(100)
+  expect(new Guest(jar()).load('https://a.example/').percent()).toBe(100)
+})
+
+it('leaves ⌘F / Ctrl+F to the page and opens the find bar when its preload says so', () => {
+  const guest = new Guest(jar()).load('https://a.example/')
+
+  expect(guest.press('f')).not.toHaveBeenCalled()
+  expect(guest.hostWebContents.send).not.toHaveBeenCalledWith('hermes:open-find-bar')
+
+  guest.ipc.emit(GUEST_FIND_CHANNEL)
+  expect(guest.hostWebContents.send).toHaveBeenCalledWith('hermes:open-find-bar')
+})
+
+it('claims the find chord only for a frame nothing listens in', () => {
+  const guest = new Guest(jar()).load('https://a.example/')
+
+  guest.focusedFrame = { frameToken: 'same', origin: 'https://a.example', parent: guest.mainFrame }
+  expect(guest.press('f')).not.toHaveBeenCalled()
+
+  guest.focusedFrame = { frameToken: 'embed', origin: 'https://embed.example', parent: guest.mainFrame }
+  expect(guest.press('f')).toHaveBeenCalledOnce()
+  expect(guest.hostWebContents.send).toHaveBeenCalledWith('hermes:open-find-bar')
+
+  // Its own preload is there, so that frame's page answers first too.
+  guest.ipc.emit(GUEST_FIND_READY_CHANNEL, { senderFrame: guest.focusedFrame })
+  expect(guest.press('f')).not.toHaveBeenCalled()
+})

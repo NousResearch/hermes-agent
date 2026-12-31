@@ -86,9 +86,6 @@ class TestIsBotMentioned:
     def setup_method(self):
         self.adapter = _make_adapter()
 
-    def test_full_user_id_in_body(self):
-        assert self.adapter._is_bot_mentioned("hey @hermes:example.org help")
-
     def test_localpart_in_body(self):
         assert self.adapter._is_bot_mentioned("hermes can you help?")
 
@@ -106,10 +103,6 @@ class TestIsBotMentioned:
 class TestStripMention:
     def setup_method(self):
         self.adapter = _make_adapter()
-
-    def test_strip_full_user_id(self):
-        result = self.adapter._strip_mention("@hermes:example.org help me")
-        assert result == "help me"
 
     def test_localpart_preserved(self):
         """Bare localpart (no @) is preserved — avoids false positives in paths."""
@@ -227,6 +220,24 @@ async def test_dm_strips_full_mxid(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mention_strip_keeps_code_indentation(monkeypatch):
+    """Removing the mention leaves a pasted snippet's indentation and blank lines alone."""
+    monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+
+    code = "def f(x):\n    if x:\n        return 1\n\n    return 2"
+    for body, expected in (
+        (f"@hermes:example.org fix:\n{code}", f"fix:\n{code}"),
+        ("hello @hermes, how are you", "hello, how are you"),
+        ("ask @hermes about it", "ask about it"),
+        ("thanks,@hermes please", "thanks, please"),
+    ):
+        adapter = _make_adapter()
+        await adapter._on_room_message(_make_event(body))
+        assert adapter.handle_message.await_args.args[0].text == expected
+
+
+@pytest.mark.asyncio
 async def test_bare_mention_passes_empty_string(monkeypatch):
     """A message that is only a mention should pass through as empty, not be dropped."""
     monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
@@ -240,6 +251,71 @@ async def test_bare_mention_passes_empty_string(monkeypatch):
     adapter.handle_message.assert_awaited_once()
     msg = adapter.handle_message.await_args.args[0]
     assert msg.text == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mention_room, mention_body, claims, same_sync_batch", [
+    ("!room1:example.org", "@hermes:example.org", True, False),
+    ("!room2:example.org", "@hermes:example.org", False, False),
+    ("!room1:example.org", "@hermes:example.org hi", False, False),
+    ("!room1:example.org", "@hermes:example.org", True, True),
+    ("!room1:example.org", "@hermes:example.org", True, "two_voices"),
+])
+async def test_bare_mention_claims_parked_voice_only_in_same_room(
+        monkeypatch, mention_room, mention_body, claims, same_sync_batch):
+    """An unmentioned MSC3245 voice (empty m.mentions) is answered by the sender's bare @mention
+    typed right after it in the SAME room; a bare mention in another room never pulls it across,
+    and a mention carrying text is answered as that text. mautrix runs one /sync batch's events as
+    concurrent tasks, so the claim must also win while the voice still awaits a room-identity fetch.
+    ``two_voices``: batch [voice (slow gate), mention, voice2 (fast)] then mention2 -- each mention
+    answers the voice sent before it, even though voice2 parks first, and nothing stays parked."""
+    import asyncio
+
+    monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
+    monkeypatch.delenv("MATRIX_FREE_RESPONSE_ROOMS", raising=False)
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+
+    adapter = _make_adapter()
+    adapter._download_and_cache_media = AsyncMock(return_value="/tmp/voice.ogg")
+    adapter._background_read_receipt = MagicMock()
+    voice = _make_event("voice message", event_id="$voice")
+    voice.content.update({"msgtype": "m.audio", "url": "mxc://example.org/v", "info": {"mimetype": "audio/ogg"},
+                          "org.matrix.msc3245.voice": {}, "m.mentions": {}})
+    mention = _make_event(mention_body, event_id="$text", room_id=mention_room,
+                          mention_user_ids=["@hermes:example.org"])
+
+    if same_sync_batch:
+        resolve_identity = adapter._resolve_room_identity
+        delays = [0.1] if same_sync_batch == "two_voices" else []
+
+        async def slow_identity(room_id):  # stale 60s cache -> homeserver round-trip
+            await asyncio.sleep(delays.pop(0) if delays else 0.01)
+            return await resolve_identity(room_id)
+        adapter._resolve_room_identity = slow_identity
+        batch = [voice, mention]
+        if same_sync_batch == "two_voices":
+            voice2 = _make_event("voice message", event_id="$voice2")
+            voice2.content.update({k: voice.content[k] for k in (
+                "msgtype", "url", "info", "org.matrix.msc3245.voice", "m.mentions")})
+            batch.append(voice2)
+        await asyncio.gather(*(adapter._on_room_message(e) for e in batch))
+        if same_sync_batch == "two_voices":
+            await adapter._on_room_message(_make_event(
+                "@hermes:example.org", event_id="$text2", mention_user_ids=["@hermes:example.org"]))
+            dispatched = [m.args[0].message_id for m in adapter.handle_message.await_args_list]
+            assert dispatched == ["$voice", "$voice2"]
+            assert not adapter._parked_voices._parked and not adapter._parked_voices._inflight
+            return
+    else:
+        await adapter._on_room_message(voice)
+        adapter.handle_message.assert_not_awaited()
+        adapter._download_and_cache_media.assert_not_awaited()  # parked voice is never downloaded
+        await adapter._on_room_message(mention)
+
+    dispatched = [(m.args[0].source.chat_id, m.args[0].message_id) for m in adapter.handle_message.await_args_list]
+    assert dispatched == ([("!room1:example.org", "$voice")] if claims else [(mention_room, "$text")])
+    if claims:  # the bare mention is the newest event; the read marker must reach it
+        adapter._background_read_receipt.assert_any_call("!room1:example.org", "$text")
 
 
 # ---------------------------------------------------------------------------
@@ -310,8 +386,69 @@ async def test_dm_mention_thread_creates_thread(monkeypatch):
     assert msg.text == "help me"
 
 
-# ---------------------------------------------------------------------------
-# YAML config bridge
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("existing", [None, "operator"])
+@pytest.mark.parametrize("secondary", [False, True])
+def test_yaml_bridge_respects_scope_and_existing_env(monkeypatch, existing, secondary):
+    """A secondary profile's scope is never bridged; an operator's ``.env`` value wins (#109032)."""
+    import os
+    from agent.secret_scope import set_multiplex_active, set_secret_scope, reset_secret_scope
+    from hermes_cli import env_loader
+    from plugins.platforms.matrix.adapter import _apply_yaml_config
+
+    expected = {"MATRIX_REQUIRE_MENTION": "false", "MATRIX_AUTO_THREAD": "false",
+                "MATRIX_FREE_RESPONSE_ROOMS": "!one:example.org,!two:example.org"}
+    config = {"require_mention": False, "auto_thread": False,
+              "free_response_rooms": ["!one:example.org", "!two:example.org"]}
+    for key in expected:
+        monkeypatch.delenv(key, raising=False)
+        if existing is not None:
+            monkeypatch.setenv(key, existing)
+    if existing is not None:
+        monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set(expected))  # set in .env
+    token = set_secret_scope({}) if secondary else None
+    set_multiplex_active(secondary)
+    try:
+        assert _apply_yaml_config({"matrix": config}, config) == config
+        assert {key: os.environ.get(key) for key in expected} == (
+            dict.fromkeys(expected, existing) if secondary or existing else expected
+        )
+    finally:
+        if token is not None:
+            reset_secret_scope(token)
+        set_multiplex_active(False)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, label, user, expected", [
+    ("Hermes Bot (dev): !stop", "Hermes Bot (dev)", "@hermes:example.org", "/stop"),
+    ("Hermes Bot !stop", "Hermes Bot", "%40hermes%3Aexample.org", "/stop"),
+    ("Hermes & Co: what's new?", "Hermes &amp; Co", "@hermes:example.org", "what's new?"),
+    # The label is only an address at the start, and only for a pill that links to us.
+    ("Will /stop end my jobs, Will?", None, "@hermes:example.org", "Will /stop end my jobs, Will?"),
+    ("Hermes Bot: hi", "Hermes Bot", "@other:example.org", "Hermes Bot: hi"),
+    ("Hermes Bot's replies are slow", "Hermes Bot", "@hermes:example.org", "Hermes Bot's replies are slow"),
+    ("Hermes Bot", "Hermes Bot", "@hermes:example.org", "Hermes Bot"),
+])
+async def test_leading_display_name_pill_is_stripped(monkeypatch, body, label, user, expected):
+    """Element writes a pill into ``body`` as the bare display name; the command behind it must run."""
+    monkeypatch.setenv("MATRIX_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+    adapter = _make_adapter()
+    _set_dm(adapter, is_dm=False)
+    pill = '<a href="https://matrix.to/#/{}">{}</a>'
+    formatted = pill.format(user, label) if label else f"Will /stop end my jobs, {pill.format(user, 'Will')}?"
+    await adapter._on_room_message(_make_event(
+        body, formatted_body=formatted,
+        mention_user_ids=["@hermes:example.org"]))
+    assert adapter.handle_message.await_args.args[0].text == expected
+
+
+def test_pill_parsing_stays_linear_on_hostile_markup():
+    """Any room member's message reaches this parser before authorization: it must not backtrack."""
+    adapter = _make_adapter()
+    link = '<a href="https://matrix.to/#/@hermes:example.org">'
+    started = time.process_time()
+    for body, formatted in (("x", " " * 60_000), ("x", link + "<" * 60_000 + "</a>"),
+                            (" " * 60_000, link + "@" + " " * 60_000 + "x</a>")):
+        assert adapter._strip_leading_pill(body, formatted) == body
+    assert time.process_time() - started < 2

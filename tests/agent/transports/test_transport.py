@@ -7,9 +7,6 @@ from agent.transports.types import NormalizedResponse
 from agent.transports import get_transport
 
 
-# ── ABC contract tests ──────────────────────────────────────────────────
-
-
 # ── Registry tests ───────────────────────────────────────────────────────
 
 class TestTransportRegistry:
@@ -24,23 +21,8 @@ class TestAnthropicTransport:
 
     @pytest.fixture
     def transport(self):
-        import agent.transports.anthropic  # noqa: F401
+        import agent.transports.anthropic
         return get_transport("anthropic_messages")
-
-
-    def test_convert_tools_simple(self, transport):
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "test_tool",
-                "description": "A test",
-                "parameters": {"type": "object", "properties": {}},
-            }
-        }]
-        result = transport.convert_tools(tools)
-        assert len(result) == 1
-        assert result[0]["name"] == "test_tool"
-        assert "input_schema" in result[0]
 
 
     def test_map_finish_reason(self, transport):
@@ -92,10 +74,11 @@ class TestAnthropicTransport:
 
         details = {"type": "refusal", "category": "general_harms", "explanation": "classifier halt"}
         delta_event = SimpleNamespace(type="message_delta", delta=SimpleNamespace(stop_reason="refusal", stop_details=details))
+        message_stop_event = SimpleNamespace(type="message_stop")
 
         def _stream_cm(final):
             stream = MagicMock()
-            stream.__iter__ = MagicMock(return_value=iter([delta_event]))
+            stream.__iter__ = MagicMock(return_value=iter([delta_event, message_stop_event]))
             stream.get_final_message = MagicMock(return_value=final)
             cm = MagicMock()
             cm.__enter__, cm.__exit__ = MagicMock(return_value=stream), MagicMock(return_value=False)

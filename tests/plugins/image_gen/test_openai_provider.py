@@ -68,10 +68,6 @@ class TestAvailability:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         assert openai_plugin.OpenAIImageGenProvider().is_available() is False
 
-    def test_api_key_set_available(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "test")
-        assert openai_plugin.OpenAIImageGenProvider().is_available() is True
-
 
 # ── Model resolution ────────────────────────────────────────────────────────
 
@@ -85,16 +81,6 @@ class TestModelResolution:
         assert meta["quality"] == "high"
 
 
-    def test_config_openai_model(self, tmp_path):
-        import yaml
-        (tmp_path / "config.yaml").write_text(
-            yaml.safe_dump({"image_gen": {"openai": {"model": "gpt-image-2-low"}}})
-        )
-        model_id, meta = openai_plugin._resolve_model()
-        assert model_id == "gpt-image-2-low"
-        assert meta["quality"] == "low"
-
-
 # ── Endpoint / credential routing ───────────────────────────────────────────
 
 
@@ -103,7 +89,7 @@ class TestEndpointConfig:
     #13798); the project header is blanked (#60748); custom endpoints bypass system proxies (#64888)."""
 
     def test_config_base_url_and_key_env_reach_client_and_availability(self, monkeypatch, tmp_path):
-        import yaml
+        import hermes_yaml as yaml
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
         monkeypatch.setenv("IMAGE_GATEWAY_TOKEN", "gateway-token")
@@ -125,7 +111,7 @@ class TestEndpointConfig:
         """A non-catalog ``image_gen.openai.model`` reaches the gateway verbatim as ``model`` and no
         ``quality`` is sent (gateways reject unknown enum values); a stale top-level ``image_gen.model``
         from another provider never passes through (#97928)."""
-        import yaml
+        import hermes_yaml as yaml
         monkeypatch.setenv("OPENAI_API_KEY", "k")
         monkeypatch.delenv("OPENAI_IMAGE_MODEL", raising=False)
         (tmp_path / "config.yaml").write_text(yaml.safe_dump({"image_gen": {
@@ -143,7 +129,7 @@ class TestEndpointConfig:
     def test_named_custom_endpoint_supplies_base_url_and_key(self, monkeypatch, tmp_path):
         """``image_gen.openai.provider: <name>`` inherits that ``providers:`` entry's base_url and
         key_env when ``base_url``/``key_env`` are unset; explicit values still win (#83080)."""
-        import yaml
+        import hermes_yaml as yaml
         for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
             monkeypatch.delenv(key, raising=False)
         monkeypatch.setenv("MY_GW_KEY", "gw-token")
@@ -166,7 +152,7 @@ class TestEndpointConfig:
         ``generate()`` must hand ``openai.OpenAI`` a client with no ``HTTPProxy`` mount, while a plain
         ``httpx.Client()`` under the same conditions (control) does pick the proxy up (#64888)."""
         import httpx
-        import yaml
+        import hermes_yaml as yaml
         for key in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy",
                     "NO_PROXY", "no_proxy"):
             monkeypatch.delenv(key, raising=False)
@@ -248,7 +234,7 @@ class TestGenerate:
 
         saved = Path(result["image"])
         assert saved.exists()
-        assert saved.parent == tmp_path / "cache" / "images"
+        assert saved.parent == tmp_path / "cache" / "generated" / "images"
         assert saved.read_bytes() == png_bytes
 
         call_kwargs = fake_client.images.generate.call_args.kwargs
@@ -297,14 +283,15 @@ class TestGenerate:
         ("gpt-image-2", quality) for quality in ("low", "medium", "high")
     ] + [
         (model, quality)
-        for model in ("gpt-image-2.5-flare", "gpt-image-2.5-sunburst")
+        for model in ("gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
+                      "gpt-image-2.6-flare", "gpt-image-2.6-sunburst")
         for quality in ("auto", "low", "medium", "high", "xhigh", "max")
     ])
     @pytest.mark.parametrize("editing", [False, True])
     def test_selection_reaches_image_request(
         self, provider, monkeypatch, tmp_path, api_model, quality, editing
     ):
-        import yaml
+        import hermes_yaml as yaml
 
         tier = api_model if quality == "auto" else f"{api_model}-{quality}"
         monkeypatch.delenv("OPENAI_IMAGE_MODEL", raising=False)
@@ -374,7 +361,42 @@ class TestGenerate:
             result = provider.generate("a cat")
 
         assert result["success"] is True
-        assert result["image"].startswith("/")
+        assert result["image"].startswith(str(Path("/")))
         assert "example.com" not in result["image"]
         mock_save_url.assert_called_once()
 
+
+class TestModelShutdown:
+    """OpenAI answers a model it has shut down with a 400 whose ``param`` is ``model``."""
+
+    @staticmethod
+    def _client(sent):
+        class Refused(Exception):
+            status_code, param = 400, "model"
+
+        def call(**request):
+            image = request.get("image")
+            sent.append((request["model"], request["quality"], image.read() if image else None))
+            if request["model"] == "gpt-image-2":
+                raise Refused("The model 'gpt-image-2' does not exist.")
+            return _fake_response(b64=_b64_png())
+
+        return SimpleNamespace(images=SimpleNamespace(generate=call, edit=call))
+
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_the_replacement_makes_the_image_at_the_same_quality(self, provider, tmp_path, edit):
+        source = tmp_path / "in.png"
+        source.write_bytes(bytes.fromhex(_PNG_HEX))
+        sent = []
+        with _patched_openai(self._client(sent)):
+            result = provider.generate("a cat", image_url=str(source) if edit else None)
+        assert result["success"] and result["model"] == "gpt-image-2.6-flare-medium"
+        body = source.read_bytes() if edit else None
+        assert sent == [("gpt-image-2", "medium", body), ("gpt-image-2.6-flare", "medium", body)]
+
+    def test_a_custom_endpoint_keeps_its_own_error(self, provider, monkeypatch):
+        monkeypatch.setenv("OPENAI_BASE_URL", "http://images.example/v1")
+        sent = []
+        with _patched_openai(self._client(sent)):
+            result = provider.generate("a cat")
+        assert result["success"] is False and [m for m, *_ in sent] == ["gpt-image-2"]

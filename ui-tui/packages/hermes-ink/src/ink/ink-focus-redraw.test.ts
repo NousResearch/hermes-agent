@@ -22,7 +22,7 @@ import { DISABLE_MOUSE_TRACKING } from './termio/dec.js'
  *     no frame can be presented between "screen cleared" and "content drawn".
  *     A separate erase write is the visible flash on an ordinary tab switch.
  *
- * Both hold on the alt screen and on the main screen (INLINE_MODE / Termux).
+ * Both hold on the alt screen and on the main screen (INLINE_MODE).
  */
 
 /** Minimal terminal emulator: replays ANSI into a cell grid. */
@@ -333,5 +333,29 @@ describe('Ink focus recovery — alt screen modes', () => {
     const { chunks } = await focusRegain(true)
 
     expect(chunks.join('')).toContain(DISABLE_MOUSE_TRACKING)
+  })
+})
+
+describe('external editor handoff', () => {
+  it('turns theme-change notices off for the editor, so none is typed into it, and back on after', async () => {
+    const stdout = new FakeTty()
+
+    const ink = new Ink({
+      exitOnCtrlC: false,
+      patchConsole: false,
+      stderr: new FakeTty() as unknown as NodeJS.WriteStream,
+      stdin: new FakeTty() as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream
+    })
+
+    ink.render(tall())
+    await tick()
+    stdout.drain()
+
+    ink.enterAlternateScreen()
+    expect(stdout.drain()).toContain('\x1b[?2031l')
+    ink.exitAlternateScreen()
+    expect(stdout.drain()).toContain('\x1b[?2031h')
+    ink.unmount()
   })
 })

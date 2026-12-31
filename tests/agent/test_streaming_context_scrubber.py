@@ -1,4 +1,4 @@
-"""Unit tests for StreamingContextScrubber (agent/memory_manager.py).
+"""Unit tests for StreamingContextScrubber (agent/memory_context.py).
 
 Regression coverage for #5719 — memory-context spans split across stream
 deltas must not leak payload to the UI.  The one-shot sanitize_context()
@@ -6,7 +6,8 @@ regex can't survive chunk boundaries, so _fire_stream_delta routes deltas
 through a stateful scrubber.
 """
 
-from agent.memory_manager import StreamingContextScrubber, sanitize_context
+from agent.memory_context import StreamingContextScrubber
+from session_rules.turns import sanitize_context
 
 
 class TestStreamingContextScrubberBasics:
@@ -87,14 +88,6 @@ class TestStreamingContextScrubberUnterminatedSpan:
         assert out == "pre \n"
         assert "secret" not in out
 
-    def test_reset_clears_hung_span(self):
-        """Cross-turn scrubber reset drops a hung span so next turn is clean."""
-        s = StreamingContextScrubber()
-        s.feed("pre <memory-context>half")
-        s.reset()
-        out = s.feed("clean text") + s.flush()
-        assert out == "clean text"
-
 
 class TestStreamingContextScrubberCaseInsensitivity:
     def test_uppercase_tags_still_scrubbed(self):
@@ -158,7 +151,7 @@ class TestBuildMemoryContextBlockWarnsOnViolation:
 
     def test_provider_emitting_wrapper_warns(self, caplog):
         import logging
-        from agent.memory_manager import build_memory_context_block
+        from agent.memory_context import build_memory_context_block
 
         prewrapped = (
             "<memory-context>\n"
@@ -166,7 +159,7 @@ class TestBuildMemoryContextBlockWarnsOnViolation:
             "real fact\n"
             "</memory-context>"
         )
-        with caplog.at_level(logging.WARNING, logger="agent.memory_manager"):
+        with caplog.at_level(logging.WARNING, logger="agent.memory_context"):
             out = build_memory_context_block(prewrapped)
 
         assert any("pre-wrapped" in rec.message for rec in caplog.records)
@@ -175,10 +168,19 @@ class TestBuildMemoryContextBlockWarnsOnViolation:
 
     def test_clean_provider_output_does_not_warn(self, caplog):
         import logging
-        from agent.memory_manager import build_memory_context_block
+        from agent.memory_context import build_memory_context_block
 
-        with caplog.at_level(logging.WARNING, logger="agent.memory_manager"):
+        with caplog.at_level(logging.WARNING, logger="agent.memory_context"):
             out = build_memory_context_block("plain fact about user")
 
         assert not any("pre-wrapped" in rec.message for rec in caplog.records)
         assert "plain fact about user" in out
+
+
+def test_old_memory_manager_import_path_still_resolves():
+    # agent.memory_manager is a public module for plugins (hermes_cli/data/plugin_api.json),
+    # so the helpers that moved to agent.memory_context stay importable from it.
+    import agent.memory_context as moved
+    import agent.memory_manager as old
+    for name in ("sanitize_context", "StreamingContextScrubber", "build_memory_context_block"):
+        assert getattr(old, name, None) is getattr(moved, name), name

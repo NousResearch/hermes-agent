@@ -303,7 +303,13 @@ Switch between already-configured models without leaving a session:
 /model openrouter:anthropic/claude-sonnet-4  # Switch back to cloud
 ```
 
-By default, `/model` changes apply **to the current session only**. Add `--global` to persist the change to `config.yaml` (or set `model.persist_switch_by_default: true` to make every switch persist):
+If neither `model.default` nor `model.provider` is set, Hermes saves your first
+`/model <name>` selection to `config.yaml`. Once either is set, a plain switch
+applies only to the current session by default.
+
+Use `--global` to save a new default, or set `model.persist_switch_by_default: true`
+to save switches by default. To avoid saving even your first selection, use
+`--session` for the current session or `--once` for the next turn only.
 
 ```
 /model claude-sonnet-4 --global     # Switch and save as new default
@@ -609,11 +615,12 @@ its `/p/<profile>/` mirror).
 | `stop <peer>[/<agent>] <run_id>` | Stop the exact asynchronous peer run without targeting another turn (`--json` supported). |
 | `remove <name>` | Remove a peer from the registry (the `.env` key entry is left in place). |
 
-When at least one peer is registered, the Agents messaging protocol
-(`agent.bot_mode_protocol`) taught to every canonical Bot Chat automatically
-includes the peer roster and the `hermes peer dm` pattern, so agents discover
-cross-machine teammates without SOUL edits. See
-[Agents](../user-guide/bot-mode.md).
+In a terminal, run `hermes peer list` to see the current roster and
+`hermes peer dm` to send a message. When at least one peer is registered,
+the [Bot Chat](../user-guide/bot-mode.md) messaging protocol
+(`agent.bot_mode_protocol`) lists the peers and tells agents to use
+`message_agent` with target `<peer>/<agent-name>` for a named agent or
+`<peer>` for the peer's main agent.
 
 Exit codes: `0` on success, `1` on delivery/peer failure, `2` on usage errors.
 
@@ -1933,10 +1940,14 @@ belong to runtime launch. In bounded mode Hermes passes Cua's canonical
 transport owns a private lifecycle session inside its runtime. Public session
 names label cursor and session state; they do not own or share the runtime.
 
-`hermes update` automatically re-runs the upstream installer at the end
-of the update if cua-driver is on PATH, so most users will not need to
-call `--upgrade` manually. Use it when upstream ships a fix you want
-right now without waiting for the next Hermes update.
+`hermes update` refreshes `cua-driver` automatically only when the Hermes
+package manager has an installation on record, `updates.refresh_cua_driver`
+is enabled (the default), and `HERMES_CUA_DRIVER_CMD` is unset or empty.
+A standalone binary on `PATH` alone doesn't trigger a refresh.
+
+On Windows, Hermes defers the refresh because registering the startup task
+requires elevation. Run `hermes computer-use install --upgrade` in an
+interactive terminal.
 
 ## `hermes clipboard`
 

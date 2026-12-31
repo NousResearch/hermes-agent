@@ -46,5 +46,5 @@ def test_comma_string_form(kanban_home):
 
 def test_stage_flag_refused_on_a_board_outside_the_list(kanban_home):
     _write_config(kanban_home, "kanban:\n  stage_boards:\n    - guzzle\n")
-    out = kc.run_slash("create gated task --stage 'plan::do it'")
+    out = kc.run_slash("create 'gated task' --stage 'plan::do it'")
     assert "not enabled for this board" in out

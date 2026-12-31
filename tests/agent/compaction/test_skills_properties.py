@@ -33,7 +33,19 @@ from agent.compaction.skills import (
 from agent.skill_commands import skills_loaded_by_scaffold
 from session_rules.turns import _SINGLE_SKILL_MARKER, _SKILL_INVOCATION_PREFIX, SUMMARY_PREFIX
 
+import pytest
+
 Message = dict[str, Any]
+
+
+@pytest.fixture(autouse=True)
+def _skill_discovery_unavailable(monkeypatch):
+    """Plumbing tests: fabricated names exist in no catalog, so discovery is modelled as unavailable
+    (fail open keeps every name). Availability-controlled cases live in
+    tests/agent/compaction/test_conversation_compression_helpers.py."""
+    import agent.compaction.skills as _skills
+
+    monkeypatch.setattr(_skills, "_pruned_skill_availability", lambda: None)
 
 # Skill names never contain the quote/bracket/comma characters the marker and scaffold formats delimit on.
 _SKILL_NAMES = st.text(alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789_-", min_size=1, max_size=16)

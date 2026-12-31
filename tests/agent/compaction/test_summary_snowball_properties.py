@@ -54,9 +54,21 @@ from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
+import pytest
+
 Row = dict[str, Any]
 SLOW = settings(max_examples=25, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 SETTINGS = settings(max_examples=80, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+
+
+@pytest.fixture(autouse=True)
+def _skill_discovery_unavailable(monkeypatch):
+    """Plumbing tests: the fabricated skill names here exist in no catalog, so discovery is modelled as
+    unavailable (fail open keeps every name). Availability-controlled cases live in
+    tests/agent/compaction/test_conversation_compression_helpers.py."""
+    import agent.compaction.skills as _skills
+
+    monkeypatch.setattr(_skills, "_pruned_skill_availability", lambda: None)
 
 HEADINGS = (_LEAN_ANCHOR_HEADING, _LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)
 _WORD = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=2, max_size=9)

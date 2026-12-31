@@ -39,6 +39,19 @@ from agent.compaction.context_compressor import (
 _DEEP_JSON = '{"a":' * 100_000 + "1" + "}" * 100_000
 _OVERSIZED_INTEGER_JSON = '{"n": ' + "9" * 5_000 + "}"
 
+
+@pytest.fixture(autouse=True)
+def _skill_discovery_unavailable(monkeypatch):
+    """These tests pin the marker plumbing (emit, extract, re-inject), not availability.
+
+    Pruned-skill names are validated against the live skill catalog before re-emission (#131487); the
+    fabricated names below exist in no catalog, so discovery is modelled as unavailable, which fails
+    open and keeps every name. Availability-controlled cases live in
+    tests/agent/compaction/test_conversation_compression_helpers.py."""
+    import agent.compaction.skills as _skills
+
+    monkeypatch.setattr(_skills, "_pruned_skill_availability", lambda: None)
+
 def _make_compressor(**overrides):
     kwargs = dict(
         model="test/model",

@@ -65,6 +65,24 @@ def _seed(store, source):
 
 
 @pytest.mark.asyncio
+async def test_stay_copies_the_chat_without_a_thread_or_a_switch(store):
+    source = _discord_channel_source()
+    parent = _seed(store, source)
+    adapter = _ThreadAdapter()
+
+    reply = await _runner(store, adapter)._handle_branch_command(
+        MessageEvent(text="/branch --stay side quest", source=source))
+
+    copy = store.persistence.sessions.resolve_by_title("side quest")
+    assert adapter.calls == [] and f"/resume {copy}" in reply
+    assert len(transcript_rows(store.persistence, copy)) == 2
+    # The chat keeps the original, also when its routing entry has to be rebuilt from the stored rows.
+    assert store.get_or_create_session(source).session_id == parent.session_id
+    found = store.persistence.routing.latest_session_for_peer(source="discord", session_key=parent.session_key)
+    assert found.session.session_id == parent.session_id
+
+
+@pytest.mark.asyncio
 async def test_plain_branch_binds_new_thread_and_keeps_origin(store):
     source = _discord_channel_source()
     parent = _seed(store, source)

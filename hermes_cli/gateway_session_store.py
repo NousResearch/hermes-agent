@@ -312,6 +312,14 @@ class GatewaySessionStore:
         self._adopt(self.attach(child))
         return child
 
+    def leave_branch(self, child, parent):
+        """``/branch --stay``: detach from the *child* the owner attached this viewer to; *parent* stays
+        current. Returns the id ``/resume`` opens the child by."""
+        from hermes_cli.chat_launch import _short_resume_id
+        self.end_session(child, "branched")  # so ``--continue`` prefers *parent*, whose times the copy shares
+        self.current = self.snapshots.get(parent)
+        return child if self._db() is None else _short_resume_id(self.persistence, child)
+
     def _mutate(self, session_id, operation, payload, snapshot=None):
         snapshot = snapshot or self.call("session.resume", session_id=session_id)
         fence = {}

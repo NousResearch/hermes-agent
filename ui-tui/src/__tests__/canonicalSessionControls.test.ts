@@ -89,6 +89,33 @@ it('canonical model, branch and compression use generation-fenced owner mutation
   ).toBe(false)
 })
 
+it('/branch --stay keeps this chat, releases the copy and names how to open it', async () => {
+  const { ctx, request, slash } = harness()
+  const answer = request.getMockImplementation()!
+
+  request.mockImplementation(async (method, params) =>
+    method === 'session.resume' && params?.session_id === 'child'
+      ? { session_id: 'child', subscription_id: 'sub-child' }
+      : answer(method, params)
+  )
+
+  slash('/branch --stay Side quest')
+  await flush()
+  await flush()
+
+  expect(request).toHaveBeenCalledWith(
+    'session.mutate',
+    expect.objectContaining({ operation: 'branch', payload: { title: 'Side quest' } })
+  )
+  expect(ctx.session.resumeById).not.toHaveBeenCalled()
+  expect(request).toHaveBeenCalledWith('session.detach', {
+    session_id: 'child',
+    subscription_id: 'sub-child',
+    end_reason: 'branched'
+  })
+  expect(ctx.transcript.sys).toHaveBeenLastCalledWith(expect.stringContaining('/resume child'))
+})
+
 it('ambiguous mutations retry the frozen identity while unsupported model scopes never mutate', async () => {
   const { request, slash } = harness()
   request.mockImplementation(async (method: string) => {

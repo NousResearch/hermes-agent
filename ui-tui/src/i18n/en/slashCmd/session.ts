@@ -10,7 +10,10 @@ export const slashCmdSessionEn = {
       usage: '/bg <prompt>'
     },
     branch: {
-      branched: (title: string) => `branched → ${title}`
+      branched: (title: string) => `branched → ${title}`,
+      // {0}=title of the copy, {1}=its session id
+      stayed: (title: string, id: string) =>
+        `copied to ${title}. You are still in the original. Open the copy: /resume ${id}`
     },
     btw: {
       answering: (taskId: string) => `btw ${taskId} — answering from a conversation snapshot`,

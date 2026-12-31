@@ -322,6 +322,34 @@ function isSupersededControl(
   )
 }
 
+/** `/branch [--here|--stay] [name]`, read as the gateway's `parse_branch_args` does: only a leading flag
+ *  counts. `--here` (switch to the copy) is what this terminal does anyway. */
+export function parseBranchArgs(arg: string) {
+  const [, flag, title = ''] = /^(?:(--here|--stay)(?:\s+|$))?(.*)$/is.exec(arg.trim()) ?? []
+
+  return { stay: flag?.toLowerCase() === '--stay', title }
+}
+
+const storedTitle = async (gw: MutationGateway, sid: string) =>
+  asRpcResult<{ title?: null | string }>(await gw.request('session.info', { session_id: sid }).catch(() => null))
+    ?.title?.trim()
+
+/** `/branch --stay`: this view keeps the original and names the copy. The owner attached this client to the
+ *  copy it made (the switching /branch needs that), so hand the attachment back. */
+async function announceKeptOriginal(result: CanonicalControlResult, arg: string, ctx: SlashRunCtx) {
+  const gw: MutationGateway = ctx.gateway.gw
+  const child = result.branched_session_id as string
+  const copy = await readCasTuple(gw, child).catch(() => null)
+
+  if (copy?.subscription_id) {
+    // Ended as `branched`, so `--continue` prefers the original, whose message times the copy shares.
+    const attached = { session_id: copy.session_id || child, subscription_id: copy.subscription_id }
+    void gw.request('session.detach', { ...attached, end_reason: 'branched' }).catch(() => undefined)
+  }
+
+  ctx.transcript.sys(t('slashCmd.session.branch.stayed', (await storedTitle(gw, child)) || arg || child, child))
+}
+
 export async function applyBranchResult(result: CanonicalControlResult, arg: string, ctx: SlashRunCtx) {
   if (!result.branched_session_id) {
     throw new Error(t('session.common.invalidResponse', 'branch'))
@@ -334,14 +362,12 @@ export async function applyBranchResult(result: CanonicalControlResult, arg: str
   await ctx.session.resumeById(child)
 
   // Main named the child by its title ("Slash lane #2" for an untitled branch of "Slash lane").
-  const info = await ctx.gateway.gw
-    .request<{ title?: null | string }>('session.info', { session_id: child })
-    .catch(() => null)
+  const title = await storedTitle(ctx.gateway.gw, child)
 
   // The resume moved this view to the child, so the slash's own staleness check no longer applies:
   // print only while the child is still the view's session.
   if (getUiState().sid === child) {
-    ctx.transcript.sys(t('slashCmd.session.branch.branched', asRpcResult(info)?.title?.trim() || arg || child))
+    ctx.transcript.sys(t('slashCmd.session.branch.branched', title || arg || child))
   }
 }
 
@@ -494,7 +520,9 @@ export async function runCanonicalSessionControl(
 
     // A picker's choice arrives through `/model` too; only pickers append this option.
     const typed = !arg.endsWith(` ${TUI_SESSION_MODEL_FLAG}`)
-    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm, typed)
+    const branch = operation === 'branch' ? parseBranchArgs(arg) : null
+    const value = branch ? branch.title : arg
+    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, value, ctx.stale, confirm, typed)
 
     if (!mutation) {
       return
@@ -512,8 +540,8 @@ export async function runCanonicalSessionControl(
 
     if (operation === 'model' && needsModelConfirmation(result)) {
       askModelConfirmation(result, arg, ctx, Boolean(confirm))
-    } else if (operation === 'branch') {
-      await applyBranchResult(result, arg, ctx)
+    } else if (branch) {
+      await (branch.stay ? announceKeptOriginal : applyBranchResult)(result, branch.title, ctx)
     } else if (operation === 'model') {
       applyModelResult(result, ctx.transcript.sys)
     } else if (result.status === 'preview') {

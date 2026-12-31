@@ -57,7 +57,8 @@ export interface ProfileDeleteDecision {
 export interface ProfileDeleteDecisionDeps {
   isDefaultProfile: (profile: string) => boolean
   isValidProfileName: (profile: string) => boolean
-  primaryProfileKey: () => string
+  /** Null when the live primary runs on another machine: its agent of the same name is not the one being deleted. */
+  primaryProfileKey: () => null | string
 }
 
 export interface ConnectionScopedProfileDeleteRequest {
@@ -70,7 +71,7 @@ export interface ConnectionScopedProfileDeleteRequest {
 export interface ConnectionScopedProfileDeleteDeps<T> {
   acquire: (profile: string) => () => void
   connectionKind: (connectionId: string) => string
-  dispatch: (routeProfile: null) => Promise<T>
+  dispatch: (routeProfile: null, scope: { thisDeviceOnly: boolean }) => Promise<T>
   isDefaultProfile: (profile: string) => boolean
   isValidProfileName: (profile: string) => boolean
   prepareLocal: (request: ConnectionScopedProfileDeleteRequest) => Promise<void>
@@ -83,6 +84,9 @@ export interface ConnectionScopedProfileDeleteDeps<T> {
  * can stop either local profile pools or one connection-qualified backend.
  * Dispatch deliberately receives a null route profile: resolving the deleted
  * profile again would recurse into the gate (and could recreate its home).
+ * A local delete is dispatched `thisDeviceOnly`: with a null profile the
+ * registry's local entry would otherwise follow the primary's route, which
+ * can be a remote host holding a same-named profile.
  */
 export async function dispatchConnectionScopedProfileDelete<T>(
   request: ConnectionScopedProfileDeleteRequest,
@@ -107,13 +111,15 @@ export async function dispatchConnectionScopedProfileDelete<T>(
   const release = deps.acquire(targetProfile)
 
   try {
-    if (deps.connectionKind(connectionId) === 'local') {
+    const thisDeviceOnly = deps.connectionKind(connectionId) === 'local'
+
+    if (thisDeviceOnly) {
       await deps.prepareLocal(request)
     } else {
       await deps.teardownConnection(connectionId, logicalProfile)
     }
 
-    return await deps.dispatch(null)
+    return await deps.dispatch(null, { thisDeviceOnly })
   } finally {
     release()
   }
@@ -230,6 +236,38 @@ export function decideProfileDeleteAction(
   }
 
   return { action: 'teardown-pool', profile }
+}
+
+export interface LocalProfileDeleteDeps extends ProfileDeleteDecisionDeps {
+  teardownPoolBackendAndWait: (profile: string) => Promise<void>
+  teardownPrimaryBackendAndWait: () => Promise<void>
+  writeActiveDesktopProfile: (profile: string) => void
+}
+
+/**
+ * Stop every local backend of the profile a DELETE targets and return that
+ * profile, or null when the request is not a profile delete. The caller must
+ * then route the DELETE away from it: a respawned backend's
+ * ensure_hermes_home() would recreate the directory the delete removes.
+ */
+export async function prepareLocalProfileDelete(
+  request: unknown,
+  deps: LocalProfileDeleteDeps
+): Promise<null | string> {
+  const { action, profile } = decideProfileDeleteAction(profileNameFromDeleteRequest(request), deps)
+
+  if (action === 'noop' || !profile) {
+    return null
+  }
+
+  if (action === 'teardown-primary') {
+    deps.writeActiveDesktopProfile('default')
+    await Promise.all([deps.teardownPrimaryBackendAndWait(), deps.teardownPoolBackendAndWait(profile)])
+  } else {
+    await deps.teardownPoolBackendAndWait(profile)
+  }
+
+  return profile
 }
 
 /**

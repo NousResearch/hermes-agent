@@ -1,0 +1,23 @@
+name: sidebar-spaces
+title: "Sidebar Spaces"
+repo: https://github.com/mktpavlenko/sidebar-spaces
+sha: 7bb8f880f01bcda340fc38ee5c1ad1536c27760f
+version: "1.0.0"
+description: "Group your agents into spaces and switch between them from a bar under the chat list, with a click, a two-finger swipe or a shortcut. Each space reopens its last chat, keeps chats of different agents in folders, shows your pinned chats and marks activity with a dot. Desktop only; no agent tools, hooks, middleware or env vars. Disclosure — reads agent, group and chat lists (titles, times, previews) of every connected machine through the SDK; refreshes every minute and stores the last chat IDs, possible preview text, the layout, folder chat titles and agent and group names on this computer; no third-party requests, no telemetry."
+maintainer: mktpavlenko
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/mktpavlenko/sidebar-spaces#readme
+readme: true
+image: https://raw.githubusercontent.com/mktpavlenko/sidebar-spaces/7bb8f880f01bcda340fc38ee5c1ad1536c27760f/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/mktpavlenko/sidebar-spaces/7bb8f880f01bcda340fc38ee5c1ad1536c27760f/docs/home.png
+  - https://raw.githubusercontent.com/mktpavlenko/sidebar-spaces/7bb8f880f01bcda340fc38ee5c1ad1536c27760f/docs/folder.png
+  - https://raw.githubusercontent.com/mktpavlenko/sidebar-spaces/7bb8f880f01bcda340fc38ee5c1ad1536c27760f/docs/dark.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

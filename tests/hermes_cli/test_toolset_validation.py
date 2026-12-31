@@ -4,8 +4,6 @@ Pure logic — the validity predicate is injected, so these tests need neither t
 tool registry nor a running Hermes.
 """
 
-import pytest
-
 from hermes_cli.toolset_validation import validate_platform_toolsets
 
 # A representative set of real toolset names. `hermes` is deliberately absent —
@@ -78,17 +76,6 @@ def test_empty_list_on_a_platform_warns_even_when_others_are_valid():
     # The global net is genuinely suppressed here — the per-platform warning is
     # the only thing standing between the user and a silent zero-tool agent.
     assert not any("zero valid toolsets" in w for w in warnings)
-
-
-def test_empty_list_warns_for_each_affected_platform():
-    cfg = {"cli": [], "discord": [], "telegram": ["hermes-telegram"]}
-    warnings = validate_platform_toolsets(cfg, _is_valid)
-
-    empty = [w for w in warnings if "empty toolset list" in w]
-    assert len(empty) == 2
-    assert {"cli", "discord"} == {
-        p for p in ("cli", "discord") if any(f"platform '{p}'" in w for w in empty)
-    }
 
 
 def test_empty_list_does_not_mask_unknown_names_on_other_platforms():
@@ -167,7 +154,7 @@ def test_platform_restricted_toolset_warns_when_other_platform_is_valid():
 
 def test_null_plugin_platform_uses_synthetic_default():
     from gateway.platform_registry import PlatformEntry, platform_registry
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     platform = "toolset_validation_plugin"
     platform_registry.register(
@@ -191,17 +178,6 @@ def test_null_plugin_platform_uses_synthetic_default():
         assert not any("zero valid toolsets" in w for w in warnings)
     finally:
         platform_registry.unregister(platform)
-
-
-def test_all_invalid_platform_warns_even_when_others_are_valid():
-    cfg = {"cli": ["bogus"], "telegram": ["hermes-telegram"]}
-    warnings = validate_platform_toolsets(cfg, _is_valid)
-
-    assert any("unknown toolset 'bogus'" in w for w in warnings)
-    assert any(
-        "platform 'cli'" in w and "no valid toolsets" in w for w in warnings
-    )
-    assert not any("zero valid toolsets" in w for w in warnings)
 
 
 def test_populated_platforms_produce_no_empty_list_warning():

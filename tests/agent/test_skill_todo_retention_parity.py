@@ -26,20 +26,18 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _MAX_PRUNED_SKILL_MARKERS,
     _skill_pruned_marker,
 )
-from agent.conversation_compression import (
-    _PRUNED_SKILL_RELOAD_NOTICE_HEADER,
-    _pruned_skill_reload_notice,
-    _strip_stale_todo_snapshot,
-)
-from hermes_state import SessionDB
+from agent.compaction.conversation_compression import _pruned_skill_reload_notice, _strip_stale_todo_snapshot
+from agent.compaction.transcript_anchors import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
 from tools.todo_tool import TODO_INJECTION_HEADER
 
 
-def _build_agent_with_db(db: SessionDB, session_id: str, platform: str = "cli"):
+def _build_agent_with_db(db, session_id: str, platform: str = "cli"):
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
@@ -49,7 +47,7 @@ def _build_agent_with_db(db: SessionDB, session_id: str, platform: str = "cli"):
             model="test/model",
             platform=platform,
             quiet_mode=True,
-            session_db=db,
+            persistence=db,
             session_id=session_id,
             skip_context_files=True,
             skip_memory=True,
@@ -145,7 +143,7 @@ class TestPrunedSkillReloadNotice:
     def test_notice_does_not_feed_the_marker_extractor(self):
         """The notice must never re-trigger marker extraction on the next
         boundary — it references skills WITHOUT the canonical prefix."""
-        from agent.context_compressor import _extract_pruned_skill_names
+        from agent.compaction.context_compressor import _extract_pruned_skill_names
 
         notice = _pruned_skill_reload_notice(
             [{"role": "user", "content": _skill_pruned_marker("once")}]
@@ -158,9 +156,9 @@ class TestSkillGuidanceSurvivesWithTodos:
     the preserved todo list — retention parity, not asymmetry."""
 
     def _run_compaction(self, tmp_path: Path, summary_content: str):
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = open_persistence(profile_scope(home=tmp_path))
         parent = "PARENT_SKILL_TODO_PARITY"
-        db.create_session(parent, source="cli")
+        seed_session(db, parent, "cli")
         agent = _build_agent_with_db(db, parent)
         agent.context_compressor.compress.return_value = [
             {"role": "user", "content": summary_content},
@@ -203,16 +201,16 @@ class TestSkillGuidanceSurvivesWithTodos:
     def test_synthetic_row_classification_unbroken(self, tmp_path):
         """A snapshot+notice appended as its own row must still classify as
         compression scaffolding, never as a real user turn."""
-        from agent.context_compressor import ContextCompressor
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.context_compressor import ContextCompressor
+        from agent.compaction.conversation_compression import _is_real_user_message
 
         summary = (
             "[CONTEXT COMPACTION] summary\n\n## Pruned Skills\n"
             + _skill_pruned_marker("frontend-design")
         )
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = open_persistence(profile_scope(home=tmp_path))
         parent = "PARENT_SKILL_TODO_SYNTH"
-        db.create_session(parent, source="cli")
+        seed_session(db, parent, "cli")
         agent = _build_agent_with_db(db, parent)
         # Assistant tail → snapshot cannot merge; standalone flagged row.
         agent.context_compressor.compress.return_value = [
@@ -288,9 +286,9 @@ class TestNoticeStripLifecycle:
             + _PRUNED_SKILL_RELOAD_NOTICE_HEADER
             + "\nstale notice body skill_view(name='stale-skill')."
         )
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = open_persistence(profile_scope(home=tmp_path))
         parent = "PARENT_SKILL_TODO_RESTRIP"
-        db.create_session(parent, source="cli")
+        seed_session(db, parent, "cli")
         agent = _build_agent_with_db(db, parent)
         original = _msgs()
         agent.context_compressor.compress.return_value = [

@@ -6,9 +6,13 @@ from typing import Any, Callable
 
 from . import r2 as r2_module
 from .semver import compare, is_release_version
-from hermes_cli.update_channel import canary_timestamp, is_canary_tag
+from .versioning import parse_attempt_ref
+from hermes_cli.update_channel import (
+    canary_timestamp, is_canary_tag, published_canary_timestamp, published_release_version,
+)
 
-ARCHES = ("arm64", "x64")
+ARCHES = ("arm64",)  # Apple Silicon only: no Intel macOS build ships
+_MAX_PREVIOUS_TAGS = 20
 _HASH_PATTERN = re.compile(r"^[A-Za-z0-9+/]{86}==$")
 
 
@@ -23,6 +27,13 @@ def _darwin_feed(channel: str, light: bool = False) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Feed parsing / merging (pure)
 # ---------------------------------------------------------------------------
+
+def _matches_archive(version: str, tag: str) -> bool:
+    if not is_release_version(version) or not isinstance(tag, str) or tag != tag.strip():
+        return False
+    attempt = parse_attempt_ref(tag)
+    return (attempt[0] if attempt else published_release_version(tag)) == version
+
 
 def parse_mac_feed(text: str) -> dict[str, Any]:
     import hermes_yaml as yaml  # lazy: YAML support loads only on the feed path
@@ -53,13 +64,17 @@ def parse_mac_feed(text: str) -> dict[str, Any]:
         for f in feed["files"]
     ):
         raise ValueError("Legacy feed path/hash disagrees with files")
+    history = feed.get("previousTags", {})
+    if (not isinstance(history, dict) or len(history) > _MAX_PREVIOUS_TAGS
+            or not all(_matches_archive(version, tag) for version, tag in history.items())):
+        raise ValueError("Invalid macOS feed previousTags")
     return feed
 
 
 _MAC_URL_PATTERN = re.compile(
-    # Attempt refs (rc.N-vX.Y.Z) key the stable archive; plain and canary
-    # vX.Y.Z[+canary...] tags key the rest.
-    r"^/releases/tag/(?:v|rc\.[1-9]\d*-v)[0-9A-Za-z.+-]+/[0-9A-Za-z._+-]+\.(zip|dmg)$"
+    # Attempt refs (rc.N-vX.Y.Z) key the stable archive, canary tags
+    # (canary.<stamp>-vX.Y.Z) a canary's, plain vX.Y.Z tags the rest.
+    r"^/releases/tag/(?:v|rc\.[1-9]\d*-v|canary\.20\d{6}T\d{6}Z-v)[0-9A-Za-z.+-]+/[0-9A-Za-z._+-]+\.(zip|dmg)$"
 )
 
 
@@ -79,25 +94,31 @@ def mac_feed_references(text: str) -> list[str]:
 
 def merge_mac_feeds(legs: dict[str, str], tag: str, light: bool = False,
                     archive: str | None = None) -> dict[str, Any]:
-    """Validate both native legs, merge them, and rewrite artifact URLs into
-    the immutable per-release tag namespace. `archive` keys that namespace
-    (the attempt ref for stable attempts); `tag` stays the version identity."""
+    """Validate the native leg of every ARCHES entry, merge them, and rewrite
+    artifact URLs into the immutable per-release tag namespace. `archive` keys
+    that namespace (the attempt ref for stable attempts); `tag` stays the
+    version identity."""
     import hermes_yaml as yaml  # lazy
 
-    version = tag[1:] if isinstance(tag, str) and tag.startswith("v") else ""
+    from hermes_cli.update_channel import artifact_version, is_commit_tag, release_version
+
+    version = release_version(tag) or ""
     if not is_release_version(version):
         raise ValueError("Invalid macOS release tag")
+    if is_commit_tag(tag):
+        raise ValueError("Commit builds have no macOS feed")
+    file_version = artifact_version(version)
     selection = _darwin_feed("canary" if is_canary_tag(tag) else "stable", light)
     expected = [f"{arch}-{selection['fileName']}" for arch in ARCHES]
     if sorted(legs.keys()) != sorted(expected):
-        raise ValueError("Expected exactly one ARM64 and one x64 macOS feed")
+        raise ValueError("Expected exactly one ARM64 macOS feed")
     files: dict[str, dict[str, Any]] = {}
     first: dict[str, Any] | None = None
     for index, name in enumerate(expected):
         leg = parse_mac_feed(legs[name])
         if str(leg.get("version")) != version:
             raise ValueError(f"Feed version does not match {tag}")
-        prefix = f"{'HermesLight' if light else 'HermesBundled'}-{version}-mac-{ARCHES[index]}"
+        prefix = f"{'HermesLight' if light else 'HermesBundled'}-{file_version}-mac-{ARCHES[index]}"
         if not any(f.get("url") == f"{prefix}.zip" for f in leg["files"]):
             raise ValueError(f"Missing native ZIP for {ARCHES[index]}")
         for file_entry in leg["files"]:
@@ -112,6 +133,8 @@ def merge_mac_feeds(legs: dict[str, str], tag: str, light: bool = False,
             first = leg
     assert first is not None
     merged = {**first, "files": list(files.values())}
+    # Only the moving feed's publication history can identify prior accepted attempts.
+    merged.pop("previousTags", None)
     if merged.get("path"):
         merged["path"] = f"/releases/tag/{archive or tag}/{merged['path']}"
     text = yaml.safe_dump(merged, width=100000, default_flow_style=False, sort_keys=False)
@@ -129,6 +152,22 @@ def merge_mac_feeds(legs: dict[str, str], tag: str, light: bool = False,
 # Publication (transport-verified)
 # ---------------------------------------------------------------------------
 
+def _with_archive_history(next_feed: dict[str, Any], old_feed: dict[str, Any], old_tag: str) -> str:
+    import hermes_yaml as yaml  # lazy
+
+    # Newest first. These are lookup hints, not artifact references that prevent pruning.
+    history = {old_feed["version"]: old_tag}
+    for version, tag in old_feed.get("previousTags", {}).items():
+        if len(history) >= _MAX_PREVIOUS_TAGS:
+            break
+        if version != next_feed["version"]:
+            history.setdefault(version, tag)
+    text = yaml.safe_dump({**next_feed, "previousTags": history}, width=100000,
+                          default_flow_style=False, sort_keys=False)
+    mac_feed_references(text)
+    return text
+
+
 def publish_mac_feed(
     plan: dict[str, Any],
     transport: dict[str, Callable[..., Any]],
@@ -139,12 +178,13 @@ def publish_mac_feed(
     verify = transport["verify"]
     write = transport["write"]
     live = read(plan["key"])
+    publish_text = plan["text"]
     if live:
         old_feed = parse_mac_feed(live["text"])
         next_feed = parse_mac_feed(plan["text"])
         old_url = str(old_feed["files"][0]["url"])
         old_tag = old_url.split("/releases/tag/", 1)[1].split("/", 1)[0]
-        old_canary = canary_timestamp(old_tag)
+        old_canary = published_canary_timestamp(old_tag)
         next_canary = canary_timestamp(plan.get("tag"))
         order = (
             (next_canary > old_canary) - (next_canary < old_canary)
@@ -154,14 +194,17 @@ def publish_mac_feed(
         if order < 0:
             raise ValueError("Refusing to move the macOS feed backward")
         if order == 0:
+            old_feed.pop("previousTags", None)
+            next_feed.pop("previousTags", None)
             if old_feed != next_feed:
                 raise ValueError("Refusing to replace published version with different artifacts")
             return
+        publish_text = _with_archive_history(next_feed, old_feed, old_tag)
     for file_entry in plan["files"]:
         verify(file_entry["url"][1:], file_entry)
-    write(plan["key"], plan["text"], live["etag"] if live else None)
+    write(plan["key"], publish_text, live["etag"] if live else None)
     published = read(plan["key"])
-    if not published or published["text"] != plan["text"]:
+    if not published or published["text"] != publish_text:
         raise ValueError("macOS feed readback differs from publication")
 
 
@@ -169,9 +212,14 @@ def publish_mac_feed(
 # finalize (real signed transport)
 # ---------------------------------------------------------------------------
 
-def finalize(tag: str, dir: str, variant: str | None = None, archive: str | None = None) -> None:
-    """Validate both native legs, verify their streamed bytes, then replace
-    the feed pointer (conditional write, then readback)."""
+def finalize(tag: str, dir: str, variant: str | None = None, archive: str | None = None,
+             verify_bytes: bool = True) -> None:
+    """Validate the native legs, verify their streamed bytes, then replace
+    the feed pointer (conditional write, then readback).
+
+    ``verify_bytes=False`` (stable promotion of an accepted candidate, whose
+    artifacts are already bound by receipt sha256) checks each artifact's
+    remote size instead of streaming multi-GB packages back down."""
     if variant and variant != "light":
         raise ValueError("Unknown macOS variant")
     creds, base, bucket = r2_module.credentials()
@@ -202,6 +250,12 @@ def finalize(tag: str, dir: str, variant: str | None = None, archive: str | None
         return {"text": response.text(), "etag": etag}
 
     def verify(key: str, file_entry: dict[str, Any]) -> None:
+        if not verify_bytes:
+            head = r2_module.signed_request(
+                "HEAD", f"{base}/{bucket}/{r2_module.encode_key_path(key)}", creds=creds, now=now)
+            if str(head.header("content-length")) != str(file_entry["size"]):
+                raise ValueError(f"Artifact size mismatch: {key}")
+            return
         r2_module.verify_remote_artifact(
             f"{base}/{bucket}/{r2_module.encode_key_path(key)}",
             creds, now, file_entry["size"], file_entry["sha512"],

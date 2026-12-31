@@ -1,0 +1,23 @@
+{
+  "title": "Core",
+  "pages": [
+    "../tools",
+    "../document-extraction",
+    "../tool-search",
+    "../skills",
+    "../lsp",
+    "../curator",
+    "../memory",
+    "../memory-providers",
+    "../honcho",
+    "../context-files",
+    "../context-references",
+    "../mixture-of-agents",
+    "../personality",
+    "../skins",
+    "../language-packs",
+    "../plugins",
+    "../built-in-plugins",
+    "../plugin-catalog"
+  ]
+}

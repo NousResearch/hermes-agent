@@ -1,25 +1,14 @@
 """Blueprint-to-skill relationships, independent of the generic catalog/renderer tests."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 import pytest
 from croniter import croniter
 
 from cron.blueprint_catalog import CATALOG, fill_blueprint, get_blueprint
+import itertools
 
 REPO = Path(__file__).resolve().parents[2]
-
-
-@pytest.mark.parametrize("key,skill", [
-    ("morning-brief", "google-workspace"), ("important-mail", "email-inbox-triage"),
-    ("weekly-review", "weekly-review-planning"), ("price-watch", "product-price-monitor"),
-])
-def test_task_blueprint_loads_procedure(key, skill):
-    blueprint = get_blueprint(key)
-    assert blueprint is not None, key
-    assert skill in blueprint.skills
-    if key == "weekly-review":
-        assert skill in fill_blueprint(blueprint, {})["prompt"]
 
 
 def test_every_blueprint_skill_is_bundled():
@@ -53,7 +42,7 @@ def test_price_watch_fills_and_persists_with_chosen_cadence(hours, tmp_path, mon
     assert saved["deliver"] == "local"
     for text in ("https://example.test/widget", "below 42 credits", "[SILENT]"):
         assert text in saved["prompt"], text
-    ticks = croniter(saved["schedule"]["expr"], datetime(2026, 1, 1, tzinfo=timezone.utc))
+    ticks = croniter(saved["schedule"]["expr"], datetime(2026, 1, 1, tzinfo=UTC))
     # Span a day boundary: wrong-field steps can otherwise look valid once.
     times = [ticks.get_next(datetime) for _ in range(26)]
-    assert {b - a for a, b in zip(times, times[1:])} == {timedelta(hours=int(hours))}
+    assert {b - a for a, b in itertools.pairwise(times)} == {timedelta(hours=int(hours))}

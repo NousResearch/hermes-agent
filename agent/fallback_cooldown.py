@@ -11,6 +11,22 @@ logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit})
 
+
+class NoEligibleFallback(RuntimeError):
+    """The primary is blocked and no configured fallback can start this turn."""
+
+
+def confirm_primary_recovery(agent) -> None:
+    """A newly bound primary is only eligible; a usable reply proves it recovered."""
+    previous = getattr(agent, "_pending_primary_recovery", None)
+    if not isinstance(previous, tuple) or not _on_primary_route(agent):
+        return
+    agent._pending_primary_recovery = None
+    agent._rate_limit_backoff_count = 0
+    from agent.fallback_notice import announce_primary_restored
+    announce_primary_restored(agent, *previous)
+
+
 # Fallback chain exhausted on a non-rate-limit failure (#24996): arm a short
 # cooldown so the NEXT turn's restore_primary_runtime stays gated instead of
 # resetting _fallback_index=0 and re-marshaling the whole context across every
@@ -24,9 +40,16 @@ def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     short cooldown so next turn's restore_primary_runtime stays gated instead of replaying the whole
     context across every provider again."""
     if agent._fallback_chain and reason not in _RATE_LIMIT_FAILOVER_REASONS:
-        agent._rate_limited_until = max(
-            getattr(agent, "_rate_limited_until", 0) or 0, hermes_time.deadline_clock() + _FALLBACK_EXHAUSTED_COOLDOWN_S)
+        deadline = hermes_time.deadline_clock() + _FALLBACK_EXHAUSTED_COOLDOWN_S
+        agent._fallback_exhausted_until = max(getattr(agent, "_fallback_exhausted_until", 0) or 0, deadline)
+        agent._rate_limited_until = max(getattr(agent, "_rate_limited_until", 0) or 0, deadline)
     return False
+
+
+def is_fallback_exhausted_cooldown_active(agent, now: float | None = None) -> bool:
+    """True while the short post-exhaustion replay guard (#24996) has not elapsed."""
+    current = hermes_time.deadline_clock() if now is None else now
+    return (getattr(agent, "_fallback_exhausted_until", 0) or 0) > current
 
 
 def _provider_reset_delay(reset_at) -> float | None:

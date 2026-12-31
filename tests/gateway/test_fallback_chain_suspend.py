@@ -73,11 +73,16 @@ def test_fallback_config_refresh_respects_cooldown_until_its_real_deadline(monke
 
         clock_value[0] += 30
         _refresh_chain(agent, config_path, monkeypatch)
-        assert agent._fallback_chain == live
-        assert agent._fallback_model == live[0]
+        # Config refresh adopts the edited chain immediately (without clobbering activation state),
+        # while primary restoration remains gated by the suspend-inclusive deadline clock.
+        assert agent._fallback_chain == edited
+        assert agent._fallback_model == edited[0]
+        assert agent._fallback_activated is True
         assert agent._fallback_index == 1
-        assert agent._unavailable_fallback_keys == {unavailable}
+        assert agent._unavailable_fallback_keys == set()
+        assert agent.model == live[0]["model"]
         assert agent._restore_primary_runtime() is False
+        assert agent.model == edited[0]["model"]
 
         clock_value[0] += 8 * 3600 - 30  # an eight-hour suspend
         assert clock_value[0] >= deadline
@@ -85,10 +90,7 @@ def test_fallback_config_refresh_respects_cooldown_until_its_real_deadline(monke
         assert agent._fallback_chain == edited
         assert agent._fallback_model == edited[0]
         assert agent._unavailable_fallback_keys == set()
-        # Refresh owns the configuration, while restoration owns the active runtime.
         assert agent._fallback_activated is True
-        assert agent._fallback_index == 1
-        assert agent.model == live[0]["model"]
         assert agent._restore_primary_runtime() is True
         assert agent.model == agent._primary_runtime["model"]
         assert agent._fallback_activated is False

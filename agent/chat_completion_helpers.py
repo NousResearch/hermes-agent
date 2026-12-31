@@ -1856,24 +1856,36 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
     )
 
 
-def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
+def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str, *, strict: bool = False,
+                             base_url: str = "") -> bool:
     """True when every credential the candidate would use sits in an exhaustion cooldown longer
     than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
-    turn the same way the primary just did (#89401). A short throttle still gets its chance."""
+    turn the same way the primary just did (#89401). A short throttle still gets its chance.
+    With ``strict=True`` (turn-start reconsideration), any unavailable pool disqualifies the
+    candidate so an active route is not promoted into a cooled-down pool."""
     pool = getattr(agent, "_credential_pool", None)
-    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
+    if strict or pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
         try:
-            from agent.credential_pool import load_pool
-            pool = load_pool(fb_provider)
+            if strict:
+                from agent.custom_entry_pool import load_route_pool
+                from hermes_cli.model_normalize import normalize_model_for_provider
+                pool = load_route_pool(fb_provider, base_url or None)
+                fb_model = normalize_model_for_provider(fb_model, fb_provider)
+            else:
+                from agent.credential_pool import load_pool
+                pool = load_pool(fb_provider)
         except Exception:
             return False
     if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
         return False
+    if strict:
+        return True
     until = pool.next_available_at(model=fb_model)
     return until is None or until - time.time() > 600
 
 
-def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider: str, fb_model: str, unavailable: set) -> bool:
+def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider: str, fb_model: str, unavailable: set,
+                                    *, strict_cooldown: bool = False) -> bool:
     """True when the entry is already unavailable, malformed, locally unusable, or resolves
     to the backend that just failed (falling back to it would loop the failure)."""
     if fb_key in unavailable:
@@ -1882,10 +1894,13 @@ def _should_skip_fallback_candidate(agent, fb: dict, fb_key: tuple, fb_provider:
     if not fb_provider or not fb_model:
         return True
     from agent.fallback_cooldown import _is_entitlement_rejected
+    from hermes_cli.chat_catalog import is_known_non_chat_model
+    if strict_cooldown and is_known_non_chat_model(fb_model):
+        return True
     if _is_entitlement_rejected(agent, fb_provider, fb_model):
         logger.info("Fallback skip: %s/%s was rejected as unentitled for this account", fb_provider, fb_model)
         return True
-    if _candidate_pool_exhausted(agent, fb_provider, fb_model):
+    if _candidate_pool_exhausted(agent, fb_provider, fb_model, strict=strict_cooldown, base_url=fb_key[2]):
         logger.warning("Fallback skip: %s/%s credential pool is exhausted (every entry in cooldown)", fb_provider, fb_model)
         return True
     local_skip_reason = _fallback_entry_unavailable_without_network(agent, fb)
@@ -1973,7 +1988,8 @@ def _rescope_fallback_extra_body(agent, old_model: str, old_provider: str, old_b
         logger.debug("Failed to resolve extra_body for fallback %s; keeping current: %s", agent.model, _eb_err)
 
 
-def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None) -> bool:
+def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=None, *,
+                          turn_start_before: int | None = None) -> bool:
     """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
     model slug and provider in place so the retry loop continues on the new backend; client
     construction goes through resolve_provider_client (no duplicated provider→key mappings)."""
@@ -1981,12 +1997,14 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
     from agent.fallback_notice import announce_fallback_switch, fallback_trigger_text
-    if switch_deferred_by_reset(agent, reason, reset_at):
-        return False
-    cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)
-    while True:
-        if agent._fallback_index >= len(agent._fallback_chain):
-            return _fallback_chain_exhausted(agent, reason)
+    at_turn_start = turn_start_before is not None
+    limit = len(agent._fallback_chain) if turn_start_before is None else turn_start_before
+    cooldown_seconds = None
+    if not at_turn_start:
+        if switch_deferred_by_reset(agent, reason, reset_at):
+            return False
+        cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)
+    while agent._fallback_index < limit:
         fb = agent._fallback_chain[agent._fallback_index]
         agent._fallback_index += 1
         fb_key = _fallback_entry_key(fb)
@@ -1995,7 +2013,8 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         unavailable = agent._unavailable_fallback_keys
         fb_provider = (fb.get("provider") or "").strip().lower()
         fb_model = (fb.get("model") or "").strip()
-        if _should_skip_fallback_candidate(agent, fb, fb_key, fb_provider, fb_model, unavailable):
+        if _should_skip_fallback_candidate(agent, fb, fb_key, fb_provider, fb_model, unavailable,
+                                           strict_cooldown=at_turn_start):
             continue
 
         try:
@@ -2009,20 +2028,30 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             fb_model = agent.model  # normalized by the binder
             rewrite_prompt_model_identity(agent, fb_model, fb_provider)
 
-            notice = (
-                f"⚠️ Model fallback: {old_model} via {old_provider} could not respond "
-                f"({fallback_trigger_text(agent, reason)}); using {fb_model} via {fb_provider}.")
-            if cooldown_seconds is not None:
-                remaining = max(0, math.ceil(agent._rate_limited_until - hermes_time.deadline_clock()))
-                notice += f" Primary retry eligible in ~{remaining} s; recovery is not guaranteed."
-            announce_fallback_switch(agent, notice)
             # ``_fallback_activated`` is also reused by `/model --once` restoration; separate
             # provenance so the restore path only emits a recovery notice after a real fallback.
             agent._provider_fallback_active = True
             agent._provider_fallback_route = (str(fb_model), str(fb_provider))
-            _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
-            from hermes_cli.observability.shared_metrics_events import record_fallback
-            record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)
+            agent._active_fallback_entry = dict(fb)
+            agent._pending_primary_recovery = None
+            agent._fallback_exhausted_until = 0
+            if at_turn_start:
+                notice = (
+                    f"⚠️ Model fallback: primary remains unavailable; "
+                    f"switching from {old_model} via {old_provider} to {fb_model} via {fb_provider}.")
+                announce_fallback_switch(agent, notice)
+                logger.info("Fallback switched at turn start: %s (%s) → %s (%s)", old_model, old_provider, fb_model, fb_provider)
+            else:
+                notice = (
+                    f"⚠️ Model fallback: {old_model} via {old_provider} could not respond "
+                    f"({fallback_trigger_text(agent, reason)}); using {fb_model} via {fb_provider}.")
+                if cooldown_seconds is not None:
+                    remaining = max(0, math.ceil(agent._rate_limited_until - hermes_time.deadline_clock()))
+                    notice += f" Primary retry eligible in ~{remaining} s; recovery is not guaranteed."
+                announce_fallback_switch(agent, notice)
+                _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
+                from hermes_cli.observability.shared_metrics_events import record_fallback
+                record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)
             # The stale-call streak measured the OLD provider; carrying it over would
             # short-circuit the fresh fallback before its first stream attempt.
             _reset_stale_streak(agent)
@@ -2035,6 +2064,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
                 unavailable.add(fb_key)
             logger.error("Failed to activate fallback %s: %s", fb_model, e)
             continue  # try next in chain
+    return False if at_turn_start else _fallback_chain_exhausted(agent, reason)
 
 
 _EMPTY_SUMMARY_RESPONSE = "I reached the iteration limit and couldn't generate a summary."

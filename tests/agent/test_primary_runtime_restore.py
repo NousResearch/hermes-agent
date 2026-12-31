@@ -10,6 +10,7 @@ Verifies that:
 """
 
 import time
+from types import SimpleNamespace
 from hermes_time import deadline_clock
 import pytest
 from unittest.mock import MagicMock, patch
@@ -116,6 +117,76 @@ def _mock_resolve(base_url="https://openrouter.ai/api/v1", api_key="fallback-key
 # =============================================================================
 
 class TestRestorePrimaryRuntime:
+    def test_prefers_reopened_fallback_while_primary_is_still_limited(self, monkeypatch):
+        now = 1000.0
+        monkeypatch.setattr("hermes_time.deadline_clock", lambda: now)
+        monkeypatch.setattr("agent.chat_completion_helpers.time.time", lambda: now)
+
+        earlier = {"provider": "openrouter", "model": "earlier"}
+        later = {"provider": "deepseek", "model": "later"}
+        pools = {"openrouter": SimpleNamespace(
+            provider="openrouter",
+            has_credentials=lambda: True, has_available=lambda **_: now >= 1010,
+            next_available_at=lambda **_: 1010,
+        )}
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda provider: pools.get(provider))
+        agent = _make_agent(fallback_model=[earlier, later])
+        agent._fallback_index = 1  # start on C after B was unavailable
+        emitted = []
+        agent._emit_status_kind = lambda kind, text, **kw: emitted.append(str(text))
+        monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *a, **kw: 200_000)
+        with patch("agent.auxiliary_client.resolve_provider_client", side_effect=lambda provider, **_: (
+            _mock_resolve(base_url=f"https://{provider}.example/v1"), None,
+        )):
+            assert agent._try_activate_fallback() is True
+            assert agent.model == "later"
+            emitted.clear()
+            agent._rate_limited_until = 1050
+            assert agent._restore_primary_runtime() is False
+            assert agent.model == "later"
+            assert emitted == []
+            now = 1010
+            assert agent._restore_primary_runtime() is False
+            assert agent.model == "earlier"
+            assert agent._fallback_index == 1  # a failed B may still fall forward to C
+            assert agent._rate_limited_until == 1050
+            assert len(emitted) == 1
+            assert "earlier" in emitted[0] and "later" in emitted[0]
+
+    def test_exhaustion_guard_blocks_turn_start_promotion_until_expired(self, monkeypatch):
+        from agent.fallback_cooldown import _FALLBACK_EXHAUSTED_COOLDOWN_S
+
+        now = 1000.0
+        monkeypatch.setattr("hermes_time.deadline_clock", lambda: now)
+        monkeypatch.setattr("agent.chat_completion_helpers.time.time", lambda: now)
+
+        earlier = {"provider": "openrouter", "model": "earlier"}
+        later = {"provider": "deepseek", "model": "later"}
+        agent = _make_agent(fallback_model=[earlier, later])
+        monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *a, **kw: 200_000)
+        with patch("agent.auxiliary_client.resolve_provider_client", side_effect=lambda provider, **_: (
+            _mock_resolve(base_url=f"https://{provider}.example/v1"), None,
+        )):
+            assert agent._try_activate_fallback() is True  # -> earlier
+            assert agent._try_activate_fallback() is True  # -> later
+            # Non-rate-limit exhaustion arms the short 5s replay guard.
+            assert agent._try_activate_fallback() is False
+            assert agent._fallback_index == 2
+            assert agent._fallback_exhausted_until == now + _FALLBACK_EXHAUSTED_COOLDOWN_S
+            # Also keep a longer primary rate-limit cooldown active to prove promotion resumes
+            # once the short guard expires even while the primary remains rate-limited.
+            agent._rate_limited_until = now + 120.0
+
+            # Inside the 5s exhaustion guard: do NOT replay earlier fallbacks or reset index.
+            assert agent._restore_primary_runtime() is False
+            assert agent.model == "later"
+            assert agent._fallback_index == 2
+
+            # Once the 5s guard expires, primary is still rate-limited, so earlier fallback promotes.
+            now += _FALLBACK_EXHAUSTED_COOLDOWN_S
+            assert agent._restore_primary_runtime() is False
+            assert agent.model == "earlier"
+            assert agent._fallback_index == 1
 
     def test_reasoning_replay_verdict_does_not_follow_the_session_to_another_route(self):
         """#61552: a replay kill switch tripped on one route must not disable replay on the next."""
@@ -197,7 +268,11 @@ class TestRestorePrimaryRuntime:
             assert agent._restore_primary_runtime() is False
             assert agent._restore_primary_runtime() is True
 
-        # Exactly one restore notice, emitted only by the successful retry.
+        # Binding alone cannot prove recovery. A successful response confirms it once.
+        assert emitted == []
+        from agent.fallback_cooldown import confirm_primary_recovery
+        confirm_primary_recovery(agent)
+        confirm_primary_recovery(agent)
         assert len(emitted) == 1
         assert "primary-model" in emitted[0]
         assert "anthropic/claude-sonnet-4" in emitted[0]

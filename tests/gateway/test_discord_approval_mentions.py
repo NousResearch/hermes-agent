@@ -1,10 +1,13 @@
 """Discord approval prompts can opt into owner mentions."""
 
+import asyncio
 import os
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from gateway.config import Platform
 from plugins.platforms.discord.adapter import (
     DiscordAdapter,
     _apply_yaml_config,
@@ -36,6 +39,7 @@ def _thread(messages, starter_message=None):
     import discord
 
     class FakeThread(discord.Thread):
+        id = 99
         parent = None
 
         def __init__(self):
@@ -183,6 +187,75 @@ async def test_exec_approval_resolves_the_channel_once(monkeypatch, scope):
 
     assert result.success is True
     assert len(lookups) == 1
+
+
+async def _participant_prompt(monkeypatch, channel, **extra):
+    monkeypatch.setenv("DISCORD_APPROVAL_MENTIONS", "true")
+    monkeypatch.setenv("DISCORD_APPROVAL_MENTIONS_SCOPE", "participants")
+    adapter = object.__new__(DiscordAdapter)
+    adapter._client = _FakeClient(channel)
+    adapter._allowed_user_ids = {"111", "222"}
+    adapter._allowed_role_ids = set()
+    adapter.platform = Platform.DISCORD
+    adapter.config = SimpleNamespace(extra=extra)
+    result = await adapter.send_exec_approval(
+        chat_id="99", command="make check", session_key="session-1", description="dangerous command",
+    )
+    assert result.success, result.error
+    return channel.sent_kwargs["content"].splitlines()[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admin_present, expected", [(False, "<@111> <@222>"), (True, "<@222>")])
+async def test_participants_only_narrow_for_eligible_admins(monkeypatch, admin_present, expected):
+    channel = _thread([_message("111")], starter_message=_message("222") if admin_present else None)
+    assert await _participant_prompt(
+        monkeypatch, channel, require_admin_for_exec_approval=True, allow_admin_from=["222"],
+    ) == expected
+
+
+@pytest.mark.asyncio
+async def test_participants_fetch_uncached_starter(monkeypatch):
+    channel = _thread([])
+    channel.parent = SimpleNamespace(fetch_message=AsyncMock(return_value=_message("222")))
+    assert await _participant_prompt(monkeypatch, channel) == "<@222>"
+    channel.parent.fetch_message.assert_awaited_once_with(channel.id)
+
+
+@pytest.mark.asyncio
+async def test_participants_denied_history_preserves_broadcast(monkeypatch):
+    channel = _thread([], starter_message=_message("111"))
+
+    def denied(*, limit):
+        raise PermissionError
+
+    channel.history = denied
+    assert await _participant_prompt(monkeypatch, channel) == "<@111> <@222>"
+
+
+@pytest.mark.asyncio
+async def test_participants_non_thread_preserves_broadcast(monkeypatch):
+    assert await _participant_prompt(monkeypatch, _FakeChannel()) == "<@111> <@222>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stall", ["history", "starter"])
+async def test_participants_timeout_discards_partial_matches(monkeypatch, stall):
+    monkeypatch.setattr(DiscordAdapter, "_PARTICIPANT_LOOKUP_TIMEOUT", 0.01)
+    channel = _thread([_message("111")])
+
+    async def slow_history(*, limit):
+        yield _message("111")
+        await asyncio.Event().wait()
+
+    async def slow_fetch(message_id):
+        await asyncio.Event().wait()
+
+    if stall == "history":
+        channel.history = slow_history
+    else:
+        channel.parent = SimpleNamespace(fetch_message=slow_fetch)
+    assert await asyncio.wait_for(_participant_prompt(monkeypatch, channel), 1) == "<@111> <@222>"
 
 
 def test_yaml_config_seeds_approval_mentions_scope(monkeypatch):

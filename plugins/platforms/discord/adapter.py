@@ -4939,7 +4939,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return None
         return " ".join(f"<@{uid}>" for uid in user_ids)
 
-    async def _approval_mention_content_scoped(self, channel) -> Optional[str]:
+    _PARTICIPANT_LOOKUP_TIMEOUT = 2.0
+
+    async def _approval_mention_content_scoped(self, channel, *, require_admin, admin_user_ids) -> Optional[str]:
         content = self._approval_mention_content()
         # Per-profile read (env → YAML → default), so a secondary profile that omits the key
         # gets this default rather than the launch profile's bridged value.
@@ -4951,8 +4953,19 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not content or scope != "participants":
             return content
         approver_ids = {str(uid) for uid in self._allowed_user_ids if str(uid).isdigit()}
+        if require_admin:
+            approver_ids.intersection_update(admin_user_ids)
         if not approver_ids or discord is None or not isinstance(channel, discord.Thread):  # ty: ignore[missing-attribute]
             return content
+        # Keep most of the gateway's delivery deadline available for the send.
+        try:
+            async with asyncio.timeout(self._PARTICIPANT_LOOKUP_TIMEOUT):
+                found = await self._thread_approvers(channel, approver_ids)
+        except TimeoutError:
+            return content
+        return " ".join(f"<@{uid}>" for uid in sorted(found)) if found else content
+
+    async def _thread_approvers(self, channel, approver_ids: set[str]) -> set[str]:
         found = set()
         try:
             async for message in channel.history(limit=100):
@@ -4962,6 +4975,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     found.add(uid)
         except Exception:
             logger.warning("[%s] Could not read thread history for approval mentions", self.name, exc_info=True)
+            return set()
         if found != approver_ids:
             starter = getattr(channel, "starter_message", None)
             if starter is None and getattr(channel, "parent", None) is not None:
@@ -4973,7 +4987,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             uid = str(getattr(author, "id", ""))
             if author is not None and not getattr(author, "bot", False) and uid in approver_ids:
                 found.add(uid)
-        return " ".join(f"<@{uid}>" for uid in sorted(found)) if found else content
+        return found
 
     async def _send_prompt(
         self, chat_id: str, metadata: Optional[dict], build, *, fail_log: Optional[str] = None,
@@ -5045,7 +5059,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
         async def _build(channel):
             content = prompt.text
-            mention_content = await self._approval_mention_content_scoped(channel)
+            mention_content = await self._approval_mention_content_scoped(
+                channel, require_admin=require_admin, admin_user_ids=admin_user_ids,
+            )
             if mention_content:
                 content = f"{mention_content}\n{content}"
             embed = discord.Embed(

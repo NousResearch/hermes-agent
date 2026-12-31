@@ -109,6 +109,9 @@ SIGNAL_ALLOWED_USERS=+1234567890,+0987654321    # 逗号分隔的 E.164 号码�
 # 可选
 SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2     # 启用群组（省略则禁用，* 表示全部）
 SIGNAL_HOME_CHANNEL=+1234567890                  # cron 任务的默认投递目标
+SIGNAL_REQUIRE_MENTION=false                     # true = 在群组中只在被 @提及时回复
+SIGNAL_REACTIONS=true                            # false = 不对收到的消息添加 👀/结果反应
+SIGNAL_IGNORE_STORIES=true                       # false = 同时处理 Signal 动态消息
 ```
 
 然后启动 gateway：
@@ -140,6 +143,8 @@ sudo hermes gateway install --system   # 仅 Linux：开机自启系统服务
 | 未设置（默认） | 忽略所有群组消息，机器人仅响应私信。 |
 | 设置群组 ID | 仅监听列出的群组（如 `groupId1,groupId2`）。 |
 | 设置为 `*` | 机器人在其所在的任意群组中均会响应。 |
+
+在允许的群组中，机器人默认回复每条消息。设置 `SIGNAL_REQUIRE_MENTION=true`（或在 `config.yaml` 的 `platforms.signal.extra` 下设置 `require_mention: true`）后，只回复 @提及它的消息。
 
 ---
 
@@ -222,6 +227,7 @@ Signal 单条消息上限为 **8,000 字符**。Hermes 会自动将更长的回�
 | 问题 | 解决方案 |
 |------|----------|
 | 配置时提示 **"Cannot reach signal-cli"** | 确保 signal-cli 守护进程正在运行：`signal-cli --account +YOUR_NUMBER daemon --http 127.0.0.1:8080` |
+| **通过 SSH 回环隧道访问时 HTTP 请求被拒绝** | 本地转发端口、远端回环监听端口和 Hermes 的 Signal HTTP URL（`SIGNAL_HTTP_URL`）使用同一个显式端口，例如 `ssh -L 18080:127.0.0.1:18080 ...`、`daemon --http 127.0.0.1:18080` 和 `SIGNAL_HTTP_URL=http://127.0.0.1:18080`。signal-cli 0.14.4 会校验 HTTP 授权（Host）中的显式端口是否等于守护进程的监听端口。如果该端口在本地已被占用，请在两端同时换用另一个端口，而不要改写 Host 头或放宽监听地址。 |
 | **消息未收到** | 检查 `SIGNAL_ALLOWED_USERS` 是否包含发送方号码（E.164 格式，带 `+` 前缀） |
 | **"signal-cli not found on PATH"** | 安装 signal-cli 并确保其在 PATH 中，或使用 Docker |
 | **连接持续断开** | 检查 signal-cli 日志中的错误信息，确保已安装 Java 17+。 |
@@ -255,3 +261,6 @@ Signal 单条消息上限为 **8,000 字符**。Hermes 会自动将更长的回�
 | `SIGNAL_GROUP_ALLOWED_USERS` | 否 | — | 要监听的群组 ID，或 `*` 表示全部（省略则禁用群组） |
 | `SIGNAL_ALLOW_ALL_USERS` | 否 | `false` | 允许任意用户交互（跳过白名单） |
 | `SIGNAL_HOME_CHANNEL` | 否 | — | cron 任务的默认投递目标 |
+| `SIGNAL_REQUIRE_MENTION` | 否 | `false` | 在群组中只回复 @提及机器人的消息 |
+| `SIGNAL_REACTIONS` | 否 | `true` | 处理时添加 👀 反应、完成后添加结果反应；设为 `false` 关闭 |
+| `SIGNAL_IGNORE_STORIES` | 否 | `true` | 跳过 Signal 动态（story）消息 |

@@ -9,6 +9,7 @@ import type { LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelDownloadActions, LocalModelDownloadProgress } from './local-model-download-progress'
 import { type LocalModelsActionScope, setServerRunning, useLocalModelsActionScope } from './local-models-actions'
+import { useInstallDetail } from './local-models-owner'
 import { LocalModelsSectionFrame } from './local-models-section'
 import { ListRow, Pill } from './primitives'
 
@@ -25,26 +26,60 @@ function updateDescription(copy: LocalModelsActionScope['copy'], status: LocalMo
     : copy.updateDetail(status.configured_tag, status.tag)
 }
 
+interface ServerRowProps {
+  scope: LocalModelsActionScope
+  status: LocalModelsStatus
+}
+
+function ServerRow({ scope, status }: ServerRowProps): ReactElement {
+  const { copy } = scope
+  const [serverBusy, setServerBusy] = useState<boolean>(false)
+  const Icon = status.server_running ? StopFilled : Zap
+
+  async function handleServer(): Promise<void> {
+    setServerBusy(true)
+
+    try {
+      await setServerRunning(scope, status.server_running ? 'stop' : 'start')
+    } finally {
+      setServerBusy(false)
+    }
+  }
+
+  return (
+    <ListRow
+      action={
+        <Button
+          className={cn(serverBusy && '[&_svg]:animate-spin')}
+          disabled={serverBusy}
+          onClick={() => void handleServer()}
+          size="sm"
+          variant="outline"
+        >
+          {serverBusy ? <Loader2 /> : <Icon />}
+          {status.server_running ? copy.stopServer : copy.startServer}
+        </Button>
+      }
+      description={
+        status.server_running
+          ? copy.runtimeRunningDetail
+          : copy.runtimeInstalledDetail(status.tag, status.runtime_backend ?? 'cpu')
+      }
+      title={status.runtime_installed ? copy.runtimeInstalled : copy.serverRunning}
+    />
+  )
+}
+
 export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalModelsRuntimeSectionProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { client, copy, owner } = scope
+  const installDetail = useInstallDetail(owner.connectionId)
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
-  const [serverBusy, setServerBusy] = useState<boolean>(false)
   const rJob: LocalRuntimeJob | null = runningRuntimeInstall(jobs)
 
   // Up to date = the authority (status) says the configured tag is what's
   // serving. Shown whenever true — not only right after an update.
   const updateApplied = status.runtime_installed && !status.update_available && status.tag === status.configured_tag
-
-  async function handleServer(action: 'start' | 'stop'): Promise<void> {
-    setServerBusy(true)
-
-    try {
-      await setServerRunning(scope, action)
-    } finally {
-      setServerBusy(false)
-    }
-  }
 
   return (
     <LocalModelsSectionFrame
@@ -59,41 +94,10 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
       meta={status.tag}
       title={copy.runtimeTitle}
     >
-      {status.runtime_installed ? (
-        <ListRow
-          action={
-            status.server_running ? (
-              <Button
-                className={cn(serverBusy && '[&_svg]:animate-spin')}
-                disabled={serverBusy}
-                onClick={() => void handleServer('stop')}
-                size="sm"
-                variant="outline"
-              >
-                {serverBusy ? <Loader2 /> : <StopFilled />}
-                {copy.stopServer}
-              </Button>
-            ) : (
-              <Button
-                className={cn(serverBusy && '[&_svg]:animate-spin')}
-                disabled={serverBusy}
-                onClick={() => void handleServer('start')}
-                size="sm"
-                variant="outline"
-              >
-                {serverBusy ? <Loader2 /> : <Zap />}
-                {copy.startServer}
-              </Button>
-            )
-          }
-          description={
-            status.server_running
-              ? copy.runtimeRunningDetail
-              : copy.runtimeInstalledDetail(status.tag, status.runtime_backend ?? 'cpu')
-          }
-          title={copy.runtimeInstalled}
-        />
-      ) : rJob ? (
+      {/* The shared server can be running on another profile's engine. */}
+      {(status.runtime_installed || status.server_running) && <ServerRow scope={scope} status={status} />}
+
+      {!status.runtime_installed && rJob && (
         <ListRow
           action={<LocalModelDownloadActions job={rJob} owner={owner} />}
           below={<LocalModelDownloadProgress job={rJob} />}
@@ -109,7 +113,9 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
             </span>
           }
         />
-      ) : (
+      )}
+
+      {!status.runtime_installed && !rJob && (
         <ListRow
           action={
             <Button disabled={installStarting} onClick={() => void startLocalRuntimeInstall(owner, client)} size="sm">
@@ -117,7 +123,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
               {copy.installAction}
             </Button>
           }
-          description={copy.installDetail}
+          description={installDetail}
           title={copy.installTitle}
         />
       )}

@@ -5,7 +5,7 @@ import pytest
 from acp.schema import ToolCallProgress, ToolCallStart
 
 from acp_adapter.gateway_server import GatewayACPAgent
-from acp_adapter.server import _history_replay_updates
+from acp_adapter.history import _history_replay_updates
 
 
 def agent():
@@ -48,6 +48,21 @@ async def test_live_tool_events_project_exactly_like_replay():
     assert updates[1].status == 'completed'
 
 
+def test_replay_gives_each_stored_message_its_own_message_id():
+    """Adjacent stored rows of one role must not share (or lack) a messageId, or the editor merges
+    them into one bubble on reload; thought and text of one assistant row share theirs (live parity)."""
+    history = [
+        {'role': 'user', 'content': 'Rename the config loader'},  # interrupted turn: no reply stored
+        {'role': 'user', 'content': 'Actually, only rename the tests'},
+        {'role': 'assistant', 'content': 'Renamed the tests.', 'reasoning_content': 'Only tests need renaming.'},
+        {'role': 'assistant', 'content': 'Anything else?'},
+    ]
+    ids = [u.message_id for u in _history_replay_updates(history)]
+    assert len(ids) == 5 and all(ids)
+    user_a, user_b, thought, text, follow_up = ids
+    assert user_a != user_b and thought == text and len({user_a, user_b, text, follow_up}) == 4
+
+
 def test_gateway_publishes_tool_arguments_and_result_for_live_viewers():
     from gateway.run_turn_runner import TurnRunner
     published = []
@@ -77,3 +92,20 @@ def test_gateway_publishes_tool_arguments_and_result_for_live_viewers():
     assert start[1]['tool_id'] == 'call_1' and start[1]['name'] == 'read_file'
     assert complete[0] == 'tool.complete'
     assert complete[1]['args'] == ARGS and complete[1]['result'] == RESULT
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_file_opens_at_its_first_changed_line(tmp_path):
+    """``write_file`` returns no diff: the line comes from the rendered one the gateway sends beside the result."""
+    from agent.display import LocalEditSnapshot, render_edit_diff_with_delta
+    target, result = tmp_path / 'f.txt', '{"bytes_written": 9, "resolved_path": "/repo/f.txt"}'
+    target.write_text('x\n' * 79 + 'NEW\n', encoding='utf-8')
+    rendered = []
+    render_edit_diff_with_delta('write_file', result, print_fn=rendered.append, snapshot=LocalEditSnapshot(
+        paths=[target], before={str(target): 'x\n' * 79 + 'old\n'}))
+    editor = agent()
+    await editor._project({'session_id': 's', 'type': 'tool.complete', 'admission_id': 'a', 'payload': {
+        'tool_call_id': 'call_1', 'tool_name': 'write_file', 'is_error': False, 'result': result,
+        'inline_diff': '\n'.join(rendered)}})
+    [location] = editor._conn.session_update.await_args.kwargs['update'].locations
+    assert (location.path, location.line) == ('/repo/f.txt', 80)

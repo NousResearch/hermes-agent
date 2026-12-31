@@ -8,7 +8,10 @@ build helper assembles a server when the SDK is present.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+
+import pytest
 
 from agent.transports.hermes_tools_mcp_server import (
     _signature_from_schema,
@@ -196,3 +199,49 @@ class TestMain:
         monkeypatch.setattr(m, "_build_server", lambda: CrashingServer())
         rc = m.main([])
         assert rc == 1
+
+
+@pytest.mark.parametrize("disabled", ["[web]", "web"])  # a YAML list, and the scalar string `hermes config set` may store
+def test_disabled_toolsets_are_neither_listed_nor_callable(disabled, tmp_path, monkeypatch):
+    """#165766: agent.disabled_toolsets applies to the hermes-tools server's tools/list and tools/call."""
+    import tools.calls
+    from tools.registry import invalidate_check_fn_cache
+    from agent.transports.hermes_tools_mcp_server import _build_server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(f"web:\n  backend: tavily\nagent:\n  disabled_toolsets: {disabled}\n")
+    invalidate_check_fn_cache()
+    dispatched = []
+    monkeypatch.setattr(tools.calls, "handle_function_call", lambda name, args: dispatched.append(name) or "{}")
+
+    server = _build_server()
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    assert "skills_list" in names
+    assert not {"web_search", "web_extract"} & names
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("web_search", {"query": "release notes"}))
+    assert dispatched == []
+
+
+@pytest.mark.parametrize("disabled", ["[kanban, web]", "[all]"])
+@pytest.mark.parametrize("child", [False, True])
+def test_only_a_cards_worker_keeps_the_kanban_tools_its_profile_disables(disabled, child, tmp_path, monkeypatch):
+    """A card's worker on the Codex runtime reports its result through this server; its subagents do not."""
+    from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+    from tools.registry import invalidate_check_fn_cache
+    from agent.transports.hermes_tools_mcp_server import _build_server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_card")
+    monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1" if child else "")
+    (tmp_path / "config.yaml").write_text(
+        f"web:\n  backend: tavily\nagent:\n  disabled_toolsets: {disabled}\n"
+        "tools:\n  tool_search:\n    defer: [kanban_complete]\n")  # Codex has no tool_search to find it with
+    invalidate_check_fn_cache()
+
+    names = {t.name for t in asyncio.run(_build_server().list_tools())}
+    assert ({"kanban_complete", "kanban_block", "kanban_heartbeat"} <= names) is not child
+    assert not {"web_search", "web_extract"} & names
+    assert ("skills_list" in names) is (disabled != "[all]")
+    if child:
+        assert not any(name.startswith("kanban_") for name in names)

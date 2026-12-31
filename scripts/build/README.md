@@ -132,7 +132,9 @@ manifest of every package in the virtual store.
 A missing or mismatched receipt runs `pnpm install` again. A failed install leaves
 the previous trees and their receipt, which is reused only for the inputs it names;
 the receipt is written only when pnpm's installed-tree lock holds this lockfile's
-entries. Omit `--reuse` to always run the install.
+entries. Omit `--reuse` to always run the install. `--reuse --reinstall`
+(`hermes desktop --force-build`) installs even over a matching receipt, which
+checks only package manifests, and writes a fresh one.
 Source launchers add `--no-install` when PM's lazy-install policy is disabled.
 That mode still reuses a matching completed receipt, but rejects stale or missing
 dependencies before mutating the tree. Explicit build/update operations may install.
@@ -253,9 +255,9 @@ source checkout as the output root. Builders without a runtime environment
 prepare one with `scripts/build/icon_environment.py`.
 
 The desktop native tree contains prepared packages, including `node-pty` with
-its compiled binding. `get-windows` is optional: when staging degraded it away
-the app ships without window enumeration, but a staged copy on macOS must include
-its `main` helper. The provider owns
+its compiled binding. `get-windows` is optional only on Windows: when staging
+degraded it away the app ships without window enumeration. On macOS and Linux a
+missing package fails the build, and a macOS tree must include its `main` helper. The provider owns
 the architecture and Electron ABI match. `--platform` defaults to the running
 Node platform and controls native-file checks. It does not cross-compile a
 binding. `--typecheck` enables the desktop renderer TypeScript check and defaults

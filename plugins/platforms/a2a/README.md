@@ -59,16 +59,35 @@ via `tasks/get`.
   widen unless you configure a token *and* set `A2A_HOST`.
   Without a token it also refuses browser-originated POSTs (`Origin`,
   cross-site `Sec-Fetch-Site`, a missing or non-JSON `Content-Type`).
+- **No token ⇒ your OS user only, on Linux.** On Linux the server accepts
+  only connections owned by the OS user running the gateway (or root). macOS
+  and Windows have no unprivileged way to see who owns a local connection, so
+  there every local account can send tasks and the server logs a warning at
+  startup: on a machine other people log into, configure a token.
+- **The gateway allowlists do not apply.** `A2A_ALLOWED_USERS`,
+  `GATEWAY_ALLOWED_USERS` and pairing are not consulted for A2A callers.
+  Access is decided by the token settings and, once a token is set,
+  `A2A_TRUSTED_PEERS` (which `A2A_ALLOW_ALL_USERS=true` overrides).
+  `A2A_ALLOWED_USERS` authorizes nobody. To let a plugin start turns in an
+  A2A conversation, list the caller (the name of its per-peer token, otherwise
+  `ip:<address>`) in `platforms.a2a.extra.allow_from`, or in
+  `GATEWAY_ALLOWED_USERS` if you use that list.
 - **No token ⇒ loopback `Host` only.** Every route refuses a `Host` that is
   not a loopback name (`localhost`, `127.x.x.x`, `[::1]`) or the
   `A2A_PUBLIC_URL` host, so a DNS-rebound page cannot reach it. Only set
   `A2A_PUBLIC_URL` to a name you control.
 - **Per-peer tokens**: `A2A_PEER_TOKENS="alice:tok1,bob:tok2"` gives each
   remote agent its own credential; that authenticated name (never anything
-  in the request body) drives rate limiting, trust, and audit.
+  in the request body) drives rate limiting, trust, and audit, and owns its
+  tasks and contexts: other peers cannot read, list, cancel, subscribe to or
+  continue them. Shared-token and localhost callers share one pool.
+  Conversations logged before this ownership existed, or while no named
+  peers were configured, have no owner: once named tokens are configured,
+  the first caller to send to one claims it, a shared-token caller included.
 - Inbound text — including `/`-prefixed text — is run through
   prompt-injection filters and framed as untrusted peer input; remote peers
-  cannot invoke operator slash commands.
+  cannot invoke operator slash commands, and `@` context references in their
+  text stay literal (nothing from this host is attached for them).
 - Outbound text is scrubbed of credential-shaped strings.
 - **Peer Agent Card signatures** (A2A v1.0 §8.4). A peer's card — its endpoints
   and skills — is attacker-controlled until its signature is checked against a

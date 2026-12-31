@@ -17,14 +17,16 @@ import traceback
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set, waiver
+from scripts.releases import failure_report, lanes as lane_set, waiver, workflow_jobs
 from scripts.releases.progress import error as log_error, group, log, logged_run, notice, warning
 from scripts.releases.versioning import (
     marker_ref, outstanding_attempts, parse_attempt_ref, parse_marker_ref,
     tag_record, version_from_tag,
 )
 
-MAX_ATTEMPTS = 3
+# One automatic rerun, and only for an infrastructure red (failure_report.infra): a red test
+# leg is auto-waived in its own run, and a whole-job rerun of a real failure costs 15-100 min.
+MAX_ATTEMPTS = 2
 CLAIM_GRACE = timedelta(hours=1)
 
 
@@ -34,11 +36,16 @@ def _key(version: str) -> tuple[int, int, int]:
 
 
 def plan(claims: list[dict], *, head: str | None,
-         requested_version: str | None = None, unfinished: dict | None = None) -> list[dict]:
+         requested_version: str | None = None, unfinished: dict | None = None,
+         accept_waived: bool = False, accept_pending: bool = False) -> list[dict]:
     """Return each eligible draft flip immediately followed by its head advance.
 
     ``unfinished`` is the step that finishes the desktop head whose advance stopped after the head
-    moved (_unfinished_desktop_head); it runs before anything newer.
+    moved (_unfinished_desktop_head); it runs before anything newer. A green claim with
+    auto-waived test legs publishes only when it is the requested version and the request
+    accepted them (``release.py publish --accept-waived``): never by autopublish, never to
+    flush a later green claim past it. A claim publishable while its tests still run
+    (``pending``) needs ``accept_pending`` (``--accept-pending``) the same way.
     """
     ordered = sorted(claims, key=lambda claim: _key(claim["version"]))
     head_key = _key(head) if head is not None else None
@@ -73,6 +80,13 @@ def plan(claims: list[dict], *, head: str | None,
             break
         if state != "green":
             raise ValueError(f"unknown claim state {state!r}")
+        auto, pending = claim.get("auto_waived") or [], claim.get("pending") or []
+        accepted = version == requested_version and (accept_pending or (accept_waived and not pending))
+        if (auto or pending) and not accepted:
+            flag = "--accept-pending" if pending else "--accept-waived"
+            log(f"  plan {version}: green with {len(auto)} failed and {len(pending)} still-running test "
+                f"job(s) — held until `release.py publish --version {version} {flag}`; stop")
+            break
 
         has_later_green_claim = False
         for later in ordered[index + 1:]:
@@ -134,38 +148,59 @@ def _workflow_runs(repository: str, run=output) -> list[dict]:
     return rows
 
 
+def newest_run(runs: list[dict]) -> dict:
+    """The run row that decides a claim: the newest attempt of its newest run.
+
+    A claim may own several runs: ``release.py retry`` dispatches a NEW run of the same claim
+    (scripts/releases/resume.py). The state, the infra rerun, the auto-waivers and the failure
+    report are all read from this one row, so an older red run never outvotes its retry.
+    """
+    if any(not isinstance(row.get("id"), int) or isinstance(row.get("id"), bool) for row in runs):
+        raise ValueError("Stable workflow run id is invalid")
+    if not runs:
+        raise ValueError("A claim with no workflow run has no newest run")
+    return max(runs, key=lambda row: (row["id"], row.get("run_attempt") or 0))
+
+
 def classify_runs(runs: list[dict], *, claimed_at: datetime | None = None,
                   now: datetime | None = None, has_draft: bool = False,
-                  jobs: dict[str, str | None] | None = None, waivers: list[dict] = ()) -> tuple[str, dict | None]:
-    """Keep failed claims live until two failed-job retries are exhausted.
+                  jobs: dict[str, str | None] | None = None, waivers: list[dict] = (),
+                  infra: bool = False, publishable: bool = False) -> tuple[str, dict | None]:
+    """Keep a failed claim live for one failed-job rerun, and only for an ``infra`` red.
 
     Success with a draft on the attempt ref is green: the final tag moves to
     publish. A missing draft after success is an error, because the tool is
     the only thing that deletes drafts; abandonment is the marker ref. A
     finished red run whose latest-attempt ``jobs`` are red only where this
     run's ``waivers`` name them, with the final gate green, is green too
-    (waiver.waived_green): a waived job that fails its rerun leaves the run red.
+    (waiver.waived_green): an auto-waived test leg leaves the run red. Any other red run
+    is burned unless ``infra`` (every blocking red never reached its own work, or its log
+    blames the network) and it has its one rerun left. A run still in progress is
+    ``running``, unless ``publishable`` (its publishable gate passed): then it is green
+    with pending tests.
     """
     if not runs:
         if claimed_at is None:
             raise ValueError("A claim without a workflow needs its immutable claim time")
         now = now or datetime.now(UTC)
         return ("running", None) if now < claimed_at + CLAIM_GRACE else ("burned", None)
-    run_ids = {row.get("id") for row in runs}
-    if len(run_ids) != 1 or None in run_ids:
-        raise ValueError("Stable claim owns multiple workflow runs")
-    latest = max(runs, key=lambda row: row.get("run_attempt", 0))
+    latest = newest_run(runs)
     attempt = latest.get("run_attempt")
     if not isinstance(attempt, int) or attempt < 1:
         raise ValueError("Stable workflow run attempt is invalid")
     if latest.get("status") != "completed":
+        # Still testing, but every job whose output ships passed (_run_verdict lists what is pending).
+        if publishable:
+            if not has_draft:
+                raise ValueError("Stable workflow is publishable without a draft release")
+            return "green", None
         return "running", None
     if latest.get("conclusion") == "success" or (
             jobs is not None and waiver.waived_green(jobs, list(waivers), latest["id"])):
         if not has_draft:
             raise ValueError("Stable workflow succeeded without a draft release")
         return "green", None
-    if attempt >= MAX_ATTEMPTS:
+    if attempt >= MAX_ATTEMPTS or not infra:
         return "burned", None
     return "running", {"run_id": latest["id"], "attempt": attempt}
 
@@ -260,16 +295,92 @@ def _waivers(refs: dict[str, dict[str, str]], claim_tag: str, commit: str, run=o
     return records
 
 
-def _waived_run_jobs(repository: str, latest: dict | None, waivers: list[dict], run=output) -> dict | None:
-    """The latest attempt's jobs of a finished red run a waiver names, else None (nothing read)."""
-    if (latest is None or latest.get("status") != "completed" or latest.get("conclusion") == "success"
-            or not any(entry["runId"] == latest.get("id") for entry in waivers)):
+def _red_run_rows(repository: str, latest: dict | None, run=output) -> list[dict] | None:
+    """The latest attempt's jobs of a finished red run, else None (nothing read)."""
+    if latest is None or latest.get("status") != "completed" or latest.get("conclusion") == "success":
         return None
-    return waiver.latest_jobs(repository, latest["id"], run)
+    return waiver.latest_rows(repository, latest["id"], run)
 
 
-def discover(repository: str, run=output) -> list[dict]:
-    """Derive every stable claim state from remote refs and GitHub objects."""
+def infra_red(rows: list[dict], read_log) -> bool:
+    """Whether every red that blocks the run is an infrastructure failure (failure_report.infra).
+
+    The blocking reds are the red jobs that are not summary gates, auto-waived test legs or
+    their aggregators; when only aggregators are red, they are their own cause. ``read_log``
+    reads a job's log by id. No blocking red at all is never infra: nothing explains the red.
+    """
+    jobs = {row["name"]: row.get("conclusion") for row in rows}
+    verdict = waiver.verdicts(jobs, [], 0)
+    blocking = [row for row in rows if row["name"] in verdict
+                and verdict[row["name"]].verdict is waiver.Verdict.BLOCKING]
+    # A summary gate that died in its own setup (checkout, setup-pm) with nothing else red is
+    # its own cause; one that failed its gate step only reports upstream reds.
+    gates = [row for row in rows if row["name"] in waiver.GATES and row.get("conclusion") in failure_report.BAD]
+    causes = ([row for row in blocking if not workflow_jobs.is_aggregator(row["name"])] or blocking
+              or [row for row in gates if failure_report.INFRA_STEP.fullmatch(failure_report.failed_step(row))])
+    return bool(causes) and all(failure_report.infra(row, read_log(row["id"]) if row.get("id") else "")
+                                for row in causes)
+
+
+def _run_verdict(repository: str, runs: list[dict], *, claimed_at: datetime, has_draft: bool,
+                 waivers: list[dict], run, read_log) -> tuple[str, dict | None, list[str], list[str], str, str]:
+    """``(state, retry, auto-waived or failed test jobs, pending test jobs, run URL, why)`` of a
+    claim with no final tag, from the latest attempt of its newest run (``newest_run``).
+
+    A run still in progress whose ``Stable release is publishable`` job passed is green with
+    its unfinished test jobs ``pending`` (and any test job already red listed with the
+    auto-waived ones): every job whose output ships has passed, and only
+    ``release.py publish --accept-pending`` ships it before the tests end (``plan``).
+    """
+    latest = newest_run(runs) if runs else None
+    rows = _red_run_rows(repository, latest, run)
+    live = _publishable_rows(repository, latest, run)
+    jobs = None if rows is None else {row["name"]: row.get("conclusion") for row in rows}
+    state, retry = classify_runs(
+        runs, claimed_at=claimed_at, has_draft=has_draft, jobs=jobs, waivers=waivers,
+        infra=rows is not None and latest is not None and (latest.get("run_attempt") or 0) < MAX_ATTEMPTS
+        and infra_red(rows, read_log),
+        publishable=live is not None)
+    auto: list[str] = []
+    pending: list[str] = []
+    if state == "green" and jobs is not None and latest is not None:
+        auto = waiver.auto_waived(jobs, waivers, latest["id"])
+    if state == "green" and live is not None:
+        live_jobs = {row["name"]: row.get("conclusion") for row in live}
+        auto, pending = waiver.failed_tests(live_jobs), waiver.pending_in_run(live_jobs)
+    why = ("no Stable Release run yet" if latest is None else
+           f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
+           f"{latest.get('status')}/{latest.get('conclusion') or '-'}")
+    if pending:
+        why += (f"; publishable with {len(pending)} test job(s) still running"
+                + (f" and {len(auto)} failed" if auto else "") + ", needs --accept-pending")
+    elif jobs is not None and state == "green":
+        why += (f"; {len(auto)} auto-waived test leg(s) need --accept-waived" if auto
+                else "; every red job is waived")
+    if retry:
+        why += f"; failed-job retry due (attempt {retry['attempt'] + 1} of {MAX_ATTEMPTS})"
+    return state, retry, auto, pending, (latest or {}).get("html_url") or "", why
+
+
+def _publishable_rows(repository: str, latest: dict | None, run=output) -> list[dict] | None:
+    """The jobs of a run still in progress whose publishable gate passed, else None.
+
+    Only a stable claim's run has that gate; a run still building lists it unfinished.
+    """
+    if latest is None or latest.get("status") == "completed":
+        return None
+    rows = waiver.latest_rows(repository, latest["id"], run)
+    passed = any(row["name"] == waiver.PUBLISHABLE and row.get("conclusion") == "success" for row in rows)
+    return rows if passed else None
+
+
+def discover(repository: str, run=output, *, read_log=None) -> list[dict]:
+    """Derive every stable claim state from remote refs and GitHub objects.
+
+    ``read_log(job id)`` reads a failed job's log for the infra-rerun decision
+    (failure_report.fetch_log by default: bounded retries, short per-try timeout).
+    """
+    read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
     from scripts.releases.stable import is_claim_run, tagger_epoch, validate_claim, validate_final
 
     log("Fetching stable receipt tags, attempt refs and abandon markers from origin")
@@ -325,6 +436,9 @@ def discover(repository: str, run=output) -> list[dict]:
         needs_retarget = False
         final = None
         retry = None
+        auto_waived: list[str] = []
+        pending: list[str] = []
+        run_url = ""
 
         if marker_ref(version, attempt) in refs:
             # An abandoned attempt is spent whatever its version became: a later attempt
@@ -358,22 +472,12 @@ def discover(repository: str, run=output) -> list[dict]:
                 raise ValueError(f"{claim_tag} draft state is invalid")
             matching_runs = [row for row in workflow_runs if is_claim_run(
                 title=row.get("display_title"), head_branch=row.get("head_branch"),
-                head_sha=row.get("head_sha"), claim_tag=claim_tag, commit=commit)]
-            latest = max(matching_runs, key=lambda row: row.get("run_attempt", 0), default=None)
-            jobs = _waived_run_jobs(repository, latest, waivers, run)
-            state, retry = classify_runs(
-                matching_runs,
-                claimed_at=datetime.fromtimestamp(claim_epoch, tz=UTC),
-                has_draft=release is not None, jobs=jobs, waivers=waivers,
-            )
-            why = ("no Stable Release run yet" if latest is None else
-                   f"run {latest.get('id')} attempt {latest.get('run_attempt')} "
-                   f"{latest.get('status')}/{latest.get('conclusion') or '-'}")
-            if jobs is not None and state == "green":
-                why += "; every red job is waived"
+                head_sha=row.get("head_sha"), event=row.get("event"), path=row.get("path"),
+                created_at=row.get("created_at"), claim_tag=claim_tag, commit=commit)]
+            verdict = _run_verdict(repository, matching_runs, claimed_at=datetime.fromtimestamp(claim_epoch, tz=UTC),
+                                   has_draft=release is not None, waivers=waivers, run=run, read_log=read_log)
+            state, retry, auto_waived, pending, run_url, why = verdict
             why += f"; draft {'on ' + claim_tag if release is not None else 'missing'}"
-            if retry:
-                why += f"; failed-job retry due (attempt {retry['attempt'] + 1} of {MAX_ATTEMPTS})"
 
         log(f"  {claim_tag} @ {commit[:10]}: {state.upper()} — {why}"
             + (" [autopublish]" if claim["autopublish"] else "")
@@ -395,6 +499,9 @@ def discover(repository: str, run=output) -> list[dict]:
             "docker_manifest_digest": final["dockerManifestDigest"] if final else None,
             "retry": retry if final_ref is None else None,
             "waivers": waivers,
+            "auto_waived": auto_waived,
+            "pending": pending,
+            "run_url": run_url,
         })
 
     # Attempt order inside a version: git lists refs by name (rc.10 before rc.2), and
@@ -550,7 +657,7 @@ def _reconcile_linux(records: list[dict]) -> None:
 
 
 def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
-              read_archive=None) -> list[dict]:
+              read_archive=None, read_log=None) -> list[dict]:
     """Converge GitHub publication and protected heads oldest-first."""
     from scripts.releases import channel_releases, docker, stable
 
@@ -562,7 +669,7 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
     # nothing records it before the publication pass hashes it.
     read_archive = read_archive or channel_releases.read_archive_bytes
     with group("Discover stable claims"):
-        records = discover(repository, run)
+        records = discover(repository, run, read_log=read_log)
     retries = retry_due(records)
     if retries:
         for retry in retries:
@@ -596,7 +703,10 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
             with group(f"Repair {record['version']}: retarget release {record['release_id']} "
                        f"onto {record['tag']} and publish it"):
                 stable.edit_draft_release(repository, record["release_id"], record["tag"],
-                                          record["commit"], waivers=record["waivers"], run=run)
+                                          record["commit"], waivers=record["waivers"],
+                                          auto_waived=record["auto_waived"], pending=record["pending"],
+                                          run_url=record["run_url"],
+                                          run=run)
                 stable.publish_release_draft(repository, record["release_id"], record["tag"],
                                              run=run)
     if any(record["needs_retarget"] for record in records):
@@ -611,7 +721,9 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         log(f"Channel head: {head or '(none)'}")
         unfinished = _unfinished_desktop_head(env, records, read_archive, head) if advance_head is None else None
     with group("Plan"):
-        steps = plan(records, head=head, requested_version=requested, unfinished=unfinished)
+        steps = plan(records, head=head, requested_version=requested, unfinished=unfinished,
+                     accept_waived=env.get("ACCEPT_WAIVED") == "true",
+                     accept_pending=env.get("ACCEPT_PENDING") == "true")
         log("Steps: " + (", ".join(f"{kind} {version}" for step in steps
                                    for kind, version in step.items()) or "(none)"))
     by_version = {record["version"]: record for record in records}
@@ -680,6 +792,10 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         # Every attempt, not one per version: a draft an abandoned attempt uploaded still has an owner.
         _reconcile_store(env, attempts, read_archive)
         _reconcile_linux(list(final.values()))
+    # Verification can fail after the last channel write. On recovery the plan
+    # is empty, but the published head still warrants an idempotent Canary check.
+    if env.get("GITHUB_OUTPUT") and (steps or final.get(head, {}).get("state") == "published"):
+        stable.emit({"check-canary": True}, env)
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
     return steps

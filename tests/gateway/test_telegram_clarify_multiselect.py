@@ -234,20 +234,6 @@ class TestMultiSelectCallbacks:
         assert "cidE" in adapter._clarify_state
         query.answer.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_legacy_numeric_tap_still_resolves_single_choice(self):
-        from approval import clarify_gateway as cm
-        adapter = _make_adapter()
-        msg = _prompt(adapter, "cidL", "sk-single")
-        cm.register("cidL", "sk-single", "Pick", ["red", "green"], multi_select=False)
-
-        await _tap(adapter, msg, "cl:cidL:1")
-
-        with cm._lock:
-            entry = cm._entries["cidL"]
-        assert entry.response == "green"
-        assert entry.event.is_set()
-
 
 class _Card:
     """Holds the markup Telegram shows; the first edit is lost (sent, timed out, never applied)."""

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionArchived } from '@/hermes'
 import { en } from '@/i18n/en'
+import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
 import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -63,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetArchiveUndoHistory()
 })
 
 describe('SessionsSettings unarchive', () => {
@@ -125,6 +127,13 @@ describe('SessionsSettings unarchive', () => {
       }
     ])
 
+    for (const connectionId of ['local', 'remote-b']) {
+      const profile = connectionId === 'local' ? 'default' : 'agent-a'
+      const row = { ...archivedMatrixSession, connection_id: connectionId, id: 'shared-arch-1', profile }
+
+      rememberArchivedSession({ row, sessionId: row.id })
+    }
+
     render(<SessionsSettings />)
     fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
     const buttons = await screen.findAllByRole('button', { name: en.settings.sessions.unarchive })
@@ -140,6 +149,47 @@ describe('SessionsSettings unarchive', () => {
     )
     expect(screen.queryByText('Remote archived copy')).toBeNull()
     expect(screen.getByText('Local archived copy')).toBeTruthy()
+    expect(takeLastArchivedSession()?.row?.connection_id).toBe('local')
+    expect(takeLastArchivedSession()).toBeUndefined()
+  })
+})
+
+describe('SessionsSettings archive load', () => {
+  it('reads the archive only when View archive opens it, and keeps the page up meanwhile', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    const view = await screen.findByRole('button', { name: copy.view })
+
+    expect(listEveryArchivedSession).not.toHaveBeenCalled()
+
+    fireEvent.click(view)
+
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: copy.hide })).toBeTruthy()
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a read that Hide interrupted, so the next View shows its rows without reading again', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: copy.view }))
+    fireEvent.click(screen.getByRole('button', { name: copy.hide }))
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+    fireEvent.click(screen.getByRole('button', { name: copy.view }))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
   })
 })
 

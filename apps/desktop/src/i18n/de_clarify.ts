@@ -4,6 +4,7 @@ export const deClarify: Partial<ClarifyCopy> = {
   notReady: 'Klärungsanfrage ist noch nicht bereit',
   gatewayDisconnected: 'Hermes-Gateway ist nicht verbunden',
   sendFailed: 'Klärungsantwort konnte nicht gesendet werden',
+  alreadyClosed: 'Diese Frage war bereits geschlossen. Hermes hat Ihre Antwort möglicherweise nicht verwendet. Senden Sie sie als Nachricht, falls sie noch wichtig ist.',
   loadingQuestion: 'Frage wird geladen…',
   other: 'Anderes (Antwort eingeben)',
   placeholder: 'Geben Sie Ihre Antwort ein…',

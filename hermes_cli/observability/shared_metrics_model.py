@@ -14,6 +14,8 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from session_rules.tool_call_entries import is_no_arguments
+
 from . import shared_metrics_contract as contract
 from . import shared_metrics_fields as fields_
 
@@ -28,7 +30,7 @@ _WINDOW_THRESHOLDS = (
 # The rejections Hermes answers with a forced (overflow-triggered) compression.
 _LIMIT_ERROR_CLASSES = frozenset({"context_overflow", "payload_too_large"})
 # Unattended runs have no user to interrupt or abandon them.
-_UNATTENDED_ENTRYPOINTS = frozenset({"background", "batch", "delegated", "scheduled_task"})
+_UNATTENDED_ENTRYPOINTS = frozenset({"background", "background_review", "batch", "delegated", "scheduled_task"})
 
 
 def model_route(provider: Any, model: Any) -> dict[str, str]:
@@ -142,7 +144,7 @@ def tool_call_issue(
     needed = required.get(name, ())
     if isinstance(raw_args, (dict, list)):
         parsed = raw_args
-    elif raw_args is None or not str(raw_args).strip():
+    elif is_no_arguments(raw_args):
         return "empty_arguments" if needed else ("repaired" if repaired else "none")
     else:
         try:
@@ -167,9 +169,10 @@ def record_tool_call_quality(agent: Any, tool_calls: Iterable[Any], repaired_ids
             return
         from .shared_metrics_signals import tool_unavailable_fields
         from .shared_metrics_connectors import tool_batch_fields
+        from agent.turn_surface_tools import request_tool_names, request_tools
         route = model_route(getattr(agent, "provider", None), getattr(agent, "model", None))
-        valid_names = getattr(agent, "valid_tool_names", None) or frozenset()
-        required = _required_params(getattr(agent, "tools", None))
+        valid_names = request_tool_names(agent, getattr(agent, "valid_tool_names", None) or frozenset())
+        required = _required_params(request_tools(agent, getattr(agent, "tools", None)))
         tool_calls = list(tool_calls)
         if (batch := tool_batch_fields(route, tool_calls)) is not None:
             record_process_mark(contract.TOOL_BATCH_MARK, batch)

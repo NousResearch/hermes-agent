@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useQuery } from '@tanstack/react-query'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
@@ -25,14 +26,16 @@ import {
   $agentPluginsOwnerKey,
   $agentPluginsProfile,
   $agentPluginsStatus,
+  type AgentPluginRow,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
-import { defaultAgentDisplayName } from '@/store/profile'
+import { profileLabel } from '@/store/profile'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
+import { DesktopHalfMismatchNotice } from '../capabilities/plugins/desktop-half-mismatch'
 import { useDesktopPluginToggle } from '../capabilities/plugins/desktop-toggle'
 import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import {
@@ -50,10 +53,12 @@ import { PageCard, PageSection } from '../redesign/page-section'
 import { BrowserRealProfilePanel } from '../settings/browser-real-profile-panel'
 import { ConfigSettings } from '../settings/config-settings'
 import { toolsetDisplayLabel } from '../settings/helpers'
+import { RareFieldsNotePage } from '../settings/rare-fields-note'
 import { SettingsCard, SettingsDisclosure } from '../settings/settings-card'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 import { VaultSettings } from '../settings/vault-settings'
 
+import { agentProfilesQuery } from './agent-dialogs'
 import type { AgentCollection } from './agent-page-route'
 import { agentPluginSettingsHref } from './agent-page-route'
 import type { AgentRouteOwner } from './data'
@@ -99,6 +104,8 @@ export interface CollectionItem {
   settings?: boolean
   /** The Update button's label, present only when an update is available. */
   update?: string
+  /** A line under the row's text that states something the switch cannot (a desktop-half mismatch). */
+  notice?: ReactNode
 }
 
 /** Desktop plugins are app-wide: the Plugins page lists them in their own section, outside the
@@ -233,6 +240,7 @@ export function SwitchCollection({
         ) : (
           item.description && <span className="agent-collection-row-description">{item.description}</span>
         )}
+        {item.notice}
       </span>
       {item.needsSetup ? (
         // Set up stands where the switch goes; the switch returns once the row is set up.
@@ -412,13 +420,13 @@ export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): C
 }
 
 /** Optimistic enable state in the shared cache, undone on a failed write. */
-function setEnabledInCache<T extends { name: string; enabled: boolean }>(
+function setEnabledInCache<T extends { name: string; enabled: boolean; revoked?: string }>(
   key: readonly unknown[],
   names: Set<string>,
   value: boolean
 ) {
   sharedQueryClient.setQueryData<T[]>(key, rows =>
-    rows?.map(row => (names.has(row.name) ? { ...row, enabled: value } : row))
+    rows?.map(row => (names.has(row.name) && !row.revoked ? { ...row, enabled: value } : row))
   )
 }
 
@@ -518,9 +526,13 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
   const tools = useToolsetsQuery(owner)
   const key = toolsetsQueryKey(owner)
   const importInputRef = useRef<HTMLInputElement | null>(null)
-  const [setup, setSetup] = useState<ToolsetInfo | null>(null)
+  // Hold the open action's name, not its snapshot: saving or clearing a key
+  // refetches the list, and the sheet must read the fresh row so its header
+  // ("Needs a key" / "Needs keys") updates without closing and reopening.
+  const [setupName, setSetupName] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  useRootAttribute('data-agent-sheet', setup !== null)
+  const setup = setupName ? (tools.data?.find(row => row.name === setupName) ?? null) : null
+  useRootAttribute('data-agent-sheet', setupName !== null)
 
   async function setMany(targets: ToolsetInfo[], enabled: boolean) {
     const names = new Set(targets.map(toolset => toolset.name))
@@ -562,9 +574,9 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         findMore={() => navigate(agentCapabilityHref('toolsets', owner))}
         items={items}
         loading={tools.isPending}
-        onConfigure={item => setSetup(tools.data?.find(row => row.name === item.id) ?? null)}
+        onConfigure={item => setSetupName(item.id)}
         onRetry={() => void tools.refetch()}
-        onSetup={item => setSetup(tools.data?.find(row => row.name === item.id) ?? null)}
+        onSetup={item => setSetupName(item.id)}
         onToggle={async (item, enabled) => {
           const toolset = tools.data?.find(row => row.name === item.id)
 
@@ -609,12 +621,21 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         }}
         searchPlaceholder={copy.searchPlaceholder(items.length, copy.actions.toLocaleLowerCase())}
       />
-      <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
+      {/* The context engine is a choice, not an action switch: point to where it is picked. */}
+      <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
+        {copy.contextEngineLink}
+        <Codicon aria-hidden name="chevron-right" />
+      </button>
+      <div className="agent-collection agent-collection-config">
         <AgentToolKeys owner={owner} />
-        <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
-      </SettingsDisclosure>
+        <RareFieldsNotePage>
+          <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
+            <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
+          </SettingsDisclosure>
+        </RareFieldsNotePage>
+      </div>
       {setup && (
-        <Sheet onOpenChange={open => !open && setSetup(null)} open>
+        <Sheet onOpenChange={open => !open && setSetupName(null)} open>
           <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>
             <div className="agent-sheet-toprow">
               <SheetCloseButton aria-label={t.common.close} asDialogClose className="agent-sheet-close" srLabel={t.common.close} />
@@ -652,6 +673,8 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   const owned = status === 'ready' && ownerKey === request.ownerKey && loadedProfile === owner.profile
   const [busy, setBusy] = useState(false)
   const p = t.skills.plugins
+  const profiles = useQuery(agentProfilesQuery(owner), sharedQueryClient).data?.profiles
+  const agentLabel = profileLabel(profiles?.find(row => row.name === owner.profile) ?? { name: owner.profile })
 
   useEffect(() => {
     if (!owned) {
@@ -661,11 +684,21 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
 
   const installed = rows.filter(row => isDesktopRelevantPlugin(row))
   const rowFor = (item: CollectionItem) => installed.find(candidate => (candidate.key ?? candidate.name) === item.id)
+  const desktopHalfOf = (row: AgentPluginRow) =>
+    Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
   const items: CollectionItem[] = installed.map(row => ({
     description: row.description,
     enabled: row.status === 'enabled',
     id: row.key ?? row.name,
     name: row.name,
+    notice: (
+      <DesktopHalfMismatchNotice
+        agent={row}
+        agentLabel={agentLabel}
+        desktop={desktopHalfOf(row)}
+        profile={owner.profile}
+      />
+    ),
     removable: removableAgentPlugin(row),
     settings: Boolean(row.key && row.settings_schema?.length),
     // Catalog installs record the reviewed SHA as `pinned_sha`, so every catalog row carries one.
@@ -731,13 +764,13 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     }
 
     // A unified package's desktop half goes with its agent half; its folder grants follow.
-    const desktop = Object.values(desktopRecords).find(record => desktopPackageName(record) === agentPackageName(row)) ?? null
+    const desktop = desktopHalfOf(row)
 
     return runAgentPluginUninstall(
       request,
       row,
       desktop,
-      { owner, scope: owner.profile, scopeLabel: defaultAgentDisplayName(owner.profile) },
+      { owner, scope: owner.profile, scopeLabel: agentLabel },
       p
     )
   }

@@ -13,12 +13,16 @@ from speech.command_provider import _get_provider_section as _get_stt_section
 logger = logging.getLogger("speech.transcription.transcriber")
 
 DEFAULT_PROVIDER = "local"
-DEFAULT_LOCAL_MODEL = "base"
+TINYASR_MODEL = "tinyasr"
+DEFAULT_LOCAL_MODEL = TINYASR_MODEL
+# What Whisper runs when no Whisper size was chosen: a language TinyASR lacks, or a whisper CLI.
+DEFAULT_WHISPER_MODEL = "base"
 DEFAULT_LOCAL_STT_LANGUAGE = "en"
 DEFAULT_STT_MODEL = os.getenv("STT_OPENAI_MODEL", "whisper-1")
 DEFAULT_GROQ_STT_MODEL = os.getenv("STT_GROQ_MODEL", "whisper-large-v3-turbo")
 DEFAULT_MISTRAL_STT_MODEL = os.getenv("STT_MISTRAL_MODEL", "voxtral-mini-latest")
 DEFAULT_ELEVENLABS_STT_MODEL = os.getenv("STT_ELEVENLABS_MODEL", "scribe_v2")
+DEFAULT_GEMINI_STT_MODEL = "gemini-transcribe-1"
 # Seconds for one STT HTTP request; shared by the OpenAI-SDK path and the QQ adapter so a
 # self-hosted model's cold start is not cut off at the old fixed 30s (#112939).
 DEFAULT_STT_TIMEOUT = 60.0
@@ -35,6 +39,7 @@ GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 OPENAI_BASE_URL = os.getenv("STT_OPENAI_BASE_URL", "https://api.openai.com/v1")
 XAI_STT_BASE_URL = os.getenv("XAI_STT_BASE_URL", "https://api.x.ai/v1")
 ELEVENLABS_STT_BASE_URL = os.getenv("ELEVENLABS_STT_BASE_URL", "https://api.elevenlabs.io/v1")
+GEMINI_STT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"  # stt.gemini.base_url overrides
 # DeepInfra STT base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 
 SUPPORTED_FORMATS = {".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".wav", ".webm", ".ogg", ".oga", ".opus", ".aac", ".flac", ".caf"}
@@ -45,12 +50,13 @@ MAX_FILE_SIZE = 25 * 1024 * 1024  # 25 MB
 # feeds the `hermes tools` picker, the dashboard selects and the auto-correction sets below.
 # DeepInfra has no static list: its picker reads the live catalog.
 STT_MODEL_CATALOG = {
-    "local": ["base", "tiny", "small", "medium", "large-v3", "turbo"],
+    "local": [TINYASR_MODEL, "base", "tiny", "small", "medium", "large-v3", "turbo"],
     "groq": ["whisper-large-v3-turbo", "whisper-large-v3"],
     "openai": ["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe", "gpt-transcribe"],
     "mistral": ["voxtral-mini-latest", "voxtral-mini-2602"],
     "xai": ["grok-voice-transcribe-2.0", "grok-voice-transcribe-1.0"],
-    "elevenlabs": ["scribe_v2", "scribe_v1"]}
+    "elevenlabs": ["scribe_v2", "scribe_v1"],
+    "gemini": ["gemini-transcribe-1"]}
 # ElevenLabs historically uses ``model_id`` instead of ``model``.
 STT_MODEL_CONFIG_KEY = {"elevenlabs": "model_id"}
 
@@ -62,8 +68,28 @@ RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
-BUILTIN_STT_PROVIDERS = frozenset({
-    "local", "local_command", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra"})
+# Each built-in STT provider and the one name users see for it: the Speech-to-Text picker rows
+# (``hermes tools``, the desktop Voice settings) and every transcription error, on the relay and the
+# desktop's client-direct path (``speech.voice.client_config`` ships the label), use it.
+BUILTIN_STT_LABELS = {
+    "local": "Local transcription", "local_command": "Local command", "groq": "Groq", "openai": "OpenAI",
+    "mistral": "Mistral Voxtral", "xai": "xAI", "elevenlabs": "ElevenLabs Scribe", "deepinfra": "DeepInfra",
+    "gemini": "Google Gemini"}
+BUILTIN_STT_PROVIDERS = frozenset(BUILTIN_STT_LABELS)
+
+
+def stt_provider_label(provider: str) -> str:
+    """The name users see for an STT provider: a built-in's label, a plugin's registered
+    ``display_name``, else the configured name as written."""
+    key = str(provider or "").strip().lower()
+    if key in BUILTIN_STT_LABELS:
+        return BUILTIN_STT_LABELS[key]
+    # get_provider is exported into the registry module at import (ProviderRegistry.export).
+    from agent.transcription_registry import get_provider  # ty: ignore[missing-module-member]  # health: allow PLC0415 -- the registry imports this module
+    registered = get_provider(key) if key else None
+    return str(getattr(registered, "display_name", "") or provider)
+
+
 # Built-in providers that upload audio to a remote API.
 CLOUD_STT_PROVIDERS = frozenset(BUILTIN_STT_PROVIDERS - {"local", "local_command"})
 
@@ -91,8 +117,14 @@ def normalize_xai_stt_model(model: Any) -> str:
     return value
 
 
-def _ok_result(transcript: str, provider: str) -> dict[str, Any]:
-    return {"success": True, "transcript": transcript, "provider": provider}
+def _ok_result(
+    transcript: str, provider: str, *, language: object = None, language_probability: object = None,
+) -> dict[str, Any]:
+    """Success envelope. ``language`` is the provider's own code and ``language_probability`` how sure it was
+    when it DETECTED that language; each key is present only when the provider reported it."""
+    heard = {"language": language, "language_probability": language_probability}
+    return {"success": True, "transcript": transcript, "provider": provider,
+            **{key: value for key, value in heard.items() if value is not None}}
 
 
 def _lazy_ensure_quietly(extra: str) -> None:

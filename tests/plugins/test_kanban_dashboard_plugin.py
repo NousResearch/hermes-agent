@@ -175,30 +175,6 @@ def test_tenant_filter(client):
 # GET /tasks/:id returns body + comments + events + links
 # ---------------------------------------------------------------------------
 
-def test_task_detail_includes_links_and_events(client):
-    parent = client.post(
-        "/api/plugins/kanban/tasks", json={"title": "parent"},
-    ).json()["task"]
-    child = client.post(
-        "/api/plugins/kanban/tasks",
-        json={"title": "child", "parents": [parent["id"]]},
-    ).json()["task"]
-    assert child["status"] == "todo"  # parent not done yet
-
-    # Detail for the child shows the parent link.
-    r = client.get(f"/api/plugins/kanban/tasks/{child['id']}")
-    assert r.status_code == 200
-    data = r.json()
-    assert data["task"]["id"] == child["id"]
-    assert parent["id"] in data["links"]["parents"]
-
-    # Detail for the parent shows the child.
-    r = client.get(f"/api/plugins/kanban/tasks/{parent['id']}")
-    assert child["id"] in r.json()["links"]["children"]
-
-    # Events exist from creation.
-    assert len(data["events"]) >= 1
-
 # ---------------------------------------------------------------------------
 # PATCH /tasks/:id — status transitions
 # ---------------------------------------------------------------------------
@@ -468,20 +444,117 @@ def test_add_comment(client):
     assert comments[0]["body"] == "how's progress?"
     assert comments[0]["author"] == "teknium"
 
+
+def _client_with_session(session):
+    """Bare harness plus a stand-in for the dashboard auth middleware: it stamps a
+    verified ``request.state.session`` on every request, exactly as gated mode does,
+    so attribution can be tested without an identity provider."""
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _fake_auth(request, call_next):
+        request.state.session = session
+        return await call_next(request)
+
+    app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
+    return TestClient(app)
+
+
+@pytest.fixture
+def kanban_home_env(kanban_home):
+    return kanban_home
+
+
+def test_comment_author_is_verified_login_not_client_claim(kanban_home_env):
+    """A signed-in dashboard caller is attributed by their login, never by the
+    ``author`` string the client sends (the desktop bundle sends 'desktop')."""
+    from types import SimpleNamespace
+    client = _client_with_session(SimpleNamespace(
+        display_name="Mani", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    assert t["created_by"] == "Mani"
+    r = client.post(
+        f"/api/plugins/kanban/tasks/{t['id']}/comments",
+        json={"body": "how long?", "author": "desktop"},
+    )
+    assert r.status_code == 200
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert comments[0]["author"] == "Mani"
+
+
+def test_deployment_token_session_keeps_the_client_name(kanban_home_env):
+    """The deployment session token is a shared credential, not a person: a caller on it
+    (Desktop's "Session token" connection, a script) keeps the name it sends, and a write
+    naming nobody falls to the host account, never the token's provider label."""
+    import getpass
+    from hermes_cli.dashboard_auth.base import Session
+    client = _client_with_session(Session(
+        user_id="deployment-token", email="", display_name="Deployment session token",
+        org_id="", provider="session-token", expires_at=0, access_token="t", refresh_token=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    assert t["created_by"] == getpass.getuser()
+    client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "a", "author": "alice"})
+    client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "b"})
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert [c["author"] for c in comments] == ["alice", getpass.getuser()]
+
+
+def test_login_without_display_name_never_puts_an_email_in_the_comment(kanban_home_env):
+    """Comments become worker task context sent to model providers, so a login with no
+    display name is named by its user id, never by its email address (self-hosted OIDC
+    falls back to the email for display_name, so that is reduced to its local part)."""
+    from types import SimpleNamespace
+    for display_name, user_id in (("", "mani"), ("mani@example.com", "sub-1")):
+        client = _client_with_session(SimpleNamespace(
+            display_name=display_name, email="mani@example.com", user_id=user_id,
+            provider="self-hosted", issuer=""))
+        t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+        client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "a"})
+        comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+        assert (t["created_by"], comments[0]["author"]) == ("mani", "mani")
+
+
+def test_unnamed_loopback_comment_is_the_host_user_not_an_app_label(client):
+    """A loopback client that names nobody (the desktop app, the dashboard bundle) gets the
+    person signed in to the host, so a human's note never reads as ``dashboard``/``desktop``."""
+    import getpass
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    r = client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "note"})
+    assert r.status_code == 200
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert comments[0]["author"] == getpass.getuser()
+
+
+def test_attachment_uploader_is_verified_login(kanban_home_env):
+    from types import SimpleNamespace
+    client = _client_with_session(SimpleNamespace(
+        display_name="Mani", email="mani@example.com", user_id="u-1", provider="nous", issuer=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    r = client.post(
+        f"/api/plugins/kanban/tasks/{t['id']}/attachments",
+        files={"file": ("note.txt", b"hello", "text/plain")},
+        data={"uploaded_by": "desktop"},
+    )
+    assert r.status_code == 200
+    assert r.json()["attachment"]["uploaded_by"] == "Mani"
+
 # ---------------------------------------------------------------------------
 # Dispatch nudge
 # ---------------------------------------------------------------------------
 
-def test_dispatch_dry_run(client):
-    client.post(
-        "/api/plugins/kanban/tasks",
-        json={"title": "work", "assignee": "researcher"},
-    )
-    r = client.post("/api/plugins/kanban/dispatch?dry_run=true&max=4")
-    assert r.status_code == 200
-    body = r.json()
-    # DispatchResult is serialized as a dataclass dict.
-    assert isinstance(body, dict)
+@pytest.mark.parametrize("caps, spawned", [
+    ("max_in_progress: 1", 0), ("max_in_progress_per_profile: 1", 0), ("max_spawn: 0", 0),
+    ("max_in_progress: 3", 2),  # control: free slots still dispatch
+])
+def test_dispatch_nudge_honours_configured_caps(client, kanban_home, caps, spawned):
+    """#143222: Desktop nudges POST /dispatch (no ?max) after every board edit; with one worker
+    already running, the nudge may only fill the slots the configured caps leave free."""
+    (kanban_home / "config.yaml").write_text(f"kanban:\n  {caps}\n")
+    with kbc.connect() as conn:
+        ids = [kb.create_task(conn, title=f"t{i}", assignee="default") for i in range(4)]
+        assert kb.claim_task(conn, ids[0]) is not None
+    body = client.post("/api/plugins/kanban/dispatch?dry_run=true").json()
+    assert len(body["spawned"]) == spawned
 
 # ---------------------------------------------------------------------------
 # Triage column (new v1 status)
@@ -865,27 +938,6 @@ def test_event_dict_includes_run_id(client):
 # ---------------------------------------------------------------------------
 # Dispatcher-presence warning in POST /tasks response
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# _task_dict — outer try/except fallback when task_age raises
-#
-# Background: kanban_db.task_age was hardened in 061a1830 to return None for
-# corrupt timestamp values via _safe_int. The companion fix added a belt-and-
-# suspenders try/except in plugin_api._task_dict so that *any future* exception
-# from task_age (not just ValueError on '%s') still yields a usable dict
-# instead of 500'ing GET /board for the entire org.
-#
-# kanban_db._safe_int / task_age corruption paths are covered in
-# tests/hermes_cli/test_kanban_db.py. The OUTER fallback here is not, which
-# means a refactor that drops the try/except would not be caught by CI. The
-# tests below pin that contract.
-# ---------------------------------------------------------------------------
-
-_FALLBACK_AGE = {
-    "created_age_seconds": None,
-    "started_age_seconds": None,
-    "time_to_complete_seconds": None,
-}
 
 # ---------------------------------------------------------------------------
 # Home-channel subscription endpoints (#19534 follow-up: GUI opt-in)

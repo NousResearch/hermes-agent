@@ -2,8 +2,9 @@
 """X Search tool backed by xAI's built-in ``x_search`` Responses API tool.
 
 Registers when either xAI credential path is available (``XAI_API_KEY`` or ``hermes auth add
-xai-oauth``). At call time an explicit ``XAI_API_KEY`` wins (``prefer_api_key=True``): x_search
-is API-metered and the subscription OAuth bearer answers ``/v1/responses`` without citations.
+xai-oauth``). When ``x_search.provider`` is unset or ``"xai"``, an explicit ``XAI_API_KEY`` wins
+(``prefer_api_key=True``) because OAuth answers ``/v1/responses`` without citations (#88040);
+setting ``x_search.provider: "xai-oauth"`` honors OAuth first.
 Date filters are validated client-side so malformed windows fail fast instead of burning a
 billable call. Results carry ``degraded``: True when a narrowing filter was active AND xAI
 returned no citations in either channel (answer came from model knowledge, not the X index).
@@ -16,8 +17,8 @@ import logging
 import time
 from datetime import date, datetime, timezone, UTC
 from ipaddress import ip_address
-from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -39,7 +40,8 @@ MAX_HANDLES = 10
 def _load_x_search_config() -> dict[str, Any]:
     try:
         from hermes_cli.config import load_config
-        return load_config().get("x_search", {}) or {}
+        raw = load_config().get("x_search")
+        return raw if isinstance(raw, dict) else {}
     except Exception:
         return {}
 
@@ -116,22 +118,22 @@ def _resolve_x_search_transport() -> tuple[str, str, str, Optional[str]]:
     if gateway is not None:
         key, base_url, model = gateway
         return key, base_url, "gateway", model
-    api_key, base_url, source = _resolve_direct_xai_bearer()
+    api_key, base_url, source = _resolve_xai_bearer()
     return api_key, base_url, source, None
 
 
 def _resolve_xai_bearer() -> tuple[str, str, str]:
-    """Return ``(api_key, base_url, source)`` for the configured transport."""
-    gateway = _resolve_x_search_gateway()
-    if gateway is not None:
-        key, base_url, _model = gateway
-        return key, base_url, "gateway"
-    return _resolve_direct_xai_bearer()
+    """Return ``(api_key, base_url, source)``; ``source`` is ``"xai-oauth"`` or ``"xai"``. Raises RuntimeError
+    when no credential is usable (expiry between registration and call -> clean tool error, not a 401).
 
-
-def _resolve_direct_xai_bearer() -> tuple[str, str, str]:
-    """``(api_key, base_url, source)`` from xAI credentials; ``source`` is ``"xai-oauth"`` or ``"xai"``."""
-    creds = resolve_xai_http_credentials(prefer_api_key=True)
+    x_search is API-index access: when ``x_search.provider`` is unset (or ``"xai"``), an explicit
+    ``XAI_API_KEY`` wins over subscription OAuth (``prefer_api_key=True``) because OAuth answers
+    ``/v1/responses`` in a degraded Grok explanatory mode with no citations while the API key returns
+    real posts (#88040). When the user explicitly selects ``x_search.provider: "xai-oauth"``, honor
+    that choice (``prefer_api_key=False``) so OAuth is tried first.
+    """
+    configured_provider = str(_load_x_search_config().get("provider") or "").strip().lower()
+    creds = resolve_xai_http_credentials(prefer_api_key=configured_provider != "xai-oauth")
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
         raise RuntimeError(
@@ -143,14 +145,13 @@ def _resolve_direct_xai_bearer() -> tuple[str, str, str]:
 
 
 def check_x_search_requirements() -> bool:
-    """True when the configured xAI or dedicated gateway credential is usable."""
+    """True when xAI credentials resolve to a non-empty bearer (OAuth auto-refreshed)."""
     try:
-        gateway = _resolve_x_search_gateway()
-        if gateway is not None:
+        if _resolve_x_search_gateway() is not None:
             return True
-        return bool(str(resolve_xai_http_credentials().get("api_key") or "").strip())
-    except (RuntimeError, ValueError):
+    except (ValueError, RuntimeError):
         return False
+    return bool(str(resolve_xai_http_credentials().get("api_key") or "").strip())
 
 
 def _normalize_handles(handles: Optional[list[str]], field_name: str) -> list[str]:
@@ -192,13 +193,19 @@ def _message_contents(payload: dict[str, Any]):
             yield from item.get("content", []) or []
 
 
-def _extract_response_text(payload: dict[str, Any]) -> str:
-    output_text = str(payload.get("output_text") or "").strip()
-    if output_text:
-        return output_text
-    contents = (c for c in _message_contents(payload) if c.get("type") in {"output_text", "text"})
+def _message_text(messages: list[dict[str, Any]]) -> str:
+    contents = (c for m in messages for c in m.get("content", []) or [] if c.get("type") in {"output_text", "text"})
     parts = (str(c.get("text") or "").strip() for c in contents)
     return "\n\n".join(p for p in parts if p).strip()
+
+
+def _extract_response_text(payload: dict[str, Any]) -> str:
+    """The answer without xAI's ``phase: "commentary"`` narration ("I'll search X for that."), which otherwise
+    prefixes it. Message items come first: the aggregate ``output_text`` some relays add glues the narration in
+    too. Narration is still returned when the reply holds no other text, so an answer is never dropped."""
+    messages = [i for i in payload.get("output", []) or [] if isinstance(i, dict) and i.get("type") == "message"]
+    return (_message_text([m for m in messages if m.get("phase") != "commentary"])
+            or str(payload.get("output_text") or "").strip() or _message_text(messages))
 
 
 def _extract_inline_citations(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -296,7 +303,7 @@ def x_search_tool(
         return tool_error("query is required for x_search")
     try:
         api_key, base_url, source, gateway_model = _resolve_x_search_transport()
-    except (RuntimeError, ValueError) as exc:
+    except RuntimeError as exc:
         return tool_error(str(exc))
     try:
         tool_def, active_filters = _build_x_search_tool_def(
@@ -309,11 +316,7 @@ def x_search_tool(
 
     try:
         payload = {
-            "model": (
-                gateway_model
-                if gateway_model is not None
-                else str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL
-            ),
+            "model": gateway_model or str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL,
             "input": [{"role": "user", "content": query.strip()}],
             "tools": [tool_def],
             "store": False,

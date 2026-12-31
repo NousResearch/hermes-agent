@@ -25,7 +25,7 @@ from agent.secret_sources.base import (
     SECRET_SOURCE_API_VERSION, ErrorKind, FetchResult, SecretSource, is_valid_env_name,
     reset_source_environment, set_source_environment,
 )
-from hermes_constants import hermes_home_key, is_launch_only_env_key, normalize_scope
+from hermes_constants import hermes_home_key, is_launch_only_env_key, normalize_scope, profile_layout_name
 
 logger = logging.getLogger(__name__)
 
@@ -319,9 +319,9 @@ def enabled_source_names(secrets_cfg: dict, home_path: Path) -> frozenset:
 def _active_profile_name(home_path: Optional[Path]) -> str:
     """Active profile name (``~/.hermes/profiles/<name>``); "" for the default profile."""
     if home_path is not None:
-        resolved = Path(home_path)
-        if resolved.parent.name == "profiles" and resolved.name:
-            return resolved.name
+        name = profile_layout_name(Path(home_path))
+        if name:
+            return name
     for env_name in ("HERMES_PROFILE_NAME", "HERMES_PROFILE"):
         value = os.environ.get(env_name, "").strip()
         if value and value != "default":

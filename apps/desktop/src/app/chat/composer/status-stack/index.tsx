@@ -1,10 +1,9 @@
 import { useStore } from '@nanostores/react'
 import { AnimatePresence, motion, type Transition } from 'motion/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 
 import { blurComposerInput } from '@/app/chat/composer/focus'
-import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { AGENTS_ROUTE } from '@/app/routes'
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -14,12 +13,11 @@ import { StatusSection } from '@/components/chat/status-section'
 import { FreeTierNoticeStrip, useFreeTierNoticeOwner } from '@/components/free-tier/notice-strip'
 import { SharedMetricsConsentStrip, useSharedMetricsStripShown } from '@/components/shared-metrics/consent-strip'
 import { Codicon } from '@/components/ui/codicon'
-import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { type Translations, useI18n } from '@/i18n'
 import { todoTree } from '@/lib/todos'
 import { useSessionSlice, useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $billingBlock } from '@/store/billing-block'
+import { $billingBlocks } from '@/store/billing-block'
 import {
   type ComposerStatusItem,
   dismissBackgroundProcess,
@@ -30,19 +28,20 @@ import {
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
-import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
+import { $sessionControlBySession, refreshSessionControl, visibleControlError } from '@/store/session-control'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
-import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $retainedTodosBySession } from '@/store/todos'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
-import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
+import { buildVisibleGroups, useDurableStatusItems, useStatusBinding } from './durable-status'
+import { GoalDialogsHost, useGoalDialogOwner } from './goal-dialogs'
 import { PreviewStatusRow } from './preview-row'
 import { SessionControlSections } from './session-control'
 import { useSessionValue } from './session-control-utils'
+import { SnapshotRetry } from './snapshot-retry'
 import { StatusItemRow } from './status-row'
 import { SeededSubagentSection } from './subagent-section'
 import { insertTasksLine, useSimpleTasks } from './tasks-running-line'
@@ -92,9 +91,6 @@ const groupLabel = (group: StatusGroup, s: Translations['statusStack']) => {
   return group.type === 'subagent' ? s.subagents(group.items.length) : s.background(group.items.length)
 }
 
-const hasRunningTodo = (group: StatusGroup) =>
-  group.type === 'todo' && group.items.some(item => item.todoStatus === 'in_progress' && item.state === 'running')
-
 /** The redesign's tray motion (HADESK-465): it grows up out of the composer in 340ms and folds
  *  back in 260ms, the fade always the shorter of the two, on a curve with no overshoot. */
 const TRAY_MOTION = {
@@ -128,31 +124,23 @@ interface ComposerStatusStackProps {
 export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStatusStackProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const location = useLocation()
   const view = useSessionView()
-  const storedSessionId = useStore(view.$storedId)
-  const statusTarget = durableStatusTarget(view.kind, location.pathname, storedSessionId, sessionId)
-  const durableId = statusTarget.durableId
+  const binding = useStatusBinding(sessionId)
+  const { actionSessionId, displaySessionId, durableId, storedSessionId } = binding
   const interfaceMode = useStore($interfaceMode)
   const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
   // Subscribe to THIS session's slice only; both maps churn on other
   // sessions' activity, and the durable stored-id projection covers the
   // rebind gap where the route names a chat whose runtime is not bound yet.
-  const { actionSessionId, items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
+  const { items, seededSubagents } = useDurableStatusItems(binding)
   const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
-  const retainedTodos = useSessionSlice($retainedTodosBySession, sessionId)
+  const retainedTodos = useSessionSlice($retainedTodosBySession, actionSessionId)
   const busy = useStore(view.$busy)
   const previews = useSessionSlice($previewStatusBySession, sessionId)
-  const controlEntry = useSessionValue($sessionControlBySession, sessionId)
+  const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
+  const goalOwnerKey = useGoalDialogOwner(binding.goalStoredId, actionSessionId, binding.ownerRouteKey).ownerKey
 
-  const surfaceId = useComposerSurfaceId()
-  const scrollSessionId = sessionId ?? surfaceId
-
-  const scrolledUp = useStoreSelector($threadScrolledUpBySession, map =>
-    Boolean(scrollSessionId && map[scrollSessionId])
-  )
-
-  const billing = useStore($billingBlock)
+  const billing = useSessionValue($billingBlocks, sessionId)
   const freeTierStatus = useStore($freeTierStatus)
   const freeTierRoute = useStore($freeTierRoute)
   // One claimed owner across every mounted composer, so a split view shows the
@@ -195,16 +183,16 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   )
 
   // Hydrate always (delegate cards and session dots read the same store after
-  // a reload); keep POLLING only while something on screen reads the answer.
-  useSubagentSnapshot(sessionId, tasks.pollSubagents)
+  // a reload); keep POLLING only while live subagents exist for this session.
+  const snapshotRetry = useSubagentSnapshot(sessionId, tasks.pollSubagents, storedSessionId)
 
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
 
   useEffect(() => {
-    if (sessionId) {
-      void refreshSessionControl(sessionId)
+    if (actionSessionId) {
+      void refreshSessionControl(actionSessionId)
     }
-  }, [sessionId])
+  }, [actionSessionId])
 
   // Drop localhost previews once no dev server is left running — that's what made
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.
@@ -236,7 +224,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // Billing wall sits at the very top of the stack — it's the most important
   // thing above the composer when the account is out of credits. Rendered here
   // (not as a composer-disable) so slash commands stay usable.
-  if (billing && sessionId && billing.sessionId === sessionId) {
+  if (sessionId && billing) {
     sections.push({ key: 'billing', node: <BillingBanner sessionId={sessionId} /> })
   }
 
@@ -251,18 +239,24 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
     sections.push({ key: 'shared-metrics', node: <SharedMetricsConsentStrip /> })
   }
 
-  const hasControlContent = Boolean(
-    controlEntry &&
-    (controlEntry.error ||
-      controlEntry.snapshot?.goal ||
-      controlEntry.snapshot?.loop ||
-      controlEntry.snapshot?.heartbeat)
-  )
+  const snapshot = controlEntry?.snapshot
+  const hasControlContent = actionSessionId
+    ? visibleControlError(controlEntry, busy) || snapshot?.goal || snapshot?.loop || snapshot?.heartbeat
+    : snapshot?.goal
 
-  if (sessionId && controlEntry && hasControlContent) {
+  if (controlEntry && hasControlContent) {
     sections.push({
       key: 'session-control',
-      node: <SessionControlSections entry={controlEntry} onSubmit={onSubmit} sessionId={sessionId} />
+      node: (
+        <SessionControlSections
+          displaySessionId={displaySessionId}
+          entry={controlEntry}
+          onSubmit={onSubmit}
+          ownerKey={goalOwnerKey}
+          sessionBusy={busy}
+          sessionId={actionSessionId}
+        />
+      )
     })
   }
 
@@ -285,36 +279,42 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       continue
     }
 
+    // One row element serves the open list and the folded plan's preview alike, so the task that
+    // shows through a folded checklist keeps the same glyph and actions as when the plan is open.
+    const row = (item: ComposerStatusItem) => (
+      <StatusItemRow
+        interactive={Boolean(actionSessionId)}
+        item={item}
+        key={item.id}
+        onDismiss={onDismissStatus}
+        onOpen={() => openSubagent(item)}
+        onStop={onStopStatus}
+      />
+    )
+    // The only row the folded plan keeps is the one running. Only todo items carry a
+    // `todoStatus`, so nothing else in this group can match. A parent step and its
+    // active subtask can both be running; list order is depth-first, so the last one
+    // is the deepest active task and the single row the folded plan should show.
+    const running = group.items.filter(item => item.todoStatus === 'in_progress' && item.state === 'running')
+
     sections.push({
       key: group.type,
       node: (
         <StatusSection
-          collapsedIndicator={
-            hasRunningTodo(group) ? (
-              <GlyphSpinner
-                ariaLabel={t.statusStack.running}
-                className="text-[0.8rem] leading-none text-muted-foreground/80"
-                spinner="braille"
-              />
-            ) : undefined
-          }
           defaultCollapsed={tasks.groupCollapsed(group.type)}
           icon={<Codicon className="text-muted-foreground/70" name={GROUP_ICON[group.type]} size="0.8rem" />}
           label={groupLabel(group, t.statusStack)}
+          // Pressing the header is the only way to open the rest of the plan.
+          preview={running.length > 0 ? running.slice(-1).map(row) : undefined}
         >
-          {group.items.map(item => (
-            <StatusItemRow
-              interactive={Boolean(actionSessionId)}
-              item={item}
-              key={item.id}
-              onDismiss={onDismissStatus}
-              onOpen={() => openSubagent(item)}
-              onStop={onStopStatus}
-            />
-          ))}
+          {group.items.map(row)}
         </StatusSection>
       )
     })
+  }
+
+  if (snapshotRetry) {
+    sections.push({ key: 'snapshot-retry', node: <SnapshotRetry {...snapshotRetry} /> })
   }
 
   insertTasksLine(sections, tasks)
@@ -369,14 +369,21 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // so the dock's own measurement (--composer-measured-height) already covers
   // it and the thread clears both with one number.
   return (
-    <StatusTray outputs={previewRows.length > 0} scrolledUp={scrolledUp} sections={sections} sessionId={sessionId} />
+    <>
+      {/* Above the transient goal card: its dialogs stay open while the runtime is unbound. */}
+      <GoalDialogsHost
+        ownerRouteKey={binding.ownerRouteKey}
+        runtimeId={actionSessionId}
+        storedSessionId={binding.goalStoredId}
+      />
+      <StatusTray outputs={previewRows.length > 0} sections={sections} sessionId={displaySessionId} />
+    </>
   )
 }
 
 interface StatusTrayProps {
   /** Whether an agent output is among the rows: only that earns the grow and fold. */
   outputs: boolean
-  scrolledUp: boolean
   sections: { key: string; node: ReactNode }[]
   sessionId: null | string
 }
@@ -407,7 +414,7 @@ function useInstantExitEpoch(present: boolean, animate: boolean): number {
  * present in, so dismissing the last output folds it. Keyed by session: a chat switch is
  * navigation, which never animates, so the tray of the chat you land on is simply there.
  */
-function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProps) {
+function StatusTray({ outputs, sections, sessionId }: StatusTrayProps) {
   const portal = usePortalShell()
   const motionOff = useAnimationsDisabled()
   const animate = portal && !motionOff && outputs
@@ -426,7 +433,7 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
           key="tray"
           onPointerDownCapture={() => blurComposerInput()}
         >
-          <StatusTrayCard scrolledUp={scrolledUp} sections={sections} />
+          <StatusTrayCard sections={sections} />
         </motion.div>
       )}
     </AnimatePresence>
@@ -441,7 +448,7 @@ function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProp
  * visible top border (which sits at a higher z) is the single shared seam, so
  * the two read as one fused capsule.
  */
-function StatusTrayCard({ scrolledUp, sections }: { scrolledUp: boolean; sections: { key: string; node: ReactNode }[] }) {
+function StatusTrayCard({ sections }: { sections: { key: string; node: ReactNode }[] }) {
   return (
     <div
       className={cn(
@@ -452,15 +459,7 @@ function StatusTrayCard({ scrolledUp, sections }: { scrolledUp: boolean; section
       )}
     >
       <div className="min-h-0 overflow-y-auto overscroll-y-contain" data-slot="status-stack-scroll">
-        <div
-          className={cn(
-            'transition-opacity duration-200 ease-out',
-            scrolledUp
-              ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
-              : 'opacity-100'
-          )}
-          data-slot="status-stack-content"
-        >
+        <div className="transition-opacity duration-200 ease-out" data-slot="status-stack-content">
           {sections.map(section => (
             <div data-slot="status-stack-section" key={section.key}>
               {section.node}

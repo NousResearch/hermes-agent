@@ -14,8 +14,8 @@
 //   --cpuprofile [dir]     also record a V8 CPU profile per scenario (top-30 self time)
 //   --update-baseline      overwrite baseline.json with this run's numbers
 //   --json <path>          write the full results JSON here
+//   --no-gate              skip the committed-baseline exit code (still writes --json)
 //   --tier <ci|backend>    run all scenarios of a tier
-//   ...scenario opts       e.g. --tokens 600, --turns 400, --real, --a <sid> --b <sid>, --profile <name>
 //
 // Examples:
 //   pnpm run perf                      # attach to :9222, run CI suite, gate on baseline
@@ -28,13 +28,16 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { withCpuProfile } from './lib/cdp.mjs'
-import { compareScenario, loadBaseline, updateBaseline } from './lib/baseline.mjs'
+import { compareScenario, loadBaseline, platformKey, updateBaseline } from './lib/baseline.mjs'
 import { attach, buildProdRenderer, coldStartSamples, startIsolatedInstance } from './lib/launch.mjs'
 import { cpuProfileTopSelf, median } from './lib/stats.mjs'
 import { CI_SCENARIOS, SCENARIOS } from './scenarios/index.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const BASELINE_PATH = join(HERE, 'baseline.json')
+// The bucket this run is measured against. Totals are machine-specific, so a
+// run only gates against the numbers this platform produced.
+const PLATFORM = platformKey()
 
 function parseArgs(argv) {
   const positional = []
@@ -121,7 +124,15 @@ async function main() {
   // ci + cold metrics are stable enough to gate against the baseline; backend
   // scenarios vary too much with the live environment, so they're report-only.
   const GATED = new Set(['ci', 'cold'])
-  const baseline = loadBaseline(BASELINE_PATH)
+  const baseline = loadBaseline(BASELINE_PATH, PLATFORM)
+
+  if (!baseline.gated) {
+    console.log(
+      `[perf] no ${PLATFORM} baseline committed` +
+        (baseline.availablePlatforms.length ? ` (have: ${baseline.availablePlatforms.join(', ')})` : '') +
+        ' — reporting metrics, NOT gating. Capture one on this machine with --update-baseline.'
+    )
+  }
   const results = []
   let regressed = false
 
@@ -171,8 +182,10 @@ async function main() {
         let detail = null
 
         for (let i = 0; i < runs; i++) {
+          const runOpts = { ...flags, perfPort: port }
+
           if (cpuProfile && i === 0) {
-            const { result, profile } = await withCpuProfile(cdp, () => scenario.run(cdp, flags))
+            const { result, profile } = await withCpuProfile(cdp, () => scenario.run(cdp, runOpts))
             const out = join(cpuProfileDir, `${name}-${Date.now()}.cpuprofile`)
             writeFileSync(out, JSON.stringify(profile))
             console.log(`\n[cpuprofile] wrote ${out}`)
@@ -183,7 +196,7 @@ async function main() {
             perRun.push(result.metrics)
             detail = result.detail
           } else {
-            const result = await scenario.run(cdp, flags)
+            const result = await scenario.run(cdp, runOpts)
             perRun.push(result.metrics)
             detail = result.detail
           }
@@ -202,17 +215,22 @@ async function main() {
   }
 
   if (flags['update-baseline']) {
-    updateBaseline(BASELINE_PATH, results.filter(r => GATED.has(r.tier)))
-    console.log(`\nupdated ${BASELINE_PATH}`)
+    const written = updateBaseline(BASELINE_PATH, results.filter(r => GATED.has(r.tier)), PLATFORM)
+
+    console.log(
+      written.scenarios.length
+        ? `\nupdated ${BASELINE_PATH} [${written.platform}]: ${written.scenarios.join(', ')}`
+        : '\nbaseline unchanged: only ci and cold scenarios are stored, and none ran'
+    )
     return
   }
 
-  if (regressed) {
+  if (regressed && !flags['no-gate']) {
     console.error('\n✗ perf regression vs baseline (see REGRESSED rows above)')
     process.exit(1)
   }
 
-  console.log('\n✓ no perf regressions')
+  console.log(flags['no-gate'] ? '\n✓ perf run complete (--no-gate)' : '\n✓ no perf regressions')
 }
 
 main().catch(err => {

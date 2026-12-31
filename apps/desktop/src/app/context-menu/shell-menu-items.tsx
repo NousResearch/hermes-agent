@@ -21,13 +21,11 @@ import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/compone
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { $registryVersion, registry } from '@/contrib/registry'
 import { type Translations, useI18n } from '@/i18n'
-import { cloudOwnsUpdates } from '@/store/cloud-updates'
 import { openCommandPalette } from '@/store/command-palette'
 import { toggleProfileRailVisible } from '@/store/profile-rail-prefs'
 import { usePortalShell } from '@/store/shell-variant'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { $profileRailAvailable, $statusbarStripAvailable } from '@/store/statusbar-strip'
-import { requestActiveUpdate } from '@/store/updates'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
 
 import {
@@ -35,10 +33,10 @@ import {
   appViewForPath,
   isOverlayView,
   isWorkspacePageRoute,
-  navigateToWorkspacePage,
-  NEW_CHAT_ROUTE,
-  SETTINGS_ROUTE
+  navigateToWorkspacePage
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
+import { settingsEntryRoute } from '../settings/last-page'
 
 /** Action for `view.toggleTabStrip` in this window-wide menu, or null when no
  *  toggleable tab strip is reachable. Classic keeps the store's toggle everywhere;
@@ -116,6 +114,7 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
 function shellSections(
   kit: MenuKit,
   navigate: ReturnType<typeof useNavigate>,
+  location: { pathname: string; search: string },
   t: Translations,
   primaryOnly: boolean,
   statusbarStrip: boolean,
@@ -126,31 +125,21 @@ function shellSections(
     icon: 'add',
     key: 'shell-new-chat',
     label: t.commandCenter.nav.newChat.title,
-    onSelect: () => navigateToWorkspacePage(navigate, NEW_CHAT_ROUTE)
+    onSelect: () => runNewSessionCommand()
   })
 
   const settings = renderActionItem(kit, {
     icon: 'settings-gear',
     key: 'shell-settings',
     label: t.commandCenter.settings,
-    onSelect: () => navigateToWorkspacePage(navigate, SETTINGS_ROUTE)
+    onSelect: () => navigateToWorkspacePage(navigate, settingsEntryRoute(location))
   })
 
-  // A Webapp served by Hermes Cloud has nothing to update. Desktop connected to Cloud keeps
-  // the row: it updates this machine's app and skips the agent.
-  const updateHidden = cloudOwnsUpdates('client')
-
-  const update = updateHidden
-    ? null
-    : renderActionItem(kit, {
-        icon: 'cloud-download',
-        key: 'shell-update',
-        label: t.commandCenter.updateHermes,
-        onSelect: requestActiveUpdate
-      })
-
+  // Right-click menus hold actions for what was clicked. Updates live where they are
+  // already surfaced: Settings → About & Updates, the status bar version pill, and the
+  // rail's Update available row. Do NOT append an Update Hermes row here (#165407).
   if (primaryOnly) {
-    return [update ? [newChat, settings, update] : [newChat, settings]]
+    return [[newChat, settings]]
   }
 
   return [
@@ -200,20 +189,20 @@ function shellSections(
           })
         : null,
       settings
-    ].filter(Boolean),
-    ...(update ? [[update]] : [])
+    ].filter(Boolean)
   ]
 }
 
 /** Shared by bare app chrome and the pane body's fallback section. */
 export function ShellMenuItems({ kit, primaryOnly = false }: { kit: MenuKit; primaryOnly?: boolean }) {
   const navigate = useNavigate()
+  const location = useLocation()
   const { t } = useI18n()
   const statusbarStrip = useStore($statusbarStripAvailable)
   const profileRail = useStore($profileRailAvailable)
   const onToggleTabStrip = useTabStripToggleAction(primaryOnly)
 
-  return shellSections(kit, navigate, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
+  return shellSections(kit, navigate, location, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
     (section, index) => (
       <div className="contents" key={index}>
         {index > 0 && <kit.Separator />}

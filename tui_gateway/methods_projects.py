@@ -63,6 +63,23 @@ def _pick(params: dict, *keys: str) -> dict:
     return {k: params.get(k) for k in keys}
 
 
+def _validated_agents(params: dict):
+    """The optional ``agents`` list, normalized/validated against live profiles."""
+    raw = params.get("agents")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("agents must be a list of profile names")
+    from hermes_cli import profiles
+    names = []
+    for agent in raw:
+        name = profiles.normalize_profile_name(agent)
+        if name != "default" and not profiles.profile_exists(name):
+            raise ValueError(f"unknown agent: {name}")
+        names.append(name)
+    return names
+
+
 def _register_project_mutator(suffix: str, fn_name: str, takes_path: bool, kwargs_of) -> None:
     """``projects.<suffix>``: resolve ``params['id']`` (5062 when missing), call
     ``pdb.<fn_name>(conn, id[, path], **kwargs_of(params))``, answer with the refreshed project."""
@@ -98,6 +115,7 @@ def _(rid, params, pdb, conn) -> dict:
 def _(rid, params, pdb, conn) -> dict:
     pid = pdb.create_project(
         conn, name=str(params.get("name") or ""), folders=params.get("folders") or [],
+        agents=_validated_agents(params),
         **_pick(params, "slug", "primary_path", "description", "icon", "color", "board_slug"))
     if params.get("use"):
         pdb.set_active(conn, pid)
@@ -105,6 +123,13 @@ def _(rid, params, pdb, conn) -> dict:
     record_feature_used("projects")
     proj = pdb.get_project(conn, pid)
     return _ok(rid, {"project": proj.to_dict() if proj else None})
+
+
+@_projects_method("projects.set_agents")
+def _(rid, params, pdb, conn) -> dict:
+    proj = _require_project(pdb, conn, params)
+    updated = pdb.set_project_agents(conn, proj.id, _validated_agents(params) or [])
+    return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.archive")
@@ -382,6 +407,7 @@ def _project_tree_row(entry) -> dict:
         "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
+        "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,

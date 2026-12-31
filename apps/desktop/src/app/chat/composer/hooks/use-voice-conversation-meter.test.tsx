@@ -19,7 +19,8 @@ const mocks = vi.hoisted(() => ({
   }
 }))
 
-vi.mock('./use-mic-recorder', () => ({
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
   useMicRecorder: () => ({ handle: mocks.handle, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } })
 }))
 vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: () => vi.fn() }))
@@ -127,7 +128,9 @@ describe('useVoiceConversation with a failed level meter', () => {
     })
 
     await waitFor(() => expect(onFatalError).toHaveBeenCalledOnce())
-    expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: 'recording failed' }), 'mic failed')
+    expect(notifyError).toHaveBeenCalledWith(expect.objectContaining({ message: 'recording failed' }), 'mic failed', {
+      durationMs: 0
+    })
     expect(mocks.handle.start).toHaveBeenCalledTimes(2)
   })
 })

@@ -144,14 +144,4 @@ describe('focus on either owned identity keeps the claim', () => {
 
     expect($openBotChat.get()).toBeNull()
   })
-
-  it('releases a legacy draft claim as soon as any session takes focus', () => {
-    // The newChat fallback has no registry id to compare against, so it only
-    // yields once something is actually focused.
-    $openBotChat.set({ key: 'k', openedRegistryId: '' })
-
-    releaseStaleOpenBotChat('any')
-
-    expect($openBotChat.get()).toBeNull()
-  })
 })

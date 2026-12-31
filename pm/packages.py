@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from pm.elf import ElfError, runpath, set_runpath
+from pm.ffmpeg_prune import BTBN_TARGETS, prune_btbn_ffmpeg
 from pm.filesystem import long_root, native, remove_tree, retry_held
 from pm.package import (
     DebPackage,
@@ -25,10 +26,12 @@ from pm.package import (
     _absent_reason,
     _missing_reason,
     _probe_reason,
+    probe_base_env,
     unpack_deb,
 )
 from pm.registry import register
 from pm.store import ALL_TARGETS, MUSL_TARGETS, Store, current_target, flatten_single_dir, merge_tree
+from pm.uv_cache_archive import CacheMember, PayloadCacheArchive
 from pm.update import (
     btbn_index,
     btbn_versions,
@@ -126,10 +129,10 @@ class BinaryPackage(Package):
         """Deps' env composed in: npm's shim is `#!/usr/bin/env node` and
         must find the node it extends on PATH."""
         if not self.deps:
-            return dict(os.environ)
+            return probe_base_env()
         from pm.install import env_for
 
-        return env_for(*self.deps)
+        return env_for(*self.deps, base_env=probe_base_env())
 
 
 @register
@@ -609,17 +612,6 @@ def _payload_uv_cache() -> tuple[Path | None, bool]:
     return None, False
 
 
-def _safe_archive_member_parts(filename: str) -> tuple[str, ...]:
-    """Validate and split one ``uv-cache.hpkg`` member path; reject escapes and drive prefixes."""
-    normalized = filename.replace("\\", "/")
-    if not normalized or normalized.startswith("/"):
-        raise OSError(f"unsafe uv-cache archive member: {filename!r}")
-    parts = tuple(part for part in normalized.split("/") if part)
-    if not parts or any(part in (".", "..") or ":" in part for part in parts):
-        raise OSError(f"unsafe uv-cache archive member: {filename!r}")
-    return parts
-
-
 def _extract_seed_member(archive, info, dst: Path) -> Path:
     """Atomically extract one member from ``uv-cache.hpkg`` unless already complete on disk."""
     try:
@@ -631,7 +623,7 @@ def _extract_seed_member(archive, info, dst: Path) -> Path:
     fd, staging = tempfile.mkstemp(prefix=".seed-", dir=dst.parent)
     os.close(fd)
     try:
-        with archive.open(info, "r") as src, open(staging, "wb") as out:
+        with archive.open(info) as src, open(staging, "wb") as out:
             shutil.copyfileobj(src, out, length=1024 * 1024)
         os.replace(staging, dst)
     finally:
@@ -649,7 +641,7 @@ def _archive_sdist_revisions(archive, revisions: dict[tuple[str, ...], list],
                 for name, info in entries])
 
 
-def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], object]]) -> tuple[list[tuple[tuple[str, ...], object]], list[tuple[tuple[str, ...], object]]] | None:
+def _plan_sdist_archive_seed(archive, members: list[CacheMember]) -> tuple[list[CacheMember], list[CacheMember]] | None:
     """Plan selective ``scope="sdists"`` extraction directly from ``uv-cache.hpkg``.
 
     The rules are ``_plan_sdist_seed``'s: each ``sdists-v*`` tree is judged on its own by
@@ -668,8 +660,8 @@ def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], objec
             return None
         referenced_buckets |= found
 
-    bucket_members: list[tuple[tuple[str, ...], object]] = []
-    other_members: list[tuple[tuple[str, ...], object]] = []
+    bucket_members: list[CacheMember] = []
+    other_members: list[CacheMember] = []
     for parts, info in members:
         top = parts[0]
         if len(parts) == 1 and top in _SEED_MARKERS:
@@ -685,20 +677,7 @@ def _plan_sdist_archive_seed(archive, members: list[tuple[tuple[str, ...], objec
     return bucket_members, other_members
 
 
-def _validated_archive_members(archive) -> list[tuple[tuple[str, ...], object]]:
-    members: list[tuple[tuple[str, ...], object]] = []
-    for info in archive.infolist():
-        if info.is_dir():
-            continue
-        parts = _safe_archive_member_parts(info.filename)
-        if len(parts) == 1 and parts[0] in _SEED_MARKERS:
-            continue
-        members.append((parts, info))
-    members.sort(key=lambda item: (item[0][0] != "archive-v0", item[0]))
-    return members
-
-
-def _extract_archive_members(archive, members: list[tuple[tuple[str, ...], object]], seeded: Path) -> None:
+def _extract_archive_members(archive, members: list[CacheMember], seeded: Path) -> None:
     for parts, info in members:
         _extract_seed_member(archive, info, seeded.joinpath(*parts))
 
@@ -757,8 +736,8 @@ def uv_cache_seed_bytes() -> int:
         import zipfile
 
         try:
-            with zipfile.ZipFile(payload_cache, "r") as archive:
-                for parts, info in _validated_archive_members(archive):
+            with PayloadCacheArchive(payload_cache) as archive:
+                for parts, info in archive.members(_SEED_MARKERS):
                     size = info.file_size
                     try:
                         if os.stat(seeded.joinpath(*parts)).st_size == size:
@@ -820,10 +799,8 @@ def _merge_sdist_payload_cache(payload_cache: Path, seeded: Path, root: Path,
 def _seed_payload_cache_archive(payload_cache: Path, seeded: Path, scope: UvCacheScope,
                                 marker: Path, seed: str) -> tuple[Path, str]:
     """Merge a Windows ``uv-cache.hpkg`` archive; return the marker/token to record."""
-    import zipfile
-
-    with zipfile.ZipFile(payload_cache, "r") as archive:
-        members = _validated_archive_members(archive)
+    with PayloadCacheArchive(payload_cache) as archive:
+        members = archive.members(_SEED_MARKERS)
         if scope == "sdists":
             plan = _plan_sdist_archive_seed(archive, members)
             if plan is None:
@@ -952,7 +929,7 @@ class Venv(StatePackage):
         is left out (the caller reports it) instead of refusing the whole graph.
         """
         import uuid
-        from pm.environments import install_state_dir, runtime_facts_path
+        from pm.environments import install_state_dir, mark_generation, runtime_facts_path
         from pm.environment import managed_environment  # noqa: TID251
         from pm.lock import Facts
         from pm.native_build import source_build_environment
@@ -973,7 +950,7 @@ class Venv(StatePackage):
                                      else plugin_dirs)
         try:
             generation.mkdir(parents=True)
-            (generation / ".lease-managed").touch()
+            mark_generation(generation, complete=False)
             environment.create()
             prior = Facts(runtime_facts_path(project), strict=repair).get("venv") or {}
             replay = None
@@ -1004,10 +981,10 @@ class Venv(StatePackage):
                 from pm.recovery import validate_environment
                 validate_environment(venv_command(project, candidate, ("-I",)),
                                      env=dict(environment.env), cwd=resolved_lock.parent)
+            mark_generation(generation, complete=True)
         except BaseException:
             shutil.rmtree(long_root(generation), ignore_errors=True)
             raise
-        (generation / ".lease-managed").touch()
         return {"environment": candidate, "resolved_lock": resolved_lock}
 
 
@@ -1382,18 +1359,9 @@ class Gh(BinaryPackage):
 
 @register
 class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
-    """FFmpeg builds for supported targets; BtbN Linux archives require glibc.
-    optional=False: ffmpeg is a required runtime tool where supported. Sealed bundles ship
-    it baked into the payload; every `hermes update` and `hermes pm install`
-    re-ensures it from the new lockfile before the venv sync
-    (pm.client.ensure_tools_for_sync), so a pin bump lands. Windows + Linux:
-    BtbN/FFmpeg-Builds (month-end autobuild tag, kept two years; ships ffprobe too).
-    macOS: ffmpeg.martin-riedl.de (uniform ZIP, published sha256;
-    single-binary — no ffprobe).
-
-    Linux deliberately does NOT use martin-riedl: that build is compiled
-    without x11grab (confirmed on the pinned 9.0.1 amd64 binary), and
-    x11grab is how screen capture on X11 works."""
+    """Windows + glibc Linux use BtbN/FFmpeg-Builds `gpl-shared` (month-end autobuild tag, kept two years;
+    shares av*/sw* libs across ffmpeg/ffprobe/ffplay; keeps Linux x11grab, which martin-riedl omits).
+    macOS uses ffmpeg.martin-riedl.de (single-binary ZIP, no ffprobe)."""
 
     name = "ffmpeg"
     deb_package = "ffmpeg"
@@ -1402,6 +1370,14 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
 
     def main_rel(self, target: str) -> str:
         return "bin/ffmpeg"
+
+    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
+        super().stage(store, staged, version, target)
+        prune_btbn_ffmpeg(staged, target)
+
+    def store_entry(self, version: str, target: str) -> str:
+        # A checkout still pinning the static build of this version keeps its own entry in the shared store.
+        return super().store_entry(f"{version}+shared" if target in BTBN_TARGETS else version, target)
 
     # macOS (martin-riedl, the only remaining posix stream) and Windows/Linux
     # (BtbN) have no shared release cadence — they drift in PATCH. The lockfile
@@ -1447,7 +1423,7 @@ class Ffmpeg(_BionicDebArm, BinaryPackage, DebPackage):
     def latest_versions(self, target: str, locked=None) -> list[str]:
         if target in MUSL_TARGETS:
             return []
-        if target in ("win32-x64", "win32-arm64", "linux-x64", "linux-arm64"):
+        if target in BTBN_TARGETS:
             return btbn_versions(target)
         return martin_riedl_versions(target)
 
@@ -1593,9 +1569,9 @@ class CuaDriver(BinaryPackage):
         try:
             from tools.computer_use.cua_backend import cua_driver_child_env
 
-            return cua_driver_child_env()
+            return cua_driver_child_env(super()._probe_env())
         except Exception:
-            return dict(os.environ, CUA_DRIVER_RS_TELEMETRY_ENABLED="0")
+            return dict(super()._probe_env(), CUA_DRIVER_RS_TELEMETRY_ENABLED="0")
 
 
 @register
@@ -1973,27 +1949,3 @@ class LlamaCppCpu(LlamaCpp):
         "darwin-x64": "macos-x64",
         "darwin-arm64": "macos-arm64",
     }
-
-
-@register
-class WhisperCppCpu(BinaryPackage):
-    """Native local STT for Windows ARM64, where faster-whisper has no wheel."""
-
-    name = "whispercpp-cpu"
-    optional = True
-    gaps = {target: "uses the existing faster-whisper provider" for target in ALL_TARGETS
-            if target != "win32-arm64"}
-    binary_rel = {"win32-arm64": "whisper-cli.exe"}
-    probe_args = ["--help"]
-    url = "https://github.com/ggml-org/whisper.cpp/releases/download/{version}/whisper-bin-win-cpu-arm64.zip"
-
-    def fetch_urls(self, version: str, target: str) -> list[str]:
-        return [self.fetch_url(version, target), _VC_RUNTIME[target]]
-
-    def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        if archive.name.endswith(".vsix"):
-            _unpack_vc_runtime(self.name, archive, staged, target)
-            return
-        super().unpack(archive, staged, target)
-        # Before the runtime merges in beside Release/, which would leave stage() nothing to hoist.
-        flatten_single_dir(staged)

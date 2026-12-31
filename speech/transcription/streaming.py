@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from agent.memory_provider import spawn_context_thread
+from speech.transcription.languages import single_language
 from speech.transcription.settings import openai_language_fields
 from utils import is_truthy_value
 
@@ -322,8 +323,8 @@ class XAIStreamingSession(_WebSocketSession):
         parts = urlsplit(base_url.rstrip("/"))
         scheme = "wss" if parts.scheme == "https" else "ws"
         query = {"sample_rate": INPUT_RATE, "encoding": "pcm", "interim_results": "true", "model": model}
-        if language:
-            query["language"] = language
+        if code := single_language(language):
+            query["language"] = code
         self.url = urlunsplit((scheme, parts.netloc, f"{parts.path}/stt", urlencode(query), ""))
         self.headers = {"Authorization": f"Bearer {api_key}"}
         self._created = False
@@ -379,8 +380,8 @@ class ElevenLabsRealtimeSession(_WebSocketSession):
         scheme = "wss" if parts.scheme == "https" else "ws"
         query = {"model_id": ELEVENLABS_REALTIME_MODEL, "audio_format": f"pcm_{INPUT_RATE}",
                  "commit_strategy": "vad"}
-        if language:
-            query["language_code"] = language
+        if code := single_language(language):
+            query["language_code"] = code
         self.url = urlunsplit((scheme, parts.netloc, f"{parts.path}/speech-to-text/realtime", urlencode(query), ""))
         self.headers = {"xi-api-key": api_key}
         self._committed: list[str] = []

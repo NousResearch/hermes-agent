@@ -28,6 +28,7 @@ from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_LOCAL_MODEL, DEFAULT_MISTRAL_STT_MODEL, DEFAULT_PROVIDER,
     DEFAULT_STT_MODEL, LOCAL_STT_COMMAND_ENV, LOCAL_STT_LANGUAGE_ENV, TINYASR_MODEL,
     normalize_xai_stt_model, _error_result, _get_stt_section, _ok_result)
+from speech.transcription.languages import single_language
 from speech.transcription.audio import (
     _convert_caf_to_wav, _prepare_audio_for_transcription, _trim_silence_for_cloud_stt,
     _validate_audio_file, _validate_audio_source_file)
@@ -448,7 +449,7 @@ def _transcribe_local(
             return _error_result("Local whisper model failed to load")
         # pre_transcription hook overrides win over config-resolved values.
         transcribe_kwargs = build_local_transcribe_kwargs(stt_config)
-        effective_language = language if language is not None else transcribe_kwargs.get("language")
+        effective_language = single_language(language) if language is not None else transcribe_kwargs.get("language")
         normalized_language = _normalize_local_stt_language(
             effective_language, getattr(model, "supported_languages", None))
         if normalized_language:

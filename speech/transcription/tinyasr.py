@@ -82,9 +82,14 @@ def pinned_language(stt_config: dict[str, Any]) -> Optional[str]:
 
 
 def covers(stt_config: dict[str, Any], language: Optional[str] = None) -> bool:
-    """Can TinyASR write the language this user (or *language*, a hook's override) set? True when none is set."""
+    """Can TinyASR write every language this user (or *language*, a hook's override) set? True when none is set."""
     pinned = language if language and language.casefold() != "auto" else pinned_language(stt_config)
-    return pinned is None or language_code(pinned) is not None
+    return all(map(language_code, languages.language_codes(pinned)))
+
+
+def _named_languages(hint: Optional[str]) -> list[str]:
+    """TinyASR's codes for the languages in *hint*, none when it should detect any."""
+    return list(dict.fromkeys(code for part in languages.language_codes(hint) if (code := language_code(part))))
 
 
 @lru_cache(maxsize=1)
@@ -222,7 +227,8 @@ def _unpack(packed: Path, target: Path) -> None:
 def warm(stt_config: dict[str, Any], *, explicit: bool = False) -> str:
     """Fetch what the next clip is likely to need; ``"cached"`` when it was all there. *explicit*: the user
     asked for this install, so the lazy-install policy does not apply."""
-    files = (_LID, _VAD, _pack_file(language_code(pinned_language(stt_config)) or _home_language()))
+    codes = _named_languages(pinned_language(stt_config)) or [_home_language()]
+    files = (_LID, _VAD, *dict.fromkeys(map(_pack_file, codes)))
     ready = engine_path() is not None and ensure_models(*files, download=False)
     ensure_engine(explicit=explicit)
     ensure_models(*files)
@@ -282,21 +288,27 @@ def _run(engine: Path, pcm: Path, seconds: float, *args: str, timeout: Optional[
     return json.loads(done.stdout)
 
 
-def _choose_language(engine: Path, pcm: Path, seconds: float) -> tuple[str, Optional[float], bool]:
-    """(language, the detector's probability for it or None when it did not choose, whether to remember it)."""
+def _choose_language(engine: Path, pcm: Path, seconds: float, named: list[str]) -> tuple[str, Optional[float], bool]:
+    """(language, the detector's probability for it or None when it did not choose, whether to remember it).
+    Only *named* languages are considered when the user set some."""
     def detect(candidates: list[str]) -> dict[str, Any]:
         return _run(engine, pcm, min(seconds, 30), "detect", "--lid", str(models_dir() / _LID),
                     "--vad", str(models_dir() / _VAD), "--candidates", ",".join(candidates))
-    found = detect(_detectable())
+    found = detect(named or _detectable())
     speech = float(found.get("speech") or 0)
-    if speech < _SHORT_SPEECH_S:
+    if speech < _SHORT_SPEECH_S and not named:
         known = _known_languages()
         if len(known) == 1:
             return known[0], None, False
         found = detect(known)
     if not found["language"]:
-        return _home_language(), None, False
-    return found["language"], found["p"], speech >= _LEARN_SPEECH_S and found["p"] >= _LEARN_P
+        return _fallback_language(named), None, False
+    return found["language"], found["p"], not named and speech >= _LEARN_SPEECH_S and found["p"] >= _LEARN_P
+
+
+def _fallback_language(named: list[str]) -> str:
+    home = _home_language()
+    return home if not named or home in named else named[0]
 
 
 def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional[str] = None,
@@ -308,7 +320,8 @@ def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional
         engine = ensure_engine() if download else engine_path()
         if engine is None or not ensure_models(_LID, _VAD, download=download):
             return _error_result("TinyASR is not set up on this machine yet.", provider="local")
-        fixed = language_code(language or pinned_language(stt_config))
+        named = _named_languages(language or pinned_language(stt_config))
+        fixed = named[0] if len(named) == 1 else None
         hint = _get_stt_section(stt_config, "local").get("initial_prompt")
         prompt = prompt or (hint if isinstance(hint, str) and hint.strip() else None)
 
@@ -323,10 +336,11 @@ def transcribe(file_path: str, stt_config: dict[str, Any], *, language: Optional
                 return _run(engine, pcm, seconds, "transcribe", "--model", str(models_dir() / _pack_file(code)),
                             "--vad", str(models_dir() / _VAD), "--language", code, *context)["text"].strip()
 
-            code, probability, clear = (fixed, None, False) if fixed else _choose_language(engine, pcm, seconds)
+            code, probability, clear = (fixed, None, False) if fixed else _choose_language(
+                engine, pcm, seconds, named)
             text = write(code)
-            if not text and not fixed and code != _home_language():
-                code, probability, clear = _home_language(), None, False
+            if not text and not fixed and code != (fallback := _fallback_language(named)):
+                code, probability, clear = fallback, None, False
                 text = write(code)
             if text and clear:
                 _learn(code)

@@ -112,6 +112,24 @@ def test_a_short_clip_is_judged_among_the_languages_the_user_speaks(engine):
     assert json.loads(tinyasr._learned_path().read_text(encoding="utf-8-sig")) == ["ru"]
 
 
+def test_several_named_languages_are_the_only_candidates(engine):
+    """Someone who speaks two writes ``en, ko``: every clip is one of them, however short, and Whisper is not needed."""
+    config = {"language": "en, ko-KR"}
+    assert tinyasr.covers(config) and not tinyasr.covers({"language": "en, ca"})
+    assert not needs_whisper({"_config_version": 67, "stt": config})
+    assert needs_whisper({"_config_version": 67, "stt": {"language": "en, ca"}})
+
+    engine["heard"], engine["texts"] = {"language": "ko", "p": 0.7, "speech": 0.8}, {"ko": "네"}
+    heard = tinyasr.transcribe(engine["clip"], config)
+    assert (heard["transcript"], heard["language"], heard["language_probability"]) == ("네", "ko", 0.7)
+    assert engine["asked"] == [{"en", "ko"}, "ko"]
+
+    engine["asked"].clear()
+    engine["texts"] = {"en": "yes"}  # nothing came out in Korean: the other named language, never the system's German
+    assert tinyasr.transcribe(engine["clip"], config)["transcript"] == "yes"
+    assert engine["asked"] == [{"en", "ko"}, "ko", "en"]
+
+
 def test_a_plugin_asking_for_a_whisper_size_gets_whisper_where_it_is_installed(engine, monkeypatch):
     from speech.transcription import transcriber as tr
 

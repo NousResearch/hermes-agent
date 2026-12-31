@@ -22,7 +22,7 @@ from hermes_cli.version_info import hermes_user_agent
 from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
-from speech.transcription.languages import agreed_language
+from speech.transcription.languages import agreed_language, language_codes, single_language
 from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL,
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
@@ -136,7 +136,7 @@ def _transcribe_groq(
     if model_name in OPENAI_MODELS | RETIRED_GROQ_MODELS:  # OpenAI-only or shut-down model
         logger.info("Model %s not available on Groq, using %s", model_name, DEFAULT_GROQ_STT_MODEL)
         model_name = DEFAULT_GROQ_STT_MODEL
-    language = language or _resolve_stt_language("groq")
+    language = single_language(language or _resolve_stt_language("groq"))
 
     def _run(client):
         with open(file_path, "rb") as audio_file:
@@ -233,7 +233,7 @@ def _transcribe_mistral(
         from mistralai.client import Mistral
         with Mistral(api_key=api_key) as client, open(file_path, "rb") as audio_file:
             # Language: hook override > stt.mistral.language > stt.language > env > auto.
-            language = language or _resolve_stt_language("mistral")
+            language = single_language(language or _resolve_stt_language("mistral"))
             result = client.audio.transcriptions.complete(
                 model=model_name, file={"content": audio_file, "file_name": Path(file_path).name},
                 **_sdk_prompt_kwargs(language, prompt))
@@ -317,7 +317,7 @@ def _transcribe_xai(
         return str(url or XAI_STT_BASE_URL).strip().rstrip("/")
 
     # Language: hook override > stt.xai.language > stt.language > env.
-    language = language or _resolve_stt_language("xai", stt_config) or ""
+    language = single_language(language or _resolve_stt_language("xai", stt_config)) or ""
 
     def _post() -> Any:
         # Always name the model: xAI moved the server default from 1.0 to 2.0 mid-September and
@@ -375,7 +375,8 @@ def _transcribe_elevenlabs(
         elevenlabs_config.get("base_url") or get_env_value("ELEVENLABS_STT_BASE_URL") or ELEVENLABS_STT_BASE_URL
     ).strip().rstrip("/")
     # Language: hook override > stt.elevenlabs.language(_code) > stt.language.
-    language_code = language or _resolve_stt_language("elevenlabs", stt_config, extra_keys=("language_code",)) or ""
+    language_code = single_language(
+        language or _resolve_stt_language("elevenlabs", stt_config, extra_keys=("language_code",))) or ""
 
     def _post() -> Any:
         data: dict[str, str] = {
@@ -456,8 +457,8 @@ def _transcribe_gemini(
     gemini_config = _get_stt_section(stt_config, "gemini")
     base_url = str(gemini_config.get("base_url") or GEMINI_STT_BASE_URL).strip().rstrip("/")
     # Language: hook override > stt.gemini.language > stt.language; empty = automatic detection.
-    language = language or _resolve_stt_language("gemini", stt_config)
-    transcription_config: dict[str, Any] = {"language_codes": [language]} if language else {}
+    codes = language_codes(language or _resolve_stt_language("gemini", stt_config))
+    transcription_config: dict[str, Any] = {"language_codes": codes} if codes else {}
     if str(gemini_config.get("mode") or "").strip().lower() == "smart":
         transcription_config["mode"] = "smart"
 

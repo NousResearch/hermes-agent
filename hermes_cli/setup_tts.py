@@ -254,7 +254,8 @@ def _setup_tts_provider(config: dict):
     if idx == keep_current_idx:
         return
     selected = options[idx][0]
-    if selected == "nous-openai":
+    managed = selected == "nous-openai"
+    if managed:
         selected = "openai"
         _setup.print_info("OpenAI TTS will use the managed Nous gateway and bill to your subscription.")
         if _setup.get_env_value("VOICE_TOOLS_OPENAI_KEY") or _setup.get_env_value("OPENAI_API_KEY"):
@@ -284,7 +285,10 @@ def _setup_tts_provider(config: dict):
             edge_config["voice"] = voice or current_voice
         else:
             edge_config["voice"] = voices[voice_idx][0]
-    config.setdefault("tts", {})["provider"] = selected
+    tts_config = config.setdefault("tts", {})
+    tts_config["provider"] = selected
+    if not managed:  # a legacy true flag would keep the managed route under this pick
+        tool_backend_helpers.drop_overriding_gateway_flag(tts_config)
     _setup.save_config(config)
     _setup.print_success(f"TTS provider set to: {_TTS_PROVIDER_LABELS.get(selected, selected)}")
 

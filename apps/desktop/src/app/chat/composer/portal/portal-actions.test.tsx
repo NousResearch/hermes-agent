@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -52,52 +52,52 @@ describe('PortalPrimaryActions', () => {
   })
 })
 
-describe('Talk to Hermes on a touch host (#169453)', () => {
+describe('composer buttons on a touch host (#169453)', () => {
   const point = (x: number, y: number) => ({ clientX: x, clientY: y, identifier: 0 })
 
-  // Returns whether the browser may still run the touchend default (its own synthetic click).
-  function tap(button: HTMLElement, from: [number, number], to: [number, number] = from) {
-    fireEvent.touchStart(button, { touches: [point(...from)], changedTouches: [point(...from)] })
-
-    return fireEvent.touchEnd(button, { touches: [], changedTouches: [point(...to)] })
+  /** The browser's part of a tap whose click never comes. */
+  function touch(button: HTMLElement, { at = 0, to = [10, 10] }: { at?: number; to?: [number, number] } = {}) {
+    const start = createEvent.touchStart(button, { changedTouches: [point(10, 10)], touches: [point(10, 10)] })
+    const end = createEvent.touchEnd(button, { changedTouches: [point(...to)], touches: [] })
+    Object.defineProperty(start, 'timeStamp', { value: 5_000 })
+    Object.defineProperty(end, 'timeStamp', { value: 5_000 + at })
+    fireEvent(button, start)
+    fireEvent(button, end)
   }
 
-  it('one still tap starts the conversation once and cancels the browser click', () => {
+  it.each([
+    ['Talk to Hermes', { hasComposerPayload: false }, 'onStartConversation'],
+    ['Stop', { busy: true, hasComposerPayload: false }, 'onStop'],
+    ['Queue message', { busy: true, hasComposerPayload: true }, 'onQueue']
+  ] as const)('one tap on %s acts once, with or without the browser click', (name, state, action) => {
     $touchPointer.set(true)
-    wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} />)
+    wrap(<PortalPrimaryActions {...base} {...state} />)
+    const button = screen.getByRole('button', { name })
 
-    const talk = screen.getByRole('button', { name: 'Talk to Hermes' })
+    touch(button, { at: 80, to: [12, 11] })
+    expect(base[action]).toHaveBeenCalledTimes(1)
 
-    expect(tap(talk, [10, 10], [12, 11])).toBe(false)
-    expect(base.onStartConversation).toHaveBeenCalledTimes(1)
+    const click = createEvent.click(button, { detail: 1 })
+    Object.defineProperty(click, 'timeStamp', { value: 5_090 })
+    fireEvent(button, click)
+    expect(base[action]).toHaveBeenCalledTimes(1)
+
+    // Keyboard and screen readers send a click with no detail, whenever they like.
+    fireEvent.click(button, { detail: 0 })
+    expect(base[action]).toHaveBeenCalledTimes(2)
   })
 
-  it('a swipe across the button is a scroll, not a tap', () => {
+  it('a scroll, a long press and a disabled button do not start voice', () => {
     $touchPointer.set(true)
-    wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} />)
-
+    const { unmount } = wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} />)
     const talk = screen.getByRole('button', { name: 'Talk to Hermes' })
 
-    expect(tap(talk, [10, 10], [10, 60])).toBe(true)
-    expect(base.onStartConversation).not.toHaveBeenCalled()
-  })
+    touch(talk, { at: 80, to: [10, 60] })
+    touch(talk, { at: 900 })
+    unmount()
 
-  it('a disabled Talk button stays inert to a tap', () => {
-    $touchPointer.set(true)
     wrap(<PortalPrimaryActions {...base} disabled hasComposerPayload={false} />)
-
-    tap(screen.getByRole('button', { name: 'Talk to Hermes' }), [10, 10])
+    touch(screen.getByRole('button', { name: 'Talk to Hermes' }), { at: 80 })
     expect(base.onStartConversation).not.toHaveBeenCalled()
-  })
-
-  it('leaves a pointer host to the regular click', () => {
-    wrap(<PortalPrimaryActions {...base} hasComposerPayload={false} />)
-
-    const talk = screen.getByRole('button', { name: 'Talk to Hermes' })
-
-    expect(tap(talk, [10, 10])).toBe(true)
-    expect(base.onStartConversation).not.toHaveBeenCalled()
-    fireEvent.click(talk)
-    expect(base.onStartConversation).toHaveBeenCalledTimes(1)
   })
 })

@@ -1,12 +1,16 @@
-import type { TouchEvent as ReactTouchEvent } from 'react'
+import { useStore } from '@nanostores/react'
+import { type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent, useMemo } from 'react'
 
 import { isMacPlatform } from '@/lib/platform'
+import { $touchPointer } from '@/lib/touch-interaction'
 
 import { placeCaretEnd } from './rich-editor'
 
 // A tap, not a scroll, drag or long press (which iOS hands to selection).
 const TAP_MAX_MOVE_PX = 10
 const TAP_MAX_MS = 500
+// A browser that sends its own click after a cancelled touchend sends it within this.
+const TRAILING_CLICK_MS = 1000
 
 /** Text-entry attributes for the composer editor. Desktop keeps them off: the
  *  composer takes paths, code and commands, and Chromium's macOS
@@ -111,13 +115,24 @@ export function touchTapFocusHandlers() {
  *  Safari drops the synthetic click of a single tap here too (the first tap on
  *  Talk to Hermes only took the hover style, #169453). Cancelling the touchend
  *  keeps the browser from sending its own click as well, so the button acts
- *  exactly once; click() inside touchend runs in the user gesture, so the
- *  microphone request it leads to is allowed. A disabled button ignores click(). */
-export function touchTapClickHandlers() {
-  const { ended, ...tracking } = tapTracker()
+ *  exactly once; one that arrives anyway is dropped. click() inside touchend runs
+ *  in the user gesture, so the microphone request it leads to is allowed. A
+ *  disabled button ignores click(). */
+function touchTapClickHandlers() {
+  const { ended, onTouchStart, ...tracking } = tapTracker()
+  let tappedAt: null | number = null
 
   return {
     ...tracking,
+    onClickCapture(event: ReactMouseEvent<HTMLButtonElement>) {
+      // `detail` 0 is a keyboard, screen reader or scripted click, ours included.
+      if (event.detail > 0 && tappedAt !== null && event.timeStamp - tappedAt < TRAILING_CLICK_MS) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+
+      tappedAt = null
+    },
     onTouchEnd(event: ReactTouchEvent<HTMLButtonElement>) {
       if (!ended(event)) {
         return
@@ -125,6 +140,19 @@ export function touchTapClickHandlers() {
 
       event.preventDefault()
       event.currentTarget.click()
+      tappedAt = event.timeStamp
+    },
+    onTouchStart(event: ReactTouchEvent<HTMLElement>) {
+      tappedAt = null
+      onTouchStart(event)
     }
   }
+}
+
+/** Spread on a composer button that acts on click, so one tap is enough on a touch host
+ *  (`touchTapClickHandlers`). Undefined elsewhere: mouse and keyboard keep the plain click. */
+export function useTouchTapClick() {
+  const touchPointer = useStore($touchPointer)
+
+  return useMemo(() => (touchPointer ? touchTapClickHandlers() : undefined), [touchPointer])
 }

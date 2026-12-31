@@ -261,7 +261,9 @@ export const describeSlashExecError = (command: string, err: unknown): string =>
 // command (tui_gateway/methods_tools.py). Every other 4018 came from a
 // command.dispatch handler slash.exec already forwarded to (/retry, /undo,
 // /compress, /queue, bundles): re-dispatching would run a mutating command twice.
-const NOT_MINE_REFUSAL_RE = /^skill command: use command\.dispatch for \/|use command\.dispatch for \/snapshot restore/
+// Gateways that predate /backup name the restore command `/snapshot restore`.
+const NOT_MINE_REFUSAL_RE =
+  /^(?:skill command: use command\.dispatch for \/|snapshot restore mutates live config\/state; use command\.dispatch for \/(?:backup )?snapshot restore$)/
 
 /** command.dispatch is only a fallback for "slash.exec does not own this command" refusals. */
 export const shouldFallbackToDispatch = (err: unknown): boolean => {

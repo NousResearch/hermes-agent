@@ -1199,6 +1199,56 @@ describe('createSlashHandler', () => {
     await vi.waitFor(() => expect(ctx.gateway.gw.request).toHaveBeenCalledWith('command.dispatch', expect.anything()))
   })
 
+  it.each(['/backup snapshot restore', '/snapshot restore'])(
+    'shows the restore guidance when slash.exec points at command.dispatch for %s',
+    async spelling => {
+      // tui_gateway/methods_tools.py: slash.exec refuses with this text, command.dispatch answers the guidance.
+      const guidance =
+        '/backup snapshot restore is blocked in the TUI because it changes config/state on disk ' +
+        'while the live agent has cached settings. Run it in the classic CLI, then restart the TUI.'
+
+      const refusal = `snapshot restore mutates live config/state; use command.dispatch for ${spelling}`
+      patchUiState({ sid: 'sid-abc' })
+
+      const ctx = buildCtx({
+        gateway: {
+          gw: {
+            request: vi.fn((method: string) =>
+              method === 'slash.exec'
+                ? Promise.reject(new JsonRpcGatewayError(refusal, { code: 4018 }))
+                : Promise.resolve(method === 'command.dispatch' ? { output: guidance, type: 'exec' } : {})
+            )
+          }
+        }
+      })
+
+      expect(createSlashHandler(ctx)('/backup snapshot restore latest')).toBe(true)
+      await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalled())
+
+      expect(ctx.transcript.sys.mock.calls).toEqual([[guidance]])
+      expect(ctx.transcript.page).not.toHaveBeenCalled()
+      expect(ctx.transcript.send).not.toHaveBeenCalled()
+      expect(ctx.gateway.rpc).not.toHaveBeenCalled()
+      expect(gatewayWork(ctx)).toEqual([
+        ['slash.exec', { command: 'backup snapshot restore latest', session_id: 'sid-abc' }],
+        ['command.dispatch', { arg: 'snapshot restore latest', name: 'backup', session_id: 'sid-abc' }]
+      ])
+    }
+  )
+
+  it('shows an unrelated 4018 that only quotes the restore refusal, without dispatching', async () => {
+    patchUiState({ sid: 'sid-abc' })
+    const raw = 'bundle dispatch failed: use command.dispatch for /backup snapshot restore'
+
+    const ctx = buildCtx({
+      gateway: { gw: { request: vi.fn(() => Promise.reject(new JsonRpcGatewayError(raw, { code: 4018 }))) } }
+    })
+
+    expect(createSlashHandler(ctx)('/backup snapshot restore latest')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith(expect.stringContaining(raw)))
+    expect(gatewayWork(ctx).map(([method]) => method)).toEqual(['slash.exec'])
+  })
+
   it('pages a long owner read from slash.exec like main\'s sidecar output', async () => {
     // The shared owner answers a read as `{type: 'exec', output}` (gateway/session_commands.py);
     // main's sidecar sent bare `{output}`, paged when long. /context and /cron must still open

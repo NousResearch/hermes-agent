@@ -774,6 +774,22 @@
   color: var(--ui-text-tertiary);
 }
 
+/* A multiline report (`/memory status` pending writes, other tall slash or plain
+   system output) is reading material, not a one-line notice: it rides the
+   conversation body size at secondary ink so the report stays scannable.
+   The tabular /usage gauge block keeps the meta floor — its columns are drawn
+   at that step and the transcript text-scale contract reads it there. */
+:root[data-shell='portal'] [data-slot='aui_system-message-root'][data-multiline='true'] {
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-conversation-body-size);
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_system-message-root'][data-multiline='true'][data-tabular='true'] {
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-conversation-meta-size);
+}
+
 /* ── Reply prose (491:40664) ───────────────────────────────────────────── */
 
 :root[data-shell='portal'] :is([data-slot='aui_assistant-message-content'], [data-room-transcript]) {

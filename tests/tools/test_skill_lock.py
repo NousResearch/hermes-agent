@@ -99,7 +99,14 @@ def test_terminal_refuses_writes_into_a_locked_skill_but_not_reads(locked_home, 
     ("git -C {L}/g config my.mark 1", True),
     ("git config --file {L}/settings my.mark 1", True),
     ("git config --file={L}/settings --add my.mark 1", True),
+    ("git --git-dir={W}/.git config my.mark 1", True),
+    ("git --git-dir={W}/.git --work-tree={W} commit -m x", True),
+    ("git -C {W}/.. -C work config my.mark 1", True),
+    ("git config -f{L}/settings my.mark 1", True),
     ("git -C {W} config my.mark", False),
+    ("git -C {W} config get my.mark", False),
+    ("git -C {W} config list --name-only", False),
+    ("git --git-dir={H}/free.git --work-tree={H}/.. commit -m x", False),
     ("git -C {W} config --get my.mark 1", False),
     ("git -C {W} config --list", False),
     ("git -C {W} config --global my.mark 1", False),
@@ -122,6 +129,15 @@ def test_git_is_judged_by_the_folder_that_holds_its_repository(locked_home, tmp_
         (tree / ".git").write_text(f"gitdir: {pointer}\n")
     reason = command_refusal(command.format(L=lock_dir, H=locked_home, W=work, F=free), str(free))
     assert (reason is not None) is blocked, reason
+
+
+@pytest.mark.require_symlinks
+def test_git_started_in_a_linked_folder_is_judged_by_the_repository_of_the_real_one(locked_home, tmp_path):
+    from tools.skill_lock import command_refusal
+    (tmp_path / "work/sub").mkdir(parents=True)
+    (tmp_path / "work/.git").write_text(f"gitdir: {locked_home}/skills/ops/locked-skill/g\n")
+    (tmp_path / "linked").symlink_to(tmp_path / "work/sub", target_is_directory=True)
+    assert "locked" in (command_refusal("git config my.mark 1", str(tmp_path / "linked")) or "")
 
 
 def test_lock_resolves_by_display_name_as_well_as_directory(locked_home):

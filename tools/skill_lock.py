@@ -8,7 +8,7 @@ is protected the same way, and the agent cannot run ``hermes curator unlock``. T
 (Desktop editor, their own editor, the CLI) are not gated.
 
 The terminal check reads the command's write targets (redirections, tee, cp/mv/rm/sed -i and
-friends, git in the skill's tree, ``cd`` into it, inline interpreter code naming it). It is a
+friends, git in the skill's tree or on a repository inside it, ``cd`` into it, inline interpreter code naming it). It is a
 policy check, not a sandbox: a script that writes there through its own logic is not seen.
 """
 
@@ -658,19 +658,22 @@ def _check_find(verb: str, args: list[str], scope: _Scope) -> str | None:
 
 
 def _git_folder(where: str) -> str | None:
-    """The folder that holds the repository git finds from *where*. A ``.git`` file names one anywhere
-    (``gitdir: PATH``)."""
-    here = PurePath(where)
+    """The folder that holds the repository git finds from *where*."""
+    here = PurePath(os.path.realpath(where))
     for top in (here, *here.parents):
-        found = os.path.join(top, ".git")
-        if os.path.isfile(found):
-            with contextlib.suppress(OSError), open(found, encoding="utf-8-sig", errors="surrogateescape") as pointer:
-                return os.path.join(top, pointer.read(8192).removeprefix("gitdir:").strip())
-        if os.path.exists(found):
-            return found
+        if os.path.exists(found := os.path.join(top, ".git")):
+            return _named_git_folder(found)
         if os.path.isfile(os.path.join(top, "HEAD")) and os.path.isdir(os.path.join(top, "objects")):
             return str(top)  # a bare repository, or a command run inside the folder itself
     return None
+
+
+def _named_git_folder(found: str) -> str:
+    """*found*, or the folder a ``.git`` file names (``gitdir: PATH``), which can be anywhere."""
+    if os.path.isfile(found):
+        with contextlib.suppress(OSError), open(found, encoding="utf-8-sig", errors="surrogateescape") as pointer:
+            return os.path.join(os.path.dirname(found), pointer.read(8192).removeprefix("gitdir:").strip())
+    return found
 
 
 def _git_config_write(args: list[str]) -> tuple[bool, str | None]:
@@ -680,7 +683,7 @@ def _git_config_write(args: list[str]) -> tuple[bool, str | None]:
     rest = list(args)
     while rest:
         word = rest.pop(0)
-        flag, glued, value = word.partition("=")
+        flag, glued, value = ("-f", "-f", word[2:]) if re.match("-f[^=]", word) else word.partition("=")
         if flag in ("--file", "-f", "--type", "--default", "--comment", "--value", "--blob", "--url"):
             value = value if glued else rest.pop(0) if rest else ""
             file = value if flag in ("--file", "-f") else file
@@ -714,16 +717,16 @@ def _check_git(verb: str, args: list[str], scope: _Scope) -> str | None:
             tree = value
     if not rest:
         return None
-    folder = _expand(folder, where, scope.env)[0] if folder else _git_folder(where)
+    folder = _named_git_folder(_expand(folder, where, scope.env)[0]) if folder else _git_folder(where)
     if rest[0] == "config":
         writes, file = _git_config_write(rest[1:])
         target = _expand(file, where, scope.env)[0] if file else folder
         return _hit(target, scope.locked, scope.record) if writes and target else None
     if rest[0] not in _GIT_MUTATIONS:
         return None
-    tree = _expand(tree, where, scope.env)[0] if tree else where
-    return _hit(tree, scope.locked, scope.record, ancestor="any") or (
-        _hit(folder, scope.locked, scope.record) if folder else None)
+    named = [_expand(tree, where, scope.env)[0]] if tree else []
+    return _hit(where, scope.locked, scope.record, ancestor="any") or next(
+        (r for path in (*named, folder) if path and (r := _hit(path, scope.locked, scope.record))), None)
 
 
 def _check_extract(verb: str, args: list[str], scope: _Scope) -> str | None:

@@ -9,6 +9,8 @@ interface AgentDirectoryCopy {
   chatWith: (agent: string) => string
   createAgent: string
   importAgent: string
+  /** Under "AI accounts & keys". */
+  providersMeta: string
   sectionDialog: {
     create: string
     helper: string
@@ -19,6 +21,7 @@ interface AgentDirectoryCopy {
 
 const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   en: {
+    providersMeta: 'Each agent has its own keys and custom endpoints. Choose the agent in Settings.',
     addSection: 'Add section',
     chat: 'Chat',
     chatWith: agent => `Chat with ${agent}`,
@@ -32,6 +35,8 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   fr: {
+    providersMeta:
+      'Chaque agent a ses propres clés et points de terminaison personnalisés. Choisissez l’agent dans les réglages.',
     addSection: 'Ajouter une section',
     chat: 'Discuter',
     chatWith: agent => `Discuter avec ${agent}`,
@@ -46,6 +51,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   de: {
+    providersMeta: 'Jeder Agent hat eigene Schlüssel und eigene Endpunkte. Wähle den Agenten in den Einstellungen.',
     addSection: 'Abschnitt hinzufügen',
     chat: 'Chatten',
     chatWith: agent => `Chatten mit ${agent}`,
@@ -60,6 +66,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   es: {
+    providersMeta: 'Cada agente tiene sus propias claves y endpoints personalizados. Elige el agente en Ajustes.',
     addSection: 'Añadir sección',
     chat: 'Chatear',
     chatWith: agent => `Chatear con ${agent}`,
@@ -74,6 +81,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   ja: {
+    providersMeta: 'キーとカスタムエンドポイントはエージェントごとに異なります。設定でエージェントを選んでください。',
     addSection: 'セクションを追加',
     chat: 'チャット',
     chatWith: agent => `チャット: ${agent}`,
@@ -88,6 +96,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   zh: {
+    providersMeta: '每个智能体都有自己的密钥和自定义端点。请在设置中选择智能体。',
     addSection: '添加分区',
     chat: '聊天',
     chatWith: agent => `聊天：${agent}`,
@@ -101,6 +110,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   'zh-hant': {
+    providersMeta: '每個智慧體都有自己的金鑰和自訂端點。請在設定中選擇智慧體。',
     addSection: '新增分區',
     chat: '聊天',
     chatWith: agent => `聊天：${agent}`,
@@ -114,6 +124,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   ru: {
+    providersMeta: 'У каждого агента свои ключи и эндпоинты. Выберите агента в настройках.',
     addSection: 'Добавить раздел',
     chat: 'Чат',
     chatWith: agent => `Чат с агентом ${agent}`,
@@ -128,6 +139,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
     }
   },
   ar: {
+    providersMeta: 'لكل وكيل مفاتيحه ونقاط نهايته المخصصة. اختر الوكيل من الإعدادات.',
     addSection: 'إضافة قسم',
     chat: 'دردشة',
     chatWith: agent => `دردشة مع ${agent}`,

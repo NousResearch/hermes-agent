@@ -15,6 +15,18 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Passwort',
   siteSignInRetry: 'Die Website hat Benutzername und Passwort nicht akzeptiert. Versuche es erneut.',
   siteSignInSubmit: 'Anmelden',
+  siteSignInPopup: 'Die Anfrage kommt aus dem Fenster, das diese Seite geöffnet hat.',
+  leaveTitle: 'Diese Seite verlassen?',
+  leaveAsk: {
+    back: 'Wenn du zurückgehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    close: 'Wenn du diesen Tab schließt, können deine Eingaben auf dieser Seite verloren gehen.',
+    forward: 'Wenn du vorwärts gehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    open: address => `Wenn du ${address} öffnest, können deine Eingaben auf dieser Seite verloren gehen.`,
+    reload: 'Wenn du neu lädst, können deine Eingaben auf dieser Seite verloren gehen.'
+  },
+  leaveConfirm: 'Verlassen',
+  leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
+  leaveStay: 'Bleiben',
   permissionAsk: {
     camera: 'Diese Website möchte deine Kamera verwenden.',
     microphone: 'Diese Website möchte dein Mikrofon verwenden.',

@@ -105,6 +105,19 @@ export function setWorkspaceOwnerChats(ownerKey: string, storedSessionIds: reado
   }
 }
 
+/** A renamed owner's remembered name and chats move to its new key; a deleted one's (`to` null) are dropped. */
+export function moveWorkspaceOwner(from: string, to: null | string): void {
+  const move = <T>(all: Readonly<Record<string, T>>): Readonly<Record<string, T>> => {
+    const { [from]: moved, ...rest } = all
+
+    return moved === undefined ? all : to && !(to in rest) ? { ...rest, [to]: moved } : rest
+  }
+
+  publishedOwners.delete(from)
+  $workspaceOwnerLabels.set(move($workspaceOwnerLabels.get()))
+  $workspaceOwnerChats.set(move($workspaceOwnerChats.get()))
+}
+
 /** The owner whose own chat this stored id is. Two machines can hold the same id, so a tab that knows
  *  its owner answers for that owner only, and one that does not (restored at boot) needs a sole claim. */
 function ownerOfChat(storedSessionId: string, ownerKey: string | undefined): string | null {

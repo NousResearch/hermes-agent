@@ -173,7 +173,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         const owner = previewCloserForEvent(event.session_id)
 
         if (!target) {
-          closeAgentPreview(owner, [])
+          void closeAgentPreview(owner, [])
 
           return
         }
@@ -190,7 +190,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
               }
             }
 
-            closeAgentPreview(owner, candidates)
+            void closeAgentPreview(owner, candidates)
           }
         )
 

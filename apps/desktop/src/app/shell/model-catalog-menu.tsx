@@ -23,6 +23,7 @@ import {
   useState
 } from 'react'
 
+import type { ChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
@@ -53,9 +54,9 @@ import {
   catalogProviderMatches,
   compareCatalogProviders,
   modelOptionsQueryKey,
-  modelSetupOwner,
   persistentReasoningOffered,
-  requestModelOptions
+  requestModelOptions,
+  setupScope
 } from '@/lib/model-options'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
@@ -243,7 +244,8 @@ interface ModelCatalogMenuProps {
    * across sources, so this participates in the React Query cache key. */
   ownerConnectionId?: string
   profile?: string
-  setupProfile?: string
+  /** Whose sign-in an expired row starts; the listed owner by default. */
+  setupOwner?: ChatSetupOwner
   /** Session whose catalog to fetch. A live session's catalog can differ from
    *  the profile-global one, and the app invalidates the SESSION-scoped query
    *  key on model changes — a surface bound to a session must pass it or its
@@ -355,7 +357,7 @@ export function ModelCatalogMenu({
   ownerConnectionId,
   profile = 'default',
   request,
-  setupProfile,
+  setupOwner,
   sessionId = null
 }: ModelCatalogMenuProps): ReactElement {
   const { t } = useI18n()
@@ -525,7 +527,7 @@ export function ModelCatalogMenu({
 
   const reauthenticate = (provider: ModelOptionProvider) => {
     closeMenu()
-    startManualProviderOAuth(provider.slug, modelSetupOwner(ownerConnectionId, profile, setupProfile))
+    startManualProviderOAuth(provider.slug, setupScope(setupOwner ?? { connectionId: ownerConnectionId, profile }))
   }
 
   // ── Keyboard selection (cmdk semantics on a Radix menu) ───────────────────

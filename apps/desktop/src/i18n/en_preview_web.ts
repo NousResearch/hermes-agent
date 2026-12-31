@@ -12,6 +12,18 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   siteSignInPassword: 'Password',
   siteSignInRetry: 'The site did not accept that user name and password. Try again.',
   siteSignInSubmit: 'Sign in',
+  siteSignInPopup: 'The window this page opened is asking.',
+  leaveTitle: 'Leave this page?',
+  leaveAsk: {
+    back: 'Going back can lose what you entered on this page.',
+    close: 'Closing this tab can lose what you entered on this page.',
+    forward: 'Going forward can lose what you entered on this page.',
+    open: address => `Opening ${address} can lose what you entered on this page.`,
+    reload: 'Reloading can lose what you entered on this page.'
+  },
+  leaveConfirm: 'Leave',
+  leaveGone: 'The page you were going to is no longer in this tab’s history, so you are still on this one.',
+  leaveStay: 'Stay',
   permissionAsk: {
     camera: 'This site wants to use your camera.',
     microphone: 'This site wants to use your microphone.',

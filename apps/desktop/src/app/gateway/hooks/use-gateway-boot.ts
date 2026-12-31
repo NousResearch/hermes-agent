@@ -88,6 +88,7 @@ import {
 } from '@/store/gateway-switch'
 import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
+import { forgetLibraryKeep } from '@/store/library-keep'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { machineSignedIn } from '@/store/machine-sign-in'
 import { noteMachineUpdating } from '@/store/machine-updating'
@@ -101,6 +102,7 @@ import {
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
+import { $agentRenamed, type AgentRename } from '@/store/profile-owner-rename'
 import { requestBackendRestart } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -123,6 +125,7 @@ import {
   $sessionOwnerHoldRevision,
   $sessionTiles,
   $workingSessionIds,
+  followAgentRename,
   foregroundSessionScopes,
   forgetProfileOnlyRuntimeOwners,
   liveSessionScopes,
@@ -145,7 +148,7 @@ import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { escalateLostConnection } from './reconnect-escalation'
 import { createReconnectGate } from './reconnect-gate'
-import { redialMovedProfile } from './redial-moved-profile'
+import { redialMovedProfile, takeRenamedAgent } from './redial-moved-profile'
 import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
 import { useConnectionsRegistry } from './use-connections-registry'
 import { useDefaultProfilePreference } from './use-default-profile-preference'
@@ -844,6 +847,12 @@ export function useGatewayBoot({
         return false
       }
 
+      await redialPrimarySocket(profile)
+
+      return true
+    }
+
+    const redialPrimarySocket = async (profile: string): Promise<void> => {
       // A reconnect still looking up the OLD route drops it and looks again.
       primaryRouteRevision += 1
       primaryReauth.clear()
@@ -854,7 +863,7 @@ export function useGatewayBoot({
       resetReconnectBackoff()
 
       if (wakeRecovery.isReconnecting()) {
-        return true
+        return
       }
 
       const shown = normalizeProfileKey($activeGatewayProfile.get())
@@ -868,15 +877,26 @@ export function useGatewayBoot({
           console.warn(`[gateway] redial of "${shown}" after "${profile}" moved failed`, error)
         })
       }
+    }
 
-      return true
+    const followRenamedAgent = async (rename: AgentRename): Promise<void> => {
+      const taken = !cancelled && takeRenamedAgent(rename, primaryConnection, gateway, next => void (primaryConnection = next))
+
+      // Boot and a connection switch dial by themselves, and ask main, which knows the new name.
+      if (taken && bootCompleted && !$gatewaySwitching.get()) {
+        await redialPrimarySocket(rename.to)
+      }
     }
 
     // Soft gateway-mode apply: main tore down the primary without reloading.
     // Wipe session lists so skeletons retrigger, then re-dial in place.
-    const softSwitch = async (detail?: { profile?: string }) => {
+    const softSwitch = async (detail?: { profile?: string; renamed?: AgentRename }) => {
       if (cancelled) {
         return
+      }
+
+      if (detail?.renamed) {
+        return followAgentRename(detail.renamed)
       }
 
       // Only one profile's backend moved. Any other apply raises its switch
@@ -1323,6 +1343,7 @@ export function useGatewayBoot({
 
     const offPowerResume = desktop.onPowerResume?.(() => void forceReconnectNow('power-resume'))
     const offConnectionApplied = desktop.onConnectionApplied?.(detail => void softSwitch(detail))
+    const offAgentRenamed = $agentRenamed.listen(rename => void (rename && followRenamedAgent(rename)))
 
     const startRequestReconnect = () => {
       clearReconnectTimer()
@@ -1493,6 +1514,7 @@ export function useGatewayBoot({
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
         clearRecentPagesForConnection(payload.connectionId)
+        forgetLibraryKeep(payload.connectionId)
       }
     })
 
@@ -1920,6 +1942,7 @@ export function useGatewayBoot({
       window.removeEventListener('focus', onFocus)
       offPowerResume?.()
       offConnectionApplied?.()
+      offAgentRenamed()
       offConnectionsChanged?.()
       offPrimaryRecovery()
       offGatewayReconnect()

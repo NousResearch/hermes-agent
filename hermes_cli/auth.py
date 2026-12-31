@@ -1554,6 +1554,10 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
 # must not hijack inference. Both need an explicit choice.
 _NO_AUTO_DETECT_PROVIDERS = frozenset({"lmstudio"})
 
+# Shared with the retry-time ambiguity hint: the resolver stops at the first candidate, the hint
+# enumerates all (hermes_cli/auth_env_candidates.py).
+from hermes_cli.auth_env_candidates import _env_key_candidates
+
 
 def _credential_profile(provider_id: str) -> Any:
     """The provider's registered profile (credential seams), or None."""
@@ -1565,25 +1569,18 @@ def _env_key_auto_detected(
     scoped_key_env: Callable[[str], str], oauth_active: Optional[str]) -> Optional[str]:
     """First registry api_key provider (registry order) with a usable env key, warning when it
     preempts a logged-in OAuth provider so a stale key in ~/.hermes/.env never switches silently."""
-    from providers import list_providers
-
-    ambient = {p.name for p in list_providers() if p.ambient_credentials}  # never per-pid lookups: a miss walks the ladder
-    for pid, pconfig in _canonical_registry_rows():
-        if pconfig.auth_type != "api_key" or pid in _NO_AUTO_DETECT_PROVIDERS or pid in ambient:
-            continue
-        for env_var in pconfig.api_key_env_vars:
-            if has_usable_secret(scoped_key_env(env_var)):
-                if oauth_active and oauth_active != pid:
-                    logger.warning(
-                        # An exported API key now wins over a logged-in OAuth provider (the #29285 fix).
-                        # Surface that so a user who deliberately uses OAuth but has a stale key in
-                        # ~/.hermes/.env isn't silently switched without knowing why.
-                        "Provider resolved to %r via %s, preempting your "
-                        "logged-in OAuth provider %r. If you meant to use the "
-                        "OAuth login, unset %s or set `model.provider` "
-                        "explicitly.",
-                        pid, env_var, oauth_active, env_var)
-                return pid
+    for pid, env_var in _env_key_candidates(scoped_key_env):
+        if oauth_active and oauth_active != pid:
+            logger.warning(
+                # An exported API key now wins over a logged-in OAuth provider (the #29285 fix).
+                # Surface that so a user who deliberately uses OAuth but has a stale key in
+                # ~/.hermes/.env isn't silently switched without knowing why.
+                "Provider resolved to %r via %s, preempting your "
+                "logged-in OAuth provider %r. If you meant to use the "
+                "OAuth login, unset %s or set `model.provider` "
+                "explicitly.",
+                pid, env_var, oauth_active, env_var)
+        return pid
     return None
 
 

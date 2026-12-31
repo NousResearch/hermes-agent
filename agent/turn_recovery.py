@@ -40,6 +40,7 @@ from agent.message_sanitization import (
 from agent.transports.chat_completions import failed_finish_reason
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
+from agent.turn_recovery_hints import buffer_provider_ambiguity_hint, reset_hint
 from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
@@ -1478,21 +1479,6 @@ _ZAI_POLICY_NOTES = {
 }
 
 
-def reset_hint(api_error: Exception) -> str:
-    """``"~13m"`` until the ``reset_at`` parsed from *api_error* (epoch s/ms or ISO-8601), else ``""``.
-
-    A bare "Rate limited. Waiting 60s" hides the one fact that decides whether to wait or switch
-    models (#26889): a per-minute throttle and a 13-minute plan window look identical without it."""
-    from agent.agent_runtime_helpers import extract_api_error_context
-    from agent.credential_pool import _parse_absolute_timestamp
-    from agent.usage_pricing import format_duration_compact
-    reset_at = extract_api_error_context(api_error).get("reset_at")
-    if reset_at is None:
-        return ""
-    remaining = (_parse_absolute_timestamp(reset_at) or 0.0) - time.time()
-    return f"~{format_duration_compact(remaining)}" if remaining >= 1 else ""
-
-
 def compute_error_backoff(
     agent: Any, api_error: Exception, *, retry_count: int, max_retries: int, is_rate_limited: bool,
     is_zai_coding_overload: bool, base_url: Any, model: Any,
@@ -1552,6 +1538,10 @@ def compute_error_backoff(
         agent._emit_diagnostic_status(_status)
     else:
         agent._buffer_diagnostic_status(_status)
+    # First transport-class retry only: a provider chosen by env-key auto-detect that keeps
+    # timing out may simply be the wrong route — name the alternatives once, provenance-gated
+    # (#30797); buffered, so it replays only if the retries exhaust.
+    buffer_provider_ambiguity_hint(agent, api_error, retry_count, base_url)
     # The buffered line replays only if every retry fails; the live status line is transient
     # (rewritten by the next frame, cleared on recovery), so it names the wait on every retry
     # without adding transcript chatter. The reset window belongs here too: during the wait this

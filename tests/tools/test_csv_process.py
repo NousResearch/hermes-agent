@@ -598,3 +598,207 @@ class TestApiDataToolsetScope:
             resolved = resolve_toolset(bundle)
             assert "rest_api_call" not in resolved
             assert "csv_process" not in resolved
+
+
+class TestCsvExportCorrectness:
+    def test_export_filters_original_rows_before_projection(self, tmp_path):
+        import csv as csv_mod
+        from tools.csv_process import csv_process
+
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "data.csv").write_text("name,age\nAlice,30\nBob,25\n")
+        out = work / "names.csv"
+        result = json.loads(csv_process(
+            "export", "data.csv", columns=["name"], filter_condition="age > 28",
+            output_path="names.csv", working_dir=str(work),
+        ))
+        assert result["success"] is True, result
+        assert result["row_count"] == 1
+        with open(out, newline="", encoding="utf-8") as f:
+            rows = list(csv_mod.DictReader(f))
+        assert rows == [{"name": "Alice"}]
+
+    def test_malformed_filter_condition_returns_explicit_error(self, tmp_path):
+        from tools.csv_process import csv_process
+
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "data.csv").write_text("name,age\nAlice,30\nBob,25\n")
+        for op, kwargs in (
+            ("filter", {}),
+            ("export", {"output_path": "out.csv"}),
+        ):
+            result = json.loads(csv_process(
+                op, "data.csv", filter_condition="this is not a valid condition",
+                working_dir=str(work), **kwargs,
+            ))
+            assert result["success"] is False, (op, result)
+            assert "invalid filter_condition" in result["error"].lower()
+        assert not (work / "out.csv").exists()
+
+    def test_symlink_outside_working_dir_rejected(self, tmp_path, monkeypatch):
+        from tools.csv_process import _validate_csv_path, csv_process
+
+        work = tmp_path / "work"
+        work.mkdir()
+        outside = tmp_path / "outside.csv"
+        outside.write_text("a,b\n1,2\n")
+        link = work / "escape_link.csv"
+        try:
+            link.symlink_to(outside)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+        monkeypatch.chdir(work)
+        err = _validate_csv_path(str(link), str(work))
+        assert err is not None
+        assert "outside the working directory" in err
+        result = json.loads(csv_process("read", str(link), working_dir=str(work)))
+        assert result["success"] is False
+        assert "outside the working directory" in result["error"]
+
+    def test_export_routes_through_file_write_contract(self, tmp_path, monkeypatch):
+        import tools.builtin.files.tool as file_tool
+        from tools.csv_process import csv_process
+
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "data.csv").write_text("name,age\nAlice,30\nBob,25\n")
+        calls = []
+
+        def fake_write(path, content, task_id="default", **kwargs):
+            calls.append({"path": path, "content": content, "task_id": task_id})
+            return json.dumps({"resolved_path": path, "bytes_written": len(content)})
+
+        monkeypatch.setattr(file_tool, "write_file_tool", fake_write)
+        result = json.loads(csv_process(
+            "export", "data.csv", columns=["name"], filter_condition="age > 28",
+            output_path="out.csv", working_dir=str(work), task_id="task-write",
+        ))
+        assert result["success"] is True, result
+        assert len(calls) == 1
+        assert calls[0]["task_id"] == "task-write"
+        assert calls[0]["path"].endswith("out.csv")
+        assert calls[0]["content"].replace("\r\n", "\n") == "name\nAlice\n"
+        assert not (work / "out.csv").exists()  # direct write bypassed; contract handled the write
+
+    def test_export_write_policy_refusal_propagates(self, tmp_path, monkeypatch):
+        import tools.builtin.files.tool as file_tool
+        from tools.csv_process import csv_process
+
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "data.csv").write_text("name,age\nAlice,30\n")
+        monkeypatch.setattr(
+            file_tool, "write_file_tool",
+            lambda path, content, task_id="default", **kwargs: json.dumps({"error": "Write denied by policy"}),
+        )
+        result = json.loads(csv_process(
+            "export", "data.csv", output_path="out.csv", working_dir=str(work),
+        ))
+        assert result["success"] is False
+        assert "Export write refused" in result["error"]
+        assert "Write denied by policy" in result["error"]
+        assert not (work / "out.csv").exists()
+
+    def test_relative_working_dir_resolved_task_aware(self, tmp_path, monkeypatch):
+        import terminal_backends.workspace_paths as wp
+        from tools.csv_process import csv_process
+
+        task_work = tmp_path / "task_work"
+        task_work.mkdir()
+        (task_work / "data.csv").write_text("name,age\nAlice,30\n")
+        other_cwd = tmp_path / "other_cwd"
+        other_cwd.mkdir()
+        monkeypatch.chdir(other_cwd)
+        calls = []
+
+        def fake_resolve(filepath, task_id="default"):
+            calls.append((filepath, task_id))
+            if filepath == "taskwork" and task_id == "task-C":
+                return task_work
+            raise AssertionError(f"unexpected resolve {filepath!r} for {task_id!r}")
+
+        monkeypatch.setattr(wp, "_resolve_path_for_task", fake_resolve)
+        data = json.loads(csv_process(
+            "filter", "data.csv", filter_condition="age > 28",
+            working_dir="taskwork", task_id="task-C",
+        ))
+        assert data["success"] is True, data
+        assert data["filtered_count"] == 1
+        assert calls == [("taskwork", "task-C")]
+
+
+class TestRestApiStatusBoundary:
+    def test_final_3xx_is_failure(self):
+        def fake_factory(**kwargs):
+            return _FakeSSRFClient(response=_mock_response(status=302, body=b"", reason="Found"))
+
+        with patch("utils.url_safety.create_ssrf_safe_client", side_effect=fake_factory):
+            from tools.rest_api_call import rest_api_call
+            result = json.loads(rest_api_call("https://example.com/api"))
+        assert result["success"] is False
+        assert result["status_code"] == 302
+        assert "HTTP 302" in result["error"]
+
+    def test_2xx_success_including_204(self):
+        for status in (200, 204):
+            def fake_factory(**kwargs):
+                return _FakeSSRFClient(response=_mock_response(status=status, body=b"", reason="OK"))
+
+            with patch("utils.url_safety.create_ssrf_safe_client", side_effect=fake_factory):
+                from tools.rest_api_call import rest_api_call
+                result = json.loads(rest_api_call("https://example.com/api"))
+            assert result["success"] is True, (status, result)
+            assert result["status_code"] == status
+
+
+class TestRegistryDiscovery:
+    def test_fresh_registry_discovers_and_dispatches_api_data_tools(self, tmp_path):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "data.csv").write_text("name,age\nAlice,30\n")
+        home = tmp_path / "hermes_home"
+        home.mkdir()
+        repo_root = Path(__file__).resolve().parents[2]
+        env = dict(os.environ)
+        env["HERMES_HOME"] = str(home)
+        code = f'''
+import json, sys
+import tools.registry as reg
+assert "tools.rest_api_call" not in sys.modules
+assert "tools.csv_process" not in sys.modules
+imported = reg.discover_builtin_tools()
+assert "tools.rest_api_call" in imported and "tools.csv_process" in imported
+for name, toolset in (("rest_api_call", "api"), ("csv_process", "data")):
+    entry = reg.registry.get_entry(name)
+    assert entry is not None and entry.toolset == toolset, (name, entry)
+# Dispatch without importing either implementation in this script.
+blocked = json.loads(reg.registry.dispatch(
+    "rest_api_call", {{"url": "file:///etc/passwd"}},
+))
+assert blocked["success"] is False and "scheme" in blocked["error"].lower(), blocked
+read = json.loads(reg.registry.dispatch(
+    "csv_process",
+    {{"operation": "read", "file_path": "data.csv", "working_dir": {str(work)!r}}},
+))
+assert read["success"] is True and read["row_count"] == 1, read
+print("ok")
+'''
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(repo_root), env=env,
+            capture_output=True, text=True, timeout=240, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:] + proc.stdout[-2000:]
+        assert "ok" in proc.stdout
+
+    def test_api_and_data_in_configurable_and_default_off_lists(self):
+        import tools.toolsets as ts
+        configurable = {entry[0] for entry in ts.CONFIGURABLE_TOOLSETS}
+        assert {"api", "data"} <= configurable
+        assert {"api", "data"} <= ts._DEFAULT_OFF_TOOLSETS

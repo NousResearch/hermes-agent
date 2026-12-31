@@ -4,18 +4,42 @@ CSV Processing Tool - Read, filter, transform, aggregate, and export CSV files
 
 Provides CSV file processing capabilities including reading, filtering rows,
 selecting columns, transforming data, and exporting results.
+
+Reads are resolved task-aware and contained to working_dir; exports go through the
+established file write policy (tools/builtin/files/tool.py write_file_tool).
 """
 
 import csv
+import io
 import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 
-def _resolve_csv_path(file_path: str, working_dir: Optional[str] = None) -> tuple:
-    """Resolve *file_path* against *working_dir* (default cwd) and require containment.
+_CONDITION_RE = re.compile(r"^\s*(\w+)\s*(==|!=|>=|<=|>|<)\s*(.+?)\s*$")
+
+
+def _task_id(task_id: Optional[str]) -> str:
+    return task_id or "default"
+
+
+def _task_base(working_dir: Optional[str], task_id: Optional[str]) -> Path:
+    """Resolve the allowed root task-aware (relative working_dir follows the task workspace)."""
+    raw = working_dir if working_dir is not None else os.getcwd()
+    try:
+        from terminal_backends.workspace_paths import _resolve_path_for_task
+
+        return Path(str(_resolve_path_for_task(raw, _task_id(task_id)))).resolve()
+    except Exception:
+        return Path(raw).resolve()
+
+
+def _resolve_csv_path(
+    file_path: str, working_dir: Optional[str] = None, task_id: Optional[str] = None,
+) -> tuple[Optional[Path], Optional[str]]:
+    """Resolve *file_path* against *working_dir* (default task cwd) and require containment.
 
     Relative paths are anchored to *working_dir* (not the process cwd when they
     differ), symlinks and ``..`` are resolved, and the resolved absolute path must
@@ -25,7 +49,7 @@ def _resolve_csv_path(file_path: str, working_dir: Optional[str] = None) -> tupl
         return None, "Invalid path: empty path"
     base_dir = working_dir if working_dir is not None else os.getcwd()
     try:
-        base = Path(base_dir).resolve()
+        base = _task_base(working_dir, task_id)
         candidate = Path(file_path)
         abs_path = (candidate if candidate.is_absolute() else base / candidate).resolve()
 
@@ -42,6 +66,7 @@ def _resolve_csv_path(file_path: str, working_dir: Optional[str] = None) -> tupl
         return None, f"Invalid path: {e!s}"
     try:
         from agent.file_safety import get_read_block_error
+
         blocked = get_read_block_error(str(abs_path))
     except Exception:
         blocked = None
@@ -54,6 +79,50 @@ def _validate_csv_path(file_path: str, working_dir: Optional[str] = None) -> Opt
     """Validate path is contained within the working directory (error string or None)."""
     _, error = _resolve_csv_path(file_path, working_dir)
     return error
+
+
+def _read_csv_rows(path: Path, task_id: Optional[str]) -> tuple[Optional[list[dict[str, str]]], Optional[str]]:
+    """Read CSV rows through the task file backend (host open or remote read_file_raw)."""
+    tid = _task_id(task_id)
+    try:
+        from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
+
+        file_ops = _get_file_ops(tid)
+    except Exception as exc:
+        return None, f"Task file backend unavailable: {exc}"
+
+    if _file_ops_uses_host_paths(file_ops):
+        if not path.exists():
+            return None, f"File not found: {path}"
+        if not path.is_file():
+            return None, f"Not a file: {path}"
+        try:
+            with open(path, "r", newline="", encoding="utf-8") as f:
+                return list(csv.DictReader(f)), None
+        except Exception as exc:
+            return None, f"Failed to read CSV: {exc}"
+
+    read_result = file_ops.read_file_raw(str(path))
+    read_error = getattr(read_result, "error", None)
+    if read_error:
+        return None, str(read_error)
+    if getattr(read_result, "is_binary", False):
+        return None, f"Not a text file: {path}"
+    content = getattr(read_result, "content", "") or ""
+    return list(csv.DictReader(io.StringIO(content))), None
+
+
+def _condition_error(condition: Optional[str]) -> Optional[str]:
+    """Return an explicit error for a malformed filter condition, else None."""
+    if not condition:
+        return None
+    if not _CONDITION_RE.match(condition.strip()):
+        return (
+            f"Invalid filter_condition: {condition!r}. Expected a simple comparison like "
+            "\"age > 25\" or \"status == 'active'\" "
+            "(operators: ==, !=, >, <, >=, <=)."
+        )
+    return None
 
 
 def csv_process(
@@ -73,25 +142,28 @@ def csv_process(
         file_path: Path to CSV file
         columns: Columns to select
         filter_condition: Filter condition (e.g., "age > 25")
-        output_path: Output path for export
+        output_path: Output path for export (written through the file write policy)
+        working_dir: Directory paths must stay inside (default: task/process cwd)
+        task_id: Optional task ID for task-aware file access
 
     Returns:
         JSON string with operation results
     """
+    condition_error = _condition_error(filter_condition)
+    if condition_error:
+        return json.dumps({"success": False, "error": condition_error})
+
     try:
-        input_path, path_error = _resolve_csv_path(file_path, working_dir)
+        input_path, path_error = _resolve_csv_path(file_path, working_dir, task_id)
         if path_error:
             return json.dumps({"success": False, "error": path_error})
 
-        if not input_path.exists():
+        rows, read_error = _read_csv_rows(input_path, task_id)
+        if read_error or rows is None:
             return json.dumps({
                 "success": False,
-                "error": f"File not found: {file_path}",
+                "error": read_error or f"Failed to read CSV: {file_path}",
             })
-
-        with open(input_path, "r", newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            rows = list(reader)
 
         if operation == "read":
             selected_rows = _select_columns(rows, columns)
@@ -146,24 +218,43 @@ def csv_process(
                     "error": "output_path required for export operation",
                 })
 
-            output_resolved, output_error = _resolve_csv_path(output_path, working_dir)
+            output_resolved, output_error = _resolve_csv_path(output_path, working_dir, task_id)
             if output_error:
                 return json.dumps({"success": False, "error": f"Output path validation failed: {output_error}"})
 
-            selected_rows = _select_columns(rows, columns)
-            filtered_rows = list(_filter_rows(selected_rows, filter_condition))
+            # Filter the ORIGINAL rows before projecting columns, so a condition on a
+            # column that is not exported still evaluates correctly.
+            filtered_rows = list(_filter_rows(rows, filter_condition))
+            selected_rows = _select_columns(filtered_rows, columns)
 
-            with open(output_resolved, "w", newline="", encoding="utf-8") as f:
-                if filtered_rows:
-                    writer = csv.DictWriter(f, fieldnames=filtered_rows[0].keys())
-                    writer.writeheader()
-                    writer.writerows(filtered_rows)
+            buf = io.StringIO()
+            if selected_rows:
+                writer = csv.DictWriter(buf, fieldnames=selected_rows[0].keys())
+                writer.writeheader()
+                writer.writerows(selected_rows)
+
+            # Route export through the established file write contract:
+            # write_file_tool -> guards -> file_ops.write_file (deny list, syntax/encoding
+            # checks, atomic backend write, hash verification, edit ledger).
+            try:
+                from tools.builtin.files.tool import write_file_tool
+
+                write_result = json.loads(
+                    write_file_tool(str(output_resolved), buf.getvalue(), task_id=_task_id(task_id))
+                )
+            except Exception as exc:
+                return json.dumps({"success": False, "error": f"Export write failed: {exc}"})
+            if write_result.get("error"):
+                return json.dumps({
+                    "success": False,
+                    "error": f"Export write refused: {write_result['error']}",
+                })
 
             return json.dumps({
                 "success": True,
                 "operation": "export",
-                "output_path": str(output_resolved),
-                "row_count": len(filtered_rows),
+                "output_path": write_result.get("resolved_path", str(output_resolved)),
+                "row_count": len(selected_rows),
             }, ensure_ascii=False)
 
         else:
@@ -190,22 +281,14 @@ def _filter_rows(rows: list[dict[str, str]], condition: Optional[str]) -> list[d
     """Filter rows based on a condition like 'age > 25' or 'status == active'."""
     if not condition:
         return list(rows)
-
-    try:
-        result = []
-        for row in rows:
-            if _evaluate_condition(row, condition):
-                result.append(row)
-        return result
-    except Exception:
-        return list(rows)
+    return [row for row in rows if _evaluate_condition(row, condition)]
 
 
 def _evaluate_condition(row: dict[str, str], condition: str) -> bool:
     """Evaluate a simple condition against a row."""
-    match = re.match(r"(\w+)\s*(==|!=|>=|<=|>|<)\s*(.+)", condition.strip())
+    match = _CONDITION_RE.match(condition.strip())
     if not match:
-        return True
+        return False
 
     column, operator, value = match.groups()
     row_value = row.get(column, "")
@@ -270,12 +353,15 @@ CSV_PROCESS_SCHEMA = {
     "name": "csv_process",
     "description": (
         "Process CSV files: read, filter, transform, aggregate, and export.\n\n"
+        "Paths are resolved task-aware and must stay inside working_dir; exports are written\n"
+        "through the established file write policy (write_file_tool). Malformed filter\n"
+        "conditions return an explicit error.\n\n"
         "Operations:\n"
         "- read: Read CSV and return data (optionally select columns)\n"
         "- filter: Filter rows by condition (e.g., \"age > 25\", \"status == active\")\n"
         "- transform: Select specific columns from data\n"
         "- aggregate: Calculate statistics (count, sum, avg, min, max)\n"
-        "- export: Write filtered/selected data to a new CSV file\n\n"
+        "- export: Filter original rows, then project columns and write a new CSV file\n\n"
         "Filter operators: ==, !=, >, <, >=, <= (for numbers)\n"
         "String values in conditions should use single quotes: status == 'active'"
     ),
@@ -289,32 +375,32 @@ CSV_PROCESS_SCHEMA = {
             },
             "file_path": {
                 "type": "string",
-                "description": "Path to CSV file"
+                "description": "Path to CSV file",
             },
             "columns": {
                 "type": "array",
                 "description": "Columns to select (for read, transform, export)",
-                "items": {"type": "string"}
+                "items": {"type": "string"},
             },
             "filter_condition": {
                 "type": "string",
-                "description": "Filter condition (e.g., \"age > 25\", \"status == 'active'\")"
+                "description": "Filter condition (e.g., \"age > 25\", \"status == 'active'\")",
             },
             "output_path": {
                 "type": "string",
-                "description": "Output path for export operation (relative paths resolve against working_dir)"
+                "description": "Output path for export operation (relative paths resolve against working_dir)",
             },
             "working_dir": {
                 "type": "string",
-                "description": "Directory file_path/output_path must stay inside (default: process cwd)"
+                "description": "Directory file_path/output_path must stay inside (default: task/process cwd)",
             },
             "task_id": {
                 "type": "string",
-                "description": "Optional task ID for tracking"
-            }
+                "description": "Optional task ID for tracking",
+            },
         },
-        "required": ["operation", "file_path"]
-    }
+        "required": ["operation", "file_path"],
+    },
 }
 
 

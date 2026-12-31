@@ -157,7 +157,7 @@ def rest_api_call(
             content_type = response.headers.get("Content-Type", "")
             parsed_body = _parse_response_body(response.content, content_type)
 
-            if status_code >= 400:
+            if not 200 <= status_code < 300:
                 return json.dumps({
                     "success": False,
                     "error": f"HTTP {status_code}: {response.reason_phrase}",

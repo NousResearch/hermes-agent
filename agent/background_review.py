@@ -1173,6 +1173,7 @@ def build_cache_parity_fork(
         # The parent's markers as they are now (5m before its first pause, 1h after): same bytes, same cache.
         review_agent._cache_ttl = agent._cache_ttl
     review_agent._memory_store = agent._memory_store
+    review_agent.skip_memory_prompt = getattr(agent, "skip_memory_prompt", False)
     review_agent._memory_enabled = agent._memory_enabled
     review_agent._user_profile_enabled = agent._user_profile_enabled
     review_agent._memory_nudge_interval = review_agent._skill_nudge_interval = 0

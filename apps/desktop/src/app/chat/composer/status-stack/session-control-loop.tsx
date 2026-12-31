@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { type Translations, useI18n } from '@/i18n'
+import { gatewayFailureText } from '@/store/notifications'
 import {
   runSessionControlAction,
   type SessionControlAction,
@@ -76,7 +77,7 @@ export const SessionControlLoopSection = memo(function SessionControlLoopSection
         return true
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        onFeedback(ctrl.actionFailed(msg), null)
+        onFeedback(gatewayFailureText(err) ?? ctrl.actionFailed(msg), null)
 
         return false
       }

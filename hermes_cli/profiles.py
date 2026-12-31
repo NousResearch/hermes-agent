@@ -2115,8 +2115,8 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 
 
-def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: bool = True) -> Path:
-    """Import a profile from a tar.gz archive. *sign_ins* False leaves out the OAuth grants an older archive holds."""
+def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: bool = True, left_out: Optional[list[str]] = None) -> Path:
+    """Import a profile from a tar.gz archive. *sign_ins* False leaves out the OAuth grants an older archive holds; *left_out* collects the settings it did not keep."""
     archive = Path(archive_path)
     if not archive.exists():
         raise FileNotFoundError(f"Archive not found: {archive}")
@@ -2157,7 +2157,7 @@ def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: b
             raise ValueError(f"Profile archive root is missing or invalid: {archive_root}")
         if not sign_ins:
             drop_archived_sign_ins(extracted)
-        prepare_imported_tree(extracted)
+        (left_out if left_out is not None else []).extend(prepare_imported_tree(extracted))
         publish_staging(extracted, profile_dir, lambda: _profile_exists_error(canon, profile_dir))
     clear_named_profile_deleted(profile_dir)
     _notify_multiplexer(canon)  # as a create does: Desktop opens the imported agent at once

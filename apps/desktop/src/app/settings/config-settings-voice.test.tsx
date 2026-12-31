@@ -122,7 +122,7 @@ describe('ConfigSettings voice providers', () => {
       name: 'stt',
       has_category: true,
       providers: [
-        row('Local Whisper', 'local', 'ready'),
+        row('Local transcription', 'local', 'ready'),
         row('Groq', 'groq', 'needs_keys', [{ key: 'GROQ_API_KEY', prompt: 'Groq API key', is_set: false }]),
         row('Probe ASR (plugin)', 'probe-asr', 'ready')
       ]
@@ -131,9 +131,9 @@ describe('ConfigSettings voice providers', () => {
 
     renderVoiceSettings()
 
-    // Unset stt.provider is Local Whisper (autodetect), and the page still draws its picker.
+    // Unset stt.provider is Local transcription (autodetect), and the page still draws its picker.
     const picker = await fieldCombobox('stt.provider')
-    await waitFor(() => expect(picker.textContent).toContain('Local Whisper'))
+    await waitFor(() => expect(picker.textContent).toContain('Local transcription'))
     fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' })
 
     expect(await screen.findByRole('option', { name: 'Probe ASR (plugin)' })).toBeTruthy()
@@ -190,7 +190,7 @@ describe('ConfigSettings voice providers', () => {
       has_category: true,
       stt_auto_provider: 'groq',
       providers: [
-        sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' }),
+        sttRow('Local transcription', 'local', 'needs_setup', { post_setup: 'local_stt' }),
         sttRow('Groq', 'groq', 'ready')
       ]
     })
@@ -205,12 +205,14 @@ describe('ConfigSettings voice providers', () => {
       name: 'stt',
       has_category: true,
       stt_auto_provider: 'none',
-      providers: [sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' })]
+      providers: [sttRow('Local transcription', 'local', 'needs_setup', { post_setup: 'local_stt' })]
     })
     renderVoiceSettings()
     const none = await fieldCombobox('stt.provider')
     await waitFor(() => expect(none.textContent).toBe('Automatic: nothing ready'))
     expect(await screen.findByText(/No speech-to-text provider can run for this agent yet/)).toBeTruthy()
+    // The setup note names the provider, never its internal hook key.
+    expect(screen.getByText(/one-time install \(Local transcription\)/)).toBeTruthy()
   })
 
   it('names the credential autodetect bills, an off state when STT is disabled, and an unentitled plan', async () => {
@@ -238,7 +240,7 @@ describe('ConfigSettings voice providers', () => {
 
     // Speech-to-text off: an off state, no "nothing ready" warning or setup.
     ;({ picker, view } = await show({ enabled: false }, 'disabled', [
-      sttRow('Local Whisper', 'local', 'needs_setup', { post_setup: 'faster_whisper' })
+      sttRow('Local transcription', 'local', 'needs_setup', { post_setup: 'local_stt' })
     ]))
     await waitFor(() => expect(picker.textContent).toBe('Automatic (speech-to-text is off)'))
     expect(screen.queryByText(/No speech-to-text provider can run/)).toBeNull()

@@ -325,8 +325,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
-                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True,
-                kept_lines=_kept_lines(hunk))
+                simulated, search_pattern, replacement, replace_all=False, path=_overlay_key(op.file_path, file_ops),
+                keep_line_endings=True, kept_lines=_kept_lines(hunk))
             if count:
                 simulated = new_simulated
             elif not is_already_applied(simulated or "", search_pattern, replacement, match_error):
@@ -593,8 +593,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
-            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes,
-            keep_line_endings=True, kept_lines=_kept_lines(hunk))
+            new_content, search_pattern, replacement, replace_all=False, path=_overlay_key(op.file_path, file_ops),
+            correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
         if not (error and count == 0):
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
@@ -606,7 +606,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             window_end = min(len(new_content), hint_pos + 2000)
             window_new, count, strategy, error = fuzzy_find_and_replace(
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
-                correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
+                path=_overlay_key(op.file_path, file_ops), correction_notes=notes, keep_line_endings=True,
+                kept_lines=_kept_lines(hunk))
             if count > 0:
                 if strategy is not None:
                     strategies.append(strategy)

@@ -1949,7 +1949,7 @@ class ShellFileOperations(FileOperations):
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            content, old_string, new_string, replace_all, path=path, correction_notes=correction_notes,
             keep_line_endings=True)
         if error or match_count == 0:
             return self._no_match_result(path, content, old_string, new_string, match_count, error)

@@ -297,6 +297,26 @@ describe('saving where a page went', () => {
     vi.unstubAllGlobals()
   })
 
+  it('leaves a tab blank when its first load is stopped while the forward opens', async () => {
+    const forward = Promise.withResolvers<string>()
+    vi.stubGlobal('hermesDesktop', { reachPreviewUrl: () => forward.promise })
+    $connection.set({ connectionId: 'box', mode: 'remote' } as never)
+    const guest = window.document.body.appendChild(window.document.createElement('div'))
+    const stop = new AbortController()
+
+    startGuestAt(guest, 'http://localhost:6010/', 'box', stop.signal)
+    stop.abort()
+    forward.resolve('http://127.0.0.1:46010/')
+    await forward.promise
+    await Promise.resolve()
+
+    // Blank, not without an address: a guest that has none never attaches, and could not be sent on.
+    expect(guest.getAttribute('src')).toBe('about:blank')
+    $connection.set(null)
+    guest.remove()
+    vi.unstubAllGlobals()
+  })
+
   it('pops out a page another window dropped from the saved list, and keeps that window\'s tabs', async () => {
     const openBrowserWindow = vi.fn(async () => ({ ok: true }))
     vi.stubGlobal('hermesDesktop', { openBrowserWindow })

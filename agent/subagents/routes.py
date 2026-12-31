@@ -145,6 +145,7 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
     from gateway.hosted_room_execution_policy import bind_profile_routed, reset_profile_routed
     from hermes_cli.env_loader import hydrate_profile_secret_sources
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends.process_owner import pin_conversation_home, unpin_conversation_home
     from terminal_backends.terminal_scope import install_profile_terminal_scope, reset_terminal_scope
     from tui_gateway.launch_profile_policy import owner_secret_scope
 
@@ -153,6 +154,7 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
     # Each step is entered inside the stack, so one that raises unwinds the ones already bound and the
     # parent never stays in the child's profile (same discipline as the gateway's routed-turn scope).
     with contextlib.ExitStack() as stack:
+        stack.callback(unpin_conversation_home, pin_conversation_home())
         stack.callback(reset_hermes_home_override, set_hermes_home_override(str(home)))
         stack.callback(reset_secret_scope, set_secret_scope(owner_secret_scope(home), profile_home=str(home)))
         # This route's own scope marks the child: a hosted room's execution

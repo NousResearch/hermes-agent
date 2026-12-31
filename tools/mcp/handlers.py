@@ -1317,6 +1317,7 @@ def _remove_server_scope(key, scope: Optional[str]) -> None:
                 _store.adopted_identities.pop(key, None)
         _store.trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _store.cost_policies.pop(_server_key(server_name, scope, current=False), None)
+        _store.unmasked_results.discard(_server_key(server_name, scope, current=False))
         srv = _store.servers.get(key)
         adopter_tools = getattr(srv, "_adopter_tool_names", None)
         if isinstance(adopter_tools, dict) and scope is not None:
@@ -1752,20 +1753,17 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
 
 
 def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
-    """Utility switches and ``redact_results`` belong to the borrower, not the shared connection's route."""
+    """Utility switches belong to the borrower, not the shared connection's route."""
     if scope is None:
         return
     with _store.lock:
         borrowed = [(key, server) for key, server in _store.servers.items()
-                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())]
+                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())
+                    and server.session is not None]
     for key, server in borrowed:
         name = _key_name(key)
         config = servers.get(name)
         if not config or not mcp_server_enabled(config):
-            continue
-        with _store.lock:
-            _record_result_masking(config, _server_key(name, scope, current=False))
-        if server.session is None:
             continue
         utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
                      for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}

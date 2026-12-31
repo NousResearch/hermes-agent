@@ -613,7 +613,6 @@ class ViewPolicy:
     trust: Literal["full", "untrusted"] = "full"
     required: bool = False
     parallel_calls: bool = False
-    redact_results: bool = True
     costs_digest: str = ""
 
 
@@ -663,7 +662,6 @@ class ServerSpec:
             trust=_normalize_trust_tier(cfg.get("trust")),
             required=bool(cfg.get("required", False)),
             parallel_calls=_parse_boolish(cfg.get("supports_parallel_tool_calls", False), default=False),
-            redact_results=_parse_boolish(cfg.get("redact_results")),
             costs_digest=_canonical_digest(cost_fields) if cost_fields else "",
         )
         return cls(name=name, transport_identity=identity, view_policy=policy)

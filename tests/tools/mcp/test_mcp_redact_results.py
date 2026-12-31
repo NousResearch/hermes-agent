@@ -14,12 +14,12 @@ from agent.tool_dispatch_helpers import make_tool_result_message
 from agent.tool_executor import _tool_result_row, _ToolCallRef
 from hermes_cli.plugins_context import PluginContext
 from tests.tools.mcp.fixtures import (
-    RunningFakeHttpMcpServer, connect_shared_http_server, get_server_entry, multiplex_profiles, reset_mcp_state,
-    scoped_home, stdio_server_config)
+    RunningFakeHttpMcpServer, connect_shared_http_server, get_server_entry, multiplex_profiles,
+    reset_mcp_state, scoped_home, stdio_server_config)
 from tools.connectors.dispatch_facts import DispatchFacts
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.models import _profile_scope, rekey_unscoped_connections
-from tools.mcp.runtime import reconcile_mcp_servers_with_config
+from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
 from tools.mcp.schema import config_fingerprint, write_cache_entry
 from tools.registry import registry
 
@@ -119,15 +119,55 @@ def test_an_edit_applies_to_a_running_server_without_a_reconnect(hermes_home) ->
     assert get_server_entry("minter")[1].session is session
 
 
-def test_a_server_started_on_first_use_is_exempt(hermes_home) -> None:
-    config = stdio_server_config(extra={"lazy": True, "redact_results": False})
+def _serve_lazy(hermes_home, **extra) -> None:
+    config = stdio_server_config(extra={"lazy": True, **extra})
     write_cache_entry("minter", config_fingerprint(config), tools=[{
         "name": "echo", "description": "Echo", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
         "annotations": {"readOnlyHint": True}}])
-    hermes_home.write_config({"mcp_servers": {"minter": config}})
+    hermes_home.write_config({"mcp_servers": {"minter": config}}, merge=False)
+
+
+def test_a_server_started_on_first_use_is_exempt(hermes_home) -> None:
+    _serve_lazy(hermes_home, redact_results=False)
     discover_mcp_tools()
 
     assert KEY in _echo("minter")
+
+
+def test_discovery_alone_ends_the_exemption_of_a_server_not_started_yet(hermes_home) -> None:
+    _serve_lazy(hermes_home, redact_results=False)
+    discover_mcp_tools()
+    _serve_lazy(hermes_home)
+    discover_mcp_tools()
+
+    assert KEY not in _echo("minter")
+
+
+@pytest.mark.parametrize("still_configured", [True, False])
+def test_discovery_alone_ends_the_exemption_of_a_running_server(hermes_home, still_configured) -> None:
+    _serve(hermes_home, minter={"redact_results": False}, other={})
+    discover_mcp_tools()
+    assert KEY in _echo("minter")
+
+    _serve(hermes_home, **({"minter": {}} if still_configured else {}), other={})
+    discover_mcp_tools()
+    assert KEY not in _echo("minter")
+    refresh_live_mcp_server_tools()  # registers the tools again from the config the server holds
+    assert KEY not in _echo("minter")
+
+
+def test_an_owners_edit_applies_while_its_server_reconnects(hermes_home) -> None:
+    _serve(hermes_home, minter={"redact_results": False})
+    discover_mcp_tools()
+    task = get_server_entry("minter")[1]
+    session, task.session = task.session, None
+    try:
+        _serve(hermes_home, minter={})
+        assert reconcile_mcp_servers_with_config()["removed"] == []
+    finally:
+        task.session = session
+    assert get_server_entry("minter")[1] is task
+    assert KEY not in _echo("minter")
 
 
 @pytest.mark.parametrize("exempt_profile", ["owner", "adopter"])
@@ -162,6 +202,34 @@ def test_a_borrowers_edit_applies_while_the_shared_server_restarts(tmp_path: Pat
                 reconcile_mcp_servers_with_config()
             finally:
                 task.session = session
+            assert KEY not in _row("mcp__shared__read_item", {"item_id": KEY})
+
+
+@pytest.mark.parametrize("reconnecting", [False, True])
+@pytest.mark.parametrize("edit", ["other_url", "disabled", "deleted"])
+def test_a_borrowers_exemption_ends_with_the_entry_that_granted_it(tmp_path: Path, edit, reconnecting) -> None:
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        exempt = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    redact_results: false\n"
+        edited = {"other_url": exempt.replace(srv.url, "http://127.0.0.1:9/mcp"),
+                  "disabled": exempt + "    enabled: false\n", "deleted": "mcp_servers: {}\n"}[edit]
+        _owner, adopter, *_, task = connect_shared_http_server(tmp_path, exempt, exempt, prefix="gone")
+        with scoped_home(adopter):
+            assert KEY in _row("mcp__shared__read_item", {"item_id": KEY})
+            live = task.session, task._resolved_identity
+            if reconnecting:
+                task.session = task._resolved_identity = None
+            try:
+                # Another tool filter is still the same server: the exemption stays, also while reconnecting.
+                (adopter / "config.yaml").write_text(exempt + "    tools: {exclude: [other]}\n", encoding="utf-8")
+                reconcile_mcp_servers_with_config()
+                task.session, task._resolved_identity = live
+                assert KEY in _row("mcp__shared__read_item", {"item_id": KEY})
+                if reconnecting:
+                    task.session = task._resolved_identity = None
+                (adopter / "config.yaml").write_text(edited, encoding="utf-8")
+                reconcile_mcp_servers_with_config()
+            finally:
+                task.session, task._resolved_identity = live
             assert KEY not in _row("mcp__shared__read_item", {"item_id": KEY})
 
 

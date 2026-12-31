@@ -25,8 +25,8 @@ export interface ListenTake {
   pushPcm: (chunk: ArrayBuffer) => void
   /** Quiet (ms) that ends this take, re-read every meter frame. */
   holdMs: () => number
-  /** End of turn: the live final transcript, or null to transcribe the clip. */
-  finish: () => Promise<null | string>
+  /** End of turn: the live final transcript, or null to transcribe the clip. `sent`: ended by hand. */
+  finish: (sent?: boolean) => Promise<null | string>
   cancel: () => void
   /** The take's words are filed (or dropped): clear them, unless a newer take or call owns the line. */
   release: () => void
@@ -191,7 +191,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
       },
       pushPcm: chunk => stream?.push(chunk),
       holdMs,
-      finish: async () => {
+      finish: async (sent = false) => {
         const endpointAt = performance.now()
         timing.holdMs = lastHold
         markVoiceTiming(timing, 'speech_end', endpointAt - lastHold)
@@ -205,7 +205,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
           return null
         }
 
-        const transcript = await active.finish()
+        const transcript = await active.finish(undefined, sent)
         timing.stt = transcript === null ? 'batch' : 'stream'
 
         return transcript
@@ -240,7 +240,7 @@ export interface TranscribeTakeOptions {
   listener: ConversationListener
   live: () => boolean
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
-  /** The user ended this take by hand: they meant to send it, so its words are not second-guessed. */
+  /** The user ended this take by hand (the button, Mute): it is transcribed even when no speech is heard. */
   sent?: boolean
   take: ListenTake | null
   timing: { mark: (name: 'stt_final') => void }
@@ -261,7 +261,7 @@ export async function transcribeListenTake({
   take,
   timing
 }: TranscribeTakeOptions): Promise<null | string> {
-  let transcript = heard ?? (take ? await take.finish() : null)
+  let transcript = heard ?? (take ? await take.finish(sent) : null)
 
   if (transcript === null) {
     // Readiness first: let the listening-start warm-up settle before

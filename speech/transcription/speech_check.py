@@ -16,7 +16,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from agent.memory_provider import spawn_context_thread
 from speech.transcription import tinyasr
@@ -29,35 +29,43 @@ _LEAD = bytes(_BYTES_PER_S // 2)
 _WINDOW = 29 * _BYTES_PER_S
 _STEP = 28 * _BYTES_PER_S  # windows overlap, so a word on the seam is whole in one of them
 _LONGEST_S = 120.0
-_TIME_LIMIT_S = 2.0
+_TIME_LIMIT_S = 2.0  # for the whole check, reading the clip included
 _RETRY_FETCH_S = 600.0
 
 _fetch_lock = threading.Lock()
-_next_fetch = 0.0
+_next_fetch: dict[str, float] = {}
 
 
 def speech_in(file_path: str) -> Optional[bool]:
     """True or False when the detector heard the whole clip, None when it cannot tell. Never downloads or raises."""
-    engine = tinyasr.engine_path()
-    if engine is None or not tinyasr.ensure_models(tinyasr._LID, tinyasr._VAD, download=False):
-        _fetch_in_background()
-        return None
-    models = tinyasr.models_dir()
+    deadline = time.monotonic() + _TIME_LIMIT_S
+
+    def left() -> float:
+        if (seconds := deadline - time.monotonic()) <= 0:
+            raise TimeoutError("out of time")
+        return seconds
+
     try:
+        engine, models = tinyasr.engine_path(), tinyasr.models_dir()
+        if engine is None or not tinyasr.ensure_models(tinyasr._LID, tinyasr._VAD, download=False):
+            _fetch_in_background("the voice detector", _get_detector)
+            return None
         with tempfile.TemporaryDirectory(prefix="hermes-speech-check-", ignore_cleanup_errors=True) as work:
             pcm, window = Path(work) / "clip.pcm", Path(work) / "window.pcm"
-            if not 0 < tinyasr._decode(file_path, pcm, download=False) <= _LONGEST_S:
+            if not 0 < tinyasr._decode(file_path, pcm, download=False, timeout=left()) <= _LONGEST_S:
                 return None
             audio = pcm.read_bytes()
             for start in range(0, len(audio), _STEP):
                 window.write_bytes(_LEAD + audio[start:start + _WINDOW])
                 found = tinyasr._run(engine, window, 0, "detect", "--lid", str(models / tinyasr._LID),
-                                     "--vad", str(models / tinyasr._VAD), "--candidates", "en", timeout=_TIME_LIMIT_S)
+                                     "--vad", str(models / tinyasr._VAD), "--candidates", "en", timeout=left())
                 if float(found["speech"]) > 0:
                     return True
         return False
     except Exception as exc:  # health: allow BLE001 -- a check that fails must never cost the user their words
         logger.debug("speech check skipped for %s: %s", Path(file_path).name, exc)
+        if not _has_ffmpeg():
+            _fetch_in_background("ffmpeg", tinyasr._ffmpeg)
         return None
 
 
@@ -77,20 +85,38 @@ def speech_in_pcm(pcm: bytes, sample_rate: int) -> Optional[bool]:
         return None
 
 
-def _fetch_in_background() -> None:
-    """Get the detector (about 6 MB, once per machine) for later clips, where on-demand installs are allowed."""
-    global _next_fetch
-    with _fetch_lock:
-        if time.monotonic() < _next_fetch:
-            return
-        _next_fetch = time.monotonic() + _RETRY_FETCH_S
+def _get_detector() -> None:
+    tinyasr.ensure_engine()
+    tinyasr.ensure_models(tinyasr._LID, tinyasr._VAD)
+
+
+def _has_ffmpeg() -> bool:
+    try:
+        return bool(tinyasr._ffmpeg(download=False))
+    except (KeyError, OSError, RuntimeError):
+        return False
+
+
+def _fetch_in_background(what: str, get: Callable[[], object]) -> None:
+    """Get a missing part for later clips, once per machine, where the caller's profile allows on-demand installs.
+    A profile that forbids them does not use up the retry wait of the others."""
+    if time.monotonic() < _next_fetch.get(what, 0.0):
+        return
 
     def fetch() -> None:
         try:
-            if tinyasr.installable():
-                tinyasr.ensure_engine()
-                tinyasr.ensure_models(tinyasr._LID, tinyasr._VAD)
+            get()
         except Exception as exc:  # health: allow BLE001 -- tried again later; clips pass unchecked until then
-            logger.info("could not fetch the voice detector: %s", exc)
+            logger.warning("Voice chat cannot filter room noise yet, could not fetch %s: %s", what, exc)
 
+    try:
+        if not tinyasr.installable():
+            return
+    except Exception as exc:  # health: allow BLE001 -- an unreadable install policy means no install
+        logger.debug("not fetching %s: %s", what, exc)
+        return
+    with _fetch_lock:
+        if time.monotonic() < _next_fetch.get(what, 0.0):
+            return
+        _next_fetch[what] = time.monotonic() + _RETRY_FETCH_S
     spawn_context_thread(fetch, name="speech-check-fetch").start()

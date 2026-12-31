@@ -624,7 +624,7 @@ export function useVoiceConversation({
   )
 
   const handleTurn = useCallback(
-    async (forceTranscribe = false) => {
+    async (forceTranscribe = false, sent = forceTranscribe) => {
       if (turnClosingRef.current) {
         return
       }
@@ -675,7 +675,7 @@ export function useVoiceConversation({
         }
 
         try {
-          const heard = await transcribeTake(result.audio, take, conversation, live, { sent: forceTranscribe })
+          const heard = await transcribeTake(result.audio, take, conversation, live, { sent })
 
           if (heard === null) {
             return
@@ -1034,7 +1034,7 @@ export function useVoiceConversation({
         // Same readiness barrier as handleTurn (inside transcribeTake): the
         // barge capture transcribes with the warm-up issued when this
         // conversation last started listening.
-        const captured = await transcribeTake(audio, take, conversation, live, { heard })
+        const captured = await transcribeTake(audio, take, conversation, live, { heard, sent: mutedRef.current })
 
         if (captured === null) {
           return
@@ -1288,7 +1288,7 @@ export function useVoiceConversation({
 
       const mine: SaidWords = { reply, text: null }
       saidRef.current.push(mine)
-      const heard = await onTranscribeAudio(audio, conversation.owner, true).catch(() => '')
+      const heard = await onTranscribeAudio(audio, conversation.owner, !mutedRef.current).catch(() => '')
       const at = saidRef.current.indexOf(mine)
 
       if (at < 0) {
@@ -1786,7 +1786,7 @@ export function useVoiceConversation({
     } else if (takeRef.current) {
       // Also one opened a moment ago, before the status says so.
       listener.setMicEnabled(false)
-      void handleTurn()
+      void handleTurn(false, true)
     } else if (turnClosingRef.current) {
       // The take is closing already; cancelling the recorder here would lose the question.
       listener.releaseMic()

@@ -102,6 +102,23 @@ describe('useVoiceConversation with a failed level meter', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('what time is it'))
   })
 
+  it('a take the user closes with Mute is sent as theirs, never as a hands-free one', async () => {
+    const { hook, onSubmit, onTranscribeAudio } = renderConversation()
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    const take = { ...deadMeterTake(2_400), heardSpeech: true, meterFailed: false }
+    mocks.handle.stop.mockResolvedValueOnce(take)
+
+    await act(async () => hook.result.current.toggleMute())
+
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledWith(take.audio, expect.anything(), false))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('what time is it'))
+  })
+
   it('re-arms on a too-short dead-meter take, then stops with an error when the meter dies again', async () => {
     const { hook, onFatalError, onTranscribeAudio } = renderConversation()
 

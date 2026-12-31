@@ -249,7 +249,7 @@ def _ffmpeg(*, download: bool = True) -> str:
     return str(installed.binary)
 
 
-def _decode(file_path: str, out: Path, *, download: bool = True) -> float:
+def _decode(file_path: str, out: Path, *, download: bool = True, timeout: float = 900) -> float:
     """Write *file_path* as 16 kHz mono s16le PCM; its length in seconds."""
     try:
         with wave.open(file_path, "rb") as clip:
@@ -263,7 +263,7 @@ def _decode(file_path: str, out: Path, *, download: bool = True) -> float:
     ffmpeg = _ffmpeg(download=download)
     try:
         _run_quiet([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", file_path, "-vn", "-ac", "1", "-ar", str(_RATE),
-                    "-f", "s16le", str(out)], timeout=900)
+                    "-f", "s16le", str(out)], timeout=timeout)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"could not read the audio: {_process_error_detail(exc)[-300:]}") from exc
     return out.stat().st_size / (2 * _RATE)
@@ -274,7 +274,7 @@ def _run(engine: Path, pcm: Path, seconds: float, *args: str, timeout: Optional[
     with pcm.open("rb") as audio:
         done = subprocess.run(
             [str(engine), *args, "--threads", str(min(4, os.cpu_count() or 1))], stdin=audio, capture_output=True,
-            text=True, encoding="utf-8", errors="replace", timeout=timeout or 120 + 5 * seconds, check=False,
+            text=True, encoding="utf-8", errors="replace", timeout=120 + 5 * seconds if timeout is None else timeout, check=False,
             env=hermes_subprocess_env(inherit_credentials=False), creationflags=windows_hide_flags())
     if done.returncode != 0:
         detail = done.stderr.strip()[-300:] or f"it stopped with code {done.returncode}"

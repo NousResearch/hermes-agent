@@ -563,6 +563,23 @@ describe('ModelMenuPanel provider collapse', () => {
     expect($currentProvider.get()).toBe('deepseek')
   })
 
+  it.each([
+    ['all', 'Could not refresh models.'],
+    ['some', 'Could not refresh some models.']
+  ])('does not call a refresh in which %s providers stayed silent a success (#169200)', async (failure, text) => {
+    getGlobalModelOptions.mockImplementation(async (params?: { refresh?: boolean }) => ({
+      providers: MOCK_PROVIDERS,
+      ...(params?.refresh ? { refresh_failure: failure } : {})
+    }))
+
+    const { content } = renderPanel()
+    await content.findByText('DeepSeek')
+    fireEvent.click(await content.findByText('Refresh models'))
+
+    expect((await content.findByText(text)).getAttribute('role')).toBe('status')
+    expect(content.getByText('DeepSeek')).toBeTruthy()
+  })
+
   it('shows a rejected manual refresh even when the ordinary catalog reread succeeds', async () => {
     $currentProvider.set('deepseek')
     $currentModel.set('deepseek-chat')

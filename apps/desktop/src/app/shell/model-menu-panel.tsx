@@ -115,7 +115,7 @@ function RefreshModelsAction({
   const { t } = useI18n()
   const copy = t.shell.modelMenu
   const queryClient = useQueryClient()
-  const [status, setStatus] = useState<'failed' | 'idle' | 'refreshing' | 'unchanged' | 'updated'>('idle')
+  const [status, setStatus] = useState<'failed' | 'idle' | 'partial' | 'refreshing' | 'unchanged' | 'updated'>('idle')
 
   // Explicit "Refresh Models": re-fetch the catalog with refresh:true so the
   // backend busts its 1h provider-model disk cache and re-pulls each provider's
@@ -143,7 +143,14 @@ function RefreshModelsAction({
       // a custom slug the row lacks is still what the user selected.
       const before = queryClient.getQueryData<ModelOptionsResult>(queryKey)
       queryClient.setQueryData<ModelOptionsResult>(queryKey, next)
-      setStatus(listedModels(before) === listedModels(next) ? 'unchanged' : 'updated')
+
+      // A server that is off leaves its saved list in place, which reads like "no changes". An older
+      // gateway does not say.
+      if (next.refresh_failure) {
+        setStatus(next.refresh_failure === 'all' ? 'failed' : 'partial')
+      } else {
+        setStatus(listedModels(before) === listedModels(next) ? 'unchanged' : 'updated')
+      }
     } catch {
       // Network/backend hiccup — fall back to a plain invalidate so the next
       // open re-fetches (still cached, but no worse than before).
@@ -155,6 +162,7 @@ function RefreshModelsAction({
   const outcome = {
     failed: copy.refreshModelsFailed,
     idle: null,
+    partial: copy.refreshModelsPartial,
     refreshing: null,
     unchanged: copy.refreshModelsUnchanged,
     updated: copy.refreshModelsUpdated

@@ -756,6 +756,8 @@ class ModelOptionsResult(Result):
     model: str = ""
     provider: str = ""
     serving_fallback: PickerFallbackRoute | None = None
+    # Only on ``refresh``: some or all of the listed providers that were asked for their models did not answer.
+    refresh_failure: Literal["some", "all"] | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,

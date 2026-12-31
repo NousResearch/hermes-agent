@@ -8,6 +8,7 @@ export const esModelMenu = {
   refreshModelsUpdated: 'Lista de modelos actualizada.',
   refreshModelsUnchanged: 'Sin cambios en la lista de modelos.',
   refreshModelsFailed: 'No se pudieron actualizar los modelos.',
+  refreshModelsPartial: 'No se pudieron actualizar algunos modelos.',
   favorites: 'Favoritos',
   addFavorite: 'Añadir a favoritos',
   removeFavorite: 'Quitar de favoritos',

@@ -7196,6 +7196,7 @@
     "shell.modelMenu.priceTitle",
     "shell.modelMenu.refreshModels",
     "shell.modelMenu.refreshModelsFailed",
+    "shell.modelMenu.refreshModelsPartial",
     "shell.modelMenu.refreshModelsUnchanged",
     "shell.modelMenu.refreshModelsUpdated",
     "shell.modelMenu.removeFavorite",

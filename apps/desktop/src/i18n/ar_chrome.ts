@@ -430,6 +430,7 @@ export const arChrome = {
       refreshModelsUpdated: 'تم تحديث قائمة النماذج.',
       refreshModelsUnchanged: 'لا تغييرات في قائمة النماذج.',
       refreshModelsFailed: 'تعذّر تحديث قائمة النماذج.',
+      refreshModelsPartial: 'تعذّر تحديث بعض النماذج.',
       favorites: 'المفضلة',
       addFavorite: 'إضافة إلى المفضلة',
       removeFavorite: 'إزالة من المفضلة',

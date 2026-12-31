@@ -8,6 +8,7 @@ export const zhModelMenu = {
   refreshModelsUpdated: '模型列表已更新。',
   refreshModelsUnchanged: '模型列表没有变化。',
   refreshModelsFailed: '无法刷新模型列表。',
+  refreshModelsPartial: '部分模型无法刷新。',
   favorites: '收藏',
   addFavorite: '添加到收藏',
   removeFavorite: '从收藏中移除',

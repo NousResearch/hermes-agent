@@ -211,3 +211,24 @@ def saved_provider_is_gone(provider: str, base_url: Optional[str] = None) -> boo
         return False
     # The runtime's own lookup: a server that takes requests without a key (LM Studio) gets a placeholder.
     return row is None or row.auth_type != "api_key" or not resolve_api_key_provider_credentials(pid)["api_key"]
+
+
+def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:
+    """Live catalog probed at a configured ``model.base_url`` relay, or None to fall through.
+
+    Returns only the relay's live ids (no curated merge): a relay user must see the relay's
+    catalog, and a failed/empty probe degrades to the canonical fetchers untouched.
+    """
+    try:
+        from hermes_cli.models import _api_key_credentials
+        from providers import get_provider_profile
+
+        profile = get_provider_profile(normalized)
+        if profile is None or getattr(profile, "auth_type", "") != "api_key":
+            return None
+        from hermes_cli.auth_declared_providers import relay_probe_api_key
+        api_key = relay_probe_api_key(normalized, relay, *_api_key_credentials(normalized))
+        live = profile.fetch_models(api_key=api_key, base_url=relay)
+        return [str(m) for m in (live or []) if m] or None
+    except Exception:
+        return None

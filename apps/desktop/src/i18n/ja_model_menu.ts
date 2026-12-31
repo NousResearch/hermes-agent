@@ -8,6 +8,7 @@ export const jaModelMenu = {
   refreshModelsUpdated: 'モデル一覧を更新しました。',
   refreshModelsUnchanged: 'モデル一覧に変更はありません。',
   refreshModelsFailed: 'モデル一覧を更新できませんでした。',
+  refreshModelsPartial: '一部のモデルを更新できませんでした。',
   favorites: 'お気に入り',
   addFavorite: 'お気に入りに追加',
   removeFavorite: 'お気に入りから削除',

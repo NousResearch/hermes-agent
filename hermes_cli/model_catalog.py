@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.catalog_answers import note_catalog_answer
 from hermes_cli.version_info import hermes_user_agent
 from utils import atomic_json_write
 
@@ -392,6 +393,7 @@ def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
     if not force_refresh and copy is None and _backing_off("manifest", cfg["url"]):
         return {}
     outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy)
+    note_catalog_answer("nous", not _backing_off("manifest", cfg["url"]))  # Nous rows come from the manifest
     if (new_copy := _read_disk_cache()) is not None:
         return _remember(new_copy.body, new_copy.mtime)
     if isinstance(outcome, Changed):  # the cache write failed; serve what was fetched

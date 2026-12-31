@@ -14,6 +14,7 @@ import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+from hermes_cli.catalog_answers import note_catalog_answer
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
 from utils import base_url_host_matches, same_base_url_origin
 
@@ -767,6 +768,7 @@ def _discover_endpoint_models(
     the current custom endpoint. The full budget must cover slow-but-working catalogs (entitlement
     gateways answering in ~8s TTFB) or the cache row is never written and the provider stays
     invisible on every later cache-only read (#134735)."""
+    from hermes_cli.models_local import should_use_ollama_native_catalog
     from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
     timeout = CUSTOM_ENDPOINT_PROBE_TIMEOUT
     if fast_custom_probe:
@@ -778,13 +780,17 @@ def _discover_endpoint_models(
             live_models = _fetch_picker_live_models(
                 api_key, api_url, native_catalog_provider, has_explicit_models,
                 headers=headers, timeout=timeout, api_mode=api_mode)
+            # A native Ollama endpoint with pinned models is not asked.
+            if live_models is not None or not has_explicit_models or not should_use_ollama_native_catalog(
+                    native_catalog_provider, api_url, headers=headers):
+                note_catalog_answer("", live_models is not None)
             is_native = isinstance(live_models, _NativePickerModelList)
             if is_native and has_explicit_models:
                 return None, False
             if live_models is not None and (live_models or not has_explicit_models or is_native):
                 return live_models, (is_native and not live_models)
         except Exception:
-            pass
+            note_catalog_answer("", False)
         if timeout < CUSTOM_ENDPOINT_PROBE_TIMEOUT:
             _load_slow_catalog_in_background(
                 api_key, api_url, native_catalog_provider, has_explicit_models, headers, api_mode)
@@ -1413,6 +1419,7 @@ def _build_curated_lists(current_provider: str, current_base_url: str, current_m
             live = fetch_lmstudio_models(api_key=lm_key, base_url=lm_base, timeout=1.5)
         except AuthError:
             live = []
+        note_catalog_answer("lmstudio", bool(live))
         if not live and is_current_lmstudio and current_model:
             live = [current_model]
         curated["lmstudio"] = live

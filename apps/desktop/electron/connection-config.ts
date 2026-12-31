@@ -766,6 +766,7 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/skills/hub/sources',
   'POST /api/skills/hub/uninstall',
   'POST /api/skills/hub/update',
+  'POST /api/skills/hub/update-one',
   // Gateway lifecycle: the handlers take `?profile=` and already decide, per
   // profile, whether X has its own gateway or is served by the default
   // multiplexer (409 / restart the multiplexer). Spawning from the primary keeps
@@ -1238,7 +1239,7 @@ const SSH_EXPLICIT_PROFILE_PATTERNS: ReadonlyArray<RegExp> = [
   /^DELETE \/api\/ops\/hooks$/,
   /^DELETE \/api\/credentials\/pool\/[^/]+\/[^/]+$/,
   /^DELETE \/api\/sessions\/empty$/,
-  /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update)$/
+  /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update|update-one)$/
 ]
 
 function needsExplicitProfileScope(path, method?: string | null): boolean {

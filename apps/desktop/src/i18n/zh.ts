@@ -150,6 +150,7 @@ export const zhOverrides = {
     send: '发送',
     set: '设置',
     skip: '跳过',
+    suggestions: '建议',
     update: '更新',
     tryHint: term => `试试“${term}”`,
     on: '开',
@@ -2493,6 +2494,12 @@ export const zhOverrides = {
       noFindings: '无安全发现。',
       installStarted: name => `正在安装 ${name}…`,
       uninstallStarted: name => `正在卸载 ${name}…`,
+      uninstallConfirmTitle: name => `移除 ${name}？`,
+      uninstallConfirmBody: name =>
+        `${name} 将从此智能体中移除。之后可从技能中心重新安装。`,
+      updateOneUnsupported:
+        '此智能体所在的 Hermes 版本过旧，无法只更新一个技能。请使用“更新已安装”，或更新那个 Hermes。',
+      updateSkillStarted: name => `正在更新 ${name}…`,
       updateStarted: '正在更新已安装技能…',
       actionFailed: '技能操作失败',
       actionLog: '操作日志',
@@ -4036,6 +4043,8 @@ export const zhOverrides = {
       continuationQueued: '目标已恢复 — 后续内容已排队，将在当前回合结束后发送',
       continuationBusy: '目标已恢复 — 会话正忙，请先停止当前回复（Stop 按钮或 Esc）以继续',
       controlUnavailable: msg => `会话控制不可用: ${msg}`,
+      mustUsePlatform: platform => `这是 ${platform} 对话。请在 ${platform} 中执行此操作。`,
+      cannotControl: '无法从这里控制此对话。',
       dismissError: '关闭错误',
       add: '添加'
     },
@@ -4716,6 +4725,7 @@ export const zhOverrides = {
     terminalGatewayNoShellBody: '此网关不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
     terminalGatewayTooOldBody: '此网关上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
     terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的网关，此终端暂时无法打开。加载完成后会自动打开。',
+    terminalPasteRefused: '浏览器阻止了粘贴。请按 Shift+Insert，或在浏览器设置中允许粘贴后重试。',
     terminalDisconnectedBody: '终端已断开。按 Enter 启动新的 shell；滚动记录会保留。',
     terminalExitedBody: (code: null | number, signal: null | string) =>
       `Shell 已结束（${code ? `退出码 ${code}` : `信号 ${signal}`}）。按 Enter 启动新的 shell；滚动记录会保留。`,

@@ -14,7 +14,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
-from agent.message_sanitization import coerce_tool_name
+from agent.message_sanitization import coerce_tool_name, matches_reasoning_echo_family
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
 from agent.turn_tool_validation import fallback_call_id
@@ -83,6 +83,13 @@ def _canonical_issuer_kind(kind: Any) -> Any:
     if isinstance(kind, str) and kind.startswith("other:"):
         return _classify_responses_issuer(base_url=kind[len("other:"):])
     return kind
+
+
+def _requires_reasoning_text(issuer_kind: Any) -> bool:
+    """DeepSeek's own API answers 400 to a replayed reasoning item without a non-empty ``reasoning_text``, even
+    beside its blob; one space satisfies it (#133792). Host only: a proxy in front of it may refuse the field."""
+    return isinstance(issuer_kind, str) and issuer_kind.startswith("other:") and matches_reasoning_echo_family(
+        "deepseek", None, None, issuer_kind[len("other:"):])
 
 
 # Per-process throttle for the cross-issuer skip warning.
@@ -747,6 +754,8 @@ def _replay_reasoning_items(
                 _CROSS_ISSUER_WARN_EMITTED = True
             continue
         wire = {k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model", "_codex_output_index")}
+        if ri.get("type") == "reasoning" and _requires_reasoning_text(current_issuer_kind):
+            wire["content"] = [{"type": "reasoning_text", "text": " "}]  # never the readable text: it is not stored
         replayed.append(_ReplayItem.from_stored(ri, wire))
         if item_id:
             seen_item_ids.add(item_id)
@@ -1279,6 +1288,7 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     return {
         "type": "reasoning", "encrypted_content": encrypted,
         "summary": _neutralize_harmony_structure(summary) if ctx.sanitize_harmony_tokens else summary,
+        **({"content": item["content"]} if item.get("content") else {}),
     }
 
 

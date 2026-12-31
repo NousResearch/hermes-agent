@@ -663,6 +663,7 @@ export const arChrome = {
       'لا توفر هذه البوابة وصولاً إلى الصدفة، لذا لا يمكن إعادة فتح هذه الطرفية. أغلق علامة التبويب هذه.',
     terminalGatewayTooOldBody: 'إصدار Hermes على هذه البوابة قديم جدًا ولا يدعم الطرفيات البعيدة. حدّث Hermes هناك، ثم افتح طرفية جديدة.',
     terminalGatewayUnresolvedBody: 'تعذّر على Desktop تحميل البوابات المحفوظة، لذا لا يمكن فتح هذه الطرفية بعد. ستُفتح بمجرد تحميلها.',
+    terminalPasteRefused: 'حظر المتصفح اللصق. اضغط Shift+Insert، أو اسمح باللصق في إعدادات المتصفح ثم حاول مرة أخرى.',
     terminalDisconnectedBody: 'انقطع اتصال الطرفية. اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.',
     terminalExitedBody: (code: null | number, signal: null | string) =>
       `انتهت الصدفة (${code ? `رمز الخروج ${code}` : `الإشارة ${signal}`}). اضغط Enter لبدء صدفة جديدة؛ يُحفظ سجل التمرير.`,

@@ -112,6 +112,27 @@ def test_waiting_build_installs_while_the_crash_reporter_still_runs(
     assert _installed(desktop_dir) == "NEW"
 
 
+def _running_seen_from_inside_the_app(desktop_dir):
+    """What an update sees when the Desktop itself started it."""
+    app = desktop_dir / "release" / "linux-unpacked" / "hermes"
+    shutil.copy2("/bin/sh", app)
+    code = ("import sys; from pathlib import Path; from hermes_cli.desktop_parked_update import _running; "
+            "print(len(_running(Path(sys.argv[1]))))")
+    seen = subprocess.run([str(app), "-c", '"$@"; exit $?', "sh", sys.executable, "-c", code, str(desktop_dir)],
+                          cwd=Path(__file__).parents[2], capture_output=True, text=True, timeout=60, check=False)
+    assert seen.returncode == 0, seen.stderr
+    return int(seen.stdout)
+
+
+def test_update_from_the_desktops_own_terminal_leaves_it_open(desktop_dir, crash_reporter):
+    assert _running_seen_from_inside_the_app(desktop_dir) == 1
+
+
+def test_old_release_that_updates_as_its_own_child_still_gets_the_swap(desktop_dir):
+    """It starts no crash reporter, and reopens whatever is in ``release/`` when the update ends."""
+    assert _running_seen_from_inside_the_app(desktop_dir) == 0
+
+
 def test_parked_build_is_not_installed_when_the_checkout_moved_on(desktop_dir, parked_under_running_desktop):
     (desktop_dir / "src" / "main.ts").write_text("export const other = 1\n", encoding="utf-8")
     parked_under_running_desktop.terminate()

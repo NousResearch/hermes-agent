@@ -2213,11 +2213,11 @@ class TestUserIdHeader:
             with patch.object(auth_adapter, "_create_agent", side_effect=_fake_create_agent):
                 first = await cli.post(
                     "/v1/chat/completions", json=body,
-                    headers={"X-Hermes-User-Id": "person-a", "Authorization": "Bearer ***"},
+                    headers={"X-Hermes-User-Id": "person-a", "Authorization": "Bearer sk-secret"},
                 )
                 second = await cli.post(
                     "/v1/chat/completions", json=body,
-                    headers={"X-Hermes-User-Id": "person-b", "Authorization": "Bearer ***"},
+                    headers={"X-Hermes-User-Id": "person-b", "Authorization": "Bearer sk-secret"},
                 )
         assert first.status == second.status == 200
         assert captured[0]["user_id"] == "person-a"
@@ -2232,7 +2232,7 @@ class TestUserIdHeader:
         body = {"model": "hermes-agent", "input": "hello", "store": False}
         headers = {
             "X-Hermes-User-Id": "person-7",
-            "Authorization": "Bearer ***",
+            "Authorization": "Bearer sk-secret",
             "Idempotency-Key": "echo-keep",
         }
         async with TestClient(TestServer(app)) as cli:
@@ -2254,7 +2254,7 @@ class TestUserIdHeader:
         body = {"model": "hermes-agent", "input": "hello", "store": False}
         headers = {
             "X-Hermes-User-Id": "person-42",
-            "Authorization": "Bearer ***",
+            "Authorization": "Bearer sk-secret",
             "Idempotency-Key": "echo-suppress",
         }
         async with TestClient(TestServer(app)) as cli:

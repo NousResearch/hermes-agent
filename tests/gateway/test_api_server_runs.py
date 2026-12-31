@@ -1391,6 +1391,72 @@ class TestRunIdempotency:
                 assert replay.headers["X-Hermes-Session-Key"] == "memory-a"
 
     @pytest.mark.asyncio
+    async def test_replay_preserves_accepted_user_id_echo(
+        self, auth_adapter, tmp_path
+    ):
+        adapter = auth_adapter
+        _use_idempotency_db(adapter, tmp_path / "idem.db")
+        app = _create_runs_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(adapter, "_create_agent") as create:
+                agent = MagicMock()
+                agent.run_conversation.return_value = {"final_response": "done"}
+                agent.session_prompt_tokens = agent.session_completion_tokens = (
+                    agent.session_total_tokens
+                ) = 0
+                create.return_value = agent
+                headers = {
+                    "Authorization": "Bearer sk-secret",
+                    "Idempotency-Key": "user-echo",
+                    "X-Hermes-User-Id": "person-7",
+                }
+                first = await cli.post(
+                    "/v1/runs", json={"input": "same"}, headers=headers
+                )
+                replay = await cli.post(
+                    "/v1/runs", json={"input": "same"}, headers=headers
+                )
+                assert first.status == replay.status == 202
+                assert first.headers.get("X-Hermes-User-Id") == "person-7"
+                assert replay.headers.get("X-Hermes-User-Id") == "person-7"
+                assert (await replay.json())["replayed"] is True
+
+    @pytest.mark.asyncio
+    async def test_replay_does_not_echo_header_when_stored_identity_won(
+        self, auth_adapter, tmp_path
+    ):
+        adapter = auth_adapter
+        _use_idempotency_db(adapter, tmp_path / "idem.db")
+        app = _create_runs_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            with patch.object(
+                adapter, "_stored_session_user_id", new_callable=AsyncMock,
+                return_value=("oauth-user", None),
+            ), patch.object(adapter, "_create_agent") as create:
+                agent = MagicMock()
+                agent.run_conversation.return_value = {"final_response": "done"}
+                agent.session_prompt_tokens = agent.session_completion_tokens = (
+                    agent.session_total_tokens
+                ) = 0
+                create.return_value = agent
+                headers = {
+                    "Authorization": "Bearer sk-secret",
+                    "Idempotency-Key": "user-echo-suppressed",
+                    "X-Hermes-User-Id": "person-42",
+                }
+                first = await cli.post(
+                    "/v1/runs", json={"input": "same"}, headers=headers
+                )
+                replay = await cli.post(
+                    "/v1/runs", json={"input": "same"}, headers=headers
+                )
+                assert first.status == replay.status == 202
+                assert first.headers.get("X-Hermes-User-Id") is None
+                assert replay.headers.get("X-Hermes-User-Id") is None
+                assert (await replay.json())["replayed"] is True
+                assert create.call_args.kwargs.get("user_id") == "oauth-user"
+
+    @pytest.mark.asyncio
     async def test_direct_status_hydrates_after_adapter_restart(
         self, tmp_path
     ):

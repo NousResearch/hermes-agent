@@ -16,6 +16,7 @@ def test_index_is_owner_only_under_a_permissive_umask(tmp_path, monkeypatch, exi
     index = tmp_path / "state" / "rich_sent_index.json"
     if existing_mode is not None:  # written by an earlier release
         index.parent.mkdir()
+        index.parent.chmod(0o755)  # private at any inherited umask: 0002 would make it shared, and the index 0640
         index.write_text('{"chat-1:41": {"t": "older", "ts": 1}}', encoding="utf-8")
         index.chmod(existing_mode)
     previous = os.umask(0o022)

@@ -9,6 +9,7 @@ Covers the seams the integration relies on:
 * ``browser_exec`` execution — code is piped on stdin, ``session`` becomes
   ``BU_NAME``, bad session names and a missing CLI produce actionable errors.
 """
+import inspect
 import ipaddress
 import json
 import os
@@ -864,7 +865,23 @@ class TestSkillTextDescription:
         assert overrides["description"].startswith(bu_cli._HEADER_BASE)
         assert overrides["description"].endswith(bu_cli._HELPERS_DIGEST)
 
+    @pytest.mark.parametrize("lightpanda, first", [(False, "goto_url"), (True, "new_tab")])
+    def test_first_navigation_helper_fits_the_engine(self, monkeypatch, lightpanda, first):
+        """goto_url first creates no tab to leak (#145386); one-page Lightpanda has to start with new_tab."""
+        monkeypatch.setattr("browser.lightpanda.lightpanda_engine_status", lambda: (lightpanda, ""))
+        description = bu_cli._dynamic_schema_overrides()["description"]
+        assert re.findall(r"\b(goto_url|new_tab)\(", description)[0] == first
 
+    def test_digest_tab_cleanup_is_guarded_and_uses_real_helpers(self):
+        """new_tab may return the tab that was already attached, so closing its result needs the ownership check."""
+        digest = bu_cli._HELPERS_DIGEST
+        calls = {"goto_url": 1, "new_tab": 1, "current_tab": 0, "close_tab": 1, "switch_tab": 1}  # name: arguments
+        assert [name for name in calls if f"{name}(" not in digest] == []
+        assert digest.index("tid != before") < digest.index("close_tab(")
+
+        helpers = pytest.importorskip("browser_harness.helpers")  # pinned for Python 3.14+ only
+        for name, arguments in calls.items():
+            inspect.signature(getattr(helpers, name)).bind(*["x"] * arguments)
 
 
 class TestBrowserExec:

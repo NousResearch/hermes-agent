@@ -91,6 +91,8 @@ def test_quota_429_naming_its_reset_waits_until_it_and_is_not_a_billing_wall(mon
         for message in (f"Usage limit reached for 5 hour. Your limit will reset at {china}",
                         f"Weekly/Monthly Limit Exhausted. Your limit will reset at {china}",
                         f"rests until {reset:%Y-%m-%dT%H:%M:%SZ} (quota)",
+                        f"Rate limit exceeded. Your quota resets at {reset:%Y-%m-%d %H:%M:%S} UTC",
+                        f"Usage limit reached for 5 hour. Your limit will reset at {reset:%Y-%m-%d %H:%M:%S} (UTC)",
                         f"Quota used up, resets at {reset.astimezone():%Y-%m-%d %H:%M:%S}"):
             error = Exception(message)
             error.status_code, error.body = 429, {"error": {"code": "1308", "message": message}}

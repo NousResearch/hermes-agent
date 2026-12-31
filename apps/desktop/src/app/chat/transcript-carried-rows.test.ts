@@ -165,6 +165,19 @@ describe('a reply the provider cut off and continued', () => {
     expect(shown).toEqual(['long ask', 'one', 'two', 'first half', 'second half'])
   })
 
+  it('is not drawn again when other saved lines sit between its pieces', () => {
+    const cut = [
+      user(3, 'long ask'),
+      reply(4, 'first half'),
+      ...step(6, 'one'),
+      ...step(8, 'two'),
+      reply(10, 'second half')
+    ]
+    const shown = lines(preserveLocalPendingTurnMessages(toChatMessages(cut), live([3, 4, 5, 6, 7, 8, 9, 10])))
+
+    expect(shown).toEqual(['long ask', 'first half', 'one', 'two', 'second half'])
+  })
+
   it('stays on screen when only its tool steps were saved', () => {
     const shown = lines(preserveLocalPendingTurnMessages(toChatMessages(rows.slice(0, 5)), live([3, 4, 5, 6, 7])))
 

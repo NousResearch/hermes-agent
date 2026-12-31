@@ -24,12 +24,34 @@ function turnOnPage(page: ChatMessage[], receipt: PersistedTurn): ChatMessage[] 
   return length < 0 ? page.slice(start) : page.slice(start, start + length)
 }
 
+/** Whether `text` is made of whole `pieces`, in their order and each used once, ending on the last one. */
+function madeOf(text: string, pieces: string[]): boolean {
+  const last = pieces.at(-1)
+
+  if (!text || !last || !text.endsWith(last)) {
+    return false
+  }
+
+  // Every length of `text` still to be found, walking the pieces from the end.
+  const open = new Set([text.length - last.length])
+
+  for (const piece of pieces.slice(0, -1).reverse()) {
+    for (const length of [...open]) {
+      if (piece && text.slice(0, length).endsWith(piece)) {
+        open.add(length - piece.length)
+      }
+    }
+  }
+
+  return open.has(0)
+}
+
 /**
  * Whether the page shows everything `replies`, the live bubbles of one turn, say and did under other row ids.
  * A compaction saves the end of a turn again as new rows, and a reply the provider cut off is saved in
- * pieces, so neither has the final row its receipt names. The match stays inside the turn: the last bubble
- * must be the turn's last saved text, alone or as whole pieces joined, every earlier line must be a saved
- * line, and every tool call must be there. Anything less keeps the live copy: a double is better than a loss.
+ * pieces, so neither has the final row its receipt names. The match stays inside the turn: the live text
+ * must be whole saved lines ending on the turn's last one, and every tool call must be there. Anything less
+ * keeps the live copy: a double is better than a loss.
  */
 export function pageReplacesReply(replies: ChatMessage[], receipt: PersistedTurn, page: ChatMessage[]): boolean {
   const turn = turnOnPage(page, receipt).filter(message => message.role === 'assistant' && !message.pending)
@@ -38,28 +60,17 @@ export function pageReplacesReply(replies: ChatMessage[], receipt: PersistedTurn
     turn.flatMap(message => message.parts.map(part => part.type === 'tool-call' && part.toolCallId))
   )
   const parts = replies.flatMap(message => message.parts)
-  const lines = parts.flatMap(part => (part.type === 'text' && words(part.text) ? [words(part.text)] : []))
-  const answer = lines.pop()
+  const text = parts.map(part => (part.type === 'text' ? words(part.text) : '')).join('')
   const last = saved.at(-1)?.sourceRowId
 
   // With a final row named, its replacement is a newer row: the turn's own narration is not the answer.
-  if (!answer || last === undefined || last <= (receipt.final_assistant_row_id ?? 0)) {
-    return false
-  }
-
-  let joined = ''
-  let from = saved.length
-
-  while (from > 0 && joined.length < answer.length) {
-    from -= 1
-    joined = words(saved[from].text) + joined
-  }
-
-  const earlier = saved.slice(0, from).map(part => words(part.text))
-
   return (
-    joined === answer &&
-    lines.every(line => earlier.includes(line)) &&
+    last !== undefined &&
+    last > (receipt.final_assistant_row_id ?? 0) &&
+    madeOf(
+      text,
+      saved.map(part => words(part.text))
+    ) &&
     parts.every(part => part.type !== 'tool-call' || calls.has(part.toolCallId))
   )
 }

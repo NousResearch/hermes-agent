@@ -818,7 +818,7 @@ def test_create_happy_path(worker_env):
 def test_create_idempotent_retry_reports_current_gate(worker_env):
     """An idempotency_key hit returns the existing card; ``gated`` must describe
     where that card is now, not the dependency wait it had when first filed."""
-    import tools.kanban_tools  # noqa: F401 — registers the kanban tools
+    import tools.kanban_tools  # registers the kanban tools
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc
     from tools.registry import registry
@@ -1637,3 +1637,24 @@ class TestDefaultTaskId:
         assert kt._default_task_id("") == worker_env
         assert kt._default_task_id("   ") == worker_env
         assert kt._default_task_id(None) == worker_env
+
+
+def test_create_retry_after_dependency_block(worker_env):
+    """A worker's own dependency block records no ``parent`` in its wait event."""
+    import tools.kanban_tools
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools.registry import registry
+    conn = kbc.connect()
+    try:
+        args = {"title": "child", "assignee": "peer", "idempotency_key": "k"}
+        child = json.loads(registry.dispatch("kanban_create", dict(args)))["task_id"]
+        parent = kb.create_task(conn, title="parent", assignee="peer")
+        run = kb.claim_task(conn, child).current_run_id
+        kb.link_tasks(conn, parent, child, expected_child_run_id=run)
+        assert kb.block_task(conn, child, reason="wait", kind="dependency", expected_run_id=run)
+
+        retry = json.loads(registry.dispatch("kanban_create", dict(args)))
+        assert (retry["status"], retry["gated_by"]) == ("todo", parent)
+    finally:
+        conn.close()

@@ -267,6 +267,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `auxiliary.tts_audio_tags.reasoning_effort` | empty |  |  |  |
 | `auxiliary.tts_audio_tags.timeout` | `30` |  |  |  |
 | `auxiliary.vision.api_key` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
+| `auxiliary.vision.api_mode` | empty |  |  |  |
 | `auxiliary.vision.base_url` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `auxiliary.vision.download_timeout` | `30` |  |  | [Configuring Models](../user-guide/configuring-models.md) |
 | `auxiliary.vision.extra_body` | empty |  |  | [Configuring Models](../user-guide/configuring-models.md) |

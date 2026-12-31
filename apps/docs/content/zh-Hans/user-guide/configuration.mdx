@@ -758,13 +758,13 @@ Hermes 对流式传输有单独的超时层，以及用于非流式调用的陈�
 | 超时 | 默认值 | 本地 providers | 配置/环境变量 |
 |---------|---------|----------------|--------------|
 | Socket 读取超时 | 120s | 自动提升至 1800s | `HERMES_STREAM_READ_TIMEOUT` |
-| 陈旧流检测 | 180s | 自动禁用 | `HERMES_STREAM_STALE_TIMEOUT` |
+| 停滞流检测 | 180s | 本地回退值为 900s（15 分钟） | `agent.local_stream_stale_timeout` 或 `HERMES_LOCAL_STREAM_STALE_TIMEOUT` |
 | 陈旧非流检测 | 300s | 保持隐式时自动禁用 | `providers.<id>.stale_timeout_seconds` 或 `HERMES_API_CALL_STALE_TIMEOUT` |
 | API 调用（非流式） | 1800s | 不变 | `providers.<id>.request_timeout_seconds` / `timeout_seconds` 或 `HERMES_API_TIMEOUT` |
 
 **Socket 读取超时**控制 httpx 等待 provider 下一个数据块的时间。本地 LLM 在大上下文上预填充可能需要几分钟才能产生第一个 token，因此当 Hermes 检测到本地端点时，会将此值提升至 30 分钟。如果您显式设置 `HERMES_STREAM_READ_TIMEOUT`，无论端点检测如何，始终使用该值。
 
-**陈旧流检测**终止接收 SSE 保活 ping 但没有实际内容的连接。对于本地 providers，这完全禁用，因为它们在预填充期间不发送保活 ping。
+**停滞流检测**会在长时间未收到流式数据块时断开连接。本地模型预填充可能需要几分钟，因此 Hermes 通常允许等待 900 秒，而不是无限等待。显式设置的 `HERMES_STREAM_STALE_TIMEOUT` 或提供商、模型的 `stale_timeout_seconds` 优先于本地上限，即使设为 `180` 也不例外。提供商配置文件可以指定其他默认值来替代 900 秒，但显式设置的本地上限优先于该默认值。
 
 **陈旧非流检测**终止长时间没有响应的非流式调用。默认情况下，Hermes 在本地端点上禁用此功能，以避免长时间预填充期间的误报。如果您显式设置 `providers.<id>.stale_timeout_seconds`、`providers.<id>.models.<model>.stale_timeout_seconds` 或 `HERMES_API_CALL_STALE_TIMEOUT`，即使在本地端点上也会遵守该显式值。
 

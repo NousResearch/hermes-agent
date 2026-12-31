@@ -14,13 +14,15 @@ saw cron work because cron runs outside ``_running_agents`` (#60432).
 """
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from gateway.config import Platform
+from gateway.platforms.base import SendResult
+from gateway.run import GatewayRunner
 from gateway.run_shutdown import _effective_watchdog_leash
-from gateway.run_shutdown_home_notice import arm_shutdown_notice_budget
 from tests.gateway.restart_test_helpers import make_restart_runner
 from browser import session_lifecycle as bt_lifecycle
 
@@ -218,19 +220,25 @@ class TestNotifyInterruptedCronJobs:
         adapter.send.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_a_drain_past_half_the_leash_still_leaves_the_cron_notice_a_budget(self):
+    async def test_a_drain_past_half_the_leash_still_leaves_the_cron_notice_a_budget(self, monkeypatch):
         """The drain usually outlasts the first pass's deadline, so this pass is armed on its own."""
-        runner, _ = make_restart_runner()
+        runner, adapter = make_restart_runner()
+        adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="1"))
         _bind_notifier(runner)
         leash = _effective_watchdog_leash(runner)
         runner._shutdown_notice_deadline = 0.0  # the session notices' pass, long expired
         job = _telegram_job()
 
-        arm_shutdown_notice_budget(runner, leash * 0.75)
+        ctx = GatewayRunner._StopContext(deferred_count=lambda: 0)
+        ctx.started_at = time.monotonic() - leash * 0.75
+        monkeypatch.setattr(GatewayRunner, "_stop_kill_tool_subprocesses_off_loop",
+                            staticmethod(AsyncMock(return_value=[job["id"]])))
         with patch("cron.jobs.get_job", return_value=job), \
              patch("cron.scheduler._resolve_delivery_targets",
                    return_value=[_telegram_target()]):
-            assert await runner._notify_interrupted_cron_jobs([job["id"]]) == 1
+            await runner._stop_interrupt_remaining_work(ctx)
+
+        adapter.send.assert_awaited_once()
 
 
 class TestShutdownDeliversNoticeBeforeDisconnect:

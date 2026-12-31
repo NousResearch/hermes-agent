@@ -14,6 +14,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Optional
 
 from agent.deadline import run_bounded_async
+from gateway.platforms.helpers import hash_for_log
 
 logger = logging.getLogger("gateway.run")
 
@@ -96,7 +97,6 @@ class GatewayHomeShutdownNoticeMixin:
             )
             if not result.timed_out:
                 return bool(result.value)
-        from gateway.platforms.helpers import hash_for_log
         logger.info("Shutdown notice to %s:%s not delivered within the stop budget; continuing",
                     platform_str, hash_for_log(chat_id))
         return False
@@ -109,7 +109,7 @@ class GatewayHomeShutdownNoticeMixin:
         fail_fmt = f"Failed to send shutdown notification to {where}%s:%s: %s"
         if not await self._send_notice_bounded(adapter, chat_id, msg, platform_str, fail_fmt, **send_kwargs):
             return False
-        logger.info("Sent shutdown notification to %s %s:%s", kind, platform_str, chat_id)
+        logger.info("Sent shutdown notification to %s %s:%s", kind, platform_str, hash_for_log(chat_id))
         return True
 
     def _home_shutdown_notice_muted_by_loop(self) -> bool:

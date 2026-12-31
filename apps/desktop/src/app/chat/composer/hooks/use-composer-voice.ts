@@ -802,15 +802,24 @@ export function useComposerVoice({
     [target, toggleVoiceConversation]
   )
 
+  // A press puts the user in this chat: Escape is this chat's, and the words may take the keyboard.
+  const dictateHere = () => {
+    markActiveComposer(target)
+    dictate()
+  }
+
+  const dictateHereRef = useRef(dictateHere)
+  dictateHereRef.current = dictateHere
+
   // The bindable `composer.dictate` action shares the mic button's callback,
   // including its recording/transcribing state machine. A disabled composer
   // can stop an active recording, but cannot start one.
   useEffect(
     () =>
       onComposerDictationRequest(
-        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictate()
+        requested => requested === target && (!disabled || voiceStatus === 'recording') && dictateHereRef.current()
       ),
-    [dictate, disabled, target, voiceStatus]
+    [disabled, target, voiceStatus]
   )
 
   useEffect(() => {
@@ -1019,13 +1028,13 @@ export function useComposerVoice({
       void haltDictation()
     },
     conversation,
-    dictate,
+    dictate: dictateHere,
     endConversation,
     handleToggleAutoSpeak,
     startConversation,
-    stopDictation: dictate,
-    // The press puts the user in this chat, so the Escape that takes it back is this chat's too.
+    stopDictation: dictateHere,
     stopAndSend: () => {
+      // As for `dictateHere`.
       markActiveComposer(target)
       stopAndSend()
     },

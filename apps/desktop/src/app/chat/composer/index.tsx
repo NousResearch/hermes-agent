@@ -655,6 +655,7 @@ export const ChatBar = memo(function ChatBar({
     insertText,
     isHelpHint,
     isSteerableText,
+    landLate,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,
@@ -1470,8 +1471,8 @@ export const ChatBar = memo(function ChatBar({
     requestGateway: requestBusyConfig,
     clearDraft,
     disabled: composerControlsDisabled,
-    focusInput,
-    insertText,
+    focusInput: () => landLate(focusInput),
+    insertText: text => landLate(() => insertText(text)),
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
     onSteer,
@@ -1482,20 +1483,18 @@ export const ChatBar = memo(function ChatBar({
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
     // silent take sends only what the person already typed — never `submitDraft()` on an empty
     // draft, which mid-run cancels the turn and idle drains the queue.
-    onTranscriptAndSend: text => {
-      const spoken = text.trim()
+    onTranscriptAndSend: text =>
+      landLate(() => {
+        const spoken = text.trim()
 
-      if (spoken) {
-        insertText(spoken)
-        submitDraft()
+        if (spoken) {
+          insertText(spoken)
+        }
 
-        return
-      }
-
-      if (hasComposerPayload) {
-        submitDraft()
-      }
-    },
+        if (spoken || hasComposerPayload) {
+          submitDraft()
+        }
+      }),
     queueEditRef,
     sessionId,
     sessionKey: activeQueueSessionKey,

@@ -216,8 +216,15 @@ export function useComposerDraft({
 
   const [focusRequestId, setFocusRequestId] = useState(0)
 
+  // Set while late words land in a chat the user is no longer in (`landLate`).
+  const quietRef = useRef(false)
+
   const focusInput = useCallback(() => {
     const editor = editorRef.current
+
+    if (quietRef.current) {
+      return
+    }
 
     if (!visibleRef.current || (editor && (!editor.isConnected || isElementInHiddenPane(editor)))) {
       return
@@ -228,8 +235,26 @@ export function useComposerDraft({
   }, [target])
 
   const requestMainFocus = useCallback(() => {
-    setFocusRequestId(id => id + 1)
+    if (!quietRef.current) {
+      setFocusRequestId(id => id + 1)
+    }
   }, [])
+
+  /** Run a write whose words arrive some time after the user asked for them. It takes the keyboard, and
+   *  makes this the active composer, only while the user is still here: the editor has the focus, or no
+   *  other composer became the active one meanwhile. */
+  const landLate = useCallback(
+    (write: () => void) => {
+      quietRef.current = document.activeElement !== editorRef.current && getActiveComposer('caret') !== target
+
+      try {
+        write()
+      } finally {
+        quietRef.current = false
+      }
+    },
+    [target]
+  )
 
   // The single write path for programmatic draft mutations: mirror → AUI state →
   // repaint the editor (caret to end). Repaints even while focused — inserts /
@@ -526,13 +551,18 @@ export function useComposerDraft({
             return false
           }
 
-          paintDraft(text)
+          // `held` marks dictated words that arrive after their chat was left.
+          if (held) {
+            landLate(() => paintDraft(text))
+          } else {
+            paintDraft(text)
+          }
 
           return true
         }
       }
     )
-  }, [inputDisabled, paintDraft, queueEditRef, target])
+  }, [inputDisabled, landLate, paintDraft, queueEditRef, target])
 
   const loadIntoComposer = (text: string, attachments: ComposerAttachment[], preserveFocusedCaret = false) => {
     // Diagnostic breadcrumb for #59305-class reports: identifies WHAT kind of
@@ -1061,6 +1091,7 @@ export function useComposerDraft({
     insertText,
     isHelpHint,
     isSteerableText,
+    landLate,
     loadIntoComposer,
     rememberDraftRetry,
     requestMainFocus,

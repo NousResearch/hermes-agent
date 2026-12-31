@@ -1,5 +1,6 @@
 /** Finding, dropping and restoring a chat's row in the three sidebar lists. */
 import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
+import { restoreCoveredRow } from '@/store/covered-session-rows'
 import {
   $cronSessions,
   $messagingSessions,
@@ -68,6 +69,8 @@ export function restoreListedSession(session: SessionInfo, slice?: ListedSession
 
   const replaced = isRowOfChat(session.id, session)
   const prepend = (prev: SessionInfo[]) => [session, ...prev.filter(existing => !replaced(existing))]
+
+  restoreCoveredRow(target === 'sessions' ? 'recents' : target, session)
 
   if (target === 'messaging') {
     setMessagingSessions(prepend)

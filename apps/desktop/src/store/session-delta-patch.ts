@@ -24,6 +24,7 @@ import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/s
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES } from '@/store/profile'
 import { patchProjectTreeSessionRow, removeProjectTreeSessionRow } from '@/store/project-tree-delta'
+import { forgetRemovedChat } from '@/store/removed-chat-copies'
 import {
   $cronSessions,
   $messagingSessions,
@@ -191,6 +192,7 @@ function removeSessionEverywhere(
   const needsProjectTreeRefresh = allow.projectTree ? removeProjectTreeSessionRow(owner, sessionId).ambiguous : false
 
   removePortalProjectSessionRow(owner, sessionId, allow.isPortalProjectCurrent)
+  forgetRemovedChat(owner, [sessionId])
 
   const removedArchived = includeArchived && allow.archived ? removeFromArchivedSlice(owner, sessionId) : false
 

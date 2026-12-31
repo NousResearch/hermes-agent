@@ -34,6 +34,25 @@ export function latestCoveredRows(
   return uncovered.flatMap(id => known.get(id) ?? onScreen.filter(row => ownerOf(row) === id))
 }
 
+/** Forget a chat that was archived or deleted since the last answer: its gateway can leave before the next one. */
+export function dropCoveredRows(removed: (row: SessionInfo) => boolean): void {
+  for (const pages of latest.values()) {
+    for (const [id, rows] of pages) {
+      pages.set(id, rows.filter(row => !removed(row)))
+    }
+  }
+}
+
+/** A chat put back in a sidebar list (undo) is remembered again. */
+export function restoreCoveredRow(slice: string, row: SessionInfo): void {
+  const pages = latest.get(slice)
+  const rows = pages?.get(ownerOf(row))
+
+  if (rows) {
+    pages?.set(ownerOf(row), [row, ...rows.filter(({ id, profile }) => id !== row.id || profile !== row.profile)])
+  }
+}
+
 export function _resetCoveredSessionRowsForTests(): void {
   latest.clear()
 }

@@ -14,10 +14,21 @@ import {
   setMessagingSessions,
   setSessions
 } from '@/store/session'
-import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
-import { _resetSidebarSnapshotForTests } from '@/store/sidebar-snapshot'
+import {
+  $removedSessionIds,
+  takeSessionRemovalOwners,
+  tombstoneSessions,
+  untombstoneSessions
+} from '@/store/session-removal'
+import {
+  _resetSidebarSnapshotForTests,
+  readSidebarSnapshot,
+  saveSidebarSnapshot,
+  sidebarSnapshotScopeKey
+} from '@/store/sidebar-snapshot'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { useArchiveActions } from './use-session-actions/archive-actions'
 import { dropListedSession } from './use-session-actions/listed-rows'
 import { useSessionListActions } from './use-session-list-actions'
 
@@ -58,11 +69,15 @@ beforeEach(() => {
         }
       }
 
+      if (request.path.includes('/mutation-snapshot')) {
+        return { exists: true, runtime_generation: 1, runtime_revision: 1 }
+      }
+
       if (request.path.startsWith('/api/profiles/sessions')) {
         return { limit: 50, offset: 0, sessions: pick(true), total: pick(true).length, ...errors, ...uncovered }
       }
 
-      return {}
+      return request.method ? { ok: true } : {}
     })
   } as unknown as Window['hermesDesktop']
 })
@@ -341,4 +356,39 @@ it('preserves secondary partial profile messaging threads during periodic refres
   }
   await act(() => result.current.refreshMessagingSessions())
   expect(ids($messagingSessions.get())).toEqual(['local-tg', 'office-work-tg'])
+})
+
+it("an archived chat does not come back from the copies kept of its device's list, and Undo brings it back (#173553)", async () => {
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
+  const archive = renderHook(() =>
+    useArchiveActions({
+      runtimeIdByStoredSessionIdRef: { current: new Map() },
+      selectedStoredSessionIdRef: { current: null },
+      sessionStateByRuntimeIdRef: { current: new Map() },
+      startFreshSessionDraft: () => undefined
+    })
+  ).result
+  const listed = () => $sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()
+  const twins = [row('notes', 'office'), row('notes', 'studio')]
+  const officePage = sidebarSnapshotScopeKey('registry:office:http%3A%2F%2Foffice.test', 'all')
+  const savedOwners = () => readSidebarSnapshot(officePage)?.map(s => s.connection_id ?? 'office')
+
+  answer = { rows: twins, uncovered: [] }
+  await act(() => result.current.refreshSessions())
+  // The page the next switch to Office paints first; its own rows name no machine.
+  saveSidebarSnapshot(officePage, [row('notes', undefined), row('notes', 'studio')])
+
+  await act(() => archive.current.archiveSession('notes', $sessions.get().find(s => s.connection_id === 'office')))
+  // The project tree of the device on screen never lists Office's chat, so its refresh ends the optimistic hide.
+  takeSessionRemovalOwners(['notes'])
+  $removedSessionIds.set(new Set())
+
+  answer = { rows: [twins[1]], uncovered: ['office'] }
+  await act(() => result.current.refreshSessions())
+  expect(listed()).toEqual(['studio:notes'])
+  expect(savedOwners()).toEqual(['studio'])
+
+  await act(() => archive.current.unarchiveSession('notes', twins[0]))
+  await act(() => result.current.refreshSessions())
+  expect(listed()).toEqual(['office:notes', 'studio:notes'])
 })

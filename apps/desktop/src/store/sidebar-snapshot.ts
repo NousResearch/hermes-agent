@@ -570,6 +570,33 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   }
 }
 
+/** The registry connection a saved page belongs to, for its rows that name none. */
+function pageConnection(scopeKey: string): string | undefined {
+  const [kind, id] = scopeFromKey(scopeKey).machine.split(':')
+
+  return kind === 'registry' && id ? decodeURIComponent(id) : undefined
+}
+
+/** Take a chat out of every saved page. Only the scope on screen is rewritten as its list changes, so
+ *  the next launch or machine switch would paint a removed chat from another scope's page. */
+export function dropSidebarSnapshotRows(ids: readonly string[], removed: (row: SessionInfo) => boolean): void {
+  for (const { key } of readIndex()) {
+    const raw = readKey(key)
+
+    if (!raw || !ids.some(id => raw.includes(JSON.stringify(id)))) {
+      continue
+    }
+
+    const rows = decodeSidebarSnapshot(raw) ?? []
+    const connection = pageConnection(key)
+    const kept = rows.filter(row => !removed(row.connection_id ? row : { ...row, connection_id: connection }))
+
+    if (kept.length !== rows.length) {
+      saveSidebarSnapshot(key, kept)
+    }
+  }
+}
+
 /** Paint the cached page for `scopeKey` when the list is empty (or still this
  *  module's own snapshot) and mark the sidebar as quietly refreshing. Never
  *  replaces live rows. Returns the number of rows painted. */

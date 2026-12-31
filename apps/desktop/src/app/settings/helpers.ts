@@ -254,7 +254,7 @@ export function inferFieldSchema(value: unknown): ConfigFieldSchema {
 }
 
 // Rows a page draws even while the key is unset. `stt.provider` has no seeded default (unset =
-// autodetect, Local Whisper first), so neither the schema nor the config names it on a fresh agent,
+// autodetect, Local transcription first), so neither the schema nor the config names it on a fresh agent,
 // and the page lost its only provider picker.
 const UNSET_FIELD_SCHEMAS: Record<string, ConfigFieldSchema> = { 'stt.provider': { type: 'select' } }
 
@@ -490,6 +490,11 @@ export function enumOptionsFor(
   schemaOptions?: readonly unknown[]
 ): string[] | undefined {
   let opts = dynamicOptions ?? (key === 'display.personality' ? personalityOptions(config) : ENUM_OPTIONS[key])
+
+  // A Hermes from before TinyASR runs only Whisper sizes: offer what this backend lists.
+  if (key === 'stt.local.model' && schemaOptions?.length) {
+    opts = schemaOptions.map(asText)
+  }
 
   // Merge command providers and plugin-registered providers from the backend
   // schema, keeping built-ins first (#136485).

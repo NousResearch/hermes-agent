@@ -87,15 +87,14 @@ export function currentModelCapabilities(
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
 }
 
-/** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
- *  the owner's cached `model.options` catalog — this session's query, else the same owner's
- *  `global` one, never another profile's or connection's — for callers outside the menu's React
- *  tree (the reasoning step shortcut). undefined = none known. */
-export function cachedDeclaredEffortLevels(
+/** `currentModelCapabilities` from the owner's cached `model.options` catalog — this session's query,
+ *  else the same owner's `global` one, never another profile's or connection's — for callers outside
+ *  the menu's React tree (the reasoning step shortcut). undefined = none known. */
+export function cachedModelCapabilities(
   owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
   provider: string,
   model: string
-): readonly string[] | undefined {
+): ModelCapabilities | undefined {
   const keys = [
     modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
     modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
@@ -105,7 +104,7 @@ export function cachedDeclaredEffortLevels(
     const caps = currentModelCapabilities(queryClient.getQueryData<ModelOptionsResult>(key), provider, model)
 
     if (caps) {
-      return caps.reasoning_efforts ?? undefined
+      return caps
     }
   }
 

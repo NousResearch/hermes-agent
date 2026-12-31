@@ -396,7 +396,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       ipcRenderer.on('hermes:connections:changed', listener)
 
       return () => ipcRenderer.removeListener('hermes:connections:changed', listener)
-    }
+    },
+    adoptSignIn: id => ipcRenderer.invoke('hermes:connections:adopt-sign-in', id)
   },
   sshConfigHosts: () => ipcRenderer.invoke('hermes:ssh-config:hosts'),
   sshResolveHost: host => ipcRenderer.invoke('hermes:ssh-config:resolve', host),

@@ -1227,8 +1227,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       togglePin(id, session, knownOwnerForSession(id))
     },
     onTranscribeAudio: transcribeVoiceAudio,
-    onTriggerCronJob: jobId =>
-      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)
+    onTriggerCronJob: (jobId, ownerProfile) =>
+      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope, ownerProfile)
         .then(() => undefined)
         .catch(() => undefined),
     followDefaultModel,

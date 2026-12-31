@@ -85,13 +85,14 @@ import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from
 import { guestId, usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { usePreviewGuestTabs } from './preview-guest-tabs'
 import { type PreviewInputEvent } from './preview-input'
+import { usePreviewLeave } from './preview-leave'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { watchPreviewPageUse } from './preview-page-hold'
+import { PreviewPagePrompts, usePreviewPagePrompts } from './preview-page-prompts'
 import { readPreviewPageText } from './preview-page-text'
 import { pageRectInPane, usePageZoom } from './preview-page-zoom'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
-import { PreviewSignIn, usePreviewSignIn } from './preview-sign-in'
 import { PreviewStartPage } from './preview-start-page'
 import { useKeptTabLocation } from './preview-tab-location'
 import { readPreviewView } from './preview-view'
@@ -195,6 +196,54 @@ function stepHistory(webview: PreviewWebview | null, direction: 'back' | 'forwar
     // Electron refuses history commands until the guest attaches.
   }
   return false
+}
+
+/** Buttons 3/4 are a mouse's back/forward. Chromium delivers them to the
+ *  renderer as a normal mouse event inside the app's own chrome (the guest page
+ *  gets its own via `app-command` in main), and unhandled they walk the HOST
+ *  document's history. A browser tab keeps its own back button. */
+function stepOnMouseButton(event: React.MouseEvent, goBack: () => unknown, goForward: () => unknown) {
+  if (!hostHas('appMouseHistoryButtons') || (event.button !== 3 && event.button !== 4)) {
+    return
+  }
+
+  event.preventDefault()
+
+  if (event.button === 3) {
+    goBack()
+  } else {
+    goForward()
+  }
+}
+
+/** A button of the tab's own bar: whatever comes of it is the user's doing, not the agent's. */
+const asUser = (tabId: string | undefined, run: () => unknown) => () => {
+  if (tabId) {
+    noteUserTouch(tabId)
+  }
+
+  run()
+}
+
+/** Escape is the universal "leave where I am" key, and a preview webview that
+ *  navigated away from the original page (a report's in-page links) is a
+ *  dead end without it. Only the pane that holds DOM focus backs up, so two
+ *  side-by-side panes never fight, and only when the webview actually has
+ *  history — a remote-HTML report (data: document, no webview) or a
+ *  first-page preview claims no back at all. While focus sits in an editable
+ *  surface inside the pane (the browser bar's address input, an annotate
+ *  note), Escape keeps its native meaning for that control and does not
+ *  also navigate. */
+function backOnEscape(event: React.KeyboardEvent<HTMLElement>, goBack: () => boolean) {
+  const target = event.target as HTMLElement | null
+
+  if (event.key !== 'Escape' || target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
+    return
+  }
+
+  if (goBack()) {
+    event.preventDefault()
+  }
 }
 
 /** The live surface a web preview mounts: Electron's `<webview>`, or a plain
@@ -495,9 +544,9 @@ export function PreviewPane({
   const lastRestartEventRef = useRef('')
   const navigationRef = useRef<PreviewNavigationSurface | null>(null)
   const steerRef = useRef<AbortController | null>(null)
+  const firstLoadRef = useRef<AbortController | null>(null)
   const previewContentRef = useRef<HTMLDivElement | null>(null)
   const webviewRef = useRef<PreviewWebview | null>(null)
-  const signIn = usePreviewSignIn(webviewRef)
   usePreviewGuestTabs(webviewRef, tabId)
   const previewServerRestart = useStore($previewServerRestart)
   const consoleOpen = useStore(consoleState.$open)
@@ -561,6 +610,17 @@ export function PreviewPane({
   const remoteHtml = useRemoteHtmlPreviewData(target, isRemoteHtml, sessionId)
   const reloads = usePreviewReloads(setLoadError, isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, remoteHtml.reload, target.url, webviewRef)
   const reloadPreview = reloads.reloadPreview
+
+  /** Nothing is on its way any more: the address of the page really there. */
+  const showRealPage = useCallback(() => {
+    setLoading(false)
+    setCurrentUrl(guestPage(webviewRef.current).url || 'about:blank')
+  }, [])
+
+  const step = (kind: 'back' | 'forward') => stepHistory(webviewRef.current, kind)
+  const leave = usePreviewLeave({ onClose, onStay: showRealPage, reload: reloadPreview, step, tabId, webviewRef })
+  const { goBack, goForward, open: openPage, reload: reloadByUser, targetRetries, watch: watchLeave } = leave
+  const pagePrompts = usePreviewPagePrompts(webviewRef, tabId, leave)
 
   // Nothing loaded: no address yet, or the blank page itself. A webview on
   // `about:blank` paints a white void that reads as broken next to the app's
@@ -874,7 +934,7 @@ export function PreviewPane({
 
       const load = (reached: string) => {
         if (!steer.signal.aborted && navigationRef.current === navigation) {
-          steerPreview(navigation, reached, steer.signal, onError)
+          openPage(url, reached, () => steerPreview(navigation, reached, steer.signal, onError))
         }
       }
 
@@ -889,12 +949,13 @@ export function PreviewPane({
         load(url)
       }
     },
-    [tabId]
+    [openPage, tabId]
   )
 
   /** Leaves what has loaded so far on screen, and the address of the page really there. */
   const stopLoading = useCallback(() => {
     steerRef.current?.abort()
+    firstLoadRef.current?.abort()
 
     try {
       webviewRef.current?.stop?.()
@@ -902,37 +963,10 @@ export function PreviewPane({
       // Not attached yet: its first load has not begun.
     }
 
-    setLoading(false)
-    setCurrentUrl(guestPage(webviewRef.current).url || 'about:blank')
-  }, [])
+    showRealPage()
+  }, [showRealPage])
 
-  const goBack = useCallback(() => stepHistory(webviewRef.current, 'back'), [])
-  const goForward = useCallback(() => stepHistory(webviewRef.current, 'forward'), [])
-
-  // Escape is the universal "leave where I am" key, and a preview webview that
-  // navigated away from the original page (a report's in-page links) is a
-  // dead end without it. Only the pane that holds DOM focus backs up, so two
-  // side-by-side panes never fight, and only when the webview actually has
-  // history — a remote-HTML report (data: document, no webview) or a
-  // first-page preview claims no back at all. While focus sits in an editable
-  // surface inside the pane (the browser bar's address input, an annotate
-  // note), Escape keeps its native meaning for that control and does not
-  // also navigate.
-  const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'Escape') {
-      return
-    }
-
-    const target = event.target as HTMLElement | null
-
-    if (target?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')) {
-      return
-    }
-
-    if (goBack()) {
-      event.preventDefault()
-    }
-  }, [goBack])
+  const onPaneKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => backOnEscape(event, goBack), [goBack])
 
   // Gestures that land on the app's chrome (⌘R from the address bar, a mouse
   // button over the frame). A gesture made INSIDE the page is answered by main
@@ -942,8 +976,8 @@ export function PreviewPane({
       return
     }
 
-    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadPreview })
-  }, [goBack, goForward, reloadPreview, tabId, usesWebview])
+    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser })
+  }, [goBack, goForward, reloadByUser, tabId, usesWebview])
 
   // Publish the PAGE reader for this tab (the read_preview tool): extract the
   // rendered page's title + visible text from the webview. innerText (not
@@ -1138,7 +1172,8 @@ export function PreviewPane({
     webview.className = 'flex h-full w-full flex-1 bg-white'
     // Per-profile cookie jar so one profile's in-app sign-ins never land in another's jar (#150283 P1-3).
     webview.setAttribute('partition', previewPartitionForTab(ownerSessionIdRef.current, tabId))
-    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId)
+    firstLoadRef.current = new AbortController()
+    startGuestAt(webview, initialUrl, $previewTabs.get().find(tab => tab.id === tabId)?.connectionId, firstLoadRef.current.signal)
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,sandbox=yes')
     // Without it `window.open` is null before anyone is asked. What actually opens is decided in the
     // main process, per real click (electron/preview-guest-popups.ts).
@@ -1369,6 +1404,7 @@ export function PreviewPane({
     webview.addEventListener('devtools-opened', onDevToolsOpened)
     webview.addEventListener('did-fail-load', onFail)
     const stopWatchingDocument = watchPreviewDocumentLifecycle(webview, tabId)
+    const stopWatchingLeave = watchLeave(webview)
     const stopWatchingUse = watchPreviewPageUse(webview, tabId)
     const stopWatchingVisits = watchVisitedPages(webview, tabId, pagesOwner)
     webview.addEventListener('did-navigate', onNavigate)
@@ -1381,6 +1417,7 @@ export function PreviewPane({
     // #101880: never let a guest reach the native print panel.
     webview.addEventListener('dom-ready', armPrintGuard)
     webview.addEventListener('dom-ready', noteGuestReady)
+    webview.addEventListener('did-attach', noteOffscreen)
     host.appendChild(webview)
     navigationRef.current = webview
     webviewRef.current = webview
@@ -1404,6 +1441,7 @@ export function PreviewPane({
       webview.removeEventListener('devtools-opened', onDevToolsOpened)
       webview.removeEventListener('did-fail-load', onFail)
       stopWatchingDocument()
+      stopWatchingLeave()
       stopWatchingUse()
       stopWatchingVisits()
       webview.removeEventListener('did-navigate', onNavigate)
@@ -1413,10 +1451,11 @@ export function PreviewPane({
       webview.removeEventListener('page-title-updated', notePage)
       webview.removeEventListener('dom-ready', armPrintGuard)
       webview.removeEventListener('dom-ready', noteGuestReady)
+      webview.removeEventListener('did-attach', noteOffscreen)
       webview.remove()
       setAnnotate(session => (session.mode ? { ...endAnnotateMode(session), stack: emptyAnnotateStack() } : session))
     }
-  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, tabId, target.kind])
+  }, [appendConsoleEntry, consoleState, isRemoteHtml, isWebPreview, noteGuestReady, noteOffscreen, tabId, target.kind, watchLeave])
 
   // Steers the LIVE guest when the session opens a new URL (#120265): loadURL
   // keeps the webview instance (JS state, cookies, form data, scroll, refs,
@@ -1448,30 +1487,14 @@ export function PreviewPane({
     }
 
     navigateTo(nextUrl, 'target')
-  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url])
+  }, [consoleState, isRemoteHtml, isWebPreview, navigateTo, tabId, target.url, targetRetries])
 
   return (
     <aside
       className="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-transparent text-muted-foreground"
       data-preview-pane=""
       onKeyDown={onPaneKeyDown}
-      // Buttons 3/4 are a mouse's back/forward. Chromium delivers them to
-      // the renderer as a normal mouse event inside the app's own chrome (the
-      // guest page gets its own via `app-command` in main), and unhandled they
-      // walk the HOST document's history. A browser tab keeps its own back button.
-      onMouseDown={event => {
-        if (!hostHas('appMouseHistoryButtons') || (event.button !== 3 && event.button !== 4)) {
-          return
-        }
-
-        event.preventDefault()
-
-        if (event.button === 3) {
-          goBack()
-        } else {
-          goForward()
-        }
-      }}
+      onMouseDown={event => stepOnMouseButton(event, goBack, goForward)}
       {...(usesWebview && tabId ? { [PREVIEW_BROWSER_ATTR]: tabId } : {})}
     >
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1520,6 +1543,7 @@ export function PreviewPane({
 
         {webSurface && (
           <PreviewBrowserToolbar
+            {...pagePrompts.bar}
             annotateMode={annotate.mode}
             canGoBack={history.back}
             canGoForward={history.forward}
@@ -1528,10 +1552,10 @@ export function PreviewPane({
             devToolsOpen={devtoolsOpen}
             loadFailed={Boolean(loadError)}
             loading={loading}
-            onBack={goBack}
+            onBack={asUser(tabId, goBack)}
             onClose={onClose}
             onFlushComments={() => void flushComments()}
-            onForward={goForward}
+            onForward={asUser(tabId, goForward)}
             onNavigate={navigateTo}
             onOpenExternal={externalOpenerFor(currentUrl)}
             onPopIn={isBrowserWindow() ? () => window.close() : undefined}
@@ -1540,13 +1564,12 @@ export function PreviewPane({
                 ? undefined
                 : () => popOutBrowserTab(tabId)
             }
-            onReload={reloadPreview}
+            onReload={asUser(tabId, reloadByUser)}
             onStop={stopLoading}
             onToggleAnnotate={toggleAnnotate}
             onToggleConsole={() => consoleState.setOpen(open => !open)}
             onToggleDevTools={toggleDevTools}
             pagesOwner={recentPagesOwnerOfTab(sessionId, tabId)}
-            signInUrl={signIn.open?.request.address}
             tabId={tabId}
             url={currentUrl}
             zoom={pageZoom}
@@ -1593,7 +1616,7 @@ export function PreviewPane({
               restarting={restartingServer}
             />
           )}
-          <PreviewSignIn {...signIn} />
+          <PreviewPagePrompts {...pagePrompts} />
           <PreviewAnnotateAndConsoleOverlays
             advanced={advanced}
             annotate={annotate}

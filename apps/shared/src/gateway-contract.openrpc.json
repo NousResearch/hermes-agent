@@ -29140,6 +29140,18 @@
             ],
             "default": null,
             "title": "Reasoning Efforts"
+          },
+          "configured_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Configured Effort"
           }
         },
         "required": [
@@ -60397,6 +60409,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/PluginCardPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "plugins.changed",
+      "summary": "An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
           }
         }
       ]

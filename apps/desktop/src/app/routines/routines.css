@@ -194,7 +194,7 @@
 /* The agent a routine belongs to (1081:29517): quiet uppercase mono, no box border. */
 .routines-agent-tag {
   display: inline-block;
-  max-width: 10rem;
+  max-width: 16rem;
   flex-shrink: 0;
   overflow: hidden;
   color: var(--portal-text-quaternary);
@@ -233,6 +233,38 @@
 .routines-deleted-icon {
   flex-shrink: 0;
   color: var(--portal-status-online);
+}
+
+/* Whose routines the list is missing: a quiet line each, over the sections. */
+.routines-missing {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.routines-missing > li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.25rem 0.25rem 0.75rem;
+  border-radius: var(--portal-radius-card);
+  background: color-mix(in srgb, var(--portal-status-attention) 12%, transparent);
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+  line-height: 1.4;
+}
+
+.routines-missing p {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.routines-missing-icon {
+  flex-shrink: 0;
+  color: var(--portal-status-attention);
 }
 
 /* ── Detail ── */

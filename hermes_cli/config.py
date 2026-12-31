@@ -518,8 +518,8 @@ def _ensure_default_soul_md(home: Path) -> None:
     A SOUL.md the user actually customized is never touched."""
     soul_path = home / "SOUL.md"
     if soul_path.exists():
-        try:
-            existing = soul_path.read_text(encoding="utf-8-sig")
+        try:  # read_regular_text refuses a FIFO SOUL.md; read_text would block in open() (#180417)
+            existing = read_regular_text(soul_path)
         except (OSError, UnicodeDecodeError):
             return
         if not is_legacy_template_soul(existing):

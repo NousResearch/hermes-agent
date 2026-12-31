@@ -1,5 +1,12 @@
 import { useStore } from '@nanostores/react'
-import { type QueryClient, useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  keepPreviousData,
+  type QueryClient,
+  useMutation,
+  useMutationState,
+  useQuery,
+  useQueryClient
+} from '@tanstack/react-query'
 
 import type { ResolvedOwner } from '@/api/client'
 import { deleteCronJob, getCronJobAs, getCronJobsAs, isCronJobGone } from '@/api/cron'
@@ -12,6 +19,7 @@ import { useI18n } from '@/i18n'
 import { toolLabels } from '@/lib/connector-tools'
 import { requestCronReview } from '@/store/cron'
 import { agentBackendProfile } from '@/store/fleet-roster'
+import { $cronChangeTick } from '@/store/live-sync'
 import { $activeGatewayProfile } from '@/store/profile'
 import { ambientGatewayOwnsEverySession } from '@/store/session-owner-resolution'
 import { usePortalShell } from '@/store/shell-variant'
@@ -233,16 +241,48 @@ interface ToolCallLike {
   type: string
 }
 
+/** A job the reply proposed for the card at the turn's end. Its result was written before the person answered,
+ *  so it holds no job id: the saved job is the only one of that name made since the reply began. */
+function ProposedJob({ name, since }: { name: string; since: number }) {
+  const { t } = useI18n()
+  const owner = useJobOwner()
+  const tick = useStore($cronChangeTick)
+
+  const { data } = useQuery({
+    enabled: Boolean(owner),
+    networkMode: 'always',
+    placeholderData: keepPreviousData,
+    queryFn: () => getCronJobsAs(owner!),
+    queryKey: ['cron-proposed-jobs', owner?.connectionId ?? null, owner?.profile ?? null, tick],
+    retry: false,
+    staleTime: JOBS_STALE_MS
+  })
+
+  const saved = (data ?? []).filter(
+    job => job.name === name && Date.parse(job.created_at ?? '') >= since * 1000 - CLOCK_SLACK_MS
+  )
+
+  return saved.length === 1 ? (
+    <span className="flex items-center gap-1 text-(--ui-text-tertiary)">
+      {t.assistant.approval.schedule.savedJob(name)}
+      <OpenRoutineAction jobId={saved[0]!.id} />
+    </span>
+  ) : null
+}
+
+/** How far the clock of the machine that saved the job may be behind the one that stamped the reply. */
+const CLOCK_SLACK_MS = 60_000
+
 interface SavedJob {
+  /** Empty while the job is only proposed. */
   jobId: string
   name: string
   /** Saved without a card, so the reply offers Undo. */
   undo: boolean
 }
 
-/** Every job a reply's cron calls created, direct or through the `tool_call` bridge (one result per call in a
- *  batch, else the single inner call's own output). Only a create's result has a `job_id` of its own; a job
- *  that waits for a card at the turn's end has none yet. */
+/** Every job a reply's cron calls created or proposed, direct or through the `tool_call` bridge (one result per
+ *  call in a batch, else the single inner call's own output). Only a create's result has a `job_id` of its own. */
 export function cronCreatedJobs(parts: readonly ToolCallLike[]): SavedJob[] {
   const found: SavedJob[] = []
 
@@ -260,8 +300,10 @@ export function cronCreatedJobs(parts: readonly ToolCallLike[]): SavedJob[] {
       const record = CRON_TOOLS.has(name) ? resultRecord(results[index]) : undefined
       const jobId = undoId ?? (record?.success === true ? jobIdOf(record.job_id) : undefined)
 
-      if (jobId) {
-        found.push({ jobId, name: typeof record?.name === 'string' ? record.name : '', undo: Boolean(undoId) })
+      const jobName = typeof record?.name === 'string' ? record.name : ''
+
+      if (jobId || (jobName && record?.proposed === true)) {
+        found.push({ jobId: jobId ?? '', name: jobName, undo: Boolean(undoId) })
       }
     })
   }
@@ -271,7 +313,7 @@ export function cronCreatedJobs(parts: readonly ToolCallLike[]): SavedJob[] {
 
 /** What a reply did to the routines, below its text: each job it created with a link to its page (redesign),
  *  and Undo for one saved without a card, without opening the turn's collapsed tool rows. */
-export function CronUndoOnReply({ parts }: { parts: readonly ToolCallLike[] }) {
+export function CronUndoOnReply({ parts, since }: { parts: readonly ToolCallLike[]; since?: number }) {
   const { t } = useI18n()
   const portal = usePortalShell()
   const jobs = cronCreatedJobs(parts).filter(job => portal || job.undo)
@@ -282,13 +324,17 @@ export function CronUndoOnReply({ parts }: { parts: readonly ToolCallLike[] }) {
 
   return (
     <div className="flex flex-wrap items-center gap-2 px-(--message-text-indent) pt-1" data-slot="cron-undo-reply">
-      {jobs.map(job => (
-        <span className="flex items-center gap-1 text-(--ui-text-tertiary)" key={job.jobId}>
-          {job.name ? t.assistant.approval.schedule.savedJob(job.name) : null}
-          {portal && <OpenRoutineAction jobId={job.jobId} />}
-          {job.undo && <CronUndoAction jobId={job.jobId} />}
-        </span>
-      ))}
+      {jobs.map((job, index) =>
+        job.jobId ? (
+          <span className="flex items-center gap-1 text-(--ui-text-tertiary)" key={job.jobId}>
+            {job.name ? t.assistant.approval.schedule.savedJob(job.name) : null}
+            {portal && <OpenRoutineAction jobId={job.jobId} />}
+            {job.undo && <CronUndoAction jobId={job.jobId} />}
+          </span>
+        ) : since ? (
+          <ProposedJob key={`${index}-${job.name}`} name={job.name} since={since} />
+        ) : null
+      )}
     </div>
   )
 }

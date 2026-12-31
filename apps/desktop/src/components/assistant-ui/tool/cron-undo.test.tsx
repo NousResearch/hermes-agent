@@ -84,10 +84,27 @@ describe('Undo on a job Hermes saved without a card', () => {
       />
     )
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Open routine' }))
+    // One kept on the card at the turn's end: found by its name among the jobs made since the reply began.
+    const listed = getCronJobsAs.getMockImplementation()!
+    getCronJobsAs.mockResolvedValue([
+      { created_at: '2026-01-01T00:00:00Z', id: '111111111111', name: 'Stand-up' },
+      { created_at: '2026-02-01T09:00:30Z', id: '222222222222', name: 'Stand-up' }
+    ] as never)
+    const proposed = { name: 'Stand-up', proposed: true, success: true }
+    render(
+      <CronUndoOnReply
+        parts={[{ result: proposed, toolName: 'cronjob_manage', type: 'tool-call' }]}
+        since={Date.parse('2026-02-01T09:00:00Z') / 1000}
+      />
+    )
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Open routine' })).toHaveLength(2))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open routine' })[1]!)
+    expect($routineSelection.get()?.id).toBe('222222222222')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Open routine' })[0]!)
     expect($routineSelection.get()).toEqual({ connectionId: 'tile-gw', id: '0a1b2c3d4e5f', profile: 'work' })
-    expect($cronReviewRequest.get()).toBe(1)
+    expect($cronReviewRequest.get()).toBe(2)
     $shellChoice.set(null)
+    getCronJobsAs.mockImplementation(listed)
   })
 
   it("removes exactly that job on the gateway and profile that own the row's session", async () => {

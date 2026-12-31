@@ -280,6 +280,7 @@
 }
 
 .routines-ask-box textarea {
+  display: block;
   max-height: 10rem;
   min-height: 3rem;
   padding-block: 0.8125rem;
@@ -289,8 +290,8 @@
 
 .routines-ask-box > button {
   position: absolute;
-  inset-block-end: 0.5rem;
-  inset-inline-end: 0.5rem;
+  inset-block-end: 0.375rem;
+  inset-inline-end: 0.375rem;
 }
 
 .routines-ask-note {

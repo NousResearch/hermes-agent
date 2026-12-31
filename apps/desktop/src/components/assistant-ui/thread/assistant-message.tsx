@@ -595,7 +595,7 @@ const AssistantPreviewEmbeds: FC = () => {
  * stack a wall of stale cards down the transcript. Sending the next message
  * retires it — the working tree it describes is already history by then.
  */
-/** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
+/** Each job this reply saved, with its link and Undo, under its text: the tool rows fold away. */
 const ReplyCronUndo: FC = () => {
   // Keep `EMPTY_PARTS` referentially stable while text streams so replies
   // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
@@ -609,7 +609,9 @@ const ReplyCronUndo: FC = () => {
       : EMPTY_PARTS
   )
 
-  return parts.length ? <CronUndoOnReply parts={parts} /> : null
+  const since = useAuiState(s => (s.message.metadata?.custom as { timelineTimestamp?: number })?.timelineTimestamp)
+
+  return parts.length ? <CronUndoOnReply parts={parts} since={since} /> : null
 }
 
 const SettledChangedFiles: FC = () => {

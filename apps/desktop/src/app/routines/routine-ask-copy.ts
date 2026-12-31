@@ -13,7 +13,8 @@ export interface RoutineAskCopy {
   noModel: string
   connectModel: string
   offline: (machine: string) => string
-  /** The message that is sent: the person's own words, said to be a routine. */
+  /** The message that is sent: the person's own words, said to be a routine. In English it reads as a clear ask to
+   *  approval/smart.py (`_could_approve`), so a review can save a reminder without a card. */
   request: (text: string) => string
   /** Under the reply that created a routine: opens its page. */
   openRoutine: string
@@ -32,7 +33,7 @@ const copy: Record<BundledLocale, RoutineAskCopy> = {
     noModel: 'No model is connected yet, so Hermes cannot read this. Your text stays here.',
     connectModel: 'Connect a model',
     offline: machine => `${machine} is not connected. Your text stays here: press Enter again once it is back.`,
-    request: text => `Set up a routine: ${text}`,
+    request: text => `Set up a routine for me: ${text}`,
     openRoutine: 'Open routine'
   },
   de: {

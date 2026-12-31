@@ -52,6 +52,9 @@ export interface ModelSelection {
   /** Runtime id of the surface that opened the menu. When set, the switch
    *  targets that session (a tile) instead of the primary `$activeSessionId`. */
   sessionId?: null | string
+  /** Answer whether this pick ended up applied: wait for a confirmation dialog, and say no when a newer
+   *  pick replaced it. Without it an open dialog answers `false` at once. */
+  awaitOutcome?: boolean
 }
 
 export interface ModelMenuHostProps {
@@ -275,9 +278,16 @@ export function useModelMenuController({
     // scopes the switch to that session; with none it's UI state shipped on the
     // next session.create. Always stamp sessionId from this surface so a tile
     // switch never hits the primary (busy) session by accident.
-    select: (model, provider, pickToken) => {
+    select: (model, provider, pickToken, awaitOutcome) => {
       const beforeEpoch = currentModelPickEpoch(pickLedgerKey)
-      const pending = onSelectModel({ model, provider, sessionId: activeSessionId || null })
+
+      const pending = onSelectModel({
+        model,
+        provider,
+        sessionId: activeSessionId || null,
+        ...(awaitOutcome ? { awaitOutcome } : {})
+      })
+
       const afterEpoch = currentModelPickEpoch(pickLedgerKey)
       const epoch = afterEpoch !== beforeEpoch ? afterEpoch : bumpModelPickEpoch(pickLedgerKey)
 

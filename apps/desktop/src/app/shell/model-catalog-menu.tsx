@@ -221,7 +221,12 @@ export interface ModelMenuController {
   chatOnly?: boolean
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
+  select: (
+    model: string,
+    provider: string,
+    pickToken?: number,
+    awaitOutcome?: boolean
+  ) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -1295,7 +1300,9 @@ function ModelFamilyRow({
           fastControl={fastControl}
           isActive={isCurrent}
           model={family.id}
-          onSelectModel={nextModel => controller.select(nextModel, provider.slug)}
+          onSelectModel={(nextModel, awaitOutcome) =>
+            controller.select(nextModel, provider.slug, undefined, awaitOutcome)
+          }
           onSetOptions={(patch, rememberOnly) =>
             controller.setOptions(patch, {
               isActive: isCurrent && !rememberOnly,

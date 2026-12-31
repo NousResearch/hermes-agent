@@ -13,6 +13,7 @@ import threading
 from datetime import datetime
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from pathlib import Path
 from rich.console import Console
 from session_rules.session_ids import new_session_id
@@ -245,9 +246,11 @@ class CLIInitMixin:
             )
             if _startup_route is not None:
                 self.model = _startup_route.model
-                _startup_provider_override = _startup_route.provider
-                _startup_base_url_override = _startup_route.base_url
-                _startup_api_key_override = _startup_route.api_key
+                # A typed URL without --provider takes the model only: a model name never sends its provider's key there.
+                if not base_url or provider or base_url == _startup_route.base_url:
+                    _startup_provider_override = _startup_route.provider
+                    _startup_base_url_override = _startup_route.base_url
+                    _startup_api_key_override = _startup_route.api_key
         # ``moa:<preset>`` selects the MoA virtual provider before provider resolution so the
         # real provider never sees the unknown model; the prefix wins over --provider.
         # A ``moa:<preset>`` model string selects the MoA virtual provider in one shot (parity with
@@ -274,11 +277,22 @@ class CLIInitMixin:
             {"model": self.model, "provider": _startup_provider_override or None}
             if _startup_base_url_override and not (model or provider or base_url) else None)
 
+        try:
+            base_url_host_matches(base_url or "", "openrouter.ai")
+        except ValueError:  # an unclosed ``[``; never repeat the URL, it can hold a token
+            raise ValueError("--base-url must be an http(s) URL") from None
+        _typed_mark = _typed_provider = None
+        if base_url and not (provider or _startup_provider_override):
+            from gateway.session_local_route import typed_url_route
+            _typed_mark, _typed_provider = typed_url_route(
+                {"base_url": base_url, "model": self.model, **({"api_key": api_key} if api_key else {})}, CLI_CONFIG)
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
-            _moa_provider_override or provider or _startup_provider_override or _nested_provider
-            or _cfg_provider or "auto"
+            _moa_provider_override or provider or _startup_provider_override or _typed_provider
+            or _nested_provider or _cfg_provider or "auto"
         )
+        # The gateway decides for the chat; this process's own lookups must not find a key for that URL either.
+        self._keyless_url = base_url if _typed_mark == "keyless" else None
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
         self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
@@ -324,7 +338,7 @@ class CLIInitMixin:
         else:
             from hermes_cli.auth import looks_like_openrouter_key
             _keys[1] = _keys[1] if looks_like_openrouter_key(_keys[1]) else None
-        self.api_key = api_key or _keys[0] or _keys[1]
+        self.api_key = api_key or (NO_KEY_PLACEHOLDER if self._keyless_url else _keys[0] or _keys[1])
 
     def _init_turn_limits(self, max_turns, run_budget):
         """max_turns: CLI arg > config > env var > default; run budget: CLI flag > config."""

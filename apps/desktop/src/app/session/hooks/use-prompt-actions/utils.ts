@@ -867,8 +867,8 @@ export interface SubmitTextOptions {
   /** A split pane stages and submits through its own session, never the foreground composer. */
   submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   syncSlashAttachments?: SlashAttachmentSync
-  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
-   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: words that go
+   *  back with them, never re-sent (the message /undo removed, a /steer whose receipt was lost). */
   onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string

@@ -79,7 +79,7 @@ def _assert_route(hook_veto, switch):
     )
     agent._try_activate_fallback.return_value = True
     with (
-        patch("agent.conversation_loop._arm_fallback_restart", return_value="system"),
+        patch("agent.conversation_loop._arm_fallback_restart", return_value=None),
         patch("agent.conversation_loop._ra") as ra,
     ):
         ra.return_value._pool_may_recover_from_rate_limit.return_value = False

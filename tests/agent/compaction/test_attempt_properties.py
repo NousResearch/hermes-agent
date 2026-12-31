@@ -48,7 +48,7 @@ from agent.compaction.attempt import (
     resolve_model_threshold,
     tail_cut_progress_floor,
 )
-from agent.context_compressor import _MIN_SUMMARY_TOKENS, ContextCompressor
+from agent.compaction.context_compressor import _MIN_SUMMARY_TOKENS, ContextCompressor
 from agent.compaction.skills import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
 from agent.model_metadata import CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH
 from persistence_assembly import open_persistence, profile_scope

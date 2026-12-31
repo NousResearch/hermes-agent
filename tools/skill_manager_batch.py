@@ -17,7 +17,7 @@ from pathlib import Path
 
 from agent.skill_utils import DIST_SWAP_DIR
 from tools.builtin.files.fuzzy import (
-    _PRECISE_STRATEGIES, _SIMILARITY_TIER, fuzzy_find_and_replace)
+    _PRECISE_STRATEGIES, _SIMILARITY_TIER, _find_spans, fuzzy_find_and_replace)
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -34,7 +34,7 @@ def _stale_match_error(history: list[str], content: str, old_string: str, strate
     names and the match is on lines the batch never wrote: that is a different passage which only looks
     similar. A match on lines the batch did write stays allowed (a follow-up to its own edit)."""
     find = dict(_SIMILARITY_TIER).get(strategy or "")
-    if find is None or not any(fn(text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
+    if find is None or not any(_find_spans(fn, text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
         return None
     spans = find(content, old_string)
     if len(spans) != 1:
@@ -349,7 +349,7 @@ def _rollback(snapshots, results, folders, claims):
     return ("; ".join(notes) if notes else "all touched skills rolled back"), bool(notes)
 
 
-_ADVISORY_KEYS = ("lint_warnings", "lint_hint")
+_ADVISORY_KEYS = ("lint_warnings", "lint_hint", "syntax_error")
 
 
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
@@ -414,6 +414,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
+        latest = {}  # (skill, file) -> its newest row
         pending = []  # (folder, publish) per applied op: history and usage are written only on commit
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
@@ -447,6 +448,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 # Advisory payloads (linter findings, org-sharing note) ride on the op result; the
                 # compact success row otherwise hides them and the model never sees a finding.
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
+                # Report the file the batch leaves behind, not a break a later op already repaired.
+                target = (names[i], Path(op.get("file_path") or "SKILL.md"))
+                latest.get(target, {}).pop("syntax_error", None)
+                latest[target] = entry
                 results.append(entry)
         finally:
             _batch_history.reset(history_token)

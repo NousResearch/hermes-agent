@@ -71,6 +71,12 @@ class Gateway:
                                what="the queue to rest")
         await settle_gateway_runtime(self.runner)
 
+    async def stop(self):
+        """The process ends: a task of it still waiting for its answer would send into the next one's wire."""
+        self.runner._draining = True
+        await settle_gateway_runtime(self.runner)
+        await self.slack.cancel_background_tasks()
+
     def public(self):
         return [entry for entry in self.wire.out if entry[0] == "public"]
 
@@ -82,8 +88,7 @@ async def test_a_private_command_waiting_at_a_restart_is_answered_to_its_asker_o
     monkeypatch.setattr(old.authority, "_schedule", lambda ref: None)  # still waiting behind other work
     await old.command("/plan", "a launch")
     await old.queued()
-    old.runner._draining = True
-    await settle_gateway_runtime(old.runner)
+    await old.stop()
 
     new = await Gateway.start(monkeypatch, "new", ran)
     await new.recover()
@@ -190,8 +195,7 @@ async def test_a_plain_question_through_hermes_stays_public_and_an_earlier_versi
     monkeypatch.setattr(old.authority, "_schedule", lambda ref: None)
     await old.command(command, "a launch")
     await old.queued()
-    old.runner._draining = True
-    await settle_gateway_runtime(old.runner)
+    await old.stop()
     new = await Gateway.start(monkeypatch, "new", ran)
     await new.recover()
     assert [entry[0] for entry in new.wire.out] == [lane]
@@ -209,14 +213,13 @@ async def test_private_and_public_rows_of_an_earlier_version_never_share_a_turn(
         for count, command in enumerate(commands, 1):
             waiting.append(asyncio.create_task(old.command(command, "a launch")))
             await old.queued(count)
-    old.runner._draining = True
-    await settle_gateway_runtime(old.runner)
+    for task in waiting:  # they wait for an answer of the process that ends
+        task.cancel()
+    await old.stop()
     new = await Gateway.start(monkeypatch, "new", ran)
     await new.recover()
     assert [entry[0] for entry in new.wire.out] == [
         {"/hermes": "public", "/plan": "ephemeral"}[command] for command in commands]
-    for task in waiting:  # they wait for an answer of the process that ended
-        task.cancel()
 
 
 @pytest.mark.asyncio
@@ -227,8 +230,7 @@ async def test_a_private_command_is_not_run_once_no_private_way_to_its_asker_is_
     monkeypatch.setattr(old.authority, "_schedule", lambda ref: None)
     await old.command("/plan", "a launch")
     await old.queued()
-    old.runner._draining = True
-    await settle_gateway_runtime(old.runner)
+    await old.stop()
     new = await Gateway.start(monkeypatch, "new", ran)
     monkeypatch.setattr(new.slack, "private_reply_lane", None, raising=False)
     await new.recover()

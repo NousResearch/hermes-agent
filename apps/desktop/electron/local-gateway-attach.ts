@@ -38,7 +38,7 @@ export interface RunningGatewayQuery {
   env?: NodeJS.ProcessEnv
   /** The install root of the backend this app would start. */
   installRoot: null | string | undefined
-  git: () => null | string
+  git: () => null | Promise<null | string> | string
 }
 
 /** Whether the CLI may use another root than `hermesHome`, with its own `active_profile` and profiles. `_hermes_root_of`
@@ -114,12 +114,12 @@ async function anyProfileRunsElsewhere(hermesHome: string): Promise<boolean> {
 
 /** The commit installed at `root`, as `hermes_cli.version_info.installed_commit_sha` names it: the
  *  build stamp's, or the live HEAD of a git checkout. */
-export async function installedCommit(root: string, git: () => null | string): Promise<null | string> {
+export async function installedCommit(root: string, git: () => null | Promise<null | string> | string): Promise<null | string> {
   const stamp = await fs.readFile(path.join(root, 'install-stamp.json'), 'utf8').then(JSON.parse).catch(() => null)
   const checkout = existsSync(path.join(root, '.git'))
 
   if (typeof stamp?.commit === 'string' && /[^0]/.test(stamp.commit) && !(stamp.source === 'git' && checkout)) {return stamp.commit}
-  const binary = checkout ? git() : null
+  const binary = checkout ? await git() : null
 
   return binary && (await promisify(execFile)(binary, ['-C', root, 'rev-parse', 'HEAD'], { timeout: ATTACH_DEADLINE_MS })).stdout.trim()
 }

@@ -161,6 +161,9 @@ export type ChatMessage = {
   contentRefused?: { notice?: string }
   /** The original prompt behind a failed-turn notice, offered for inline resend. */
   failedTurnRetry?: FailedTurnRetry
+  /** `display.runtime_footer` of this reply (`display_metadata.runtime_footer`): drawn under it, never
+   *  part of its text, so copying, quoting and reading aloud leave it out. */
+  runtimeFooter?: string
 }
 
 export type GatewayEventPayload = {
@@ -190,6 +193,10 @@ export type GatewayEventPayload = {
   // "provider_not_configured" from a failed agent init). Absent on older
   // gateways; consumers must fall back to string heuristics.
   code?: string
+  /** message.complete: the reply's `display.runtime_footer`, which `text` also ends with. */
+  runtime_footer?: string | null
+  /** message.complete: a background wake that ended without a reply; its stored rows are hidden. */
+  silent?: boolean | null
   // message.complete with status "error" — structured {layer, code, retryable}
   // descriptor naming which stack layer failed (agent/error_surface.py).
   // Absent on older gateways; consumers must fall back to string heuristics.
@@ -282,6 +289,9 @@ export type GatewayEventPayload = {
   count?: number
   // status.update (kind=process → background process completion/watch-match)
   kind?: string
+  /** status.update closing a compaction (`kind: 'compacted'`): what the attempt left behind. Absent from an
+   *  older backend, which then reads as a success. */
+  outcome?: 'compacted' | 'deferred' | 'failed' | 'skipped'
   // pane.reveal (agent focusing a desktop pane via the focus_pane tool)
   pane?: string
   // tour.request (tour tool — agent-guided driver.js walkthrough). `action`

@@ -12,14 +12,14 @@ from agent.turn_context import (
 
 def test_preflight_timeout_blocks_unchanged_provider_payload():
     """Unknown window (no compressor): the conservative #98424 default — never send blind."""
-    agent = SimpleNamespace(_last_compression_timed_out=True)
+    agent = SimpleNamespace(_last_compression_timed_out=True, context_compressor=None)
 
     with pytest.raises(PreflightCompressionTimedOut, match="provider call was not sent"):
         _fail_closed_after_preflight_timeout(agent, 190_035)
 
 
 def test_structural_noop_keeps_existing_preflight_behavior():
-    agent = SimpleNamespace(_last_compression_timed_out=False)
+    agent = SimpleNamespace(_last_compression_timed_out=False, context_compressor=None)
 
     _fail_closed_after_preflight_timeout(agent, 190_035)
 

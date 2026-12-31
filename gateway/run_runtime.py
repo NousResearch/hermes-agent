@@ -640,9 +640,8 @@ def _drop_retired_local_adapter(authority):
 def _recover_published_api_turns(runner, authority):
     """Boot recovers queued API turns when the launch API adapter is published
     (``recover_api_turns``); a profile served after that runs the same pass on its own store."""
-    from gateway.config import Platform
-    api = (getattr(runner, 'adapters', None) or {}).get(Platform.API_SERVER)
-    if api is not None:
+    from gateway.room_link_listener import api_adapters
+    for api in api_adapters(runner)[:1]:
         from gateway.session_api_turn import recover_authority_api_turns
         recover_authority_api_turns(api, authority)
 

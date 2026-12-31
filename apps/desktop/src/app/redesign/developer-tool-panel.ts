@@ -15,6 +15,7 @@ import {
   rowHoldingChat,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
+import { registerPresetSizeSource } from '@/components/pane-shell/tree/presets'
 import type { PaneSizing } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $activePresetId,
@@ -46,6 +47,7 @@ import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-c
 import { $workspaceMode, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { registry } from '@/contrib/registry'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $rightRailActiveTabId } from '@/store/layout'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -127,11 +129,21 @@ export function installDeveloperToolPanelWidth(root: HTMLElement = document.docu
     }
   })
 
+  // A saved deck keeps the dragged panel width as its first tool's override;
+  // applying it writes that override back, which `absorb` folds in again.
+  const stopPresetSizes = registerPresetSizeSource(tree => {
+    const width = $developerToolPanelWidth.get()
+    const tool = allPaneIds(tree).find(isTool)
+
+    return $portalShell.get() && width !== null && tool ? { [tool]: { width } } : {}
+  })
+
   return () => {
     stopWidth()
     stopStates()
     stopShell()
     stopReset()
+    stopPresetSizes()
   }
 }
 
@@ -662,7 +674,7 @@ export function toggleDeveloperToolPanel(): boolean {
   const shown = shownTools()
 
   if (shown.length === 0) {
-    showSidePanel()
+    asPanelRestore(showSidePanel)
   } else {
     hideSidePanel(shown)
   }

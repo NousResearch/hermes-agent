@@ -168,6 +168,7 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         socket for an immediate rescan); a gateway standalone only because the host had one profile
         starts multiplexing here once a second one exists."""
         await self._start_primary_platform_watch()
+        await self._watch_platforms_during_warmup()
         releasing: Optional[asyncio.Future] = None
         while self._running:
             await asyncio.sleep(interval)

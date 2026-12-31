@@ -19,7 +19,7 @@ from agent.api_error_summary import is_provider_stream_parse_error
 from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
 )
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
@@ -112,7 +112,7 @@ def handle_api_error(
     if _recovered:
         return _verdict("continue")
 
-    status_code = getattr(api_error, "status_code", None)
+    status_code = _extract_status_code(api_error)
     error_context = agent._extract_api_error_context(api_error)
 
     # A Nous 402/403 carries the same x-nous-credits-* headers as a success, and a usage-window plan's
@@ -416,7 +416,7 @@ def settle_unrecovered_error(
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                _arm_fallback_restart(agent, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
         # Terminal from here: collapse the continuation trail once, before the persist.
@@ -450,7 +450,7 @@ def settle_unrecovered_error(
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 # Direct ``return _verdict("break")`` is load-bearing: the restart handler
                 # re-runs the pre-API preflight against the fallback's context window.
-                active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
+                _arm_fallback_restart(agent, _retry)
                 retry_count = compression_attempts = 0
                 return _verdict("break")
         if defer_rebuild and _rebuild_primary_once(agent, api_error, _retry, retry_count, max_retries):

@@ -136,6 +136,44 @@ describe('QuickEntryApp', () => {
     expect((input as HTMLInputElement).value).toBe('review')
   })
 
+  it('retires the open target picker when Quick Entry hides or disconnects', () => {
+    render(<QuickEntryApp />)
+    const shown = vi.mocked(window.hermesDesktop!.quickEntry!.onShown).mock.calls[0][0]
+    act(() => pushState?.({ connected: true, sessions: [] }))
+
+    // The open popup belongs to the select itself. jsdom cannot inspect :open.
+    const original = screen.getByRole('combobox')
+    original.focus()
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    expect(original.isConnected).toBe(false)
+    const hidden = screen.getByRole('combobox')
+    act(() => shown())
+    expect(hidden.isConnected).toBe(false)
+
+    const reopened = screen.getByRole('combobox')
+    reopened.focus()
+    act(() => pushState?.({ connected: false, sessions: [] }))
+    expect(reopened.isConnected).toBe(false)
+    expect((screen.getByRole('combobox') as HTMLSelectElement).disabled).toBe(true)
+  })
+
+  it('lets Escape close the target picker before dismissing the draft', () => {
+    render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, sessions: [] }))
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'keep me' } })
+
+    const escape = { key: 'Escape' }
+    expect(fireEvent.keyDown(screen.getAllByRole('option')[0], escape)).toBe(true)
+    expect(window.hermesDesktop!.quickEntry!.dismiss).not.toHaveBeenCalled()
+    expect(input.value).toBe('keep me')
+
+    fireEvent.keyDown(screen.getByRole('combobox'), escape)
+    expect(window.hermesDesktop!.quickEntry!.dismiss).toHaveBeenCalledOnce()
+  })
+
   it('paints every native target option with matching theme foreground and background tokens', () => {
     render(<QuickEntryApp />)
 

@@ -27,6 +27,7 @@ def _v0236_toolsets(monkeypatch) -> None:
     real_toolsets = importlib.import_module("tools.toolsets")
     legacy = types.ModuleType("tools.toolsets")
     legacy._select_tool_names = real_toolsets._select_tool_names
+    legacy.CLIENT_SURFACE_TOOLSETS = real_toolsets.CLIENT_SURFACE_TOOLSETS
     monkeypatch.setitem(sys.modules, "tools.toolsets", legacy)
     monkeypatch.setattr(tools, "toolsets", legacy)
 

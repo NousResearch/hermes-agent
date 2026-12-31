@@ -1,8 +1,10 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, use, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
+import { isUserDeviceFile, userDevicePath } from '@/lib/local-file'
 import {
   gatewayImageProxyDataUrl,
   getMediaImageDimensions,
@@ -15,6 +17,8 @@ import {
   resolveMediaDisplaySrc
 } from '@/lib/media'
 import { $connection } from '@/store/session'
+
+import { useTranscriptOrigin } from './use-local-file'
 
 // Only committed reservations cross a renderer-id replacement. The incoming
 // image reads the outgoing frame during render, before layout cleanup removes it.
@@ -40,6 +44,7 @@ export function useMediaImage(
 ) {
   const connection = useStore($connection)
   const scope = useComposerScope()
+  const origin = useTranscriptOrigin()
   const { $runtimeId, $storedId } = useSessionView()
   const storedId = useStore($storedId)
   const runtimeId = useStore($runtimeId)
@@ -148,7 +153,15 @@ export function useMediaImage(
     let cancelled = false
 
     if (path && !isInlineMediaSrc(path)) {
-      void resolveMediaDisplaySrc(path, owner, sessionId).then(
+      const read = isUserDeviceFile(path, origin)
+        ? userDevicePath(path, origin).then(here =>
+            here
+              ? resolveMediaDisplaySrc(here, { connectionId: LOCAL_CONNECTION_ID })
+              : resolveMediaDisplaySrc(path, owner, sessionId)
+          )
+        : resolveMediaDisplaySrc(path, owner, sessionId)
+
+      void read.then(
         src => {
           if (!cancelled) {
             if (!src) {
@@ -170,7 +183,7 @@ export function useMediaImage(
     return () => {
       cancelled = true
     }
-  }, [key, path, owner, sessionId])
+  }, [key, origin, path, owner, sessionId])
 
   const onLoad = (image: HTMLImageElement) => {
     rememberMediaImageDimensions(key, image.naturalWidth, image.naturalHeight)

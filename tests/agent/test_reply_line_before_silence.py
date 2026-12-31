@@ -10,6 +10,8 @@ receipt. Without that flag (cron, CLI, machinery or unaddressed turns) the marke
 
 from unittest.mock import patch
 
+import pytest
+
 from agent.persisted_turn_receipt import persisted_turn_receipt
 from tests.agent import test_empty_response_recovery_persistence as _recovery
 from tests.agent import test_hold_stream_exits as _held_exits
@@ -174,3 +176,33 @@ def test_held_turn_rewrites_the_recovered_reply_as_a_new_final(held, monkeypatch
     assert not result["response_previewed"] and not result["response_reused"]
     assert "SECRET-" not in str(displayed)
     assert REWRITE in [row["text"] for row in displayed if row["role"] == "assistant"]
+
+
+
+@pytest.mark.parametrize("follow_up", ["empty", "marker"])
+@pytest.mark.parametrize("cap", [2, 3])
+def test_recovered_reply_at_and_below_the_iteration_cap_is_goal_evidence(real_loop, follow_up, cap):
+    """The same-turn reply recovered after housekeeping is an answer even when the second call
+    reaches ``max_iterations``: the goal and loop judges must grade it and the CLI reports done."""
+    from agent.turn_failure_copy import classify_turn_outcome, is_goal_evidence_turn
+    from hermes_cli.cli_chat_turn_mixin import _program_outcome
+
+    agent = real_loop.agent
+    _register_todo(agent)
+    agent.max_iterations = cap
+    script = _reply_then_marker()
+    if follow_up == "marker":
+        agent._silence_marker_needs_reply = True
+    else:
+        script[1] = _response()
+
+    result = real_loop.run(script, "when is my meeting?")
+
+    assert result["turn_exit_reason"] == "fallback_prior_turn_content"
+    assert result["api_calls"] == 2
+    assert result["final_response"] == ANSWER
+    assert _stored_final(real_loop) == ANSWER
+    assert result["completed"] is True
+    assert classify_turn_outcome(result) == "complete"
+    assert is_goal_evidence_turn(result) is True
+    assert _program_outcome(result) == ("done", "")

@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 from unittest.mock import patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.turn_context import build_turn_context
 from tests.agent.test_turn_context import _FakeAgent
 
@@ -33,7 +33,7 @@ def _make_compressor(**kwargs) -> ContextCompressor:
     defaults.update(kwargs)
     # 96K context -> small-context floor raises threshold_percent to 0.75,
     # so threshold_tokens = 72_000. 73_000 is "over threshold".
-    with patch("agent.context_compressor.get_model_context_length", return_value=96000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=96000):
         comp = ContextCompressor(**defaults)
         # Resolve while the mock is active (lazy init, #32221).
         _ = comp.context_length
@@ -218,7 +218,7 @@ class TestWarningSurvivesNoiseFilter:
     """
 
     def _emitted_warning(self, reason: str) -> str:
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE,
         )
 

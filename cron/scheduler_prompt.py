@@ -80,6 +80,8 @@ _PROMPT_HEADING = "## Prompt\n\n"
 _RESPONSE_HEADING = "## Response\n\n"
 _PROMPT_SEPARATOR = "\n\n"  # writer's blank line after the prompt body
 _RESPONSE_TERMINATOR = "\n"  # writer's trailing newline after the response body
+# Archive text for a run whose agent produced no reply (nothing is delivered for it).
+NO_RESPONSE_PLACEHOLDER = "(No response generated)"
 _PROMPT_FRAME_RE = re.compile(
     rf"(?m)^{re.escape(_PROMPT_FRAME)}(\d+)\n{re.escape(_PROMPT_HEADING)}")
 _RESPONSE_FRAME_RE = re.compile(
@@ -108,9 +110,9 @@ def _archive_answer(archive: str) -> str | None:
     heading (a skill documenting its response format, an injected previous answer
     quoting it), so an early split would re-inject the prompt noise this
     extraction exists to drop.
-    ``None`` marks "no usable answer" — a blank or silent response (any form the
-    delivery lane itself suppresses) — so the caller falls through to an older
-    archive instead of injecting prompt noise the job already has.
+    ``None`` marks "no usable answer" — a blank, empty-reply placeholder, or silent
+    response (any form the delivery lane itself suppresses) — so the caller falls
+    through to an older archive instead of injecting prompt noise the job already has.
     """
     # New writers stamp the prompt length outside user-owned text. Jump past
     # that prompt instead of searching its quoted markers for a response frame.
@@ -129,7 +131,8 @@ def _archive_answer(archive: str) -> str | None:
         return archive.strip()
     else:
         answer = archive.rpartition("## Response")[2].strip()
-    if not answer or _sched._is_cron_silence_response(answer):
+    if (not answer or answer == NO_RESPONSE_PLACEHOLDER
+            or _sched._is_cron_silence_response(answer)):
         return None
     return answer
 
@@ -428,7 +431,7 @@ def _build_job_prompt(
         # instruction carries the volatile per-run data (cron hint + prompt + script output + run context).
         # See #81867.
         stable_prefix = append_user_instruction(parts, prompt)
-    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True)
+    assembled = _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True, user_prompt=user_prompt)
     if (
         stable_prefix
         and len(assembled) > len(stable_prefix)
@@ -449,18 +452,20 @@ def _scan_assembled_cron_prompt(
     and cron auto-approves tool calls. Tier by what the prompt CONTAINS: user prompt + hint only →
     STRICT ``_scan_cron_prompt``; skills or injected data → LOOSER ``_scan_cron_skill_assembled``
     (command-shape patterns dropped, invisible unicode sanitized not blocked, so a false positive
-    cannot permanently kill a job); injected data without skills also scans ``user_prompt`` STRICT.
+    cannot permanently kill a job), and ``user_prompt`` on its own STRICT. With skills, invisible unicode
+    in ``user_prompt`` is stripped before that scan; without skills it blocks.
 
     Since cron runs non-interactively (auto-approves tool calls), a malicious skill carrying an injection
     payload bypassed every gate. See #3968.
     """
     from tools.cronjob_tools import _scan_cron_prompt
-    from cron.prompt_scan import _scan_cron_skill_assembled
+    from cron.prompt_scan import _scan_cron_skill_assembled, _strip_invisible_unicode
     if has_skills or has_injected_data:
         # The cleaned (sanitized) prompt is what actually runs.
         assembled, scan_error = _scan_cron_skill_assembled(assembled)
-        if not scan_error and not has_skills and user_prompt:
-            scan_error = _scan_cron_prompt(user_prompt)
+        if not scan_error and user_prompt:
+            # Skill jobs always ran with these characters stripped; refusing them now would stop stored jobs.
+            scan_error = _scan_cron_prompt(_strip_invisible_unicode(user_prompt)[0] if has_skills else user_prompt)
     else:
         scan_error = _scan_cron_prompt(assembled)
     if scan_error:

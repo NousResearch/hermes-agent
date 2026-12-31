@@ -3,6 +3,7 @@ model's context (models otherwise copy them into file writes). Covers full
 ECMA-48: CSI, OSC (BEL/ST), DCS/SOS/PM/APC, nF, Fp/Fe/Fs and 8-bit C1 controls."""
 
 import re
+import sys
 
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1b"
@@ -69,6 +70,50 @@ def sanitize_display_text(text: str) -> str:
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     return _CONTROL_CHARS_RE.sub("", text)
+
+
+_SGR_RE = re.compile(r"\x1b\[[0-9;:]*m")
+# A sequence (or a CRLF) that the next streamed chunk may finish.
+_OPEN_SEQUENCE_RE = re.compile(
+    r"(?:\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]*|\](?:(?!\x1b\\)[^\x07])*|[PX^_](?:(?!\x1b\\)[\s\S])*|[\x20-\x2f]+)?"
+    r"|\x9b[\x30-\x3f]*[\x20-\x2f]*|\x9d[^\x07\x9c]*|\r)\Z")
+
+
+def _keep_only_sgr(text: str) -> str:
+    kept, at = [], 0
+    for match in _ANSI_ESCAPE_RE.finditer(text):  # whole sequences: colour codes inside a title go with it
+        kept.append(sanitize_display_text(text[at:match.start()]))
+        if _SGR_RE.fullmatch(match.group()):
+            kept.append(match.group())
+        at = match.end()
+    kept.append(sanitize_display_text(text[at:]))
+    return "".join(kept)
+
+
+class TerminalText:
+    """Model text bound for the user's terminal: colour/style (SGR) passes, every other escape sequence
+    (title, clipboard write, screen clear, cursor move) and control char is dropped. A pipe or file gets
+    the text unchanged. ``feed`` streamed chunks, then ``feed(rest, final=True)``: a sequence split across
+    chunks is held until it is whole."""
+
+    def __init__(self, stream=None):
+        self._stream, self._held = stream, ""
+
+    def feed(self, text: str, *, final: bool = False) -> str:
+        stream = sys.stdout if self._stream is None else self._stream
+        if not getattr(stream, "isatty", lambda: False)():
+            return text
+        text, self._held = self._held + text, ""
+        if not _HAS_CONTROL.search(text):
+            return text
+        if not final and (cut := _OPEN_SEQUENCE_RE.search(text)):
+            text, self._held = text[:cut.start()], text[cut.start():]
+        return _keep_only_sgr(text)
+
+
+def terminal_text(text: str, stream=None) -> str:
+    """One whole text through ``TerminalText``."""
+    return TerminalText(stream).feed(text, final=True)
 
 
 def strip_unicode_tags(text: str) -> str:

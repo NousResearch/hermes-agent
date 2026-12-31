@@ -214,14 +214,15 @@ class MessageReadsMixin(MessageBase):
         scope = self._backend.scope
         return len(display_slots(self._pairs(scope, [str(session_id)])))
 
-    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False) -> ConversationRevision:
+    def conversation_revision(self, session_id: SessionId, *, include_lineage: bool = False,
+                              view: TranscriptView = TranscriptView.ACTIVE) -> ConversationRevision:
         scope = self._backend.scope
         ids = self._ids(scope, session_id, include_lineage)
-        active = [row.id for _sid, row in self._pairs(scope, ids) if row.visibility is RowVisibility.ACTIVE]
+        shown = [row.id for _sid, row in self._pairs(scope, ids) if _IN_VIEW[view](row)]
         sessions = self._sessions(scope)
         revision = sum(int(sessions[sid].get("transcript_revision", 0)) for sid in dict.fromkeys(ids) if sid in sessions)
-        return ConversationRevision(lineage_ids=tuple(SessionId(sid) for sid in ids), active_count=len(active),
-                                    max_active_id=max(active, default=0), transcript_revision=revision)
+        return ConversationRevision(lineage_ids=tuple(SessionId(sid) for sid in ids), active_count=len(shown),
+                                    max_active_id=max(shown, default=0), transcript_revision=revision)
 
     def _conversation_rows(self, scope: ProfileScope, session_id: SessionId, view: TranscriptView, include_lineage: bool) -> list[_StoredRow]:
         pairs = self._pairs(scope, self._ids(scope, session_id, include_lineage))

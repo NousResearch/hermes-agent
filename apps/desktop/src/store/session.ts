@@ -1,4 +1,4 @@
-import type { ConnectionState } from '@hermes/shared'
+import { type ConnectionState, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { setApiRequestLocalMode } from '@/api/client'
@@ -14,15 +14,14 @@ import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
 import {
   arraysEqual,
-  persistBoolean,
   persistString,
   readJson,
-  storedBoolean,
   storedString,
   writeJson
 } from '@/lib/storage'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
+import { rescopeComposerReasoningEffort } from './composer-reasoning-effort'
 import {
   COMPOSER_MODEL_KEY,
   COMPOSER_MODEL_SOURCE_KEY,
@@ -32,19 +31,17 @@ import {
   composerScopeForConnection,
   composerScopeForOwner,
   composerStorageScope,
+  persistComposerSelection,
   savedComposerSelection,
   settleLegacyLocalPick
 } from './composer-scope'
+import { composerSpeed } from './composer-speed'
 import { rememberedWorkspaceCwd, rememberWorkspaceCwd } from './remembered-workspace'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 import { readOpenedChat } from './session-unread-remote'
 
 type Updater<T> = T | ((current: T) => T)
-
-const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
-const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
-const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 
 // Unlike presentation-oriented $connection, this scope is published from the
 // gateway activation coordinate before profile-change effects can reseed the
@@ -1399,9 +1396,10 @@ export function getSessionOwnerHint(
 export const $resumeExhaustedSessionId = atom<string | null>(null)
 export const $currentModel = atom(shownComposerSelection.model)
 export const $currentProvider = atom(shownComposerSelection.provider)
-export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
-export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
-export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
+// What the open chat runs at. New chats start from the user's own picks (composer-owner-pick.ts), never these.
+export const $currentReasoningEffort = atom('')
+export const $currentServiceTier = atom('')
+export const $currentFastMode = atom(false)
 // Effective approval-bypass state mirrored from the gateway (session.info).
 // Persistence lives in the backend config (approvals.mode), so this is a plain
 // reflection of the truth the gateway reports rather than its own store.
@@ -1468,6 +1466,13 @@ function rescopeComposerSelection(nextScope: string | null, settled = false): vo
   // The same saved pick under its other name is the same owner: an open draft keeps what it shows.
   const [next, current] = [nextScope, composerSelectionScope].map(scope => scope && composerStorageScope(scope))
   composerSelectionScope = nextScope
+
+  // The bare scope is this device's own profile; an effort or speed pick always names its owner.
+  const ownerScope =
+    nextScope === '' ? composerScopeForOwner(LOCAL_CONNECTION_ID, shownConnection()?.profile || 'default') : nextScope
+
+  rescopeComposerReasoningEffort(ownerScope)
+  composerSpeed.rescope(ownerScope)
 
   if (next !== current || settled) {
     showSavedComposerSelection()
@@ -1759,6 +1764,22 @@ export const restoreComposerModelSelection = (): void => {
   showSavedComposerSelection()
 }
 
+/** Save a selection for the agent `scope` names. The composer's own state follows only if that is its agent. */
+export const saveComposerSelection = (selection: ComposerModelSelection, scope: null | string): void => {
+  if (scope !== null && !isComposerScope(scope)) {
+    persistComposerSelection(scope, selection)
+
+    return
+  }
+
+  setCurrentModel(selection.model)
+  setCurrentProvider(selection.provider)
+  setCurrentModelSource(selection.source)
+}
+
+const isComposerScope = (scope: string): boolean =>
+  composerSelectionScope !== null && composerStorageScope(scope) === composerStorageScope(composerSelectionScope)
+
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
  *  guess which earlier pick to restore. In the storage of the owner `scope` that saved it, which the answer
  *  can outlive, and only while that exact route is still its saved pick. */
@@ -1769,10 +1790,10 @@ export const releaseComposerModelSelection = (route: { model: string; provider: 
     return
   }
 
-  if (composerSelectionScope !== null && composerStorageScope(scope) === composerStorageScope(composerSelectionScope)) {
+  if (isComposerScope(scope)) {
     setCurrentModelSource('default')
   } else {
-    persistString(`${COMPOSER_MODEL_SOURCE_KEY}${composerStorageScope(scope)}`, 'default')
+    persistComposerSelection(scope, { ...saved, source: 'default' })
   }
 }
 
@@ -1802,14 +1823,18 @@ let composerSelectionGeneration = 0
 
 export const getComposerSelectionGeneration = (): number => composerSelectionGeneration
 
-export const markComposerSelectionManual = (): void => {
+/** The user changed something in the composer: a default still loading must not land over it. */
+export const noteComposerEdit = (): void => {
   composerSelectionGeneration += 1
+}
+
+export const markComposerSelectionManual = (): void => {
+  noteComposerEdit()
   setCurrentModelSource('manual')
 }
 
 export const setCurrentReasoningEffort = (next: Updater<string>) => {
   updateAtom($currentReasoningEffort, next)
-  persistString(COMPOSER_EFFORT_KEY, $currentReasoningEffort.get() || null)
   // The wire level is only meaningful for the effort the gateway computed it
   // for; an optimistic pick clears it until the next session.info re-stamps.
   $currentReasoningEffortWire.set('')
@@ -1833,15 +1858,11 @@ export const $defaultReasoningEffort = atom('')
 
 export const setDefaultReasoningEffort = (next: string) => updateAtom($defaultReasoningEffort, next)
 
-export const setCurrentServiceTier = (next: Updater<string>) => {
-  updateAtom($currentServiceTier, next)
-  persistString(COMPOSER_SERVICE_TIER_KEY, $currentServiceTier.get())
-}
+/** The profile's `agent.service_tier`, for new chats without a speed pick; same lifecycle as the effort above. */
+export const $defaultServiceTier = atom('')
 
-export const setCurrentFastMode = (next: Updater<boolean>) => {
-  updateAtom($currentFastMode, next)
-  persistBoolean(COMPOSER_FAST_KEY, $currentFastMode.get())
-}
+export const setCurrentServiceTier = (next: Updater<string>) => updateAtom($currentServiceTier, next)
+export const setCurrentFastMode = (next: Updater<boolean>) => updateAtom($currentFastMode, next)
 
 export const setYoloActive = (next: Updater<boolean>) => updateAtom($yoloActive, next)
 

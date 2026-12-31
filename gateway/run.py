@@ -32,6 +32,7 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
+from agent.turn_failure_copy import classify_turn_outcome
 from agent.compaction.conversation_compression import (
     COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS, COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE,
     COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
@@ -42,7 +43,7 @@ import gateway.profile_scope_prefetch as _prefetch
 from session_rules.turns import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
-from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
+from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replayed_display_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
@@ -244,10 +245,10 @@ async def run_codex_hygiene_compaction(
     if getattr(agent, "_codex_session", None) is None:
         return "skipped:no-live-thread"
 
-    compressor = getattr(agent, "context_compressor", None)
-    if not hard_limit_reached and getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+    from agent.compaction.ui.display import context_snapshot
+    if (snapshot := context_snapshot(agent)) is not None and snapshot.awaiting_real_usage and not hard_limit_reached:
         return "skipped:awaiting-usage"
-    count_before = getattr(compressor, "compression_count", 0)
+    count_before = snapshot.compression_count if snapshot is not None else 0
     # copy_context carries profile secret scope / HERMES_HOME override (executors don't propagate ContextVars).
     worker_future = asyncio.get_running_loop().run_in_executor(
         None, copy_context().run,
@@ -273,7 +274,7 @@ async def run_codex_hygiene_compaction(
             "Session hygiene: codex app-server thread compaction for session %s failed: %s", session_id, exc)
         return f"failed:{exc}"
 
-    count_after = getattr(compressor, "compression_count", 0)
+    count_after = snapshot.compression_count if (snapshot := context_snapshot(agent)) is not None else 0
     if count_after > count_before:
         # Native boundary recorded: compacted server-side; mirror NOT rewritten, agent stays cached.
         _reset_hygiene_failure_streak(gateway, session_key)
@@ -562,17 +563,17 @@ def _redact_gateway_user_facing_secrets(text: str) -> str:
     return redact_for_chat_egress(text)
 
 
-def _redact_approval_command(cmd: str | None) -> str:
+def _redact_approval_command(cmd: str | None, *, is_command: bool = False) -> str:
     """Redact credentials and surface hidden characters in a command before it goes into an approval prompt.
 
     The gateway approval prompt is built from the raw command string, so a credential-shaped value would
     otherwise be echoed verbatim to the chat platform (#48456). Uses ``redact_approval_display(force=True)`` so
-    the prompt honors redaction even when ``security.redact_secrets`` is off. Module-level so the wiring is
-    unit-testable (the call site is a deeply nested gateway closure that cannot be driven directly).
+    the prompt honors redaction even when ``security.redact_secrets`` is off. Every text of a card passes
+    here, so only what the gate tagged as a shell command, or *is_command*, is read as one.
     """
     from agent.redact import redact_approval_display
 
-    return redact_approval_display(cmd, force=True)
+    return redact_approval_display(cmd, force=True, is_command=is_command)
 
 
 def _format_exec_approval_fallback(
@@ -670,9 +671,9 @@ def _looks_like_gateway_provider_error(text: str) -> bool:
     return bool(_GATEWAY_PROVIDER_ERROR_SHAPE_RE.search(body))
 
 
-def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
+def _sanitize_gateway_final_response(platform: Any, text: str, *, replace_errors: bool = True) -> str:
     """Sanitize final gateway replies for chat surfaces: concise, secret-redacted provider failure
-    categories instead of raw HTTP bodies, request IDs, leaked credentials, or policy text."""
+    categories instead of raw HTTP bodies, request IDs, leaked credentials, or policy text. ``replace_errors=False``: scrub only."""
     if not text or _gateway_surface_passes_raw_text(platform):
         return text
 
@@ -702,7 +703,7 @@ def _sanitize_gateway_final_response(platform: Any, text: str) -> str:
         return ""
 
     redacted = _redact_gateway_user_facing_secrets(str(text))
-    if _looks_like_gateway_provider_error(redacted):
+    if replace_errors and _looks_like_gateway_provider_error(redacted):
         return _gateway_provider_error_reply(redacted)
     return redacted
 
@@ -1141,7 +1142,7 @@ def _build_replay_entry(
             entry[_rkey] = _rval
     if preserve_timestamp and msg.get("timestamp"):
         entry["timestamp"] = msg["timestamp"]
-    entry.update(replay_metadata_fields(msg))  # a proactive prune re-persists this view: keep flags and stamp
+    entry.update(replayed_display_fields(msg))  # a prune or compaction re-persists this view: keep flags and stamp
     # Replay rebuilds the SAME conversation: every role keeps its uid and merge witness, so a context engine sees the
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
@@ -1966,6 +1967,7 @@ from gateway.platforms.base import (
     _terminal_sentinel_start,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.plugin import letting_go
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT,
     DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT,
@@ -2371,8 +2373,8 @@ _INTERRUPT_REASON_GATEWAY_RESTART = "Gateway restarting"
 
 def _reap_gateway_turn_processes(
     task_id: str, process_baseline, *, source: str,
-    is_still_current: Optional[Callable[[], bool]] = None) -> int:
-    """Reap only background processes created by one abandoned turn.
+    is_still_current: Optional[Callable[[], bool]] = None, home: str = "") -> int:
+    """Reap only background processes created by one abandoned turn (``home``: the ``process_owner`` record of its profile).
     ``task_id`` is session-scoped, so a *replacement* turn can spawn its own process mid-reap;
     ``is_still_current`` lets the caller bail instead of killing it (that turn owns its own baseline)."""
     if not task_id:
@@ -2392,7 +2394,7 @@ def _reap_gateway_turn_processes(
 
     from terminal_backends.process_registry import process_registry
     try:
-        killed = process_registry.kill_started_since(task_id, process_baseline, source=source)
+        killed = process_registry.kill_started_since(task_id, process_baseline, source=source, home=home)
     except Exception:
         # Detached daemon thread: an uncaught exception would only reach threading.excepthook.
         logger.warning(
@@ -2442,7 +2444,7 @@ def _dump_wedged_turn_stacks(task_id: str) -> None:
 
 
 def _abandon_timed_out_gateway_turn(
-    *, agent_holder, task_id: str, process_baseline, worker_done: threading.Event,
+    *, agent_holder, task_id: str, process_baseline, worker_done: threading.Event, home: str = "",
     timeout_fired: threading.Event, cleanup_lock: threading.Lock,
     is_still_current: Optional[Callable[[], bool]] = None) -> bool:
     """Interrupt one timed-out turn and reap only processes it created."""
@@ -2464,9 +2466,8 @@ def _abandon_timed_out_gateway_turn(
         record_watchdog_turn_abort(agent)
 
     try:
-        _reap_gateway_turn_processes(
-            task_id, process_baseline, source="gateway_turn_timeout",
-            is_still_current=is_still_current)
+        _reap_gateway_turn_processes(task_id, process_baseline, source="gateway_turn_timeout",
+                                     is_still_current=is_still_current, home=home)
     except Exception:
         logger.warning(
             "Failed to reap background processes for timed-out turn %s", task_id, exc_info=True)
@@ -2474,7 +2475,7 @@ def _abandon_timed_out_gateway_turn(
 
 
 def _watch_gateway_turn_inactivity(
-    *, agent_holder, task_id: str, process_baseline, timeout: float, worker_done: threading.Event,
+    *, agent_holder, task_id: str, process_baseline, timeout: float, worker_done: threading.Event, home: str = "",
     timeout_fired: threading.Event, cleanup_lock: threading.Lock, poll_interval: float = 5.0,
     is_still_current: Optional[Callable[[], bool]] = None) -> None:
     """Thread watchdog that remains runnable when gateway asyncio is starved.
@@ -2504,7 +2505,7 @@ def _watch_gateway_turn_inactivity(
         _abandon_timed_out_gateway_turn(
             agent_holder=agent_holder, task_id=task_id, process_baseline=process_baseline,
             worker_done=worker_done, timeout_fired=timeout_fired, cleanup_lock=cleanup_lock,
-            is_still_current=is_still_current)
+            is_still_current=is_still_current, home=home)
         return
 
 
@@ -2730,28 +2731,13 @@ def _format_concise_process_notification(
 def _format_gateway_process_notification(evt: dict) -> str | None:
     """Format a watch pattern event from completion_queue into a [IMPORTANT:] message."""
     evt_type = evt.get("type", "completion")
-    _sid = evt.get("session_id", "unknown")
-    _cmd = evt.get("command", "unknown")
 
     # watch_disabled / overflow events carry their summary in `message` (process_registry formatter).
     if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
         return f"[IMPORTANT: {evt.get('message', '')}]"
 
-    if evt_type == "watch_match":
-        _pat = evt.get("pattern", "?")
-        _out = evt.get("output", "")
-        _sup = evt.get("suppressed", 0)
-        text = (
-            f"[IMPORTANT: Background process {_sid} matched "
-            f"watch pattern \"{_pat}\".\n"
-            f"Command: {_cmd}\nMatched output:\n{_out}")
-        if _sup:
-            text += f"\n({_sup} earlier matches were suppressed by rate limit)"
-        text += "]"
-        return text
-
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
-    if evt_type in ("async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
+    if evt_type in ("async_delegation", "heartbeat", "watch_match", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
 
     return None
@@ -2885,11 +2871,7 @@ def _should_clear_resume_pending_after_turn(agent_result: dict) -> bool:
     """True only when a gateway turn really completed successfully.
     ``resume_pending`` is a durable restart-recovery marker; a soft interrupt can look like a normal
     empty result, and clearing then loses the signal."""
-    if not isinstance(agent_result, dict) or agent_result.get("interrupted"):
-        return False
-    if agent_result.get("failed") or agent_result.get("partial") or agent_result.get("error"):
-        return False
-    return agent_result.get("completed") is not False
+    return classify_turn_outcome(agent_result) == "complete"
 
 
 def _preserve_queued_followup_history_offset(
@@ -2915,23 +2897,22 @@ async def _dispose_unused_adapter(adapter: BasePlatformAdapter | None) -> None:
 
     Bounded like shutdown teardown: the reconnect watcher awaits this for EVERY queued platform, so one
     adapter whose ``disconnect()`` hangs (a client task that swallows cancellation) would otherwise stop
-    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached.
-    """
+    all reconnects for good (#142670). Past the deadline the disconnect is cancelled and detached."""
     if adapter is None:
         return
     lifecycle = GatewayAdapterLifecycleMixin
     try:
-        timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
-        if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
-            logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
-                           getattr(adapter, "name", type(adapter).__name__))
-            return
-        await task
+        with letting_go(adapter):
+            timeout, task = lifecycle._adapter_disconnect_timeout_secs(), asyncio.ensure_future(adapter.disconnect())
+            if timeout > 0 and not await lifecycle._wait_or_detach(task, timeout):
+                logger.warning("Timed out after %.1fs disposing unused %s adapter; detached it", timeout,
+                               getattr(adapter, "name", type(adapter).__name__))
+                return
+            await task
     except Exception:
         # Half-constructed adapters may raise; must not abort the watcher (CancelledError propagates).
-        logger.debug(
-            "Adapter dispose raised on unowned adapter %r",
-            getattr(adapter, "name", type(adapter).__name__), exc_info=True)
+        logger.debug("Adapter dispose raised on unowned adapter %r",
+                     getattr(adapter, "name", type(adapter).__name__), exc_info=True)
 
 
 # Max seconds between platform reconnect retries (primary watcher and secondary profiles share it).
@@ -3594,7 +3575,7 @@ class GatewayRunner(
     # Plugin-migrated platforms declare ``allow_update_command=True`` on their ``PlatformEntry`` instead.
     _UPDATE_ALLOWED_PLATFORMS = frozenset({
         Platform.TELEGRAM, Platform.SLACK, Platform.WHATSAPP, Platform.SIGNAL, Platform.MATRIX,
-        Platform.EMAIL, Platform.SMS,
+        Platform.EMAIL,
         Platform.BLUEBUBBLES, Platform.LOCAL,
     })
 
@@ -3848,6 +3829,7 @@ class GatewayRunner(
         agent_warning: Optional[float] = None
         task_id: str = ""
         process_baseline: Any = None
+        home: str = ""  # process_owner record of the turn's profile
         worker_done: Any = None
         timeout_fired: Any = None
         cleanup_lock: Any = None

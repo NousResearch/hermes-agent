@@ -13,6 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from agent.i18n import t
+from gateway.agents_listing import record_job
 from gateway.run_agent_cache import _first_agent
 from gateway.slash_access import is_private_chat, policy_for_runner_source
 from hermes_cli import anon_auth
@@ -112,7 +113,8 @@ class GatewayLoginCommandsMixin:
                 attempt_id=uuid4().hex[:8], key=key, source=src)
             attempts[_LOGIN_SINGLE] = attempt
 
-        self._retain_background_task(asyncio.create_task(self._run_login(attempt)))
+        task = self._retain_background_task(asyncio.create_task(self._run_login(attempt)))
+        record_job(task, self._session_key_for_source(src))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return anon_auth.UPGRADE_START
 
     async def _run_login(self, attempt: _SignInAttempt) -> None:

@@ -835,7 +835,7 @@ class TestSend:
         await adapter._create_message("spaces/S", body)
         kwargs = create_call.call_args.kwargs
         assert kwargs.get("parent") == "spaces/S"
-        assert kwargs.get("body") == body
+        assert kwargs.get("body") == {**body, "markupSyntax": "MARKUP_SYNTAX_CHAT"}
         assert kwargs.get("messageReplyOption") == "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
 
 
@@ -1970,7 +1970,7 @@ class TestGoogleChatStandaloneSend:
         url, kwargs = session.calls[0]
         assert url == "https://chat.googleapis.com/v1/spaces/AAAA-BBBB/messages"
         assert kwargs["headers"]["Authorization"] == "Bearer the-token"
-        assert kwargs["json"] == {"text": "hello cron"}
+        assert kwargs["json"] == {"text": "hello cron", "markupSyntax": "MARKUP_SYNTAX_CHAT"}
 
 
 @pytest.mark.parametrize("move", ("delete", "rename"))

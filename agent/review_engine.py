@@ -16,6 +16,8 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.subagents.steer_notice import missed_steer_note, missed_steer_of
+
 logger = logging.getLogger(__name__)
 
 # How many recent chat messages (user + assistant turns) the reviewer gets.
@@ -160,10 +162,11 @@ def _load_review_credentials_cfg() -> Optional[dict[str, Any]]:
 
 
 def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str = "",
-                 images: Optional[list[str]] = None) -> dict[str, Any]:
+                 images: Optional[list[str]] = None, sender_id: Optional[str] = None) -> dict[str, Any]:
     """Dispatch the reviewer subagent; returns the parsed ``delegate_task`` dict (``status: "dispatched"`` +
     ``delegation_id``, or the synchronous result on channels without async completions). Raises ValueError
-    when there is nothing to review or the dispatch is rejected/errored."""
+    when there is nothing to review or the dispatch is rejected/errored. ``sender_id``: the messaging user who
+    asked (``parent_agent`` is the session's, so it may be the previous speaker's)."""
     if parent_agent is None:
         raise ValueError("No active agent — send a message first.")
     snapshot = snapshot_recent_messages(messages)
@@ -175,7 +178,7 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
 
     from agent.subagents.spawn import delegate_task
     raw = delegate_task(goal=goal, context=context, background=True, parent_agent=parent_agent, credentials_cfg=credentials_cfg,
-                        images=list(images) if images else None)
+                        images=list(images) if images else None, sender_id=sender_id)
     try:
         result = json.loads(raw)
     except Exception:
@@ -205,6 +208,8 @@ def _stop_note(entry: dict[str, Any], has_text: bool) -> str:
         reason = f"reviewer ended with status {status!r}"
     elif entry.get("truncated"):
         return "⚠ Reviewer hit its iteration budget; this review may be incomplete."
+    elif entry.get("exit_reason") == "incomplete":
+        return "⚠ Reviewer stopped before finishing; this review may be incomplete."
     else:
         return ""
     return f"⚠ Review stopped early: {reason}" if has_text else f"Error: {reason}"
@@ -235,8 +240,13 @@ def _extract_review_text(result: dict[str, Any], cap: int = _REVIEW_TEXT_CAP) ->
                 texts.append(summary.strip())
             if note := _stop_note(entry, has_text):
                 notes.append(note)
-        tail = "\n\n".join(notes)[: cap // 2]
+            if steer := missed_steer_of(entry):
+                notes.append(missed_steer_note(steer))
         body = "\n\n".join(texts)
+        tail = "\n\n".join(notes)
+        tail_limit = max(cap // 2, cap - (len(body) + 2 if body else 0))
+        if len(tail) > tail_limit:
+            tail = tail[: max(0, tail_limit - 1)].rstrip() + "…"
         budget = cap - (len(tail) + 2 if tail else 0)
         if len(body) > budget:
             body = body[: budget - 1].rstrip() + "…"

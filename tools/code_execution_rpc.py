@@ -16,11 +16,13 @@ import socket
 import threading
 import time
 
+from agent.redaction.cut import CONTEXT_CHARS, hidden_head, hidden_strings
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
-from tools.context import outside_script_stop
+from tools.context import CallIds, outside_script_stop
 from tools.registry import tool_error
+from tools.user_device.dispatch import routes_device
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -29,6 +31,9 @@ logger = logging.getLogger("tools.code_execution_tool")
 # before its sender is known: it may not grow without limit. Far above any real call; a write_file
 # body is the large case.
 MAX_RPC_REQUEST_BYTES = 64 * 1024 * 1024
+
+# How much of a failed call's error the execute_code result shows.
+_ERROR_CHARS = 300
 
 # Terminal parameters that must not be used from ephemeral sandbox scripts.
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
@@ -39,6 +44,21 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
+    # ``device`` sends a call to another machine (the user's computer, a saved SSH machine). The
+    # model picks that in a tool call of its own; a script's calls stay on the agent's own backend,
+    # where the script runs next to whatever else can read its RPC token, and the stubs never send
+    # it. Refused, not dropped: dropping would run the call on a machine its sender did not name.
+    # A plugin tool's own ``device`` parameter is not a routing target and passes, as in dispatch.
+    # Decided here, not in the RPC loop: the session kernel's serving thread carries no context,
+    # and which tool a name resolves to depends on the cell's profile.
+    if (isinstance(tool_args, dict) and tool_args.get("device") not in (None, "", "agent")
+            and routes_device(tool_name)):
+        result = tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
+                            "calls there always use the agent's own terminal backend. Call the tool directly to "
+                            "use another device.")
+        # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
+        tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
+        return result
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
@@ -121,7 +141,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
                         where: str) -> str:
     """Enforce allow-list + budget, then dispatch one authenticated request. Only a dispatched
-    call consumes budget and is logged; refusals are free."""
+    call consumes budget and is logged; refusals made here are free, one made by the dispatch
+    counts as a failed call."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
     if tool_name not in allowed_tools:
@@ -146,8 +167,7 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         logger.error("Tool call failed in %s: %s", where, exc, exc_info=True)
         result = tool_error(str(exc))
     tool_call_counter[0] += 1
-    entry = {"tool": tool_name, "args_preview": str(tool_args)[:80],
-             "duration": round(time.monotonic() - call_start, 2)}
+    entry = {"tool": tool_name, "duration": round(time.monotonic() - call_start, 2)}
     error = _result_error(result)
     if error:
         entry["error"] = error
@@ -157,8 +177,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     return result
 
 
-def _result_error(result) -> str:
-    """The ``error`` text of a JSON-object tool result, else ``""``."""
+def _result_error(result):
+    """The ``error`` of a JSON-object tool result, else ``""``. Not hidden yet, see ``_shown_error``."""
     if not isinstance(result, str) or not result.startswith("{") or '"error"' not in result:
         return ""
     try:
@@ -166,17 +186,29 @@ def _result_error(result) -> str:
     except ValueError:
         return ""
     error = body.get("error") if isinstance(body, dict) else None
-    return str(error)[:300] if error else ""
+    # A text keeps what ``hidden_head`` reads past the limit, no more: the log lives as long as its kernel.
+    return error[:_ERROR_CHARS + CONTEXT_CHARS] if isinstance(error, str) else error or ""
+
+
+def _shown_error(error) -> str:
+    """*error* hidden like the script's own output: ``tool_errors`` stands beside it in the same result."""
+    from agent.redact import redact_code_output  # health: allow PLC0415 -- not loaded with this module
+    text = str(hidden_strings(error, _ERROR_CHARS, redact_code_output) if isinstance(error, (dict, list)) else error)
+    # Never empty: the call did fail, also when its error is one long secret.
+    return hidden_head(text, _ERROR_CHARS, redact_code_output) or "(error text hidden: it is a secret)"
 
 
 def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
     """Failed in-script tool calls since *start*, for the execute_code result: a script that
     ignores a helper's ``{"error": ...}`` return would otherwise report plain success while
-    the write/patch it relied on never happened."""
-    errors = [{"tool": e["tool"], "error": e["error"]} for e in tool_call_log[start:] if e.get("error")]
-    if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error:
-        return errors[:4] + [tool_call_log.limit_error]
-    return errors[:5]
+    the write/patch it relied on never happened.
+
+    Secrets are hidden here and not when a call is logged: this runs in the cell's own context, while a
+    session kernel's serving thread has none and would follow the launch profile's settings."""
+    limit_error = tool_call_log.limit_error if isinstance(tool_call_log, RpcLog) else None
+    failed = [e for e in tool_call_log[start:] if e.get("error")][:4 if limit_error else 5]
+    errors = [{"tool": e["tool"], "error": _shown_error(e["error"])} for e in failed]
+    return errors + [limit_error] if limit_error else errors
 
 
 def in_flight_fields(tool_call_log: list) -> dict[str, str]:

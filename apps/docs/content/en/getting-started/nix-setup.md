@@ -934,7 +934,8 @@ requirements can still fail that resolution. The table lists common groups;
 | `messaging` | Discord, Telegram, Slack |
 | `matrix` | Matrix/Element (mautrix with encryption; Linux only) |
 | `feishu` | Feishu/Lark |
-| `voice` | Local speech-to-text (faster-whisper) |
+| `voice` | Microphone recording and playback |
+| `whisper` | Whisper models for local speech-to-text (the default engine, TinyASR, is always included) |
 | `edge-tts` | Edge TTS provider |
 | `tts-premium` | ElevenLabs TTS |
 | `anthropic` | Native Anthropic SDK (not needed via OpenRouter) |

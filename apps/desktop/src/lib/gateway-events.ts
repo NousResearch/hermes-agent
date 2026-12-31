@@ -43,6 +43,7 @@ export const UNSCOPED_STREAM_EVENT_TYPES = new Set([
   'tool.generating',
   'tool.progress',
   'tool.start',
+  'turn.finishing',
   'vault.code.expire',
   'vault.code.request',
   'vault.save_login.expire',

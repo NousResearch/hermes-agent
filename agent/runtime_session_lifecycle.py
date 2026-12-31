@@ -11,6 +11,7 @@ class RuntimeSessionLifecycleMixin:
     rpc: Any
     scope: dict[str, Any]
     turn_clock: bool
+    compression_count: bool
 
     def create_session(self, session_id, source, *, model=None, model_config=None,
                        system_prompt=None, user_id=None, session_key=None, chat_id=None,
@@ -61,6 +62,10 @@ class RuntimeSessionLifecycleMixin:
     def owner_takes_turn_clock(self):
         # As ``owner_takes_compaction_prompt``: a restarted owner this worker never adopted has advertised nothing.
         return self.turn_clock and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
+
+    def owner_takes_compression_count(self):
+        # The same rule: only an owner this worker adopted can have advertised the ``compression.count`` receipt.
+        return self.compression_count and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
 
     def clear_session_activity_labels(self, session_id):
         self._session(session_id)

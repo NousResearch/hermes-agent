@@ -481,7 +481,7 @@ function MessageRow({ author, avatarFor, binding, decorateText, disabled, event,
     : undefined
 
   return <RoomMessage actions={canReply ? <ReplyAction author={author ?? ''} event={event} member={isUser ? undefined : member} onReply={onReply!} text={text} /> : undefined}
-    author={author} avatar={face} badge={badge} handle={isUser ? undefined : member?.handle} isUser={isUser} timestampMs={eventTimeMs(event.created_at)}>
+    author={author} avatar={face} badge={badge} handle={isUser ? undefined : member?.handle} isUser={isUser} text={text} timestampMs={eventTimeMs(event.created_at)}>
     {!isUser && !!tools?.records.length && ToolRecordRows && <ToolRecordRows id={`${binding.roomId}:${event.event_id}`} omitted={tools.omitted} records={tools.records} />}
     <EventBody decorateText={decorateText} event={event} labels={labels} />
     <EventFiles binding={binding} disabled={disabled} event={event} />

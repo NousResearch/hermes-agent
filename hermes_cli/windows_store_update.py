@@ -34,7 +34,8 @@ def perform(context, mode, wait, completed_state) -> dict:
     }[mode]
     outcome = wait(request(updates))
     if outcome.overall_state != completed_state:
-        result.update(ok=False, error=f"Microsoft Store {mode}: {outcome.overall_state.name}")
+        state = outcome.overall_state.name
+        result.update(ok=False, state=state, error=f"Microsoft Store {mode}: {state}")
     return result
 
 

@@ -17,7 +17,12 @@ export function agentSidebarKey(owner: AgentSidebarOwner): string {
   return JSON.stringify([!connection || connection === 'local' ? null : connection, owner.profile.trim() || 'default'])
 }
 
-export const $hiddenSidebarAgents = persistentAtom('hermes.desktop.hiddenSidebarAgents.v1', [], Codecs.stringArray)
+/** Shared by every window and browser of this machine. An empty list is stored, not removed, so
+ *  showing the last agent here keeps the ones another browser hid meanwhile. */
+export const $hiddenSidebarAgents = persistentAtom<string[]>('hermes.desktop.hiddenSidebarAgents.v1', [], {
+  decode: Codecs.stringArray.decode,
+  encode: value => JSON.stringify(value)
+})
 
 const booleanRecord = Codecs.json<Record<string, boolean>>(value =>
   value && typeof value === 'object' && !Array.isArray(value)
@@ -66,6 +71,13 @@ export const $portalPinnedSectionHeight = persistentAtom<null | number>(
   'hermes.desktop.portalSidebar.pinnedHeight.global.v1',
   null,
   Codecs.json(sanitizePinnedHeight)
+)
+
+/** Only the view follows activity. Keep the stored pin order for a switch back to Manual. */
+export const $portalPinnedByActivity = persistentAtom(
+  'hermes.desktop.portalSidebar.pinnedByActivity.global.v1',
+  false,
+  Codecs.bool
 )
 
 /** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the

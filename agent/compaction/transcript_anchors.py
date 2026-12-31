@@ -15,7 +15,9 @@ import logging
 from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
-from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
+from agent.compaction.host_defaults import attempt_in_place, attempt_recorded, compacted_in_place
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message, request_behind_summary
+from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
 from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
@@ -23,6 +25,7 @@ from session_rules.turns import (
     coalesce_tool_call_id,
     is_compaction_summary_message,
     message_uid_or_none,
+    split_user_originated_turn,
     tool_call_id_variants,
     tool_result_id_variants,
 )
@@ -41,14 +44,14 @@ def conversation_history_after_compression(
     Session rotation returns ``None`` so the child gets the full compacted list. In-place compaction returns a
     shallow copy of the already-persisted rows (else the identity flush re-appends them). Aborted/no-op
     attempts keep the baseline: marking all persisted drops unflushed turns; clearing re-appends rows."""
-    if bool(getattr(agent, "_last_compression_attempt_recorded", False)):
-        attempt_in_place = getattr(agent, "_last_compression_attempt_in_place", None)
-        if attempt_in_place is True:
+    if attempt_recorded(agent):
+        boundary = attempt_in_place(agent)
+        if boundary is True:
             return list(messages)
-        if attempt_in_place is False:
+        if boundary is False:
             return None
         return previous_history
-    if bool(getattr(agent, "_last_compaction_in_place", False)):
+    if compacted_in_place(agent):
         return list(messages)
     return None
 
@@ -209,6 +212,15 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
         # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
         return "already_present"
+    # A request behind the new summary (#176268) is the live intent only while nothing newer was said: a newer
+    # user turn or tool-row steer the engine dropped is still restored below.
+    behind = [(_message_text(row).strip(), message_uid_or_none(row))
+              for row in map(request_behind_summary, compressed) if row]
+
+    def carried(text: str, uid: Optional[str] = None) -> bool:
+        # The same turn: equal message_uid when both rows carry one, since the same words said again later are a
+        # new turn; else equal text (a tool-row steer, or a row a third-party engine wrote afresh, has no uid).
+        return any(uid == row_uid if uid and row_uid else text.strip() == row_text for row_text, row_uid in behind)
     # One reversed scan over BOTH kinds: scanning steer then user would let an older
     # consumed steer outrank a newer real user request and replay it.
     # One reversed positional scan: the anchor is whichever intent-bearing row is LAST in the original
@@ -216,12 +228,20 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
     # #100053.
     for message in reversed(original_messages):
         if _is_real_user_message(message):
+            if carried(_message_text(message), message_uid_or_none(message)):
+                return "already_present"
             return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
+        if behind and request_behind_summary(message):
+            return "already_present"  # the newest intent is an older summary's request; the new one carries it on
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
         steer_text = _extract_steer_text_from_message(message)
         if steer_text:
+            if carried(steer_text):
+                return "already_present"
             return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
+    if behind:
+        return "already_present"
     return _continuation_marker_outcome(original_messages, compressed)
 
 
@@ -492,6 +512,15 @@ def _insert_missing_reply_slice(
             continue
         for anchor in anchors:
             anchor[_DB_PERSISTED_MARKER] = True
+        if (
+            index < len(compressed) and (request := request_behind_summary(compressed[index]))
+            and (summary := split_user_originated_turn(compressed[index])[0])
+        ):
+            # Summary and request share the row that opens the transcript. A reply in front of it would lead with an
+            # assistant row, which strict providers reject (#144167): put the reply between the two instead.
+            stamp_data_use(summary, sorted(data_use_requirement([compressed[index]])))
+            compressed[index:index + 1] = [summary, request]
+            index += 1
         compressed[index:index] = anchors
         if cand_start > start and skip_reason:
             _log_skip_reason(skip_reason, session_id)

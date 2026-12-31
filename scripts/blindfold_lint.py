@@ -188,9 +188,11 @@ class Sites:
 
     def add(self, tree: ast.Module, rel: str, current: str | None = None) -> None:
         """Scan one file; ``rel`` is its pre-move path (the baseline key), ``current`` where it lives now."""
-        turn = (any(fnmatch(rel, pattern) for pattern in TURN_RUNTIME)
-                or any(fnmatch(path, pattern) for path in (rel, current or rel) for pattern in COMPACTION_PACKAGE))
+        turn = any(fnmatch(rel, pattern) for pattern in TURN_RUNTIME)
+        # Only a TURN_RUNTIME match proves the scan root still holds the turn runtime; the compaction
+        # package widens what reflection gates but must not satisfy the fail-closed check in ``result``.
         self._turn_files += turn
+        turn = turn or any(fnmatch(path, pattern) for path in (rel, current or rel) for pattern in COMPACTION_PACKAGE)
         nodes = list(ast.walk(tree))
         for rule, check in RULES.items():
             self._found[rule] += (f"{rel}:{line} {kind}" for line, kind in check(nodes, turn))

@@ -1604,7 +1604,7 @@ class SessionAuthority:
                 await apply_pending_reasoning(self, ref, live)
                 from gateway.session_mutation_policy import apply_pending_workspace
                 await apply_pending_workspace(self, ref, live)
-                await apply_deferred_pick(self, ref, live)
+                await apply_deferred_pick(self, ref, live, first)
             if first is not None and live.source.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import restore_local_session
                 restore_local_session(self, ref.session_id)

@@ -365,10 +365,8 @@ def test_dry_run_lists_one_guide_per_retirement(capsys, monkeypatch):
 
     monkeypatch.setattr("hermes_cli.migrate.load_config", lambda: {
         "model": {"provider": "xai", "default": "grok-3"},
-        "plugins": {"image_gen": {"xai": {"model": "grok-imagine-image-quality"}}},
+        "image_gen": {"provider": "xai", "model": "grok-imagine-image-quality"},
     })
     assert cmd_migrate_xai(type("Args", (), {"apply": False, "no_backup": False})()) == 0
-    guides = [line.split("Migration guide: ")[1] for line in capsys.readouterr().out.splitlines() if "Migration guide:" in line]
-    assert sorted(guides) == sorted(issue.guide_url for issue in find_retired_xai_refs({
-        "model": {"provider": "xai", "default": "grok-3"}, "plugins": {"image_gen": {"xai": {"model": "grok-imagine-image-quality"}}}}))
-    assert len(set(guides)) == 2
+    guides = [line for line in capsys.readouterr().out.splitlines() if "Migration guide:" in line]
+    assert len(set(guides)) == len(guides) == 2

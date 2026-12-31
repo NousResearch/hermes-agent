@@ -1023,3 +1023,19 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+
+@pytest.mark.parametrize("opening, title", [
+    ('```json\n{"a": 1}\n```\nwhy?', '{"a": 1}'),
+    ("~~~ c#\nvar x = 1;\n~~~", "var x = 1;"),
+    ("![](https://img.example/a_(1).png) ![b](b.png)\n\nwhy does this crash?", "why does this crash?"),
+    ("```notafence but prose", "```notafence but prose"),
+    ("![chart](a.png) explain this", "![chart](a.png) explain this"),
+    ("Fix `a**2` in [CI](https://ci.example)\n```js\ncode\n```", "Fix `a**2` in [CI](https://ci.example)"),
+    ("```\n```", "```"),
+])
+def test_instant_title_skips_fence_and_image_lines_and_changes_no_other(opening, title):
+    """The same cases as apps/desktop/src/lib/draft-title.test.ts: the draft label is the title stored on send."""
+    from agent.title_generator import derive_title
+
+    assert derive_title(opening) == title

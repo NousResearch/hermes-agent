@@ -42,6 +42,8 @@ interface ModelSelectProps {
   provider?: ModelOptionProvider
   /** Provider slug the id belongs to. Empty while none is picked. */
   providerSlug: string
+  /** Catalog ID established by a picker that disambiguates saved aliases. */
+  resolvedSlug?: string
   models: readonly string[]
   onValueChange: (model: string) => void
   /** Ask the providers for their models again (`useRefreshModels`); offered in the list when given. */
@@ -65,6 +67,7 @@ export function ModelSelect({
   onValueChange,
   provider,
   providerSlug,
+  resolvedSlug,
   value
 }: ModelSelectProps) {
   const { t } = useI18n()
@@ -100,7 +103,7 @@ export function ModelSelect({
     }
 
     if (!models.includes(slug)) {
-      addCustomModel(providerSlug, slug, provider)
+      addCustomModel(resolvedSlug ?? providerSlug, slug, provider)
     }
   }
 
@@ -111,6 +114,7 @@ export function ModelSelect({
         aria-label={ariaLabel}
         className={cn(CONTROL_TEXT, 'font-mono')}
         containerClassName={className}
+        data-custom-model-input=""
         onBlur={remember}
         onChange={event => onValueChange(event.target.value)}
         onKeyDown={event => {
@@ -119,6 +123,12 @@ export function ModelSelect({
             setTyping(false)
           } else if (event.key === 'Escape') {
             setTyping(false)
+          }
+        }}
+        onKeyPress={event => {
+          // The Enter that chose "Custom model…" finishes in this input; it must not submit a surrounding form.
+          if (event.key === 'Enter') {
+            event.preventDefault()
           }
         }}
         placeholder={m.customModelPlaceholder}

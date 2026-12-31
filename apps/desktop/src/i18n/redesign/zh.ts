@@ -300,6 +300,11 @@ export const zhRedesign: RedesignOverlay = {
       incompleteToken: '切换到远程前，请输入远程 URL 和对话 token。',
       incompleteTokenTest: '测试前，请输入远程 URL 和对话 token。'
     },
+    providers: {
+      openDefaultProfile: '打开默认智能体的账号',
+      removeInherited: (provider, command) =>
+        `${provider} 的登录保存在默认智能体中，请在那里断开连接。运行 \`${command}\` 可为本智能体单独登录。`
+    },
     profileScope: {
       editsProfile: profile => `此页面的更改将应用于智能体“${profile}”。`
     },

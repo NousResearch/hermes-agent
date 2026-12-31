@@ -349,6 +349,11 @@ export const frRedesign: RedesignOverlay = {
       webappHostTitle: 'Machine Hermes',
       envOverrideTitle: 'Cette connexion a été imposée par la façon dont Hermes a été lancé.'
     },
+    providers: {
+      openDefaultProfile: 'Ouvrir les comptes de l’agent par défaut',
+      removeInherited: (provider, command) =>
+        `${provider} est connecté via l’agent par défaut ; déconnectez-le là-bas. \`${command}\` donne à cet agent une connexion qui lui est propre.`
+    },
     profileScope: {
       editsProfile: profile => `Les modifications de cette page s’appliquent à l’agent « ${profile} ».`
     },

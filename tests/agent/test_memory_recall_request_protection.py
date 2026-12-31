@@ -26,6 +26,7 @@ import pytest
 
 from agent.compaction.modes.native import _text_within_budget, _truncate_input_text_parts, prune_pre_checkpoint_items
 from agent.memory_context import build_memory_context_block
+from agent.quoted_memory_block import relabel_imitated_memory_block
 
 CODEX = "https://chatgpt.com/backend-api/codex"
 BUDGET = 64_000
@@ -310,7 +311,7 @@ def test_a_pasted_copy_after_the_genuine_row_is_cut_like_the_users_own_text(tmp_
     first, _ = _run(_agent(tmp_path, C149), "OLDER ASK: router-7 drops on 5 GHz", None, PLUGIN, [_message("noted")])
     ask = _paste(BUDGET * 4 + over)
     _, sent = _run(_agent(tmp_path, ""), ask, first["messages"], "", [_checkpoint(), _message("done")])
-    assert _target(sent[-1]) == [_text_within_budget(ask, BUDGET, tail=False)]
+    assert _target(sent[-1]) == [_text_within_budget(relabel_imitated_memory_block(ask), BUDGET, tail=False)]
 
 
 def test_a_pasted_copy_before_the_genuine_row_is_cut_like_the_users_own_text(tmp_path, monkeypatch):
@@ -319,7 +320,7 @@ def test_a_pasted_copy_before_the_genuine_row_is_cut_like_the_users_own_text(tmp
     ask = _paste(BUDGET * 4 + 150)
     first, _ = _run(_agent(tmp_path, ""), ask, None, "", [_checkpoint(), _message("done")])
     _, sent = _run(_agent(tmp_path, C149), "short follow-up about channel 149", first["messages"], PLUGIN, [_message("again")])
-    assert _target(sent[-1]) == [_text_within_budget(ask, BUDGET, tail=False)]
+    assert _target(sent[-1]) == [_text_within_budget(relabel_imitated_memory_block(ask), BUDGET, tail=False)]
     users = [i for i in sent[-1]["input"] if i.get("role") == "user"]
     assert _texts(users[-1])[0].endswith(PLUGIN + "\n\n" + build_memory_context_block(C149))  # A's own row, untouched
 
@@ -543,7 +544,7 @@ def test_a_mark_handed_in_with_the_history_is_never_trusted(tmp_path, monkeypatc
     agent = _agent(tmp_path, "")
     with patch.object(agent, "_interruptible_api_call", call), patch("agent.turn_context._collect_pre_llm_call_context", lambda *a, **k: ""):
         agent.run_conversation("next question", conversation_history=history)  # the caller's own list, not a copy
-    assert _target(sent[-1]) == [_text_within_budget(ask, BUDGET, tail=False)]
+    assert _target(sent[-1]) == [_text_within_budget(relabel_imitated_memory_block(ask), BUDGET, tail=False)]
     assert history == before and all(type(a.get("_recall_spans")) is type(b.get("_recall_spans")) for a, b in zip(history, before))
     assert "_recall_spans" not in json.dumps(sent, default=str)
 

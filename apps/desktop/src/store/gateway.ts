@@ -177,8 +177,7 @@ export function emitLocalGatewayEvent(event: GatewayEvent): void {
 }
 
 /** A server→client request tagged with the registry source it arrived from (like `GatewayEvent.profile`). */
-export interface ScopedServerRequest extends ServerRequest {
-  connectionId?: string
+export interface ScopedServerRequest extends ServerRequest, Pick<HermesConnection, 'connectionId' | 'deviceTarget'> {
   profile: string
 }
 
@@ -189,7 +188,7 @@ export interface ScopedServerRequest extends ServerRequest {
  * returning `false` lets the channel answer -32601 immediately instead of
  * stalling the turn (it also fires the client's `onUnhandledRequest` sink).
  */
-function dispatchServerRequest(request: ServerRequest, profile: string, connectionId: null | string): boolean {
+function dispatchServerRequest(request: ServerRequest, profile: string, connectionId: null | string, dialed: GatewayDialTarget | null): boolean {
   if (!g.config?.onServerRequest) {
     return false
   }
@@ -197,6 +196,7 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
   g.config.onServerRequest({
     ...request,
     ...(connectionId ? { connectionId } : {}),
+    ...(dialed?.deviceTarget ? { deviceTarget: dialed.deviceTarget } : {}),
     profile: canonicalOwnerProfile(request) ?? profile
   })
 
@@ -205,7 +205,7 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
 
 /** Hand a primary-socket server request to the registry, tagged with that socket's own connection. */
 export const dispatchPrimaryServerRequest = (request: ServerRequest, profile: string): boolean =>
-  dispatchServerRequest(request, profile, primaryConnectionId())
+  dispatchServerRequest(request, profile, primaryConnectionId(), g.primaryDialTarget)
 
 /** Registry source currently served by the window primary socket, when known. */
 function primaryConnectionId(): null | string {
@@ -661,9 +661,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 }
 
 /** A new sign-in took: dial again every agent of that machine that was parked for the old one. */
-function redialSignedIn(connectionId: null | string): void {
+export function redialSignedIn(connectionId: null | string): void {
   for (const entry of g.secondaries.values()) {
-    if (entry.connectionId === connectionId && g.reauthFailures.has(entry.scope)) {
+    if (entry.connectionId === connectionId && (g.reauthFailures.has(entry.scope) || entry.gateway.signedOut)) {
       rearmSecondary(entry)
       void reconnectSecondary(entry, true)
     }
@@ -864,7 +864,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     g.config?.onEvent(scopedEvent)
     releaseTerminalTurnLease(entry.scope, event)
   })
-  entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId)) ?? (() => {})
+  entry.offRequest = gateway.onRequest?.(request => dispatchServerRequest(request, profile, connectionId, entry.connection)) ?? (() => {})
   entry.offState = gateway.onState(state => {
     reportGatewayState(scope, state)
     setConnectionAnswering(connectionId, state === 'open')

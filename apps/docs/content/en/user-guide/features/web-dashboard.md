@@ -945,7 +945,9 @@ Returns token usage, cost, and session analytics. Query parameter: `days` (defau
 
 ### GET /api/cron/jobs
 
-Returns all configured cron jobs with their state, schedule, and run history.
+Returns all configured cron jobs with their state, schedule, and run history. A job id held by two profiles is listed once; with `include_errors=true` the answer is `{"jobs": [...], "errors": [...]}`, lists it once per profile and names the profiles that could not be read.
+
+The calls below that change one job take `profile`, which is a hint: a job found only in another profile is still changed there. Add `exact_profile=true` to get a 404 instead.
 
 ### POST /api/cron/jobs
 

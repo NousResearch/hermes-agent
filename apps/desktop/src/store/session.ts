@@ -31,6 +31,7 @@ import {
   composerScopeForConnection,
   composerScopeForOwner,
   composerStorageScope,
+  persistComposerSelection,
   savedComposerSelection,
   settleLegacyLocalPick
 } from './composer-scope'
@@ -1763,6 +1764,22 @@ export const restoreComposerModelSelection = (): void => {
   showSavedComposerSelection()
 }
 
+/** Save a selection for the agent `scope` names. The composer's own state follows only if that is its agent. */
+export const saveComposerSelection = (selection: ComposerModelSelection, scope: null | string): void => {
+  if (scope !== null && !isComposerScope(scope)) {
+    persistComposerSelection(scope, selection)
+
+    return
+  }
+
+  setCurrentModel(selection.model)
+  setCurrentProvider(selection.provider)
+  setCurrentModelSource(selection.source)
+}
+
+const isComposerScope = (scope: string): boolean =>
+  composerSelectionScope !== null && composerStorageScope(scope) === composerStorageScope(composerSelectionScope)
+
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
  *  guess which earlier pick to restore. In the storage of the owner `scope` that saved it, which the answer
  *  can outlive, and only while that exact route is still its saved pick. */
@@ -1773,10 +1790,10 @@ export const releaseComposerModelSelection = (route: { model: string; provider: 
     return
   }
 
-  if (composerSelectionScope !== null && composerStorageScope(scope) === composerStorageScope(composerSelectionScope)) {
+  if (isComposerScope(scope)) {
     setCurrentModelSource('default')
   } else {
-    persistString(`${COMPOSER_MODEL_SOURCE_KEY}${composerStorageScope(scope)}`, 'default')
+    persistComposerSelection(scope, { ...saved, source: 'default' })
   }
 }
 
@@ -1806,8 +1823,13 @@ let composerSelectionGeneration = 0
 
 export const getComposerSelectionGeneration = (): number => composerSelectionGeneration
 
-export const markComposerSelectionManual = (): void => {
+/** The user changed something in the composer: a default still loading must not land over it. */
+export const noteComposerEdit = (): void => {
   composerSelectionGeneration += 1
+}
+
+export const markComposerSelectionManual = (): void => {
+  noteComposerEdit()
   setCurrentModelSource('manual')
 }
 

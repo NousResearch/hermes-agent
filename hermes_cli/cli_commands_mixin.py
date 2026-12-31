@@ -30,7 +30,7 @@ from hermes_constants import display_hermes_home
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.i18n import t
 from agent.message_metadata import message_identity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from hermes_cli.cli_agent_setup_mixin import _gateway_open, _retire_agent
 from hermes_cli.cli_commands_session_tools import (
     CLICommandsSessionToolsMixin, _TTYBuf, _accent, _accent_line, _command_arg, _cp, _dim,
@@ -106,13 +106,14 @@ _REASONING_TOGGLES = {
     **dict.fromkeys(("clamp", "collapse", "short"), ("reasoning_full", False, "headline_clamped", None)),
 }
 
-# /bg AIAgent provider-routing kwargs -> HermesCLI attribute carrying the value.
+# /bg AIAgent provider-routing and memory kwargs -> HermesCLI attribute carrying the value.
 _BG_PROVIDER_KWARGS = {
     "providers_allowed": "_providers_only", "providers_ignored": "_providers_ignore",
     "providers_order": "_providers_order", "provider_sort": "_provider_sort",
     "provider_require_parameters": "_provider_require_params",
     "provider_data_collection": "_provider_data_collection",
-    "openrouter_min_coding_score": "_openrouter_min_coding_score", "fallback_model": "_fallback_model"}
+    "openrouter_min_coding_score": "_openrouter_min_coding_score", "fallback_model": "_fallback_model",
+    "skip_memory": "ignore_rules", "skip_memory_prompt": "ignore_rules"}
 
 # /worktree subcommand -> CLICommandsMixin method name (all need a repo root).
 _WORKTREE_SUBCOMMANDS = {
@@ -628,11 +629,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if not ok or not parts:
             return print(f"  {_t('import.usage')}")
         try:
-            profile_dir = import_profile(" ".join(parts), name=name)  # paths may contain spaces
+            left_out: list[str] = []
+            profile_dir = import_profile(" ".join(parts), name=name, left_out=left_out)  # paths may contain spaces
         except (ValueError, FileExistsError, FileNotFoundError) as e:
             return print(f"  {_t('shared.error', error=e)}")
         imported = profile_dir.name
         print(f"  {_t('import.imported', name=imported, path=profile_dir)}")
+        if left_out:
+            print(f"  {_t('import.left_out', settings=', '.join(left_out))}")
         with suppress(Exception):
             if not check_alias_collision(imported):
                 wrapper_path = create_wrapper_script(imported)
@@ -714,7 +718,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # -c`/`--resume`. The startup resume paths already call this; without it, the terminal/code-exec
         # tools and relative-path resolution keep operating in the wrong repo. Idempotent and a no-op when
         # the session recorded no cwd. See #38562.
-        self._restore_session_cwd(session_meta)
+        self._restore_session_cwd(session_meta, mid_chat=True)
         self._restore_session_yolo(session_meta)
         self._restore_session_model(session_meta)
 

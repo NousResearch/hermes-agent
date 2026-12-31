@@ -510,5 +510,12 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
     }
   }, [cancel])
 
-  return { page, revealRow, returnToLatest, revealOlder, revealNewer }
+  return {
+    page,
+    liveScopeKey: storedId && !page ? scopeKey : undefined,
+    revealRow,
+    returnToLatest,
+    revealOlder,
+    revealNewer
+  }
 }

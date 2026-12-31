@@ -735,6 +735,7 @@ export const frOverrides = {
       'view.findInPage': 'Rechercher dans la page',
       'view.findNext': 'Rechercher la correspondance suivante',
       'view.findPrevious': 'Rechercher la correspondance précédente',
+      'view.editPreview': 'Modifier le fichier affiché en aperçu',
       'view.tabSlot.1': "Basculer vers l'onglet 1",
       'view.tabSlot.2': "Basculer vers l'onglet 2",
       'view.tabSlot.3': "Basculer vers l'onglet 3",
@@ -3636,6 +3637,7 @@ export const frOverrides = {
     importProfile: 'Importer un profil…',
     exportProfile: 'Exporter le profil…',
     imported: 'Profil importé',
+    importLeftOut: 'Non copié depuis le config.yaml partagé (à définir vous-même si besoin)',
     exported: 'Profil exporté',
     failedImport: "Échec de l'importation du profil",
     failedExport: "Échec de l'exportation du profil",
@@ -5127,7 +5129,14 @@ export const frOverrides = {
       off: 'Désactivé',
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
-      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
+      managedDescription: 'Défini par votre administrateur ou par le gestionnaire de paquets qui a installé Hermes : impossible de le modifier ici.',
+      notSaved: "Le nouveau mode n'a pas pu être enregistré dans les réglages de cet agent.",
+      yoloDescription:
+        "YOLO est activé pour cette discussion : elle s'exécute sans demande d'approbation. Tapez /yolo dans la discussion pour le désactiver. Le mode ci-dessous concerne les autres discussions de cet agent.",
+      unchangedTitle: "Mode d'approbation inchangé",
+      unchangedMessage: mode => `Le mode d'approbation reste ${mode} ; la modification demandée n'a pas été appliquée.`,
+      updateFailed: mode => `Le mode d'approbation reste ${mode}`
     },
     statusbar: {
       unknown: 'inconnu',
@@ -5345,6 +5354,9 @@ export const frOverrides = {
     diskChangedTitle: 'Fichier modifié sur le disque',
     diskChangedBody:
       "Ce fichier a changé depuis que vous l'avez ouvert. L'écraser avec votre version, ou abandonner vos modifications et recharger ?",
+    diskChangedKeepBoth:
+      'Hermes ou un autre programme a modifié ce fichier pendant que vous le modifiiez. Les changements sont à des endroits différents : vous pouvez garder les deux.',
+    keepBoth: 'Garder les deux',
     overwrite: 'Écraser',
     discardReload: 'Abandonner et recharger',
     console: {
@@ -6020,6 +6032,7 @@ export const frOverrides = {
         },
         image_generate: {
           done: 'Image générée',
+          failed: "Impossible de générer l'image",
           pending: "Génération de l'image en cours",
           pendingAction: 'Génération en cours'
         },

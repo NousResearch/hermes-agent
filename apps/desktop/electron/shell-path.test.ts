@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { beforeEach, test } from 'vitest'
+import { beforeEach, test, vi } from 'vitest'
 
 import {
   applyLoginShellPath,
@@ -14,6 +14,7 @@ import {
   mergeLoginShellPath,
   resetLoginShellPathForTests
 } from './shell-path'
+import { isPidAlive, posixProcessState } from './update-marker'
 
 const START = '__HERMES_LOGIN_PATH_START__'
 const END = '__HERMES_LOGIN_PATH_END__'
@@ -190,23 +191,60 @@ test('ensureLoginShellPath never rejects', async () => {
   assert.equal(result.applied, false)
 })
 
-// Real shell, real profile: a probe that times out takes everything its profile started down with it, and
-// runs outside the app's session (where an interactive shell would otherwise seize the launching terminal).
-test.skipIf(process.platform === 'win32')('a timed-out probe leaves nothing from its profile running', async () => {
+// A real shell running `profile`, as a script of its own so the machine's /etc/profile has no say. The limits are
+// far above what a loaded runner needs to start it.
+async function probeWithProfile(profile: string, timeoutMs: number) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-login-probe-'))
   const pidFile = path.join(home, 'probe.pids')
+  const shell = path.join(home, 'shell')
   // `$$` is the shell, `$!` what its profile left running; `ps -o sid=` shows whose session the shell is in.
-  fs.writeFileSync(path.join(home, '.profile'), `sleep 60 & echo "$$ $! $(ps -o sid= -p $$)" > "${pidFile}"; wait\n`)
+  fs.writeFileSync(shell, `#!/bin/sh\nsleep 60 & echo "$$ $! $(ps -o sid= -p $$)" > "${pidFile}"; ${profile}\n`, {
+    mode: 0o755
+  })
 
   try {
-    const result = await applyLoginShellPath({ env: { HOME: home, PATH: process.env.PATH, SHELL: '/bin/sh' }, platform: 'linux', timeoutMs: 300 })
-    const [shellPid, childPid, sid] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number)
+    const env = { HOME: home, PATH: '/usr/bin:/bin', SHELL: shell }
+    const result = await applyLoginShellPath({ env, platform: 'linux', timeoutMs })
+    const [shellPid, jobPid, sid] = fs.readFileSync(pidFile, 'utf8').trim().split(/\s+/).map(Number)
 
-    assert.equal(result.applied, false)
-    assert.equal(sid, shellPid, 'the probe shell leads its own session')
-    await new Promise(resolve => setTimeout(resolve, 200))
-    assert.throws(() => process.kill(childPid, 0), /ESRCH/, 'the profile\'s background job outlived the probe')
+    return { jobPid, result, shellPid, sid }
   } finally {
     fs.rmSync(home, { force: true, recursive: true })
   }
-})
+}
+
+// A killed job its new parent has not collected yet still answers signal 0.
+const isRunning = pid => isPidAlive(pid) && !String(posixProcessState(pid)).startsWith('Z')
+
+test.skipIf(process.platform === 'win32')(
+  'a hung or flooding profile is stopped with everything it started, in a session of its own',
+  async () => {
+    const hung = await probeWithProfile('wait', 3000)
+
+    assert.equal(hung.result.applied, false)
+    assert.equal(hung.sid, hung.shellPid, 'the probe shell leads its own session')
+    await vi.waitFor(() => assert.equal(isRunning(hung.jobPid), false), { timeout: 5000 })
+
+    // Endless output: only the ceiling can end this one before the test itself times out.
+    const flooding = await probeWithProfile(`echo '${START}/from/profile${END}'; yes`, 600_000)
+
+    assert.equal(flooding.result.path, '/from/profile:/usr/bin:/bin')
+    await vi.waitFor(() => assert.equal(isRunning(flooding.jobPid), false), { timeout: 5000 })
+  },
+  40_000
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a program a finished profile left running is not stopped',
+  async () => {
+    const { jobPid, result } = await probeWithProfile(`echo '${START}/from/profile${END}'; exit 0`, 3000)
+
+    try {
+      assert.equal(result.applied, true)
+      assert.equal(isRunning(jobPid), true)
+    } finally {
+      process.kill(jobPid, 'SIGKILL')
+    }
+  },
+  40_000
+)

@@ -28,6 +28,7 @@ const PATH_START = '__HERMES_LOGIN_PATH_START__'
 const PATH_END = '__HERMES_LOGIN_PATH_END__'
 const PROBE_COMMAND = "printf '%s' \"" + PATH_START + '${PATH}' + PATH_END + '"'
 const ATTEMPT_TIMEOUT_MS = 5000
+const MAX_OUTPUT_CHARS = 1024 * 1024 // execFile's default ceiling
 
 function loginShellExecutable(env: any = process.env, platform = process.platform) {
   const shell = typeof env?.SHELL === 'string' ? env.SHELL.trim() : ''
@@ -71,37 +72,46 @@ function mergeLoginShellPath(loginPath, currentPath, { delimiter = ':' }: any = 
 // interactive shell (`-i`) in the app's session takes the launching terminal's
 // foreground group, and a probe killed on timeout never hands it back: Ctrl+C
 // in that terminal stops reaching the app. Its own group also lets the timeout
-// kill whatever the profile started, so a hung rc command does not outlive every
-// launch. execFile drops `detached` (it forwards a fixed option set), so this is
-// the same (error, stdout) callback contract built on spawn.
+// stop whatever a hung profile started. execFile drops `detached` (it forwards a
+// fixed option set), so this is the same contract on spawn, output ceiling
+// included, except that the caller's own `data` listener holds the output.
 function execProbe(file, args, { encoding, env, timeout }: any, callback) {
   const child = spawn(file, args, { detached: true, env, stdio: 'pipe', windowsHide: true })
-  let stdout = ''
-  let done = false
+  let received = 0
 
-  const settle = error => {
-    if (!done) {
-      done = true
-      clearTimeout(timer)
-      callback(error, stdout)
+  const stop = () => {
+    // Once the shell has exited, what is left is a background program its profile
+    // meant to keep (an agent, a daemon) that merely holds the pipe: leave it be.
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      try {
+        process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        // Already gone; the close event settles.
+      }
     }
+
+    child.stdout.destroy()
+    child.stderr.destroy()
   }
 
-  const timer = setTimeout(() => {
-    try {
-      process.kill(-child.pid, 'SIGKILL')
-    } catch {
-      // Already gone; the close event settles.
-    }
-  }, timeout)
+  const timer = setTimeout(stop, timeout)
+
+  const settle = error => {
+    clearTimeout(timer)
+    callback(error)
+  }
 
   child.stdout.setEncoding(encoding)
   child.stdout.on('data', chunk => {
-    stdout += chunk
+    received += chunk.length
+
+    if (received > MAX_OUTPUT_CHARS) {
+      stop()
+    }
   })
   child.stderr.resume()
   child.on('error', settle)
-  child.on('close', code => settle(code ? new Error(`login shell probe exited ${code}`) : null))
+  child.on('close', () => settle(null))
 
   return child
 }
@@ -132,7 +142,7 @@ function runProbe(shell, flags, execFileFn, timeoutMs, env): Promise<string | nu
         (_error, stdout) => {
           // A profile script may exit nonzero after the sentinel already
           // printed — trust the sentinel, not the exit code.
-          finish(extractSentinelPath(stdout))
+          finish(extractSentinelPath(stdout ?? capturedStdout))
         }
       )
 

@@ -41,10 +41,11 @@ function restorePlace(scroller: HTMLElement, place: Place): void {
   }
 
   const rows = new Map(rowsOf(scroller).map(row => [row.dataset.inboxKey, row]))
-  // Under Unread the opened result has left the list by now: go on from the one after it, else before it.
+  // Under Unread the opened result has left the list by now: go on from the one after it, else before it, else
+  // the first (its routine's next one, until now folded below it).
   const at = place.keys.indexOf(place.focused)
   const nearest = [...place.keys.slice(at), ...place.keys.slice(0, at).reverse()].find(key => rows.has(key))
-  const focused = rows.get(nearest)
+  const focused = rows.get(nearest) ?? rows.values().next().value
 
   if (focused) {
     focused.querySelector('button')?.focus({ preventScroll: true })

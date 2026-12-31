@@ -327,3 +327,27 @@ it('folds only what Unread keeps, says so once, and never opens empty', async ()
   await act(() => refreshInbox())
   expect(fold('mixed').textContent).toBe('mixed: 4 earlier results · 3 unread')
 })
+
+it("keeps the keyboard in the list when the opened card gives way to its routine's next unread result", async () => {
+  // jsdom has no layout, so it has no scrollIntoView either.
+  Element.prototype.scrollIntoView ??= () => {}
+  const page = layOutRows()
+
+  try {
+    const items = [result('next', 9, { unread: true }), result('next', 8, { unread: true })]
+    serve(items)
+    $inboxUnreadOnly.set(true)
+    const view = await renderInbox()
+    const card = screen.getByRole('button', { name: /next at 9/ })
+    card.focus()
+    fireEvent.keyDown(card, { key: 'Enter' })
+    view.unmount()
+    serve([{ ...items[0], unread: false }, items[1]])
+    await act(() => refreshInbox())
+    await renderInbox()
+
+    expect(screen.getByRole('button', { name: /next at 8/ }).matches(':focus')).toBe(true)
+  } finally {
+    page.restore()
+  }
+})

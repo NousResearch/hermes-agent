@@ -7,7 +7,10 @@ import { $sessions } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { sessionRefScope } from './session-ref-scope'
+import { openReferencedSession, sessionRefScope } from './session-ref-scope'
+
+const openSession = vi.hoisted(() => vi.fn())
+vi.mock('./open-session', () => ({ openSession }))
 
 const api = vi.fn()
 
@@ -132,6 +135,66 @@ describe('sessionRefScope', () => {
     // One agent of a machine gives no answer.
     machinesHolding(['gw-a'], ['gw-b/work'])
     expect(await target(null)).toBeNull()
+  })
+
+  it.each([
+    "The remote Hermes profile 'work' does not exist. Select an existing remote profile.",
+    'Error invoking remote method \'hermes:api\': Error: Profile "work" no longer exists.',
+    "Profile 'work' does not exist: no directory at profiles/work"
+  ])('takes a dial the app refuses for a missing agent as "not there": %s', async refusal => {
+    const answer = (error: string) =>
+      api.mockImplementation(async ({ connectionId }: { connectionId: string }) => {
+        if (connectionId !== 'gw-b') {
+          throw new Error(error)
+        }
+
+        return makeSessionInfo({ id: 'target' })
+      })
+
+    answer(refusal)
+    expect(await target(null, 'work')).toEqual(on('gw-b', 'work'))
+
+    // The same words about another agent say nothing about this one.
+    answer(refusal.replaceAll('work', 'other'))
+    expect(await target(null, 'work')).toBeNull()
+  })
+
+  it('counts what the app remembers only when a connected machine confirms it', async () => {
+    const tab = (ownerRoute: object) =>
+      $sessionTiles.set([{ dir: 'center', ownerRoute, storedSessionId: 'target', workspaceMode: 'sessions' }] as never)
+
+    machinesHolding(['gw-b/work'])
+    tab(on('removed'))
+    expect(await target(null)).toEqual(on('gw-b', 'work'))
+
+    // An alias in an open tab and the real name are one agent, and the tab stays the one that is fronted.
+    const alias = { connectionId: 'gw-b', profile: 'ssh-alias', targetProfile: 'work' }
+    tab(alias)
+    expect(await target(null)).toEqual(alias)
+
+    // Deleted on the source machine: its old entry does not open there.
+    $sessionTiles.set([])
+    $sessions.set([listed('gw-a')])
+    expect(await target(on('gw-a'))).toEqual(on('gw-b', 'work'))
+  })
+
+  it('never lets a slow earlier link take the focus from a later one', async () => {
+    let answerSlow!: () => void
+    const slow = new Promise<void>(resolve => (answerSlow = resolve))
+    api.mockImplementation(async ({ path }: { path: string }) => {
+      if (path.includes('/first')) {
+        await slow
+      }
+
+      return makeSessionInfo({ id: 'target' })
+    })
+
+    const first = openReferencedSession('first', on('gw-a'))
+    await openReferencedSession('second', on('gw-a'))
+    answerSlow()
+    await first
+
+    expect(openSession.mock.calls.map(call => call[0])).toEqual(['second'])
   })
 
   it('takes a machine without the named agent as one that does not have the chat', async () => {

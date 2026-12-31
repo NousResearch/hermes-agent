@@ -4,10 +4,9 @@ import { getSession } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { mapPool } from '@/lib/pool'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { notify } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
-import { ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import { currentUserSessionOpen } from '@/store/session-open-intent'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
@@ -18,24 +17,18 @@ import { openSession, type OpenSessionWorkspaceScope } from './open-session'
 const ANSWER_TIMEOUT_MS = 8_000
 const ASKS_AT_ONCE = 4
 
-/** The route the app already remembers for this chat on that machine and agent. */
-function rememberedRoute(sessionId: string, connectionId: string, agent: string): SessionOwnerRoute | undefined {
-  const primary = $primaryGatewayRoute.get().connectionId
-  const owner = knownOwnerForSession(sessionId)
+const sameAgent = (a: string | undefined, b: string) =>
+  normalizeProfileKey(a).toLowerCase() === normalizeProfileKey(b).toLowerCase()
 
-  // A row without a machine is the primary's.
-  const routes: SessionOwnerRoute[] = [
-    ...(isSessionOwnerRoute(owner) ? [owner] : []),
-    ...ownerLookupSessionRows()
-      .filter(row => sessionMatchesStoredId(row, sessionId))
-      .map(row => ({ connectionId: row.connection_id?.trim() || primary || '', profile: row.profile?.trim() || 'default' }))
-  ]
+/** The app's own spelling of a confirmed owner: an open tab can name the agent by its connection's alias. */
+function appRoute(sessionId: string, route: SessionOwnerRoute): SessionOwnerRoute {
+  const known = knownOwnerForSession(sessionId)
 
-  return routes.find(
-    route =>
-      route.connectionId === connectionId &&
-      normalizeProfileKey(route.targetProfile || route.profile) === normalizeProfileKey(agent)
-  )
+  return isSessionOwnerRoute(known) &&
+    known.connectionId === route.connectionId &&
+    sameAgent(known.targetProfile || known.profile, route.profile)
+    ? known
+    : route
 }
 
 /** The answer, or undefined when there is none in time. */
@@ -46,17 +39,23 @@ function inTime<T>(answer: Promise<T>): Promise<T | undefined> {
   ])
 }
 
+const NO_CHAT = /\b404\b.*(session not found|profile '[^']*' does not exist)|\b503\b.*session store is not initialized/is
+
+// The app itself refuses a dial to a missing agent, without a status.
+const NO_AGENT =
+  /^(?:Error invoking remote method '[^']*': )?(?:Error: )?(?:The remote Hermes )?Profile ['"]([^'"]+)['"] (?:does not exist|no longer exists)\b/i
+
 /** Whether that agent has the chat; undefined without an answer. A machine without the agent has not, and
  *  neither has an agent that never had a chat. */
 function hasChat(sessionId: string, route: SessionOwnerRoute): Promise<boolean | undefined> {
   return getSession(sessionId, route).then(
     () => true,
-    (error: unknown) =>
-      /\b404\b.*(session not found|profile '[^']*' does not exist)|\b503\b.*session store is not initialized/is.test(
-        String(error)
-      )
-        ? false
-        : undefined
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      const missing = NO_AGENT.exec(message)?.[1]
+
+      return NO_CHAT.test(message) || (missing && sameAgent(missing, route.profile)) ? false : undefined
+    }
   )
 }
 
@@ -67,11 +66,11 @@ async function holdersOn(
   sessionId: string,
   profile?: string
 ): Promise<SessionOwnerRoute[] | undefined> {
-  const agents = profile ? [profile] : (await getProfiles({ connectionId })).profiles.map(agent => agent.name)
-  const routes = agents.map(agent => ({ connectionId, profile: agent }))
+  const names = profile ? [profile] : (await getProfiles({ connectionId })).profiles.map(agent => agent.name)
+  const routes = [...new Set(names.map(normalizeProfileKey))].map(agent => ({ connectionId, profile: agent }))
   const answers = await mapPool(routes, ASKS_AT_ONCE, route => hasChat(sessionId, route))
 
-  return agents.length && !answers.includes(undefined) ? routes.filter((_, index) => answers[index]) : undefined
+  return routes.length && !answers.includes(undefined) ? routes.filter((_, index) => answers[index]) : undefined
 }
 
 /**
@@ -92,14 +91,14 @@ export async function sessionRefScope(
     return undefined
   }
 
-  const open = (ownerRoute: SessionOwnerRoute): OpenSessionWorkspaceScope => ({ ownerRoute, workspaceMode: 'sessions' })
+  const open = (ownerRoute: SessionOwnerRoute): OpenSessionWorkspaceScope => ({
+    ownerRoute: appRoute(sessionId, ownerRoute),
+    workspaceMode: 'sessions'
+  })
 
   if (source) {
-    const agent = profile || source.profile
-
-    const here = rememberedRoute(sessionId, source.connectionId, agent)
-    const route = here ?? { connectionId: source.connectionId, profile: agent }
-    const answer = here ? true : await inTime(hasChat(sessionId, route))
+    const route = { connectionId: source.connectionId, profile: profile || source.profile }
+    const answer = await inTime(hasChat(sessionId, route))
 
     if (answer !== false) {
       return answer ? open(route) : null
@@ -112,13 +111,22 @@ export async function sessionRefScope(
   return owners.length === 1 && !found.includes(undefined) ? open(owners[0]) : null
 }
 
-/** Opens the chat a link names as a tab, or says that it could not. */
+let latestClick = 0
+
+/** Opens the chat a link names as a tab, or says that it could not. Nothing happens when the user opened
+ *  another chat or clicked another link while the machines were asked. */
 export async function openReferencedSession(
   sessionId: string,
   source: null | TranscriptOwner | undefined,
   profile?: string
 ): Promise<void> {
+  const click = ++latestClick
+  const opened = currentUserSessionOpen()
   const scope = await sessionRefScope(sessionId, source, profile)
+
+  if (click !== latestClick || opened !== currentUserSessionOpen()) {
+    return
+  }
 
   if (scope === null) {
     notify({ kind: 'error', message: translateNow('desktop.sessionOpenFailed') })

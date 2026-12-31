@@ -2159,11 +2159,18 @@ Each time the event fires, Hermes spawns a subprocess for every matching hook (m
   "tool_name":       "terminal",
   "tool_input":      {"command": "rm -rf /"},
   "session_id":      "sess_abc123",
-  "cwd":             "/home/user/project",
+  "cwd":             "/home/user",
   "profile":         "default",
-  "extra":           {"task_id": "...", "tool_call_id": "..."}
+  "extra":           {"task_id": "...", "tool_call_id": "...", "terminal_cwd": "/home/user/project"}
 }
 ```
+
+`cwd` is the folder the hook itself runs in: the one the Hermes process was started from, the same for
+every chat of a gateway. `extra.terminal_cwd` is the session's folder: where its terminal last `cd`'d, else the
+configured workspace, and `null` while neither is known. Use it to find the project (`git -C`), and read a
+`terminal` call's own `workdir` from `tool_input`. With a container, SSH or remote-device terminal it is a
+path on that machine. Hermes never starts a hook there, because the folder may be a repo whose files you
+have not approved.
 
 `profile` names the Hermes agent that fired the hook (`"default"` outside named agents), so one
 script can serve every agent behind a multiplexed gateway; the subprocess also runs with that
@@ -2515,7 +2522,7 @@ Secrets: prefer `secret_env` (the name of an environment variable, typically set
 
 ### Wire format
 
-Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin, plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
+Each firing POSTs a JSON body with the same top-level shape as shell hooks' stdin (without `extra.terminal_cwd`), plus delivery metadata. `profile` names the Hermes agent that emitted the event (`"default"` outside named agents), so receivers behind a multiplexed gateway can tell agents apart:
 
 ```json
 {

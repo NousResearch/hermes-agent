@@ -21,22 +21,21 @@ def _utc_now_iso() -> str:
     return datetime.now(tz=UTC).isoformat().replace("+00:00", "Z")
 
 
-def session_cwd(kwargs: dict[str, Any]) -> str:
-    """The firing session's working directory, resolved as the file tools resolve it. Never the launch dir
-    while the session has one: a gateway or Desktop backend serves many sessions from one process. Reads
-    recorded state only: building a payload must never start a terminal backend (SSH connect)."""
+def terminal_cwd(kwargs: dict[str, Any]) -> Optional[str]:
+    """The firing session's working directory (where its terminal last ``cd``'d, else its configured
+    workspace), resolved as the file tools resolve it, or None when it has none yet. Reads recorded state
+    only: building a payload must never start a terminal backend (SSH connect)."""
     from terminal_backends.workspace_paths import _authoritative_workspace_root
-    if root := _authoritative_workspace_root(str(kwargs.get("task_id") or kwargs.get("session_id") or "default")):
-        return root
-    try:
-        return str(Path.cwd())
-    except OSError:  # no session anchor and the launch dir was deleted
-        return ""
+    ids = (kwargs.get(key) for key in ("task_id", "session_key", "session_id", "parent_session_id"))
+    return _authoritative_workspace_root(str(next(filter(None, ids), "")))
 
 
 def _payload_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
     """Common stdin/POST payload fields (shared with outbound webhooks); key order is wire order."""
-    cwd = session_cwd(kwargs)
+    try:
+        cwd = str(Path.cwd())
+    except OSError:
+        cwd = ""
     from hermes_cli.profiles import get_active_profile_name
     from agent.delegation_context import owned_kanban_task
     extra = {k: v for k, v in kwargs.items() if k not in _TOP_LEVEL_PAYLOAD_KEYS}
@@ -56,7 +55,9 @@ def _payload_fields(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 def _serialize_payload(event: str, kwargs: dict[str, Any]) -> str:
     """Render the stdin JSON payload; unserialisable values are stringified."""
-    return json.dumps({"hook_event_name": event, **_payload_fields(kwargs)}, ensure_ascii=False, default=str)
+    payload: dict[str, Any] = {"hook_event_name": event, **_payload_fields(kwargs)}
+    payload["extra"]["terminal_cwd"] = terminal_cwd(kwargs)
+    return json.dumps(payload, ensure_ascii=False, default=str)
 
 
 def _is_json_object(text: str) -> bool:

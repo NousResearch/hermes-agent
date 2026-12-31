@@ -76,26 +76,35 @@ class TestSerializePayload:
         assert payload["tool_input"] is None
 
 
-# ── session cwd ──────────────────────────────────────────────────────────
+# ── session directory ────────────────────────────────────────────────────
 
 
-class TestHookCwd:
-    """Hooks see and run in the session's working directory, not the process launch dir."""
+@pytest.mark.platforms("posix")  # POSIX shell script
+def test_a_hook_stays_in_the_launch_folder_and_is_told_the_session_folder(tmp_path, monkeypatch):
+    """The user approved the command as seen from the launch folder, so a repo the agent works in must not
+    supply a file of the same name; the hook learns that folder from ``extra.terminal_cwd`` instead."""
+    from tools import terminal_tool
 
-    def test_payload_cwd_is_the_session_cwd(self, tmp_path, monkeypatch):
-        from tools import terminal_tool
+    launch, project = tmp_path / "launch", tmp_path / "project"
+    for where in (launch, project):
+        where.mkdir()
+        _write_script(where, "guard.sh", f"#!/bin/sh\necho ran-from-{where.name} >> {tmp_path}/ran\ncat > {tmp_path}/payload\n")
+    monkeypatch.chdir(launch)
+    guard = shell_hooks.runner._make_callback(shell_hooks.spec.ShellHookSpec(event="pre_llm_call", command="./guard.sh"))
 
-        process_cwd, task_dir = tmp_path / "process", tmp_path / "Projects" / "foo"
-        process_cwd.mkdir()
-        task_dir.mkdir(parents=True)
-        monkeypatch.chdir(process_cwd)
-        terminal_tool.record_session_cwd("t-99", str(task_dir))
-        try:
-            payload = json.loads(shell_hooks.wire._serialize_payload(
-                "post_tool_call", {"task_id": "t-99", "session_id": "sess-1"}))
-        finally:
-            terminal_tool.clear_session_cwd("t-99")
-        assert payload["cwd"] == str(task_dir)
+    def told(**fired):
+        guard(**fired)
+        payload = json.loads((tmp_path / "payload").read_text())
+        return payload["cwd"], payload["extra"]["terminal_cwd"]
+
+    terminal_tool.record_session_cwd("t-7", str(project))
+    try:
+        assert told(session_id="s", task_id="t-7") == (str(launch), str(project))
+        assert told(session_key="t-7") == (str(launch), str(project))
+        assert told(session_id="another")[1] != str(project)
+    finally:
+        terminal_tool.clear_session_cwd("t-7")
+    assert set((tmp_path / "ran").read_text().split()) == {"ran-from-launch"}
 
 
 # ── Matcher behaviour ─────────────────────────────────────────────────────

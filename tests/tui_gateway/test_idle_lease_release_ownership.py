@@ -105,9 +105,9 @@ def test_idle_released_record_never_rewinds_the_new_owners_transcript(resident, 
         # the cut: schedule the reaper tick and the competing claim in exactly that window.
         expand = server._expand_skill_invocation_for_replay
 
-        def expand_after_tick(text, key):
+        def expand_after_tick(*args):
             other_surface_takes_the_chat()
-            return expand(text, key)
+            return expand(*args)
 
         monkeypatch.setattr(server, "_expand_skill_invocation_for_replay", expand_after_tick)
         request = {"method": "prompt.submit", "params": {

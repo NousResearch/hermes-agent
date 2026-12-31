@@ -118,6 +118,17 @@ def _session_profile_runtime_scope(session: dict, *, hydrate_secrets: bool = Tru
         _release_profile_runtime_scope_tokens(scopes)
 
 
+def _skill_snippet_scope(session: dict | None, profile: str | None = None):
+    """The session's (sessionless: the named profile's) runtime scope, for building a skill message: its
+    inline-shell snippets run in a child env made from the bound secrets, and a passthrough variable cannot
+    be resolved without them. Binds nothing while ``skills.inline_shell`` is off, so loading a skill that
+    runs no snippet never waits for a secret manager."""
+    from agent.skill_preprocessing import load_skills_config
+    if not load_skills_config().get("inline_shell", False):
+        return contextlib.nullcontext()
+    return _session_profile_runtime_scope(session or {"profile_home": str(_profile_home(profile) or "") or None})  # ty: ignore[unresolved-reference]  # rebound from server.py
+
+
 def _session_default_route(session: dict) -> tuple[str, str]:
     """``(model, provider)`` a not-yet-built session of its OWN profile will run on. Bare
     ``_resolve_startup_runtime()`` reads the LAUNCH profile's config, so a secondary session's reply or

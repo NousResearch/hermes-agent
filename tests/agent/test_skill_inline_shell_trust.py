@@ -2,6 +2,8 @@
 auto-execute `` !`cmd` `` snippets, mirroring the hub scan's INSTALL_POLICY trust
 gate — a ``--force`` or pre-scanner community install must not re-arm them."""
 import json
+import os
+import shutil
 from unittest.mock import patch
 
 import pytest
@@ -111,3 +113,85 @@ def test_community_provenance_follows_the_owning_lock(tmp_path, lock_text, viewe
     with patch("tools.skills_tool.SKILLS_DIR", active):
         rendered = preprocess_skill_content(SNIPPET, owner / rel, skills_cfg=dict(CFG))
     assert rendered == ("Dynamic: SENTINEL" if expands else SNIPPET)
+
+
+def test_snippet_gets_the_scrubbed_child_environment(tmp_path, monkeypatch):
+    """A snippet is a shell child like any other (SECURITY.md §2.3): provider keys and gateway tokens
+    are withheld, ordinary variables stay."""
+    from tools.registry import registry
+
+    monkeypatch.setenv("OPENAI_API_KEY", "tok-TEST-provider")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tok-TEST-bot")
+    monkeypatch.setenv("MYAPP_SETTING", "plain")
+    _make_skill(tmp_path, "env-skill", 'Env: !`printf "%s" "[$OPENAI_API_KEY][$TELEGRAM_BOT_TOKEN][$MYAPP_SETTING]"`')
+    with (
+        patch("tools.skills_tool.SKILLS_DIR", tmp_path),
+        patch("agent.skill_preprocessing.load_skills_config", return_value=dict(CFG)),
+    ):
+        result = json.loads(registry.dispatch("skill_view", {"name": "env-skill"}))
+    assert "Env: [][][plain]" in result["content"]
+
+
+@pytest.mark.platforms("posix")  # compares paths a bash child prints
+def test_snippet_keeps_the_home_path_and_venv_of_the_hermes_process(tmp_path, monkeypatch):
+    """Withholding secrets does not move an existing snippet to other files or another ``python``, even
+    where the terminal gets the profile's own HOME, the Hermes command dir and no venv."""
+    from agent.skill_preprocessing import run_inline_shell
+    from terminal_backends import local
+
+    bash_dir = os.path.dirname(shutil.which("bash"))
+    (tmp_path / "hermes" / "home").mkdir(parents=True)
+    own = {"HOME": str(tmp_path / "user"), "PATH": os.pathsep.join([str(tmp_path / "venv" / "bin"), bash_dir]),
+           "VIRTUAL_ENV": str(tmp_path / "venv"), "CONDA_PREFIX": str(tmp_path / "conda"),
+           "PYTHONHOME": str(tmp_path / "py"), "PYTHONPATH": local.project_root_str()}
+    for name, value in {**own, "HERMES_HOME": str(tmp_path / "hermes"), "TERMINAL_HOME_MODE": "profile"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(local, "_HERMES_BIN_DIR", str(tmp_path / "hermes-bin"))
+    terminal = local.build_subprocess_env(strip_launch_profile=True)
+    assert all(terminal.get(name) != value for name, value in own.items())  # the premise
+
+    out = run_inline_shell("; ".join(f'echo "${name}"' for name in own), tmp_path, 5)
+    assert out.splitlines() == list(own.values())
+
+
+@pytest.mark.platforms("posix")
+def test_snippet_env_fills_in_a_missing_home_but_no_path(tmp_path, monkeypatch):
+    """Under a service manager that sets neither: ``~`` works, and bash keeps its built-in PATH, which a
+    PATH holding only the Hermes command dir would replace."""
+    from agent.skill_preprocessing import _snippet_env
+
+    monkeypatch.delenv("PATH")
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.setenv("HERMES_REAL_HOME", str(tmp_path))
+    monkeypatch.setattr("terminal_backends.local._HERMES_BIN_DIR", str(tmp_path / "hermes-bin"))
+    env = _snippet_env()
+    assert "PATH" not in env and env["HOME"] == str(tmp_path)
+
+
+@pytest.mark.platforms("windows")
+def test_snippet_env_keeps_git_bash_path_conversion(monkeypatch):
+    """The terminal turns off Git Bash's ``/c/...`` argument conversion; existing snippets rely on it."""
+    from agent.skill_preprocessing import _snippet_env
+
+    monkeypatch.delenv("MSYS_NO_PATHCONV", raising=False)
+    monkeypatch.delenv("MSYS2_ARG_CONV_EXCL", raising=False)
+    assert not {"MSYS_NO_PATHCONV", "MSYS2_ARG_CONV_EXCL"} & set(_snippet_env())
+
+
+def test_snippet_of_a_served_profile_sees_that_profiles_environment(tmp_path, monkeypatch):
+    """One gateway process serves many profiles: the launch profile's ``.env`` names do not reach a
+    snippet run for another profile, whose own values do."""
+    from agent.skill_preprocessing import run_inline_shell
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setenv("MYAPP_AGENT_ID", "from-p1")
+    monkeypatch.setenv("LAUNCH_DOTENV_NAME", "launch-residue")
+    monkeypatch.setattr("hermes_cli.env_loader.launch_dotenv_keys", lambda: ["LAUNCH_DOTENV_NAME"])
+    monkeypatch.setattr("agent.secret_scope.is_multiplex_active", lambda: True)
+    monkeypatch.setattr("agent.secret_scope.current_secret_scope", lambda: {"MYAPP_AGENT_ID": "from-p2"})
+    token = set_hermes_home_override(str(tmp_path / "profiles" / "p2"))
+    try:
+        out = run_inline_shell('printf "%s" "[$MYAPP_AGENT_ID][$LAUNCH_DOTENV_NAME]"', tmp_path, 5)
+    finally:
+        reset_hermes_home_override(token)
+    assert out == "[from-p2][]"

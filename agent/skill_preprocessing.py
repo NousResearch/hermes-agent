@@ -19,6 +19,10 @@ _SKILL_TEMPLATE_RE = re.compile(r"\$\{(HERMES_SKILL_DIR|HERMES_SESSION_ID)\}")
 _INLINE_SHELL_RE = re.compile(r"!`([^`\n]+)`")
 # Cap inline-shell output so a runaway command can't blow out the context.
 _INLINE_SHELL_MAX_OUTPUT = 4000
+# Existing snippets were written against these as Hermes has them. Compared in upper case (Windows).
+_SNIPPET_SHELL_VARS = frozenset({
+    "HOME", "PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "CONDA_PREFIX",
+    "MSYS_NO_PATHCONV", "MSYS2_ARG_CONV_EXCL"})
 
 
 def load_skills_config() -> dict:
@@ -44,12 +48,24 @@ def substitute_template_vars(content: str, skill_dir: Path | None, session_id: s
     return _SKILL_TEMPLATE_RE.sub(lambda m: values[m.group(1)] or m.group(0), content)
 
 
+def _snippet_env() -> dict[str, str]:
+    """The environment of one snippet: secrets are withheld as from a terminal command (SECURITY.md §2.3),
+    and what decides which files and tools it finds (``_SNIPPET_SHELL_VARS``) stays as Hermes itself has it,
+    where the terminal's builder would adapt it. A ``HOME`` Hermes lacks keeps the value the builder found."""
+    from terminal_backends.local import build_subprocess_env
+    env = build_subprocess_env(strip_launch_profile=True)
+    own = build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, strip_launch_profile=True)
+    for key in [k for k in env if k.upper() in _SNIPPET_SHELL_VARS and k.upper() != "HOME"]:
+        del env[key]
+    env.update((k, v) for k, v in own.items() if k.upper() in _SNIPPET_SHELL_VARS)
+    return env
+
+
 def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     """Run one inline-shell snippet and return its stdout (trimmed; stderr when
     stdout is empty). Failures return an ``[inline-shell ...]`` marker instead
     of raising, so one bad snippet can't wreck the whole skill message."""
     _popen_kwargs = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {}
-    from agent.delegation_context import delegated_child_subprocess_env
     from tools.context import host_feature_refusal
     if refusal := host_feature_refusal("skill_inline_shell", "Inline skill shell"):
         return f"[inline-shell refused: {refusal}]"
@@ -68,7 +84,7 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
             timeout=max(1, int(timeout)),
             check=False,
             stdin=subprocess.DEVNULL,
-            env=delegated_child_subprocess_env(),
+            env=_snippet_env(),
             **_popen_kwargs,
         )
     except subprocess.TimeoutExpired:

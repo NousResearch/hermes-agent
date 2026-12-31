@@ -601,9 +601,10 @@ def _dispatch_bundle(rid, params, session, name, arg):
         return None
     bundles = _tools_mod("agent.skill_bundles")
     try:
-        bundle_result = bundles.build_bundle_invocation_message(
-            bundle_key, arg, task_id=session.get("session_key", "") if session else "",
-            platform=_resolve_session_platform())
+        with _skill_snippet_scope(session, _str_arg(params, "profile") or None):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            bundle_result = bundles.build_bundle_invocation_message(
+                bundle_key, arg, task_id=session.get("session_key", "") if session else "",
+                platform=_resolve_session_platform())
     except Exception as exc:
         return _err(rid, 4018, f"bundle dispatch failed: {exc}")
     if not bundle_result:
@@ -626,9 +627,9 @@ def _dispatch_skill(rid, params, session, name, arg):
             # then build one invocation that loads every skill over the remaining instruction.
             extra_keys, user_instruction = sc.split_stacked_skill_commands(arg, interactive=True)
             if extra_keys:
-                stacked = sc.build_stacked_skill_invocation_message(
-                    [key, *extra_keys], user_instruction,
-                    task_id=session.get("session_key", "") if session else "")
+                with _skill_snippet_scope(session, _str_arg(params, "profile") or None):  # ty: ignore[unresolved-reference]  # rebound from server.py
+                    stacked = sc.build_stacked_skill_invocation_message(
+                        [key, *extra_keys], user_instruction, task_id=session.get("session_key", "") if session else "")
                 if stacked:
                     msg, loaded_names, missing = stacked
                     notice = f"⚡ Loading {len(loaded_names)} stacked skills: {', '.join(loaded_names)}"
@@ -637,9 +638,9 @@ def _dispatch_skill(rid, params, session, name, arg):
                     return _ok(rid, {
                         "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                         "notice": notice, "display": _skill_scaffold_projection(msg)})
-            msg = sc.build_skill_invocation_message(
-                key, user_instruction,
-                task_id=session.get("session_key", "") if session else "")
+            with _skill_snippet_scope(session, _str_arg(params, "profile") or None):  # ty: ignore[unresolved-reference]  # rebound from server.py
+                msg = sc.build_skill_invocation_message(
+                    key, user_instruction, task_id=session.get("session_key", "") if session else "")
             if msg:  # UIs render `display`, never `message`.
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),

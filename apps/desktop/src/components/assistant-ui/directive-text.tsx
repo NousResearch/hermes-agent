@@ -19,6 +19,7 @@ import {
   unwrapReferenceValue,
   WIRE_REFERENCE_KINDS
 } from './reference-kinds'
+import type { TranscriptOwner } from './transcript-owner-context'
 
 const HERMES_REF_TYPES = WIRE_REFERENCE_KINDS
 type HermesRefType = (typeof HERMES_REF_TYPES)[number]
@@ -330,7 +331,7 @@ export function refChipLabel(type: string, id: string): string {
  *  it's already a tile/main, otherwise open a stacked tab (never steals main
  *  from under the chat you're reading). Lazy-imports so the composer's rich
  *  editor can pull this module in without booting the profile/REST stack. */
-export function openSessionRef(value: string, sourceStoredId?: null | string) {
+export function openSessionRef(value: string, source?: null | TranscriptOwner) {
   const { profile, sessionId } = parseSessionRefValue(value)
 
   if (!sessionId) {
@@ -338,17 +339,8 @@ export function openSessionRef(value: string, sourceStoredId?: null | string) {
   }
 
   triggerHaptic('selection')
-  // The `tab` intent routes nothing; the visit entry uses the registered live router.
-  void Promise.all([import('@/app/open-session'), import('@/app/session-ref-scope')]).then(
-    ([{ openSession }, { sessionRefScope }]) => {
-      const scope = sessionRefScope(sessionId, sourceStoredId, profile)
-
-      if (scope) {
-        openSession(sessionId, () => undefined, 'tab', scope)
-      } else {
-        openSession(sessionId, () => undefined, 'tab')
-      }
-    }
+  void import('@/app/session-ref-scope').then(({ openReferencedSession }) =>
+    openReferencedSession(sessionId, source, profile)
   )
 }
 
@@ -391,14 +383,14 @@ export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
  *  opens the session as a tab. */
 export const SessionRefChip: FC<{
   label?: string
-  /** Stored id of the chat the reference is written in. */
-  sourceStoredId?: null | string
+  /** The machine and agent of the chat the reference is written in. */
+  source?: null | TranscriptOwner
   value: string
-}> = ({ label, sourceStoredId, value }) => {
+}> = ({ label, source, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
   return (
-    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value, sourceStoredId)} type="session" />
+    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value, source)} type="session" />
   )
 }
 
@@ -407,10 +399,10 @@ export const SessionRefChip: FC<{
  *  it mid-sentence — with the funnel icon leading the resolved title. */
 export const SessionRefLink: FC<{
   label?: string
-  /** Stored id of the chat the link is written in. */
-  sourceStoredId?: null | string
+  /** The machine and agent of the chat the link is written in. */
+  source?: null | TranscriptOwner
   value: string
-}> = ({ label, sourceStoredId, value }) => {
+}> = ({ label, source, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
   return (
@@ -421,7 +413,7 @@ export const SessionRefLink: FC<{
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()
-        openSessionRef(value, sourceStoredId)
+        openSessionRef(value, source)
       }}
       title={value}
     >

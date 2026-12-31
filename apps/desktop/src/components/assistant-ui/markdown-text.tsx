@@ -7,7 +7,6 @@ import {
   type SyntaxHighlighterProps,
   tailBoundedRemend
 } from '@assistant-ui/react-streamdown'
-import { useStore } from '@nanostores/react'
 import {
   Children,
   type ComponentProps,
@@ -21,7 +20,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
-import { useSessionView } from '@/app/chat/session-view'
+import { useTranscriptOwner } from '@/app/chat/use-transcript-owner'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -308,9 +307,7 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
 }
 
 function TranscriptSessionRefLink({ value }: { value: string }) {
-  const sourceStoredId = useStore(useSessionView().$transcriptStoredId)
-
-  return <SessionRefLink sourceStoredId={sourceStoredId} value={value} />
+  return <SessionRefLink source={useTranscriptOwner()} value={value} />
 }
 
 function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {

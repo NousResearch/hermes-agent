@@ -140,6 +140,13 @@ class TestDocumentNameLength:
     def test_a_lone_surrogate_does_not_lose_the_file(self):
         assert os.path.basename(cache_document_from_bytes(b"x", "a\udcff.pdf")).endswith("_a_.pdf")
 
+    @pytest.mark.parametrize("name, ending", [("report:notes.txt", "_report_notes.txt"), ("a\\q3.txt", "_q3.txt")])
+    def test_path_syntax_in_a_name_becomes_an_underscore(self, name, ending):
+        """``name:stream`` is a hidden stream and a backslash a separator on Windows."""
+        path = cache_document_from_bytes(b"x", name)
+        assert os.path.basename(path).endswith(ending) and "\\" not in os.path.basename(path)
+        assert Path(path).read_bytes() == b"x"
+
     def test_normal_names_are_untouched(self):
         path = cache_document_from_bytes(b"x", "季度报表 2026.docx")
         assert os.path.basename(path).endswith("_季度报表 2026.docx")

@@ -19,7 +19,6 @@ import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dial
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
 import { PendingMemoryDialog } from '@/components/memory/pending-memory-dialog'
-import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
@@ -29,6 +28,7 @@ import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
 import { emitGatewayEvent } from '@/contrib/events'
+import type { HermesConnection } from '@/global'
 import { getLatestSessionMessages } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
@@ -42,6 +42,7 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { MAIN_TAB_PANE, openTabChat, openTabPane } from '@/store/open-tab-chat'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
 import {
@@ -84,7 +85,6 @@ import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $sessionTiles, knownOwnerForSession, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
-import { $archivedSessions } from '@/store/sidebar-archive'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -93,7 +93,9 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
+import { PortalCreateProjectDialog } from '../chat/sidebar/portal/portal-create-project-dialog'
 import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
+import { runOnTabChat } from '../chat/tab-chat-actions'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -132,6 +134,7 @@ import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
 import {
   CRON_ROUTE,
+  noteChatAddress,
   routeSessionId,
   sessionRoute,
   SETTINGS_ROUTE,
@@ -162,6 +165,7 @@ import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
 import { settingsEntryRoute } from '../settings/last-page'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
+import { providerSettingsRoute } from '../settings/provider-settings-route'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
@@ -183,6 +187,7 @@ import { UpdatesOverlay } from '../updates-overlay'
 
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
+import { ErrorToasts } from './error-toasts'
 import { submitToFrontChat } from './front-chat'
 import { useAskHermesRun } from './hooks/use-ask-hermes-run'
 import {
@@ -365,6 +370,16 @@ function useRecoveryRequestToasts(): void {
   }, [cronReviewRequest, navigate])
 }
 
+/** Classic's fixed left tool cluster: main zoom-corrects `nativeChrome.start`, so a zoomed-out
+ *  window reserves more CSS px for the macOS traffic lights than the fixed offset covers. */
+function classicControlsPosition(connection: HermesConnection | null | undefined) {
+  return titlebarControlsPosition(
+    connection?.windowButtonPosition,
+    Boolean(connection?.isFullscreen),
+    connection?.nativeChrome?.start
+  )
+}
+
 // Where the fixed titlebar clusters sit (the same vars AppShell sets). Browser
 // touch chrome pins them flush in its 44px band, at touch-target size.
 function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CSSProperties {
@@ -460,6 +475,8 @@ function openStoredSessionFromWiring(
 
 // Mounted once per window (shared across main, HUD, and popped-out shells).
 function SharedWindowDialogs() {
+  const portal = usePortalShell()
+
   return (
     <>
       <SessionSwitcher />
@@ -467,6 +484,8 @@ function SharedWindowDialogs() {
       <McpInstallDeepLinkDialog />
       <PendingMemoryDialog />
       <RemoteFolderPicker />
+      {/* Not in the sidebar: the composer opens it too, with the sidebar hidden or a drawer. */}
+      {portal && <PortalCreateProjectDialog />}
       <FindBar />
     </>
   )
@@ -527,6 +546,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useEffect(() => {
     syncWorkspaceRoute(location.pathname)
   }, [location.pathname])
+  useEffect(() => noteChatAddress(location.pathname, location.search), [location.pathname, location.search])
   useSessionHistoryReplay(navigate)
 
   const {
@@ -615,8 +635,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     requestGateway
   })
 
-  const openProviderSettings = useCallback(() => navigate(`${SETTINGS_ROUTE}?tab=providers`), [navigate])
-
   useOpenKeybindsListener(navigate)
   useCreditsNoticeDemo()
 
@@ -687,6 +705,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   usePublishRestartPreviewServer(restartPreviewServer)
 
   const {
+    archiveOrRestoreSession,
     archiveSession,
     branchCurrentSession,
     branchLoadedSession,
@@ -873,7 +892,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Session-tile delegate (resume/submit/interrupt/slash + the session verbs
   // the tile TAB menu needs, without touching the primary view).
   useSessionTileDelegate({
-    archiveSession,
+    archiveSession: archiveOrRestoreSession,
     branchLoadedSession,
     branchStoredSession,
     executeSlashCommand,
@@ -1087,7 +1106,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Single global listener for every rebindable hotkey plus the on-screen
   // keybind editor's capture mode (same as DesktopController).
   useKeybinds({
-    ...archiveSessionActions(archiveSession, unarchiveSession),
+    ...archiveSessionActions(
+      id => runOnTabChat(id, openTabChat(id, openTabPane(id)), 'archiveFailed', row => archiveSession(id, row)),
+      unarchiveSession
+    ),
     openNewSessionTab,
     requestGateway,
     startFreshSession: startFreshSessionDraft,
@@ -1132,18 +1154,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const nextActions: WiringActions = {
     onAddContextRef: composer.addContextRefAttachment,
     onAddUrl: url => composer.addContextRefAttachment(`@url:${formatRefValue(url)}`, url),
-    // The row menu reuses this verb on archived rows, so it restores there
-    // (#98813). The clicked row's flag is what the menu showed, so it decides;
-    // the caches are only a fallback for callers that pass no row. The row
-    // also carries the owner, so either verb reaches the machine that owns it.
-    onArchiveSession: (sessionId, row) => {
-      const isArchived = row
-        ? row.archived === true
-        : ownerLookupSessionRows().some(r => r.archived === true && sessionMatchesStoredId(r, sessionId)) ||
-          $archivedSessions.get().some(r => sessionMatchesStoredId(r, sessionId))
-
-      void (isArchived ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row))
-    },
+    onArchiveSession: (sessionId, row) => void archiveOrRestoreSession(sessionId, row),
     onAttachDroppedItems: composer.attachDroppedItems,
     onAttachImageBlob: composer.attachImageBlob,
     onAttachPastedText: composer.attachPastedText,
@@ -1154,7 +1165,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       const id = $selectedStoredSessionId.get()
 
       if (id) {
-        void removeSession(id)
+        void runOnTabChat(id, openTabChat(id, MAIN_TAB_PANE), 'deleteFailed', row => removeSession(id, row))
       }
     },
     onDeleteSession: (sessionId, row) => void removeSession(sessionId, row),
@@ -1215,8 +1226,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       togglePin(id, session, knownOwnerForSession(id))
     },
     onTranscribeAudio: transcribeVoiceAudio,
-    onTriggerCronJob: jobId =>
-      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)
+    onTriggerCronJob: (jobId, ownerProfile) =>
+      triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope, ownerProfile)
         .then(() => undefined)
         .catch(() => undefined),
     followDefaultModel,
@@ -1274,7 +1285,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const leftTitlebarTools = useTitlebarToolContributions('left')
   const rightTitlebarTools = useTitlebarToolContributions('right')
   const connection = useStore($connection)
-  const controlsPos = titlebarControlsPosition(connection?.windowButtonPosition, Boolean(connection?.isFullscreen))
+  const controlsPos = classicControlsPosition(connection)
   const controlsVars = useTitlebarControlsVars(controlsPos)
   // Windows/WSLg reserve native min/max/close on the right (AppShell parity:
   // prefer the live WCO measurement, fall back to the static reservation).
@@ -1367,7 +1378,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <SessionPickerOverlay onResume={(id, row) => openSessionFromPicker(id, navigate, 'in-place', row)} />
         <ModelVisibilityOverlay
           gateway={gateway || undefined}
-          onOpenProviders={openProviderSettings}
+          onOpenProviders={owner => void navigate(providerSettingsRoute(owner))}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}
         />
@@ -1454,7 +1465,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {/* Toasts above everything. */}
-        <NotificationStack />
+        <ErrorToasts />
 
         {/* Shell modal hosts: confirm()'s question + the install gate's connect-to-existing step. */}
         <ShellModalHosts />

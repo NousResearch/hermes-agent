@@ -12,7 +12,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import * as notifications from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, _resetSessionOwnerHintsForTests, mergeSessionPage } from '@/store/session'
-import { $sessionTiles } from '@/store/session-states'
+import { $sessionTiles, discardSessionTile } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -53,6 +53,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  // Through the store, so the redesign's persisted window tabs do not leak into the next test.
+  $sessionTiles.get().forEach(tile => discardSessionTile(tile.storedSessionId))
   $sessionTiles.set([])
   $sessions.set([])
   $layoutTree.set(null)

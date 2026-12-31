@@ -29,6 +29,8 @@ export interface ConfigFieldSchema {
 export interface ConfigSchemaResponse {
   category_order?: string[]
   fields: Record<string, ConfigFieldSchema>
+  /** Keys a save cannot change on that machine (pinned by an administrator); absent on older backends. */
+  locked_keys?: string[]
 }
 
 export interface AudioTranscriptionResponse {
@@ -652,6 +654,8 @@ export interface PaginatedSessions {
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
+  /** Each machine's own `profile_totals`, by connection id, when the answer spans machines. */
+  agent_totals?: Record<string, Record<string, number>>
 }
 
 export interface SessionCreateResponse {
@@ -859,6 +863,8 @@ export interface SessionMessage {
   content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
+  /** The stored row is a compaction summary (or a reply one was merged into); sent only when true. */
+  _compressed_summary?: boolean
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
   display_commentary?: string[]
   /** Display-only reasoning after removing exact public commentary; stored reasoning remains unmodified. */
@@ -1026,6 +1032,8 @@ export interface SessionResumeResult {
 
 export interface SessionRuntimeInfo {
   stored_session_id?: string
+  /** No agent is bound yet: the backend answered from the stored row (see `usage`). */
+  lazy?: boolean
   pending_submissions?: unknown
   /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
   queue_held?: boolean
@@ -1911,6 +1919,8 @@ export interface MemoryStatusResponse {
     available: boolean
     configured: boolean
     status: MemoryProviderStatus
+    /** Listed without loading it, so its readiness is not known yet; absent on older backends. */
+    not_loaded?: boolean
   }[]
   builtin_files: { memory: number; user: number }
   /** Write-approval records waiting for review; absent on older backends. */

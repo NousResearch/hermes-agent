@@ -132,6 +132,7 @@ CASES = [
     Case("clear_compression_cooldown", _w("clear_compression_cooldown")),
     Case("set_compression_fallback_streak", _w("set_compression_fallback_streak", streak=3)),
     Case("set_compression_ineffective_count", _w("set_compression_ineffective_count", count=2)),
+    Case("set_compression_count", _w("set_compression_count", count=4)),
     Case("set_compression_recovery_deadline", _w("set_compression_recovery_deadline", deadline=-5.0)),
     Case("compression_watermark", _w("compression_watermark"), store_seed=_store_messages),
     Case("dispatch_delegation",

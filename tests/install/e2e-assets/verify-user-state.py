@@ -35,6 +35,9 @@ Two things are deliberately NOT failed on:
   ``logs/`` is (never walked here): a gateway serving every profile appends to a
   profile's ``agent.log`` whenever it logs for that profile, inside the verified
   window or not, so it is advisory.
+* ``profiles/<name>/plugin-update-checks/**`` is the gateway's record of its last
+  plugin check. ``hermes update`` clears the marker when it moves a catalog pin, and
+  the gateway's next tick writes it again, so it is advisory.
 * Rotated ``backups/config/config.yaml.good.<YYYYMMDD-HHMMSS>`` snapshots under
   a profile: ``hermes_cli.config_backups.backup_config`` keeps only the newest
   ``DEFAULT_KEEP`` copies per reason (plus one older large copy it spares after a
@@ -94,6 +97,7 @@ SKILLS_ROOT = "skills"
 SKILL_ARCHIVE = ".archive"
 CACHE_DIR = "cache"
 LOGS_DIR = "logs"
+PLUGIN_CHECKS_DIR = "plugin-update-checks"
 BACKUPS_DIR = "backups"
 CONFIG_BACKUPS_SUBDIR = "config"
 _GOOD_CONFIG_BACKUP_RE = re.compile(r"^config\.yaml\.good\.(\d{8}-\d{6})$")
@@ -197,12 +201,13 @@ def _owns_plugins(rel: str, *, profiles: bool) -> bool:
 
 def _is_bundled_skill(rel: str, *, profiles: bool) -> bool:
     """skills/** except skills/.archive/**, at both roots (see module docstring),
-    plus a profile's rebuildable cache (see _is_profile_cache)."""
+    plus what the running product rewrites in a profile (see _is_profile_cache and
+    _is_profile_runtime_record)."""
     parts = rel.split("/")
     if not profiles:
         return parts[0] == SKILLS_ROOT and not (
             len(parts) > 1 and parts[1] == SKILL_ARCHIVE)
-    if _is_profile_cache(parts) or _is_profile_logs(parts):
+    if _is_profile_cache(parts) or _is_profile_runtime_record(parts):
         return True
     if len(parts) >= 3 and parts[2] == SKILLS_ROOT:
         return not (len(parts) > 3 and parts[3] == SKILL_ARCHIVE)
@@ -224,10 +229,10 @@ def _is_profile_cache(parts: list[str]) -> bool:
             and parts[3] not in KEPT_PROFILE_CACHE_SUBDIRS)
 
 
-def _is_profile_logs(parts: list[str]) -> bool:
-    """An entry under a profile's logs/ (see the module docstring); *parts* as in
-    _is_profile_cache."""
-    return len(parts) >= 4 and parts[0] == PROFILES_DIR and parts[2] == LOGS_DIR
+def _is_profile_runtime_record(parts: list[str]) -> bool:
+    """An entry under a profile's logs/ or plugin-update-checks/ (see the module
+    docstring); *parts* as in _is_profile_cache."""
+    return len(parts) >= 4 and parts[0] == PROFILES_DIR and parts[2] in (LOGS_DIR, PLUGIN_CHECKS_DIR)
 
 
 def _env_key_hashes(path: str) -> dict[str, str]:
@@ -863,7 +868,7 @@ def _render(report: dict) -> str:
     advisory = report["advisory"]
     for label, key in (("advisory deleted", "deleted"), ("advisory modified", "modified")):
         for rel in advisory[key]:
-            lines.append(f"  {label} (skills sync) {rel}")
+            lines.append(f"  {label} {rel}")
     return "\n".join(lines)
 
 

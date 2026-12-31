@@ -94,6 +94,9 @@ turn; never end with a promise, a plan or a fix you only describe.
 # not one-shot runs or the API server)
 Answer the question first, then give what the user needs to act on it
 ...
+# With execute_code available it also says: for many similar files or
+# records, define a helper once and pass it rows; still write each
+# reply to a person individually.
 
 # Layer 3: Honcho static block (when active)
 [Honcho personality/context data]

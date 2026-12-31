@@ -665,7 +665,7 @@ function ownerOf(owners: ReadonlyMap<string, string>, session: SessionInfo): str
 }
 
 /** Rows minus any that repeat an earlier row's conversation (first wins). */
-function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
+export function uniqueConversations(rows: SessionInfo[], ownerKey?: SessionOwnerKey): SessionInfo[] {
   const seen = new Set<string>()
 
   return rows.filter(row => {

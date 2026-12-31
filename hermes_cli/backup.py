@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -38,7 +39,7 @@ from hermes_cli.home_data_layout import (
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
-    SAVED_TOOL_RESULTS, ExternalPlan, ResultRestore, external_restore_roots, result_home,
+    MEMORY_LOCK_NAMES, SAVED_TOOL_RESULTS, ExternalPlan, ResultRestore, external_restore_roots, result_home,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
@@ -143,7 +144,7 @@ _SQLITE_SIDECAR_SUFFIXES = (".db-wal", ".db-shm", ".db-journal")
 _EXCLUDED_SUFFIXES = (".pyc", ".pyo", *_SQLITE_SIDECAR_SUFFIXES)
 
 # File names to skip (runtime state that's meaningless on another machine)
-_EXCLUDED_NAMES = {".backup.lock", "gateway.pid", "cron.pid"}
+_EXCLUDED_NAMES = {".backup.lock", "gateway.pid", "cron.pid", *MEMORY_LOCK_NAMES}
 
 # The desktop updater's pre-flight drops ``state.db.pre-update-emergency-<ts>.bak`` at the root
 # — a backup artifact like ``backups/``. Prefix-matched because the name carries a timestamp;
@@ -163,7 +164,7 @@ _EXCLUDED_PREFIXES = (
 # disconnected from the Nous portal); PID/lock/registry files reference source PIDs. Mirrors
 # ``container_boot._STALE_RUNTIME_FILES``; import filters too because older backups predate the
 # backup-side exclusions.
-_IMPORT_SKIP_NAMES = {"gateway_state.json", "gateway.pid", "cron.pid", "gateway.lock", "processes.json"}
+_IMPORT_SKIP_NAMES = {"gateway_state.json", "gateway.pid", "cron.pid", "gateway.lock", "processes.json", *MEMORY_LOCK_NAMES}
 
 try:  # zipfile already imports lzma (free); it is absent only from Pythons built without liblzma
     import lzma
@@ -265,6 +266,20 @@ def _collect_memory_provider_external_paths() -> list[Path]:
             continue
         out.setdefault(resolved, p)
     return list(out.values())
+
+
+def _turned_off_provider_notice() -> Optional[str]:
+    """Why the backup holds no files the selected memory provider keeps outside the home, when that is because
+    the provider is turned off: only a loaded provider can name them. None when it is on or none is selected."""
+    try:
+        from plugins.memory import _get_active_memory_provider, parked_provider_notice
+        active = _get_active_memory_provider()
+        notice = parked_provider_notice(active) if active else None
+    except Exception:  # the archive is already written: a failed lookup must not fail the backup
+        logger.warning("could not tell whether the selected memory provider is turned off", exc_info=True)
+        return None
+    return notice and (f"⚠ Not included: any files memory provider '{active}' keeps outside {display_hermes_home()}, "
+                       f"because it is turned off.\n    {notice.removeprefix('⚠ ')}")
 
 
 def _iter_external_files(base: Path) -> list[Path]:
@@ -547,6 +562,8 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
     if skipped_external:
         print(f"\n  Skipped {len(skipped_external)} memory-provider path(s) outside your home directory "
               "(not portable):\n" + "\n".join(f"    {p}" for p in sorted(skipped_external)[:10]))
+    if turned_off := _turned_off_provider_notice():
+        print(f"\n  {turned_off}")
     if skipped_dirs:
         print("\n  Excluded directories:\n" + "\n".join(f"    {d}/" for d in sorted(skipped_dirs)))
     if errors:
@@ -1173,7 +1190,10 @@ def _create_quick_snapshot_locked(
         return True
 
     ts = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    base_snap_id = f"{ts}-{label}" if label else ts
+    # The label becomes part of one folder name: percent-encode what would split it into a path (``..``
+    # segments then leave state-snapshots/ on Windows) or is not allowed in a Windows name.
+    slug = re.sub(r'[\x00-\x1f/\\:*?"<>|]', lambda m: f"%{ord(m[0]):02X}", label or "")
+    base_snap_id = f"{ts}-{slug}" if slug else ts
     snap_id = base_snap_id
     suffix = 2
     while (root / snap_id).exists():
@@ -1487,6 +1507,8 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
         restored = 0
         auth_restore_failed = False
         for rel in meta.get("files", {}):
+            if rel.endswith(_SQLITE_SIDECAR_SUFFIXES):
+                continue  # a board's live WAL files; the snapshot's .db is complete without them
             entry = _entry_paths(rel)
             if entry is None:
                 logger.error("Manifest path traversal blocked: %s", rel)

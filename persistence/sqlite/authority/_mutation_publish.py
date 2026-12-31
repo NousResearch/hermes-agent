@@ -242,6 +242,21 @@ def copy_branch_prefix(holder, conn, *, target, child, through, rollback_active_
     return ids, tools, fork_after_row_id
 
 
+def _require_closure_shape(closure_rows):
+    """Every closure row must be the interrupted closure shape ``close_forked_prefix`` produces (the hidden
+    placeholder with ``stopped=True``); a tool result, a user row, a visible assistant row or a non-closure row in
+    the list is refused before anything is copied."""
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    for row in closure_rows:
+        shape = (getattr(row, 'role', None) == 'assistant' and getattr(row, 'display_kind', None) == 'hidden'
+                 and getattr(row, 'finish_reason', None) == 'interrupted'
+                 and (getattr(row, 'display_metadata', None) or {}).get('interrupted') is True
+                 and getattr(row, 'api_content', None) == _INTERRUPTED_PLACEHOLDER)
+        if not shape:
+            raise AuthorityRefusal('invalid_params', field='closure_rows',
+                                   detail='closure rows must be the interrupted closure shape close_forked_prefix produces')
+
+
 def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *, through_row_id=None, title=None,
                                   closure_rows=()):
     """``SessionRepository.fork_from_turn``: the authority ``branch`` mutation's child row and row copy for a
@@ -255,8 +270,17 @@ def fork_from_turn_in_transaction(holder, conn, session_id, child_session_id, *,
     parent = conn.execute('SELECT * FROM sessions WHERE id=?', (session_id,)).fetchone()
     if parent is None:
         raise NotFound('session', session_id)
-    if conn.execute('SELECT 1 FROM sessions WHERE id=?', (child_session_id,)).fetchone() is not None:
-        raise AuthorityRefusal('invalid_params', field='child_session_id', detail='a session with this id already exists')
+    from ..conversation._store.retirement import create_conflict
+    conflict = create_conflict(conn, child_session_id)      # a live row OR a retired id: never resurrect either
+    if conflict is not None:
+        raise AuthorityRefusal('invalid_params', field='child_session_id', detail=conflict[1])
+    if closure_rows:
+        _require_closure_shape(closure_rows)               # before any row is copied (F01)
+    if title:
+        holder_row = conn.execute('SELECT id FROM sessions WHERE title=? AND id<>?', (title, child_session_id)).fetchone()
+        if holder_row is not None:                          # a user title never frees or transfers another session's
+            raise AuthorityRefusal('invalid_params', field='title',
+                                   detail=f"title {title!r} is held by session '{holder_row[0]}'")
     rollback_active_turn = has_active_branch_turn(holder, conn, [session_id])
     watermark = active_turn_transcript_mark(conn, [session_id]) if rollback_active_turn else None
     from ..conversation._store.compression import _publish_child_session_row

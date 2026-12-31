@@ -85,8 +85,9 @@ def test_whole_transcript_by_default_and_an_assistant_boundary_pulls_its_tool_re
         _msg("assistant", "final", 6),
     ])
     rows = _active(store, parent)
-    closure = NewMessage(role="assistant", content="", api_content="closed", display_kind="hidden", finish_reason="interrupted",
-                         display_metadata={"interrupted": True})
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    closure = NewMessage(role="assistant", content="", api_content=_INTERRUPTED_PLACEHOLDER, display_kind="hidden",
+                         finish_reason="interrupted", display_metadata={"interrupted": True})   # the real closure shape
 
     # CONTRACT: a boundary on the tool-calling assistant row pulls in the tool results that directly follow it;
     # that tail is a raw tool result, so the fork carries its closure row after the copy (counted apart from the copy).
@@ -138,3 +139,55 @@ def test_missing_parent_and_taken_child_id_are_typed_refusals(backend, scope_a):
     with pytest.raises(AuthorityRefusal):
         store.sessions.fork_from_turn(parent, child_session_id=parent)
     assert (_shape(store, parent), store.sessions.get(parent)) == before  # the parent is its own unchanged self
+
+
+def _snapshot(store, session_id):
+    return (_shape(store, session_id), store.sessions.get(session_id))
+
+
+def test_fork_refuses_a_non_closure_row_before_any_write(backend, scope_a):
+    store = backend.open(scope_a)
+    """F01: a closure list carrying anything but the interrupted closure shape is refused with nothing written."""
+    parent = _parent(store)
+    before = _snapshot(store, parent)
+    child = SessionId("fork-bad-closure")
+    bad_rows = (
+        NewMessage(role="tool", content="x", tool_call_id="c1", tool_name="write_file"),
+        NewMessage(role="assistant", content="visible", display_kind="normal"),
+    )
+    for bad in bad_rows:
+        with pytest.raises(AuthorityRefusal) as info:
+            store.sessions.fork_from_turn(parent, child_session_id=child, closure_rows=(bad,))
+        assert info.value.field == "closure_rows"
+        assert _snapshot(store, parent) == before
+        assert store.sessions.get(child) is None
+
+
+def test_fork_title_held_by_another_session_is_refused_with_no_child(backend, scope_a):
+    store = backend.open(scope_a)
+    """F05 / F13(a): a user title held by any other session (a sibling here) is refused before the child exists."""
+    parent = _parent(store)
+    holder = SessionId("fork-title-holder")
+    store.sessions.fork_from_turn(parent, child_session_id=holder, title="audit")
+    assert store.sessions.get(holder).title == "audit"
+    second = SessionId("fork-title-second")
+    with pytest.raises(AuthorityRefusal) as info:
+        store.sessions.fork_from_turn(parent, child_session_id=second, title="audit")
+    assert info.value.field == "title"
+    assert "fork-title-holder" in (info.value.detail or "")
+    assert store.sessions.get(second) is None
+    assert store.sessions.get(holder).title == "audit"
+
+
+def test_fork_refuses_a_retired_child_id_with_nothing_written(backend, scope_a):
+    store = backend.open(scope_a)
+    """F06: a deleted (retired) id is never resurrected as a fork child; the refusal names the id."""
+    parent = _parent(store)
+    retired = SessionId("fork-retired-child")
+    store.sessions.create(NewSession(session_id=retired, source="cli", model="m", system_prompt="p"))
+    store.sessions.delete(retired, media_root=None)
+    before = _snapshot(store, parent)
+    with pytest.raises(AuthorityRefusal) as info:
+        store.sessions.fork_from_turn(parent, child_session_id=retired)
+    assert info.value.field == "child_session_id"
+    assert _snapshot(store, parent) == before

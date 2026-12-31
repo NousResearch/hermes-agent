@@ -216,6 +216,21 @@ def _cooldown_columns(cooldown: Any) -> dict[str, Any]:
     return {"compression_failure_cooldown_until": cooldown.until, "compression_failure_error": cooldown.error}
 
 
+def _require_closure_shape(closure_rows):
+    """Every closure row must be the interrupted closure shape ``close_forked_prefix`` produces (the hidden
+    placeholder with ``stopped=True``); anything else is refused before anything is written."""
+    from persistence.core.errors import AuthorityRefusal
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+    for row in closure_rows:
+        shape = (getattr(row, "role", None) == "assistant" and getattr(row, "display_kind", None) == "hidden"
+                 and getattr(row, "finish_reason", None) == "interrupted"
+                 and (getattr(row, "display_metadata", None) or {}).get("interrupted") is True
+                 and getattr(row, "api_content", None) == _INTERRUPTED_PLACEHOLDER)
+        if not shape:
+            raise AuthorityRefusal("invalid_params", field="closure_rows",
+                                   detail="closure rows must be the interrupted closure shape close_forked_prefix produces")
+
+
 class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, SessionListingMixin):
     """See module docstring; semantics follow persistence/conversation/sessions.py exactly."""
 
@@ -519,10 +534,21 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix ends on an unfinished tool turn; pass its closure row")
         if closure_rows and not tool_tail:
             raise AuthorityRefusal("invalid_params", field="closure_rows", detail="the copied prefix does not end on a tool row")
-        self.create(NewSession(session_id=child_session_id, source=parent["source"], model=parent.get("model"),
-                               system_prompt=parent.get("system_prompt"), parent_session_id=session_id,
-                               lineage_kind=SessionLineageKind.BRANCH, cwd=parent.get("cwd"),
-                               profile_name=parent.get("profile_name")))
+        if closure_rows:
+            _require_closure_shape(closure_rows)           # before any write (F01)
+        if title:
+            holder = next((sid for sid, row in table.items()
+                           if row.get("title") == title and sid != child_session_id), None)
+            if holder is not None:                          # a user title never frees or transfers another session's (F05)
+                raise AuthorityRefusal("invalid_params", field="title",
+                                       detail=f"title {title!r} is held by session '{holder}'")
+        try:
+            self.create(NewSession(session_id=child_session_id, source=parent["source"], model=parent.get("model"),
+                                   system_prompt=parent.get("system_prompt"), parent_session_id=session_id,
+                                   lineage_kind=SessionLineageKind.BRANCH, cwd=parent.get("cwd"),
+                                   profile_name=parent.get("profile_name")))
+        except RetiredSessionError as exc:                  # a retired id is never resurrected as a child (F06)
+            raise AuthorityRefusal("invalid_params", field="child_session_id", detail=str(exc)) from None
         from persistence import MessageId
         from .transcript_store import insert_rows
         namespace = _messages_namespace(self._backend, scope)

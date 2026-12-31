@@ -571,8 +571,8 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
 class _KanbanNotification:
     """Deliver one subscription's claimed events, then settle the cursor.
 
-    Both legs of notify+wake must succeed before settling. Sent pings have a
-    separate durable checkpoint so wake retries do not resend them. Admission
+    Both legs of notify+wake must succeed before settling. Sent pings and accepted
+    wakes have separate durable checkpoints so retries do not resend them. Admission
     is at-least-once queueing, not an execution or final-response receipt.
     """
 
@@ -594,6 +594,8 @@ class _KanbanNotification:
         self.head = t("gateway.kanban.ping.head", board_tag=self.board_tag, assignee_tag=tag, task_id=self.task_id)
         # The wake self-post path needs the key even when every event was skipped.
         self.sub_key = (sub["task_id"], sub["platform"], sub["chat_id"], sub.get("thread_id") or "")
+        self._wake_key = (self.board_slug, *self.sub_key)
+        self._accepted_wakes: dict[tuple, int] = runner.__dict__.setdefault("_kanban_accepted_wakes", {})
         mode = sub.get("delivery_mode") or "notify"
         self.wake_agent = mode in ("notify+wake", "wake")
         self.send_passive = mode != "wake"
@@ -604,6 +606,7 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+        self.settled = False
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
@@ -614,6 +617,20 @@ class _KanbanNotification:
 
     async def advance(self) -> None:
         await _to_thread_process_service(self.runner._kanban_advance, self.sub, self.d["cursor"], self.board_slug)
+        self.settled = True
+
+    def _woken_upto(self) -> int:
+        """Highest event id whose wake the creator session already accepted."""
+        return max(self.sub.get("last_wake_event_id") or 0, self._accepted_wakes.get(self._wake_key, 0))
+
+    async def _record_wake(self, event_id: int) -> None:
+        """Checkpoint an accepted wake: a repeat runs the creator's whole turn again. Memory first, so a
+        failed database write still stops this process from repeating it."""
+        self._accepted_wakes[self._wake_key] = event_id
+        await _to_thread_process_service(partial(
+            self.runner._kanban_sub_op, self.board_slug, "record_notify_wake", self.sub, event_id=event_id,
+        ))
+        self._accepted_wakes.pop(self._wake_key, None)
 
     async def unsub(self) -> None:
         await _to_thread_process_service(self.runner._kanban_unsub, self.sub, self.board_slug)
@@ -831,6 +848,27 @@ class _KanbanNotification:
         return True
 
     async def deliver(self) -> None:
+        """Deliver the claim; never raises. Every subscription is claimed before any delivery runs, so an
+        escaping error would consume the rest of the tick's claims. It counts like a failed send: rewound
+        for the next tick, dropped at MAX_SEND_FAILURES."""
+        try:
+            await self._deliver()
+        except Exception as exc:  # health: allow BLE001 -- any error here would consume the tick's other claims
+            if self.settled:
+                logger.warning("kanban notifier: delivery for %s on %s failed after settling: %s",
+                               self.task_id, self.platform_str, exc, exc_info=True)
+                return
+            try:
+                await self.delivery_failed(
+                    "kanban notifier: delivery for %s on %s failed (attempt %d/%d): %s",
+                    (self.task_id, self.platform_str),
+                    "kanban notifier: dropping subscription %s on %s after %d consecutive delivery failures",
+                    exc, True)
+            except Exception as rewind_exc:  # health: allow BLE001 -- same boundary; the traceback is logged
+                logger.warning("kanban notifier: could not rewind %s on %s: %s",
+                               self.task_id, self.platform_str, rewind_exc, exc_info=True)
+
+    async def _deliver(self) -> None:
         try:
             self.plat = self.platform_cls(self.platform_str)
         except ValueError:
@@ -874,9 +912,11 @@ class _KanbanNotification:
             original_events = self.d["events"]
             from gateway.warning_notifications import warning_notifications_enabled
             split = not warning_notifications_enabled(self.platform_str)
-            wake_groups = ([original_events] if not split else [
-                [ev for ev in original_events if diagnostic_event(ev)],
-                [ev for ev in original_events if not diagnostic_event(ev)],
+            woken_upto = self._woken_upto()
+            wake_events = [ev for ev in original_events if ev.id > woken_upto]
+            wake_groups = ([wake_events] if not split else [
+                [ev for ev in wake_events if diagnostic_event(ev)],
+                [ev for ev in wake_events if not diagnostic_event(ev)],
             ])
             wake_payloads = []
             for events in wake_groups:
@@ -901,7 +941,6 @@ class _KanbanNotification:
             try:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
-                self.clear_failures()
                 _wake_backoff(self.runner).clear(self.sub)
             except WakeNotAccepted as exc:
                 if exc.permanent:
@@ -918,13 +957,16 @@ class _KanbanNotification:
                     # Not proven gone, so the subscription stays, but every 5 s is a storm (#169556).
                     _wake_backoff(self.runner).refused(self.sub, exc)
                 return
-            except Exception as _wk_err:
+            except Exception as _wk_err:  # health: allow BLE001 -- adapters raise anything; it spends the failure budget
                 await self._wake_failed(
                     "kanban notifier: wake-only delivery failed for %s (attempt %d/%d): %s" if is_push
                     else "kanban notifier: wake self-post failed for %s (attempt %d/%d): %s",
                     _wk_err,
                 )
                 return
+
+            await self._record_wake(max(ev.id for ev in wake_events))
+            self.clear_failures()
 
         # Delivery complete: advance the cursor (the dedup mechanism).
         await self.advance()

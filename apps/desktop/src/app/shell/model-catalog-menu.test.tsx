@@ -578,7 +578,7 @@ describe('a remembered picker filter (#169504)', () => {
     const select = renderMenu()
     const input = await screen.findByRole('textbox')
     const press = (...keys: string[]) => keys.forEach(key => fireEvent.keyDown(input, { key }))
-    const active = () => document.querySelector('[data-kb-active]')?.textContent ?? ''
+    const active = () => input.ownerDocument.querySelector('[data-kb-active]')?.textContent ?? ''
 
     await screen.findByRole('menuitem', { name: /Show all/ })
     closeMenu.mockClear()
@@ -596,7 +596,7 @@ describe('a remembered picker filter (#169504)', () => {
 
     expect(screen.getByText('GLM 5.3')).toBeTruthy()
     expect(saved()).toEqual({ favoritesOnly: false, providerId: null })
-    expect(document.activeElement).toBe(input)
+    expect(input.ownerDocument.activeElement).toBe(input)
     expect(select).not.toHaveBeenCalled()
     expect(closeMenu).not.toHaveBeenCalled()
   })
@@ -637,7 +637,7 @@ describe('a remembered picker filter (#169504)', () => {
       }
 
       if (control === 'All providers' || control === 'Newly Added') {
-        fireEvent.click(document.querySelector('.mp-provider-trigger')!)
+        fireEvent.click(screen.getByRole('textbox').ownerDocument.querySelector('.mp-provider-trigger')!)
         fireEvent.click(screen.getByRole('menuitemradio', { name: control }))
 
         return { providerId: control === 'Newly Added' ? 'newly-added' : null }

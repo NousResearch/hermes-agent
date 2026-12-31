@@ -67,6 +67,12 @@ def model_preserves_prior_thinking(model: Any) -> bool:
 SIGNED_REPLAY_ROUTES = frozenset({"native", "minimax"})
 
 
+def thinking_signature(block: dict[str, Any]) -> str | None:
+    """A blank signature is absent. Return the original opaque value, never a trimmed copy."""
+    value = block.get("data" if block.get("type") == "redacted_thinking" else "signature")
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _is_off_anthropic(base_url: Any) -> bool:
     return _is_third_party_anthropic_endpoint(base_url) and not _is_nous_portal_endpoint(base_url)
 

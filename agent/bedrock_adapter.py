@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from agent.anthropic_thinking_policy import thinking_signature
 from agent.errors import EmptyStreamError
 from session_rules.tool_call_entries import is_no_arguments
 from agent.tool_history_as_text import tool_history_for_request
@@ -1081,7 +1082,7 @@ def _assistant_blocks(msg: dict, content, claude: bool = True, own: bool = False
 
 
 # Per-model reasoning replay on Converse: (turns before the in-flight tool loop, turns inside it).
-#   signed   — Claude: everything verbatim, signatures and redactedContent included (AWS: "You must include
+#   signed   — Claude: skip blank signatures, otherwise verbatim, redactedContent included (AWS: "You must include
 #              the signature and all previous messages"; Bedrock ignores older turns server-side for free).
 #   strip    — DeepSeek-R1 (AWS's multi-turn sample removes reasoningContent) and Kimi K3 (Converse raises
 #              InternalServerException "when reasoning content from earlier turns is included"): prior turns
@@ -1155,6 +1156,12 @@ def reasoning_minted_outside_claude(msg: dict) -> bool:
     return _minted_outside_claude(_issuer(msg))
 
 
+def _signed_reasoning(block: dict) -> Optional[dict]:
+    # Dropping just a blank signature still leaves a reasoningText that Claude refuses.
+    text = block.get("reasoningContent", {}).get("reasoningText")
+    return None if text and "signature" in text and not thinking_signature(text) else block
+
+
 def _unsigned_reasoning(block: dict) -> Optional[dict]:
     reasoning = block.get("reasoningContent")
     if not isinstance(reasoning, dict):
@@ -1172,7 +1179,7 @@ def _without_reasoning(block: dict) -> Optional[dict]:
 
 
 _REASONING_FILTERS = {  # policy -> (before the in-flight tool loop, inside it)
-    "signed": (_verbatim, _verbatim),
+    "signed": (_signed_reasoning, _signed_reasoning),
     "strip": (_without_reasoning, _verbatim),
     "unsigned": (_unsigned_reasoning, _verbatim),
     "issuer": (_without_reasoning, _without_reasoning),
@@ -1191,9 +1198,9 @@ def _reasoning_filter(policy: str, issuer: Optional[str], own: bool, *, in_loop:
     Unstamped turns (older sessions) keep the policy, and the rejection-driven resend covers them; under
     ``issuer`` only the answering model's own stamped turns keep any reasoning."""
     prior, loop = _REASONING_FILTERS[policy]
-    if own:
-        return _verbatim if in_loop or policy in ("unsigned", "issuer") else prior
-    if issuer is not None:
+    if own and policy in ("unsigned", "issuer"):
+        return _verbatim
+    if issuer is not None and not own:
         return _without_reasoning if policy == "signed" and _minted_outside_claude(issuer) else prior
     return loop if in_loop else prior
 

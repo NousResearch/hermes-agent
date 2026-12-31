@@ -31,8 +31,10 @@ async def resolve_heartbeat_owner(runner, event, entry):
         state = load_heartbeat(resolved)
         return state is not None and state.status == "paused"
 
-    from gateway.run_loop_acceptance import loop_tick_id
-    if loop_tick_id(event) is None and await runner._run_in_executor_with_context(paused):  # a quiet /loop run has its own claim
+    from gateway.run_loop_acceptance import LOOP_TICK_METADATA, loop_tick_id
+    # A quiet /loop run is marked like a heartbeat but answers to its own claim (an empty one for a slash command).
+    is_loop_run = loop_tick_id(event) is not None or LOOP_TICK_METADATA in (getattr(event, "metadata", None) or {})
+    if not is_loop_run and await runner._run_in_executor_with_context(paused):
         return False
     # Keep a value, not the mutable routing entry: preparation and hooks can yield
     # to /new or /stop before the agent runner starts.

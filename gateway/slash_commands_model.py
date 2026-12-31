@@ -15,6 +15,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.i18n import t
+from gateway.model_switch_mark import mark_switch
 from gateway.platforms.event import MessageEvent
 from hermes_cli.config import atomic_config_write
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
@@ -487,6 +488,7 @@ class GatewayModelCommandsMixin:
             self._record_switch_metrics(result, ctx, source)
             global_error = await self._record_model_switch(
                 result, ctx, source=source, one_turn=one_turn, picker=picker)
+            await asyncio.to_thread(mark_switch, self.session_store, ctx.session_key, result.new_model, source)
         reply = await self._model_switch_confirmation(
             result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
         )
@@ -827,6 +829,7 @@ class GatewayModelCommandsMixin:
             f"{format_model_for_display(previous.get('model') or '')} back to the default "
             f"{format_model_for_display(default_model)}. Adjust your self-identification accordingly.]")
         self._evict_cached_agent(session_key)  # next turn builds from the default route
+        await asyncio.to_thread(mark_switch, self.session_store, session_key, default_model, source)
         return t("gateway.model.reset_done", model=format_model_for_display(shown))
 
     # -------------------------------------------------- usage-window limit: one-tap switch

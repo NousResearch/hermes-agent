@@ -27,11 +27,10 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent
 from gateway.session import (
-    _NON_PERSONAL_CHAT_TYPES, SessionSource, _session_key_namespace, build_channel_continuity_note,
+    SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
 from gateway.session_detached import detached_route_of
-from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.warning_notifications import diagnostic_wake_muted
@@ -460,9 +459,8 @@ class GatewayTurnPersistenceMixin:
     async def _hmwa_compression_exhaustion_reset(
         self, agent_result, response, session_entry, session_key, source, event=None,
     ):
-        """Settle a turn whose conversation no longer fits its model: the conversation stays where it
-        is (``_keeps_exhausted_session``), or, when nobody can act on it, is reset so the next message
-        starts fresh instead of replaying the oversized context forever. Never on a lock-contended defer — that is the
+        """Auto-reset a permanently oversized session so the next message starts fresh instead of
+        replaying the oversized context forever. Never on a lock-contended defer — that is the
         OPPOSITE case (a concurrent path holds the lock and is shrinking it). Returns
         ``(response, session_entry)``."""
         # When compression is exhausted, the session is permanently too large to process. (#9893) Never wipe
@@ -476,7 +474,7 @@ class GatewayTurnPersistenceMixin:
                 session_entry.session_id if session_entry else "?",
             )
         elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(
-                source, event, agent_result.get("queued_terminal_source", source)):
+                source, event, session_key, agent_result.get("model")):
             # Never announce a reset that did not happen: a detached conversation's app viewer gets the
             # start-fresh guidance a failed overflow turn gives, any other turn's own failure copy
             # already says how to go on.
@@ -486,7 +484,17 @@ class GatewayTurnPersistenceMixin:
             guidance = _context_overflow_reply() if detached_route_of(source) else ""
             if guidance not in (response or ""):
                 response = f"{response}\n\n{guidance}" if response else guidance
-            await self._pause_exhausted_wakes(session_entry, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if session_entry and await self._pause_exhausted_wakes(session_entry.session_id):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                from gateway.session_results import execution_result
+                notice, captured = t("gateway.loop.paused_chat_too_long"), (execution_result.get() or {}).get("result")
+                if isinstance(captured, dict) and captured.get("local_viewer"):  # Desktop, TUI and CLI print it beside the error
+                    captured["warning"] = "\n\n".join(filter(None, (captured.get("warning"), notice)))
+                else:
+                    response = f"{response}\n\n{notice}" if response else notice
+            if session_entry and source.platform not in (Platform.LOCAL, Platform.API_SERVER) and not detached_route_of(source):
+                # No reset drops the failed request here: left open, it would be merged into the next one.
+                await self._hmwa_close_failed_turn(
+                    session_entry.session_id, self._hmwa_failed_turn_notice(agent_result), agent_result)
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
@@ -498,32 +506,23 @@ class GatewayTurnPersistenceMixin:
                 response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
-    def _keeps_exhausted_session(self, source, event, sender) -> bool:
+    def _keeps_exhausted_session(self, source, event, session_key, model) -> bool:
         """Whether a turn that exhausted compression leaves its conversation in place.
 
         An API caller addresses its conversation by id and every API door re-validates that binding
         (``restore_api_session``): a rotated entry would refuse each later request to it
         (``admission_conflict``). A conversation its chat moved past has no route of its own to reset
-        (gateway/session_detached.py). Any other chat (Desktop, TUI, CLI, a messaging app) is one its
-        user can carry on with a bigger model, /compress or /new; a reset emptied it under them
-        (#173654, #172717). A conversation its *sender* (whose message failed) cannot act on still
-        resets, or it would fail the same way forever (#9893): a bot's (``bot:`` identity in a Bot Chat,
-        a bot peer in a messaging app), a webhook route, and a person whom slash access grants neither
-        /new nor /model, or whose access cannot be read."""
-        platform = getattr(source, "platform", None)
-        if platform == Platform.API_SERVER or detached_route_of(source):
-            return True
-        if platform == Platform.LOCAL:
+        (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
+        a bigger model, /compress or /new; a reset emptied it under them and dropped its project
+        (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
+        so that turn still resets. A messaging chat stays only when a person's switch to *model* is what
+        made it too big (gateway/model_switch_mark.py): switching back carries on with it."""
+        if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
             return not str(getattr(event, "message_id", None) or "").startswith("bot:")
-        if (getattr(source, "chat_type", None) in _NON_PERSONAL_CHAT_TYPES or is_peer_bot(sender)
-                or getattr(self, "config", None) is None):
-            return False
-        try:
-            access = policy_for_runner_source(self, sender)
-            return any(access.can_run(sender.user_id, command) for command in ("new", "model"))
-        except Exception:
-            logger.warning("Slash access of a chat that ran out of context is unreadable: resetting it", exc_info=True)
-            return False
+        if getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source):
+            return True
+        from gateway.model_switch_mark import switch_unanswered
+        return switch_unanswered(self.session_store, session_key, model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).

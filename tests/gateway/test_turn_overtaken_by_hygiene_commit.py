@@ -137,7 +137,7 @@ async def test_a_turn_released_by_hygiene_goes_on_with_the_chat_it_shortened(tmp
                             last_prompt_tokens=int(WINDOW * 0.87))  # over hygiene's 85% threshold
     try:
         await adapter.handle_message(MessageEvent(text="Read my notes.", source=source, message_id="in-1"))
-        await async_wait_until(lambda: any(end in text for text in sent for end in ("ALL READ", "grown too long", "already running")), timeout=60)
+        await async_wait_until(lambda: any(end in text for text in sent for end in ("ALL READ", "auto-reset", "already running")), timeout=60)
         current = runner.session_store.lookup_by_session_key(entry.session_key).session_id
     finally:
         model.turn_started.set()
@@ -150,8 +150,8 @@ async def test_a_turn_released_by_hygiene_goes_on_with_the_chat_it_shortened(tmp
         model.server_close()
         close_stores_under(authority.persistence.scope.profile_dir)
 
-    if refuses_all:  # a chat no shortening can make fit is kept, and its user is told how to go on
-        assert current == sid and not any("auto-reset" in text for text in sent)
+    if refuses_all:  # a chat no shortening can make fit still ends in the documented reset
+        assert current != sid and any("auto-reset" in text for text in sent)
         return
     assert current == sid and sent[-1].startswith("ALL READ"), sent
     shortened = ["SAVED SUMMARY" in text for text in model.requests]

@@ -17,7 +17,6 @@ from contextlib import contextmanager, nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from agent import auxiliary_client
-from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
@@ -681,16 +680,14 @@ class GatewayGoalsMixin:
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)
 
-    async def _pause_exhausted_wakes(self, session_entry: Any, source: Any, event: Any) -> None:
-        """Pause what keeps waking a conversation that no longer fits its model (its /loop, or a heartbeat an
-        older version saved) and say so once: every run would fail the same way and lengthen it. ``/loop resume``
-        re-arms it. The claim goes too, so a run already queued is dropped (``loop_tick_is_current``)."""
-        from gateway.platforms.base_post_delivery import turn_run_generation
-
+    async def _pause_exhausted_wakes(self, session_id: str) -> bool:
+        """Pause what keeps waking a kept conversation that no longer fits its model (its /loop, or a heartbeat an
+        older version saved): every run would fail the same way and lengthen it. ``/loop resume`` re-arms it. The
+        claim goes too, so a run already queued is dropped (``loop_tick_is_current``). True when one was paused."""
         def pause() -> bool:
             from hermes_cli.heartbeat import HeartbeatManager
             from hermes_cli.loops import LoopManager
-            loop, heartbeat = LoopManager(session_entry.session_id), HeartbeatManager(session_entry.session_id)
+            loop, heartbeat = LoopManager(session_id), HeartbeatManager(session_id)
             active = loop.is_active(), heartbeat.is_active()
             if active[0]:
                 loop.pause(reason="chat too long for its model")
@@ -700,11 +697,10 @@ class GatewayGoalsMixin:
 
         try:
             await self._warm_goals_session_db("loop pause")
-            if session_entry is not None and await self._run_in_executor_with_context(pause):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                await self._defer_goal_status_notice_after_delivery(
-                    source, t("gateway.loop.paused_chat_too_long"), run_generation=turn_run_generation(event))
+            return await self._run_in_executor_with_context(pause)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         except Exception:
             logger.warning("Could not pause the loop of a chat that ran out of context", exc_info=True)
+            return False
 
     async def _release_dropped_queued_tick(self, sid: str, state: Any, now: float) -> None:
         """A tick queued behind a busy reply whose admission left the queue without running (cancelled

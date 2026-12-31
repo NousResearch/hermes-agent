@@ -571,8 +571,12 @@ def _cmd_copy_operands(args: list[str]) -> list[str]:
 def _robocopy_deletes(args: list[str]) -> list[str]:
     """The folders robocopy takes files away from: the source it moves, the destination it mirrors into."""
     switches = {a.lower().lstrip("/") for a in args if a.startswith("/")}
-    folders = _cmd_copy_operands(args)
-    return folders[:1] * bool(switches & {"mov", "move"}) + folders[1:2] * bool(switches & {"mir", "purge"})
+    if "l" in switches:  # only lists
+        return []
+    source, dest = (folders := _cmd_copy_operands(args))[:1], folders[1:2]
+    if "mov" in switches and not switches & {"s", "e", "mir", "move"}:
+        source = [f"{folder}/.usage.json" for folder in source]  # files of that folder only: the lock record is one
+    return source * bool(switches & {"mov", "move"}) + dest * bool(switches & {"mir", "purge"})
 
 
 def _destination(verb: str, args: list[str], powershell: bool) -> tuple[str | None, list[str]]:
@@ -714,7 +718,7 @@ def _after_cmd_condition(argv: list[str]) -> list[str]:
 
 
 # `$r = `, `$r=`, `[string]$script:r += `; bash text in double quotes spells the variable `\$r`.
-_POWERSHELL_VARIABLE = r"\\?(?:\[[\w.\[\]]+\])?\$[^\s=]*?"
+_POWERSHELL_VARIABLE = r"(?:\[[\w.\[\]]+\])?\\?\$[^\s=]*?"
 _POWERSHELL_ASSIGNMENT = re.compile(rf"(?:{_POWERSHELL_VARIABLE})?(?:[-+*/%]|\?\?)?=(.*)", re.DOTALL)
 
 

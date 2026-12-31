@@ -181,6 +181,13 @@ def auth_kind(provider: Optional[str], agent: Any = None) -> str:
         return "api_key"
 
 
+def _shown_error(text: str) -> str:
+    """An error's own text as a client may show it: it can quote a request URL or key."""
+    from agent.redact import redact_for_egress
+
+    return redact_for_egress(text, urls=True, keep_phone_numbers=True)
+
+
 def _disk_full(candidate: Any) -> bool:
     try:
         from storage_errors import is_disk_full_error
@@ -229,11 +236,11 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             # A window plan's limit, not an empty account: the card shows the stop-line sentence.
             # Retry is the natural next click once Keep going / a top-up is on, and at the reset.
             surface = _surface(LAYER_BILLING, "usage_window", True, provider, model)
-            surface["message"] = window_message
+            surface["message"] = _shown_error(window_message)
             if isinstance(limit := result.get("usage_limit"), dict):
                 # What ran out, the plan's recommended models that still work, and the credits
                 # option: the card's one-click buttons (agent/plan_limits.py).
-                surface["usage_limit"] = limit
+                surface["usage_limit"] = {k: _shown_error(v) if k == "message" else v for k, v in limit.items()}
             return _with_limit_details(surface, result)
         return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
     # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``
@@ -265,7 +272,7 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             surface["free_model"] = True
     if reason in ("invalid_provider", "persistent_rejected") and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
-        surface["message"] = error_text
+        surface["message"] = _shown_error(error_text)
     if result.get("provider_missing") is True:
         # No provider was ever set up: a client offers setup, not a fix for a key nobody entered.
         surface["provider_missing"] = True
@@ -317,7 +324,7 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
         return _surface(LAYER_AUTH, auth_code, False, "anthropic", model)
     if auth_code == "invalid_provider":
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
-        surface["message"] = message
+        surface["message"] = _shown_error(message)
         return surface
     if auth_code == "no_provider_configured":
         return {**_surface(LAYER_AUTH, "auth_permanent", False, "", model), "provider_missing": True}

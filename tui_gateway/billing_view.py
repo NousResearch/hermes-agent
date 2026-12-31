@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from tui_gateway.user_messages import safe_error_text
+
 from .method_ctx import bind_module
 
 
@@ -36,11 +38,14 @@ def _serialize_billing_error(exc) -> dict:
         error = getattr(exc, "error", None)
         fallback = "rate_limited" if isinstance(exc, BillingTransient) else "error"
         kind = str(error) if error else fallback
+    payload = dict(getattr(exc, "payload", None) or {})
+    if payload.get("message"):  # the portal's own copy of the text in ``message``
+        payload["message"] = safe_error_text(payload["message"])
     return {
-        "ok": False, "error": kind, "message": str(exc),
+        "ok": False, "error": kind, "message": safe_error_text(exc),
         "portal_url": getattr(exc, "portal_url", None),
         "retry_after": getattr(exc, "retry_after", None),
-        "payload": getattr(exc, "payload", {}) or {},
+        "payload": payload,
         # Remote-Spending contract extras: the TUI renders actor-aware copy + recovery from these.
         "actor": getattr(exc, "actor", None), "code": getattr(exc, "code", None),
         "recovery": getattr(exc, "recovery", None)}
@@ -111,7 +116,7 @@ def _serialize_billing_state(state, *, free_tier_account: bool = False) -> dict:
         "card": card, "payment_method": _serialize_payment_method(state.payment_method),
         "monthly_cap": mc, "auto_reload": _serialize_auto_reload(state.auto_reload, format_money),
         "keep_going_on_credits": getattr(state, "keep_going_on_credits", None),
-        "portal_url": state.portal_url, "error": state.error,
+        "portal_url": state.portal_url, "error": state.error and safe_error_text(state.error),
         # Shared two-bar dollar usage model so /billing topup matches /usage and /billing upgrade; fail-open.
         "usage": _usage_payload(state),
         # Usage-window gauges (today / week / month / large models): what Desktop Settings → Billing
@@ -211,7 +216,7 @@ def _serialize_subscription_state(state) -> dict:
         "can_change_plan": state.can_change_plan, "org_name": state.org_name,
         "org_id": state.org_id, "paid_plan": state.paid_plan,
         "role": state.role, "context": state.context, "current": current, "tiers": tiers,
-        "portal_url": state.portal_url, "error": state.error,
+        "portal_url": state.portal_url, "error": state.error and safe_error_text(state.error),
         # Shared two-bar usage model (account-info is the only source with top-up dollars);
         # fail-open → {available:false}; lazy when logged out.
         "usage": _usage_payload(state),

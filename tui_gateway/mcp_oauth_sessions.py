@@ -17,6 +17,7 @@ from tools.connectors.mcp_oauth import (
     choose_callback_receiver,
     run_worker,
 )
+from tui_gateway.user_messages import safe_error_text
 
 _sessions: dict[str, dict[str, Any]] = {}
 _sessions_lock = threading.Lock()
@@ -137,8 +138,9 @@ def poll_flow(session_id: str, server_name: str) -> dict[str, Any]:
     snap = flow.snapshot()
     raw = snap.get("status")
     status = raw if raw in ("approved", "error") else "pending"
+    error = snap.get("error")
     out: dict[str, Any] = {
-        "session_id": session_id, "status": status, "error_message": snap.get("error"),
+        "session_id": session_id, "status": status, "error_message": error and safe_error_text(error),
         "auth_url": snap.get("authorization_url")}
     if status == "approved":
         out["tools"] = list(getattr(flow, "tools", []) or [])

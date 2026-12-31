@@ -107,6 +107,30 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     return None
 
 
+def shown_failed_turn(row: dict[str, Any]) -> dict[str, Any]:
+    """*row*, a stored transcript row, as a client may read it. A failed turn keeps the provider's error in up to
+    three places of its display metadata, and rows stored by older versions still hold credentials there: a copy
+    with all three masked. Any other row is returned as it is; the stored row is never changed."""
+    from agent.redact import redact_for_egress
+
+    kind = row.get("display_kind") or untyped_failed_turn_display_kind(row.get("role"), row.get("content"))
+    if kind != FAILED_TURN_DISPLAY_KIND or not isinstance(metadata := row.get("display_metadata"), dict):
+        return row
+
+    def masked(fields: dict[str, Any], key: str) -> dict[str, Any]:
+        if not fields.get(key):
+            return fields
+        return {**fields, key: redact_for_egress(fields[key], urls=True, keep_phone_numbers=True)}
+
+    metadata = masked(metadata, "error")
+    if isinstance(surface := metadata.get("error_surface"), dict):
+        surface = masked(surface, "message")
+        if isinstance(limit := surface.get("usage_limit"), dict):
+            surface = {**surface, "usage_limit": masked(limit, "message")}
+        metadata = {**metadata, "error_surface": surface}
+    return {**row, "display_metadata": metadata}
+
+
 def failed_turn_notice(turn_messages: Any) -> str:
     """Boundary copy for a failed turn: never claim "not processed" when a tool may have run."""
     for row in turn_messages or ():
@@ -283,6 +307,24 @@ def stalled_tool_notice(names: list[str]) -> str:
 def without_stream_notices(text: str) -> str:
     """*text* without the lines above, for a place where only the model's words may appear."""
     return _STREAM_NOTICES_RE.sub("\n\n", text).strip() if _STREAM_NOTICES_RE.search(text) else text
+
+
+def safe_failed_reply(result: dict[str, Any], text: Any) -> Any:
+    """*text*, the reply of an unfinished turn, as a client may show it. A failed turn answers with the provider's
+    own error text, which can quote a credential, so it is masked. A ``partial`` reply holds what the model wrote,
+    kept as written, and may hold the error after it (the Codex runtime, a provider that failed mid-answer):
+    there only the part from the error on is masked."""
+    from agent.redact import redact_for_egress
+
+    error = str(result.get("error") or "").strip()
+    if not (error or result.get("failed")):
+        return text
+    text, start = str(text or ""), 0
+    if result.get("partial"):
+        start = text.find(error) if error else -1
+        if start < 0:
+            return text
+    return text[:start] + redact_for_egress(text[start:], urls=True, keep_phone_numbers=True)
 
 
 def is_goal_evidence_turn(result: Any) -> bool:

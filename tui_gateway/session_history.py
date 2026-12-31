@@ -9,6 +9,7 @@ from typing import Any
 
 from .method_ctx import bind_module
 from agent.prompt_builder import STEER_DISPLAY_KIND
+from tui_gateway.user_messages import safe_error_text
 
 # Discord routing note (gateway/run_inbound.py::discord_triggering_note) persisted as user
 # ``content`` by gateways before the authored-text fix; presentation-only heal for those rows.
@@ -378,6 +379,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
+    from agent.turn_failure_copy import shown_failed_turn
     from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import withheld_prompt_text
@@ -458,7 +460,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if display_kind:
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
-            msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
+            msg["display_metadata"] = bounded_display_metadata(shown_failed_turn(m)["display_metadata"])
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 
@@ -538,7 +540,7 @@ def _fail_inflight_turn(session: dict, error: Any, error_surface: Optional[dict]
     """Mark the in-flight turn terminal-error but keep it replayable: a failure's terminal frame can be lost on
     WS disconnect and the turn may never have been committed, so the snapshot lets ``session.resume`` replay
     prompt, partial text and error. Lives until the next turn starts or the session closes. Caller holds history_lock."""
-    message = str(error) if not isinstance(error, BaseException) else (str(error) or type(error).__name__)
+    message = safe_error_text(error if not isinstance(error, BaseException) else (str(error) or type(error).__name__))
     now = time.time()
     turn = session.get("inflight_turn")
     if not isinstance(turn, dict):
@@ -619,7 +621,7 @@ def _turn_failure_detail(error: Any, reason: Any = None, prompt: Any = None) -> 
         return ""
     try:
         from agent.redact import redact_sensitive_text
-        message = redact_sensitive_text(message, force=True)
+        message = redact_sensitive_text(message, force=True, redact_url_credentials=True)
     except Exception:
         message = "<unredactable>"  # never fail open
     message = " ".join(message.split())

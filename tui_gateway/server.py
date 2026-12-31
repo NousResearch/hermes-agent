@@ -55,7 +55,7 @@ from tui_gateway.contracts import registry as _contracts
 # User-facing copy shared with the split method modules (they close over this namespace).
 from tui_gateway.user_messages import (
     AGENT_BUILD_ABANDONED, AGENT_MISSING_FOR_TURN, AGENT_STILL_STARTING, agent_init_failed_message, busy_message,
-    resume_failed_message, turn_error_text)
+    resume_failed_message, safe_error_text, turn_error_text)
 from tui_gateway.transport import (FanoutTransport, StdioTransport, Transport, bind_transport,
                                    current_transport, reset_transport, post_frame, write_stamped)
 from hermes_cli._startup_fast import project_root_str
@@ -73,7 +73,7 @@ _CRASH_LOG = os.path.join(_hermes_home, "logs", "tui_gateway_crash.log")
 
 def _record_crash(kind: str, exc_type, exc_value, exc_tb, *, thread_name: str | None = None) -> None:
     import traceback
-    trace = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+    trace = safe_error_text("".join(traceback.format_exception(exc_type, exc_value, exc_tb)))
     suffix = f" · thread={thread_name}" if thread_name is not None else ""
     with contextlib.suppress(Exception):
         os.makedirs(os.path.dirname(_CRASH_LOG), exist_ok=True)
@@ -81,7 +81,7 @@ def _record_crash(kind: str, exc_type, exc_value, exc_tb, *, thread_name: str | 
             f.write(f"\n=== {kind} · {time.strftime('%Y-%m-%d %H:%M:%S')}{suffix} ===\n")
             f.write(trace)
     # The first line is what the user sees (gateway.stderr Activity line); the rest stays in the log.
-    first = str(exc_value).strip().splitlines()[0] if str(exc_value).strip() else exc_type.__name__
+    first = next(iter(safe_error_text(exc_value).strip().splitlines()), exc_type.__name__)
     who = f"thread {thread_name} raised " if thread_name is not None else ""
     print(f"[gateway-crash] {who}{exc_type.__name__}: {first}", file=sys.stderr, flush=True)
 
@@ -588,6 +588,8 @@ def _emit(event: str, sid: str, payload: dict | None = None) -> bool:
     from agent.notification_presentation import event_presentation_muted
     if event_presentation_muted(event, sid):
         return False
+    if event == "error" and payload is not None:
+        payload = {**payload, "message": safe_error_text(payload.get("message"))}
     return write_json(_event_frame(event, sid, stream_segments.stamp_session_frame(_sessions.get(sid), event, payload)))
 
 
@@ -759,7 +761,7 @@ def _ok(rid, result: dict) -> dict:
 
 
 def _err(rid, code: int, msg: str, data=None) -> dict:
-    error = {"code": code, "message": msg, **({"data": data} if data is not None else {})}
+    error = {"code": code, "message": safe_error_text(msg), **({"data": data} if data is not None else {})}
     return {"jsonrpc": "2.0", "id": rid, "error": error}
 
 

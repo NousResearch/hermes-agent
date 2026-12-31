@@ -9,6 +9,8 @@ from __future__ import annotations
 import contextlib
 import uuid
 
+from tui_gateway.user_messages import safe_error_text
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -62,9 +64,9 @@ def _format_live_review_output(sid: str, session: Optional[dict], arg: str) -> s
         with _session_profile_runtime_scope(session):
             result = start_review(agent, snapshot, arg or "")
     except ValueError as exc:
-        return str(exc)
+        return safe_error_text(exc)
     except Exception as exc:
-        return f"/review failed to start: {exc}"
+        return f"/review failed to start: {safe_error_text(exc)}"
     finally:
         _current_runtime_session_record.reset(runtime_token)
         _clear_session_context(tokens)
@@ -88,9 +90,9 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
                 wait=True,
             )
         except Exception as exc:
-            return f"compute-host slash.refine failed: {exc}"
+            return f"compute-host slash.refine failed: {safe_error_text(exc)}"
         if ack.get("type") in {"control.error", "error"}:
-            return str(ack.get("message") or "compute-host slash.refine failed")
+            return safe_error_text(ack.get("message") or "compute-host slash.refine failed")
         _apply_compute_host_metadata_mirror(session, ack)
         return str(ack.get("output") or "")
     agent = session.get("agent")
@@ -124,7 +126,7 @@ def _format_live_refine_output(sid: str, session: Optional[dict], arg: str) -> s
             explicit=True,
         )
     except Exception as exc:
-        return f"/refine failed to start: {exc}"
+        return f"/refine failed to start: {safe_error_text(exc)}"
     tail = f" (focus: {arg.strip()})" if arg.strip() else ""
     return (
         f"⚗ Reviewing this conversation in the background{tail} — "
@@ -575,9 +577,9 @@ def _compute_host_slash(sid: str, session: dict, name: str, command: str) -> tup
     except SessionNotOwned:
         raise  # refused before the host was contacted: every route answers 4090, not a host failure
     except Exception as exc:
-        return "failed", f"compute-host {route_name} failed: {exc}"
+        return "failed", f"compute-host {route_name} failed: {safe_error_text(exc)}"
     if ack.get("type") in {"control.error", "error"}:
-        return "rejected", str(ack.get("message") or f"compute-host {route_name} failed")
+        return "rejected", safe_error_text(ack.get("message") or f"compute-host {route_name} failed")
     _apply_compute_host_metadata_mirror(session, ack)
     return "ok", str(ack.get("output") or "")
 
@@ -613,7 +615,7 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
         if name == "compress" and agent:
             from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
             finalize_context_engine_compression_notification(agent, committed=False)
-        return f"live session sync failed: {e}"
+        return f"live session sync failed: {safe_error_text(e)}"
 
 
 def register(server) -> None:

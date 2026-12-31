@@ -83,7 +83,7 @@ from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_me
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_messages_tokens_rough
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_for_egress, redact_sensitive_text
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
@@ -404,8 +404,9 @@ def _is_summary_access_or_quota_error(exc: Exception, verdict: Optional[Classifi
 
 
 def _short_error_text(e: Exception, limit: int = 220) -> str:
-    """Error text (or class name) capped for durable cooldown rows and telemetry."""
-    text = str(e).strip() or e.__class__.__name__
+    """Error text (or class name) capped for durable cooldown rows, telemetry and the user's warning. Masked
+    before the cut: a credential cut in half matches no pattern."""
+    text = redact_for_egress(str(e).strip(), urls=True, keep_phone_numbers=True) or e.__class__.__name__
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 

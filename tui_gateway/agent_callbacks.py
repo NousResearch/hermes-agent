@@ -10,6 +10,7 @@ import contextlib
 import os
 import threading
 
+from tui_gateway.user_messages import safe_error_text
 from utils import is_truthy_value
 
 from .method_ctx import bind_module
@@ -126,7 +127,7 @@ def _agent_status_update(sid: str, kind: str, text: str | None = None) -> None:
     # reach viewers first and settle a rejected attempt as a success.
     if out_kind == "compacted" and (_sessions.get(sid) or {}).get(MANUAL_EDGES_OWNER_KEY):  # ty: ignore[unresolved-reference]  # bound by server.py
         return
-    _status_update(sid, out_kind, None if text is None else str(text))
+    _status_update(sid, out_kind, None if text is None else safe_error_text(text))
 
 
 def _agent_thinking_update(sid: str, text: str) -> None:
@@ -135,15 +136,16 @@ def _agent_thinking_update(sid: str, text: str) -> None:
     # They are not reasoning blocks; display.show_reasoning must not swallow them.
     if not _agent_presentation_enabled(sid, diagnostic=isinstance(text, DiagnosticText)):
         return
-    _emit("thinking.delta", sid, {"text": text})
+    _emit("thinking.delta", sid, {"text": safe_error_text(text)})
 
 
 def _agent_notice_update(sid: str, notice) -> None:
     from gateway.warning_notifications import is_diagnostic_notice
-    if not _agent_presentation_enabled(sid, diagnostic=is_diagnostic_notice(notice)):
+    diagnostic = is_diagnostic_notice(notice)
+    if not _agent_presentation_enabled(sid, diagnostic=diagnostic):
         return
     _emit("notification.show", sid,
-          {"text": notice.text, "level": notice.level, "kind": notice.kind,
+          {"text": safe_error_text(notice.text) if diagnostic else notice.text, "level": notice.level, "kind": notice.kind,
            "ttl_ms": notice.ttl_ms, "key": notice.key, "id": notice.id})
 
 
@@ -573,7 +575,7 @@ def _restart_status_factory(parent: str, progress):
         message = text if text is not None else kind
         if is_warning_status(kind, message) and not _agent_presentation_enabled(parent, diagnostic=True):
             return
-        progress(message)
+        progress(safe_error_text(message))
     return _restart_status
 
 

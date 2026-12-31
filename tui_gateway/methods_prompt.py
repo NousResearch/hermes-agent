@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
+from tui_gateway.user_messages import safe_error_text
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -1693,7 +1694,8 @@ def _pdf_page_range(rid, params):
 # ── side agents (background / btw / preview.restart) ────────────────────────
 
 def _final_response_text(result) -> str:
-    return (result.get("final_response", str(result)) if isinstance(result, dict) else str(result))
+    from agent.turn_failure_copy import safe_failed_reply
+    return safe_failed_reply(result, result.get("final_response", str(result))) if isinstance(result, dict) else str(result)
 
 
 def _preview_restart_prompt(url: str, cwd: str, context: str, has_history: bool) -> str:
@@ -1743,7 +1745,7 @@ def _spawn_side_agent(
                 text = body()
             _emit(event, parent, {"task_id": task_id, **extra, "text": text})
         except Exception as e:
-            _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {e}"})
+            _emit(event, parent, {"task_id": task_id, **extra, "text": f"error: {safe_error_text(e)}"})
         finally:
             if cleanup is not None:
                 cleanup()

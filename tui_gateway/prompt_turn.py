@@ -15,6 +15,7 @@ from typing import Any
 from tui_gateway import user_device_sidecar
 from session_rules.automation import DEFAULT_MAX_TURNS
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
+from tui_gateway.user_messages import safe_error_text
 
 from .method_ctx import HandlerRegistry, bind_module
 from .session_workdir import _SUBMIT_ROW_SESSION_KEY
@@ -1206,6 +1207,8 @@ def _pause_mark(session: dict, status: str) -> dict:
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
     """``(payload, raw, status)`` for message.complete; retains/clears the inflight turn and
     settles the hosted-room terminal receipt."""
+    from agent.turn_failure_copy import safe_failed_reply
+
     result, agent = st.result, st.agent
     # Advisory {layer, code, retryable} descriptor; computed before the retain so resume
     # replay carries the same one, and before the text so the fallback copy can use it.
@@ -1230,6 +1233,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     # The receipt verifies the stored row's body, which keeps the model's text as written;
     # only the delivered copy drops a silence marker.
     receipt = _persisted_turn_receipt(st, raw, status)
+    raw = safe_failed_reply(result, raw)
     if _is_bot_mode_session(session):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
@@ -1277,7 +1281,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         else:
             _clear_inflight_turn(session)
     if status == "error":
-        payload["error"] = str(error_value or raw)
+        payload["error"] = safe_error_text(error_value or raw)
         payload["recoverable"] = True
         # Desktop distinguishes retained answer text from error copy using this flag.
         if has_partial_text:
@@ -1291,7 +1295,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         st.terminal_callback({
             "status": {"interrupted": "cancelled", "error": "failed"}.get(status, "settled"),
             "text": raw if isinstance(raw, str) else str(raw),
-            **({"error": str(error_value or raw)} if status == "error" else {})})
+            **({"error": safe_error_text(error_value or raw)} if status == "error" else {})})
         st.receipt_committed = True
     if st.receipt_committed:
         _retire_turn_marker(session, st.marker_key)
@@ -1309,14 +1313,14 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
             f.write(
                 f"\n=== turn-dispatcher exception · "
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')} · sid={sid} ===\n")
-            f.write(traceback.format_exc())
-    print(f"[gateway-turn] {error_type_name(e)}: {e}", file=sys.stderr, flush=True)
+            f.write(safe_error_text(traceback.format_exc()))
+    print(f"[gateway-turn] {error_type_name(e)}: {safe_error_text(e)}", file=sys.stderr, flush=True)
     # A finalizer exception can leave in-memory history at the turn-start snapshot.
     _restore_agent_history_after_turn_error(session, st.agent)
     if st.terminal_callback is not None and not st.receipt_attempted:
         st.receipt_attempted = True
         try:
-            st.terminal_callback({"status": "failed", "text": "", "error": str(e)})
+            st.terminal_callback({"status": "failed", "text": "", "error": safe_error_text(e)})
             st.receipt_committed = True
         except Exception:
             logger.exception("hosted room terminal receipt commit failed")
@@ -1327,7 +1331,7 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
         st.error_detail = _turn_failure_detail(e, error_type_name(e), st.prompt_text)
     except Exception as emit_exc:
         print(
-            f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {emit_exc}",
+            f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {safe_error_text(emit_exc)}",
             file=sys.stderr, flush=True)
         _emit("error", sid, {"message": str(e)})
 

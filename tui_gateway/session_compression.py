@@ -8,6 +8,8 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
 
+from tui_gateway.user_messages import safe_error_text
+
 from .method_ctx import bind_module
 
 if TYPE_CHECKING:
@@ -295,7 +297,7 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
         text = f"Stayed on {current}: switching to {model} needs confirmation. Pick it again to confirm."
     except Exception as e:
         logger.warning("Queued model switch to %s failed for session %s: %s", model, sid, e)
-        text = f"Could not switch model: {e}"
+        text = f"Could not switch model: {safe_error_text(e)}"
     _emit("notification.show", sid, {
         "text": text.rstrip(), "level": "warn", "kind": "ttl", "ttl_ms": 12000,
         "key": "model_switch.dropped", "id": "model_switch.dropped"})

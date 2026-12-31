@@ -114,10 +114,10 @@ export function KeyField({
   }
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+    <div className="flex items-center gap-2">
       <Input
         autoFocus={editing}
-        className={cn(CREDENTIAL_CONTROL_CLASS, bare && CRED_BARE)}
+        className={cn(CREDENTIAL_CONTROL_CLASS, 'min-w-0 flex-1', bare && CRED_BARE)}
         onChange={update}
         onFocus={() => {
           if (!editing) {
@@ -133,7 +133,7 @@ export function KeyField({
           No floating hint row that reflows the grid or overlaps the card body;
           Esc still cancels via keydown. */}
       {editing && (dirty || (stored && removeControl)) && (
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           {stored && removeControl && (
             <Button
               aria-label={t.settings.credentials.remove}
@@ -181,7 +181,7 @@ function StoredKeyValue({
   // field to its click-to-replace mask.
   const stored = (
     <Input
-      className={className}
+      className={cn(className, revealable && 'pe-8! @2xl:pe-8!')}
       onFocus={revealedValue === undefined ? onEdit : undefined}
       readOnly
       value={revealedValue ?? masked}
@@ -195,12 +195,12 @@ function StoredKeyValue({
   const shown = revealedValue !== undefined
 
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+    <div className="relative">
       {stored}
       <Button
         aria-label={shown ? t.settings.envActions.hideValue : t.settings.envActions.revealValue}
         aria-pressed={shown}
-        className="text-muted-foreground"
+        className="absolute inset-y-0 end-1 my-auto text-muted-foreground"
         onClick={() => rowProps.onReveal(varKey)}
         size="icon-xs"
         type="button"

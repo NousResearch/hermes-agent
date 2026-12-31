@@ -1033,6 +1033,22 @@ class TestBuildApiKwargs:
 
 
 class TestBuildAssistantMessage:
+    def test_quoted_reasoning_reaches_stream_and_history_without_a_thought(self, agent: AIAgent) -> None:
+        from agent.turn_response_intake import _reasoning_preview
+
+        text = "Examples: `<think>` and `</think>`.\n```xml\n<think>sample</think>\n```"
+        delivered, thoughts = [], []
+        agent.stream_delta_callback = delivered.append
+        agent.reasoning_callback = thoughts.append
+        for char in text:
+            agent._fire_stream_delta(char)
+        agent._reset_stream_delivery_tracking()
+        msg = _mock_assistant_msg(content=text)
+        row = agent._build_assistant_message(msg, "stop")
+        assert row["content"] == "".join(delivered) == text
+        assert not row.get("reasoning") and not row.get("reasoning_content")
+        assert not thoughts and not _reasoning_preview(agent, text, msg)
+
     @staticmethod
     def _enable_native_compaction(agent):
         agent.api_mode = "codex_responses"

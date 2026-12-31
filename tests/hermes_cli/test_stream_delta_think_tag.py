@@ -44,6 +44,16 @@ def _make_cli_stub():
 class TestThinkTagInProse:
     """<think> mentioned in prose should NOT trigger reasoning suppression."""
 
+    def test_quoted_block_is_not_a_thought(self) -> None:
+        cli = _make_cli_stub()
+        cli.show_reasoning = True
+        text = "```xml\n<think>example</think>\n```\nEnd."
+        for char in text:
+            cli._stream_delta(char)
+        cli._flush_stream()
+        assert "".join(cli._emitted) == text
+        assert not cli._reasoning_emitted
+
     def test_think_tag_mid_sentence(self):
         """'(/think not producing <think> tags)' should pass through."""
         cli = _make_cli_stub()

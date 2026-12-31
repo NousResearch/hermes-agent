@@ -25,6 +25,9 @@ def test_directive_line_is_silent_but_code_and_running_text_are_not():
 
 
 class TestThinkBlockStrip:
+    def test_quoted_opener_does_not_silence_the_rest(self) -> None:
+        assert "Continue" in prepare_spoken_text("Write `<think>`. Continue here.")
+
     def test_think_block_removed(self):
         raw = "<think>\nsecret reasoning here\n</think>\nThe answer is 42."
         spoken = prepare_spoken_text(raw)

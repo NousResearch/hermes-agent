@@ -31,6 +31,29 @@ _STRIPPERS = [
 ]
 
 
+@pytest.mark.parametrize("stripper", _STRIPPERS)
+@pytest.mark.parametrize("text", [
+    "Open `<think>`:\n- one\n- two\nClose `</think>`.",
+    "```text\n<think>\n```\nThe answer continues.",
+    "Write `<think>` here.",
+    "> 1. ~~~~xml\n> <思考>quoted</思考>\n> ~~~~~\n``<arg_key>`x`</arg_key>``",
+])
+def test_markdown_examples_survive_storage_and_display(stripper, text: str) -> None:
+    assert stripper(text) == text
+
+
+@pytest.mark.parametrize("stripper", _STRIPPERS)
+@pytest.mark.parametrize("block", [
+    "<think>plan\n```txt\nprivate\n```\nend</think>",
+    "<think>plan\n~~~\nprivate</think>",
+    "<think>use `private`</think>",
+    "<tool_call>args\n```\nprivate\n```\n</tool_call>",
+])
+def test_listing_inside_real_block_is_not_visible(stripper, block: str) -> None:
+    answer = "Answer: `<think>`."
+    assert stripper(block + answer) == answer
+
+
 class TestToolCallStripping:
     def test_namespace_prefixed_tool_call_block_stripped(self):
         # muse-spark (opencode-go, Responses wire) serializes a native call onto the text

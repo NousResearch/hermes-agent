@@ -38,6 +38,7 @@ from gateway.stream_consumer_fences import ensure_closed_code_fences
 from gateway.stream_consumer_redact import redact_settled, redact_to_fixpoint
 from gateway.stream_consumer_transport import StreamTransportMixin
 from gateway.stream_consumer_fallback import StreamFallbackMixin
+from agent.think_scrubber import MarkdownMask
 from gateway.stream_consumer_think import StreamThinkFilterMixin
 from gateway.stream_consumer_ceiling import StreamCeilingMixin
 from gateway.platforms.helpers import reply_file_off
@@ -194,6 +195,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._superseded_reply_ids: set[str] = set()
         self._in_think_block = False  # think-tag filter state (mirrors CLI _stream_delta)
         self._think_buffer = ""
+        self._think_markdown = MarkdownMask()
         self._before_finalize_notified = False
         self._reset_message_state()
 
@@ -808,12 +810,15 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 tick.got_done = True
                 return tick
             if item is _NEW_SEGMENT:
+                self._filter_and_accumulate(None)
                 tick.got_segment_break = True
                 return tick
             if item is _REOPEN_SEED:
                 tick.got_reopen_seed = True
                 return tick
             kind = item[0] if isinstance(item, tuple) and item else None
+            if kind in (_FINAL_TEXT, _APPROVAL_BOUNDARY, _FLUSH):
+                self._filter_and_accumulate(None)  # before adoption, or the held tail would be appended twice
             if kind is _FINAL_TEXT:
                 self._adopt_final_text(item[1])
             elif kind is _TOOL_PROGRESS:  # keep draining to batch simultaneous lines

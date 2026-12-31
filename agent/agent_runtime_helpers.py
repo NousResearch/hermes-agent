@@ -32,7 +32,7 @@ from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.dsml_markup import strip_dsml_markup
-from agent.think_scrubber import THINK_TAG_NAMES
+from agent.think_scrubber import THINK_TAG_NAMES, TOOL_CALL_TAG_NAMES as _TOOL_CALL_TAG_NAMES, mask_code
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
@@ -50,7 +50,6 @@ from utils import base_url_host_matches, base_url_hostname, env_var_enabled, ato
 logger = logging.getLogger(__name__)
 run_agent_logger = logging.getLogger("run_agent")  # records keep the origin module's logger name
 
-_TOOL_CALL_TAG_NAMES = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls", "toolcall")
 # Optional XML namespace prefix: some models serialize native tool calls as <ns:function_calls>.
 _NS_PREFIX = r"(?:[\w.-]+:)?"
 _REASONING_BLOCK_PATTERNS = tuple(
@@ -448,10 +447,10 @@ def strip_think_blocks(agent, content: str) -> str:
     """Remove reasoning/thinking blocks from content, returning only visible text: closed tag
     pairs, unterminated open tags at a block boundary (mirrors ``gateway/stream_consumer.py``),
     stray orphan tags, tool-call XML blocks and DeepSeek DSML calls (prose mentions survive)."""
-    content = _flatten_content_text(content) if content else ""
+    content, marker = mask_code(_flatten_content_text(content) if content else "")
     for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
-    return strip_dsml_markup(content)
+    return strip_dsml_markup(content.replace(marker, "<"))
 
 
 def sync_credential_pool_entry_id(agent) -> None:
@@ -1014,6 +1013,7 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
         from agent.reasoning_carriers import typed_block_reasoning
         return typed_block_reasoning(content, include_signed=True) or None
     if not parts and isinstance(content, str) and content:
+        content, _ = mask_code(content)
         for pattern in _INLINE_REASONING_PATTERNS:
             for block in pattern.findall(content):
                 _add(block.strip())

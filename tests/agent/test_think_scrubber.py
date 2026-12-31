@@ -82,6 +82,29 @@ class TestTheMiniMaxScenario:
         assert out == ""
 
 
+@pytest.mark.parametrize(("prefix", "block", "answer"), [
+    ("Use `<think>`:\n- one\n- two\n`</think>`.", "", ""),
+    ("```text\n<think>\n```\n", "<think>private `x`</think>", "answer"),
+    ("> - ~~~~\n> <thought>example</thought>\n> ~~~~~\n", "<think>private</think>", "answer"),
+    ("", "<think>\n```py\nprivate\n```\n</think>", "answer"),
+    ("", "<think>\n```\nprivate</think>", "`<think>literal</think>`"),
+    ("", "<think>\n```\n</thought>private\n```\n</think>", "answer"),
+    ("a ` b ", "<think>private</think>", "answer"),
+    ("```not`a fence\n", "<think>private</think>", "answer"),
+    ("~~~\n<mm:think>literal</mm:think>", "", ""),
+])
+def test_markdown_ownership_across_every_split(prefix: str, block: str, answer: str) -> None:
+    text = prefix + block + answer
+    scrubber = StreamingThinkScrubber()
+    for i in range(len(text) + 1):
+        visible = scrubber.feed(text[:i])
+        hidden = scrubber.last_hidden
+        visible += scrubber.feed(text[i:])
+        hidden += scrubber.last_hidden
+        assert visible + scrubber.flush() == prefix + answer, i
+        assert hidden in block, i
+
+
 class TestResetAndReentry:
     def test_reset_clears_in_block_state(self) -> None:
         s = StreamingThinkScrubber()

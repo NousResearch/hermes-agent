@@ -18,7 +18,7 @@ import time
 from contextlib import contextmanager, suppress
 from agent.dsml_markup import strip_dsml_markup
 from agent.i18n import t
-from agent.think_scrubber import THINK_TAG_NAMES
+from agent.think_scrubber import THINK_TAG_NAMES, TOOL_CALL_TAG_NAMES, mask_code
 from hermes_cli.banner import format_banner_version_label
 from hermes_cli.cli_stream_output import defer_paint
 from rich.console import Console
@@ -35,7 +35,7 @@ def _cli():
 _REASONING_TAGS = THINK_TAG_NAMES
 
 
-_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls", "toolcall")
+_TOOL_CALL_TAGS = TOOL_CALL_TAG_NAMES
 
 
 def _strip_reasoning_tags(text: str) -> str:
@@ -48,7 +48,7 @@ def _strip_reasoning_tags(text: str) -> str:
     openclaw/openclaw#67318.
     """
     from cli import _REASONING_TAGS, _TOOL_CALL_TAGS
-    cleaned = text
+    cleaned, marker = mask_code(text)
     for tag in _REASONING_TAGS:
         cleaned = re.sub(rf"<{tag}>.*?</{tag}>\s*", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
         cleaned = re.sub(rf"<{tag}>.*$", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
@@ -67,7 +67,7 @@ def _strip_reasoning_tags(text: str) -> str:
     from agent.agent_runtime_helpers import _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN
     cleaned = _STRAY_TOOL_CALL_CLOSER_PATTERN.sub('', cleaned)
     cleaned = _UNTERMINATED_TOOL_CALL_PATTERN.sub('', cleaned)
-    return strip_dsml_markup(cleaned).strip()
+    return strip_dsml_markup(cleaned.replace(marker, '<')).strip()
 
 
 def _assistant_content_as_text(content: Any) -> str:

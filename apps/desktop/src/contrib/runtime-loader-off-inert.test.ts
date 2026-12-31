@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
+import { pageStorage } from '@/test/page-storage'
 
 import type * as PluginsStore from './plugins-store'
 import type * as RuntimeLoader from './runtime-loader'
@@ -1739,9 +1740,54 @@ describe('choices are shared by every open window', () => {
     expect(rows().off.status).toBe('loaded')
   })
 
+  /** Another window saves *choices*, and this one hears of it. */
+  const savedElsewhere = (choices: Record<string, boolean>) => {
+    const oldValue = window.localStorage.getItem(decisionsKey)
+    saveChoices(choices)
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: decisionsKey, newValue: JSON.stringify(choices), oldValue })
+    )
+  }
+
+  it('follows an "on" from another window after an "off" that was not made here', async () => {
+    const halves = ['atLaunch', 'toggled', 'viaPackage']
+    halves.forEach(id => put(id, 1))
+    saveChoices({ atLaunch: false, toggled: true, viaPackage: false })
+    await launch()
+
+    savedElsewhere({ atLaunch: false, toggled: false, viaPackage: false })
+    savedElsewhere({ atLaunch: true, toggled: true, viaPackage: true })
+    // The package's own switch leaves alone only what is still switched off.
+    await store.enablePackageDesktopHalf('viaPackage', { keepUserChoice: true })
+    expect(rows().viaPackage.status).toBe('loaded')
+
+    halves.forEach(id => put(id, 2))
+    await Promise.all(halves.map(id => saved(fileOf(id))))
+    expect(halves.map(id => rows()[id].status)).toEqual(['loaded', 'loaded', 'loaded'])
+  })
+
+  it('a choice that storage refused yields to a newer one from another window, and only to that', async () => {
+    saveChoices({ kept: false, yields: false })
+    await launch()
+    const refuse = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    store.savePluginChoice('yields', true)
+    store.savePluginChoice('kept', true)
+    refuse.mockRestore()
+
+    savedElsewhere({ kept: false, other: true, yields: false })
+    expect(store.pluginActive('yields')).toBe(true)
+    savedElsewhere({ kept: false, other: true })
+    savedElsewhere({ kept: false, other: true, yields: false })
+    store.savePluginChoice('third', true)
+    expect(stored()).toEqual({ kept: true, other: true, third: true, yields: false })
+    expect(store.pluginActive('yields')).toBe(false)
+  })
+
   it('keeps a choice that storage refused when the next one is saved', async () => {
     await launch()
-    const refuse = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const refuse = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
       throw new Error('QuotaExceededError')
     })
     store.savePluginChoice('first', false)

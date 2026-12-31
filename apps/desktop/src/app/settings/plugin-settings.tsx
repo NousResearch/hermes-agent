@@ -520,7 +520,7 @@ export function PluginSettingsPane({
   // boundary, and a form's draft never outlives the profile it was typed against. The tabs stay mounted, so
   // arrow keys keep their focus.
   return (
-    <SettingsContent key={entry.uid}>
+    <SettingsContent key={entry.uid} scrollKey={JSON.stringify([agentKey && owner, pluginSettingsNavId(entry, child)])}>
       {entry.children.length > 0 && <PluginSettingsPageTabs onOpen={onOpen} target={target} />}
       {agentKey ? (
         <PluginSchemaSettingsPage agentKey={agentKey} key={JSON.stringify([owner, agentKey])} owner={owner} />

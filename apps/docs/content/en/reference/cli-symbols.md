@@ -43,6 +43,12 @@ The single line at the bottom of the TUI. Segments appear only when relevant and
 | `⏲` | The same timer, frozen after the turn completes. |
 | `cmp N` | The session has been auto-compressed N times. |
 | `▶ N` | N `/bg` tasks currently running. |
+| `⚙ N` | N background terminal processes (from `terminal(background=true)`) tracked in this session. |
+| `◎ N%` | Prompt cache hit rate — the share of prompt tokens served from the provider's prompt cache instead of re-processed. Higher is better: green at ≥ 70%, yellow at ≥ 40%, red below. Resets on a model switch or compression. |
+| `● live Xm` / `○ cold` | Prompt cache countdown — time left before the provider's prompt cache goes cold; `○ cold` means the next message re-processes the full prompt. |
+| `◷ Ns` | Rolling average API latency over recent calls (classic CLI wide status bar). |
+| `↑ N t/s` | Output velocity — tokens per second over the same window (classic CLI wide status bar). |
+| `✓ Ns` | Idle time since the last response finished (classic CLI wide status bar); hidden while a turn is live. |
 | `⚠ YOLO` | YOLO mode is on (auto-approval). Also shown in the startup banner. |
 | `⛓ N` | N subagents currently active. |
 | `↩ resumes when subagent finishes` | Reassurance shown while you are idle but delegated work is still in flight — the result returns on its own. |

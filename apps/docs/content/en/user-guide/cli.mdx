@@ -235,7 +235,7 @@ The welcome banner shows your model, terminal backend, working directory, availa
 In the `classic` layout a persistent status bar sits above the input area, updating in real time (the `modern` layout's status line under the composer reads the same data; an explicit `display.status_bar.fields` list chooses its left side too):
 
 ```
- ☤ claude-sonnet-4-20250514 │ 12.4K/200K │ [██████░░░░] 6% │ 15m
+ ☤ claude-sonnet-4-20250514 │ 12.4K/200K │ [██████░░░░] 6% │ ◎ 91.4% │ ● live 23m │ ◷ 2.3s │ ↑ 84 t/s │ 15m
 ```
 
 | Element | Description |
@@ -243,9 +243,17 @@ In the `classic` layout a persistent status bar sits above the input area, updat
 | Model name | Current model (truncated if longer than 26 chars) |
 | Token count | Context tokens used / max context window; `~` marks an estimate |
 | Context bar | Visual fill indicator with color-coded thresholds |
+| ◎ N% | **Cache hit rate** — the share of prompt tokens served from the provider's prompt cache instead of re-processed. Higher is better: green at ≥ 70%, yellow at ≥ 40%, red below. Resets on a model switch or session compression. Shown only when the provider reports prompt-cache usage. |
+| ● live Xm / ○ cold | **Prompt cache countdown** — time left before the provider's prompt cache goes cold. While `● live`, follow-up turns reuse the cached prompt prefix; once it flips to `○ cold`, the next message re-processes the full prompt. |
+| ◷ Ns | **Average API latency** — rolling mean latency over recent API calls. Wide layouts (≥ 76 columns) only; hidden when the provider reports no latency. |
+| ↑ N t/s | **Output velocity** — tokens per second over the same window (total output tokens ÷ total latency, not a mean of per-call rates). Wide layouts only. |
 | 🗜️ N | **Context compression count** — how many times the running session has been auto-compressed. Appears once the first compression fires. |
 | ▶ N | **Active background tasks** — how many `/bg` prompts are still running in the current session. Appears whenever at least one task is in flight. |
+| ⚙ N | **Tracked background processes** — terminal processes spawned with `terminal(background=true)` in this session. |
+| ⛓ N | **Active subagents** — delegated subagents currently running. |
 | Duration | Elapsed session time |
+| ⏱ Ns / ⏲ Ns | **Per-prompt elapsed** — time since the current message was sent. `⏱` while the turn is live; frozen to `⏲` when it completes. Resets on every new prompt. Wide layouts only. |
+| ✓ Ns | **Idle since** — time since the last response finished. Hidden while a turn is live. Wide layouts only. |
 | Session title | Once the session has a title, it appears as a gold badge pinned to the far-right edge. Long titles truncate before displacing the essential model and context fields. |
 | ⚠ YOLO | **YOLO mode warning** — shown whenever `HERMES_YOLO_MODE` is on (either `hermes --yolo` at launch or `/yolo` toggled mid-session). Mirrors the banner-line warning so you can't forget you're in auto-approve mode. |
 

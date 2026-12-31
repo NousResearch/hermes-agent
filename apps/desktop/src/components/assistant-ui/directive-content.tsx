@@ -7,7 +7,6 @@ import type { FC, ReactNode } from 'react'
 import { Fragment, useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { useTranscriptOwner } from '@/app/chat/use-transcript-owner'
 import { MediaPlaybackAttachment, OpenMediaFailedNote, useOpenMediaFile } from '@/components/chat/media-attachment'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
@@ -84,11 +83,6 @@ function useSessionFilePath(path: string): string {
   return `${cwd.replace(/[\\/]+$/, '')}/${path.replace(/^\.\//, '')}`
 }
 
-/** A session chip opens on the backend of the chat it is written in. */
-function MessageSessionRefChip({ label, value }: { label?: string; value: string }) {
-  return <SessionRefChip label={label} source={useTranscriptOwner()} value={value} />
-}
-
 /** Splits text into its chip/text body and its media row: the refs that render
  *  as a photo or player rather than a chip. The two are separable because a
  *  user bubble's media must render OUTSIDE its edit button (a thumbnail inside
@@ -149,7 +143,7 @@ export function DirectiveBody({ children, segments }: { children?: ReactNode; se
         segment.kind === 'text' ? (
           <Fragment key={`t-${index}`}>{segment.text}</Fragment>
         ) : mentionDisplay(segment) !== 'chip' ? null : segment.type === 'session' ? (
-          <MessageSessionRefChip key={`m-${index}-${segment.id}`} label={segment.label} value={segment.id} />
+          <SessionRefChip key={`m-${index}-${segment.id}`} label={segment.label} value={segment.id} />
         ) : segment.type === 'skill' ? (
           <SlashChip key={`m-${index}-${segment.id}`} kind="skill" label={segment.label} value={segment.id} />
         ) : segment.type === 'file' ? (

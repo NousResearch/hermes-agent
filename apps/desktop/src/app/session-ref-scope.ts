@@ -1,29 +1,26 @@
-import { probeStoredSession } from '@/app/session/hooks/use-session-actions/utils'
 import type { TranscriptOwner } from '@/components/assistant-ui/transcript-owner-context'
+import { getSession } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { notify } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
 import { ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
 import { openSession, type OpenSessionWorkspaceScope } from './open-session'
 
-/** Longest wait for the link's own machine to say whether it has the chat, and for the others. */
-const SOURCE_TIMEOUT_MS = 8_000
-const OTHERS_TIMEOUT_MS = 3_000
+/** Longest wait for a machine to say whether it has the chat. */
+const ANSWER_TIMEOUT_MS = 8_000
 
-type Probe = Awaited<ReturnType<typeof probeStoredSession>>['status']
-
-const sameAgent = (a: string, b: string) => normalizeProfileKey(a) === normalizeProfileKey(b)
-
-/** The machines the app already knows to hold `sessionId`, one route each. A row or an agent without a
- *  machine is the primary's. */
-function knownHolders(sessionId: string, profile?: string): SessionOwnerRoute[] {
+/** The chats of this id the app already lists, one route per machine and agent. A row without a machine is
+ *  the primary's. */
+function listedOwners(sessionId: string, profile?: string): SessionOwnerRoute[] {
   const primary = $primaryGatewayRoute.get().connectionId
   const owner = knownOwnerForSession(sessionId)
+  const owners = new Map<string, SessionOwnerRoute>()
 
   const routes: SessionOwnerRoute[] = [
     ...(isSessionOwnerRoute(owner) ? [owner] : []),
@@ -32,34 +29,36 @@ function knownHolders(sessionId: string, profile?: string): SessionOwnerRoute[] 
       .map(row => ({ connectionId: row.connection_id?.trim() || primary || '', profile: row.profile?.trim() || 'default' }))
   ]
 
-  const holders = new Map<string, SessionOwnerRoute>()
+  for (const route of routes) {
+    const agent = normalizeProfileKey(route.targetProfile || route.profile)
+    const key = JSON.stringify([route.connectionId, agent])
 
-  for (const { connectionId, ...route } of routes) {
-    const named = !profile || [route.profile, route.targetProfile].some(name => name && sameAgent(name, profile))
-
-    if (connectionId && named && !holders.has(connectionId)) {
-      holders.set(connectionId, { ...route, connectionId })
+    if (route.connectionId && !owners.has(key) && (!profile || agent === normalizeProfileKey(profile))) {
+      owners.set(key, route)
     }
   }
 
-  return [...holders.values()]
+  return [...owners.values()]
 }
 
-function probe(sessionId: string, route: SessionOwnerRoute, timeoutMs: number): Promise<Probe> {
+/** Whether that agent has the chat; undefined without an answer. A machine without the agent has not. */
+function hasChat(sessionId: string, route: SessionOwnerRoute): Promise<boolean | undefined> {
   return Promise.race([
-    probeStoredSession(sessionId, route).then(
-      result => result.status,
-      (): Probe => 'inconclusive'
+    getSession(sessionId, route).then(
+      () => true,
+      (error: unknown) =>
+        /\b404\b.*(session not found|profile '[^']*' does not exist)/is.test(String(error)) ? false : undefined
     ),
-    new Promise<Probe>(resolve => setTimeout(() => resolve('inconclusive'), timeoutMs))
+    new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), ANSWER_TIMEOUT_MS))
   ])
 }
 
 /**
- * Where an `@session:` link opens. The link names no machine, and two machines can hold the same id. The
- * machine of the chat it stands in (`source`) comes first, since the agent that wrote it works there; else the
- * only other machine that has the chat. Undefined leaves the owner to the normal resolution. Null: which chat
- * is meant is not certain, so none may open.
+ * Where an `@session:` link opens. The link names no machine, and two machines can hold the same id, so it opens
+ * only when it is certain which chat is meant. `source` is the owner of the agent that wrote the link: its own
+ * machine comes first. A link a person wrote has none: receiving it says nothing about where the chat is. Then
+ * exactly one machine must have the chat, and every machine must have answered. Undefined leaves a single machine
+ * to the normal resolution. Null: not certain, so nothing may open.
  */
 export async function sessionRefScope(
   sessionId: string,
@@ -68,38 +67,38 @@ export async function sessionRefScope(
 ): Promise<null | OpenSessionWorkspaceScope | undefined> {
   const machines = ($connectionsRegistry.get()?.connections ?? []).filter(entry => !entry.agentToolsOnly)
 
-  if (machines.length < 2) {
+  if (machines.length < 2 && (!source || !machines.length || machines[0].id === source.connectionId)) {
     return undefined
   }
 
   const open = (ownerRoute: SessionOwnerRoute): OpenSessionWorkspaceScope => ({ ownerRoute, workspaceMode: 'sessions' })
-  const holders = knownHolders(sessionId, profile)
+  const listed = listedOwners(sessionId, profile)
 
   if (source) {
-    const here = holders.find(route => route.connectionId === source.connectionId)
+    const agent = profile || source.profile
 
-    if (here) {
-      return open(here)
-    }
+    const here = listed.find(
+      route =>
+        route.connectionId === source.connectionId &&
+        normalizeProfileKey(route.targetProfile || route.profile) === normalizeProfileKey(agent)
+    )
 
-    const route = { connectionId: source.connectionId, profile: profile || source.profile }
-    const status = await probe(sessionId, route, SOURCE_TIMEOUT_MS)
+    const route = here ?? { connectionId: source.connectionId, profile: agent }
+    const answer = here ? true : await hasChat(sessionId, route)
 
-    // While that machine does not answer, a copy elsewhere may be another chat.
-    if (status !== 'gone') {
-      return status === 'found' ? open(route) : null
+    if (answer !== false) {
+      return answer ? open(route) : null
     }
   }
 
-  const others = machines
-    .filter(entry => entry.id !== source?.connectionId && !holders.some(route => route.connectionId === entry.id))
+  const unlisted = machines
+    .filter(entry => entry.id !== source?.connectionId && !listed.some(route => route.connectionId === entry.id))
     .map(entry => ({ connectionId: entry.id, profile: profile || 'default' }))
 
-  const answers = await Promise.all(others.map(route => probe(sessionId, route, OTHERS_TIMEOUT_MS)))
+  const answers = await Promise.all(unlisted.map(route => hasChat(sessionId, route)))
+  const owners = [...listed, ...unlisted.filter((_, index) => answers[index])]
 
-  holders.push(...others.filter((_, index) => answers[index] === 'found'))
-
-  return holders.length === 1 ? open(holders[0]) : holders.length ? null : undefined
+  return owners.length === 1 && !answers.includes(undefined) ? open(owners[0]) : null
 }
 
 /** Opens the chat a link names as a tab, or says that it could not. */
@@ -112,7 +111,7 @@ export async function openReferencedSession(
 
   if (scope === null) {
     notify({ kind: 'error', message: translateNow('desktop.sessionOpenFailed') })
-  } else {
+  } else if (!scope || canOpenSessionOwner(sessionId, scope.ownerRoute, true)) {
     // The `tab` intent routes nothing; the visit entry uses the registered live router.
     openSession(sessionId, () => undefined, 'tab', ...(scope ? [scope] : []))
   }

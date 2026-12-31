@@ -11,11 +11,16 @@ import { sessionRefScope } from './session-ref-scope'
 
 const api = vi.fn()
 
-/** Which machines answer that they have the chat; `offline` ones fail without an answer. */
+/** Which machines answer that they have the chat; `offline` ones fail without an answer, and only `gw-b` has an
+ *  agent named `work`. */
 function machinesHolding(holding: string[], offline: string[] = []) {
-  api.mockImplementation(async ({ connectionId }: { connectionId: string }) => {
+  api.mockImplementation(async ({ connectionId, path }: { connectionId: string; path: string }) => {
     if (offline.includes(connectionId)) {
       throw new Error('connect ECONNREFUSED')
+    }
+
+    if (path.includes('profile=work') && connectionId !== 'gw-b') {
+      throw new Error('404: {"detail":"Profile \'work\' does not exist."}')
     }
 
     if (!holding.includes(connectionId)) {
@@ -26,7 +31,7 @@ function machinesHolding(holding: string[], offline: string[] = []) {
   })
 }
 
-const listed = (connection_id: string) => makeSessionInfo({ connection_id, id: 'target', profile: 'default' })
+const listed = (connection_id: string, profile = 'default') => makeSessionInfo({ connection_id, id: 'target', profile })
 const on = (connectionId: string, profile = 'default') => ({ connectionId, profile })
 const target = async (...args: [Parameters<typeof sessionRefScope>[1], string?]) => {
   const scope = await sessionRefScope('target', ...args)
@@ -50,7 +55,7 @@ describe('sessionRefScope', () => {
     machinesHolding(['gw-a', 'gw-b'])
 
     expect(await target(on('gw-a'))).toEqual(on('gw-a'))
-    expect(await target(on('gw-a'), 'work')).toEqual(on('gw-a', 'work'))
+    expect(await target(on('gw-b'), 'work')).toEqual(on('gw-b', 'work'))
   })
 
   it("never opens another machine's chat of the same id", async () => {
@@ -78,10 +83,38 @@ describe('sessionRefScope', () => {
     expect(await target(null)).toBeNull()
   })
 
+  it('is undecided while a machine that could have the chat does not answer', async () => {
+    machinesHolding(['gw-b'], ['gw-a'])
+    expect(await target(null)).toBeNull()
+
+    $sessions.set([listed('gw-b')])
+    expect(await target(null)).toBeNull()
+
+    $sessions.set([])
+    machinesHolding([], ['gw-a'])
+    expect(await target(null, 'default')).toBeNull()
+
+    machinesHolding([])
+    expect(await target(null)).toBeNull()
+  })
+
+  it('takes a machine without the named agent as one that does not have the chat', async () => {
+    $sessions.set([listed('gw-b', 'work')])
+    machinesHolding(['gw-b'])
+
+    expect(await target(on('gw-a'), 'work')).toEqual(on('gw-b', 'work'))
+    expect(await target(null, 'work')).toEqual(on('gw-b', 'work'))
+  })
+
   it('leaves a single machine to the normal resolution', async () => {
     $connectionsRegistry.set({ connections: [{ id: 'local', kind: 'local', label: 'local' }] } as DesktopConnectionsRegistry)
 
     expect(await sessionRefScope('target', on('local'))).toBeUndefined()
+    expect(await sessionRefScope('target', null)).toBeUndefined()
     expect(api).not.toHaveBeenCalled()
+
+    // The link was written on a machine that is no longer connected.
+    machinesHolding(['local'], ['gw-a'])
+    expect(await sessionRefScope('target', on('gw-a'))).toBeNull()
   })
 })

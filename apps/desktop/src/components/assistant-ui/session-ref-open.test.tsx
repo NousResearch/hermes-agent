@@ -10,6 +10,7 @@ import { $sessions } from '@/store/session'
 
 import { DirectiveContent } from './directive-content'
 import { MarkdownTextContent, MessageTextContent } from './markdown-text'
+import { TranscriptOwnerContext } from './transcript-owner-context'
 
 const openSession = vi.fn()
 
@@ -88,6 +89,20 @@ describe('with two gateways connected', () => {
         workspaceMode: 'sessions'
       })
     )
+  })
+
+  it('gives the gateway that received a link no preference when a person sent it', async () => {
+    const open = await click(['gw-a', 'gw-b'])
+
+    render(
+      <TranscriptOwnerContext.Provider value={writtenBy}>
+        <DirectiveContent text={text} />
+      </TranscriptOwnerContext.Provider>
+    )
+    await open()
+
+    await vi.waitFor(() => expect($notifications.get()).toHaveLength(1))
+    expect(openSession).not.toHaveBeenCalled()
   })
 
   it('says so when it cannot tell which gateway a link means', async () => {

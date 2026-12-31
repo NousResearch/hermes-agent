@@ -383,14 +383,12 @@ export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
  *  opens the session as a tab. */
 export const SessionRefChip: FC<{
   label?: string
-  /** The machine and agent of the chat the reference is written in. */
-  source?: null | TranscriptOwner
   value: string
-}> = ({ label, source, value }) => {
+}> = ({ label, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
   return (
-    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value, source)} type="session" />
+    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value)} type="session" />
   )
 }
 

@@ -3,6 +3,8 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { rotateFreshDraftKey } from '@/store/composer'
+import { draftedSession } from '@/store/drafted-sessions'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
 import { setCurrentCwd, setNewChatWorkspaceTarget } from '@/store/session'
 
@@ -164,6 +166,37 @@ describe('createBackendSessionForSend creatingSessionRef hold (#66057)', () => {
       />
     )
     expect(creatingSessionRef.current).toBe(false)
+  })
+
+  it('records which saved chat a new chat became, at the draft its message was sent from', async () => {
+    const fresh = rotateFreshDraftKey()
+    let create: (() => Promise<string | null>) | null = null
+    let later = ''
+
+    render(
+      <GuardHarness
+        creatingSessionRef={{ current: false }}
+        navigate={vi.fn()}
+        onReady={fn => (create = fn)}
+        requestGateway={async method => {
+          if (method === 'session.create') {
+            // New Chat, pressed while the first one is still being created.
+            later = rotateFreshDraftKey()
+
+            return { session_id: 'rt-new', stored_session_id: 'stored-new' } as never
+          }
+
+          return {} as never
+        }}
+        routeId={null}
+        selectedStoredSessionIdRef={{ current: null }}
+      />
+    )
+    await waitFor(() => expect(create).not.toBeNull())
+    await act(async () => void (await create!()))
+
+    expect(draftedSession(fresh)).toBe('stored-new')
+    expect(draftedSession(later)).toBeUndefined()
   })
 
   it('clears creatingSessionRef when navigate throws', async () => {

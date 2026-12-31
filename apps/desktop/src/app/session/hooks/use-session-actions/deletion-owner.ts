@@ -5,6 +5,7 @@ import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { dropClosedChat } from '@/store/closed-tabs'
 import { clearQueuedPrompts } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -69,7 +70,7 @@ import {
   type ListedSessionSlice,
   listedSliceTarget,
   restoreListedSession
-} from './utils'
+} from './listed-rows'
 
 const listedStores = { sessions: $sessions, messaging: $messagingSessions, cron: $cronSessions }
 
@@ -563,6 +564,7 @@ function ownerScopedDeletion(
     }
 
     closeTileInOtherWindows(storedSessionId, ownerRoute(owner) ?? owner)
+    dropClosedChat([storedSessionId, ...cleanupIds], ownerRoute(owner) ?? owner)
 
     if (tiledRuntimeId && runtimeByStoredId.get(storedSessionId) === tiledRuntimeId) {
       runtimeByStoredId.delete(storedSessionId)
@@ -692,6 +694,7 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     const tiledRuntimeId = runtimeByStoredId.get(storedSessionId)
     closeSessionTile(storedSessionId)
     closeTileInOtherWindows(storedSessionId, owner)
+    dropClosedChat([storedSessionId, ...removedIds.filter(id => id != null)], owner)
 
     if (tiledRuntimeId) {
       runtimeByStoredId.delete(storedSessionId)

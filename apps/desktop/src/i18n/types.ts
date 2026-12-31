@@ -543,6 +543,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       microphoneStartFailed: string
       microphoneUnsupported: string
       noMicrophone: string
+      chosenMicrophoneMissing: (name: string) => string
       noSpeechDetected: string
       playbackFailed: string
       ackCode: string
@@ -552,6 +553,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       ackWeb: string
       promptApproval: (what: string) => string
       promptChoices: (list: string) => string
+      promptNotChosen: string
       fullAnswerInChat: string
       /** Progress lines: plain words for where the task is, never a tool's name. Each kind has a
        *  second line (`…Later`) for the next one, so the same words never come twice in a row. */
@@ -896,6 +898,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      turnWorkFoldTitle: string
+      turnWorkFoldDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string
@@ -4244,15 +4248,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInSubmit: string
       siteSignInPopup: string
       leaveTitle: string
+      commentsAdded: (count: number, chat: string) => string
       leaveAsk: {
         back: string
+        chat: string
         close: string
         forward: string
+        move: string
         open: (address: string) => string
         reload: string
       }
       leaveConfirm: string
       leaveGone: string
+      printPart: string
+      printFailed: string
       leaveStay: string
       permissionAsk: Record<'both' | 'camera' | 'microphone', string>
       permissionAllow: string
@@ -4287,6 +4296,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       resetZoom: (percent: number) => string
       goBack: string
       goForward: string
+      expand: string
+      restoreSize: string
       reload: string
       address: string
       addressPlaceholder: string
@@ -4317,6 +4328,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       annotateOn: string
       annotateNeedPage: string
       annotateFailed: string
+      annotateLost: string
       commenting: string
       addComments: (count: number) => string
       commentPlaceholder: string
@@ -4453,6 +4465,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     page: {
       copyPageUrl: string
+      print: string
+      saveAs: string
       inspectElement: string
     }
   }
@@ -4467,6 +4481,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       processingPrompt: string
       waitingForModel: (model: string) => string
       waitingForResponse: string
+      waitingForNetwork: (host: string) => string
       waitingSlowModel: (model: string) => string
       waitingSlowResponse: string
       stillThinking: string
@@ -4659,6 +4674,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     themePicker: ThemePickerCopy
     catalogInstall: CatalogInstallTranslations
     mcpSetup: {
+      signInGatewayOld: string
+      signInNoAddress: string
+      signInDeclined: string
+      signInTimedOut: string
       installTitle: string
       updateTitle: string
       enableTitle: string

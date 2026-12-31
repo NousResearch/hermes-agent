@@ -543,9 +543,17 @@ export const sessionCommands: SlashCommand[] = [
   {
     help: 'toggle yolo mode (per-session approvals)',
     name: 'yolo',
-    run: (_arg, ctx) => {
+    usage: '/yolo [on|off]',
+    run: (arg, ctx) => {
+      const value = arg.trim().toLowerCase()
+
+      // A mistyped "off" must not toggle approvals off.
+      if (value && value !== 'on' && value !== 'off') {
+        return ctx.transcript.sys('usage: /yolo [on|off]')
+      }
+
       ctx.gateway
-        .rpc<ConfigSetResponse>('config.set', { key: 'yolo', session_id: ctx.sid })
+        .rpc<ConfigSetResponse>('config.set', { key: 'yolo', session_id: ctx.sid, ...(value && { value }) })
         .then(
           ctx.guarded<ConfigSetResponse>(r =>
             ctx.transcript.sys(r.value === '1' ? t('slashCmd.session.yolo.on') : t('slashCmd.session.yolo.off'))

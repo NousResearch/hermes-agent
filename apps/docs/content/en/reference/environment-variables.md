@@ -753,6 +753,9 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 | `TEAMS_CLIENT_ID` | Azure AD application (Bot Framework) client ID. |
 | `TEAMS_CLIENT_SECRET` | Azure AD application client secret. |
 | `TEAMS_TENANT_ID` | Azure AD tenant ID hosting the bot application. |
+| `TEAMS_CLIENT_CERTIFICATE_PATH` | PEM or PFX certificate file used to download files; required for that from March 1, 2027. |
+| `TEAMS_CLIENT_CERTIFICATE_PASSWORD` | Password of that certificate file, when it has one. |
+| `TEAMS_MANAGED_IDENTITY_CLIENT_ID` | Managed identity to download files with, instead of a certificate. |
 | `TEAMS_HOST` | Webhook bind host (default: unset → dual-stack, all interfaces IPv4+IPv6). |
 | `TEAMS_PORT` | Webhook listen port (Bot Framework default: `3978`). |
 | `TEAMS_ALLOWED_USERS` | Comma-separated Teams user IDs / UPNs allowed to talk to the bot. |
@@ -919,6 +922,13 @@ Hermes sets these itself to carry state across a boundary where no `config.yaml`
 | `HERMES_SESSION_ID` | **Exported automatically into every tool subprocess** Hermes spawns (`terminal`, `execute_code`, persistent shell, Docker/Singularity backends, delegated subagent runs). Set by the agent to the current session ID; user scripts called from tools can read it to correlate their output, telemetry, or side effects with the originating Hermes session. **You should not set this manually** — overriding it from a parent shell only takes effect outside an agent run, and is overwritten the moment the agent starts a session. |
 | `AI_AGENT` | **Set to `hermes-agent` by the CLI and gateway entry points** (only when not already set by an outer harness), and exported into every terminal-tool shell — including remote backends (Docker, SSH, Modal, Daytona, Singularity, Vercel). The emerging cross-agent standard for child-process attribution — generic tooling (e.g. huggingface_hub's agent detection) reads it to know it runs under an AI agent. The value matches Hermes' id in the public agent-harness registry. Don't set manually. |
 | `HERMES_AGENT` | **Set to `true` by the CLI and gateway entry points** and exported into every terminal-tool shell so child processes can detect they run inside Hermes specifically. Don't set manually. |
+
+Agent shells have no terminal to type into, so there Hermes also sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`,
+`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=Never`: a git command that would open an editor or ask for a password in the
+terminal fails at once with git's own message instead of hanging. A password helper you set yourself (`GIT_ASKPASS`)
+still runs and can wait for you. A do-nothing editor (`true` or `:`) you chose anywhere git looks
+(`core.editor`, `EDITOR`, `git -c core.editor=true`) keeps working, and an editor set on the command itself is used
+(`GIT_SEQUENCE_EDITOR='sed -i ...' git rebase -i HEAD~3`). Background processes started with a PTY keep your editor.
 
 Terminal session snapshots do not persist injected session/agent attribution
 variables. Hermes supplies the current values for each command; an export

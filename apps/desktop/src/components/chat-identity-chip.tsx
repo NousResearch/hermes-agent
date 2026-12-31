@@ -1,7 +1,7 @@
 import './chat-identity-chip.css'
 
 import { useStore } from '@nanostores/react'
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
@@ -9,7 +9,7 @@ import { useNavigate } from 'react-router'
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useSessionView } from '@/app/chat/session-view'
 import { isCanonicalBotChatScope, sessionTabScope } from '@/components/chat-agent-tab'
-import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
+import { useChatIdentity } from '@/components/chat-identity'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useCompactChatTabs } from '@/components/pane-shell/tree/renderer/compact-chat-tabs'
 import { AgentOrb } from '@/components/ui/agent-orb'
@@ -17,51 +17,13 @@ import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
-import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $botMeta } from '@/plugins/hermes-bots/data'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $fleetRoster } from '@/store/fleet-roster'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { $profiles, $profilesSource } from '@/store/profile'
-import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
-
-/** A listed chat core can introduce on its own, once the user has more than one agent. */
-function useCoreAgentIdentity(sessionId: string): ChatHeaderIdentity | null {
-  const profiles = useStore($profiles)
-  const roster = useStore($fleetRoster)
-  const sessions = useStore($sessions)
-  const profilesConnectionId = useStore($profilesSource)
-  const meta = useStore($botMeta)
-  const registry = useStore($connectionsRegistry)
-  const agentCount = chatAgentCount(profiles, roster)
-
-  return useMemo(() => {
-    if (agentCount < 2) {
-      return null
-    }
-
-    const agent = resolveChatAgent({
-      browserHost: isBrowserHostedDesktop() ? window.location.host : '',
-      meta,
-      profiles,
-      profilesConnectionId,
-      registry,
-      roster,
-      sessionId,
-      sessions
-    })
-
-    return agent ? { connectionId: agent.connectionId ?? undefined, profile: agent.profile, title: agent.title } : null
-  }, [agentCount, meta, profiles, profilesConnectionId, registry, roster, sessionId, sessions])
-}
 
 /** The chat's own id/title and the identity that owns it, contributed or core. */
 function useChatIdentityChipInput({
@@ -69,24 +31,15 @@ function useChatIdentityChipInput({
   sessionId,
   title
 }: { enabled?: boolean; sessionId?: string; title?: string }) {
-  const view = useSessionView()
-  const storedId = useStore(view.$storedId)
-  const runtimeId = useStore(view.$runtimeId)
-  const messagesEmpty = useStore(view.$messagesEmpty)
-  const sessions = useStore($sessions)
+  const messagesEmpty = useStore(useSessionView().$messagesEmpty)
   const sessionTiles = useStore($sessionTiles)
   const botChatScopes = useStore($botChatScopes)
-  const resolvedSessionId = sessionId || storedId || runtimeId || ''
-  const row = resolvedSessionId ? sessions.find(session => sessionMatchesStoredId(session, resolvedSessionId)) : undefined
-  const scopedTitle = botChatScopes[resolvedSessionId]?.workspaceTabTitle
-  const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || NEW_SESSION_TITLE)
-  const contributed = useChatHeaderIdentity({ sessionId: resolvedSessionId, title: resolvedTitle })
-  const coreIdentity = useCoreAgentIdentity(resolvedSessionId)
+  const chat = useChatIdentity({ sessionId, title })
 
   return {
-    botChatScope: sessionTabScope(resolvedSessionId, sessionTiles, botChatScopes),
+    botChatScope: sessionTabScope(chat.sessionId, sessionTiles, botChatScopes),
     enabled: enabled ?? !messagesEmpty,
-    identity: contributed ?? coreIdentity
+    identity: chat.identity
   }
 }
 

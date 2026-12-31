@@ -13,7 +13,7 @@ import pytest
 import hermes_cli.left_core_migration as lcm
 from hermes_cli.left_core_migration import homes as lcm_homes
 from hermes_cli.left_core_migration import migrate as lcm_migrate
-from hermes_cli.left_core_migration import platform_use as lcm_platform_use
+from hermes_cli.left_core_migration.rows import feature_notice
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +82,7 @@ def test_a_feishu_home_gets_the_plugin_once_with_no_placement_notice(tmp_path):
     assert calls == ["feishu"]
     # An official plugin: the outcome line carries no "not supported" placement sentence.
     assert len(said) == 1 and "not supported" not in said[0] and "Labs" not in said[0]
-    assert lcm_platform_use._feishu_notice(home) == ""
+    assert feature_notice(next(f for f in lcm.LEFT_CORE if f.plugin == "feishu"), home) == ""
     from hermes_cli.config import read_user_config_raw
     config = read_user_config_raw(home / "config.yaml")
     # The feishu_* tools lived only in hermes-feishu: every other platform keeps them off.
@@ -300,7 +300,7 @@ def test_host_isolation_pinned_in_the_managed_layer_is_named(tmp_path, monkeypat
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     home = _home(tmp_path, env=_CREDS)
     (home / "plugins" / "feishu").mkdir(parents=True)
-    assert "plugins.isolation: host" in next(f for f in lcm.LEFT_CORE if f.plugin == "feishu").notice(home)
+    assert "plugins.isolation: host" in feature_notice(next(f for f in lcm.LEFT_CORE if f.plugin == "feishu"), home)
 
 
 @pytest.mark.parametrize("stop", ["refused", "killed"])

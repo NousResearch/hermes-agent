@@ -71,3 +71,26 @@ it('dispatches the statusbar chord to the active shell without mutating the othe
   expect(pressToggle().defaultPrevented).toBe(true)
   expect($statusbarVisible.get()).toBe(false)
 })
+
+it('never answers an old chat\'s approval with a second Enter after asking Hermes', async () => {
+  const handleApprovalKey = vi.fn(() => true)
+  vi.doMock('@/lib/keybinds/approval-keys', () => ({ handleApprovalKey, releaseApprovalKey: vi.fn() }))
+  await mountKeybinds()
+  const { holdOldChats } = await import('@/app/contrib/hooks/hold-old-chats')
+
+  const pressEnter = () =>
+    act(() => {
+      window.document.body.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Enter', key: 'Enter' })
+      )
+    })
+
+  const release = holdOldChats()
+  pressEnter()
+  expect(handleApprovalKey).not.toHaveBeenCalled()
+
+  release()
+  pressEnter()
+  expect(handleApprovalKey).toHaveBeenCalledOnce()
+  vi.doUnmock('@/lib/keybinds/approval-keys')
+})

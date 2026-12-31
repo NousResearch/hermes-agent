@@ -961,3 +961,44 @@ def test_every_core_file_defining_an_sdk_export_runs_the_docs_lane():
     assert "hermes_cli/plugin_events.py" in sources
     assert not {path for path in sources if not classify([path])["site"]}
     assert all((root / _mod.current_path(path)).is_file() for path in _mod._SDK_DOC_SOURCES)
+
+
+@pytest.mark.platforms("posix")
+def test_pull_request_files_come_from_the_checkout_when_the_api_refuses(tmp_path, monkeypatch):
+    """GitHub's hourly API quota is shared by every run in the repo; spent, it failed CI on every PR."""
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=where, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    origin = tmp_path / "origin"
+    (origin / "docs").mkdir(parents=True)
+    git(origin, "init", "-q", "-b", "main")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    for name in ("old name.py", "docs/gone.md", "kept.py"):
+        (origin / name).write_text(name)
+    git(origin, "add", ".")
+    git(origin, "commit", "-qm", "base")
+    git(origin, "checkout", "-qb", "pr")
+    git(origin, "mv", "old name.py", "new name.py")
+    git(origin, "rm", "-q", "docs/gone.md")
+    git(origin, "commit", "-qm", "pr")
+    head = git(origin, "rev-parse", "HEAD")
+    git(origin, "checkout", "-q", "main")
+    (origin / "kept.py").write_text("main moved on")
+    git(origin, "commit", "-qam", "main moved on")
+    git(origin, "merge", "-q", "--no-ff", "--no-edit", "pr")
+    git(tmp_path, "clone", "-q", "--depth=1", "--filter=blob:none", origin.as_uri(), "checkout")
+
+    monkeypatch.chdir(tmp_path / "checkout")
+    monkeypatch.setattr(_mod, "_gh_lines", lambda *args: None)
+    monkeypatch.setattr(_mod, "_pull_request_number", lambda: "42")
+    for key, value in {"EVENT_NAME": "pull_request", "REPO": "owner/repo", "HEAD_SHA": head}.items():
+        monkeypatch.setenv(key, value)
+
+    files = {(entry.path, entry.status) for entry in _mod.parse_changed_files(_mod.pull_request_changed_files() or [])}
+    assert files == {("old name.py", "removed"), ("new name.py", "added"), ("docs/gone.md", "removed")}
+
+    # A checkout of anything but this pull request's merge is no answer.
+    monkeypatch.setenv("HEAD_SHA", "0" * 40)
+    assert _mod.pull_request_changed_files() is None

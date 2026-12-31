@@ -560,6 +560,12 @@ class StreamingWaitMonitor:
         if current:
             logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
 
+    def _stream_ended(self) -> bool:
+        """This request was stopped or abandoned, or its current attempt was killed."""
+        with self.stream_attempt_lock:
+            return bool(self._request_cancelled["value"]
+                        or int(self.stream_attempt_state["current"]) in self.stream_attempt_state["cancelled"])
+
     def _shutdown_stale_attempt_socket(self, response: Any) -> None:
         """Best-effort ``shutdown()`` on the killed attempt's socket (monitor thread).
 

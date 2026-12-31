@@ -26,7 +26,8 @@ from hermes_cli.auth import PROVIDER_REGISTRY
 from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
-from hermes_constants import OPENROUTER_BASE_URL
+from hermes_cli.login_inheritance import reads_default_profile_login
+from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home, profile_name_for_home
 from hermes_cli.secret_prompt import masked_secret_prompt
 
 
@@ -614,6 +615,13 @@ def _is_free_tier_entry(entry) -> bool:
     return is_guest_state(getattr(entry, "extra", None))
 
 
+def _print_default_profile_login(provider: str) -> None:
+    """Say when the login shown is the default profile's: requests here run, and bill, on that account."""
+    if reads_default_profile_login(provider):
+        name = profile_name_for_home(get_hermes_home()) or "<profile>"
+        print(f"  inherited from the default profile; `hermes -p {name} auth add {provider}` gives this profile its own")
+
+
 def auth_list_command(args) -> None:
     provider_filter = _typed_provider(getattr(args, "provider", "") or "", listed=True)
     if provider_filter:
@@ -638,6 +646,7 @@ def auth_list_command(args) -> None:
             print()
             continue
         print(f"{provider} ({len(entries)} credentials):")
+        _print_default_profile_login(provider)
         for idx, entry in enumerate(entries, start=1):
             marker = "← " if current is not None and entry.id == current.id else "  "
             status = _format_exhausted_status(entry)
@@ -832,6 +841,7 @@ def auth_status_command(args) -> None:
             _print_external_login_notice()
         return
     print(f"{provider}: logged in")
+    _print_default_profile_login(provider)
     for key in ("auth_type", "client_id", "redirect_uri", "scope", "expires_at", "api_base_url"):
         value = status.get(key)
         if value:

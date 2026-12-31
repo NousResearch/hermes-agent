@@ -4,6 +4,7 @@
 // Unsupported explicit semantics fail before network admission.
 
 import { randomUuid } from '@hermes/shared'
+import { isOptionWord, typedModelWords } from '@hermes/shared/slash-input'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
@@ -71,16 +72,9 @@ export function slashMutation(command: string): { operation: string; payload: Re
   const arg = rest.join(' ').trim()
 
   if (name === 'model') {
-    // The server parses flags in any order, and `--session` is a no-op on the always
-    // session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
-    const [model, ...flags] = rest.filter((token, i) => token !== '--session' || rest[i - 1] === '--provider')
+    const payload = typedModel(rest.join(' '))
 
-    if (!model || model.startsWith('-')) { return null }
-
-    if (!flags.length) { return { operation: 'model', payload: { model } } }
-    const pick = pickerModelMutation([model, ...flags].join(' '))
-
-    return pick ? { operation: 'model', payload: pick } : null
+    return payload ? { operation: 'model', payload } : null
   }
 
   const field = ({ branch: 'title', compress: 'focus' } as Record<string, string>)[name]
@@ -90,20 +84,31 @@ export function slashMutation(command: string): { operation: string; payload: Re
   return { operation: name, payload: arg ? { [field]: arg } : {} }
 }
 
+// `<model> [--provider <id>]`, where the id may contain spaces (`kimi-k3/Trae CN`). `--session` is a no-op
+// on the always session-scoped mutation; one that is `--provider`'s value stays for the parser to refuse.
+// Any other option refuses the command, so it can never end up inside the model id.
+function typedModel(arg: string): { model: string; provider?: string } | null {
+  const words = typedModelWords(arg).filter((word, i, all) => word !== '--session' || all[i - 1] === '--provider')
+  const optionAt = words.findIndex(isOptionWord)
+  const model = words.slice(0, optionAt < 0 ? undefined : optionAt).join(' ')
+
+  if (!model) { return null }
+
+  if (optionAt < 0) { return { model } }
+  const [option, provider, ...extra] = words.slice(optionAt)
+
+  return option === '--provider' && provider && !isOptionWord(provider) && !extra.length ? { model, provider } : null
+}
+
 // The composer picker's `config.set key=model` value: `<model> --provider <id> [--session]`. The
 // canonical model mutation is always session-scoped policy (the authority never rewrites
-// config.yaml from it), so `--session` carries no extra meaning; any other flag has no canonical
-// field and stays on config.set for the authority to refuse explicitly.
+// config.yaml from it), so `--session` carries no extra meaning; any other ending has no canonical
+// field and stays on config.set for the authority to refuse explicitly. The id is a listed one,
+// not something typed: it is sent exactly as it is.
 export function pickerModelMutation(value: unknown): { model: string; provider: string } | null {
-  const [model, ...flags] = String(value ?? '').trim().split(/\s+/)
-  const sessionOnly = flags.at(-1) === '--session'
-  const rest = sessionOnly ? flags.slice(0, -1) : flags
+  const pick = /^(.+) --provider ([^\s-]\S*)(?: --session)?$/s.exec(String(value ?? '').trim())
 
-  if (!model || model.startsWith('-') || rest.length !== 2 || rest[0] !== '--provider' || !rest[1] || rest[1].startsWith('-')) {
-    return null
-  }
-
-  return { model, provider: rest[1] }
+  return pick ? { model: pick[1], provider: pick[2] } : null
 }
 
 function mutationSummary(operation: string, value: Record<string, unknown>): string {

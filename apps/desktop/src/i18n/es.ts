@@ -3622,6 +3622,7 @@ export const esOverrides = {
     importProfile: 'Importar perfil…',
     exportProfile: 'Exportar perfil…',
     imported: 'Perfil importado',
+    importLeftOut: 'No se copió del config.yaml compartido (configúralo tú si lo necesitas)',
     exported: 'Perfil exportado',
     failedImport: 'No se pudo importar el perfil',
     failedExport: 'No se pudo exportar el perfil',
@@ -6000,6 +6001,7 @@ export const esOverrides = {
         },
         image_generate: {
           done: 'Imagen generada',
+          failed: 'No se pudo generar la imagen',
           pending: 'Generar imagen',
           pendingAction: 'Generando'
         },

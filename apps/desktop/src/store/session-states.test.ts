@@ -765,6 +765,7 @@ describe('dropTilesForProfile', () => {
   let activeGatewayProfile: { set: (name: string) => void }
   beforeEach(async () => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
     // Re-import the module graph so the private tile buckets start empty; the
     // profile atom session-states subscribes to is the freshly loaded one too.
@@ -776,6 +777,7 @@ describe('dropTilesForProfile', () => {
   })
   afterEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     $activeGatewayProfile.set('default')
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
@@ -1011,6 +1013,7 @@ describe('dropTilesForProfile', () => {
   // workspace anchor (the same surface an anchorless tile re-docks against)
   // while a REAL cross-tile anchor survives the round-trip.
   it('rewrites a self-anchored tile record to the workspace anchor at load', async () => {
+    window.sessionStorage.clear()
     window.localStorage.setItem(
       TILES_KEY,
       JSON.stringify({
@@ -1440,6 +1443,7 @@ describe('blankDraftTile', () => {
 describe('reopenLastClosedTile focuses the restored tab', () => {
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     vi.resetModules()
   })
 

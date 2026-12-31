@@ -357,6 +357,13 @@ Legacy compatibility fields such as `request_messages`, `conversation_history`,
 and `assistant_message` may still be present for existing plugins. New
 observability consumers should prefer the sanitized payloads.
 
+For a [`hermes_sdk` plugin](./plugins/sdk/hooks.md), the raw fields of API request and auxiliary call events are
+plain JSON. A value JSON has no form for is replaced instead of losing the event: bytes, such as an image in a
+Bedrock Converse request, by their size (`"<1024 bytes>"`), a decimal by a float, NaN and infinity by `None`,
+and any other object by its type (`"<Path>"`). `assistant_message["reasoning"]` holds the reply's readable
+reasoning, or `None`, without signatures or encrypted reasoning. Middleware still refuses a request it cannot
+represent.
+
 ## Performance
 
 The default uninstrumented path should stay cheap. Expensive request/response

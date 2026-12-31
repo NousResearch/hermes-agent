@@ -104,6 +104,30 @@ def test_the_card_shows_the_job_that_is_saved(cron_store, monkeypatch, extra, sh
         assert f'Schedule "{cron_store.load_jobs()[0]["name"]}"' in asked[0][1]
 
 
+def test_forbidden_final_responses_can_be_created_edited_and_cleared(cron_store, monkeypatch):
+    asked = _asking(monkeypatch, "once")
+    created = json.loads(registry.dispatch("cronjob_manage", {
+        **_CREATE, "forbidden_final_responses": ["[SILENT]"]}))
+    assert created["success"] is True, created
+    assert created["job"]["forbidden_final_responses"] == ["[SILENT]"]
+    assert "fails on final responses ['[SILENT]']" in asked[0][1]
+
+    edit = {"action": "update", "job_id": created["job_id"]}
+    updated = json.loads(registry.dispatch("cronjob_manage", {
+        **edit, "forbidden_final_responses": ["DEBUG"]}))
+    assert updated["success"] is True, updated
+    assert updated["job"]["forbidden_final_responses"] == ["DEBUG"]
+    assert asked[1][0] == "schedule_edit"
+    assert "forbidden final responses: ['[SILENT]'] -> ['DEBUG']" in asked[1][1]
+    listed = json.loads(registry.dispatch("cronjob_manage", {"action": "list"}))
+    assert listed["jobs"][0]["forbidden_final_responses"] == ["DEBUG"]
+
+    cleared = json.loads(registry.dispatch("cronjob_manage", {
+        **edit, "forbidden_final_responses": []}))
+    assert cleared["success"] is True, cleared
+    assert not cron_store.get_job(created["job_id"]).get("forbidden_final_responses")
+
+
 def test_the_card_says_who_sees_the_result(cron_store, monkeypatch):
     """Same job, different audience: the card text differs (ctaylor86), failures named when they diverge."""
     shown = []

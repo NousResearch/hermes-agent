@@ -1,4 +1,5 @@
 """Text and id-list normalizers for ``create_job`` / ``update_job`` fields (moved from cron/jobs.py unchanged)."""
+from collections.abc import Sequence
 from typing import Any, Optional
 
 # Internal mark on a job whose ``enabled_toolsets`` nobody named (``cronjob_consent.pin_notify_only``): the list
@@ -39,6 +40,20 @@ def _normalize_enabled_toolsets(value: Any) -> Optional[list[str]]:
     if not isinstance(value, list):
         raise ValueError("enabled_toolsets must be a list of toolset names (or [] for none).")
     return [str(j).strip() for j in value if str(j).strip()]
+
+
+def _normalize_forbidden_final_responses(value: Any) -> list[str] | None:
+    if value is None:
+        return None
+    error = "forbidden_final_responses must be a sequence of non-empty strings (or [] to clear)."
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        raise ValueError(error)
+    tokens = []
+    for item in value:
+        if not isinstance(item, str) or not (token := item.strip()):
+            raise ValueError(error)
+        tokens.append(token)
+    return tokens
 
 
 def drop_default_mark_on_tool_edit(job: dict[str, Any], updated: dict[str, Any]) -> None:

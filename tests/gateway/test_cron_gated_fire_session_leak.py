@@ -623,3 +623,34 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
     edited = owner_prepared(owner_run, dict(job, script='gate.py'), None)
     assert edited['monitor_ok'] and edited['prerun_script'] is None
     assert owner_prepared(owner_run, dict(job, monitor_script='other.py'), None)['monitor_ok'] is False
+
+
+def test_recovery_keeps_forbidden_reply_verdict_without_rerunning_agent(owner):
+    """The firer died after the gateway saved the answer, before it could mark the job."""
+    from cron import executions, jobs, scheduler_authority
+
+    job = jobs.create_job(prompt='Write the report', schedule='every 1h', deliver='local',
+                          model='fake-model', forbidden_final_responses=['agent done'])
+    fire = executions.create_execution(job['id'], source='test')['id']
+    executions.mark_execution_running(fire)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            result = await asyncio.to_thread(scheduler_authority.run_canonical_job, job, execution_id=fire)
+            await _settled(authority)
+            assert not result[0] and 'forbidden_final_response' in result[3]
+            requests = len(owner.server.requests)
+            assert requests > 0
+            with executions._transaction() as conn:
+                conn.execute('UPDATE executions SET process_id=?,pid=? WHERE id=?', ('old-owner', 999999, fire))
+            await asyncio.to_thread(scheduler_authority.reconcile_pending)
+            assert jobs.get_job(job['id'])['last_status'] == 'forbidden_final_response'
+            row = executions.get_execution(fire)
+            assert (row['status'], row['error']) == ('failed', result[3])
+            assert len(owner.server.requests) == requests
+            assert not scheduler_authority.journal_path(job['id'], fire).exists()
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())

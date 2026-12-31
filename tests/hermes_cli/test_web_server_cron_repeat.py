@@ -1,4 +1,4 @@
-"""Regression coverage for finite repeat counts in the dashboard cron create API (#68012)."""
+"""Dashboard cron API per-job settings, including finite repeat counts (#68012)."""
 
 import pytest
 
@@ -123,3 +123,35 @@ def test_create_stores_the_missed_run_policy_only_when_given(client):
 
     assert chosen.status_code == 200 and chosen.json()["catch_up"] is False
     assert plain.status_code == 200 and "catch_up" not in plain.json()
+
+
+def test_dashboard_round_trips_forbidden_final_responses(client):
+    response = client.post(
+        "/api/cron/jobs",
+        json={"prompt": "Daily report", "schedule": "every 1h", "forbidden_final_responses": ["[SILENT]"]},
+    )
+    assert response.status_code == 200
+    job = response.json()
+    assert job["forbidden_final_responses"] == ["[SILENT]"]
+    path = f"/api/cron/jobs/{job['id']}"
+
+    bad_update = client.put(path, json={"updates": {"forbidden_final_responses": "DEBUG"}})
+    assert bad_update.status_code == 400
+    assert client.get(path).json()["forbidden_final_responses"] == ["[SILENT]"]
+
+    updated = client.put(path, json={"updates": {"forbidden_final_responses": ["DEBUG"]}})
+    assert updated.status_code == 200
+    assert client.get(path).json()["forbidden_final_responses"] == ["DEBUG"]
+
+    cleared = client.put(path, json={"updates": {"forbidden_final_responses": []}})
+    assert cleared.status_code == 200
+    assert not client.get(path).json().get("forbidden_final_responses")
+
+
+def test_dashboard_create_rejects_string_forbidden_final_responses(client):
+    response = client.post(
+        "/api/cron/jobs",
+        json={"prompt": "Daily report", "schedule": "every 1h", "forbidden_final_responses": "DEBUG"},
+    )
+    assert response.status_code == 422
+    assert client.get("/api/cron/jobs", params={"profile": "default"}).json() == []

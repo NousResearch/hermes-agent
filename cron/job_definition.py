@@ -13,7 +13,7 @@ from cron.jobs import (
     _apply_schedule_update, _current_cron_store, _fire_job_lock, _jobs_lock, create_job, is_job_runnable,
     load_jobs, parse_schedule, save_jobs,
 )
-from cron.jobs_normalize import TOOLSETS_DEFAULTED
+from cron.jobs_normalize import TOOLSETS_DEFAULTED, _normalize_forbidden_final_responses
 from cron.jobs_time import normalize_timezone, prune_inherited_knobs
 from cron.quota_hold import clear_state as _clear_quota_hold
 from hermes_time import now as _hermes_now
@@ -25,6 +25,7 @@ JOB_DEFINITION_FIELDS = frozenset({
     "schedule", "schedule_display", "deliver", "origin", "enabled_toolsets", TOOLSETS_DEFAULTED,
     "workdir", "attach_to_session", "reasoning_effort", "failure_deliver",
     "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response",
+    "forbidden_final_responses",
 })
 
 
@@ -100,6 +101,12 @@ def merge_job_definition(local: dict[str, Any], authored: dict[str, Any]) -> dic
     if "timezone" in merged:
         merged["timezone"] = normalize_timezone(merged["timezone"])
         prune_inherited_knobs(merged)
+    if "forbidden_final_responses" in merged:
+        tokens = _normalize_forbidden_final_responses(merged["forbidden_final_responses"])
+        if tokens is None:
+            del merged["forbidden_final_responses"]
+        else:
+            merged["forbidden_final_responses"] = tokens
 
     if isinstance(merged.get("schedule"), str):
         merged["schedule"] = parse_schedule(merged["schedule"], timezone=merged)

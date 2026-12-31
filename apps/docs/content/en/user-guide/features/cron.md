@@ -1167,9 +1167,25 @@ Otherwise, report the issue.
 
 A whole reply that is a damaged marker also stays silent: one dropped, extra, swapped or wrong letter (`[SLENT]`, `[SLIENT]`), a missing closing bracket, padding or invisible characters inside the brackets, code formatting (`` `[SILENT]` ``), or a reply cut off mid-marker (`[`, `[SIL`). A reply with any other words in it (`[SLENT] extra words`) or a different bracketed word (`[URGENT]`, `[SILVER]`) is delivered.
 
-Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. For quiet monitoring jobs, prompt the agent to reply with only `[SILENT]` when there is nothing to report.
+A `[SILENT]` marker in an error message does not suppress a failure notice. For quiet monitoring jobs, prompt the agent to reply with only `[SILENT]` when there is nothing to report.
 
 Hermes also tells the agent to report a check that failed or did not finish instead of staying silent, unless the job sets its own rule for failures. Smaller models can still miss this, so say it in the prompt when it matters (`Tell me if any check fails`). If you want fewer alerts, put your rule in the prompt, for example `Alert me only after 3 failures in a row` or `Ignore the staging site when it is unreachable`.
+
+### Requiring a report
+
+If a job should report even when there is nothing new, forbid `[SILENT]` on that job. Hermes asks the agent for a report. If the agent replies with any of the silence markers above, Hermes saves the output for inspection, records `forbidden_final_response` and sends no message.
+
+The rule applies only to agent replies. Script-only jobs are unaffected. Unchanged monitors, empty pre-run scripts and scripts that return `wakeAgent: false` still skip the agent successfully.
+
+```bash
+hermes cron create "0 8 * * *" "Morning briefing" --name morning-briefing --forbid-final-response '[SILENT]'
+hermes cron edit morning-briefing --forbid-final-response '[SILENT]' --forbid-final-response DEBUG
+hermes cron edit morning-briefing --clear-forbidden-final-responses
+```
+
+Use the job ID or name shown by `hermes cron list`. Repeat the flag to set multiple replies. On edit, the flags replace the whole list. Custom entries such as `DEBUG` match the whole agent reply, with surrounding whitespace ignored and case preserved.
+
+In `cronjob_manage` or the dashboard API, set `forbidden_final_responses` to a list of non-empty strings. For dashboard updates, include the field in `updates`. Use `[]` to clear the list or omit the field to keep the current setting.
 
 ### Declaring a failed run
 

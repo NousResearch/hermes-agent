@@ -227,7 +227,7 @@ def fake_supervisor(monkeypatch):
     thread.start()
     assert running.wait(timeout=5), "supervisor loop never started"
     holder: dict = {}
-    monkeypatch.setattr(browser_supervisor.SUPERVISOR_REGISTRY, "get", lambda task_id: holder.get("sup"))
+    monkeypatch.setattr(browser_supervisor.SUPERVISOR_REGISTRY, "get", lambda task_id, **kw: holder.get("sup"))
 
     def install(response):
         holder["sup"] = _FakeSupervisor(loop, response)

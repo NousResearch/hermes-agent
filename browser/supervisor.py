@@ -81,9 +81,10 @@ def _frame_in_tree(tree: dict[str, Any], frame_id: str) -> Optional[dict[str, An
 
 
 def _touch_activity(task_id: str) -> None:
-    """Refresh the idle reaper's clock while a browser tool holds ``task_id``'s supervisor. A standalone
+    """Refresh the idle reaper's clock while a browser TOOL holds ``task_id``'s supervisor. A standalone
     ``browser.cdp_url`` supervisor has no session record, so this is the only activity mark keeping the
-    reaper from stopping it in the middle of a long turn."""
+    reaper from stopping it mid-turn. Never call it from a background sweep: those read the registry
+    every 30 s and would reset the clock of a session nobody uses."""
     try:
         # health: allow PLC0415 -- browser.session_lifecycle imports this module; the mark is call-time only
         from browser import session_lifecycle
@@ -721,11 +722,16 @@ class _SupervisorRegistry:
         self._by_task: dict[str, CDPSupervisor] = {}
         self._home_by_task: dict[str, str] = {}  # profile home that started it (``stop_home``)
 
-    def get(self, task_id: str) -> Optional[CDPSupervisor]:
+    def get(self, task_id: str, *, touch: bool = False) -> Optional[CDPSupervisor]:
+        """The running supervisor for ``task_id``, read-only by default: the janitor's sweeps
+        (``cleanup_inactive_sessions`` → ``_sweep_shared_browser_tabs`` → ``_supervisor_driven_target``),
+        ``defer_browser_cleanup`` and shutdown all read it every 30 s, so refreshing the idle clock here
+        would keep an unused session alive forever. Only a browser tool actually using it passes
+        ``touch=True``."""
         with self._lock:
             supervisor = self._by_task.get(task_id)
-        if supervisor is not None:
-            _touch_activity(task_id)  # in use: the idle reaper must not stop it mid-task
+        if supervisor is not None and touch:
+            _touch_activity(task_id)
         return supervisor
 
     def _pop(self, task_id: str) -> Optional[CDPSupervisor]:

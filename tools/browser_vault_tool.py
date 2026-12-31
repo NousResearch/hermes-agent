@@ -253,7 +253,7 @@ def _ensure_supervisor(task_id: str):
     endpoint is known; a fill then refuses rather than touching argv."""
     from browser.supervisor import SUPERVISOR_REGISTRY
 
-    supervisor = SUPERVISOR_REGISTRY.get(task_id)
+    supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)  # a fill is using it: not idle
     if supervisor is not None:
         return supervisor
     from browser.session import session_for_task

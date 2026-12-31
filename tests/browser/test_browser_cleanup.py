@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -47,24 +48,45 @@ class TestBrowserCleanup:
         from browser.supervisor import SUPERVISOR_REGISTRY
 
         bs._active_sessions[key] = {"session_name": "s"}
+        bs._session_last_activity["task-owned"] = 123.0
         sup = SimpleNamespace(_driven_target_id="T-own",
                               snapshot=lambda: SimpleNamespace(pending_dialogs=()))
         monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", lambda task_id: sup)
 
         assert lifecycle.defer_browser_cleanup("task-owned", headed=False) is False
 
-    def test_using_a_standalone_supervisor_refreshes_its_idle_clock(self, monkeypatch):
-        """Every browser tool reads the supervisor from the registry; a standalone supervisor has no
-        session record, so that read is what keeps the idle reaper from stopping it mid-task."""
+        lifecycle.cleanup_browser("task-owned")
+        assert "task-owned" not in bs._session_last_activity
+
+    def test_read_only_supervisor_lookups_do_not_refresh_the_janitor_clock(self):
+        """The janitor's 30 s sweeps read the registry (``cleanup_inactive_sessions`` →
+        ``_sweep_shared_browser_tabs`` → ``_supervisor_driven_target`` → ``get``): none of those reads may
+        refresh the idle clock, or a shared-profile session nobody uses could never expire. A browser
+        tool's ``touch=True`` still refreshes it."""
         from browser.supervisor import SUPERVISOR_REGISTRY
 
-        touched = []
-        monkeypatch.setattr(lifecycle, "update_session_activity", touched.append)
-        monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"standalone-task": object()})
+        sup = SimpleNamespace(_driven_target_id=None,
+                              snapshot=lambda: SimpleNamespace(pending_dialogs=()))
+        with (
+            patch.object(SUPERVISOR_REGISTRY, "_by_task", {"idle-task": sup}),
+            patch.object(lifecycle, "_human_holds_in_scope", lambda key, info: False),
+            patch.object(lifecycle, "_prune_shared_browser_tabs"),
+            patch.object(lifecycle, "_stop_idle_named_daemons"),
+            patch.dict(bs._session_owner_homes, {"idle-task": ""}),
+        ):
+            bs._active_sessions["idle-task"] = {
+                "session_name": "s", "launcher_key": "L-idle", "shared_profile": True,
+                "cdp_url": "ws://127.0.0.1:1/devtools/browser/x",
+            }
+            bs._session_last_activity["idle-task"] = last = time.time()
 
-        assert SUPERVISOR_REGISTRY.get("standalone-task") is not None
+            lifecycle.cleanup_inactive_sessions()
+            assert lifecycle._supervisor_driven_target("idle-task", {"owner_task_id": None}) is None
+            assert SUPERVISOR_REGISTRY.get("idle-task") is sup
+            assert bs._session_last_activity["idle-task"] == last
 
-        assert touched == ["standalone-task"]
+            assert SUPERVISOR_REGISTRY.get("idle-task", touch=True) is sup
+            assert bs._session_last_activity["idle-task"] > last
 
     def test_cleanup_browser_clears_tracking_state(self):
         bs._active_sessions["task-1"] = {

@@ -575,7 +575,9 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
     # browser_vault/browser_cdp/browser_dialog attach a supervisor straight to the configured CDP
     # endpoint without a session record: stop it by task id too, or it outlives the turn.
     _session_cdp.stop_cdp_supervisor(task)
-    if not keys:
+    # The session may have lived under an owned key (<task>@<home> / <task>::local): the bare task id's
+    # activity/home tracking is not the key's, so cleanup_single_session never drops it.
+    if task not in keys:
         _forget_session_tracking(task)
 
 

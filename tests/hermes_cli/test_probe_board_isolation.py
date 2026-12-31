@@ -107,3 +107,18 @@ def test_real_homes_and_override_keep_their_root(tmp_path, monkeypatch, relative
         monkeypatch.setenv("HERMES_KANBAN_HOME", str(expected))
     assert kanban_db.boards_root() == expected / "kanban" / "boards"
     assert kanban_db.kanban_db_path() == expected / "kanban.db"
+
+
+def test_default_root_of_an_unresolvable_home_does_not_raise(tmp_path, monkeypatch):
+    _virtual_native_home(tmp_path, monkeypatch)
+    root = tmp_path / "custom"
+    assert hermes_constants.get_default_hermes_root(home=f"{root}/profiles/a\0b") == root
+
+
+def test_default_root_of_a_relative_home_follows_the_working_directory(tmp_path, monkeypatch):
+    native = _virtual_native_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("HERMES_HOME", "probe")
+    for cwd, expected in ((native, native), (tmp_path / "elsewhere", Path("probe"))):
+        cwd.mkdir(parents=True)
+        monkeypatch.chdir(cwd)
+        assert hermes_constants.get_default_hermes_root() == expected

@@ -349,24 +349,34 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
 # Where connector tool results save the files they return, under each profile's home.
 CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
 
-# get_default_hermes_root() memo keyed on (native home, expanded HERMES_HOME) so it stays
-# fresh when a test or plugin mutates either input; saves ~80us/call at 31+ sites.
-_default_hermes_root_memo: tuple[str, str, Path] | None = None
+# (native home, expanded HERMES_HOME, cwd when that is relative) -> (default root, Kanban probe root).
+# The key keeps it fresh when a test or plugin mutates one of those (not when a symlink on the path is
+# repointed); saves ~80us/call at 31+ sites.
+_default_hermes_root_memo: tuple[tuple[str, str, str], tuple[Path, Path | None]] | None = None
 
 
 def get_default_hermes_root(*, home: str | Path | None = None) -> Path:
     """Root of an explicit home, or the process home when none is supplied."""
+    return _default_hermes_roots(home)[0]
+
+
+def _default_hermes_roots(home: str | Path | None = None) -> tuple[Path, Path | None]:
+    """The memoized (default root, Kanban probe root) pair of an explicit home or the process home."""
     global _default_hermes_root_memo
     native_home = _get_platform_default_hermes_home()
     env_home = str(home).strip() if home is not None else os.environ.get("HERMES_HOME", "").strip()
     env_path = _expand_hermes_home(env_home) if env_home else None
-    memo_key = (str(native_home), str(env_path) if env_path is not None else "")
+    cwd = os.getcwd() if env_path is not None and not env_path.is_absolute() else ""
+    memo_key = (str(native_home), str(env_path) if env_path is not None else "", cwd)
     memo = _default_hermes_root_memo
-    if memo is not None and memo[:2] == memo_key:
-        return memo[2]
-    result = _hermes_root_of(native_home, env_path)
-    _default_hermes_root_memo = (*memo_key, result)
-    return result
+    if memo is not None and memo[0] == memo_key:
+        return memo[1]
+    root = _hermes_root_of(native_home, env_path)
+    # Only a home below the native home, whose root is the native home, can be a probe.
+    probe = _kanban_probe_root_of(native_home, env_path) if env_path is not None and root is native_home else None
+    roots = (root, probe)
+    _default_hermes_root_memo = (memo_key, roots)
+    return roots
 
 
 def _in_kanban_disposable_tree(parts: list[str]) -> bool:
@@ -379,21 +389,18 @@ def _in_kanban_disposable_tree(parts: list[str]) -> bool:
     return len(parts) > 4 and parts[:2] == ["kanban", "boards"] and parts[3] == "workspaces"
 
 
-def kanban_probe_root() -> Path | None:
-    """Board root of a probe ``HERMES_HOME`` inside the native home's cache or Kanban workspace
-    trees, else None. Such a home is a throwaway, not a profile, so it must not use the live board."""
-    env_home = os.environ.get("HERMES_HOME", "").strip()
-    if not env_home:
-        return None
-    env_path = _expand_hermes_home(env_home)
-    resolved, native = env_path.resolve(), _get_platform_default_hermes_home().resolve()
+def _kanban_probe_root_of(native_home: Path, env_path: Path) -> Path | None:
+    resolved, native = env_path.resolve(), native_home.resolve()
     if not resolved.is_relative_to(native):
         return None
     parts = [os.path.normcase(part) for part in resolved.relative_to(native).parts]
-    if not _in_kanban_disposable_tree(parts):
-        return None
-    root = env_path.parent.parent if env_path.parent.name == "profiles" else env_path
-    return root.absolute()
+    return profile_layout_root(env_path.absolute()) if _in_kanban_disposable_tree(parts) else None
+
+
+def kanban_probe_root() -> Path | None:
+    """Board root of a probe ``HERMES_HOME`` inside the native home's cache or Kanban workspace
+    trees, else None. Such a home is a throwaway, not a profile, so it must not use the live board."""
+    return _default_hermes_roots()[1]
 
 
 # Tombstone lives beside the profile dir (not inside) so a stale mkdir or rmtree cannot erase it.

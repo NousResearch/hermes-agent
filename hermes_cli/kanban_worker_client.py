@@ -160,6 +160,22 @@ def _register_worker(params, board_db) -> bool:
         )
 
 
+def _record_refusal(params, board_db, reason):
+    """Note on the board that a gateway answered this attempt with a final no.
+
+    The dispatcher may look only after that gateway has stopped too. Without the note, the stop
+    would seem to explain this worker's exit, and the card would not be charged for it.
+    """
+    from hermes_cli import kanban_db as kb
+    from hermes_cli.kanban_db_connect import connect_closing
+    try:
+        with connect_closing(Path(board_db)) as conn, kb.write_txn(conn):
+            kb._append_event(conn, params['task_id'], 'worker_refused',
+                             {'reason': reason, 'claim_lock': params['claim_lock']}, run_id=params['run_id'])
+    except (OSError, sqlite3.Error) as exc:
+        print(f'Kanban refusal not recorded: {exc}', file=sys.stderr)
+
+
 def main():
     # The dead-worker sweep books this process's exit from the trailer in its log (it never
     # reaps us), so every exit path writes it — the same contract as a quiet one-shot worker.
@@ -194,7 +210,12 @@ def _submit() -> Optional[int]:
                 os.environ.pop(key)
         for key in ('HERMES_SESSION_SOURCE', 'HERMES_TENANT', 'TERMINAL_CWD'):
             os.environ.pop(key, None)
-        return asyncio.run(run(params, board_db))
+        from hermes_cli.gateway_client import GatewayRPCError
+        try:
+            return asyncio.run(run(params, board_db))
+        except GatewayRPCError as exc:
+            _record_refusal(params, board_db, str(exc))
+            raise
     except (KeyError, ValueError, OSError, sqlite3.Error) as exc:
         print(f'Kanban owner refused: {exc}', file=sys.stderr)
         return 1

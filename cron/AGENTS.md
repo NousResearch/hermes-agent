@@ -164,7 +164,9 @@ Isolation: **board** is the hard boundary — workers get `HERMES_KANBAN_BOARD` 
 cannot see other boards; **tenant** is a soft namespace within a board: workers get
 `HERMES_TENANT` and prefix their memory by convention; no code
 enforces it. After `kanban.failure_limit` consecutive
-non-success attempts on a task (default 2) the dispatcher auto-blocks it to stop spin loops; a
+non-success attempts on a task (default 2) the dispatcher auto-blocks it to stop spin loops; an
+attempt ended by its gateway's stop, restart or crash is not counted, up to
+`kanban_owner_recovery.FREE_GATEWAY_INTERRUPTIONS` in a row (#171827); a
 worker exit of 78 (`KANBAN_TERMINAL_PROVIDER_EXIT_CODE`: credential revoked, model gone) trips it on the
 first attempt, sticky; 75 (`KANBAN_RATE_LIMIT_EXIT_CODE`) requeues without counting. Both come from the
 turn's `failure_reason` or typed auth error (`hermes_cli/turn_exit.py`), never from error text.

@@ -2572,6 +2572,7 @@ cli:
     unknown_argument: "✗ Argóint anaithnid: {argument}. Úsáid /exit --delete chun stair an tseisiúin a bhaint freisin."
   goal:
     barrier_lifted: "▶ Bac na sprice bainte — ag atosú."
+    checking: "⏳ Fós ag seiceáil an bhfuil sé seo críochnaithe… Stopann Ctrl+C an tseiceáil agus cuireann sé ar sos é."
     paused_interrupted: "⏸ Sprioc ar sos — cuireadh isteach ar an seal. Úsáid /goal resume le leanúint ar aghaidh, nó /goal clear le stopadh."
   loop:
     wakeup_firing: "↻ Dúiseacht /loop #{tick} á scaoileadh…"

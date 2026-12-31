@@ -2572,6 +2572,7 @@ cli:
     unknown_argument: "✗ Unbekanntes Argument: {argument}. Verwenden Sie /exit --delete, um auch den Sitzungsverlauf zu entfernen."
   goal:
     barrier_lifted: "▶ Ziel-Sperre aufgehoben — wird fortgesetzt."
+    checking: "⏳ Es wird noch geprüft, ob alles erledigt ist… Strg+C beendet die Prüfung und pausiert."
     paused_interrupted: "⏸ Ziel pausiert — Zug wurde unterbrochen. Verwenden Sie /goal resume zum Fortsetzen oder /goal clear zum Beenden."
   loop:
     wakeup_firing: "↻ /loop-Weckruf #{tick} wird ausgelöst…"

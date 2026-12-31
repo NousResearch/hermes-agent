@@ -2,6 +2,9 @@
 ``session.automation``: no local GoalManager (so no read-write state.db in the CLI pid, no judge model
 call), main's read helpers run on the mirrored state, and manager refusals keep main's exceptions."""
 import json
+import queue
+import shlex
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +22,32 @@ class _Conn:
         self.calls.append((params['kind'], params['call']))
         return invoke(SimpleNamespace(), params['kind'], params['session_id'], params['call'],
                       params['args'], params['kwargs'])
+
+    def call_until(self, method, wake, **params):
+        """The call on a socket of its own: waited for until *wake* (Ctrl+C), whatever it takes."""
+        from hermes_cli.gateway_connection import CallStopped
+        answer = []
+
+        def run():
+            answer.append(_Conn.call(self, method, **params))
+            wake.set()
+        self.command = threading.Thread(target=run, daemon=True)
+        self.command.start()
+        wake.wait()
+        if not answer:
+            raise CallStopped(method)
+        return answer[0]
+
+
+class _SlowChecks(_Conn):
+    """Every gate or judge outlasts the ordinary answer deadline, and still ends on the gateway."""
+
+    def call(self, method, **params):
+        from hermes_cli.gateway_client import NO_ANSWER, GatewayClientError
+        reply = super().call(method, **params)
+        if params['call'] in ('evaluate_after_turn', 'complete_tick', 'command'):
+            raise GatewayClientError(NO_ANSWER)
+        return reply
 
 
 @pytest.fixture
@@ -65,6 +94,47 @@ def test_judge_decision_comes_from_the_gateway(cli, monkeypatch):
     assert decision['message'] == '✓ Goal achieved: the report is written'
     assert ('goal', 'evaluate_after_turn') in cli.conn.calls
     assert mgr.state.status == 'done'
+
+
+def test_a_check_longer_than_an_rpc_answer_still_decides_the_next_round_once(cli, monkeypatch):
+    cli.cli._session_db.connection = conn = _SlowChecks()
+    cli.cli._pending_input, cli.cli._last_assistant_response_text = queue.Queue(), lambda: 'built'
+    goal = cli.cli._get_goal_manager()
+    goal.set('build the site')
+    goal.add_gate('exit 1')
+    cli.cli._maybe_continue_goal_after_turn()
+    assert [str(item).partition('\n')[0] for item in cli.cli._pending_input.queue] == [
+        '[Continuing toward your standing goal — a quality gate failed]']
+    assert conn.calls.count(('goal', 'evaluate_after_turn')) == 1
+
+    goal.clear()
+    monkeypatch.setattr('hermes_cli.goals.judge_goal', lambda *a, **k: ('done', 'it is green', False, None, False))
+    loop = cli.cli._get_loop_manager()
+    loop.set('check the build', interval_seconds=60, until='it is green')
+    loop.fire_tick()
+    cli.cli._maybe_complete_loop_tick_after_turn()
+    assert loop.state.status == 'done'
+
+
+@pytest.mark.platforms('posix')
+def test_ctrl_c_during_a_gate_pauses_the_goal_and_ends_the_gate(cli, tmp_path):
+    from hermes_cli.gateway_connection import stop_newest_wait
+    from tests.waiting import wait_until
+    viewer, started = cli.cli, tmp_path / 'started'
+    viewer._pending_input, viewer._last_assistant_response_text = queue.Queue(), lambda: 'built'
+    goal = viewer._get_goal_manager()
+    goal.set('build the site')
+    goal.add_gate(f'touch {shlex.quote(str(started))}; sleep 250; true')
+    turn_end = threading.Thread(target=viewer._maybe_continue_goal_after_turn, daemon=True)
+    turn_end.start()
+    wait_until(started.exists, timeout=30, what='the gate to start')
+    assert stop_newest_wait(viewer), 'Ctrl+C found no wait to stop: it would have closed the CLI'
+    turn_end.join(30)
+    assert not turn_end.is_alive() and viewer._pending_input.empty()
+    cli.conn.command.join(30)
+    assert not cli.conn.command.is_alive(), 'the gate outlived the goal it was checking'
+    stored = json.loads(cli.db.state_meta.get('goal:sid-1'))
+    assert (stored['status'], stored['paused_reason']) == ('paused', 'user-interrupted (Ctrl+C)')
 
 
 def test_cli_queue_answers_only_the_question_that_was_already_pending(cli, monkeypatch):

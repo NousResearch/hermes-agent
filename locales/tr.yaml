@@ -2572,6 +2572,7 @@ cli:
     unknown_argument: "✗ Bilinmeyen argüman: {argument}. Oturum geçmişini de silmek için /exit --delete kullanın."
   goal:
     barrier_lifted: "▶ Hedef engeli kaldırıldı — devam ediliyor."
+    checking: "⏳ Bitip bitmediği hâlâ denetleniyor… Ctrl+C denetimi durdurur ve duraklatır."
     paused_interrupted: "⏸ Hedef duraklatıldı — tur kesildi. Devam etmek için /goal resume, durdurmak için /goal clear kullanın."
   loop:
     wakeup_firing: "↻ /loop uyandırma #{tick} tetikleniyor…"

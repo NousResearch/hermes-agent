@@ -2572,6 +2572,7 @@ cli:
     unknown_argument: "✗ 알 수 없는 인자: {argument}. 세션 기록까지 삭제하려면 /exit --delete를 사용해 주세요."
   goal:
     barrier_lifted: "▶ 목표 장벽이 해제됐어요 — 재개해요."
+    checking: "⏳ 완료되었는지 아직 확인하고 있어요… Ctrl+C를 누르면 확인을 멈추고 일시 중지해요."
     paused_interrupted: "⏸ 목표 일시 중지됨 — 턴이 중단됐어요. 계속하려면 /goal resume, 중지하려면 /goal clear를 사용해 주세요."
   loop:
     wakeup_firing: "↻ /loop 웨이크업 #{tick} 실행 중…"

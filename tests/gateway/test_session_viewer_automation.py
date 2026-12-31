@@ -90,6 +90,11 @@ async def test_the_goal_judge_runs_on_the_owner(owner, monkeypatch):
     assert not viewer_driven(owner.authority, owner.ref.session_id), 'no subscription: the gateway hooks run'
     owner.viewer.subscriptions[owner.ref.session_id] = 'sub-1'
     assert viewer_driven(owner.authority, owner.ref.session_id), 'the attached CLI judges; the gateway hook skips'
+    # The CLI sends a check on a socket of its own, which follows no session and closes after the answer.
+    other = type(owner.viewer)(owner.authority, object(), {'user_id': 'human', 'profile_id': owner.authority.profile_id})
+    await other.dispatch({'id': 2, 'method': 'session.automation', 'params': {
+        'session_id': owner.ref.session_id, 'kind': 'goal', 'call': 'evaluate_after_turn', 'args': ['more']}})
+    assert viewer_driven(owner.authority, owner.ref.session_id), 'the check took the CLI for gone: both would judge'
 
 
 @pytest.mark.asyncio

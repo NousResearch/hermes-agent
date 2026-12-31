@@ -11,8 +11,11 @@ running main's own code, unchanged, against the same state object.
 from __future__ import annotations
 
 import logging
+import threading
 
+from agent.i18n import t
 from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_connection import CallStopped, hold_wait, release_wait
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +41,10 @@ class _Remote:
     kind = ""
     _state_cls: type = type(None)
 
-    def __init__(self, session_id, connection, *, load=True):
+    def __init__(self, session_id, connection, viewer=None, *, load=True):
         self.session_id = session_id
         self._connection = connection
+        self._viewer = viewer  # the CLI whose Ctrl+C stops a check (``_judged``)
         self._state = None
         if load:
             self.refresh()
@@ -55,9 +59,29 @@ class _Remote:
         return self._state
 
     def _rpc(self, call, *args, **kwargs):
+        return self._send(self._connection.call, call, args, kwargs)
+
+    def _judged(self, call, *args, **kwargs):
+        """``_rpc`` for a call that runs quality gates or a model: it takes as long as they do, each under its
+        own configured timeout, so it has no answer deadline and a socket of its own (``call_until``: the
+        gateway answers a socket's requests in order). Ctrl+C raises :class:`CallStopped`."""
+        wake = threading.Event()
+        hold_wait(self._viewer, wake)
         try:
-            reply = self._connection.call("session.automation", session_id=self.session_id, kind=self.kind,
-                                          call=call, args=list(args), kwargs=kwargs)
+            value = self._send(lambda method, **params: self._connection.call_until(method, wake, **params),
+                               call, args, kwargs)
+        finally:
+            release_wait(self._viewer, wake)
+        # A gateway older than this client took that socket for the session's driver: name this one again.
+        self.refresh()
+        return value
+
+    def _send(self, send, call, args, kwargs):
+        try:
+            reply = send("session.automation", session_id=self.session_id, kind=self.kind,
+                         call=call, args=list(args), kwargs=kwargs)
+        except CallStopped:
+            raise
         except GatewayClientError as exc:
             # Main's managers swallowed a dropped write (debug log, no crash); the REPL stays up.
             logger.debug("session.automation %s.%s failed: %s", self.kind, call, exc)
@@ -78,11 +102,11 @@ class GatewayGoalManager(_Remote):
 
     kind = "goal"
 
-    def __init__(self, session_id, connection, *, default_max_turns=None, load=True):
+    def __init__(self, session_id, connection, viewer, *, default_max_turns=None, load=True):
         from hermes_cli.goals import GoalState
         self._state_cls = GoalState
         self.default_max_turns = default_max_turns
-        super().__init__(session_id, connection, load=load)
+        super().__init__(session_id, connection, viewer, load=load)
 
     # Main's pure reads, on the mirrored state (``GoalManager`` methods bound to this object).
     from hermes_cli.goals import GoalManager as _Local
@@ -173,7 +197,10 @@ class GatewayGoalManager(_Remote):
     def command(self, arg, last_user_message=None):
         """The whole ``/goal <arg>`` run by the gateway (``/goal draft``: its contract drafter is a model call)."""
         from hermes_cli.goal_command import GoalCommandResult
-        result = self._rpc("command", arg, last_user_message)
+        try:
+            result = self._judged("command", arg, last_user_message)
+        except CallStopped:
+            return GoalCommandResult(t("cli.tui.command_interrupted"), error=True)
         if not isinstance(result, dict):
             return GoalCommandResult("Goal unavailable: the gateway did not answer.", error=True)
         return GoalCommandResult(**{k: v for k, v in result.items() if k in GoalCommandResult.__dataclass_fields__})
@@ -181,9 +208,9 @@ class GatewayGoalManager(_Remote):
     def evaluate_after_turn(self, last_response, *, user_initiated=True, background_processes=None,
                             active_delegations=0, count_reply_misses=True, user_message="", verify_at=0.0):
         """The gateway checks its own live delegations before asking the goal judge."""
-        decision = self._rpc("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses,
-                             user_initiated=user_initiated, user_message=user_message, verify_at=verify_at,
-                             submitted_at=getattr(user_message, "submitted_at", None))
+        decision = self._judged("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses,
+                                user_initiated=user_initiated, user_message=user_message, verify_at=verify_at,
+                                submitted_at=getattr(user_message, "submitted_at", None))
         if not isinstance(decision, dict):
             return {"status": None, "should_continue": False, "continuation_prompt": None,
                     "verdict": "inactive", "reason": "gateway unavailable", "message": ""}
@@ -195,16 +222,17 @@ class GatewayLoopManager(_Remote):
 
     kind = "loop"
 
-    def __init__(self, session_id, connection, *, load=True):
+    def __init__(self, session_id, connection, viewer, *, load=True):
         from hermes_cli.loops import LoopState
         self._state_cls = LoopState
-        super().__init__(session_id, connection, load=load)
+        super().__init__(session_id, connection, viewer, load=load)
 
     from hermes_cli.loops import LoopManager as _Local
     is_active = _Local.is_active
     has_loop = _Local.has_loop
     status_line = _Local.status_line
     is_due = _Local.is_due
+    judges_tick = _Local.judges_tick
     del _Local
 
     def keep_files(self, files):
@@ -236,7 +264,8 @@ class GatewayLoopManager(_Remote):
         self._rpc("abandon_tick")
 
     def complete_tick(self, last_response):
-        decision = self._rpc("complete_tick", last_response or "")
+        send = self._judged if self.judges_tick(last_response) else self._rpc  # ty: ignore[invalid-argument-type] -- reads the mirrored state only
+        decision = send("complete_tick", last_response or "")
         return decision if isinstance(decision, dict) else {"status": None, "stopped": False,
                                                              "reason": "gateway unavailable", "message": ""}
 

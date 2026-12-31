@@ -2589,6 +2589,7 @@ cli:
     unknown_argument: "✗ Ismeretlen argumentum: {argument}. A munkamenet-előzmények törléséhez: /exit --delete."
   goal:
     barrier_lifted: "▶ Célkorlát feloldva — folytatás."
+    checking: "⏳ Még tart az ellenőrzés, hogy kész van-e… A Ctrl+C leállítja az ellenőrzést és szüneteltet."
     paused_interrupted: "⏸ Cél szüneteltetve — a kör megszakadt. Folytatás: /goal resume, leállítás: /goal clear."
   loop:
     wakeup_firing: "↻ /loop ébresztés #{tick} indul…"

@@ -2572,6 +2572,7 @@ cli:
     unknown_argument: "✗ 未知参数：{argument}。使用 /exit --delete 可同时删除会话历史。"
   goal:
     barrier_lifted: "▶ 目标屏障已解除——正在恢复。"
+    checking: "⏳ 仍在检查是否已完成…… 按 Ctrl+C 停止检查并暂停。"
     paused_interrupted: "⏸ 目标已暂停——回合被中断。使用 /goal resume 继续，或 /goal clear 停止。"
   loop:
     wakeup_firing: "↻ /loop 第 {tick} 次唤醒触发中…"

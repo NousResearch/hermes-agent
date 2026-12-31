@@ -28,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
+from hermes_cli.goals.gate_process import run_gate_command
 from hermes_cli.goals.no_reply import NO_REPLY_PAUSE
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
@@ -489,23 +490,18 @@ def _gate_env(gate: GoalGate):
                                    extra={"PYTHONPYCACHEPREFIX": cache})
 
 
-def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
+def run_gate(gate: GoalGate, *, cwd: Optional[str] = None,
+             stop: Optional[Callable[[], bool]] = None) -> tuple[bool, int, str]:
     """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
-    the process and counts as exit code -1."""
+    the process and counts as exit code -1; *stop* turning true kills it too (``gate_process``)."""
     try:
         # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
         # is a failed gate the loop reports, not an exception that ends the goal check.
         with _gate_env(gate) as env:
-            # utf-8/replace: operator-configured output is arbitrary bytes; strict codepage decoding
-            # of one unmappable byte (emoji/CJK on a non-UTF-8 Windows console) kills the reader
-            # thread and the tail the agent needs arrives empty.
-            proc = subprocess.run(  # noqa: S602 -- goal gates are user-authored shell commands
-                gate.command, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env,
-                check=False,
-            )
-        combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        return proc.returncode == 0, proc.returncode, combined[-_GATE_OUTPUT_TAIL_CHARS:]
+            code, stdout, stderr = run_gate_command(
+                gate.command, timeout=max(1, int(gate.timeout_seconds)), cwd=cwd or None, env=env, stop=stop)
+        combined = stdout + (("\n" + stderr) if stderr else "")
+        return code == 0, code, combined[-_GATE_OUTPUT_TAIL_CHARS:]
     except subprocess.TimeoutExpired as exc:
         out = "".join(c if isinstance(c, str) else c.decode("utf-8", "replace") for c in (exc.stdout, exc.stderr) if c)
         return False, -1, (out + f"\n[gate timed out after {gate.timeout_seconds}s]")[-_GATE_OUTPUT_TAIL_CHARS:]
@@ -1529,6 +1525,12 @@ class GoalManager:
             lines.append(f"- {i}. $ {g.command}{lock}{status}")
         return "\n".join(lines)
 
+    def _moved_on(self) -> bool:
+        """Another writer paused, cleared or replaced the goal being checked: no verdict of it can land."""
+        current = load_goal(rotation.live_session(_get_session_db(), self.session_id, _meta_key))
+        return current is not None and (
+            current.status != "active" or goal_round_key(current) != goal_round_key(self._state))
+
     def _check_gates(self) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
@@ -1558,7 +1560,7 @@ class GoalManager:
                     "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
                     "while a file it freezes differs. Fix the code under test, not the check.]")
             else:
-                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
+                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd, stop=self._moved_on)
                 # Re-check after the run: catches a frozen file left changed by the time the
                 # command exits. A swap restored before exit is not caught (that needs a snapshot).
                 changed = gate.changed_frozen_paths(gate_cwd) if passed else []

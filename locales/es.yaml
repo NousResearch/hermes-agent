@@ -2572,6 +2572,7 @@ cli:
     unknown_argument: "✗ Argumento desconocido: {argument}. Usa /exit --delete para eliminar también el historial de la sesión."
   goal:
     barrier_lifted: "▶ Barrera del objetivo levantada — reanudando."
+    checking: "⏳ Aún comprobando si está terminado… Ctrl+C detiene la comprobación y pausa."
     paused_interrupted: "⏸ Objetivo en pausa — el turno fue interrumpido. Usa /goal resume para continuar o /goal clear para detenerlo."
   loop:
     wakeup_firing: "↻ Disparando el despertar #{tick} de /loop…"

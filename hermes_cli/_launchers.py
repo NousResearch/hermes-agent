@@ -571,45 +571,50 @@ def mint_launcher(
         return existing
 
     body = _cmd_launcher_body(python_exe, script, out_dir)
-    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_text(body, encoding="utf-8"))
+    return _write_atomic(out_dir / f"{name}.cmd", lambda p: p.write_bytes(body.encode("utf-8")))
+
+
+_CMD_HERE = "%HERMES_CMD_DIR%"  # the .cmd's own folder, trailing backslash included
 
 
 def _cmd_launcher_body(python_exe: Path, script: str, out_dir: Path | None = None) -> str:
-    """Canonical Windows fallback shared by publication and read-only migration checks."""
+    """Canonical Windows fallback shared by publication and read-only migration checks.
+
+    cmd.exe reads the file in the console's OEM code page, so an interpreter path with a non-ASCII user name
+    in it would be misread. Such a launcher finds Python from its own folder and stays pure ASCII.
+    """
     # The script is data to Python, not interpolated shell source.
     import base64
     encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
     code = f"import base64; exec(base64.b64decode('{encoded}'))"
-    # cmd.exe parses a .cmd with the console's OEM code page, so a literal
-    # non-ASCII interpreter path (a profile holding "、" or any CJK character)
-    # is corrupted before the line ever runs ("The system cannot find the path
-    # specified.") -- the desktop's `--version` probe then reads the install as
-    # missing and its first-run bootstrap re-runs. And cmd.exe copies a line
-    # that carries a variable reference into a bounded (~8191 char)
-    # post-expansion batch buffer, while the payload makes this line ~9 KB: an
-    # inline `%~dp0` there exits 255 ("The input line is too long."). So
-    # re-point through the launcher's own directory only when the literal is
-    # non-ASCII, and do it behind a delayed reference (not buffered); an ASCII
-    # literal is valid at any length and keeps a literal "!" in arguments
-    # intact (delayed expansion would drop it: "a!b" -> "ab").
-    literal = str(python_exe)
-    try:
-        relative = os.path.relpath(python_exe, out_dir) if out_dir else None
-    except ValueError:  # different drive: no relative form exists
-        relative = None
-    if not literal.isascii() and relative is not None and relative.isascii():
-        body = (
-            "@echo off\r\n"
-            "setlocal EnableDelayedExpansion\r\n"
-            f'set "HPY=%~dp0{relative}"\r\n'
-            f'"!HPY!" -I -c "{code}" %*\r\n'
-        )
-    else:
-        body = (
-            "@echo off\r\n"
-            f'"{literal}" -I -c "{code}" %*\r\n'
-        )
-    return body
+    if out_dir is not None and not str(python_exe).isascii():
+        try:
+            relative = os.path.relpath(python_exe, out_dir)
+        except ValueError:  # another drive
+            relative = ""
+        if relative and relative.isascii():
+            # A line holding %variables% must stay under 8191 characters and the payload alone is longer, so
+            # Python reads it from this file, where nothing runs it. Delayed expansion would lift the limit but
+            # eats every "!" in the arguments. %~dp0 is only right for a quoted `"hermes"` inside a called label.
+            # An update may replace this file while it runs, and cmd.exe then reads on at the old offset, so
+            # nothing that starts Python may follow the payload. A bare `exit /b` would lose the exit code.
+            lines = (
+                "@echo off",
+                "setlocal DisableDelayedExpansion",
+                "call :here",
+                f'"{_CMD_HERE}{relative}" -I -c "import sys; exec(open(sys.argv.pop(1), encoding=\'ascii\').readlines()[-1])"'
+                f' "{_CMD_HERE}%~n0.cmd" %*',
+                "exit /b %ERRORLEVEL%",
+                ":here",
+                'set "HERMES_CMD_DIR=%~dp0"',
+                "exit /b",
+                code,
+            )
+            return "\r\n".join(lines) + "\r\n"
+    return (
+        "@echo off\r\n"
+        f'"{python_exe}" -I -c "{code}" %*\r\n'
+    )
 
 
 # This is the one fragment that differs in the v0.23.6 launcher recognized by Desktop.
@@ -1020,6 +1025,11 @@ def _launcher_python(target: Path) -> Path | None:
             line = next((entry for entry in lines[1:] if entry.strip()), None)
             if line is None:
                 return None
+            # The non-ASCII form (_cmd_launcher_body) has setup lines before its command.
+            own = f'"{_CMD_HERE}'
+            relative = next((entry.removeprefix(own).partition('"')[0] for entry in lines if entry.startswith(own)), None)
+            if relative is not None:
+                return Path(os.path.normpath(os.path.join(os.path.dirname(target), relative)))
         else:
             # POSIX shell wrapper: "#!/bin/sh", then "exec <python> -I -c ...".
             line = next((entry for entry in lines if entry.startswith("exec ")), None)

@@ -163,12 +163,15 @@ class PluginWebhook:
         call.add_done_callback(lambda _call: self._slots.release())
         call.add_done_callback(_settle)
         try:
-            return await asyncio.shield(call)  # a handler that delays its cancellation must not delay the answer
+            # A handler that delays its cancellation must not delay the answer. Not ``shield``: on some Python
+            # versions it logs the text of an error the handler raises later.
+            await asyncio.wait({call})
         except asyncio.CancelledError:
             # Cancelling a hosted call frees nothing: it keeps its thread. Any call keeps its slot until it ends.
             if not is_hosted_object(self._transport):
                 call.cancel()
             raise
+        return call.result()
 
 
 def _refusal(status: int, text: str) -> "web.Response":

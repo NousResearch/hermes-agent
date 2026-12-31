@@ -258,15 +258,20 @@ def test_a_failing_or_slow_handler_answers_without_leaking_its_error(hosted, mon
     assert not [row for row in caplog.records if row.levelname == "WARNING" and "private text" in row.getMessage()]
 
 
-@pytest.mark.parametrize("install", ["in_process"], indirect=True)
-def test_a_handler_that_delays_its_cancellation_keeps_its_slot_not_the_sender(hosted, monkeypatch):
+def test_a_handler_that_outlives_its_answer_keeps_its_slot_not_the_sender(hosted, monkeypatch, caplog):
     monkeypatch.setattr(plugin_webhook, "HANDLER_TIMEOUT_SECONDS", 2.0)
     monkeypatch.setattr(plugin_webhook, "_MAX_RUNNING", 1)
 
     async def run():
         async with _connected(_adapter()) as (client, url), _gate() as gate:
+            if not hosted:  # an ordinary handler is cancelled, which frees its slot
+                async with client.post(url, **_signed({"wait": gate.port})) as reply:
+                    assert reply.status == 503
+                async with client.post(url, **_signed({})) as reply:
+                    assert reply.status == 202
+                gate.started.clear()
             async with asyncio.timeout(10):
-                async with client.post(url, **_signed({"wait": gate.port, "stubborn": True})) as reply:
+                async with client.post(url, **_signed({"wait": gate.port, "stubborn": True, "raise": True})) as reply:
                     assert reply.status == 503
                 assert gate.started.is_set()
                 async with client.post(url, **_signed({})) as reply:
@@ -276,6 +281,8 @@ def test_a_handler_that_delays_its_cancellation_keeps_its_slot_not_the_sender(ho
                 assert reply.status == 202
 
     asyncio.run(run())
+    assert not [row for row in caplog.records if row.levelname in ("WARNING", "ERROR") and (
+        row.exc_info or "private text" in row.getMessage())]
 
 
 def test_disconnecting_answers_running_requests_at_once(hosted):

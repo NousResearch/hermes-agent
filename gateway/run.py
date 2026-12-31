@@ -3670,9 +3670,13 @@ class GatewayRunner(
         return GatewayRunner._get_or_create_pool(self, "_executor")
 
     def _get_housekeeping_executor(self) -> concurrent.futures.Executor:
-        """Return the gateway-owned executor for best-effort session housekeeping."""
-        return GatewayRunner._get_or_create_pool(self, "_housekeeping_executor")
+        """Return the gateway-owned executor for best-effort session housekeeping.
 
+        The pool width honours the ``housekeeping_max_workers`` config knob (default 4) so
+        operators can raise housekeeping concurrency; the registry factory reads it lazily at
+        first use and falls back to the historical width if the config is unavailable.
+        """
+        return GatewayRunner._get_or_create_pool(self, "_housekeeping_executor")
 
     @staticmethod
     def _stop_pool(executor) -> list:
@@ -4048,6 +4052,10 @@ def _start_gateway_housekeeping(
     """Background thread for gateway-only periodic chores (NOT cron). Separate from the cron trigger
     so chores run under any ``CronScheduler`` provider (external scale-to-zero has no 60s loop).
     Cadences are ticks of ``interval``; inner gates own the real cadence."""
+    if runner is not None:
+        configured = getattr(getattr(runner, "config", None), "housekeeping_interval_seconds", None)
+        if configured:
+            interval = max(1, int(configured))
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (

@@ -17,6 +17,11 @@ def test_native_spec_table(specs, hosts):
     assert ok is (sys.platform in hosts), reason
 
 
+def test_freebsd_spec_matches_every_release():
+    ok, reason = _host_matches_platforms(("freebsd",))
+    assert ok is sys.platform.startswith("freebsd"), reason
+
+
 @pytest.mark.parametrize("specs", [
     ("amiga",), ("not amiga",), ("linx",),
     # A matching spec never excuses a misspelt sibling: the typo would drop the

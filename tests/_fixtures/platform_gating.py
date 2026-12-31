@@ -24,6 +24,7 @@ import pytest
 #   @pytest.mark.platforms("windows")   → only on native Windows (``sys.platform == "win32"``)
 #   @pytest.mark.platforms("macos")     → only on macOS (``sys.platform == "darwin"``)
 #   @pytest.mark.platforms("linux")     → only on Linux (``sys.platform.startswith("linux")``)
+#   @pytest.mark.platforms("freebsd")   → only on FreeBSD (``sys.platform`` is ``freebsd<major>``)
 #
 # Elsewhere the test is skipped, not faked. CI runs a dedicated macOS job
 # (``-m platforms("macos")``) and a dedicated Windows job (``-m platforms("windows")``) so
@@ -51,6 +52,7 @@ _PLATFORM_ALIASES = {
     "macos": ("darwin", "macos"),
     "windows": ("win32", "windows"),
     "posix": ("linux", "darwin"),
+    "freebsd": ("freebsd",),
     "any": (),
 }
 
@@ -68,6 +70,8 @@ def _host_matches_platforms(conditions, arch=None, arch_negate=False):
     Returns ``(ok, skip_reason)``.
     """
     host = sys.platform.lower()
+    if host.startswith("freebsd"):  # freebsd15, freebsd16, ...
+        host = "freebsd"
     machine = _platform_machine()
     specs = [str(c).strip().lower() for c in conditions if str(c).strip()]
     if not specs:

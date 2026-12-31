@@ -18,7 +18,8 @@ from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
-from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
+from approval.detection.config_set import (
+    _HERMES_CONFIG_SET_APPROVAL_POLICY, _HERMES_CONFIG_SET_GUARD_KEYS, is_lone_guard_setting_change)
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
     _PIPE_PATH_PREFIX_RE,
@@ -883,6 +884,8 @@ DANGEROUS_PATTERNS = [
     # so it cannot backtrack exponentially the way a plain nested `*` does.
     (_CMDPOS + _HERMES_CONFIG_SET_APPROVAL_POLICY,
      "hermes config set approval settings"),
+    (_CMDPOS + _HERMES_CONFIG_SET_GUARD_KEYS,
+     "hermes config set security or hook settings"),
     (rf'{_GIT}clean\s+-[^\s]*f', "git clean with force (deletes untracked files)"),
     # `-D` = `-d --force`: only the capital short flag is force-delete, so the group opts out of
     # the module-wide re.IGNORECASE and relies on _lower_preserving_flags keeping dash-prefixed
@@ -951,11 +954,19 @@ _PS_QUOTED_SCRIPT_LAUNCHERS = frozenset({
 # Content-level rules (ported from tirith in #133832, where they were separate findings with their own
 # keys). They describe WHAT the command carries rather than which verb runs it, so a command that also
 # matches one of them needs consent for it even when its first, verb-level rule is already approved.
-_CONTENT_RULE_DESCRIPTIONS = frozenset({
+# The two `hermes config set` rules are here for the same reason: they change the guards themselves, so
+# no other rule's saved approval (nor each other's) may cover them in a chained command. Nor may theirs
+# cover the rest of the command: they are the first match only when no other rule matches, or when the
+# other match is just the wrapper of that one change (`bash -lc '...'`, is_lone_guard_setting_change).
+_CONFIG_SET_DESCRIPTIONS = frozenset({
+    "hermes config set approval settings",
+    "hermes config set security or hook settings",
+})
+_CONTENT_RULE_DESCRIPTIONS = _CONFIG_SET_DESCRIPTIONS | {
     "upload a secret or credential file via curl/wget (possible exfiltration)",
     "pipe a credential file into a curl/wget upload (possible exfiltration)",
     "invisible or bidirectional Unicode control character (possible obfuscation)",
-})
+}
 
 # Descriptions whose blast radius is the OPERATOR's own work rather than anything the session
 # owns, so an auxiliary-LLM APPROVE is not consent for them: smart mode asks the human instead of
@@ -1935,10 +1946,14 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
 
 
 def detect_dangerous_command(command: str) -> tuple:
-    """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match."""
+    """Check dangerous patterns -> (is_dangerous, pattern_key, description) for the first match; a
+    ``hermes config set`` rule counts only when the command does nothing else or nothing else matches."""
     try:
         with _parser_budget.parser_budget(command):
-            description = next(_iter_dangerous_descriptions(command), None)
+            matches = _iter_dangerous_descriptions(command)
+            description = next(matches, None)
+            if description in _CONFIG_SET_DESCRIPTIONS and not is_lone_guard_setting_change(command):
+                description = next((d for d in matches if d not in _CONFIG_SET_DESCRIPTIONS), description)
     except _parser_budget.ParserBudgetExceeded:
         description = _SCAN_INCOMPLETE_DESCRIPTION
     except RecursionError:

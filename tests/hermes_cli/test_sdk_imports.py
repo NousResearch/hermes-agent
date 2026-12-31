@@ -289,6 +289,49 @@ def test_a_caution_verdict_installs_and_is_reported(world):
     assert _tree(home / "skills" / "demo" / "tidy") == _tree(staged)
 
 
+def _skill(name: str) -> str:
+    return SKILL.replace("tidy", name)
+
+
+@pytest.mark.parametrize(("path", "text"), [
+    ("other/tidy/SKILL.md", _skill("unrelated")),  # its folder name
+    ("other/broom/SKILL.md", SKILL + "Differently.\n"),  # its declared name
+    ("other/sweep/SKILL.md", _skill("unrelated")),  # a skill nested in the new one
+    ("notes/tidy.md", "Sort by hand.\n"),  # a flat skill
+], ids=["folder", "declared", "nested", "flat"])
+def test_a_skill_whose_name_is_taken_is_a_conflict(world, path, text):
+    world.open(_record())
+    home = world.profile("beta")
+    taken = home / "skills" / path
+    taken.parent.mkdir(parents=True)
+    taken.write_text(text)
+    install = _call("install_skill", "demo", "tidy", str(world.stage(**{"extra/SKILL.md": _skill("sweep")})))
+    for dry_run in (True, False):
+        answer, = world.run(install, name="beta", dry_run=dry_run)["answers"]
+        assert answer["status"] == "conflict" and path.removesuffix("/SKILL.md") in answer["reason"]
+    assert not (home / "skills" / "demo").exists() and taken.read_text() == text
+
+
+def test_a_name_the_lookup_still_resolves_is_no_conflict(world):
+    """Another tier, a file the lookup skips, an identical deeper copy, and a name that was contested before."""
+    world.open(_record())
+    shared = world.tmp / "shared"
+    skills = world.profile("beta", skills={"external_dirs": [str(shared)]}) / "skills"
+    staged = str(world.stage())
+    for path in (shared / "tidy", skills / "docs" / "references" / "tidy", skills / "docs"):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "SKILL.md").write_text(_skill("docs") if path.name == "docs" else "different")
+    install = _call("install_skill", "", "tidy", staged)
+    assert [world.run(install, name="beta", dry_run=dry)["answers"][0]["status"] for dry in (True, False)] == [
+        "added", "added"]
+    (skills / "a" / "tidy").mkdir(parents=True)
+    (skills / "a" / "tidy" / "SKILL.md").write_text(SKILL)
+    assert world.run(install, name="beta")["answers"][0]["status"] == "unchanged"
+    (skills / "tidy" / "SKILL.md").write_text("mine")  # now two skills share the name
+    again = _call("install_skill", "", "tidy", staged, replace=True)
+    assert world.run(again, name="beta")["answers"][0]["status"] == "replaced"
+
+
 def test_a_damaged_hub_record_stops_replacement(world):
     world.open(_record())
     skills = world.profile("beta") / "skills"
@@ -377,7 +420,7 @@ def test_a_dry_run_reports_what_a_real_run_does_and_writes_nothing(world, name):
     assert all(after[path] == data for path, data in before.items() if not path.startswith(("logs/", "cache/")))
 
     real = world.run(*calls, **({"name": name} if name == "beta" else {"create": name}))["answers"]
-    assert [a.get("status") for a in real] == ["conflict", "replaced", None, "conflict", "replaced", "added"]
+    assert [a.get("status") for a in real] == ["conflict", "replaced", None, "conflict", "replaced", "conflict"]
     for answer in (*preview, *real):
         answer.pop("backup")
     assert preview == real

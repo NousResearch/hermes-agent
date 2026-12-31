@@ -7,7 +7,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -169,19 +169,24 @@ def _install(target: Target, bundle: "SkillBundle", category: str, replace: bool
     if not target.dry_run:
         skill_revocation.refresh()
     skill_revocation.refuse_install(bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
-    if target.dry_run:
-        return outcome("replaced" if present else "added", _preview_scan(bundle))
+    with _unpacked(bundle, destination.relative_to(_skills_dir().resolve())) as (staged_root, folder):
+        if taken := _taken_name(staged_root, destination):
+            return outcome("conflict", taken)
+        if target.dry_run:
+            return outcome("replaced" if present else "added", _scan(folder)[1])
     backup, caution = _put(target, bundle, destination, present)
     _describe(destination.parent, _skills_dir().resolve(), note)
     return outcome("replaced" if present else "added", caution, backup)
 
 
-def _preview_scan(bundle: "SkillBundle") -> str:
-    """The checks of :func:`_put` on a throwaway copy outside the profile; returns the scan's note."""
+@contextmanager
+def _unpacked(bundle: "SkillBundle", place: Path) -> Iterator[tuple[Path, Path]]:
+    """*bundle* at *place* below a throwaway skills folder, to check it as it would be installed: that skills
+    folder and the skill's own."""
     from tools.skills_hub_models import _validate_bundle_rel_path
 
     with tempfile.TemporaryDirectory(prefix="hermes-import-") as scratch:
-        folder = Path(scratch, bundle.name)
+        folder = Path(scratch, place)
         for name, data in bundle.files.items():
             try:
                 path = folder.joinpath(*_validate_bundle_rel_path(name).split("/"))
@@ -189,7 +194,44 @@ def _preview_scan(bundle: "SkillBundle") -> str:
                 raise _Refused(str(exc)) from exc
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
-        return _scan(folder)[1]
+        yield Path(scratch), folder
+
+
+def _taken_name(staged_root: Path, destination: Path) -> str:
+    """Why a skill in *staged_root* would share a name with another one of the profile, or ``""``. A name is
+    whatever `skill_view` finds the skill by, and only a tie it would refuse counts."""
+    from agent.skill_utils import TIER_LOCAL, iter_skill_index_files, pick_skill_candidate, skill_candidate_rank
+    from tools.skill_revocation import load_refusal
+    from tools.skills_tool import (
+        _collect_skill_candidates, _declared_skill_name, _skills_dir, skill_lookup_path_error,
+    )
+
+    def tied(found: list[tuple[Path, Path]]) -> bool:
+        return pick_skill_candidate([(TIER_LOCAL, "", skill_candidate_rank(md, base), md) for base, md in found])[0] is None
+
+    root = _skills_dir()
+    names = dict.fromkeys(name for md in iter_skill_index_files(staged_root, "SKILL.md") for name in (
+        md.parent.name, _declared_skill_name(md), md.parent.relative_to(staged_root).as_posix()))
+    for name in names if root.is_dir() else ():
+        if not name or skill_lookup_path_error(name):  # nothing the lookup accepts
+            continue
+        now = [(root, md) for folder, md in _collect_skill_candidates(name, None, [root])
+               if not load_refusal(md, folder, root.parent)]
+        others = [(base, md) for base, md in now
+                  if not any(_same_folder(parent, destination) for parent in md.resolve().parents)]
+        if not others or (len(others) < len(now) and tied(now)):  # the skill being replaced shares it already
+            continue
+        if tied([*others, *((staged_root, md) for _, md in _collect_skill_candidates(name, None, [staged_root]))]):
+            where = others[0][1].relative_to(root).as_posix().removesuffix("/SKILL.md")
+            return f"Another skill already uses the name {name!r}: {where}"
+    return ""
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except (OSError, ValueError):
+        return False
 
 
 def _put(target: Target, bundle: "SkillBundle", destination: Path, present: bool) -> tuple[str, str]:

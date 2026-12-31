@@ -118,8 +118,8 @@ class ImportTarget(Protocol):
         Prepare the folder below your own `Services.data_dir`, with a `SKILL.md` and without links.
         Hermes copies it, scans it and leaves your copy alone. A skill the scan finds `dangerous` is
         `refused`. One it marks `caution` is installed, with the findings in `reason`. A different skill
-        already there is a `conflict` unless you pass `replace`. One the Skills Hub installed
-        always is. `category_note` describes a category that has no description yet.
+        already there is a `conflict` unless you pass `replace`. One the Skills Hub installed always is, and
+        so is a skill with a name that another skill of the profile already uses. `category_note` describes a category that has no description yet.
         """
         ...
 

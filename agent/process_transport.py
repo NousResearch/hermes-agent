@@ -31,10 +31,11 @@ def waits_like_local(base_url: Any, provider: Any) -> bool:
 def implicit_non_stream_stale_timeout(agent: Any, uses_implicit_default: bool) -> float | None:
     """The buffered-call stall budget when the cloud formula does not apply, else None.
 
-    A local server with nothing configured gets no kill. An external process with nothing configured
-    gets the request timeout its client is already given, for every model: reasoning floors (240s for
-    opus) are for HTTP gateways that idle-kill (#149555). The bound stays finite because a client
-    blocked writing a prompt to a child that stopped reading never reaches its own deadline (ACP).
+    A local server with nothing configured gets no kill in interactive turns (delegated children get
+    the local streaming ceiling instead). An external process with nothing configured gets the request
+    timeout its client is already given, for every model: reasoning floors (240s for opus) are for HTTP
+    gateways that idle-kill (#149555). The bound stays finite because a client blocked writing a prompt
+    to a child that stopped reading never reaches its own deadline (ACP).
     """
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
     from hermes_cli.timeouts import get_provider_default_stale_timeout
@@ -46,5 +47,12 @@ def implicit_non_stream_stale_timeout(agent: Any, uses_implicit_default: bool) -
 
         return cap_to_run_budget(agent, agent._resolved_api_call_timeout())
     if uses_implicit_default and is_local_server(getattr(agent, "_base_url", None) or agent.base_url, agent.provider):
+        if str(getattr(agent, "platform", "") or "") == "subagent":
+            # direct_api_call's heartbeat keeps delegation inactivity clocks advancing while a buffered
+            # call is in flight; with no per-call stale budget neither child_timeout_seconds nor the
+            # stale watchdog can ever fire on a hung local server.
+            from agent.chat_completion_helpers import _local_stream_stale_timeout_default, cap_to_run_budget
+
+            return cap_to_run_budget(agent, _local_stream_stale_timeout_default())
         return float("inf")
     return None

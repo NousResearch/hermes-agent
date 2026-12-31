@@ -1,5 +1,6 @@
 """Timeouts a provider profile declares: below the user's own, above Hermes' defaults, inside the run budget."""
 
+import math
 import time
 from types import SimpleNamespace
 
@@ -255,3 +256,28 @@ def test_a_failing_profile_lookup_leaves_the_defaults_unset(configure, monkeypat
 
     monkeypatch.setattr(providers, "get_provider_profile", broken)
     assert get_provider_request_timeout("slowco", "m") is get_provider_default_stale_timeout("slowco") is None
+
+
+def test_local_subagent_non_stream_keeps_finite_stale_budget(configure) -> None:
+    configure("")
+    sub = _agent(_LOCAL, provider="plainco")
+    sub.platform = "subagent"
+    budget = sub._compute_non_stream_stale_timeout(_REQUEST)
+    assert math.isfinite(budget) and budget == 900.0
+    # Interactive local sessions keep their no-kill default; only delegated children are bounded.
+    interactive = _agent(_LOCAL, provider="plainco")
+    assert math.isinf(interactive._compute_non_stream_stale_timeout(_REQUEST))
+
+
+def test_local_subagent_non_stream_explicit_config_still_wins(configure) -> None:
+    configure("providers:\n  plainco:\n    stale_timeout_seconds: 45\n")
+    sub = _agent(_LOCAL, provider="plainco")
+    sub.platform = "subagent"
+    assert sub._compute_non_stream_stale_timeout(_REQUEST) == 45.0
+
+
+def test_local_subagent_non_stream_uses_local_ceiling_knob(configure) -> None:
+    configure("agent:\n  local_stream_stale_timeout: 300\n")
+    sub = _agent(_LOCAL, provider="plainco")
+    sub.platform = "subagent"
+    assert sub._compute_non_stream_stale_timeout(_REQUEST) == 300.0

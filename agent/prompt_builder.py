@@ -1725,7 +1725,6 @@ def _build_skills_system_prompt_inner(
         try:
             _write_skills_snapshot(
                 _skills_prompt_snapshot_path(),
-                skills_dir,
                 manifest if manifest is not None else _build_skills_manifest(skills_dir),
                 [entry for entry, _ in candidates],
                 category_descriptions,

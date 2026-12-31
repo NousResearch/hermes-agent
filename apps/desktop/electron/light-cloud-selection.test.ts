@@ -40,7 +40,9 @@ it('preflights every selected agent and restores the first selection after a reg
   expect(apply(restored).connections).toEqual(restored.connections)
 })
 
-it('saves agents picked again in their new order, so removing the first opens the second', async ({ onTestFinished }) => {
+it('saves agents picked again in their new order, so removing the first opens the second', async ({
+  onTestFinished
+}) => {
   const root = mkdtempSync(path.join(tmpdir(), 'light-order-'))
   onTestFinished(() => rmSync(root, { force: true, recursive: true }))
   const open = () =>
@@ -178,7 +180,9 @@ it('updates only rows whose auth or Cloud binding changed in the committed selec
 
 it('does not apply any picks if the second preflight fails or the discovery changes before commit', async () => {
   const test = vi.fn().mockResolvedValueOnce({ ok: true }).mockRejectedValueOnce(new Error('socket blocked'))
-  await expect(prepareCloudSelection(request, current, test).catch(cloudSelectionFailure)).resolves.toEqual({ failedPick: 1 })
+  await expect(prepareCloudSelection(request, current, test).catch(cloudSelectionFailure)).resolves.toEqual({
+    failedPick: 1
+  })
   expect(() => cloudSelectionFailure(new Error('write failed'))).toThrow('write failed')
   const binding = vi.fn(current)
   const apply = await prepareCloudSelection(request, binding, async () => ({ ok: true }))

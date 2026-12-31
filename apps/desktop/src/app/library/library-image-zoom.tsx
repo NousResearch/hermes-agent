@@ -15,9 +15,9 @@ export function useImageZoom() {
 
   return {
     fit,
-    style: (zoom === null
-      ? undefined
-      : { width: `${zoom * 100}%`, maxWidth: 'none', maxHeight: 'none' }) satisfies CSSProperties | undefined,
+    style: (zoom === null ? undefined : { width: `${zoom * 100}%`, maxWidth: 'none', maxHeight: 'none' }) satisfies
+      | CSSProperties
+      | undefined,
     zoom,
     zoomIn: () => setZoom(ZOOM_STEPS.find(step => step > current) ?? current),
     zoomOut: () => setZoom(ZOOM_STEPS.findLast(step => step < current) ?? current)

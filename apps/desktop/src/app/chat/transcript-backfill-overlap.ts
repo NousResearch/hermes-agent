@@ -183,9 +183,9 @@ function oldestDurableRowId(messages: ChatMessage[]): number | undefined {
 }
 
 function pageHasOnlySeenRows(older: ChatMessage[], seenRowIds: Set<number>): boolean {
-  const rowIds = older.flatMap((message) => (message.rowId === undefined ? [] : [message.rowId]))
+  const rowIds = older.flatMap(message => (message.rowId === undefined ? [] : [message.rowId]))
 
-  return rowIds.length > 0 && !rowIds.some((rowId) => !seenRowIds.has(rowId))
+  return rowIds.length > 0 && !rowIds.some(rowId => !seenRowIds.has(rowId))
 }
 
 function notePageRows(older: ChatMessage[], seenRowIds: Set<number>): void {
@@ -261,7 +261,7 @@ export async function extendRefreshPageToOverlap(
   }
 
   const sharesPrevious = (messages: ChatMessage[]) =>
-    messages.some((message) => message.rowId !== undefined && previousRowIds.has(message.rowId))
+    messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
 
   // A page that starts inside an unsaved send's own turn draws its answer without its prompt, so the
   // window's prompt would land below it: read back to the stored copy.

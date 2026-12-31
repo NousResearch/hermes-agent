@@ -55,11 +55,7 @@ function NoticeProbe({ surfaceConnectionId }: { surfaceConnectionId?: null | str
   const owner = useFreeTierChatOwner('stored-beta', surfaceConnectionId)
 
   return (
-    <div
-      data-connection={owner.ownerConnectionId ?? ''}
-      data-readonly={String(owner.readOnly)}
-      data-testid="notice"
-    />
+    <div data-connection={owner.ownerConnectionId ?? ''} data-readonly={String(owner.readOnly)} data-testid="notice" />
   )
 }
 
@@ -313,21 +309,26 @@ describe('ChatRuntimeBoundary session owner scope', () => {
       ['a bare profile', 'beta', undefined, false],
       ['a bare profile, its copy known on the focused machine', 'beta', undefined, true],
       ['an exact route', { connectionId: 'laptop', profile: 'beta' }, 'laptop', true]
-    ])('Undo stays on the resumed owner after another machine takes focus: %s', async (_what, owner, sent, copyKnown) => {
-      const $rows = mountUndo(owner)
-      focusStudio(copyKnown)
-      act(() => $rows.set(false))
-      act(() => $rows.set(true))
-      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
+    ])(
+      'Undo stays on the resumed owner after another machine takes focus: %s',
+      async (_what, owner, sent, copyKnown) => {
+        const $rows = mountUndo(owner)
+        focusStudio(copyKnown)
+        act(() => $rows.set(false))
+        act(() => $rows.set(true))
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+        await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
 
-      expect(deletes()).toHaveLength(1)
-      expect(deletes()[0]).toMatchObject({ profile: 'beta' })
-      expect((deletes()[0] as { connectionId?: string }).connectionId).toBe(sent)
-      // Only this chat's job store was read: no session lookup, nothing on the focused machine.
-      expect(api.mock.calls.every(([request]) => request.path.startsWith('/api/cron/jobs'))).toBe(true)
-      expect(api.mock.calls.every(([request]) => (request as { connectionId?: string }).connectionId === sent)).toBe(true)
-    })
+        expect(deletes()).toHaveLength(1)
+        expect(deletes()[0]).toMatchObject({ profile: 'beta' })
+        expect((deletes()[0] as { connectionId?: string }).connectionId).toBe(sent)
+        // Only this chat's job store was read: no session lookup, nothing on the focused machine.
+        expect(api.mock.calls.every(([request]) => request.path.startsWith('/api/cron/jobs'))).toBe(true)
+        expect(api.mock.calls.every(([request]) => (request as { connectionId?: string }).connectionId === sent)).toBe(
+          true
+        )
+      }
+    )
 
     it('keeps the opened route ahead of the resumed owner, and the resumed owner ahead of a tile guess', () => {
       const scope = () => ({ ...screen.getByTestId('scope').dataset })
@@ -335,7 +336,9 @@ describe('ChatRuntimeBoundary session owner scope', () => {
       expect(scope()).toMatchObject({ connection: 'studio', profile: 'alpha', profileonly: 'false' })
       cleanup()
 
-      mountUndo('beta', { scope: { ...MAIN_COMPOSER_SCOPE, connectionId: 'studio', profile: 'alpha', target: 'tile:t1' } })
+      mountUndo('beta', {
+        scope: { ...MAIN_COMPOSER_SCOPE, connectionId: 'studio', profile: 'alpha', target: 'tile:t1' }
+      })
       expect(scope()).toMatchObject({ connection: 'local', profile: 'beta', profileonly: 'true' })
     })
 

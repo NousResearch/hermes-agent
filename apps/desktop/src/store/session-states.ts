@@ -31,7 +31,11 @@ import {
   noteActiveTreeGroup,
   revealTreePane
 } from '@/components/pane-shell/tree/store'
-import { moveWorkspaceOwner, resolveRememberedActivePane, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
+import {
+  moveWorkspaceOwner,
+  resolveRememberedActivePane,
+  workspaceScopeKey
+} from '@/components/pane-shell/workspace-scope'
 import { migrateBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
 import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -62,15 +66,17 @@ import { dialedGatewayModeFor } from './gateway'
 import { primaryConnectionForProfile } from './gateway-shared-route'
 import { renameLastFocusedChat } from './last-focused-chat'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
-import {
-  adoptPendingRuntimeTabs,
-  migratePreviewTabsForProfile,
-  rekeyPreviewTabsSession
-} from './preview'
+import { adoptPendingRuntimeTabs, migratePreviewTabsForProfile, rekeyPreviewTabsSession } from './preview'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
-import { $activeGatewayProfile, $profiles, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
+import {
+  $activeGatewayProfile,
+  $profiles,
+  $sessionListProfileScope,
+  ALL_PROFILES,
+  normalizeProfileKey
+} from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import {
   $agentRenamed,
@@ -156,7 +162,12 @@ import {
 } from './session-tile-window'
 import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
 import { checkLiveTurn } from './session-turn-probe'
-import { ackSessionWithOwnerHints, beginBotChatTurn, lightUnreadCompletion, rotateBotChatUnread } from './session-unread'
+import {
+  ackSessionWithOwnerHints,
+  beginBotChatTurn,
+  lightUnreadCompletion,
+  rotateBotChatUnread
+} from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
 import { $portalShell } from './shell-variant'
 import {
@@ -360,11 +371,14 @@ export const LIVE_TURN_PROBE_TIMEOUT_MS = 15_000
 // events/s; the old shape cleared and allocated a new timeout for every one of
 // them. The timer now stays armed and reads `lastEventAt` when it fires, so a
 // token costs a number write instead of a timer swap.
-const sessionEventSilenceTimers = new Map<string, {
-  admissionId?: string
-  lastEventAt: number
-  timer: ReturnType<typeof setTimeout>
-}>()
+const sessionEventSilenceTimers = new Map<
+  string,
+  {
+    admissionId?: string
+    lastEventAt: number
+    timer: ReturnType<typeof setTimeout>
+  }
+>()
 // One token per status check in flight: an event, a settle, or a newer check
 // drops it, so a late answer cannot act on a turn that moved on.
 const silentTurnChecks = new Map<string, { admissionId?: string }>()
@@ -550,9 +564,10 @@ export function noteSessionEvent(runtimeId: string, admissionId?: string) {
 
   // A heartbeat or poll restarts the clock but does not prove a queued
   // submission has started. Keep its receipt check until the stream arrives.
-  const pendingId = current?.awaitingResponse && !current.turnLive && !current.sawAssistantPayload
-    ? admissionId ?? armed?.admissionId ?? silentTurnChecks.get(runtimeId)?.admissionId
-    : undefined
+  const pendingId =
+    current?.awaitingResponse && !current.turnLive && !current.sawAssistantPayload
+      ? (admissionId ?? armed?.admissionId ?? silentTurnChecks.get(runtimeId)?.admissionId)
+      : undefined
 
   // Any real event invalidates an in-flight silence verdict, armed or not.
   silentTurnChecks.delete(runtimeId)
@@ -1093,13 +1108,21 @@ export const $runtimeStatus = computed([$sessionStates, $sessionsWaitingOnCard],
 let workingIds: readonly string[] = []
 export const $workingSessionIds = computed(
   [$runtimeStatus, $sessions],
-  (states, sessions) => (workingIds = stableArray(workingIds, storedIds(states, sessions, s => s.busy)))
+  (states, sessions) =>
+    (workingIds = stableArray(
+      workingIds,
+      storedIds(states, sessions, s => s.busy)
+    ))
 )
 
 let attentionIds: readonly string[] = []
 export const $attentionSessionIds = computed(
   [$runtimeStatus, $sessions],
-  (states, sessions) => (attentionIds = stableArray(attentionIds, storedIds(states, sessions, s => s.needsInput)))
+  (states, sessions) =>
+    (attentionIds = stableArray(
+      attentionIds,
+      storedIds(states, sessions, s => s.needsInput)
+    ))
 )
 
 // An open session nothing has ever been sent to — the ⌘T tab whose backend
@@ -1533,9 +1556,17 @@ export function knownOwnerForSession(sessionId: null | string | undefined, rows 
   return getRuntimeSessionOwner(sessionId) ?? durable
 }
 
-setSessionOwnerResolver(knownOwnerForSession, (id, profile) => lineageAliases(id, ownerLookupSessionRows().filter(
-  row => (!row.connection_id || row.connection_id === 'local') && normalizeProfileKey(row.profile) === profile && sessionMatchesStoredId(row, id)
-)))
+setSessionOwnerResolver(knownOwnerForSession, (id, profile) =>
+  lineageAliases(
+    id,
+    ownerLookupSessionRows().filter(
+      row =>
+        (!row.connection_id || row.connection_id === 'local') &&
+        normalizeProfileKey(row.profile) === profile &&
+        sessionMatchesStoredId(row, id)
+    )
+  )
+)
 
 /** The preview-rail profile a runtime's chat belongs to — the bucket whose
  *  pins its agent may use. Same resolution as the rail's own scope, so the
@@ -1701,7 +1732,10 @@ function changeBotChatOwners(change: TileChange, save: boolean): void {
   if (change.kind === 'drop') {
     setBotChatScopes(state => reownBotChatScopes(state, owner => !droppedOwner(change, owner)), save)
     moveWorkspaceOwner(
-      agentOwnerKey(change.connection || LOCAL_CONNECTION_ID, normalizeProfileKey(change.route?.profile ?? change.profile)),
+      agentOwnerKey(
+        change.connection || LOCAL_CONNECTION_ID,
+        normalizeProfileKey(change.route?.profile ?? change.profile)
+      ),
       null
     )
   } else if (change.kind === 'rename') {
@@ -1993,7 +2027,12 @@ export interface SessionTileDelegate {
    *  `authoritativeSnapshot` forces a message-bearing gateway resume; `fresh` replaces a stalled one. */
   resumeTile(
     storedSessionId: string,
-    options?: { authoritativeSnapshot?: boolean; fresh?: boolean; refreshTranscript?: boolean; requireTranscript?: boolean }
+    options?: {
+      authoritativeSnapshot?: boolean
+      fresh?: boolean
+      refreshTranscript?: boolean
+      requireTranscript?: boolean
+    }
   ): Promise<string>
   /** On reconnect retire busy/awaiting through the cache, focused view and tiles
    *  together (#93059). False leaves the mirror downgrade to the caller. */
@@ -2092,7 +2131,13 @@ export function openSessionTile(
   // Portal puts the workspace chat and its tiles on ONE canvas, so a Bot Chat MAIN already
   // shows must front its pane instead of opening beside it as a second copy (except an unscoped
   // anchored workspace drop, where session-drag vacates main once the destination tile exists).
-  if (portalMainCopyIsOpen(aliases, tileOfLineage, { anchor, rememberedBot: Boolean(rememberedBotScope), storedSessionId })) {
+  if (
+    portalMainCopyIsOpen(aliases, tileOfLineage, {
+      anchor,
+      rememberedBot: Boolean(rememberedBotScope),
+      storedSessionId
+    })
+  ) {
     frontMainIfSelected(storedSessionId)
 
     return
@@ -2185,10 +2230,7 @@ export function focusOpenSession(
   // sidebar highlight come home. Portal shares the workspace chat and its tiles on ONE canvas,
   // so a Bot Chat MAIN shows is open too — fronting it stops a second copy from opening.
   // Classic never claims main for Bot scopes: there a Bot tab must stay mintable.
-  if (
-    (workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) &&
-    frontMainIfSelected(storedSessionId)
-  ) {
+  if ((workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) && frontMainIfSelected(storedSessionId)) {
     return 'main'
   }
 

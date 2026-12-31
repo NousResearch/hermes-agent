@@ -26,11 +26,14 @@ import { writeClipboardText } from '@/lib/clipboard'
 import { hostPathLabel, hudForcesNativeLinks, normalizeExternalUrl, openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { formatCombo } from '@/lib/keybinds/combo'
+import { isLoopbackPreviewUrl } from '@/lib/local-preview'
 import { isRemoteGateway } from '@/lib/media'
-import { reachablePreviewUrl } from '@/lib/preview-reach'
+import { reachablePreviewUrl, targetFrom } from '@/lib/preview-reach'
+import { noteUserOpen } from '@/lib/preview-touch'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
 import { setReplyTarget } from '@/store/reply-target'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -49,7 +52,12 @@ import { type ContextMenuDomTarget, isWebUrl, resolveDomTarget } from './target'
  *  selections — still get the app menu. */
 export const CONTEXT_MENU_SKIP_ATTR = 'data-context-menu-skip'
 
-const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[?::1\]?)$/i
+/** `from`: the chat the link belongs to, when that is not the one in front. A link INSIDE a Browser page
+ *  has none: that page already loads through its forward, so the link's own address is the reachable one. */
+function openInAppBrowser(url: string, from?: string): void {
+  noteUserOpen(url)
+  openUrlInNewBrowserTab(url, hostPathLabel(url), targetFrom({ kind: 'url', label: url, source: url, url }, from))
+}
 
 // Accelerators shown beside the edit verbs. Display only — Chromium's
 // before-input-event handling already executes the chords; the menu just
@@ -141,14 +149,6 @@ function leaveRowTextFieldToBrowser(event: MouseEvent, element: Element | null) 
 
   if (typed) {
     leaveEditableToBrowser(event, resolveDomTarget(element))
-  }
-}
-
-function isLoopbackUrl(url: string): boolean {
-  try {
-    return LOOPBACK_HOST_RE.test(new URL(url).hostname)
-  } catch {
-    return false
   }
 }
 
@@ -247,7 +247,7 @@ function domImageSection(
         icon="globe"
         key="image-open-app"
         label={copy.link.openInApp}
-        onSelect={() => openUrlInNewBrowserTab(target.imageUrl, hostPathLabel(target.imageUrl))}
+        onSelect={() => openInAppBrowser(target.imageUrl, target.linkChat)}
       />
     ) : null,
     imageIsWeb ? (
@@ -296,7 +296,7 @@ function domSections(
   const linkUrl = target.linkUrl ? normalizeExternalUrl(target.linkUrl) : ''
   const linkIsWeb = isWebUrl(linkUrl)
   const openInApp = !hudForcesNativeLinks()
-  const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackUrl(linkUrl)
+  const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackPreviewUrl(linkUrl)
 
   // Reply sits first for a message, Discord-style. Selection text was captured
   // at right-click time by the resolver, so a quoted snippet is already clean.
@@ -379,7 +379,7 @@ function domSections(
             icon="globe"
             key="link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl, target.linkChat)}
           />
         ) : null,
         <Item
@@ -399,7 +399,9 @@ function domSections(
             icon="copy"
             key="link-copy-resolved"
             label={copy.link.copyResolvedUrl}
-            onSelect={() => void reachablePreviewUrl(linkUrl).then(writeClipboardText)}
+            onSelect={() =>
+              void reachablePreviewUrl(linkUrl, target.linkChat ?? $focusedStoredSessionId.get()).then(writeClipboardText)
+            }
           />
         ) : null
       ].filter(Boolean)
@@ -535,7 +537,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
             icon="globe"
             key="guest-link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
+            onSelect={() => openInAppBrowser(linkUrl)}
           />
         ) : null,
         <Item

@@ -328,8 +328,8 @@ def _write_index_cache(key: str, data: Any) -> None:
 # ---------------------------------------------------------------------------
 
 class _JsonStateFile:
-    """A JSON file under the hub dir with a fixed empty shape (``EMPTY``, deep-copied
-    on every miss/corrupt read); ``DEFAULT_PATH`` is the hub path resolver."""
+    """A JSON file under the hub dir with a fixed empty shape (``EMPTY``); ``DEFAULT_PATH`` is the hub path
+    resolver. A damaged file reads as empty, so listing goes on, but is never written over."""
 
     EMPTY: dict = {}
     DEFAULT_PATH: Any = None
@@ -338,11 +338,33 @@ class _JsonStateFile:
     def __init__(self, path: Optional[Path] = None):
         self.path = path if path is not None else type(self).DEFAULT_PATH()
 
-    def _read(self) -> dict:
+    def _load(self) -> Optional[dict]:
+        """The file's data, ``EMPTY`` for a missing or blank file, None for one that cannot be read as this state."""
+        empty = json.loads(json.dumps(self.EMPTY))
         try:
-            return json.loads(self.path.read_text(encoding="utf-8-sig"))
-        except (json.JSONDecodeError, OSError):
+            text = self.path.read_text(encoding="utf-8-sig")
+            data = json.loads(text) if text.strip() else {}
+        except FileNotFoundError:
+            return empty
+        except (OSError, ValueError):  # ValueError: not JSON, or not UTF-8
+            return None
+        containers = {key: type(value) for key, value in empty.items() if isinstance(value, (dict, list))}
+        if not isinstance(data, dict) or not all(isinstance(data.get(k, t()), t) for k, t in containers.items()):
+            return None
+        return {**empty, **data}
+
+    def _read(self) -> dict:
+        data = self._load()
+        if data is None:
+            logger.warning("%s", self.damage())
             return json.loads(json.dumps(self.EMPTY))
+        return data
+
+    def damage(self) -> str:
+        """Why this file must not be written over, or ``""``."""
+        return "" if self._load() is not None else (
+            f"{self.path} is damaged or unreadable, so nothing was changed. "
+            "Repair it, or move it away to start with an empty one.")
 
     def _write(self, data: dict, **dumps_kwargs) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -366,7 +388,9 @@ class _JsonStateFile:
                 ))
             except (OSError, TimeoutError):
                 logger.warning("Updating %s without its lock", self.path, exc_info=True)
-            data = self._read()
+            data = self._load()
+            if data is None:
+                raise ValueError(self.damage())
             changed = mutate(data)
             if changed:
                 self._write(data, **dumps_kwargs)
@@ -431,10 +455,11 @@ class HubLockFile(_JsonStateFile):
         self._update(forget, ensure_ascii=False)
 
     def get_installed(self, name: str) -> Optional[dict]:
-        return self.load()["installed"].get(name)
+        entry = self.load()["installed"].get(name)
+        return entry if isinstance(entry, dict) else None
 
     def list_installed(self) -> list[dict]:
-        return [{"name": name, **entry} for name, entry in self.load()["installed"].items()]
+        return [{"name": name, **entry} for name, entry in self.load()["installed"].items() if isinstance(entry, dict)]
 
     def by_identifier(self) -> dict[str, dict]:
         """Installed entries keyed by identifier. A ClawHub row is also keyed by the
@@ -475,7 +500,8 @@ class TapsManager(_JsonStateFile):
     _LOCK_HOLDER = threading.local()
 
     def list_taps(self) -> list[dict]:
-        return self._read().get("taps", [])
+        return [t for t in self._read()["taps"] if isinstance(t, dict) and isinstance(t.get("repo"), str)
+                and all(isinstance(t.get(key, ""), str) for key in ("path", "bucket"))]
 
     def save(self, taps: list[dict]) -> None:
         self._write({"taps": taps})
@@ -484,7 +510,7 @@ class TapsManager(_JsonStateFile):
         """Add a tap. Returns False if already exists."""
         def append(data: dict) -> bool:
             taps = data.setdefault("taps", [])
-            if any(t["repo"] == repo for t in taps):
+            if any(isinstance(t, dict) and t.get("repo") == repo for t in taps):
                 return False
             taps.append({"repo": repo, "path": path})
             return True
@@ -495,7 +521,7 @@ class TapsManager(_JsonStateFile):
         """Remove a tap by repo name. Returns False if not found."""
         def drop(data: dict) -> bool:
             taps = data.get("taps", [])
-            kept = [t for t in taps if t["repo"] != repo]
+            kept = [t for t in taps if not (isinstance(t, dict) and t.get("repo") == repo)]
             data["taps"] = kept
             return len(kept) != len(taps)
 

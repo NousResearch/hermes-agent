@@ -5,8 +5,8 @@ import path from 'node:path'
 import { afterEach, test, vi } from 'vitest'
 
 import type { runAppInstallerChecker } from '../appinstaller-checker'
-import { ensureLocalGateway, primaryGatewayLaunch } from '../local-gateway'
-import { closeGatewayTicketBridges, mintGatewayTicketWithPython } from '../local-gateway-python'
+import { ensureLocalGateway, isStaleLocalGatewayError, primaryGatewayLaunch } from '../local-gateway'
+import { closeGatewayTicketBridges, createGatewayTicketResolver, mintGatewayTicketWithPython, releaseGatewayTicketBridges } from '../local-gateway-python'
 
 import { packageUpdateGateways } from './package-update-gateways'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
@@ -27,6 +27,7 @@ vi.mock('node:child_process', async importOriginal => {
 })
 
 afterEach(() => {
+  releaseGatewayTicketBridges()
   closeGatewayTicketBridges()
   ticketHelpers.length = 0
 })
@@ -63,6 +64,39 @@ test('the app stops its own ticket helper before the pause waits for the package
   }).teardown()
 
   assert.equal(runningAtPause, 0)
+})
+
+test('a request retried while the update waits starts no new ticket helper, and a failed update allows one again', async (): Promise<void> => {
+  const root = path.resolve(import.meta.dirname, '../../../..')
+  const backend = { command: process.env.HERMES_TEST_PYTHON || 'python3', env: { PYTHONPATH: root }, kind: 'python' }
+  const mint = createGatewayTicketResolver(async () => backend, () => root)
+  const endpoint = { profile_id: path.join(root, 'no-such-home'), instance_id: 'owner', runtime_protocol: 1, control_home: null }
+  const running = () => ticketHelpers.filter(helper => !helper.killed && helper.exitCode === null).length
+
+  await assert.rejects(mint(endpoint, 'native-http'))
+  assert.equal(running(), 1)
+
+  const run = (async (_python: string, _module: string, options: { args?: readonly string[] }) => {
+    if (options.args?.[0] === 'cancel') { return { code: 1, stdout: '' } }
+
+    // The stopping gateway cut this request off, so its caller asks for a fresh ticket mid-wait.
+    await assert.rejects(mint(endpoint, 'native-http'), isStaleLocalGatewayError)
+
+    return { code: 0, stdout: JSON.stringify({ gateways: [], all_exited: running() === 0 }) }
+  }) as unknown as typeof runAppInstallerChecker
+
+  const handoff = packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77,
+    log: () => {}, run, record: 'pause.json', waitForExitSeconds: 60, teardown: () => {},
+    // The app reconnects to its gateway here, which needs a ticket.
+    restore: async () => { await assert.rejects(mint(endpoint, 'native-http')) }
+  })
+
+  await handoff.teardown()
+  assert.equal(ticketHelpers.length, 1)
+
+  await assert.rejects(handoff.restore(), /could not be resumed/)
+  assert.equal(running(), 1)
 })
 
 test('the package update pauses its gateways after the app backends stop, and a failed update cancels the pause first', async (): Promise<void> => {
@@ -172,6 +206,13 @@ test('a Store update installs only once the helper confirms the package released
 
   const unidentified = await outcome('{"package": null, "gateways": [], "all_exited": false}')
   assert.match(unidentified, /^gateway_pause_failed: .*still finishing background work/)
+  const gateway = (pid: number, paused: boolean): string => JSON.stringify({ pid, paused })
+  const left = (pid: number, ...gateways: string[]): string =>
+    `{"package": "p", "gateways": [${gateways.join()}], "remaining": [{"pid": ${pid}}], "all_exited": false}`
+
+  // Still running without confirming the pause, against one that confirmed it and is finishing its work.
+  assert.match(await outcome(left(7, gateway(7, false))), /^gateway_pause_failed: .*still finishing background work/)
+  assert.match(await outcome(left(7, gateway(7, true), gateway(8, false))), /^background_work_running: /)
   const unmarked = await outcome('{"package": "p", "gateways": [], "all_exited": false, "error": "update_marker_unavailable"}')
   assert.match(unmarked, /^gateway_pause_failed: .*Another Hermes update/)
 

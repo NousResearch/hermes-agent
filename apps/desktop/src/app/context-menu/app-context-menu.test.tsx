@@ -2,6 +2,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
 import { FileEntryContextMenu, InlineRenameInput } from '@/app/right-sidebar/file-actions'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { $workspaceIsPage } from '@/app/routes'
@@ -895,6 +896,25 @@ describe('AppContextMenu guest (in-app browser)', () => {
     expect(await screen.findByText('Open in in-app browser')).toBeTruthy()
     expect(screen.getByText('Copy URL')).toBeTruthy()
     expect(screen.getByText('Inspect element')).toBeTruthy()
+  })
+
+  it('opens a localhost link of a pinned note on the machine of its chat, and one inside a page as it is', async () => {
+    installBridge()
+    setSessionOwnerResolver(id => (id === 'note-chat' ? { connectionId: 'box-b', profile: 'default' } : undefined))
+    mountMenu()
+
+    openGuestContextMenu(10, 10, guestParams({ linkURL: 'http://127.0.0.1:45173/next' }), guestHandle())
+    fireEvent.click(await screen.findByText('Open in in-app browser'))
+    await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('http://127.0.0.1:45173/next'))
+    expect($previewTabs.get().at(-1)?.target.machine).toBeUndefined()
+
+    const note = attach('<div data-link-chat="note-chat"><a href="http://localhost:5173/">dev</a></div>')
+
+    fireEvent.contextMenu(note.querySelector('a')!)
+    fireEvent.click(await screen.findByText('Open in in-app browser'))
+    await waitFor(() => expect($previewTabs.get().at(-1)?.target.url).toBe('http://localhost:5173/'))
+    expect($previewTabs.get().at(-1)?.target.machine).toEqual({ connectionId: 'box-b', profile: 'default' })
+    setSessionOwnerResolver(null)
   })
 
   it('grays out guest edit verbs from Chromium editFlags', async () => {

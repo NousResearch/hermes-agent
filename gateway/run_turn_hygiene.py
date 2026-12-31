@@ -14,6 +14,7 @@ import time
 from agent.compaction.persistence.locks import deferred_session, is_in_place_fenced
 from agent.i18n import t
 from agent.compaction.modes.prepared import hand_over, release_for_agent
+from agent.redact_phone_policy import redact_for_chat_egress
 from agent.session_activity import format_iteration_progress
 from bisect import bisect_left
 from contextlib import nullcontext, suppress
@@ -192,7 +193,8 @@ class GatewayTurnHygieneMixin:
     def _hmwa_hygiene_read_config(hs, data):
         """Apply model / compression knobs from the gateway config onto ``hs`` (invalid values keep the defaults)."""
         # Resolve model name (same logic as run_sync)
-        _model_cfg = data.get("model", {})
+        from hermes_cli.model_switch_providers import expand_default_alias
+        _model_cfg = expand_default_alias(data).get("model", {})
         if isinstance(_model_cfg, str):
             hs.model = _model_cfg
         elif isinstance(_model_cfg, dict):
@@ -813,7 +815,7 @@ class GatewayTurnHygieneMixin:
                 )
         # Configured aux model failed, recovered on the main model: only the user can fix that config.
         elif _outcome.aux_fallback_model:
-            _aux_err = _outcome.aux_fallback_error or t("gateway.shared.unknown_error")
+            _aux_err = redact_for_chat_egress(_outcome.aux_fallback_error or t("gateway.shared.unknown_error"))
             await self._hmwa_hygiene_notify(
                 source, attempt.meta,
                 t("gateway.compress.aux_failed", model=_outcome.aux_fallback_model, error=_aux_err),

@@ -1,4 +1,5 @@
 import type { CompactIdentity } from './identity'
+import type { AnnotateAnchor } from './in-page'
 
 /**
  * Numbered pin stack for comment mode. Saving a pin only appends — it never
@@ -19,12 +20,16 @@ export interface AnnotateRect {
 export type AnnotateIdentity = CompactIdentity
 
 export interface AnnotatePin {
+  /** What an area is on, for drawing its mark again. Never told to the agent. */
+  anchor?: AnnotateAnchor
   id: string
   identity?: AnnotateIdentity
   imageDataUrl: string
   kind: AnnotatePinKind
   note: string
   number: number
+  /** `rect` from the start of the page, for an area, which has no selector. */
+  page?: AnnotateRect
   pageTitle: string
   pageUrl: string
   rect: AnnotateRect

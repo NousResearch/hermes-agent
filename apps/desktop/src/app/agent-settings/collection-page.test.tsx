@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,6 +20,7 @@ import type { SkillInfo } from '@/types/hermes'
 import { skillsQueryKey } from '../capabilities/skills/skills-data'
 
 import {
+  ActionsCollection,
   AgentCollectionPage,
   bulkDelta,
   type CollectionItem,
@@ -29,8 +30,10 @@ import {
 } from './collection-page'
 import { AgentSettingsEditor } from './settings-editor'
 
-const { request } = vi.hoisted(() => ({
-  request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
+const { envApi, request, toolsetsState } = vi.hoisted(() => ({
+  envApi: { deleteEnvVar: vi.fn(), revealEnvVar: vi.fn(), setEnvVar: vi.fn() },
+  request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] })),
+  toolsetsState: { configured: false, visible: false }
 }))
 
 const saveFields = vi.fn(async (_writes: { key: string; value: unknown }[]) => ({}))
@@ -53,7 +56,8 @@ const getSkills = vi.fn(async (..._args: unknown[]): Promise<SkillInfo[]> => [])
 const setSkillEnabled = vi.fn(async (..._args: unknown[]) => ({ enabled: true, name: 'twin', ok: true }))
 const uninstallDiskPlugin = vi.fn(async (_id: string) => ({ ok: true }))
 
-vi.mock('../settings/settings-owner-request', () => ({
+vi.mock('../settings/settings-owner-request', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useSettingsGatewayRequest: () => Object.assign(request, { ownerKey: '["homelab","workbot"]' })
 }))
 vi.mock('@/api/skills', async importOriginal => ({
@@ -61,9 +65,61 @@ vi.mock('@/api/skills', async importOriginal => ({
   getSkills: (...args: unknown[]) => getSkills(...args),
   setSkillEnabled: (...args: unknown[]) => setSkillEnabled(...args)
 }))
+vi.mock('../settings/config-settings', () => ({ ConfigSettings: () => null }))
+vi.mock('@/api/config', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  deleteEnvVar: (...args: unknown[]) => envApi.deleteEnvVar(...args),
+  revealEnvVar: (...args: unknown[]) => envApi.revealEnvVar(...args),
+  setEnvVar: (...args: unknown[]) => envApi.setEnvVar(...args)
+}))
 vi.mock('@/api/toolsets', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  getToolsets: vi.fn(async () => []),
+  getToolsetConfig: vi.fn(async () => ({
+    active_provider: null,
+    has_category: true,
+    name: 'image_gen',
+    providers: [
+      {
+        badge: '',
+        env_vars: [],
+        is_active: false,
+        name: 'Nous Subscription',
+        post_setup: null,
+        requires_nous_auth: false,
+        tag: ''
+      },
+      {
+        badge: '',
+        env_vars: [{ default: null, is_set: false, key: 'FAL_KEY', prompt: 'FAL API key', url: null }],
+        is_active: false,
+        name: 'FAL.ai',
+        post_setup: null,
+        requires_nous_auth: false,
+        tag: ''
+      }
+    ]
+  })),
+  getToolsetModels: vi.fn(async () => ({
+    current: null,
+    default: null,
+    has_models: false,
+    models: [],
+    name: 'image_gen'
+  })),
+  getToolsets: vi.fn(async () =>
+    toolsetsState.visible
+      ? [
+          {
+            configured: toolsetsState.configured,
+            description: 'Generate images from a prompt',
+            enabled: true,
+            label: 'Image Generation',
+            name: 'image_gen',
+            tools: ['image_gen']
+          }
+        ]
+      : []
+  ),
   setToolsetEnabled: (...args: unknown[]) => setToolsetEnabled(...args)
 }))
 const discoverRuntimePlugins = vi.fn(async () => undefined)
@@ -86,6 +142,21 @@ beforeEach(() => {
   setToolsetEnabled.mockClear()
   uninstallDiskPlugin.mockClear()
   discoverRuntimePlugins.mockClear()
+  toolsetsState.configured = false
+  toolsetsState.visible = false
+  envApi.deleteEnvVar.mockReset()
+  envApi.deleteEnvVar.mockImplementation(async () => {
+    toolsetsState.configured = false
+
+    return { ok: true }
+  })
+  envApi.revealEnvVar.mockReset()
+  envApi.setEnvVar.mockReset()
+  envApi.setEnvVar.mockImplementation(async () => {
+    toolsetsState.configured = true
+
+    return { ok: true }
+  })
 })
 
 afterEach(() => {
@@ -232,6 +303,58 @@ describe('collection page states', () => {
 
     await waitFor(() => expect(saveFields).toHaveBeenCalledTimes(2))
     expect(saveFields.mock.calls[1]?.[0]).toEqual([{ key: 'memory.memory_enabled', value: false }])
+  })
+})
+
+describe('ActionsCollection setup sheet', () => {
+  it('updates the open sheet status when a key is saved and cleared, without reopening it', async () => {
+    toolsetsState.visible = true
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ActionsCollection owner={owner} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Set up' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Needs a key')).toBeTruthy()
+    expect(within(dialog).getByText('Needs keys')).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /FAL\.ai/ }))
+
+    /** Open the ⋯ menu on the FAL_KEY row (the row is re-rendered after each write). */
+    const openKeyMenu = async () => {
+      const keyRow = within(dialog).getByText('FAL_KEY').closest('.grid') as HTMLElement
+      const trigger = within(keyRow).getByRole('button', { name: 'Actions' })
+
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+
+      return keyRow
+    }
+
+    const keyRow = await openKeyMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Set' }))
+    fireEvent.change(within(keyRow).getByPlaceholderText('FAL API key'), { target: { value: 'fal-test-key' } })
+    fireEvent.click(within(keyRow).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(envApi.setEnvVar).toHaveBeenCalledWith('FAL_KEY', 'fal-test-key', owner))
+    await waitFor(() => expect(within(dialog).queryByText('Needs a key')).toBeNull())
+    expect(within(dialog).queryByText('Needs keys')).toBeNull()
+
+    await openKeyMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear' }))
+    await waitFor(() => expect($confirmRequest.get()).not.toBeNull())
+    settleConfirm(true)
+
+    await waitFor(() => expect(envApi.deleteEnvVar).toHaveBeenCalledWith('FAL_KEY', owner))
+    await waitFor(() => expect(within(dialog).getByText('Needs a key')).toBeTruthy())
+    expect(within(dialog).getByText('Needs keys')).toBeTruthy()
   })
 })
 

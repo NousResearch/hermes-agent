@@ -2,7 +2,9 @@
 plugin loader (both isolation modes), the gateway's real control socket and the real store."""
 
 import asyncio
+import importlib
 import json
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -12,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_yaml as yaml
+from gateway import delivery_record
 from gateway import run as gateway_run
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.delivery_record import INLINE_TEXT_BYTES, MAX_TEXT_BYTES, record_delivery, staged_text
@@ -281,6 +284,72 @@ def test_a_failed_save_leaves_no_empty_session(tmp_path: Path, monkeypatch: pyte
     assert _stored(tmp_path) == {}
 
 
+_LEAK = "/secret/state.db"
+_FAILURES = [StoreUnavailable(_LEAK), OSError(5, "I/O error", _LEAK), sqlite3.OperationalError(_LEAK)]
+
+
+def _fail(monkeypatch: pytest.MonkeyPatch, owner: object, name: str, error: Exception) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(owner, name, broken)
+
+
+@pytest.mark.parametrize("error", _FAILURES, ids=lambda error: type(error).__name__)
+@pytest.mark.parametrize("owner, name", [
+    ("persistence_assembly", "open_persistence"), (SQLiteSessionRepository, "create"),
+    (SQLiteMessageRepository, "append")], ids=["open", "create", "append"])
+def test_a_store_failure_is_the_documented_error_without_paths(
+    load: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, owner: object, name: str, error: Exception
+) -> None:
+    home = load()
+    with _gateway(home), monkeypatch.context() as patch:
+        _fail(patch, importlib.import_module(owner) if isinstance(owner, str) else owner, name, error)
+        [answer] = _record({"text": "hello"})
+    assert answer == ["SessionStoreError",
+                      "The delivery was not saved: the profile's session store is unavailable"]
+    assert _stored(home) == {}
+
+
+@pytest.mark.parametrize("error", _FAILURES, ids=lambda error: type(error).__name__)
+def test_a_failed_last_active_read_still_returns_the_saved_row(
+    load: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    home = load()
+    with _gateway(home), monkeypatch.context() as patch:
+        _fail(patch, SQLiteSessionRepository, "last_active", error)
+        [row] = _record({"text": "hello"})
+    assert isinstance(row, dict), row
+    assert row["last_active"] is None and list(_stored(home)) == [row["session_id"]]
+
+
+@pytest.mark.parametrize("error", [*_FAILURES, None], ids=lambda error: type(error).__name__)
+def test_an_unreadable_saved_row_is_reported_as_saved(
+    load: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, error: Exception | None
+) -> None:
+    home = load()
+    with _gateway(home), monkeypatch.context() as patch:
+        if error is None:
+            patch.setattr(SQLiteSessionRepository, "get", lambda *_args: None)
+        else:
+            _fail(patch, SQLiteSessionRepository, "get", error)
+        [(kind, message)] = _record({"text": "hello"})
+    [saved] = _stored(home)
+    assert (kind, message) == (
+        "SessionStoreError", f"The delivery was saved: its session {saved} could not be read back")
+
+
+def test_a_gateway_that_does_not_answer_leaves_the_save_unconfirmed(
+    load: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = load()
+    with _gateway(home), monkeypatch.context() as patch:
+        _fail(patch, delivery_record, "record_delivery", RuntimeError(_LEAK))
+        [(kind, message)] = _record({"text": "hello"})
+    assert kind == "SessionStoreError" and message.startswith("The save of the delivery is unconfirmed: ")
+    assert "not saved" not in message and _LEAK not in message
+
+
 def test_a_failed_end_leaves_no_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(*_args: object, **_kwargs: object) -> None:
         raise StoreUnavailable("/secret/state.db is locked")
@@ -288,6 +357,22 @@ def test_a_failed_end_leaves_no_session(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(SQLiteSessionRepository, "end", broken)
     assert set(record_delivery(_runner(tmp_path), _params(tmp_path))) == {"error"}
     assert _stored(tmp_path) == {}
+
+
+@pytest.mark.parametrize("owner, name, transcript", [
+    (SQLiteMessageRepository, "append", []), (SQLiteSessionRepository, "end", [("assistant", "hello")])],
+    ids=["append", "end"])
+def test_a_failed_cleanup_leaves_the_save_unconfirmed(
+    load: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, owner: object, name: str, transcript: list
+) -> None:
+    home = load()
+    with _gateway(home), monkeypatch.context() as patch:
+        _fail(patch, owner, name, StoreUnavailable(_LEAK))
+        _fail(patch, SQLiteSessionRepository, "discard_unadmitted", StoreUnavailable(_LEAK))
+        [(kind, message)] = _record({"text": "hello"})
+    assert list(_stored(home).values()) == [("ferry", None, transcript)]
+    assert kind == "SessionStoreError" and message.startswith("The save of the delivery is unconfirmed: ")
+    assert "not saved" not in message and _LEAK not in message
 
 
 @pytest.mark.asyncio

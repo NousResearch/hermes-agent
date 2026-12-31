@@ -1529,8 +1529,9 @@ standalone cron alike. It can wait several seconds: in async code, call it from 
 
 Raises `PermissionError` unless the plugin is bundled or a verified or official catalog install
 and registered the platform, `ValueError` for empty text or text over 1 MiB, and
-`SessionStoreError` when no gateway serves the profile or it did not confirm the save. After an
-unconfirmed save the session can still appear, so do not repeat the call.
+`SessionStoreError` when no gateway serves the profile, its store failed, or the save is
+unconfirmed. The message says whether the delivery was not saved, was saved but could not be
+read back, or is unconfirmed. Repeat the call only when it was not saved.
 
 ```python
 SessionReader.record_delivery(text: str, *, title: str | None = None, scheduled: bool = False, platform: str | None = None) -> SessionInfo

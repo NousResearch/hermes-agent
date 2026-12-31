@@ -2492,6 +2492,12 @@ export const en: Translations = {
   },
   gatewayGroupOpen: enGatewayGroupOpen,
   agents: {
+    routeModel: 'Model',
+    routeProvider: 'Provider',
+    routeEffort: 'Effort',
+    routeUnknown: 'Unknown',
+    routeDefault: 'Provider default',
+    routeUnsupported: 'Not supported',
     extendedTranscript: 'Extended transcript',
     transcriptTruncated: 'Showing the latest 16 KiB',
     transcriptUnavailable: 'Live transcript unavailable',

@@ -714,8 +714,10 @@ def local_session_info(authority, ref):
     from gateway.session_authorities import served_profile_name
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(authority.runner, live.source)
+    history_row = None
     if live.source is None:  # a history mount: what its stored row says
-        source = authority_persistence(authority).sessions.get(ref.session_id).source
+        history_row = authority_persistence(authority).sessions.get(ref.session_id)
+        source = history_row.source
     else:
         source = policy.source if policy else live.source.platform.value
     from agent.voice_turn_route import next_turn_view
@@ -763,6 +765,9 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    if history_row is not None:
+        from gateway.session_history_mount import history_child_route
+        info.update(history_child_route(authority, ref.session_id, history_row))
     # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
     # field a re-publish carries when the mode changes (``session_approval_mode``).
     from gateway.session_approval_mode import profile_approval_mode

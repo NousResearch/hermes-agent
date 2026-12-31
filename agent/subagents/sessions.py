@@ -9,7 +9,10 @@ still finds the child's stored transcript afterwards.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Iterable, Optional
+
+from persistence.workers.vocabulary import SUBAGENT_ROUTE_MODEL_CONFIG_KEY
 
 SUBAGENT_ID_KEY = "_subagent_id"
 
@@ -87,3 +90,103 @@ def _delegated_from(row: Any, parent: str) -> bool:
     """The marker only counts when it names the row's own parent: a compression continuation
     inherits the root's ``_delegate_from`` and reaches the delegator through its compression hops."""
     return row.model_config.get("_delegate_from") == parent
+
+
+def _wire_effort(kwargs: dict[str, Any]) -> Optional[str]:
+    """A named effort that actually made it into the dispatched request, not the configured pick.
+
+    Other transports can use a thinking flag or budget rather than a named effort; report that
+    value as such rather than inventing an equivalent level.
+    """
+    scopes = [kwargs, *(value for key in ("extra_body", "additionalModelRequestFields")
+                       if isinstance((value := kwargs.get(key)), dict))]
+    # OpenRouter carries Gemini's native vocabulary one level further in.
+    scopes += [value for scope in scopes if isinstance((value := scope.get("google")), dict)]
+    for scope in scopes:
+        value = scope.get("reasoning_effort")
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        for name in ("reasoning", "thinking", "thinkingConfig", "thinking_config", "reasoningConfig", "think"):
+            config = scope.get(name)
+            if isinstance(config, bool):
+                return "enabled" if config else "none"
+            if not isinstance(config, dict):
+                continue
+            if config.get("enabled") is False or config.get("type") == "disabled":
+                return "none"
+            for level in ("effort", "thinkingLevel", "thinking_level", "maxReasoningEffort"):
+                value = config.get(level)
+                if isinstance(value, str) and value:
+                    return value
+            for budget in ("budget_tokens", "thinkingBudget", "thinking_budget", "max_tokens"):
+                value = config.get(budget)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    return f"{value} tokens"
+            if config.get("type") == "adaptive":
+                output = scope.get("output_config")
+                if isinstance(output, dict) and isinstance(output.get("effort"), str):
+                    return output["effort"]
+                return "adaptive"
+            if config.get("enabled") is True or config.get("type") == "enabled":
+                return "enabled"
+    return None
+
+
+def record_child_route(child: Any, kwargs: dict[str, Any]) -> None:
+    """Persist only the resolved route, at dispatch, once per change and per child segment.
+
+    No request content, endpoint URL or secret is recorded. This is a best-effort observation;
+    a display metadata write must not prevent a child from running.
+    """
+    if not isinstance(getattr(child, "_subagent_id", None), str):
+        return
+    sid = getattr(child, "session_id", None)
+    if not sid or getattr(child, "_persist_disabled", False):
+        return
+    try:
+        from agent.agent_init_session import agent_interface
+        from agent.models_dev import get_model_capabilities
+        from hermes_cli.runtime_provider_custom import session_provider_identity
+
+        model = kwargs.get("model") or kwargs.get("modelId") or getattr(child, "model", None)
+        provider = getattr(child, "provider", None)
+        if not isinstance(model, str) or not isinstance(provider, str):
+            return
+        identity = session_provider_identity(provider, getattr(child, "requested_provider", None),
+                                             getattr(child, "base_url", None), model)
+        effort = _wire_effort(kwargs)
+        if effort is None:
+            caps = get_model_capabilities(provider, model, allow_network=False)
+            effort = "unsupported" if caps is not None and caps.supports_reasoning is False else "provider_default"
+        route = {"model": model, "provider": identity or None, "effort": effort}
+        if getattr(child, "_recorded_subagent_route", None) == (sid, route):
+            return
+        store = agent_interface(child)
+        if store is not None:
+            store.sessions.patch_model_config(sid, {SUBAGENT_ROUTE_MODEL_CONFIG_KEY: route})
+        elif getattr(child, "_session_db", None) is not None:
+            child._session_db.patch_session_model_config(sid, {SUBAGENT_ROUTE_MODEL_CONFIG_KEY: route})
+        else:
+            return
+        child._recorded_subagent_route = (sid, route)
+    except Exception:
+        logging.getLogger(__name__).debug("Could not record child route", exc_info=True)
+
+
+def stored_child_route(row: Any) -> dict[str, Any]:
+    """Projection for an authorized child history mount; never resolve today's configuration."""
+    stamp = row.model_config.get(SUBAGENT_ROUTE_MODEL_CONFIG_KEY)
+    recorded = isinstance(stamp, dict)
+    stamp = stamp if recorded else {}
+
+    def known(value: Any) -> Optional[str]:
+        return value if isinstance(value, str) and value else None
+
+    return {
+        "model": known(stamp.get("model") if recorded else row.model),
+        "provider": known(stamp.get("provider") if recorded else row.billing_provider),
+        "effort": known(stamp.get("effort")),
+        "finished": row.ended_at is not None,
+    }

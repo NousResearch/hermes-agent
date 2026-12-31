@@ -5480,6 +5480,7 @@ export interface CanonicalSessionInfoParams {
 /** ``gateway/session_local_inventory.py::snapshot_info``: ``local_session_info`` + the inventory. */
 export interface CanonicalSessionInfo {
   provider?: string | null
+  subagent_route?: SubagentRuntimeRoute | null
   tools?: Record<string, string[]> | null
   skills?: Record<string, string[]> | null
   mcp_servers?: McpServerStatus[] | null
@@ -5522,6 +5523,13 @@ export interface CanonicalSessionInfo {
   credential_hint?: string | null
   config_warning?: string | null
   [key: string]: unknown
+}
+/** Last observed dispatch of a stored delegated child; absent stamps never imply the parent’s settings. */
+export interface SubagentRuntimeRoute {
+  model?: string | null
+  provider?: string | null
+  effort?: string | null
+  finished?: boolean
 }
 /** The client a session's creator declared itself as (``session.create`` ``client``); ``kind`` only when it named one this owner knows. */
 export interface CanonicalClientLabel {
@@ -6006,6 +6014,7 @@ export interface CanonicalPendingPrompt {
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
+  subagent_route?: SubagentRuntimeRoute | null
   tools?: Record<string, string[]> | null
   skills?: Record<string, string[]> | null
   mcp_servers?: McpServerStatus[] | null

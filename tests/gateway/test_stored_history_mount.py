@@ -229,3 +229,27 @@ async def test_push_to_talk_reads_voice_off_on_a_mount(tmp_path, monkeypatch):
     runner.session_authority = conn.authority
     monkeypatch.setattr(run_api, '_ACTIVE_RUNNER', runner)
     assert local_voice_enabled(ref.session_id) is False
+
+
+@pytest.mark.asyncio
+async def test_child_route_read_on_resume_and_reopen(tmp_path, monkeypatch):
+    """The owner's stored child, not the profile's m1/openrouter route."""
+    from persistence.workers.vocabulary import SUBAGENT_ROUTE_MODEL_CONFIG_KEY
+
+    conn, ref = await _connect(tmp_path, monkeypatch, 'sub-1')
+    db = conn.authority.persistence
+    opened = await conn.resume(ref, {})
+    assert opened['info']['subagent_route'] == {
+        'model': 'm-old', 'provider': None, 'effort': None, 'finished': False,
+    }
+    # A route change is picked up by the next independent session.info read.
+    route = {'model': 'child-fast', 'provider': 'child-provider', 'effort': 'high'}
+    db.sessions.patch_model_config(ref.session_id, {SUBAGENT_ROUTE_MODEL_CONFIG_KEY: route})
+    info = await conn.info(ref, {'session_id': ref.session_id})
+    assert info['subagent_route'] == {**route, 'finished': False}
+    fallback = {'model': 'child-fallback', 'provider': 'fallback-provider', 'effort': 'low'}
+    db.sessions.patch_model_config(ref.session_id, {SUBAGENT_ROUTE_MODEL_CONFIG_KEY: fallback})
+    raw_holder(db)._write_sql('UPDATE sessions SET ended_at=1 WHERE id=?', (ref.session_id,))
+    # New resume sees the final recorded dispatch, no matter today's profile setting.
+    reopened = await conn.resume(ref, {})
+    assert reopened['info']['subagent_route'] == {**fallback, 'finished': True}

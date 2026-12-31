@@ -11988,6 +11988,17 @@
             "default": null,
             "title": "Provider"
           },
+          "subagent_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentRuntimeRoute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "tools": {
             "anyOf": [
               {
@@ -12958,6 +12969,17 @@
             ],
             "default": null,
             "title": "Provider"
+          },
+          "subagent_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SubagentRuntimeRoute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "tools": {
             "anyOf": [
@@ -52333,6 +52355,55 @@
           "started_at"
         ],
         "title": "SubagentRosterTask",
+        "type": "object"
+      },
+      "SubagentRuntimeRoute": {
+        "additionalProperties": false,
+        "description": "Last observed dispatch of a stored delegated child; absent stamps never imply the parent\u2019s settings.",
+        "properties": {
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effort"
+          },
+          "finished": {
+            "default": false,
+            "title": "Finished",
+            "type": "boolean"
+          }
+        },
+        "title": "SubagentRuntimeRoute",
         "type": "object"
       },
       "SubagentSnapshot": {

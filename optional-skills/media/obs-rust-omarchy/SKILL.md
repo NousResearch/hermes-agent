@@ -1,6 +1,6 @@
 ---
 name: obs-rust-omarchy
-description: "OBS-Studio-Rust as a first-class Omarchy/Linux app: Subomnia HUD theme, encoder profiles, keybinds, obs-websocket CLI, plugins."
+description: "OBS-Studio-Rust as a first-class Omarchy/Linux app: Cyan HUD theme, encoder profiles, keybinds, obs-websocket CLI, plugins."
 version: 1.0.0
 author: MCPVOT
 license: MIT
@@ -15,18 +15,18 @@ metadata:
 
 Repo: https://github.com/MCPVOT/obs-rust-omarchy (public; code MIT, docs/theme CC BY-SA 4.0).
 A companion for [obs-rust/obs-studio](https://github.com/obs-rust/obs-studio): the
-**Subomnia HUD** theme variant, hardware-neutral encoder profiles (VAAPI for AMD/Intel,
+**Cyan HUD** theme variant, hardware-neutral encoder profiles (VAAPI for AMD/Intel,
 NVENC for NVIDIA, x264 fallback), a capped systemd slice, Hyprland keybinds, an
 obs-websocket CLI, a Hermes plugin, an Omarchy bar widget, Mermaid engineering maps,
-a contributor leaderboard and agent/human templates. The EVO-X2 (Omarchy, Radeon 8060S)
+a contributor leaderboard and agent/human templates. The reference machine (Omarchy, Radeon 8060S)
 setup is the reference; swap encoder/keybind paths for other hardware.
 
 ## Fast map
 
-- Repo: `~/repos/obs-rust-omarchy` — AGENTS.md, docs/{ARCHITECTURE,DIAGRAMS,WORKFLOWS,
+- Repo: `obs-rust-omarchy` — AGENTS.md, docs/{ARCHITECTURE,DIAGRAMS,WORKFLOWS,
   ROADMAP,LEADERBOARD,AGENT_TEMPLATES,SKILL-AUDIT}.md, notes/pitfalls.md.
-- Install: `themes/Subomnia.ovt` → `~/.config/obs-studio-rust/themes/`; profile
-  `EVO-X2 Game` → `basic/profiles/`; `systemd/obs.slice`; `hypr/obs.lua`; `bin/*` →
+- Install: `themes/Cyan HUD.ovt` → `~/.config/obs-studio-rust/themes/`; profile
+  `reference machine Game` → `basic/profiles/`; `systemd/obs.slice`; `hypr/obs.lua`; `bin/*` →
   `~/.local/bin/`.
 - Control: `obs-open`, `obs-close`, `obs-rec`, `obs-move`, `obs-zoom +/-/0`,
   `obs-ws req GetRecordStatus|GetStats|GetInputKindList`, `obs-ws list|settings|props`.

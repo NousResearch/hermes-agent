@@ -46,7 +46,7 @@ def _read_install_metadata() -> dict[str, dict[str, object]]:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:  # ValueError: bad JSON and bytes that are not UTF-8
         raise _pc().PluginOperationError(f"Could not read plugin install metadata: {exc}") from exc
     if not isinstance(value, dict):
         raise _pc().PluginOperationError("Plugin install metadata must be a JSON object.")
@@ -341,16 +341,16 @@ def _autostash_dirty_tree(git_exe: str, target: Path) -> tuple[str, str]:
     """Stash local edits before a pull. Returns ``(stash_sha, error)``; *stash_sha* is empty when
     the tree was clean, and a non-empty error means the tree is dirty but nothing was saved, so
     the pull must not run."""
-    status = _pc()._run_plugin_git(git_exe, target, "status", "--porcelain", "-z")
+    status = _pc()._run_plugin_git(git_exe, target, "status", "--porcelain", "-z", "--no-renames")
     if status.returncode != 0 or not status.stdout.strip():
         return "", ""
     # `git add -N` entries make `git stash push` fail outright (see update_cmd_stash), so promote them
     # to real staged adds first; the checkout's own local edits are otherwise unstashable.
-    from hermes_cli.update_cmd_stash import _intent_to_add_paths
+    from hermes_cli.update_cmd_stash import _intent_to_add_paths, _literal
 
     intent_to_add = _intent_to_add_paths(status.stdout)
     if intent_to_add:
-        _pc()._run_plugin_git(git_exe, target, "add", "--", *intent_to_add)
+        _pc()._run_plugin_git(git_exe, target, "add", "--", *(_literal(p) for p in intent_to_add))
     pre_stash = _stash_ref(git_exe, target)
     push = _pc()._run_plugin_git(
         git_exe, target, "stash", "push", "--include-untracked", "-m", "hermes-plugin-update-autostash")

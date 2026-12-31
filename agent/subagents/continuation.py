@@ -90,19 +90,18 @@ def _transcript_store(parent_agent: Any) -> Iterator[Any]:
         yield store
 
 
-def _conversation(store: Any, session_id: str, *, repair: bool = True) -> list[dict[str, Any]]:
+def _conversation(store: Any, session_id: str) -> list[dict[str, Any]]:
     """The child's saved transcript as the conversation its next turn replays (a user;user wedge healed)."""
     from persistence.conversation.messages import ConversationRequest
     return [m.as_openai_message() for m in store.messages.read_conversation(
-        session_id, ConversationRequest(repair_alternation=repair))]
+        session_id, ConversationRequest(repair_alternation=True))]
 
 
 def effect_fence_note(store: Any, sid: str, owner: str, session_id: str, *, home: Optional[Path] = None) -> str:
     """Fence the child's calls that may already have run before ANY resume, automatic or a parent's own continue
-    (RUN-036). Read unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is
-    exactly the crash-after-effect evidence."""
-    from agent.subagents.effect_fence import fence_note, reconcile
-    return fence_note(reconcile(sid, owner, session_id, _conversation(store, session_id, repair=False), home=home))
+    (RUN-036), including calls a compaction since took out of the replayed history."""
+    from agent.subagents.effect_fence import fence_note, reconcile, saved_transcript
+    return fence_note(reconcile(sid, owner, session_id, saved_transcript(store, sid, session_id), home=home))
 
 
 def _refusal(parent_agent: Any) -> Optional[str]:
@@ -206,6 +205,10 @@ def _start(
         try:
             session_id = _segment_tip(db, sid, spec["session_id"])
             history = _conversation(db, session_id) if db is not None else []
+            # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The rebuild
+            # would stamp the delegator's CURRENT segment, a newer id once it rotated by compression; written to the
+            # row, that reads as "a continuation of the delegator", not its child (#162922).
+            delegated_from = db.sessions.get(session_id).model_config.get("_delegate_from") if history else None
         except _STORAGE_OUTAGE as exc:
             return None, _storage_refusal(sid, exc)
         if not history:
@@ -237,7 +240,8 @@ def _start(
             max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
-                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
+                      "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint"),
+                      "delegated_from": delegated_from}],
         )
         if err:
             return None, err
@@ -250,11 +254,6 @@ def _start(
             _close_child(children[0][2], "Failed to close a child without its worktree")
             raise
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
-        # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The
-        # rebuild stamped the delegator's CURRENT segment, a newer id once it rotated by compression;
-        # written to the row, that reads as "a continuation of the delegator", not its child (#162922).
-        if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
-            children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
         # An unfinished run still owes the answer its task declared: validate it like the first run. A run that
         # completed delivered it, so this message is a new request. The history already holds the contract text.

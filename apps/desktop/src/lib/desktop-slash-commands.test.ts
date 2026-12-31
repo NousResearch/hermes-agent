@@ -10,6 +10,7 @@ import {
   desktopSkinSlashCompletions,
   type DesktopSlashArgumentMode,
   desktopSlashCommandArgumentMode,
+  desktopSlashCommandPicksArgument,
   desktopSlashUnavailableMessage,
   desktopSubcommandUnavailableMessage,
   filterDesktopCommandsCatalog,
@@ -137,6 +138,63 @@ describe('desktop slash command curation', () => {
     expect(subs(filterDesktopSubcommandCompletions('/sk', [{ text: '/skills' }], { isArgCompletion: false }))).toEqual([
       '/skills'
     ])
+  })
+
+  it('keeps only the bare /suggestions here when the catalog marks it bare-only', () => {
+    // A shared-gateway local session runs only the bare /suggestions read (its verbs schedule
+    // cron jobs that deliver to a messaging chat). `desktop_bare_only` — never
+    // `desktop_subcommands: ['']`, which older desktop builds read as "nothing allowed" —
+    // keeps the command and its alias, drops the write verbs, and opens no argument step.
+    rememberDesktopCommandsCatalog({
+      canon: { '/suggest': '/suggestions', '/suggestions': '/suggestions' },
+      commands: {
+        '/suggest': { argument_mode: null, desktop: null, desktop_bare_only: true },
+        '/suggestions': { argument_mode: null, desktop: null, desktop_bare_only: true }
+      }
+    })
+
+    expect(isDesktopSlashSuggestion('/suggestions')).toBe(true)
+
+    for (const command of ['/suggestions', '/suggest']) {
+      expect(isDesktopSlashCommand(command)).toBe(true)
+      expect(desktopSubcommandUnavailableMessage(command, '')).toBeNull()
+      expect(desktopSubcommandUnavailableMessage(command, '   ')).toBeNull()
+      // Picking it commits the chip: no argument picker with every choice filtered out.
+      expect(desktopSlashCommandArgumentMode(command)).toBeNull()
+      expect(desktopSlashCommandPicksArgument(command)).toBe(false)
+    }
+
+    for (const verb of ['accept 1', 'dismiss 1', 'catalog', 'clear']) {
+      expect(desktopSubcommandUnavailableMessage('/suggestions', verb)).toContain('not available in the desktop app')
+    }
+
+    // The argument stage drops every refused verb; the bare command still completes.
+    expect(
+      filterDesktopSubcommandCompletions(
+        '/suggestions ',
+        [{ text: 'accept 1' }, { text: 'dismiss 1' }, { text: 'catalog' }, { text: 'clear' }],
+        { isArgCompletion: true }
+      )
+    ).toEqual([])
+    expect(
+      filterDesktopSubcommandCompletions('/sugg', [{ text: '/suggestions' }], { isArgCompletion: false })
+    ).toEqual([{ text: '/suggestions' }])
+  })
+
+  it('leaves the /suggestions write verbs alone when a standalone backend runs them', () => {
+    // `dashboard.sessions: legacy` serves its catalog without `desktop_bare_only`: its slash.exec
+    // runs accept/dismiss/catalog/clear itself, so the desktop must forward them and keep the
+    // argument step instead of refusing them.
+    rememberDesktopCommandsCatalog({
+      canon: { '/suggestions': '/suggestions' },
+      commands: { '/suggestions': { argument_mode: 'options', desktop: null } }
+    })
+
+    expect(desktopSlashCommandArgumentMode('/suggestions')).toBe('options')
+    expect(desktopSlashCommandPicksArgument('/suggestions')).toBe(true)
+    for (const verb of ['accept 1', 'dismiss 1', 'catalog', 'clear']) {
+      expect(desktopSubcommandUnavailableMessage('/suggestions', verb)).toBeNull()
+    }
   })
 
   it('groups complete.slash rows by backend kind, not the desktop table', () => {

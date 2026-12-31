@@ -34,6 +34,12 @@ vi.mock('@/store/gateway', async importActual => ({
   requestGatewayForAgent: gatewayMocks.requestGatewayForAgent
 }))
 
+// These tests count the answer calls; the "someone is answering" report has its own (clarify-activity.test.tsx).
+vi.mock('@/store/clarify', async importActual => ({
+  ...(await importActual<Record<string, unknown>>()),
+  reportClarifyActivity: () => undefined
+}))
+
 // The live pending card used to require message-running. Tests that exercise
 // the pending form force that on; the settle-shift case flips it off.
 let messageRunning = true

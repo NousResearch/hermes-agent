@@ -2,6 +2,7 @@ import { Box, Text, useInput, useStdout } from '@hermes/ink'
 import type { SessionListResult, SessionListRow } from '@hermes/shared/gateway-events'
 import type { SessionActiveItem, SessionActiveListResponse, SessionCloseResponse } from '@hermes/shared/gateway-types'
 import { sessionScopedModelArg } from '@hermes/shared/slash-input'
+import { clipUnits } from '@hermes/shared/text-clip'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
@@ -275,7 +276,7 @@ export const draftTitleFromPrompt = (prompt: string, max = TITLE_MAX) => {
     return compact
   }
 
-  return `${compact.slice(0, Math.max(0, max - 1)).trimEnd()}…`
+  return `${clipUnits(compact, max - 1).trimEnd()}…`
 }
 
 function OrchestratorHintSegments({ segments, t }: OrchestratorHintTextProps) {

@@ -32,7 +32,7 @@ from agent.compaction.route_plan import summary_floor_tokens
 from agent.compaction.session import CompactionSession
 from agent.compaction.turn.preflight_flow import idle_compaction_admission, overflow_noop_deferral_reason
 from agent.compaction.turn.runtime_bridge import agent_compaction_session, reset_engine_compaction_session
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.prompt_cache_lifecycle.edge import _grew_enough
 from agent.turn_overflow import _adopt_provider_context_limit
@@ -95,11 +95,13 @@ def _hosted(engine: ContextEngine, home: Path) -> Any:
 
 def _overflow_agent(engine: Any) -> SimpleNamespace:
     return SimpleNamespace(model="m", provider="p", api_mode="chat_completions", base_url="https://example.invalid",
-                           context_compressor=engine, _buffer_vprint=lambda *a: None, log_prefix="", session_id="s")
+                           context_compressor=engine, _buffer_vprint=lambda *a: None, log_prefix="", session_id="s",
+                           api_key="", tools=None)
 
 
 def _adopt(engine: Any, stated: int, old_ctx: int) -> int | None:
-    recovery = cast(Any, SimpleNamespace(agent=_overflow_agent(engine), approx_tokens=old_ctx))
+    recovery = cast(Any, SimpleNamespace(agent=_overflow_agent(engine), approx_tokens=old_ctx,
+                                         request_tokens=lambda: old_ctx))
     return _adopt_provider_context_limit(recovery,
                                          f"maximum context length is {stated} tokens", old_ctx)
 

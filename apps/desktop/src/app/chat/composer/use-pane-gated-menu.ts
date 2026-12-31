@@ -23,12 +23,15 @@ import { useComposerVisible } from './visibility'
  * focus from the composer, and the docked composer (with the menu on it) then
  * drops by the keyboard's height, putting another row under the finger. A menu
  * whose own search field keeps the keyboard up passes `keepsKeyboard`.
+ *
+ * `shut` keeps the menu closed for a reason of its own, the same way.
  */
-export function usePaneGatedMenu({ keepsKeyboard = false }: { keepsKeyboard?: boolean } = {}) {
+export function usePaneGatedMenu({ keepsKeyboard = false, shut = false }: { keepsKeyboard?: boolean; shut?: boolean } = {}) {
   const paneVisible = useComposerVisible()
   const [open, setOpenState] = useState(false)
-  const visibleRef = useRef(paneVisible)
-  visibleRef.current = paneVisible
+  const usable = paneVisible && !shut
+  const usableRef = useRef(usable)
+  usableRef.current = usable
 
   const cancelPendingRef = useRef<(() => void) | null>(null)
 
@@ -38,11 +41,11 @@ export function usePaneGatedMenu({ keepsKeyboard = false }: { keepsKeyboard?: bo
   }, [])
 
   useLayoutEffect(() => {
-    if (!paneVisible) {
+    if (!usable) {
       cancelPending()
       setOpenState(false)
     }
-  }, [cancelPending, paneVisible])
+  }, [cancelPending, usable])
 
   useLayoutEffect(() => cancelPending, [cancelPending])
 
@@ -51,7 +54,7 @@ export function usePaneGatedMenu({ keepsKeyboard = false }: { keepsKeyboard?: bo
       cancelPending()
 
       const apply = () =>
-        setOpenState(previous => visibleRef.current && (typeof next === 'function' ? next(previous) : next))
+        setOpenState(previous => usableRef.current && (typeof next === 'function' ? next(previous) : next))
 
       if (next === true && !keepsKeyboard) {
         cancelPendingRef.current = afterVirtualKeyboardCloses(apply)
@@ -62,5 +65,5 @@ export function usePaneGatedMenu({ keepsKeyboard = false }: { keepsKeyboard?: bo
     [cancelPending, keepsKeyboard]
   )
 
-  return { open: open && paneVisible, paneVisible, setOpen }
+  return { open: open && usable, paneVisible, setOpen }
 }

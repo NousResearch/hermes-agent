@@ -220,6 +220,24 @@ async def test_dm_strips_full_mxid(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mention_strip_keeps_code_indentation(monkeypatch):
+    """Removing the mention leaves a pasted snippet's indentation and blank lines alone."""
+    monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+
+    code = "def f(x):\n    if x:\n        return 1\n\n    return 2"
+    for body, expected in (
+        (f"@hermes:example.org fix:\n{code}", f"fix:\n{code}"),
+        ("hello @hermes, how are you", "hello, how are you"),
+        ("ask @hermes about it", "ask about it"),
+        ("thanks,@hermes please", "thanks, please"),
+    ):
+        adapter = _make_adapter()
+        await adapter._on_room_message(_make_event(body))
+        assert adapter.handle_message.await_args.args[0].text == expected
+
+
+@pytest.mark.asyncio
 async def test_bare_mention_passes_empty_string(monkeypatch):
     """A message that is only a mention should pass through as empty, not be dropped."""
     monkeypatch.delenv("MATRIX_REQUIRE_MENTION", raising=False)

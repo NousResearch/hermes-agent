@@ -3,6 +3,7 @@
 A plain preview finalized as MarkdownV2 flips the message's parse mode in place, and Telegram
 clients then draw the old layout over the new text until a refresh.
 """
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -62,3 +63,47 @@ async def test_final_edit_after_short_flood_wait_retries_in_markdown(monkeypatch
     retry = adapter._bot.edit_message_text.await_args_list[-1]
     assert retry.kwargs["parse_mode"] == tg.ParseMode.MARKDOWN_V2
     assert retry.kwargs["text"] == adapter.format_message("Done: **bold**")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [4096, 4097])
+@pytest.mark.parametrize("draft", [False, True])
+async def test_table_frame_preserves_estimates_at_display_limit(size, draft):
+    adapter = _adapter()
+    rows = [f"| Route {i} 🚆 | ~25 | ~40 | ~55 |" for i in range(45)]
+    table = "| Route | Morning minutes | Midday minutes | Evening minutes |\n|---|---|---|---|\n" + "\n".join(rows)
+
+    def displayed(text):
+        # Only bold headings and escaped literals occur in this fixture.
+        return re.sub(r"\\(.)", r"\1", text.replace("*", ""))
+
+    def units(text):
+        return len(text.encode("utf-16-le")) // 2
+
+    padding = size - units(displayed(adapter.format_message(table)))
+    assert padding > 0
+    content = "x" * (padding - 1) + "\n" + table
+    assert units(content) < 4096 and units(displayed(adapter.format_message(content))) == size
+
+    async def edit(*, text, parse_mode=None, **kwargs):
+        if units(displayed(text) if parse_mode else text) > 4096:
+            from telegram.error import BadRequest
+            raise BadRequest("Bad Request: message is too long")
+        return True
+
+    if draft:
+        request = adapter._bot.send_message_draft = AsyncMock(side_effect=edit)
+        result = await adapter.send_draft("123", 1, content)
+    else:
+        request = adapter._bot.edit_message_text
+        request.side_effect = edit
+        result = await adapter.edit_message("123", "456", content, finalize=True)
+    assert result.success
+    sent = request.await_args.kwargs
+    shown = displayed(sent["text"]) if sent.get("parse_mode") else sent["text"]
+    assert shown.count("~") == 3 * len(rows)
+    assert request.await_count == 1
+    if size == 4096:
+        assert sent["text"] == adapter.format_message(content)
+    else:
+        assert shown == content

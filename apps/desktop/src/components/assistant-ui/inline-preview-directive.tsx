@@ -51,9 +51,10 @@ import { markReaderInput } from './thread/use-thread-resize-pin'
  * wakes and the durable row exists (context, resume, audit via the DB), but
  * no bubble renders — the widget updating is the visible response. It is
  * always a turn: text shaped like a slash command is not run as one. Token-
- * gated, length-capped, throttled to human speed. Nothing is lost silently:
- * `send()` resolves a delivery ack, and an over-length, throttled, or
- * undeliverable intent resolves `{ ok: false, error }` instead of being
+ * gated, length-capped, throttled to human speed, and taken only right after
+ * the person clicked or typed (#168852). Nothing is lost silently:
+ * `send()` resolves a delivery ack, and an over-length, throttled, unprompted
+ * or undeliverable intent resolves `{ ok: false, error }` instead of being
  * truncated or dropped behind the widget's back (#118973).
  *
  * Non-HTML targets and remote gateways (no local file access) fall back to
@@ -101,7 +102,7 @@ export const INTENT_THROTTLE_MS = 1000
  *  `timeout` (the parent acks synchronously; this only fires if it's gone). */
 const INTENT_ACK_TIMEOUT_MS = 5000
 
-export type IntentError = 'invalid' | 'too_long' | 'throttled' | 'undelivered'
+export type IntentError = 'invalid' | 'no_user_activity' | 'too_long' | 'throttled' | 'undelivered'
 
 /** What `hermes.send()` resolves to inside the frame. `ok` means the prompt
  *  was handed to the owning composer's send path — not that the agent has
@@ -506,6 +507,12 @@ function InlineHtmlFrame({
 
         if (decision.kind === 'reject') {
           ack = decision.ack
+        } else if (navigator.userActivation?.isActive !== true) {
+          // The intent becomes a user turn that shows no bubble, so a person has
+          // to be behind it. A click or key press in the frame makes this window
+          // active for a few seconds; the page's own load, timers and scripted
+          // clicks do not (#168852).
+          ack = { error: 'no_user_activity', ok: false }
         } else {
           lastIntentAt = Date.now()
           // Off-screen: the prompt reaches the agent as a normal user turn

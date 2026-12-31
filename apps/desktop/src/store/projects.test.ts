@@ -1465,6 +1465,30 @@ describe('repository discovery policy', () => {
   })
 })
 
+describe('switching agents while the gateway is not answering (#178977)', () => {
+  it('drops the previous agent’s projects, and keeps this agent’s own on a failed refresh', async () => {
+    const project = { id: 'p_default', name: 'Default project' } as unknown as ProjectInfo
+
+    const request = vi.fn(async (method: string) =>
+      method === 'projects.tree' ? { projects: [{ id: 'p_default', repos: [] }] } : { projects: [project] }
+    )
+
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as unknown as ReturnType<typeof activeGateway>)
+    setShowAllProfiles(false)
+    $activeGatewayProfile.set('default')
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+
+    request.mockRejectedValue(new Error('gateway restarting'))
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+    expect([$projects.get().length, $projectTree.get().length]).toEqual([1, 1])
+
+    $activeGatewayProfile.set('plato')
+    await Promise.all([refreshProjects(), refreshProjectTree()])
+    expect([$projects.get(), $projectTree.get()]).toEqual([[], []])
+    $activeGatewayProfile.set('default')
+  })
+})
+
 describe('project tree profile isolation', () => {
   beforeEach(() => {
     setShowAllProfiles(false)

@@ -83,8 +83,9 @@ def failure_message(receipt: GatewayDiscovery) -> str:
     detail = receipt.detail
     if not detail:
         return head
-    if receipt.reason_code == "runtime_exited":
-        return f"{head}\n{detail}"
+    # A dead start's report is multi-line too (its status line, the redacted tail and ``Full log:``):
+    # each line is prefixed like any other detail, so a client that echoes verdict lines shows all of
+    # them (and Ink, which echoes only ``gateway <state>:`` lines, shows the whole report).
     lines = [line.strip() for line in str(detail).splitlines() if line.strip()]
     return "\n".join([head, *(f"gateway {receipt.state}: {line}" for line in lines)])
 

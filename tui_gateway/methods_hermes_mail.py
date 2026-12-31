@@ -73,4 +73,5 @@ def _handle_hermes_mail_control(rid, params):
 
 
 def register(server_mod):
-    bind_module(globals(), server_mod, _registry)
+    bind_module(globals(), server_mod, skip=("_",))
+    server_mod._LONG_HANDLERS = server_mod._LONG_HANDLERS | _registry.names()

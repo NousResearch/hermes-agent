@@ -121,10 +121,10 @@ const AUDIO_CACHE_DIR = process.env.HERMES_AUDIO_CACHE_DIR
 // keeps serving the old behavior forever).
 let SCRIPT_HASH = '';
 try {
-  // bridge_auth.js is in the hash: an adapter must never adopt a bridge whose auth code is stale.
+  // The helpers are in the hash: an adapter must never adopt a bridge whose auth or message code is stale.
   const entryPath = fileURLToPath(import.meta.url);
   const digest = createHash('sha256');
-  for (const sourcePath of [entryPath, path.join(path.dirname(entryPath), 'bridge_auth.js')]) {
+  for (const sourcePath of [entryPath, ...['bridge_auth.js', 'bridge_helpers.js'].map((name) => path.join(path.dirname(entryPath), name))]) {
     digest.update(path.basename(sourcePath));
     digest.update('\0');
     digest.update(readFileSync(sourcePath));
@@ -943,6 +943,7 @@ async function startSocket() {
 
 // HTTP server
 const app = express();
+app.disable('x-powered-by');
 
 // Host-header validation — defends against DNS rebinding.
 // The bridge binds loopback-only (127.0.0.1) but a victim browser on

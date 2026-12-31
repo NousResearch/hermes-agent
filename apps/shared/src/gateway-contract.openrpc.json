@@ -5992,7 +5992,8 @@
           "access",
           "network",
           "schedule",
-          "schedule_edit"
+          "schedule_edit",
+          "spend"
         ],
         "title": "ApprovalKind",
         "type": "string"
@@ -6087,7 +6088,7 @@
       },
       "ApprovalRequestParams": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_approval_request_payload`` \u2014 the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is\nthe agent creating a scheduled job: ``description`` is the job as the user will see it,\n``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``\nis the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.\nA ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry\n``include`` (the 1-based indices to keep, absent = all).\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name.",
+        "description": "``tui_gateway/server.py::_approval_request_payload`` \u2014 the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is\nthe agent creating a scheduled job: ``description`` is the job as the user will see it,\n``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``\nis the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.\n``spend`` is the agent starting one paid job: ``description`` is what it costs, only ``once`` / ``deny``.\nA ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry\n``include`` (the 1-based indices to keep, absent = all).\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -9459,6 +9460,18 @@
             "default": null,
             "title": "Value"
           },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Managed"
+          },
           "display": {
             "anyOf": [
               {
@@ -11027,7 +11040,8 @@
                   "access",
                   "network",
                   "schedule",
-                  "schedule_edit"
+                  "schedule_edit",
+                  "spend"
                 ],
                 "type": "string"
               },
@@ -11062,6 +11076,31 @@
             ],
             "default": null,
             "title": "Edit"
+          },
+          "edit_changes": {
+            "anyOf": [
+              {
+                "items": {
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Edit Changes"
           },
           "jobs": {
             "anyOf": [
@@ -13968,6 +14007,50 @@
         "title": "ChangeSignalPayload",
         "type": "object"
       },
+      "ClarifyActivityParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "session_id",
+          "request_id"
+        ],
+        "title": "ClarifyActivityParams",
+        "type": "object"
+      },
+      "ClarifyActivityResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/ClarifyLockStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ClarifyActivityResult",
+        "type": "object"
+      },
       "ClarifyLockParams": {
         "additionalProperties": false,
         "properties": {
@@ -14585,6 +14668,18 @@
             ],
             "default": null,
             "title": "Desktop Subcommands"
+          },
+          "desktop_bare_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Desktop Bare Only"
           },
           "slash_exec": {
             "anyOf": [
@@ -15339,7 +15434,7 @@
       },
       "ConfigGetResult": {
         "additionalProperties": false,
-        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).",
+        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).\n``managed`` is ``True`` only for ``approvals.mode`` / ``approval_mode`` when a write\nhere would be refused (an administrator pin, or a package-managed install).",
         "properties": {
           "value": {
             "anyOf": [
@@ -15355,6 +15450,18 @@
             ],
             "default": null,
             "title": "Value"
+          },
+          "managed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Managed"
           },
           "display": {
             "anyOf": [
@@ -27465,6 +27572,30 @@
             "default": false,
             "title": "Needs Auth",
             "type": "boolean"
+          },
+          "icon_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url"
+          },
+          "icon_url_dark": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Icon Url Dark"
           }
         },
         "required": [
@@ -29009,6 +29140,18 @@
             ],
             "default": null,
             "title": "Reasoning Efforts"
+          },
+          "configured_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Configured Effort"
           }
         },
         "required": [
@@ -29416,6 +29559,21 @@
               }
             ],
             "default": null
+          },
+          "selection_warnings": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Selection Warnings"
           }
         },
         "required": [
@@ -35303,6 +35461,23 @@
             },
             "title": "Earlier Ids",
             "type": "array"
+          },
+          "unread": {
+            "default": false,
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           }
         },
         "required": [
@@ -50427,7 +50602,7 @@
       },
       "SkillsManageResult": {
         "additionalProperties": false,
-        "description": "Shape follows the action: ``list`` \u2192 ``skills`` (category \u2192 names); ``search`` \u2192 ``results``;\n``install`` \u2192 ``installed`` + ``name``; ``browse`` \u2192 ``items`` + paging; ``inspect`` \u2192 ``info``.",
+        "description": "Shape follows the action: ``list`` \u2192 ``skills`` (category \u2192 names); ``search`` \u2192 ``results``;\n``install`` \u2192 ``installed`` + ``name`` + ``log`` (the scan report and source, as text);\n``browse`` \u2192 ``items`` + paging; ``inspect`` \u2192 ``info``.",
         "properties": {
           "skills": {
             "anyOf": [
@@ -50485,6 +50660,18 @@
             ],
             "default": null,
             "title": "Name"
+          },
+          "log": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Log"
           },
           "items": {
             "anyOf": [
@@ -58157,6 +58344,24 @@
       }
     },
     {
+      "name": "clarify.activity",
+      "summary": "Someone is filling in this question's card: its wait starts its timeout again. Same viewers as clarify.lock. An older gateway has no such method; clients ignore the refusal.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClarifyActivityParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClarifyActivityResult"
+        }
+      }
+    },
+    {
       "name": "clarify.lock",
       "summary": "Lock one answer of the owner's batch clarify request (editable until every question is locked); only a viewer attached to that session with session:respond may lock.",
       "params": [
@@ -60209,6 +60414,18 @@
       ]
     },
     {
+      "name": "plugins.changed",
+      "summary": "An installed plugin's own page (its desktop half) was added, replaced or removed; refresh the app's copy.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "preview.close",
       "summary": "Close the preview pane or one tab.",
       "params": [
@@ -60672,6 +60889,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ToolStartPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "turn.finishing",
+      "summary": "The model has answered; only end-of-turn work (hooks, saving) remains. The turn still ends at message.complete.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/EmptyPayload"
           }
         }
       ]

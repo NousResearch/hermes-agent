@@ -594,6 +594,8 @@ export const frOverrides = {
       scheduleTitleNamed: session => `Hermes veut planifier une tâche — ${session}`,
       scheduleEditTitle: 'Hermes veut modifier une tâche planifiée',
       scheduleEditTitleNamed: session => `Hermes veut modifier une tâche planifiée — ${session}`,
+      spendTitle: 'Hermes veut lancer une vidéo payante',
+      spendTitleNamed: session => `Hermes veut lancer une vidéo payante — ${session}`,
       allowAction: 'Autoriser',
       denyAction: 'Refuser',
       inputTitle: 'Saisie requise',
@@ -665,7 +667,8 @@ export const frOverrides = {
       profiles: 'Profils',
       session: 'Session',
       navigation: 'Navigation',
-      view: 'Affichage'
+      view: 'Affichage',
+      editor: 'Éditeur de fichiers (touches fixes)'
     },
     actions: {
       'keybinds.openPanel': 'Ouvrir les raccourcis clavier',
@@ -732,6 +735,7 @@ export const frOverrides = {
       'view.findInPage': 'Rechercher dans la page',
       'view.findNext': 'Rechercher la correspondance suivante',
       'view.findPrevious': 'Rechercher la correspondance précédente',
+      'view.editPreview': 'Modifier le fichier affiché en aperçu',
       'view.tabSlot.1': "Basculer vers l'onglet 1",
       'view.tabSlot.2': "Basculer vers l'onglet 2",
       'view.tabSlot.3': "Basculer vers l'onglet 3",
@@ -775,7 +779,16 @@ export const frOverrides = {
       'composer.slash': 'Palette de commandes slash',
       'composer.help': 'Aide rapide',
       'composer.history': 'Parcourir le popover / historique',
-      'composer.cancel': "Fermer le popover · annuler l'exécution"
+      'composer.cancel': "Fermer le popover · annuler l'exécution",
+      'editor.save': 'Enregistrer le fichier',
+      'editor.comment': 'Commenter ou décommenter les lignes',
+      'editor.indent': 'Augmenter le retrait',
+      'editor.outdent': 'Diminuer le retrait',
+      'editor.moveLine': 'Déplacer la ligne vers le haut / bas',
+      'editor.deleteLine': 'Supprimer la ligne',
+      'editor.undo': 'Annuler la dernière action',
+      'editor.redo': 'Rétablir',
+      'editor.cancel': 'Annuler la modification'
     }
   },
   findInPage: {
@@ -1545,7 +1558,9 @@ export const frOverrides = {
       },
       memory: {
         memoryEnabled: 'Sauvegarder des mémoires durables pouvant aider les sessions futures.',
-        userProfileEnabled: 'Maintenir un profil compact des préférences utilisateur.'
+        userProfileEnabled: 'Maintenir un profil compact des préférences utilisateur.',
+        memoryCharLimit: 'Ce que Hermes note sur son travail et votre environnement. Compté en caractères.',
+        userCharLimit: 'Ce que Hermes sait de vous. Compté en caractères.'
       },
       context: {
         engine: 'Stratégie pour gérer les longues conversations proches de la limite de contexte.'
@@ -1694,7 +1709,8 @@ export const frOverrides = {
       deleteFailed: 'Échec de la suppression',
       title: 'Points de terminaison personnalisés',
       deleteEndpoint: 'Supprimer le point de terminaison',
-      emptyDescription: 'Ajoutez ci-dessous un point de terminaison compatible OpenAI.',
+      emptyDescription:
+        'Chaque agent a ses propres points de terminaison personnalisés. Ajoutez ci-dessous un point de terminaison compatible OpenAI.',
       emptyTitle: 'Aucun point de terminaison personnalisé',
       namePlaceholder: 'Proxy Axet',
       contextPlaceholder: 'Auto'
@@ -3622,6 +3638,7 @@ export const frOverrides = {
     importProfile: 'Importer un profil…',
     exportProfile: 'Exporter le profil…',
     imported: 'Profil importé',
+    importLeftOut: 'Non copié depuis le config.yaml partagé (à définir vous-même si besoin)',
     exported: 'Profil exporté',
     failedImport: "Échec de l'importation du profil",
     failedExport: "Échec de l'exportation du profil",
@@ -4329,7 +4346,7 @@ export const frOverrides = {
       '/learn':
         'Apprendre une skill réutilisable à partir de ce que vous décrivez (dossiers, URL, cette conversation, notes)',
       '/init': 'Générer ou mettre à jour les instructions de projet AGENTS.md à partir d’une analyse du dépôt',
-      '/suggestions': 'Examiner les automatisations suggérées (accepter/ignorer)',
+      '/suggestions': 'Examiner les automatisations suggérées',
       '/blueprint': 'Configurer une automatisation à partir d’un modèle',
       '/browser': 'Gérer le navigateur de l’agent [connect|disconnect|status]',
       '/palette': 'Ouvrir la palette de commandes floue (aussi Ctrl+P)',
@@ -4893,7 +4910,7 @@ export const frOverrides = {
     library: 'Images, fichiers et liens que vos agents ont créés ou enregistrés, réunis au même endroit.',
     agent: 'Ce que cet agent sait faire, ce qu’il connaît et quand il travaille seul.',
     providers:
-      'Les services d’IA sur lesquels s’appuient vos agents. Connectez-vous avec un compte ou ajoutez une clé.',
+      'Les services d’IA sur lesquels s’appuie cet agent. Connectez-vous avec un compte ou ajoutez une clé.',
     toolsKeys:
       'Des clés qui permettent à vos agents d’utiliser des outils externes, comme la recherche web ou la voix.',
     mainModel: 'Le modèle avec lequel commencent les nouvelles discussions, et l’intensité de sa réflexion.',
@@ -5113,7 +5130,14 @@ export const frOverrides = {
       off: 'Désactivé',
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
-      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
+      managedDescription: 'Défini par votre administrateur ou par le gestionnaire de paquets qui a installé Hermes : impossible de le modifier ici.',
+      notSaved: "Le nouveau mode n'a pas pu être enregistré dans les réglages de cet agent.",
+      yoloDescription:
+        "YOLO est activé pour cette discussion : elle s'exécute sans demande d'approbation. Tapez /yolo dans la discussion pour le désactiver. Le mode ci-dessous concerne les autres discussions de cet agent.",
+      unchangedTitle: "Mode d'approbation inchangé",
+      unchangedMessage: mode => `Le mode d'approbation reste ${mode} ; la modification demandée n'a pas été appliquée.`,
+      updateFailed: mode => `Le mode d'approbation reste ${mode}`
     },
     statusbar: {
       unknown: 'inconnu',
@@ -5331,6 +5355,9 @@ export const frOverrides = {
     diskChangedTitle: 'Fichier modifié sur le disque',
     diskChangedBody:
       "Ce fichier a changé depuis que vous l'avez ouvert. L'écraser avec votre version, ou abandonner vos modifications et recharger ?",
+    diskChangedKeepBoth:
+      'Hermes ou un autre programme a modifié ce fichier pendant que vous le modifiiez. Les changements sont à des endroits différents : vous pouvez garder les deux.',
+    keepBoth: 'Garder les deux',
     overwrite: 'Écraser',
     discardReload: 'Abandonner et recharger',
     console: {
@@ -5471,6 +5498,7 @@ export const frOverrides = {
       stillThinking: 'Toujours en réflexion',
       reviewingToolOutput: 'Analyse de la sortie de l’outil',
       continuingWithModel: model => `Reprise avec ${model}`,
+      finishingUp: 'Finalisation',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'Reprendra une fois la tâche en arrière-plan terminée'
@@ -5820,6 +5848,16 @@ export const frOverrides = {
       copyPath: 'Copier le chemin',
       failedCalls: count => `${count} appel${count === 1 ? '' : 's'} d'outil en échec`,
       notRecordedCalls: (count: number) => `${count} autre${count === 1 ? '' : 's'} appel${count === 1 ? '' : 's'} d'outil non enregistré${count === 1 ? '' : 's'}`,
+      drafting: {
+        browser: 'Préparation de l’action du navigateur…',
+        command: 'Rédaction de la commande…',
+        delegate: 'Préparation de la tâche…',
+        edit: 'Préparation de la modification…',
+        lookup: 'Préparation de la consultation des fichiers…',
+        other: 'Préparation de l’appel d’outil…',
+        page: 'Préparation de l’ouverture de la page…',
+        search: 'Préparation de la recherche…'
+      },
       skillActivity: {
         loading: 'Chargement du skill',
         loaded: 'Skill chargé',
@@ -5860,6 +5898,40 @@ export const frOverrides = {
       loadingFullOutput: 'Chargement…',
       loadFullOutputFailed: 'Impossible de charger la sortie complète',
       retryLoadFullOutput: 'Réessayer',
+      inputLabel: 'Entrée',
+      outputLabel: 'Sortie',
+      noOutput: 'Aucune sortie.',
+      copyInput: 'Copier l’entrée',
+      inputTruncated: (shown, total) =>
+        `… (${shown} sur ${total} caractères affichés — utilisez Copier l’entrée pour la valeur complète)`,
+      usingIntegration: service => `Utilisation de ${service}`,
+      usedIntegration: service => `${service} utilisé`,
+      usedIntegrationsTwo: (first, second) => `${first} et ${second} utilisés`,
+      usedIntegrationsMore: (first, second, extra) => `${first}, ${second} et ${extra} de plus utilisés`,
+      nativeTitles: {
+        delegate_task: { done: 'Tâche déléguée', pending: 'Délégation d’une tâche' },
+        desktop_project: { done: 'Espace de travail mis à jour', pending: 'Mise à jour de l’espace de travail' },
+        kanban_attach: { done: 'Fichier joint à une tâche', pending: 'Ajout d’un fichier à une tâche' },
+        kanban_attach_url: { done: 'Lien joint à une tâche', pending: 'Ajout d’un lien à une tâche' },
+        kanban_attachments: { done: 'Pièces jointes vérifiées', pending: 'Vérification des pièces jointes' },
+        kanban_block: { done: 'Tâche bloquée', pending: 'Blocage d’une tâche' },
+        kanban_comment: { done: 'Tâche commentée', pending: 'Commentaire sur une tâche' },
+        kanban_complete: { done: 'Tâche terminée', pending: 'Finalisation d’une tâche' },
+        kanban_create: { done: 'Tâche créée', pending: 'Création d’une tâche' },
+        kanban_heartbeat: { done: 'Avancement mis à jour', pending: 'Mise à jour de l’avancement' },
+        kanban_link: { done: 'Tâches liées', pending: 'Liaison de tâches' },
+        kanban_list: { done: 'Tâches vérifiées', pending: 'Vérification des tâches' },
+        kanban_request_changes: { done: 'Modifications demandées', pending: 'Demande de modifications' },
+        kanban_request_review: { done: 'Revue demandée', pending: 'Demande de revue' },
+        kanban_schedule: { done: 'Tâche planifiée', pending: 'Planification d’une tâche' },
+        kanban_show: { done: 'Tâche ouverte', pending: 'Ouverture d’une tâche' },
+        kanban_unblock: { done: 'Tâche débloquée', pending: 'Déblocage d’une tâche' },
+        manage_connections: { done: 'Connexions vérifiées', pending: 'Vérification des connexions' },
+        session_search: { done: 'Anciennes discussions parcourues', pending: 'Recherche dans les discussions' },
+        skill_manage: { done: 'Compétence mise à jour', pending: 'Mise à jour d’une compétence' },
+        skill_view: { done: 'Compétence chargée', pending: 'Chargement d’une compétence' },
+        skills_list: { done: 'Compétences vérifiées', pending: 'Vérification des compétences' }
+      },
       actions: {
         read: 'Lu',
         reading: 'Lecture en cours',
@@ -5961,6 +6033,7 @@ export const frOverrides = {
         },
         image_generate: {
           done: 'Image générée',
+          failed: "Impossible de générer l'image",
           pending: "Génération de l'image en cours",
           pendingAction: 'Génération en cours'
         },

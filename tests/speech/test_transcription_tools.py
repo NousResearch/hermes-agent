@@ -130,7 +130,7 @@ class TestGetProviderFallbackPriority:
 
     def test_auto_detect_prefers_local(self):
         """Auto-detect prefers local over any cloud provider."""
-        with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True):
+        with patch("speech.transcription.tinyasr.engine_path", return_value="hermes-asr"):
             from speech.transcription.transcriber import _get_provider
             assert _get_provider({}) == "local"
 

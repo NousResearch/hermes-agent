@@ -45,7 +45,7 @@ import {
 } from '@/store/portal-projects'
 import { portalProjectSessionsEntry } from '@/store/portal-projects-local'
 import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
-import { refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
+import { refreshProjects, refreshProjectTree, scanAndRecordRepos } from '@/store/projects'
 import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinId } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -68,12 +68,11 @@ import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentKey, sessionAgentLabeler, type SimplifiedAgent } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits } from './agent-chat-cap'
-import type { TurnActivity, TurnRank } from './agent-chat-order'
+import type { TurnActivity } from './agent-chat-order'
 import { CreateAccountCard } from './create-account-card'
 import { AgentSessions, isOwnerSessionPinned } from './portal-agent-sessions'
 import { PortalBotAgentDialogs } from './portal-bot-agent-items'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
-import { PortalCreateProjectDialog } from './portal-create-project-dialog'
 import { PortalActiveFilterBar } from './portal-filter-menu'
 import {
   type GroupChatMatches,
@@ -129,11 +128,11 @@ function pagesByAgent<Page>(
 
 /** The running chats each agent ranks by their turn. */
 function turnsByAgent(turns: TurnActivity | undefined, owner: null | string) {
-  const byAgent = new Map<string, Map<SessionInfo, TurnRank>>()
+  const byAgent = new Map<string, Map<SessionInfo, number>>()
 
-  for (const [row, rank] of turns ?? NO_TURNS) {
+  for (const [row, activity] of turns ?? NO_TURNS) {
     const key = sessionAgentKey(row, owner)
-    byAgent.set(key, (byAgent.get(key) ?? new Map<SessionInfo, TurnRank>()).set(row, rank))
+    byAgent.set(key, (byAgent.get(key) ?? new Map<SessionInfo, number>()).set(row, activity))
   }
 
   return byAgent
@@ -460,7 +459,10 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return
     }
 
-    const timer = window.setTimeout(() => void refreshProjectTree().finally(() => void scanAndRecordRepos()), 1_200)
+    const timer = window.setTimeout(() => {
+      void refreshProjects()
+      void refreshProjectTree().finally(() => void scanAndRecordRepos())
+    }, 1_200)
 
     return () => window.clearTimeout(timer)
   }, [activeConnection, activeProfile, gatewayState])
@@ -517,7 +519,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedStoredSessionId = useStoreSelector($selectedStoredSessionId, id => (pendingProjectNewChat ? id : null))
   const keepOwners = useMapKeeper<string, string>()
   const keepResolved = useMapKeeper<string, string | null>()
-  const keepTurns = useMapKeeper<SessionInfo, TurnRank>()
+  const keepTurns = useMapKeeper<SessionInfo, number>()
   const keepPages = useObjectKeeper<Record<string, PortalProjectBackendSessions>>()
   const keepLocalPages = useObjectKeeper<Record<string, PortalLocalProjectReads>>()
   const keepIds = useListKeeper<string>()
@@ -865,7 +867,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         />
       </SidebarContent>
       <ProjectDialog />
-      <PortalCreateProjectDialog />
       {botModeLoaded && <PortalBotAgentDialogs />}
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />

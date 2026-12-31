@@ -274,6 +274,6 @@ code or Desktop UI at runtime.
 - [Plugins](plugins.md) — the plugin system itself: manifest format, enabling,
   configuration
 - [Built-in Plugins](built-in-plugins.md) — plugins that ship with Hermes
-- [Build a Hermes Plugin](../../developer-guide/plugins/index.md) — write your own
+- [Write a Python plugin](../../developer-guide/plugins/sdk-guide.md) — build your own with the Python SDK
 - [Hermes Marketplace](https://hermesagent.com/marketplace) — browse the catalog
 - [Submitting to the plugin catalog](../../developer-guide/plugins/catalog-submission.md) — admission rules and the submission guide

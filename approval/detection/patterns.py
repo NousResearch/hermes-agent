@@ -26,6 +26,7 @@ from approval.detection.fetch_exec import (
     DownloadThenRunMatcher,
     heredoc_scan_sources,
 )
+from approval.detection.find_exec import FIND_EXEC_RM_DESCRIPTION, find_exec_rm_findings
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
@@ -735,7 +736,7 @@ DANGEROUS_PATTERNS = [
     (rf'>>?\s*["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_WRITE_TARGET_BOUNDARY}', "overwrite project env/config via redirection"),
     (r'\bxargs\s+.*\brm\b', "xargs with rm"),
     # -execdir has the same semantics as -exec (runs in each match's directory).
-    (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', "find -exec/-execdir rm"),
+    (r'\bfind\b.*-exec(?:dir)?\s+(/\S*/)?rm\b', FIND_EXEC_RM_DESCRIPTION),
     # Unquoted brace/glob spellings the shell can expand into the flags above at run time
     # (`find . -{delete,print}`, `find . -del*`). Additive: catches these spellings only; approval is
     # still decided from source text, so `$var`/`$(...)`-built words are not covered here. `find` must
@@ -1928,6 +1929,7 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         return
     for description, _ in _execution_flag_findings_both_reads(command):
         yield description
+    yield from find_exec_rm_findings(command)  # `-exec sudo rm`, or a wrapped rm in a later -exec
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):

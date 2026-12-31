@@ -469,6 +469,34 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertEqual(other["status"], "error", other)
         self.assertIn("NameError", other.get("error", ""))
 
+    def test_one_session_id_in_two_profiles_is_two_kernels(self):
+        """Restored profiles can hold the same session id; each keeps its own variables and home."""
+        from approval.gate import clear_session
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        def run(home, code, **kwargs):
+            token = set_hermes_home_override(home)
+            try:
+                return self._run_as("same-id", code, task_id="turn", **kwargs)
+            finally:
+                reset_hermes_home_override(token)
+
+        show = "import os\nprint(globals().get('held', 'nothing'), os.environ['HERMES_HOME'])"
+        with tempfile.TemporaryDirectory() as root, _kernel_config():
+            home_a, home_b = Path(root, "a"), Path(root, "b")
+            home_a.mkdir()
+            home_b.mkdir()
+            run(home_a, "held = 'from-a'")
+            other = run(home_b, show)
+            run(home_b, "held = 'from-b'", reset=True)
+            back = run(home_a, show)
+            self.assertEqual(other["output"].strip().split(maxsplit=1), ["nothing", str(home_b)], other)
+            self.assertFalse(other["kernel"]["reused"])
+            self.assertEqual(back["output"].strip().split(maxsplit=1), ["from-a", str(home_a)], back)
+            self.assertTrue(back["kernel"]["reused"])
+            clear_session("same-id")  # the caller may not be bound to either profile
+            self.assertEqual(len(_KERNELS), 0)
+
     def test_delegated_children_get_their_own_kernels(self):
         """A delegated child runs in a COPY of the parent's context and
         inherits the parent's approval session key — the naive owner
@@ -766,6 +794,36 @@ class TestInScriptToolErrors(unittest.TestCase):
         self.assertEqual(failed["status"], "success", failed)
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
         self.assertNotIn("tool_errors", clean)
+
+    def test_a_secret_in_an_ignored_error_is_hidden_like_the_output(self):
+        token = "ghp_" + "Qz7" * 12
+        with _kernel_config(), patch("agent.redact._REDACT_ENABLED", True):
+            result = _run(f"from hermes_tools import read_file\nprint(read_file('/nonexistent/{token}.txt')['error'])",
+                          enabled_tools=["read_file"])
+        self.assertIn("File not found", result["tool_errors"][0]["error"])
+        self.assertNotIn(token, json.dumps(result))
+
+    def test_an_ignored_error_follows_the_calling_profiles_setting(self):
+        """The kernel's serving thread has no profile; the launch profile's setting is not the cell's."""
+        from agent.redact import resolve_profile_policy
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        token = "ghp_" + "Qz7" * 12
+        cell = f"from hermes_tools import read_file\nread_file('/nonexistent/{token}.txt')"
+        for launch, calling in ((False, True), (True, False)):
+            with (tempfile.TemporaryDirectory() as home, _kernel_config(),
+                  patch("agent.redact._REDACT_ENABLED", launch),
+                  patch("agent.redact._ENV_POLICY_BY_HOME", {}), patch("agent.redact._CONFIG_POLICY_BY_HOME", {})):
+                Path(home, "config.yaml").write_text(f"security:\n  redact_secrets: {str(calling).lower()}\n")
+                scope = set_hermes_home_override(home)
+                try:
+                    resolve_profile_policy(home)
+                    result = _run(cell, enabled_tools=["read_file"])
+                finally:
+                    reset_hermes_home_override(scope)
+                shutdown_all_kernels()
+            self.assertIn("File not found", result["tool_errors"][0]["error"])
+            self.assertEqual(token in json.dumps(result), not calling, result)
 
 
 class TestPerCellRpcAuthority(unittest.TestCase):

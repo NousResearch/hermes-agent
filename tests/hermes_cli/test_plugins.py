@@ -350,7 +350,7 @@ class TestPluginDiscovery:
 
 
     def test_middleware_helpers_skip_no_listener_work(self, monkeypatch):
-        manager = types.SimpleNamespace(_middleware={})
+        manager = types.SimpleNamespace(middleware_callbacks=lambda kind: ())
         monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
 
         request = {"messages": []}

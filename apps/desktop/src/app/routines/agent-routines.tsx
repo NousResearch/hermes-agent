@@ -21,9 +21,8 @@ import { useRoutinesCopy } from './routines-copy'
 import { openRoutineSheet, refOf, selectRoutine } from './routines-store'
 
 /** The Routines page is the only place a routine is created or changed: an agent's surfaces link
- *  there, with that routine open or a new one started for that agent. An agent page only shows on
- *  the machine this window is on (another machine's agent waits behind "Open agent"), which is the
- *  machine the Routines page lists. */
+ *  there, with that routine open or a new one started for that agent. A new one is made on
+ *  the machine this window is on, the only one whose agent pages it shows. */
 export function useRoutinesPageLinks(owner: AgentSettingsOwner) {
   const navigate = useNavigate()
 
@@ -33,7 +32,7 @@ export function useRoutinesPageLinks(owner: AgentSettingsOwner) {
       navigate(CRON_ROUTE)
     },
     open: (job: CronJob) => {
-      selectRoutine(refOf({ ...job, profile: job.profile ?? owner.profile }))
+      selectRoutine(refOf({ ...job, connection_id: owner.connectionId, profile: job.profile ?? owner.profile }))
       navigate(CRON_ROUTE)
     }
   }

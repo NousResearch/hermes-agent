@@ -110,12 +110,13 @@ def is_explicit_custom_endpoint(provider: str, base_url: str) -> bool:
 
 def validated_main_model_selection(
     cfg: dict, provider: str, model: str, base_url: str = "", api_key: str = "",
-    explicit_endpoint: Optional[bool] = None,
+    explicit_endpoint: Optional[bool] = None, saving_endpoint: bool = False,
 ) -> ModelSwitchResult:
     """Route a main-slot pick through ``switch_model`` (catalog/alias/credential
     validation) seeded with the configured route, exactly like a ``/model <model> --provider
     <provider> --global``. A bare ``custom`` target carries the submitted endpoint as the current
-    one, which is how ``switch_model`` binds a custom base_url/key. A rejection raises
+    one, which is how ``switch_model`` binds a custom base_url/key. ``saving_endpoint``: *cfg* holds the
+    endpoint as it is being saved, so its model names are checked with it. A rejection raises
     :class:`ModelAssignmentRejected`."""
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_switch import switch_model
@@ -144,7 +145,8 @@ def validated_main_model_selection(
         current_base_url=base_url if is_bare_custom else str(model_cfg.get("base_url") or ""),
         current_api_key=api_key if is_bare_custom else "",
         user_providers=user_providers,
-        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg))
+        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg),
+        trust_config=not (explicit_endpoint or saving_endpoint))
     if not result.success:
         raise ModelAssignmentRejected(result.error_message or "model switch rejected")
     if is_bare_custom and base_url.strip():

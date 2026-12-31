@@ -2018,7 +2018,10 @@ export const ruOverrides = {
       generatedTag: 'Сгенерирован',
       adoptFailed: 'Не удалось усыновить этого питомца.',
       toggleFailed: enabled => `Не удалось ${enabled ? 'включить' : 'отключить'} питомца.`,
-      noneAvailable: 'Питомцев пока нет — выберите ниже для установки.'
+      noneAvailable: 'Питомцев пока нет — выберите ниже для установки.',
+      otherConnection: machine => `Этот чат работает на ${machine}. Переключитесь на ${machine}, чтобы изменить питомца.`,
+      unclearConnection: 'Непонятно, на каком компьютере работает этот чат. Откройте другой чат, чтобы изменить питомца.',
+      madeElsewhere: machine => `Этот питомец создан на ${machine}. Переключитесь на ${machine}, чтобы закончить.`
     },
     generatePet: {
       title: 'Сгенерировать питомца',

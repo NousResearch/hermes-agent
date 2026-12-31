@@ -38,7 +38,10 @@ export const zhHantCommandCenter = {
       generatedTag: '生成',
       adoptFailed: '無法領養該寵物。',
       toggleFailed: enabled => `無法${enabled ? '開啟' : '關閉'}寵物顯示。`,
-      noneAvailable: '尚無可用寵物——請在下方選擇一個安裝。'
+      noneAvailable: '尚無可用寵物——請在下方選擇一個安裝。',
+      otherConnection: machine => `此聊天在 ${machine} 上執行。請切換到 ${machine} 以更換其寵物。`,
+      unclearConnection: '無法確定此聊天在哪台機器上執行。請開啟其他聊天以更換寵物。',
+      madeElsewhere: machine => `此寵物是在 ${machine} 上製作的。請切換到 ${machine} 以完成它。`
     },
     generatePet: {
       title: '生成寵物',

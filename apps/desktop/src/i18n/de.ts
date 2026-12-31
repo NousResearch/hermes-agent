@@ -3067,7 +3067,10 @@ export const deOverrides = {
       generatedTag: 'Generiert',
       adoptFailed: 'Dieses Pet konnte nicht adoptiert werden.',
       toggleFailed: enabled => `Das Pet konnte nicht ${enabled ? 'eingeschaltet' : 'ausgeschaltet'} werden.`,
-      noneAvailable: 'Keine Pets verfügbar — wählen Sie weiter unten eines zum Installieren aus.'
+      noneAvailable: 'Keine Pets verfügbar — wählen Sie weiter unten eines zum Installieren aus.',
+      otherConnection: machine => `Dieser Chat läuft auf ${machine}. Wechseln Sie zu ${machine}, um dessen Pet zu ändern.`,
+      unclearConnection: 'Es ist nicht klar, auf welchem Rechner dieser Chat läuft. Öffnen Sie einen anderen Chat, um das Pet zu ändern.',
+      madeElsewhere: machine => `Dieses Pet wurde auf ${machine} erstellt. Wechseln Sie zu ${machine}, um es fertigzustellen.`
     },
     generatePet: {
       title: 'Ein Pet generieren',

@@ -800,6 +800,24 @@ class GatewayAuthorizationMixin:
             return set()
         return {a for e in entries if isinstance(a := alias(e), str) and a and a != "*"}
 
+    def _bot_sender_denied(self, source: SessionSource) -> bool:
+        """A sender restriction is a veto, including for chat-wide and delegated grants."""
+        if source.platform != Platform.DISCORD or not getattr(source, "is_bot", False):
+            return False
+        # A relayed source's delivery adapter is the Relay. The Discord sender policy
+        # belongs to the receiving profile even when delivery is delegated.
+        profile = self._adapter_profile_for_source(source)
+        adapter = self._authorization_adapter(source.platform, profile)
+        reader = getattr(adapter, "bot_sender_ids", None)
+        if callable(reader):
+            allowed = reader()
+        else:
+            extra = _adapter_config_extra(adapter)
+            if adapter is None and profile in (None, "default"):
+                extra = self._config_extra(source.platform)
+            allowed = _coerce_allow_set(extra.get("bot_allow_from"))
+        return bool(allowed) and (not source.user_id or str(source.user_id) not in allowed)
+
     def _chat_scoped_grant(self, source, adapter_profile, is_group: bool, allow_adapter_delegation: bool) -> bool:
         """Grants that need no ``user_id`` (checked before the no-user-id guard)."""
         # Trusted-upstream delegation (relay): the connector authenticates this gateway's WS and
@@ -929,11 +947,13 @@ class GatewayAuthorizationMixin:
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.
 
-        Order: trusted-upstream delegation, chat-scoped group allowlists, ``{PLATFORM}_ALLOW_BOTS``,
+        Order: bot sender restrictions, trusted-upstream delegation, chat-scoped group allowlists, ``{PLATFORM}_ALLOW_BOTS``,
         per-platform allow-all, adapter role auth, pairing store, env/config allowlists,
         ``GATEWAY_ALLOW_ALL_USERS``, default deny. A bot-authored message that any of these admits
         is still refused while its chat's loop guard is cooling down.
         """
+        if self._bot_sender_denied(source):
+            return False
         if not self._principal_authorized(source, allow_adapter_delegation=allow_adapter_delegation):
             return False
         if not getattr(source, "is_bot", False):

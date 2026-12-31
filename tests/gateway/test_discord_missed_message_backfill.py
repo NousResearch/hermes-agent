@@ -125,6 +125,12 @@ async def test_configured_bot_sender_is_left_for_shared_ingress_policy(adapter, 
     )
 
     assert await adapter._should_backfill_discord_message(message) is True
+    adapter.config.extra["bot_allow_from"] = ["42"]
+    blocked = make_bot_message(message_id=99, content="<@999> denied", mentions=[bot_user])
+    blocked.author.id = 43
+    assert await adapter._dispatch_recovered_message(blocked) is False
+    assert await adapter._dispatch_recovered_message(message) is True
+    adapter._handle_message.assert_awaited_once_with(message, role_authorized=False, recovered=True)
 
 
 @pytest.mark.asyncio

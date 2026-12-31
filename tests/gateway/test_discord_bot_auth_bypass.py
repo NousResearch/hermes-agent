@@ -162,3 +162,66 @@ def test_discord_role_config_does_not_leak_to_other_platforms(monkeypatch):
         user_id="999888777",
     )
     assert runner._is_user_authorized(telegram_user) is False
+
+
+@pytest.mark.parametrize("grant", [
+    "allow_bots", "human", "role", "pairing", "chat", "allow_all", "global", "upstream", "relay",
+])
+def test_discord_bot_restriction_precedes_every_grant(monkeypatch, grant):
+    runner = _make_bare_runner()
+    source = _make_discord_bot_source()
+    extra = {"allow_bots": "all" if grant == "allow_bots" else "none"}
+    adapter = SimpleNamespace(config=SimpleNamespace(extra=extra), authorization_is_upstream=grant == "upstream")
+    runner.adapters = {Platform.DISCORD: adapter}
+    source.role_authorized = grant == "role"
+    runner.pairing_store.is_approved = lambda *_: grant == "pairing"
+    if grant == "chat":
+        extra["group_allowed_chats"] = [source.chat_id]
+    if grant == "relay":
+        source.delivered_via_upstream_relay = True
+        runner.adapters[Platform.RELAY] = SimpleNamespace()
+    env = {
+        "human": ("DISCORD_ALLOWED_USERS", source.user_id),
+        "allow_all": ("DISCORD_ALLOW_ALL_USERS", "true"),
+        "global": ("GATEWAY_ALLOW_ALL_USERS", "true"),
+    }
+    if grant in env:
+        monkeypatch.setenv(*env[grant])
+
+    # Exercise each grant in isolation, including the legacy empty-list case.
+    assert runner._is_user_authorized(source)
+    extra["bot_allow_from"] = []
+    assert runner._is_user_authorized(source)
+    extra["bot_allow_from"] = ["111", "*"]
+    assert not runner._is_user_authorized(source)
+    if grant == "human":
+        assert runner._is_user_authorized(_make_discord_human_source(source.user_id))
+
+
+def test_discord_bot_list_never_grants_access_by_itself():
+    runner = _make_bare_runner()
+    extra = {"bot_allow_from": [42], "allow_bots": "none"}
+    runner.adapters = {Platform.DISCORD: SimpleNamespace(config=SimpleNamespace(extra=extra))}
+    assert not runner._is_user_authorized(_make_discord_bot_source("42"))
+    extra["allow_bots"] = "mentions"
+    assert runner._is_user_authorized(_make_discord_bot_source("42"))
+    assert not runner._is_user_authorized(_make_discord_bot_source(None))
+
+
+def test_relay_only_gateway_checks_the_underlying_discord_bot_list():
+    from gateway.config import GatewayConfig, PlatformConfig
+    from gateway.relay.adapter import RelayAdapter
+    from gateway.relay.inbound_admission import mark_configured_bot
+    from gateway.relay.ws_transport import _event_from_wire
+
+    runner = _make_bare_runner()
+    runner.config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(extra={"bot_allow_from": ["42"]})})
+    relay = object.__new__(RelayAdapter)
+    relay.config = PlatformConfig(extra={"discord": {"bot_users": ["42", "43"]}})
+    runner.adapters = {Platform.RELAY: relay}
+    for sender, expected in (("42", True), ("43", False), ("44", True)):
+        event = _event_from_wire({"text": "hello", "source": {
+            "platform": "discord", "chat_id": "123", "user_id": sender,
+        }})
+        mark_configured_bot(relay, event.source)
+        assert runner._is_user_authorized(event.source) is expected

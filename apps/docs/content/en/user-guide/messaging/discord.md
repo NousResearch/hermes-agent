@@ -341,6 +341,19 @@ Discord behavior is controlled through two files: **`~/.hermes/.env`** for crede
 
 Bot input remains opt-in (`DISCORD_ALLOW_BOTS=none` by default). When enabled with `mentions` or `all`, **starting a bot handoff requires a literal `<@BOT_ID>` / `<@!BOT_ID>` in the message content by default**. Discord's automatic reply ping alone does not start a handoff. Human-authored messages retain their existing mention behavior.
 
+To accept handoffs from specific bots or webhooks, set `discord.bot_allow_from` in the receiving profile's `config.yaml`. Use the bot's Discord user ID or the webhook ID, quoted as a string.
+
+```yaml
+discord:
+  allow_bots: mentions
+  bot_allow_from: ["123456789012345678", "999888777666555444"]
+  bots_require_inline_mention: true
+```
+
+An omitted or empty list (`[]`) leaves `allow_bots` unchanged. A nonempty list narrows `mentions` or `all` to those exact IDs. Listing a sender never enables bot input on its own. Human allowlists, roles and pairing cannot admit an unlisted bot.
+
+The same list filters new messages, recovered messages, channel history and the text and files of replied-to messages. In `mentions` mode a listed bot's earlier messages can provide context even without a mention. Editing the list takes effect on the next check without reconnecting.
+
 After an admitted bot mention, Hermes briefly accepts unmentioned follow-ups from **that same bot in that same channel or thread**. Text follow-ups enter the existing text batcher, so a rapidly split response can reach the agent together without repeating the tag on every part. No special sender protocol or part markers are required.
 
 For example, bot A sends `<@BOT_B_ID> Here is the review …`, followed immediately by two untagged text chunks in the same thread. Bot B admits those chunks during the continuation window and batches them with the tagged text. After the window expires, an untagged message or reply ping cannot start another handoff under the default policy. Explicit reciprocal tags remain supported; this prevents accidental reply-metadata loops, not intentionally continued conversations.
@@ -349,7 +362,7 @@ For example, bot A sends `<@BOT_B_ID> Here is the review …`, followed immediat
 
 The admission window lasts `max(HERMES_DISCORD_TEXT_BATCH_DELAY_SECONDS, HERMES_DISCORD_TEXT_BATCH_SPLIT_DELAY_SECONDS)` after the admitted mention (2 seconds with the defaults), and each admitted continuation re-arms it, so a long handoff paced at Discord's send rate arrives whole. Separately, each queued text chunk restarts the batch's quiet timer; a tagged bot batch uses the split quiet period even when its first chunk is short. These settings control receiver batching, not sender pacing. Disabling text batching (`HERMES_DISCORD_TEXT_BATCH_DELAY_SECONDS=0`) also disables continuation admission.
 
-This is a short-burst heuristic, not guaranteed multipart delivery. A delayed chunk outside the window needs its own mention under the default policy. Unrelated messages from the same bot and channel inside the window can also be admitted. The exception is not restricted to text: attachments and commands may pass admission, but only text enters this batcher; other message types follow their normal handling. Existing channel restrictions and `DISCORD_ALLOW_BOTS=none` still apply. History/backfill behavior is unchanged. The gateway's bot loop guard remains as a backstop: after 20 bot-authored messages in one channel inside 5 minutes, further bot messages there are dropped for 10 minutes (tunable under `gateway.bot_loop_guard` in `config.yaml`; human messages are never counted).
+This is a short-burst heuristic, not guaranteed multipart delivery. A delayed chunk outside the window needs its own mention under the default policy. Unrelated messages from the same bot and channel inside the window can also be admitted. The exception is not restricted to text: attachments and commands may pass admission, but only text enters this batcher; other message types follow their normal handling. Existing channel restrictions, `bot_allow_from` and `DISCORD_ALLOW_BOTS=none` still apply. The gateway's bot loop guard remains as a backstop: after 20 bot-authored messages in one channel inside 5 minutes, further bot messages there are dropped for 10 minutes (tunable under `gateway.bot_loop_guard` in `config.yaml`; human messages are never counted).
 
 #### Compatibility with trusted relays
 
@@ -371,6 +384,8 @@ The `discord` section in `~/.hermes/config.yaml` mirrors most env vars above and
 discord:
   require_mention: true           # Require @mention in server channels
   thread_require_mention: false   # If true, require @mention in threads too (multi-bot threads)
+  allow_bots: none               # none, mentions, or all
+  bot_allow_from: []             # Optional bot user IDs and webhook IDs for input and history
   bots_require_inline_mention: true  # Bot authors must type a literal @mention (default: true)
   free_response_channels: ""      # Comma-separated channel IDs (or YAML list)
   auto_thread: true               # Auto-create threads on @mention

@@ -13,9 +13,23 @@ def is_automated_message(message) -> bool:
                 or isinstance(getattr(message, "webhook_id", None), int))
 
 
+def bot_id_allowed(message, allowed: set[str]) -> bool:
+    """A webhook's author ID is its webhook ID. Never treat a missing ID as a match."""
+    author_id = getattr(getattr(message, "author", None), "id", None)
+    return not allowed or (author_id is not None and str(author_id) in allowed)
+
+
 class DiscordAuthorizationMixin:
     _client: Any
+    bot_sender_ids: Callable[[], set[str]]
     _guild_member_has_role: Callable[..., bool]
+
+    def _allowed_reply_message(self, target):
+        """Filter both embedded and REST-fetched quotes before reading their text or files."""
+        if is_automated_message(target) and getattr(target, "author", None) != self._client.user:
+            if not bot_id_allowed(target, self.bot_sender_ids()):
+                return None
+        return target
 
     def _role_grants(self, user_id: str, author=None, *, guild=None, is_dm: bool = False) -> bool:
         """True only when a DISCORD_ALLOWED_ROLES role admits this actor; this is what an event's

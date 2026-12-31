@@ -21,7 +21,7 @@ from plugins.platforms.discord.adapter import DiscordAdapter
 GUILD_ID = 222222
 USER_ID = 4242
 _WRITES = itertools.count()
-GATE_VARS = ("DISCORD_ALLOWED_ROLES", "DISCORD_ALLOWED_USERS", "TELEGRAM_ALLOWED_USERS",
+GATE_VARS = ("DISCORD_ALLOW_BOTS", "DISCORD_ALLOWED_ROLES", "DISCORD_ALLOWED_USERS", "TELEGRAM_ALLOWED_USERS",
              "DISCORD_ALLOW_ALL_USERS", "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS")
 
 
@@ -487,3 +487,68 @@ def test_a_launch_profile_edit_first_seen_under_a_routed_scope_still_applies(tmp
         assert _allowed(adapter, guild, member) is True
     finally:
         reset_multiplex_context(token)
+
+
+def test_discord_bot_senders_follow_the_receiving_profile(tmp_path, monkeypatch):
+    from agent.secret_scope import reset_multiplex_context, set_multiplex_context
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from plugins.platforms.discord import adapter as discord_adapter
+
+    discord = SimpleNamespace(MessageType=SimpleNamespace(default=0, reply=19), DMChannel=type("DMChannel", (), {}))
+    monkeypatch.setattr(discord_adapter, "discord", discord)
+    runner = object.__new__(GatewayRunner)
+    runner._profile_adapters = {}
+    runner.adapters = {}
+    monkeypatch.setenv("DISCORD_ALLOWED_BOTS", "88")  # No process-wide override for this YAML-only gate.
+    token = set_multiplex_context(True)
+    try:
+        for name, sender in (("a", 77), ("b", 88)):
+            home = tmp_path / name
+            home.mkdir()
+            _write(home, {"allow_bots": "mentions", "bot_allow_from": [sender]})
+            with _profile_runtime_scope(home):
+                adapter, _, _ = _connected_discord()
+                adapter._client.user = SimpleNamespace(id=99, bot=True)
+                adapter._text_batch_delay_seconds = 0
+                runner._profile_adapters[name] = {Platform.DISCORD: adapter}
+
+        def verdicts(name):
+            adapter = runner._profile_adapters[name][Platform.DISCORD]
+            message = SimpleNamespace(id=5, author=SimpleNamespace(id=77, bot=True), type=0, content="<@99> hi",
+                                      mentions=[adapter._client.user], channel=SimpleNamespace(id=1))
+            source = adapter.build_source(chat_id="1", chat_type="group", user_id="77", is_bot=True)
+            admitted, _ = adapter._discord_message_admission(message, claim=False)
+            return admitted, runner._is_user_authorized(source)
+
+        with _profile_runtime_scope(tmp_path / "b"):
+            assert verdicts("a") == (True, True)
+            assert verdicts("b") == (False, False)
+            _write(tmp_path / "a", {"allow_bots": "mentions", "bot_allow_from": ["88"]})
+            assert verdicts("a") == (False, False)
+            _write(tmp_path / "b", {"allow_bots": "mentions", "bot_allow_from": []})
+            assert verdicts("b") == (True, True)
+            assert verdicts("a") == (False, False)
+    finally:
+        reset_multiplex_context(token)
+
+
+@pytest.mark.asyncio
+async def test_native_replay_rechecks_discord_bot_before_next_live_message(_home):
+    from gateway.config import GatewayConfig
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from gateway.session_envelope import check_native_route, snapshot_native
+    from persistence.core.errors import AuthorityRefusal
+
+    _write(_home, {"allow_bots": "all", "bot_allow_from": ["77"]})
+    adapter, _, _ = _connected_discord()
+    runner = GatewayRunner(GatewayConfig(sessions_dir=_home / "sessions", multiplex_profiles=False))
+    runner.adapters = {Platform.DISCORD: adapter}
+    source = adapter.build_source(chat_id="1", chat_type="group", user_id="77", is_bot=True)
+    entry = runner.session_store.get_or_create_session(source)
+    payload = snapshot_native(runner, MessageEvent(text="hello", source=source, message_id="5"))
+    await check_native_route(runner, payload, entry.session_id, source, adapter)
+    _write(_home, {"allow_bots": "all", "bot_allow_from": ["88"]})
+    with pytest.raises(AuthorityRefusal, match="permission_denied") as refusal:
+        await check_native_route(runner, payload, entry.session_id, source, adapter)
+    assert refusal.value.field == "user_not_authorized"

@@ -258,11 +258,17 @@ async def test_unmentioned_bot_chunks_join_recent_tag_batch(adapter, monkeypatch
     # chunk 2 re-armed it (Discord paces bot sends at ~1/s, so real bursts look like this).
     clock = [1000.0]
     monkeypatch.setattr(discord_platform, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    adapter.config.extra["bot_allow_from"] = [42]
     assert await adapter._dispatch_discord_message(tagged) is True
     clock[0] += 1.5
     assert await adapter._dispatch_discord_message(second) is True
     clock[0] += 1.5
     assert await adapter._dispatch_discord_message(third) is True
+    adapter.config.extra["bot_allow_from"] = ["1234"]
+    revoked = make_message(channel=channel, content="revoked")
+    revoked.id = 126
+    revoked.author.bot = True
+    assert await adapter._dispatch_discord_message(revoked) is False
     await asyncio.wait_for(
         asyncio.gather(*adapter._pending_text_batch_tasks.values()), timeout=5.0,
     )
@@ -1107,15 +1113,18 @@ async def test_flagless_webhook_post_reaches_gateway_as_bot(adapter, monkeypatch
     bot_user = adapter._client.user
     message = make_message(
         channel=FakeTextChannel(channel_id=321), content=f"<@{bot_user.id}> deploy failed", mentions=[bot_user])
-    message.webhook_id = 555
-
-    await adapter._handle_message(message)
+    adapter._ready_event.set()
+    bot_user.bot = True
+    message.webhook_id = message.author.id = 555
+    adapter.config.extra["bot_allow_from"] = ["555"]
+    blocked = make_message(channel=message.channel, content="<@999> other webhook", mentions=[bot_user])
+    blocked.id = 124
+    blocked.webhook_id = blocked.author.id = 556
+    assert await adapter._dispatch_discord_message(blocked) is False
+    assert await adapter._dispatch_discord_message(message) is True
 
     adapter.handle_message.assert_awaited_once()
     assert adapter.handle_message.await_args.args[0].source.is_bot is True
-
-
-
 
 
 def _forward(text: str, msg_id: int, *, author=None):
@@ -1202,3 +1211,76 @@ async def test_backfill_reads_forwards_embeds_and_the_thread_starter(adapter, mo
     assert result.index("thread starter") < result.index("logs from staging")
     # A forum post's opening message is in the thread itself, so it is not repeated as the starter.
     assert "thread starter" not in await adapter._fetch_channel_context(thread, before=SimpleNamespace(id=500))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True])
+async def test_thread_starter_exception_respects_bot_list(adapter, cached):
+    hook = SimpleNamespace(id=60, name="Monitor", bot=False)
+    alert = make_history_message(author=hook, content="", msg_id=500)
+    alert.webhook_id = hook.id
+    alert.embeds = [SimpleNamespace(title="CI failed")]
+    parent = FakeTextChannel(channel_id=10)
+    parent.fetch_message = AsyncMock(return_value=alert)
+    thread = FakeThread(channel_id=500, parent=parent)
+    if cached:
+        thread.starter_message = alert
+    # Starters can supply context even with allow_bots=none, but cannot bypass an ID restriction.
+    for ids, visible in (([], True), (["58"], False), (["60"], True)):
+        adapter.config.extra["bot_allow_from"] = ids
+        result = await adapter._fetch_channel_context(thread, before=SimpleNamespace(id=999))
+        assert ("CI failed" in result) is visible
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resolved", [True, False])
+async def test_bot_list_filters_both_history_windows_and_reply_media(adapter, monkeypatch, resolved):
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    adapter.config.extra.update(allow_bots="mentions", bot_allow_from=["58"])
+    allowed = SimpleNamespace(id=58, name="Relay", bot=True)
+    blocked = SimpleNamespace(id=59, name="Other", bot=True)
+    hook = SimpleNamespace(id=60, name="Hook", bot=False)
+    target = make_history_message(author=hook, content="blocked reply", msg_id=2,
+                                  attachments=[SimpleNamespace(content_type="image/png")])
+    target.webhook_id = hook.id
+    channel = FakeHistoryChannel([
+        make_history_message(author=allowed, content="older relay", msg_id=1),
+        target,
+        make_history_message(author=adapter._client.user, content="boundary", msg_id=3),
+        make_history_message(author=blocked, content="blocked recent", msg_id=4),
+        make_history_message(author=allowed, content="recent relay", msg_id=5),
+    ])
+    message = make_message(channel=channel, content="<@999> explain")
+    channel.fetch_message = AsyncMock(return_value=target)
+    message.reference = SimpleNamespace(message_id=target.id, resolved=target if resolved else None)
+    adapter._collect_attachment_media = AsyncMock(return_value=([], [], [], None))
+    await adapter._handle_message(message)
+    event = adapter.handle_message.await_args.args[0]
+    assert "older relay" in event.channel_context and "recent relay" in event.channel_context
+    assert "blocked" not in event.channel_context
+    assert event.reply_to_text is None
+    assert event.reply_to_message_id == "2"
+    for call in adapter._collect_attachment_media.await_args_list:
+        assert not call.args[0] and not call.args[1]
+    assert channel.fetch_message.await_count == int(not resolved)
+
+
+@pytest.mark.asyncio
+async def test_replied_forward_uses_sender_list_before_collecting_quoted_files(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    target = _forward("deploy at 5pm", 70, author=SimpleNamespace(id=58, bot=True))
+    image = SimpleNamespace(id=10, filename="p.png", content_type="image/png", size=1, url="https://cdn/p.png")
+    target.message_snapshots[0].attachments = [image]
+    channel = FakeTextChannel()
+    channel.fetch_message = AsyncMock(return_value=target)
+    adapter._collect_attachment_media = AsyncMock(side_effect=lambda files, others: (
+        [f.url for f in files], [f.content_type for f in files], [None] * len(files), None))
+    for ids, visible in ((["59"], False), (["58"], True), ([], True)):
+        adapter.config.extra["bot_allow_from"] = ids
+        message = make_message(channel=channel, content="<@999> explain")
+        message.reference = SimpleNamespace(message_id=target.id, resolved=None)
+        await adapter._handle_message(message)
+        event = adapter.handle_message.await_args.args[0]
+        assert event.reply_to_text == ("[Forwarded] deploy at 5pm" if visible else None)
+        assert event.media_origin == ({image.url: "quoted"} if visible else {})
+        assert event.media_urls == ([image.url] if visible else [])

@@ -1451,9 +1451,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # message in them its own thread (still mention-free). Env: DISCORD_FREE_RESPONSE_AUTO_THREAD.
         "free_response_auto_thread": False,
         "thread_require_mention": False,  # require @mention in threads too (multi-bot threads)
-        # Bot authors must type @thisbot to trigger a reply; Discord reply pings alone do not count.
-        # Set False only for trusted legacy relays. Humans are unaffected.
+        # Bots must type @thisbot (reply pings alone do not count). Disable only for trusted relays.
         "bots_require_inline_mention": True,
+        "bot_allow_from": [],  # optional Discord bot and webhook IDs for admission and history
         # Prepend recent channel scrollback when triggered (recovers messages gated out by
         # require_mention); limit = max messages scanned.
         "history_backfill": True,

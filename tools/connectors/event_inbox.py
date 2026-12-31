@@ -21,6 +21,7 @@ from typing import Any
 
 from gateway.app_events import AppEvent, AppItem, AppMissed, AppNotice, AppTrigger, NotChecked
 from hermes_constants import get_default_hermes_root
+from persistence.housekeeping.profile_identity import profile_namespace
 from sqlite_support import open_db
 from tools.connectors.gateway.wire import SUPPORTED_DATA_USE
 
@@ -35,7 +36,6 @@ _MAX_RETRY_SECONDS = 300.0
 # How long a new connection may take to bring what waited before the first of it is handed over.
 _BACKLOG_SECONDS = 30.0
 _STRICTEST_DATA_USE = tuple(sorted(SUPPORTED_DATA_USE))
-_DEFAULT_PROFILE = "default"
 _MISSED = "hermes.missed"
 
 _SCHEMA = """
@@ -71,6 +71,9 @@ class EventInbox:
         self._db = open_db(path, db_label=path.name, synchronous_full=True, check_same_thread=False,
                            wal_lock_retries=5, initialize=_create)
 
+    def close(self) -> None:
+        self._db.close()
+
     @contextlib.contextmanager
     def _write(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
@@ -96,9 +99,9 @@ class EventInbox:
                        (agent_id, incarnation, saved_through, last_seq, time.time()))
 
     def save(self, agent_id: str, incarnation: str, through: int, items: Iterable[Any],
-             expired: Iterable[Any] = ()) -> int:
+             expired: Iterable[Any] = (), own_profile: str = "default") -> int:
         """Keep one delivery and how far it goes, in one transaction. An item that is here already, waiting or taken,
-        stays as it is. Returns how many were new."""
+        stays as it is. What names no profile goes to *own_profile*. Returns how many were new."""
         now = time.time()
         with self._write() as db:
             before = db.total_changes
@@ -111,13 +114,12 @@ class EventInbox:
                     _note_unknown_kind(kind[:64])
                 item_id = raw.get("id") if isinstance(raw.get("id"), str) else None
                 row_id = item_id or f"{incarnation}:{raw.get('seq', f'{through}.{index}')}"
-                for profile in _profiles_of(db, kind, raw):
+                for profile in _profiles_of(db, kind, raw) or [own_profile]:
                     _insert(db, row_id, profile, agent_id, kind, raw, now)
             gaps = [gap for gap in map(_gap, expired) if gap is not None]
             if gaps:
                 count = sum(last - first + 1 for first, last in gaps)
-                _insert(db, f"{incarnation}:expired:{gaps[0][0]}", _DEFAULT_PROFILE, agent_id, _MISSED,
-                        {"count": count}, now)
+                _insert(db, f"{incarnation}:expired:{gaps[0][0]}", own_profile, agent_id, _MISSED, {"count": count}, now)
             new = db.total_changes - before
             db.execute("UPDATE event_cursor SET saved_through = max(saved_through, ?)"
                        " WHERE agent_id = ? AND incarnation = ?", (through, agent_id, incarnation))
@@ -173,6 +175,20 @@ class EventInbox:
         with self._write() as db:
             db.execute("DELETE FROM event_inbox WHERE agent_id = ? AND taken_at IS NULL", (agent_id,))
 
+    def rename_profile(self, old: str, new: str) -> None:
+        """Its waiting events and its chats go along. A session key starts with the profile's namespace."""
+        old_prefix, new_prefix = profile_namespace(old), profile_namespace(new)
+        with self._write() as db:
+            db.execute("UPDATE OR REPLACE event_inbox SET profile = ? WHERE profile = ?", (new, old))
+            db.execute("UPDATE OR REPLACE event_chat SET profile = ?, session_key = CASE WHEN substr(session_key, 1, ?) = ?"
+                       " THEN ? || substr(session_key, ?) ELSE session_key END WHERE profile = ?",
+                       (new, len(old_prefix), old_prefix, new_prefix, len(old_prefix) + 1, old))
+
+    def delete_profile(self, profile: str) -> None:
+        with self._write() as db:
+            db.execute("DELETE FROM event_inbox WHERE profile = ?", (profile,))
+            db.execute("DELETE FROM event_chat WHERE profile = ?", (profile,))
+
     def chat_id_for(self, profile: str, session_key: str) -> str:
         """The random ID that stands for this chat outside this machine, the same every time."""
         with self._write() as db:
@@ -216,13 +232,14 @@ def _gap(raw: Any) -> tuple[int, int] | None:
 
 def _profiles_of(db: sqlite3.Connection, kind: str, raw: dict[str, Any]) -> list[str]:
     """Whose item it is. An event names its trigger's profile, also one this machine does not have. A notice names only
-    chats, and goes to the profiles of those."""
+    chats, and goes to the profiles of those. Empty: it names none."""
     if kind == "event":
-        return [_text(_object(raw, "trigger"), "profile") or _DEFAULT_PROFILE]
+        profile = _text(_object(raw, "trigger"), "profile")
+        return [profile] if profile else []
     chats = _strings(raw, "chats") if kind == "notice" else ()
     known = [row["profile"] for chat in chats for row in db.execute(
         "SELECT profile FROM event_chat WHERE chat_id = ?", (_storable(chat),))]
-    return list(dict.fromkeys(known)) or [_DEFAULT_PROFILE]
+    return list(dict.fromkeys(known))
 
 
 def _session_key(db: sqlite3.Connection, profile: str, chat: str) -> str | None:

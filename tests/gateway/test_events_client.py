@@ -5,8 +5,10 @@ confirmed, believes ``savedThrough`` only with the incarnation it gave out, and 
 import asyncio
 import contextlib
 import functools
+import itertools
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -21,6 +23,8 @@ from gateway import app_events, events_client
 from gateway.app_events import AppEvent, AppMissed, AppNotice, NotChecked
 from gateway.relay.redial_backoff import RedialBackoff
 from gateway.run import GatewayRunner
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_cli.profile_identity import migrate_profile_identity, purge_profile_identity
 from hermes_constants import get_hermes_home
 from tests.tools.test_gateway_skills import _sign_in
 from tests.waiting import async_wait_until
@@ -371,8 +375,8 @@ async def test_it_connects_only_while_the_service_says_that_there_is_a_trigger(m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("trouble", [(503, {"error": "not_ready"}, {"Retry-After": "1"}), (403, {"error": "forbidden"}, {}),
-                                     (302, {}, {"Location": "/login"}), (200, "a sign-in page", {})],
-                         ids=["not ready", "another 403", "a redirect", "not an answer"])
+                                     (404, "Not Found", {}), (302, {}, {"Location": "/login"}), (200, "a sign-in page", {})],
+                         ids=["not ready", "another 403", "a proxy's 404", "a redirect", "not an answer"])
 async def test_no_clear_answer_is_never_a_no(machine, monkeypatch, trouble):
     service = Service(event(1))
     there_is_one, service.triggers = service.triggers, trouble
@@ -392,25 +396,75 @@ async def test_no_clear_answer_is_never_a_no(machine, monkeypatch, trouble):
 
 
 @pytest.mark.asyncio
-async def test_trouble_here_ends_neither_the_asking_nor_another_profile(machine, monkeypatch):
-    monkeypatch.setattr(events_client, "_AFTER_ERROR_SECONDS", 0.02)
+async def test_a_config_that_cannot_be_read_costs_a_retry_and_no_event_and_no_gateway(machine, monkeypatch):
+    for name in ("_AFTER_ERROR_SECONDS", "_NOT_NOW_SECONDS"):
+        monkeypatch.setattr(events_client, name, 0.02)
     machine.profile("broken")
-    read, ask, trouble = events_client._saved_token, events_client.has_triggers, [OSError("once"), OSError("twice")]
+    unreadable = {"broken"}
+
+    def fails(name, *times):
+        real, calls = getattr(events_client, name), itertools.count(1)
+
+        def call(*args):
+            if next(calls) in times:
+                raise ConfigBackendUnavailable("no config now")  # a SystemExit, which would end the loop
+            return real(*args)
+
+        monkeypatch.setattr(events_client, name, call)
+
+    for name in ("has_triggers", "_apps_off", "_asked_times"):
+        fails(name, 1)
+    fails("_live_token", 1, 4)  # for a question, and for the connection after two questions
+    read = events_client._saved_token
 
     def saved_token():
-        if get_hermes_home().name == "broken":
-            raise OSError("unreadable login")
+        if get_hermes_home().name in unreadable:
+            raise ConfigBackendUnavailable("no config now")
         return read()
 
-    def has_triggers(token):
-        if trouble:
-            raise trouble.pop()
-        return ask(token)
-
     monkeypatch.setattr(events_client, "_saved_token", saved_token)
-    monkeypatch.setattr(events_client, "has_triggers", has_triggers)
-    async with machine.receiving(Service(event(1)), monkeypatch):
+    service = Service(event(1))
+    async with machine.receiving(service, monkeypatch):
         await async_wait_until(machine.taken, what="the event")
+        unreadable.add(machine.home.name)
+        await _several_ticks()
+        assert service.open and len(service.hellos) == 1 and machine.runner._app_triggers_wanted, "that is no sign-out"
+
+
+@pytest.mark.asyncio
+async def test_what_names_no_profile_goes_to_one_that_is_signed_in_as_the_agent(machine, monkeypatch):
+    machine.sign_in(flags=[])
+    work = machine.profile("work")
+    machine.sign_in(work)
+    nameless = event(2)
+    del nameless["trigger"]["profile"]
+    notice = {**MESSAGES["deliver"]["items"][4], "chats": []}
+    service = Service({**notice, "seq": 1}, nameless)
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(lambda: len(machine.taken("work")) == 2, what="the notice and the event")
+        machine.sign_in(machine.profile("other"))
+        machine.sign_in(work, flags=[])
+        await _several_ticks()
+        service.expired = [{"from": 3, "to": 4}]
+        await service.add({**notice, "seq": 5, "id": "ntc_late"})
+        await async_wait_until(lambda: machine.taken("other"), what="the notice and what was missed, after work signed out")
+        assert len(service.hellos) == 1
+    assert {type(item) for item in machine.taken("other")} == {AppNotice, AppMissed} and not machine.taken("default")
+
+
+def test_waiting_events_and_chats_go_along_when_a_profile_is_renamed_and_go_when_it_is_deleted(machine, monkeypatch):
+    monkeypatch.setattr("hermes_cli.profiles._live_default_multiplexer", lambda: False)
+    chat = machine.inbox.chat_id_for("work", "agent:work:telegram:dm:42")
+    machine.inbox.save("agent_1", INCARNATION, 2, [event(1, profile="work", chat=chat), event(2)])
+    office = machine.profile("office")
+    assert migrate_profile_identity("work", "office")
+    [moved] = machine.inbox.waiting("office")
+    assert (moved.trigger.profile, moved.session_key) == ("office", "agent:office:telegram:dm:42")
+    assert machine.inbox.chat_id_for("office", "agent:office:telegram:dm:42") == chat and not machine.inbox.waiting("work")
+    shutil.rmtree(office)
+    assert purge_profile_identity("office")
+    assert not machine.inbox.waiting("office") and [item.id for item in machine.inbox.waiting("default")] == ["dlv_2"]
+    assert machine.inbox.chat_id_for("office", "agent:office:telegram:dm:42") != chat
 
 
 @pytest.mark.asyncio

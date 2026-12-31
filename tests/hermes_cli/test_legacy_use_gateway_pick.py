@@ -115,3 +115,87 @@ class TestDashboardSave:
         _write(home, {"tts": {"use_gateway": True, **stored}})
         _save(dashboard, {"tts": {"use_gateway": True, "provider": shown}})
         assert _read(home)["tts"]["use_gateway"] is True
+
+
+def _shown(dashboard):
+    r = dashboard.get("/api/config")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+class TestSettingsShowsWhatRuns:
+    @pytest.mark.parametrize("section, key, vendor", PICKS)
+    def test_picking_the_engine_the_file_already_names_runs_it(self, home, dashboard, section, key, vendor):
+        # The reported file: the flag beside the engine the user wants.
+        _write(home, {section: {"use_gateway": True, key: vendor}})
+        assert _shown(dashboard)[section][key] == "nous"
+        _save(dashboard, {section: {key: vendor}})
+        assert read_selection(section) == vendor
+        assert _shown(dashboard)[section][key] == vendor
+
+    @pytest.mark.parametrize("section, key, vendor", PICKS)
+    @pytest.mark.parametrize("named", [True, False])
+    def test_saving_the_whole_form_back_changes_nothing(self, home, dashboard, section, key, vendor, named):
+        stored = {"use_gateway": True, **({key: vendor} if named else {})}
+        _write(home, {section: stored})
+        _save(dashboard, _shown(dashboard))
+        after = _read(home)[section]
+        assert {k: after.get(k) for k in ("use_gateway", key)} == {"use_gateway": True, key: stored.get(key)}
+        assert read_selection(section) == "nous"
+
+    def test_the_tools_picker_marks_only_the_managed_row(self, home):
+        from hermes_cli.tools_config_providers import _is_provider_active
+
+        config = {"tts": {"use_gateway": True, "provider": "edge"}}
+        assert not _is_provider_active({"name": "Microsoft Edge TTS", "tts_provider": "edge"}, config)
+
+
+def _pick_in_setup(dashboard, monkeypatch, engine):
+    from types import SimpleNamespace
+    from hermes_cli import nous_subscription, setup_tts
+    from hermes_cli.config import load_config
+
+    label = {"edge": "Edge TTS", "nous": "Nous Subscription"}[engine]
+    monkeypatch.setattr(setup_tts.tool_backend_helpers, "managed_nous_tools_enabled", lambda **_: True)
+    monkeypatch.setattr(nous_subscription, "get_nous_subscription_features",
+                        lambda *_a, **_k: SimpleNamespace(nous_auth_present=True))
+    monkeypatch.setattr(setup_tts._setup, "prompt_choice", lambda question, choices, default=0, **_: next(
+        i for i, c in enumerate(choices) if c.startswith(label)) if "provider" in question else default)
+    setup_tts._setup_tts_provider(load_config())
+
+
+def _pick_in_settings(dashboard, monkeypatch, engine):
+    _save(dashboard, {"tts": {"provider": engine}})
+
+
+def _pick_in_tools(dashboard, monkeypatch, engine):
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.tools_config import TOOL_CATEGORIES
+    from hermes_cli.tools_config_providers import _write_provider_config
+
+    rows = TOOL_CATEGORIES["tts"]["providers"]
+    row = next(r for r in rows if (r.get("managed_nous_feature") if engine == "nous" else r["tts_provider"] == engine))
+    config = load_config()
+    _write_provider_config(row, config, managed_feature=row.get("managed_nous_feature"))
+    save_config(config)
+
+
+def _pick_with_config_set(dashboard, monkeypatch, engine):
+    set_config_value("tts.provider", engine)
+
+
+@pytest.mark.parametrize("pick", [_pick_in_setup, _pick_in_settings, _pick_in_tools, _pick_with_config_set])
+@pytest.mark.parametrize("stored", [
+    {"use_gateway": True, "provider": "openai"}, {"use_gateway": True, "provider": "edge"}, {"provider": "openai"}])
+def test_edge_then_managed_again_ends_in_the_managed_route(home, dashboard, monkeypatch, pick, stored):
+    from types import SimpleNamespace
+    from speech.synthesis import openai_compatible
+
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "a-direct-key-must-not-win")
+    monkeypatch.setattr(openai_compatible, "resolve_managed_tool_gateway",
+                        lambda _: SimpleNamespace(nous_user_token="token", gateway_origin="https://gateway.test"))
+    _write(home, {"tts": stored})
+    pick(dashboard, monkeypatch, "edge")
+    assert (_get_provider(_read(home)["tts"]), read_selection("tts")) == ("edge", "edge")
+    pick(dashboard, monkeypatch, "nous")
+    assert openai_compatible._resolve_openai_audio_client_config() == ("token", "https://gateway.test/v1", True)

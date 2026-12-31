@@ -98,7 +98,8 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
             refresh_installed_secret_scope(get_hermes_home())
             # Opt in to saved values so clients can distinguish user choices from defaults.
             config = load_config() if include_defaults else read_raw_config()
-        return _normalize_config_for_web(config)
+        from tools.tool_backend_helpers import show_running_selection
+        return _normalize_config_for_web(show_running_selection(config))
 
     config = await config_scoped_to_thread(profile, _read)
     # Strip internal keys that the frontend shouldn't see or send back
@@ -175,23 +176,34 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
             drop_carried_route_state(old_aux.get(task), block, merged)
 
 
-def _drop_gateway_flag_under_new_pick(existing: dict, merged: dict) -> None:
-    """The form re-sends a legacy ``<section>.use_gateway: true`` with every save, and a true flag
-    overrides the section's provider pick (#171208), so a save that changes the pick drops it, as
-    the ``hermes tools`` picker does. Changed from what the form showed (the stored value, else the
-    default): a save that leaves the pick alone keeps the route the section had."""
-    from tools.tool_backend_helpers import drop_overriding_gateway_flag, selection_name_keys
+def _drop_gateway_flag_under_new_pick(existing: dict, incoming: dict, merged: dict) -> None:
+    """A stored ``<section>.use_gateway: true`` overrides the section's provider pick (#171208). The form
+    shows such a section as ``nous`` (``show_running_selection``): any other provider it sends is a pick
+    and drops the flag, ``nous`` sent back is no change and keeps what is stored. A page opened before
+    that sends the flag along with the stored name, else the default: only a different name is a pick."""
+    from tools.tool_backend_helpers import (
+        NOUS_MANAGED_PROVIDER, drop_overriding_gateway_flag, selection_name_keys)
+    from utils import is_truthy_value
 
     def _name(value) -> str:
         return str(value or "").strip().lower()
 
-    for section, block in merged.items():
+    for section, sent in incoming.items():
         stored, default = existing.get(section), DEFAULT_CONFIG.get(section)
         stored, default = (v if isinstance(v, dict) else {} for v in (stored, default))
-        if isinstance(block, dict) and any(
-                _name(block.get(key)) and _name(block.get(key)) != _name(stored.get(key, default.get(key)))
-                for key in selection_name_keys(section)):
-            drop_overriding_gateway_flag(block)
+        if not isinstance(sent, dict) or not is_truthy_value(stored.get("use_gateway")):
+            continue
+        for key in selection_name_keys(section):
+            name = _name(sent.get(key))
+            if sent.get("use_gateway"):
+                picked = name and name != _name(stored.get(key, default.get(key)))
+            else:
+                picked = name and name != NOUS_MANAGED_PROVIDER
+            if picked:
+                drop_overriding_gateway_flag(merged[section])
+            elif name == NOUS_MANAGED_PROVIDER:
+                merged[section].pop(key)
+                merged[section].update({key: stored[key]} if key in stored else {})
 
 
 def _without_paths(config: dict, paths: list[list[str]]) -> dict:
@@ -250,7 +262,7 @@ async def update_config(
                 # One layout on both sides: the form's model block has ``api_base``/root ``base_url`` moved already.
                 merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
                 _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
-                _drop_gateway_flag_under_new_pick(existing, merged)
+                _drop_gateway_flag_under_new_pick(existing, incoming, merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a

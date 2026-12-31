@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
+from hermes_cli.config_backend import supports_file_tooling
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -268,14 +269,33 @@ def selection_name_keys(section: str) -> tuple[str, ...]:
 
 
 def drop_overriding_gateway_flag(section_config: object) -> bool:
-    """Remove a true legacy ``use_gateway`` from a section a provider was just picked in, as the
-    ``hermes tools`` picker does: read_selection() and ``tts_tool._get_provider`` read a true flag as
-    the managed Nous pick whatever the name key says, so a pick saved next to it never ran
-    (#171208). True when one was removed."""
-    if isinstance(section_config, dict) and is_truthy_value(section_config.get("use_gateway")):
+    """Clear the legacy ``use_gateway`` of a section a provider was just picked in: read_selection() and
+    ``tts_tool._get_provider`` read a true flag as the managed Nous pick whatever the name key says, so
+    a pick saved next to it never ran (#171208). True when a true flag was cleared.
+
+    A plain config file loses the key. Remote Config merges upper levels under the profile, so a removed
+    key would show an inherited true one again: there the profile stores an explicit false, which a later
+    pick keeps."""
+    if not isinstance(section_config, dict) or "use_gateway" not in section_config:
+        return False
+    overriding = is_truthy_value(section_config["use_gateway"])
+    if supports_file_tooling():
         del section_config["use_gateway"]
-        return True
-    return False
+    else:
+        section_config["use_gateway"] = False
+    return overriding
+
+
+def show_running_selection(config: dict[str, Any]) -> dict[str, Any]:
+    """*config* as a settings form shows it: a section whose true ``use_gateway`` decides reads as the
+    managed ``nous`` pick that runs, without the flag, so any other engine chosen there is a change."""
+    shown = dict(config)
+    for section, name_keys in _SELECTION_NAME_KEYS.items():
+        block = config.get(section)
+        if isinstance(block, dict) and is_truthy_value(block.get("use_gateway")):
+            shown[section] = {**{k: v for k, v in block.items() if k != "use_gateway"},
+                              name_keys[0]: NOUS_MANAGED_PROVIDER}
+    return shown
 
 
 def drop_gateway_flag_for_set(config: dict, parts: list[str]) -> list[str]:

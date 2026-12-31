@@ -664,7 +664,9 @@ def _format_kanban_event_text(sub: dict, task, ev, board_slug: str) -> Optional[
     title = (getattr(task, "title", None) or task_id)[:120]
     who = getattr(task, "assignee", None) or ""
     prefix = f"{glyph} " + (f"[{board_slug}] " if board_slug else "") + (f"@{who} " if who else "")
-    return f"{prefix}Kanban {task_id}{fmt(task, getattr(ev, 'payload', None) or {}, title)}"
+    from agent.steer_marker import neutralize_steer_marker
+    # The notice starts a turn as a user row and quotes the worker, so a quoted steer marker must not read as genuine.
+    return neutralize_steer_marker(f"{prefix}Kanban {task_id}{fmt(task, getattr(ev, 'payload', None) or {}, title)}")
 
 
 def _kb_board_key(_kb, board_meta) -> tuple[str, str]:

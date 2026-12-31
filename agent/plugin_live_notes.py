@@ -14,6 +14,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from agent.steer_marker import neutralize_steer_marker
 from session_rules.turns import flatten_message_text
 
 _QUEUED = "_plugin_live_notes"
@@ -36,14 +37,15 @@ def queue_plugin_notice(agent: Any, plugin_key: str, note: str) -> None:
 
 
 def pop_plugin_notices(agent: Any) -> str:
-    """Every queued notice, oldest plugin first, and clear the queue."""
+    """Every queued notice, oldest plugin first, and clear the queue. Late LSP verdicts queued here quote source
+    text, so a notice is held to the tool-result rule for the steer marker."""
     with _LOCK:
         notes = _queued(agent)
         if notes:
             setattr(agent, _QUEUED, {})
     from agent.redact_secret_sources import redact_secret_source_values
 
-    return redact_secret_source_values("\n\n".join(notes.values()))
+    return neutralize_steer_marker(redact_secret_source_values("\n\n".join(notes.values())))
 
 
 def attach_to_tool_message(agent: Any, message: dict) -> str:

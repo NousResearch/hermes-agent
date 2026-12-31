@@ -17,6 +17,7 @@ import weakref
 from typing import Any, Callable, Optional
 
 from agent.i18n import t
+from agent.steer_marker import neutralize_steer_marker
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
 from gateway.wake import session_owned_by_profile
@@ -679,7 +680,7 @@ class _KanbanNotification:
             synth += "\n" + t("gateway.kanban.wake.handoff", summary=self.wake_handoff)
         if self.wake_review_detail:
             synth += "\n" + t("gateway.kanban.wake.review_detail", reason=self.wake_review_detail)
-        self.synth = synth + "\n\n" + t("gateway.kanban.wake.guidance")
+        self.synth = neutralize_steer_marker(synth + "\n\n" + t("gateway.kanban.wake.guidance"))
 
     def _log_woke(self) -> None:
         logger.info("kanban notifier: woke agent for %s on %s/%s profile=%s events=%s",

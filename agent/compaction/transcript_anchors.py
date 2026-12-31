@@ -12,6 +12,7 @@ call sites; this module must never import the facade at module level (import cyc
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
@@ -21,6 +22,8 @@ from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
 from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
+    _STEER_MARKER_LEAD,
+    STEER_MARKER_CLOSE,
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
     is_compaction_summary_message,
@@ -61,42 +64,35 @@ def _is_real_user_message(message: Any) -> bool:
     return _row_is_real_user_message(message)
 
 
-_STEER_FALLBACK_OPEN = "[OUT-OF-BAND USER MESSAGE"
-_STEER_FALLBACK_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# A delivered marker opens on a line of its own, in whatever wording its version used; a mention inside a line does not.
+_STEER_OPENING_LINE_RE = re.compile(r"^" + re.escape(_STEER_MARKER_LEAD) + r".*\]$", re.MULTILINE)
+# The budget notices the agent loop adds to the newest tool row, each one line; it once added them after a steer.
+_BUDGET_NOTICES_RE = re.compile(
+    r"(?:\n{1,2}\[SYSTEM NOTICE — (?:run time budget nearly exhausted|iteration budget checkpoint)\] [^\n]*)*")
 
 
-def _steer_markers() -> tuple[str, str]:
-    """``(open, close)`` steer markers from prompt_builder, or the stable fallback literals."""
-    try:
-        from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
-        return STEER_MARKER_OPEN, STEER_MARKER_CLOSE
-    except Exception:
-        return _STEER_FALLBACK_OPEN, _STEER_FALLBACK_CLOSE
-
-
-def _message_contains_busy_steer(message: Any) -> bool:
-    """Return whether *message* carries a busy-steer marker.
-    Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); in
-    transcripts persisted before that they ride inside ``role=tool`` results, so those still count."""
-    text = _message_text(message)
-    if not text:
-        return False
-    open_marker, close_marker = _steer_markers()
-    return open_marker in text and close_marker in text
-
-
-def _extract_steer_text_from_message(message: Any) -> Optional[str]:
-    """Extract the inner user text from a steer marker, or None."""
-    from session_rules.turns import steer_marker_text
-    return steer_marker_text(_message_text(message))
+def _tool_row_steer_text(message: Any) -> Optional[str]:
+    """The user's words in a busy steer delivered inside a ``role=tool`` row, else None.
+    Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); transcripts
+    persisted before that hold them at the very end of a tool result, so only a marker block that closes the row,
+    budget notices aside, counts. Anywhere else it is text the tool returned, e.g. another session's steer quoted
+    by ``session_search`` (#161043). New results cannot hold the marker at all (``agent.steer_marker``)."""
+    if not isinstance(message, dict) or message.get("role") != "tool":
+        return None
+    text = _message_text(message).rstrip()
+    end = text.rfind(STEER_MARKER_CLOSE)
+    if end == -1 or not _BUDGET_NOTICES_RE.fullmatch(text, end + len(STEER_MARKER_CLOSE)):
+        return None
+    # Skip earlier complete quotes, whose closing marker starts a line, but keep marker mentions inside the final steer.
+    previous = text.rfind("\n" + STEER_MARKER_CLOSE, 0, end)
+    opening = _STEER_OPENING_LINE_RE.search(text, previous + 1, end)
+    return text[opening.end():end].strip() or None if opening else None
 
 
 def _compressed_has_busy_steer(messages: list) -> bool:
-    """Whether *messages* already carries a steer marker in a ``role=tool`` row.
+    """Whether *messages* already carries a delivered steer in a ``role=tool`` row.
     Only tool rows count, so a summary merely quoting the marker text is not mistaken for live intent."""
-    return any(
-        isinstance(msg, dict) and msg.get("role") == "tool" and _message_contains_busy_steer(msg) for msg in messages
-    )
+    return any(_tool_row_steer_text(msg) for msg in messages)
 
 
 def _replace_message_content(message: dict, content: Any) -> None:
@@ -233,9 +229,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
             return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
         if behind and request_behind_summary(message):
             return "already_present"  # the newest intent is an older summary's request; the new one carries it on
-        if not isinstance(message, dict) or message.get("role") != "tool":
-            continue
-        steer_text = _extract_steer_text_from_message(message)
+        steer_text = _tool_row_steer_text(message)
         if steer_text:
             if carried(steer_text):
                 return "already_present"

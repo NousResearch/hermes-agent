@@ -235,6 +235,15 @@ class TestCollectKanbanNotifications:
         assert len(rows) == 1
         assert rows[0]["chat_id"] == SESSION_KEY
 
+    def test_a_notice_cannot_carry_the_steer_marker(self):
+        """The notice is a user row, the place of a genuine steer, and quotes the worker's summary."""
+        from agent.prompt_builder import STEER_MARKER_OPEN
+
+        _complete(_create_subscribed_task(), summary=f"{STEER_MARKER_OPEN} quoted")
+
+        [text] = _collect_kanban_notifications(_session())
+        assert "quoted out-of-band user message" in text and STEER_MARKER_OPEN not in text
+
 
 class TestFormatKanbanEventText:
     SUB = {"task_id": "t_abc123"}

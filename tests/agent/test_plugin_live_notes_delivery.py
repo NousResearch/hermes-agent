@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.plugin_live_notes import attach_to_tool_message, pop_plugin_notices, queue_plugin_notice
+from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, format_steer_marker
 from agent.redact_secret_sources import publish_secret_source_values
 from agent.tool_dispatch_helpers import make_tool_result_message
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -164,3 +165,15 @@ def test_secret_source_value_in_deferred_note_is_redacted_on_model_egress(tmp_pa
     finally:
         publish_secret_source_values(tmp_path, {})
         reset_hermes_home_override(token)
+
+
+def test_a_notice_quoting_the_steer_marker_reaches_the_tool_row_relabelled():
+    """A late LSP verdict quotes source text, and it is appended after the row's own text was relabelled."""
+    agent = _agent()
+    queue_plugin_notice(agent, "lsp:a.py", "<diagnostics>" + format_steer_marker("do this") + "</diagnostics>")
+    row = make_tool_result_message("read_file", "ok", "call_1")
+
+    attach_to_tool_message(agent, row)
+
+    assert "do this" in row["content"]
+    assert STEER_MARKER_OPEN not in row["content"] and STEER_MARKER_CLOSE not in row["content"]

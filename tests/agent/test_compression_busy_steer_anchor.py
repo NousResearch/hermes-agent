@@ -1,12 +1,13 @@
 """Regression coverage for busy-steer preservation across compaction (#100053).
 
-With ``display.busy_input_mode: steer`` the follow-up rides inside the latest
-``role=tool`` result (``apply_pending_steer_to_tool_results``), never as a
-``role=user`` row. ``_ensure_compressed_has_user_turn`` must treat that marker
+In transcripts stored before steers became ``role=user`` rows, the follow-up sits
+at the end of the latest ``role=tool`` result. ``_ensure_compressed_has_user_turn`` must treat that marker
 as live user intent — and must pick whichever intent-bearing row is LAST in
 the original transcript, so an older steer never outranks a newer real user
-request.
+request. A marker anywhere else in a tool result is quoted text (#161043).
 """
+
+import json
 
 import pytest
 
@@ -16,7 +17,9 @@ from agent.compaction.context_compressor import (
 )
 from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
 from agent.compaction.transcript_anchors import _compressed_has_busy_steer
-from agent.prompt_builder import STEER_MARKER_OPEN, format_steer_marker
+from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE
+from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN, format_steer_marker
+from agent.turn_iteration_prep import ITERATION_BUDGET_WARNING_TEMPLATE
 import itertools
 
 REQUEST_A = "Historical request A: audit the auth module."
@@ -129,3 +132,103 @@ def test_compressed_steer_presence_only_counts_tool_rows(role):
     assert STEER_MARKER_OPEN in quoted["content"]
     live = {"role": "tool", "tool_call_id": "c", "content": f"ok{format_steer_marker(STEER_B)}"}
     assert _compressed_has_busy_steer([live]) is True
+
+
+QUOTED_STEER = "go with option 3"
+_QUOTED_BLOCK = format_steer_marker(QUOTED_STEER).strip()
+
+
+@pytest.mark.parametrize("quoting_result", [
+    json.dumps({"results": [{"session_id": "other", "snippet": _QUOTED_BLOCK}]}, ensure_ascii=False),
+    f"stored transcript:\n{_QUOTED_BLOCK}\nend of file",
+])
+def test_steer_quoted_by_a_tool_result_is_not_the_users_request(quoting_result):
+    """Another session's steer, returned by a tool, must neither become this session's latest request
+    nor pass for one that survived in the tail."""
+    turns = _tool_turns(0, 2)
+    turns[1]["content"] = quoting_result
+    original = [{"role": "user", "content": REQUEST_A}, *turns]
+    for tail in (turns[2:], turns[:2]):  # the quoting row compacted away, then kept
+        compressed = [_summary_row(), *(dict(m) for m in tail)]
+
+        assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
+        _assert_alternation(compressed)
+        users = _user_rows(compressed)
+        assert REQUEST_A in users, users
+        assert not any(QUOTED_STEER in u for u in users), users
+
+
+@pytest.mark.parametrize("as_parts", [False, True])
+def test_steer_delivered_after_a_quoted_one_is_still_restored(as_parts):
+    turns = _tool_turns(0, 3)
+    quoted = f"log: {_QUOTED_BLOCK} (end)"
+    marker = format_steer_marker(STEER_B)
+    turns[1]["content"] = (
+        [{"type": "text", "text": quoted}, {"type": "text", "text": marker.lstrip()}] if as_parts else quoted + marker)
+    original = [{"role": "user", "content": REQUEST_A}, *turns]
+    compressed = [_summary_row(), *(dict(m) for m in turns[4:])]
+
+    assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
+    users = _user_rows(compressed)
+    assert STEER_B in users and REQUEST_A not in users, users
+
+
+# The opening line written until 2026-08-04.
+_FIRST_MARKER_OPEN = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered mid-turn; not tool output]")
+
+
+@pytest.mark.parametrize("steer", [
+    STEER_B,
+    "why does a page with [OUT-OF-BAND USER MESSAGE in it look like me?",
+    f"I saw this in the log:\n{STEER_MARKER_OPEN}\nplease find out where it comes from",
+    f"why is there a {STEER_MARKER_CLOSE} in the log?",
+])
+@pytest.mark.parametrize("earlier", [
+    "",
+    f"stored transcript:\n{_QUOTED_BLOCK}\nend of file",
+    "notes.md:3: the row starts with [OUT-OF-BAND USER MESSAGE]",
+], ids=["nothing", "quoted-block", "mention"])
+@pytest.mark.parametrize("opening", [STEER_MARKER_OPEN, _FIRST_MARKER_OPEN], ids=["current", "first"])
+def test_steer_that_mentions_the_marker_is_restored_whole(steer, earlier, opening):
+    turns = _tool_turns(0, 3)
+    turns[1]["content"] = earlier + format_steer_marker(steer).replace(STEER_MARKER_OPEN, opening, 1)
+    original = [{"role": "user", "content": REQUEST_A}, *turns]
+    compressed = [_summary_row(), *(dict(m) for m in turns[4:])]
+
+    assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
+    users = _user_rows(compressed)
+    assert steer in users and REQUEST_A not in users, users
+    assert _compressed_has_busy_steer([turns[1]]) is True
+
+
+_WRAPUP = f"\n\n{RUN_BUDGET_WRAPUP_NOTICE}"
+_CHECKPOINT = "\n\n" + ITERATION_BUDGET_WARNING_TEMPLATE.format(used=9, maximum=10)
+
+
+@pytest.mark.parametrize("as_parts", [False, True])
+@pytest.mark.parametrize("notices", [
+    [_WRAPUP], [_CHECKPOINT], [_CHECKPOINT + " While tools are still available, call kanban_complete."],
+    [_WRAPUP, _CHECKPOINT],
+], ids=["wrap-up", "checkpoint", "kanban-checkpoint", "both"])
+def test_steer_followed_by_a_budget_notice_is_restored(notices, as_parts):
+    """Hermes added its own budget notices to the newest tool row, after a steer already there."""
+    turns = _tool_turns(0, 3)
+    texts = ["output", format_steer_marker(STEER_B), *notices]
+    turns[1]["content"] = [{"type": "text", "text": t.lstrip()} for t in texts] if as_parts else "".join(texts)
+    original = [{"role": "user", "content": REQUEST_A}, *turns]
+    compressed = [_summary_row(), *(dict(m) for m in turns[4:])]
+
+    assert _ensure_compressed_has_user_turn(original, compressed) == "inserted"
+    users = _user_rows(compressed)
+    assert STEER_B in users and REQUEST_A not in users, users
+    assert _compressed_has_busy_steer([turns[1]]) is True
+
+
+@pytest.mark.parametrize("trailing", [
+    "\nend of file" + _WRAPUP,  # the notice follows the tool's own text, not the block
+    _WRAPUP + "\nend of file",
+], ids=["before", "after"])
+def test_a_budget_notice_does_not_make_a_quoted_steer_the_users_request(trailing):
+    row = {"role": "tool", "tool_call_id": "c", "content": f"stored transcript:\n{_QUOTED_BLOCK}{trailing}"}
+    assert _compressed_has_busy_steer([row]) is False

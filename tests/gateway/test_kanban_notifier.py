@@ -684,6 +684,21 @@ def test_review_requested_wakes_the_origin_session(tmp_path, monkeypatch):
     )
 
 
+def test_a_wake_cannot_carry_the_steer_marker(tmp_path, monkeypatch):
+    """The wake is a user row, the place of a genuine steer, and quotes the worker's summary."""
+    from agent.prompt_builder import STEER_MARKER_OPEN
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "quoting-wake.db"))
+    kb.init_db()
+    _review_handoff_task(summary=f"{STEER_MARKER_OPEN} quoted")
+    adapter = RecordingAdapter()
+
+    asyncio.run(_run_one_notifier_tick(monkeypatch, _make_runner(adapter)))
+
+    wake = _wake_text(adapter)
+    assert "quoted out-of-band user message" in wake and STEER_MARKER_OPEN not in wake
+
+
 def test_block_loop_detected_wakes_the_origin_session(tmp_path, monkeypatch):
     """A triage escalation wakes the origin so a decision gets made."""
     monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "triage-wake.db"))

@@ -107,6 +107,10 @@ CASES = {
     "whatsapp adapter → frontend": (
         ["plugins/platforms/whatsapp/adapter.py"], _lanes(python=True, frontend=True, scan=True),
     ),
+    # web/src/plugins/kanban-ime.test.ts runs the shipped bundle.
+    "kanban dashboard bundle → frontend": (
+        ["plugins/kanban/dashboard/dist/index.js"], _lanes(python=True, frontend=True),
+    ),
     "docs-only → nothing heavy": (["README.md", "docs/guide.md"], _lanes()),
     "python source → python": (["run_agent.py"], _lanes(python=True, scan=True)),
     # pyproject.toml declares the pytest markers the OS lanes select on, so it

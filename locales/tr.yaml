@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "Temizlenecek alt hedef yok."
     added: "✓ {index}. alt hedef eklendi: {text}"
   loop:
+    paused_chat_too_long: "⏸ Döngü duraklatıldı — bu sohbet, modeli için çok uzun. Daha büyük bağlam penceresi olan bir modele geçin veya /compress komutunu deneyin; ardından devam etmek için /loop resume, bitirmek için /loop stop kullanın."
     unavailable: "Döngüler kullanılamıyor."
     no_session: "Döngüler kullanılamıyor (aktif oturum yok)."
     goal_defers_note: "\nNot: bu oturumu aktif bir /goal yönlendiriyor — döngü uyandırmaları hedef bitene, duraklatılana veya park edilene kadar ertelenir."

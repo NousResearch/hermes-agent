@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "クリアするサブ目標がありません。"
     added: "✓ サブ目標 {index} を追加しました: {text}"
   loop:
+    paused_chat_too_long: "⏸ ループを一時停止しました — このチャットは現在のモデルには長すぎます。コンテキストウィンドウの大きいモデルに切り替えるか /compress を試してから、/loop resume で再開、/loop stop で終了してください。"
     unavailable: "ループは利用できません。"
     no_session: "ループは利用できません (アクティブなセッションなし)。"
     goal_defers_note: "\n注: アクティブな /goal がこのセッションを駆動しています — ループの起動は目標が完了、一時停止、または待機状態になるまで延期されます。"

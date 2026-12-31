@@ -1235,6 +1235,7 @@ gateway:
     none_to_clear: "Aucun sous-objectif à effacer."
     added: "✓ Sous-objectif {index} ajouté : {text}"
   loop:
+    paused_chat_too_long: "⏸ Boucle en pause — cette conversation est trop longue pour son modèle. Passez à un modèle avec une fenêtre de contexte plus grande ou essayez /compress, puis utilisez /loop resume pour continuer ou /loop stop pour l'arrêter."
     unavailable: "Boucles indisponibles."
     no_session: "Boucles indisponibles (aucune session active)."
     goal_defers_note: |2-

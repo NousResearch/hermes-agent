@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "No hay subobjetivos que eliminar."
     added: "✓ Subobjetivo {index} añadido: {text}"
   loop:
+    paused_chat_too_long: "⏸ Bucle en pausa — este chat es demasiado largo para su modelo. Cambia a un modelo con una ventana de contexto mayor o prueba /compress; después usa /loop resume para continuar o /loop stop para terminarlo."
     unavailable: "Bucles no disponibles."
     no_session: "Bucles no disponibles (sin sesión activa)."
     goal_defers_note: "\nNota: un /goal activo está dirigiendo esta sesión — los despertares del bucle se aplazan hasta que el objetivo termine, se pause o quede aparcado."

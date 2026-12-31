@@ -25,6 +25,15 @@ async def resolve_heartbeat_owner(runner, event, entry):
         tip = await runner._run_in_executor_with_context(compression_tip)
         if tip != resolved:
             return False
+
+    def paused():  # since it was queued: by its user, or because the chat no longer fits its model
+        from hermes_cli.heartbeat import load_heartbeat
+        state = load_heartbeat(resolved)
+        return state is not None and state.status == "paused"
+
+    from gateway.run_loop_acceptance import loop_tick_id
+    if loop_tick_id(event) is None and await runner._run_in_executor_with_context(paused):  # a quiet /loop run has its own claim
+        return False
     # Keep a value, not the mutable routing entry: preparation and hooks can yield
     # to /new or /stop before the agent runner starts.
     event._heartbeat_resolved_session_id = resolved

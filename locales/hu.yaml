@@ -1069,6 +1069,7 @@ gateway:
     none_to_clear: "Nincs törölhető részcél."
     added: "✓ {index}. részcél hozzáadva: {text}"
   loop:
+    paused_chat_too_long: "⏸ A ciklus szünetel — ez a csevegés túl hosszú a modelljének. Váltson nagyobb kontextusablakú modellre, vagy próbálja a /compress parancsot, majd a folytatáshoz használja a /loop resume, a befejezéshez a /loop stop parancsot."
     unavailable: "A ciklusok nem érhetők el."
     no_session: "A ciklusok nem érhetők el (nincs aktív munkamenet)."
     goal_defers_note: "\nMegjegyzés: ezt a munkamenetet egy aktív /goal vezérli — a ciklusébresztések várnak, amíg a cél be nem fejeződik, szünetel vagy parkolópályára kerül."

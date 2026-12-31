@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "Keine Teilziele zum Löschen vorhanden."
     added: "✓ Teilziel {index} hinzugefügt: {text}"
   loop:
+    paused_chat_too_long: "⏸ Loop pausiert — dieser Chat ist zu lang für sein Modell. Wechseln Sie zu einem Modell mit größerem Kontextfenster oder versuchen Sie /compress. Verwenden Sie dann /loop resume zum Fortsetzen oder /loop stop zum Beenden."
     unavailable: "Loops nicht verfügbar."
     no_session: "Loops nicht verfügbar (keine aktive Sitzung)."
     goal_defers_note: "\nHinweis: Ein aktives /goal steuert diese Sitzung — Loop-Weckrufe werden zurückgestellt, bis das Ziel abgeschlossen, pausiert oder geparkt ist."

@@ -1055,6 +1055,7 @@ gateway:
     none_to_clear: "Nenhum subobjetivo para limpar."
     added: "✓ Subobjetivo {index} adicionado: {text}"
   loop:
+    paused_chat_too_long: "⏸ Loop pausado — este chat é longo demais para o seu modelo. Mude para um modelo com uma janela de contexto maior ou tente /compress; depois use /loop resume para continuar ou /loop stop para encerrá-lo."
     unavailable: "Loops indisponíveis."
     no_session: "Loops indisponíveis (sem sessão ativa)."
     goal_defers_note: "\nObservação: um /goal ativo está conduzindo esta sessão — os despertares do loop ficam adiados até o objetivo terminar, pausar ou ser estacionado."

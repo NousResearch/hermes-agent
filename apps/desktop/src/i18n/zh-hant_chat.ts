@@ -107,6 +107,8 @@ export const zhHantChat = {
     readAloudFinalOnly: '只朗讀最終回覆',
     readAloudEveryMessage: '朗讀每則訊息',
     readAloudVolume: '朗讀音量',
+    readAloudUnheard: '開啟聊天時朗讀未聽過的回覆',
+    readAloudUnheardDescription: '開啟朗讀回覆後，開啟聊天時也會朗讀尚未聽過的回覆。關閉：僅朗讀聊天開啟期間收到的回覆。',
     pauseAudio: '暫停',
     resumeAudio: '繼續',
     readingPaused: '已暫停',

@@ -5,7 +5,7 @@ import type { SpokenReplyMessage } from '@/lib/spoken-reply'
 
 import { createSpeechLedger } from '../../../../../electron/speech-ledger'
 
-import { catchUpTurns } from './use-auto-speak-replies'
+import { catchUpTurns, startedTurn } from './use-auto-speak-replies'
 
 const heardSet = (heard: string[]) => async (turn: string) => heard.includes(turn)
 
@@ -20,6 +20,14 @@ describe('catchUpTurns', () => {
 
   it('returns nothing when no turn within the lookback was heard (an old chat never read)', async () => {
     expect(await catchUpTurns(['t1', 't2', 't3'], heardSet(['t1']), 2)).toEqual([])
+  })
+})
+
+describe('startedTurn', () => {
+  it('returns the newest turn only when reading it had started', async () => {
+    expect(await startedTurn(['t1', 't2'], heardSet(['t2']))).toEqual(['t2'])
+    expect(await startedTurn(['t1', 't2'], heardSet(['t1']))).toEqual([])
+    expect(await startedTurn([], heardSet([]))).toEqual([])
   })
 })
 

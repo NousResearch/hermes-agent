@@ -23,6 +23,9 @@ Reads each reply aloud once: across re-renders, transcript rewrites, windows and
   It releases the claim when it stops showing the chat, and the main process releases it when the page
   reloads, crashes or closes. The claim also expires, as a backstop; the cursor does not. A pane that
   finds its claim taken cuts its clip.
+- **What a chat first loads is history.** Only replies that arrive while the chat is on screen are read,
+  plus the rest of one that had started. The Voice setting "Read unheard replies when a chat opens"
+  (off by default, `store/read-aloud-unheard.ts`) also reads the replies not heard yet.
 - **Identity never contains the session id**, which changes on a restart.
 - **Stop is durable.** A retired turn stays silent after a restart.
 - **Retries are bounded.** A clip that cannot be synthesized is committed as failed, logged, and passed.

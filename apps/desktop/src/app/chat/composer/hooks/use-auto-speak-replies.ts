@@ -6,7 +6,8 @@
  * window.
  *
  * WHICH turn speaks: `selectTurnToSpeak` (newest-first), and only if the live-turn gate admits
- * it — replies that arrive while you watch, never a session's history.
+ * it — replies that arrive while you watch, never a session's history. Opening a chat also reads the
+ * replies not heard yet when `$readAloudUnheard` is on; off, it only finishes one it had started.
  *
  * WHO speaks it: read-aloud yields to a voice conversation, which speaks its own replies.
  *
@@ -35,6 +36,7 @@ import { haltVoicePlayback, voicePlaybackHaltToken } from '@/lib/voice-playback'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $readAloudFinalOnly } from '@/store/read-aloud-final-only'
 import { $readAloudStopMode } from '@/store/read-aloud-stop'
+import { $readAloudUnheard } from '@/store/read-aloud-unheard'
 import { $connection } from '@/store/session'
 import { rendererSpeechLedger } from '@/store/speech-ledger'
 import { sessionDraftingTool } from '@/store/tool-drafting'
@@ -166,6 +168,13 @@ export async function catchUpTurns<T>(
   }
 
   return []
+}
+
+/** The newest turn if reading it had started: opening its chat finishes it. */
+export async function startedTurn<T>(turns: readonly T[], isHeard: (turn: T) => Promise<boolean>): Promise<T[]> {
+  const newest = turns.slice(-1)
+
+  return newest.length > 0 && (await isHeard(newest[0])) ? newest : []
 }
 
 /** Chars a turn's text may gain in one snapshot before its rows are logged. */
@@ -321,7 +330,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     visible
   }
 
-  const gate = useMemo(createLiveTurnGate, [])
+  const gate = useMemo(() => createLiveTurnGate(undefined, () => $readAloudUnheard.get()), [])
   const reportSilent = useMemo(silentTickReporter, [])
 
   const core = useMemo(
@@ -434,6 +443,25 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
       }
     }
 
+    // The turns this pass reads, oldest first: those left unread before the chat came on screen, then
+    // the live one. A turn already heard costs one cursor read.
+    const turnsToRead = async ({ messages, sessionId }: typeof latest.current): Promise<TurnSpeech[]> => {
+      const all = speakableTurns(messages)
+
+      const isHeard = (turn: TurnSpeech) =>
+        core.heard({
+          sessionId,
+          messages,
+          assistantId: turn.id,
+          currentText: turn.text,
+          pending: Boolean(turn.pending)
+        })
+
+      const behind = new Set(await ($readAloudUnheard.get() ? catchUpTurns(all, isHeard) : startedTurn(all, isHeard)))
+
+      return all.filter(turn => behind.has(turn) || gate.admits(messages, turn.id, Boolean(turn.pending)))
+    }
+
     const onScreen = () => pane.mounted && latest.current.visible
 
     const run = async (): Promise<void> => {
@@ -460,26 +488,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
 
           const current = latest.current
 
-          // Every speakable turn, oldest first: the replies that arrived while this session was
-          // not on screen are read in order, then the live one. A turn already
-          // heard costs one cursor read.
-          const all = speakableTurns(current.messages)
-
-          const behind = new Set(
-            await catchUpTurns(all, turn =>
-              core.heard({
-                sessionId: current.sessionId,
-                messages: current.messages,
-                assistantId: turn.id,
-                currentText: turn.text,
-                pending: Boolean(turn.pending)
-              })
-            )
-          )
-
-          const turns = all.filter(
-            turn => behind.has(turn) || gate.admits(current.messages, turn.id, Boolean(turn.pending))
-          )
+          const turns = await turnsToRead(current)
 
           if (turns.length === 0) {
             reportRefused(current.messages)
@@ -557,7 +566,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
   useEffect(() => {
     // Every snapshot feeds the gate — even while read-aloud is off — so the baseline is the
     // transcript as it was when the session was entered.
-    gate.observe(sessionId ?? null, messages)
+    gate.observe(sessionId ?? null, messages, !enabled || !visible)
 
     if (!enabled || !visible) {
       return

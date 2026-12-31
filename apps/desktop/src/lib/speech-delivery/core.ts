@@ -1039,7 +1039,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
         return false
       }
 
-      const cursor = await ledger.cursor(identity.turnId)
+      const cursor = await openCursor(identity.turnId, input.currentText)
 
       return cursor.committedSpans > 0 || Boolean(cursor.halted)
     }

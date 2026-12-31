@@ -31,6 +31,7 @@ export interface SpokenReplyMessage {
   hidden?: boolean
   id: string
   role: string
+  pending?: boolean
   parts?: readonly ChatMessagePart[]
   /** Durable backend `messages.id` once the row is persisted (bound by the
    *  submit receipt's `user_row_id`, and by hydration). This is the ONE form of

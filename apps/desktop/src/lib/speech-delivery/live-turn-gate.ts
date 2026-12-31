@@ -13,13 +13,24 @@
  * session id appears is still history. It is remembered per session for the life of the app, so
  * replies that arrived while another session was open are read on return. A new chat acquiring its
  * first session id is the same conversation and keeps its baseline.
+ *
+ * That is the rule while `readsUnheard` holds. Otherwise the newest turn is history too when its stored
+ * reply was already there, and the baseline is taken afresh each time the chat comes on screen: only
+ * replies that arrive while you watch are live.
  */
 
-import { isTransientUserMessageId, owningUserTurn, type SpokenReplyMessage } from '@/lib/spoken-reply'
+import {
+  isLiveTailReplyId,
+  isTransientUserMessageId,
+  owningUserTurn,
+  type SpokenReplyMessage,
+  spokenUid
+} from '@/lib/spoken-reply'
 
 export interface LiveTurnGate {
-  /** Feed every transcript snapshot (including empty ones) with the session it belongs to. */
-  observe(sessionKey: null | string, messages: readonly SpokenReplyMessage[]): void
+  /** Feed every transcript snapshot (including empty ones) with the session it belongs to. `away`:
+   *  nobody is listening to this chat now (its tab is hidden, or read-aloud is off). */
+  observe(sessionKey: null | string, messages: readonly SpokenReplyMessage[], away?: boolean): void
   /** May the turn owning `assistantId` be spoken? `pending`: its reply is streaming now. */
   admits(messages: readonly SpokenReplyMessage[], assistantId: string, pending: boolean): boolean
   /** Why `admits` answers as it does, for the desktop log. */
@@ -35,6 +46,30 @@ export interface SessionBaseline {
   /** `messageUid`s of the user rows present at entry. In-place compaction gives rows fresh, higher
    *  ids but keeps the uid, so by row id alone an old turn would look new. */
   entryUids?: Set<string>
+  /** The newest turn's stored reply at entry (see `replyKey`). */
+  entryReply?: number | string
+}
+
+/** What stays the same for one stored reply: the uid of its last text, else its row, else its id. */
+const replyKey = (reply: SpokenReplyMessage): number | string => spokenUid(reply) ?? reply.rowId ?? reply.id
+
+const isReply = (message: SpokenReplyMessage) => message.role === 'assistant' && !message.hidden
+
+/** The last reply bubble of the turn `owner` opens. A turn grows at its end, so this one tells whether
+ *  anything was added to it. */
+function lastReplyOf(messages: readonly SpokenReplyMessage[], owner: SpokenReplyMessage): SpokenReplyMessage | undefined {
+  const start = messages.indexOf(owner) + 1
+  const end = messages.findIndex((message, index) => index >= start && message.role === 'user')
+
+  return messages.slice(start, end < 0 ? undefined : end).findLast(isReply)
+}
+
+/** The newest turn's reply, when it is stored and finished. */
+function storedNewestReply(messages: readonly SpokenReplyMessage[]): number | string | undefined {
+  const owner = messages.findLast(message => message.role === 'user')
+  const reply = owner && lastReplyOf(messages, owner)
+
+  return reply?.rowId !== undefined && !reply.pending && !isLiveTailReplyId(reply.id) ? replyKey(reply) : undefined
 }
 
 function newestUserRow(messages: readonly SpokenReplyMessage[]): number {
@@ -52,21 +87,27 @@ function newestUserRow(messages: readonly SpokenReplyMessage[]): number {
 /** Every session's baseline seen in this app run, shared by every pane (see header). */
 const remembered = new Map<string, SessionBaseline>()
 
-export function createLiveTurnGate(memory: Map<string, SessionBaseline> = remembered): LiveTurnGate {
+export function createLiveTurnGate(
+  memory: Map<string, SessionBaseline> = remembered,
+  readsUnheard: () => boolean = () => true
+): LiveTurnGate {
   let session: SessionBaseline = { key: null, live: new Set() }
 
   return {
-    observe(sessionKey, messages) {
-      if (sessionKey !== session.key) {
+    observe(sessionKey, messages, away = false) {
+      if (away && !readsUnheard()) {
+        session = { key: sessionKey, live: new Set() }
+      } else if (sessionKey !== session.key) {
         const newChatGotItsId = session.key === null && session.floor !== undefined
 
         session = newChatGotItsId
           ? { ...session, key: sessionKey }
-          : ((sessionKey !== null && memory.get(sessionKey)) || { key: sessionKey, live: new Set() })
+          : ((sessionKey !== null && readsUnheard() && memory.get(sessionKey)) || { key: sessionKey, live: new Set() })
       }
 
       if (session.floor === undefined && messages.length > 0) {
         session.floor = newestUserRow(messages)
+        session.entryReply = storedNewestReply(messages)
         session.entryUids = new Set(
           messages.flatMap(message => (message.role === 'user' && message.messageUid ? [message.messageUid] : []))
         )
@@ -100,7 +141,13 @@ export function createLiveTurnGate(memory: Map<string, SessionBaseline> = rememb
         return true
       }
 
-      // The newest turn is always eligible: a reply that finished while you were elsewhere, or before
+      const reply = lastReplyOf(messages, owner)
+
+      if (!readsUnheard() && reply && session.entryReply === replyKey(reply)) {
+        return false
+      }
+
+      // The newest turn is eligible: a reply that finished while you were elsewhere, or before
       // a restart, is read when you open the chat. The ledger still never repeats what was heard.
       if (owner.id === messages.findLast(message => message.role === 'user')?.id) {
         return true
@@ -128,6 +175,7 @@ export function createLiveTurnGate(memory: Map<string, SessionBaseline> = rememb
         `row=${owner.rowId ?? '-'}`,
         `uid=${owner.messageUid ?? '-'}`,
         `floor=${session.floor ?? '-'}`,
+        `entryReply=${session.entryReply ?? '-'}`,
         `live=${key !== undefined && session.live.has(key)}`,
         `atEntry=${Boolean(owner.messageUid && session.entryUids?.has(owner.messageUid))}`,
         `liveCount=${session.live.size}`

@@ -3333,6 +3333,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readAloudFinalOnly: string
     readAloudEveryMessage: string
     readAloudVolume: string
+    readAloudUnheard: string
+    readAloudUnheardDescription: string
     pauseAudio: string
     resumeAudio: string
     readingPaused: string

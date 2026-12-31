@@ -3760,6 +3760,8 @@ export const zhOverrides = {
     readAloudFinalOnly: '只朗读最终回复',
     readAloudEveryMessage: '朗读每条消息',
     readAloudVolume: '朗读音量',
+    readAloudUnheard: '打开聊天时朗读未听过的回复',
+    readAloudUnheardDescription: '开启朗读回复后，打开聊天时也会朗读尚未听过的回复。关闭：仅朗读聊天打开期间收到的回复。',
     pauseAudio: '暂停',
     resumeAudio: '继续',
     readingPaused: '已暂停',

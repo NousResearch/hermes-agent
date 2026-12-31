@@ -292,6 +292,52 @@ describe('live-turn-gate', () => {
     })
   })
 
+  describe('with unheard replies left alone', () => {
+    const stored = (id: string, rowId: number): SpokenReplyMessage => ({ id, role: 'assistant', rowId })
+    const opened = [user('u1', 100), stored('a1', 101), user('u2', 102), stored('a2', 103)]
+    const quietGate = (memory = new Map()) => createLiveTurnGate(memory, () => false)
+
+    it('treats every reply a chat first loads as history', () => {
+      const gate = quietGate()
+
+      gate.observe('s', [])
+      gate.observe('s', opened)
+
+      expect(gate.admits(opened, 'a2', false)).toBe(false)
+
+      const next = [...opened, user('u3', 104), stored('a3', 105)]
+      gate.observe('s', next)
+
+      expect(gate.admits(next, 'a2', false)).toBe(false)
+      expect(gate.admits(next, 'a3', false)).toBe(true)
+    })
+
+    it('reads a reply that is still streaming when the chat is opened', () => {
+      const gate = quietGate()
+
+      gate.observe('s', opened)
+
+      expect(gate.admits(opened, 'a2', true)).toBe(true)
+      expect(gate.admits(opened, 'a2', false)).toBe(true)
+    })
+
+    it('leaves out replies that arrived while another session, or another tab, was on screen', () => {
+      const missed = [...opened, user('u3', 104), stored('a3', 105)]
+      const memory = new Map()
+
+      quietGate(memory).observe('s', opened)
+      const back = quietGate(memory)
+      back.observe('s', missed)
+      expect(back.admits(missed, 'a3', false)).toBe(false)
+
+      const tab = quietGate()
+      tab.observe('t', opened)
+      tab.observe('t', missed, true)
+      tab.observe('t', missed)
+      expect(tab.admits(missed, 'a3', false)).toBe(false)
+    })
+  })
+
   describe('in-place compaction', () => {
     it('an old turn re-sequenced to a higher row id is still history', () => {
       const gate = createLiveTurnGate(new Map())

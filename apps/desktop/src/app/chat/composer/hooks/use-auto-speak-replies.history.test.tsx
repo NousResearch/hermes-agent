@@ -10,6 +10,7 @@ import type { ClientSessionState } from '@/app/types'
 import { assistantTextPart, type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { clearHeldTurnForTests } from '@/lib/speech-delivery/sink'
 import type * as VoicePlayback from '@/lib/voice-playback'
+import { setReadAloudUnheard } from '@/store/read-aloud-unheard'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import type { SessionMessage } from '@/types/hermes'
 
@@ -64,6 +65,7 @@ afterEach(() => {
   vi.useRealTimers()
   clearHeldTurnForTests()
   $autoSpeakReplies.set(false)
+  setReadAloudUnheard(false)
   playback.calls.length = 0
 })
 
@@ -189,4 +191,23 @@ it('reads the answer, and only the answer, when a refresh folds it into the spok
     toChatMessages([user, step, { id: 703, role: 'tool', content: 'ok', tool_call_id: 'tc' }, { ...stored, id: 704 }])
   )
   expect(spoken()).toEqual([progress, answer])
+})
+
+it('reads the newest unheard reply of a chat it opens once that is switched on', async () => {
+  setReadAloudUnheard(true)
+  openWindow('catch-up')
+  const answer = 'Blue tiles line the staircase of the swimming baths.'
+
+  await show(toChatMessages(storedTurn(801, 'f1', answer, now() - 600)))
+  expect(spoken()).toEqual([answer])
+})
+
+it('leaves the reply on screen alone when read-aloud is switched on', async () => {
+  $autoSpeakReplies.set(false)
+  openWindow('switched-on')
+  await show([prompt('h1')])
+  await show(toChatMessages(storedTurn(951, 'h1', 'Owls nest in the rafters of the disused tannery.', now())))
+  act(() => $autoSpeakReplies.set(true))
+  await wait(10_000)
+  expect(spoken()).toEqual([])
 })

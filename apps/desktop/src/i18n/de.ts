@@ -4307,6 +4307,8 @@ export const deOverrides = {
     readAloudFinalOnly: 'Liest nur die letzte Antwort',
     readAloudEveryMessage: 'Liest jede Nachricht',
     readAloudVolume: 'Vorlese-Lautstärke',
+    readAloudUnheard: 'Ungehörte Antworten beim Öffnen eines Chats vorlesen',
+    readAloudUnheardDescription: 'Ist das Vorlesen von Antworten eingeschaltet, werden beim Öffnen eines Chats auch noch nicht gehörte Antworten vorgelesen. Aus: nur Antworten, die bei geöffnetem Chat eintreffen.',
     pauseAudio: 'Pause',
     resumeAudio: 'Fortsetzen',
     readingPaused: 'Pausiert',

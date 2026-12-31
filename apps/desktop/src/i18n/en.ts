@@ -3760,6 +3760,8 @@ export const en: Translations = {
     readAloudFinalOnly: 'Reads only the final reply',
     readAloudEveryMessage: 'Reads every message',
     readAloudVolume: 'Read-aloud volume',
+    readAloudUnheard: 'Read unheard replies when a chat opens',
+    readAloudUnheardDescription: 'With Read replies aloud on, opening a chat also reads the replies you have not heard yet. Off: only replies that arrive while the chat is open.',
     pauseAudio: 'Pause',
     resumeAudio: 'Resume',
     readingPaused: 'Paused',

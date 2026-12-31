@@ -85,6 +85,16 @@ describe('restart-orphan', () => {
     expect(sink2.plays[0].turnId).toBe('turn:uid-u9')
   })
 
+  it('counts a reply read under its live id as started after a restart', async () => {
+    const disk = memoryLedgerIo()
+    const text = LINES.join('\n')
+    const restarted = () => createDeliveryCore({ ledger: createSpeechLedger(disk), sink: new RecordingSink() })
+
+    expect(await restarted().heard(input(durableOwner, text))).toBe(false)
+    await restarted().sync(input(liveOwner, LINES[0]))
+    expect(await restarted().heard(input(durableOwner, text))).toBe(true)
+  })
+
   it('a short first clip still lets the saved copy take over what was heard', async () => {
     const disk = memoryLedgerIo()
     const opener = 'Reading the page from the open browser directly:'

@@ -1448,6 +1448,8 @@
     "composer.readAloudFinalOnly",
     "composer.readAloudStopCurrent",
     "composer.readAloudStopTurn",
+    "composer.readAloudUnheard",
+    "composer.readAloudUnheardDescription",
     "composer.readAloudVolume",
     "composer.readingAloud",
     "composer.readingPaused",

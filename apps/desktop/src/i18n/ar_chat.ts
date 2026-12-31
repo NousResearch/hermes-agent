@@ -95,6 +95,8 @@ export const arChat = {
     readAloudFinalOnly: 'يقرأ الرد النهائي فقط',
     readAloudEveryMessage: 'يقرأ كل رسالة',
     readAloudVolume: 'مستوى صوت القراءة',
+    readAloudUnheard: 'قراءة الردود غير المسموعة عند فتح محادثة',
+    readAloudUnheardDescription: 'عند تفعيل قراءة الردود بصوت عالٍ، يقرأ فتح المحادثة أيضًا الردود التي لم تسمعها بعد. عند الإيقاف: الردود التي تصل أثناء فتح المحادثة فقط.',
     pauseAudio: 'إيقاف مؤقت',
     resumeAudio: 'استئناف',
     readingPaused: 'متوقف مؤقتًا',

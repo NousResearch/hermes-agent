@@ -2898,6 +2898,8 @@ export const jaOverrides = {
     readAloudFinalOnly: '最終回答のみ読み上げ',
     readAloudEveryMessage: 'すべてのメッセージを読み上げ',
     readAloudVolume: '読み上げ音量',
+    readAloudUnheard: 'チャットを開いたときに未再生の返信を読み上げる',
+    readAloudUnheardDescription: '返信の読み上げがオンのとき、チャットを開くとまだ聞いていない返信も読み上げます。オフ：チャットを開いている間に届いた返信だけを読み上げます。',
     pauseAudio: '一時停止',
     resumeAudio: '再開',
     readingPaused: '一時停止中',

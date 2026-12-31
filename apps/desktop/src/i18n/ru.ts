@@ -3124,6 +3124,8 @@ export const ruOverrides = {
     readAloudFinalOnly: 'Читает только итоговый ответ',
     readAloudEveryMessage: 'Читает каждое сообщение',
     readAloudVolume: 'Громкость чтения вслух',
+    readAloudUnheard: 'Читать непрослушанные ответы при открытии чата',
+    readAloudUnheardDescription: 'Если чтение ответов вслух включено, при открытии чата читаются и ещё не прослушанные ответы. Выключено: только ответы, пришедшие при открытом чате.',
     pauseAudio: 'Пауза',
     resumeAudio: 'Продолжить',
     readingPaused: 'На паузе',

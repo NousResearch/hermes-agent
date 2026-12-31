@@ -4312,6 +4312,8 @@ export const frOverrides = {
     readAloudFinalOnly: 'Lit seulement la réponse finale',
     readAloudEveryMessage: 'Lit chaque message',
     readAloudVolume: 'Volume de la lecture à voix haute',
+    readAloudUnheard: 'Lire les réponses non écoutées à l’ouverture d’un chat',
+    readAloudUnheardDescription: 'Quand la lecture des réponses est activée, ouvrir un chat lit aussi les réponses pas encore écoutées. Désactivé : seulement celles qui arrivent pendant que le chat est ouvert.',
     pauseAudio: 'Pause',
     resumeAudio: 'Reprendre',
     readingPaused: 'En pause',

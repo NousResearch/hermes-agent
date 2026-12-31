@@ -1,40 +1,28 @@
-"""End-to-end buffer→surface delivery for provider stall-watchdog notices.
-
-``tests/gateway/test_telegram_noise_filter.py`` asserts the filter *predicate*.
-This module drives the REAL path a notice travels on terminal failure:
-
-    agent._buffer_diagnostic_status(...)  # agent/chat_completion_helpers.py, chat_completion_nonstream.py
-      -> agent._flush_status_buffer()  # run_agent.py, on retry exhaustion
-        -> agent._emit_status(...)     # run_agent.py
-          -> agent.status_callback("lifecycle", ...)
-            -> _prepare_gateway_status_message(...)   # gateway/run.py (real)
-              -> adapter.send(...)                    # stubbed sink
-
-Only the adapter sink is stubbed, so a regression that keeps the regex green
-while changing what actually reaches a chat bubble fails here.
-"""
+"""Buffered provider diagnostics through the gateway's production status callback."""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
-from gateway.run import _prepare_gateway_status_message
+from agent.fallback_notice import announce_fallback_switch
+from agent.stream_diag import buffer_connect_exhausted_notice, connect_exhausted_notice
+from gateway.config import Platform
+from gateway.run_turn_runner import TurnRunner
+from gateway.session import SessionSource
+from gateway.turn_context import TurnContext
+from gateway.warning_notifications import TerminalFailureText
 from run_agent import AIAgent
 from tests.gateway.test_telegram_noise_filter import (
-    BUFFERED_STATUS_MUST_SURVIVE,
     CHAT_PLATFORMS,
+    FALLBACK_NOTICE,
     PROVIDER_WATCHDOG_KILL_NOTICES,
 )
 
 
 def _agent_wired_to_surface(platform: str):
-    """A bare AIAgent whose status_callback is the real gateway filter.
-
-    Mirrors ``gateway/run.py:_status_callback_sync``: prepare the message, drop
-    it when the filter returns None, otherwise hand it to the adapter. Returns
-    ``(agent, bubbles, stdout_lines)`` — ``bubbles`` is what a chat user would
-    see, ``stdout_lines`` is the operator-facing CLI/log stream.
-    """
+    """Run scheduled sends inline and capture the adapter and stdout separately."""
     agent = object.__new__(AIAgent)
     agent.log_prefix = ""
     agent.suppress_status_output = False
@@ -47,13 +35,18 @@ def _agent_wired_to_surface(platform: str):
         " ".join(str(a) for a in args)
     )
 
-    def _status_callback(event_type: str, message: str) -> None:
-        prepared = _prepare_gateway_status_message(platform, event_type, message)
-        if prepared is None:
-            return
-        bubbles.append(prepared)
+    class Transport:
+        async def send(self, chat_id, text, metadata=None):
+            bubbles.append(text)
 
-    agent.status_callback = _status_callback
+    ctx = TurnContext(
+        source=SessionSource(platform=Platform(platform), chat_id="chat", chat_type="dm"),
+        user_config={}, _run_still_current=lambda: True,
+        _status_adapter_pinned=Transport(), _status_chat_id="chat",
+    )
+    turn = TurnRunner(None, ctx)
+    turn._schedule = lambda coro, *args: asyncio.run(coro)
+    agent.status_callback = turn._status_callback_sync
     return agent, bubbles, stdout_lines
 
 
@@ -80,32 +73,23 @@ def test_terminal_failure_keeps_watchdog_notice_out_of_chat(platform, notice):
 
 @pytest.mark.parametrize("platform", CHAT_PLATFORMS)
 def test_terminal_failure_delivers_actionable_notices_only(platform):
-    """A realistic terminal ladder: noise dropped, actionable lines delivered.
-
-    The buffer holds what a real exhausted turn accumulates — watchdog kills
-    interleaved with the fallback switch and the final give-up line. The chat
-    user must end up with exactly the actionable subset, in order.
-    """
+    """Switches are immediate, connection errors buffered, and final-reply copies suppressed."""
     agent, bubbles, stdout_lines = _agent_wired_to_surface(platform)
 
-    fallback_notice, terminal_notice = (
-        BUFFERED_STATUS_MUST_SURVIVE[1],
-        BUFFERED_STATUS_MUST_SURVIVE[0],
-    )
-    for message in (
-        PROVIDER_WATCHDOG_KILL_NOTICES[2],  # codex TTFB kill
-        PROVIDER_WATCHDOG_KILL_NOTICES[4],  # codex post-TTFB idle kill
-        fallback_notice,
-        PROVIDER_WATCHDOG_KILL_NOTICES[1],  # streaming stale kill
-        terminal_notice,
-    ):
-        agent._buffer_status(message)
+    for message in PROVIDER_WATCHDOG_KILL_NOTICES:
+        agent._buffer_diagnostic_status(message)
+    announce_fallback_switch(agent, FALLBACK_NOTICE)
+    assert bubbles == [FALLBACK_NOTICE]
 
+    error = TimeoutError("connect timeout")
+    endpoint = "https://provider.example"
+    terminal = connect_exhausted_notice(error, attempts=4, base_url=endpoint)
+    buffer_connect_exhausted_notice(agent, error, attempts=4, base_url=endpoint)
     agent._flush_status_buffer()
+    agent._emit_diagnostic_status(TerminalFailureText(terminal))
 
-    assert bubbles == [fallback_notice, terminal_notice]
-    # Every line — noise included — is still on the operator surface.
-    assert len(stdout_lines) == 5
+    assert bubbles == [FALLBACK_NOTICE, terminal]
+    assert stdout_lines == [FALLBACK_NOTICE, *PROVIDER_WATCHDOG_KILL_NOTICES, terminal, terminal]
 
 
 @pytest.mark.parametrize(
@@ -126,9 +110,10 @@ def test_successful_recovery_emits_nothing_anywhere(notice):
 @pytest.mark.parametrize(
     "notice", PROVIDER_WATCHDOG_KILL_NOTICES, ids=lambda m: m.strip()[:48]
 )
-def test_programmatic_surface_receives_watchdog_notice_as_bubble(notice):
+@pytest.mark.parametrize("platform", ["api_server", "webhook", "msgraph_webhook"])
+def test_programmatic_surface_receives_watchdog_notice_as_bubble(platform, notice):
     """API/webhook consumers keep the raw diagnostic on the delivery path too."""
-    agent, bubbles, _ = _agent_wired_to_surface("api_server")
+    agent, bubbles, _ = _agent_wired_to_surface(platform)
 
     agent._buffer_diagnostic_status(notice)
     agent._flush_status_buffer()

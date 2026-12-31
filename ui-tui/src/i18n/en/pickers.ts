@@ -180,6 +180,27 @@ export const pickersEn = {
       officialTag: ' · official',
       escCancelHint: 'Esc cancel',
       hint: '↑/↓ select · Enter adopt · type to filter · Esc cancel'
+    },
+    // /artifacts (Ctrl+N): the saved-plan browser. {0} counts are numbers; file names and
+    // heading titles come from the user's files and are never translated.
+    artifacts: {
+      title: 'Saved plans',
+      countOne: (count: number) => `${count} plan`,
+      countOther: (count: number) => `${count} plans`,
+      pendingCount: (count: number) => `${count} to review`,
+      pendingBadge: '● new',
+      empty: 'No saved plans in this workspace yet: /plan writes one.',
+      missing: (name: string) => `${name} is no longer on disk; the list is refreshed.`,
+      unreadable: (name: string) => `${name} could not be read.`,
+      headingsOne: (count: number) => `${count} heading`,
+      headingsOther: (count: number) => `${count} headings`,
+      // {0} = first shown line, {1} = total lines.
+      readPosition: (line: number, total: number) => `line ${line}/${total}`,
+      // {0} = the diagram fence language (mermaid, dot…), not translated.
+      diagramAsText: (lang: string) => `── ${lang} diagram, shown as text ──`,
+      listHint: '↑/↓ select · Enter open · Esc/q close',
+      outlineHint: '↑/↓ heading · Enter jump · Esc back · q close',
+      readHint: '↑/↓ scroll · PgUp/PgDn page · [ ] heading · Esc outline · q close'
     }
   }
 }

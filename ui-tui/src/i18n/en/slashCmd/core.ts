@@ -9,6 +9,7 @@ export const slashCmdCoreEn = {
       connectors: 'manage connector accounts (rename, add another, reconnect, remove)',
       detailsGlobal: 'set global agent detail visibility mode',
       detailsSection: 'override one section (thinking/tools/subagents/activity)',
+      artifacts: 'browse saved /plan files by heading (Ctrl+N keeps your draft)',
       fortune: 'show a random or daily local fortune',
       gridTest: 'open the interactive widget-grid demo',
       dialogTest: 'open a sample dialog overlay with a faked backdrop',

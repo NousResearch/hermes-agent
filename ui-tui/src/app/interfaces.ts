@@ -282,6 +282,8 @@ export interface OverlayState {
   agents: boolean
   agentsInitialHistoryIndex: number
   approval: ApprovalReq | null
+  /** /artifacts (Ctrl+N): the saved-plan browser. */
+  artifacts: boolean
   billing: BillingOverlayState | null
   clarify: ClarifyReq | null
   confirm: ConfirmReq | null

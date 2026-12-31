@@ -1272,7 +1272,7 @@ export const en: Translations = {
       deleteFailed: 'Delete failed',
       title: 'Custom Endpoints',
       deleteEndpoint: 'Delete endpoint',
-      emptyDescription: 'Add an OpenAI-compatible endpoint below.',
+      emptyDescription: 'Each agent has its own custom endpoints. Add an OpenAI-compatible endpoint below.',
       emptyTitle: 'No custom endpoints',
       namePlaceholder: 'Axet Proxy',
       contextPlaceholder: 'Auto'
@@ -5558,7 +5558,7 @@ export const en: Translations = {
   pageDescriptions: {
     library: 'Images, files and links your agents made or saved, all in one place.',
     agent: 'What this agent can do, what it knows, and when it works on its own.',
-    providers: 'The AI services your agents run on. Sign in with an account or add a key.',
+    providers: 'The AI services this agent runs on. Sign in with an account or add a key.',
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
     mainModel: 'The model new chats start with, backup models if it fails, and how hard it thinks.',
     behavior: 'How your agents talk to you and what they show in a chat.',

@@ -2499,13 +2499,15 @@ is never overwritten.
 
 #### Developing a unified package
 
-The app loads the **copy** in `desktop-plugins/<id>/`, not your package. An
-installed package (catalog, Git URL, `file://` path) is refreshed only when any
-file of its desktop half differs from the copy, or its `plugin.yaml` version
-changed, and something asks — **Rescan** in
-**Capabilities → Plugins**, an install/update through the app, or a restart —
-so editing `~/.hermes/plugins/<id>/desktop/plugin.js` in place does nothing
-on screen until then. Develop from a checkout linked into `plugins/` instead:
+The app loads the **copy** in `desktop-plugins/<id>/`, not your package. The copy
+of an installed package (catalog, Git URL, `file://` path) is replaced when a
+file of its desktop half differs from it, or its `plugin.yaml` version changed.
+The app looks when the package's `plugin.js` or manifest is replaced (an open
+window follows within about ten seconds, and waits for unsent text), when it
+connects, and on **Rescan** in **Capabilities → Plugins**. Files your plugin
+saves in that folder stay only until the copy is replaced, so keep data that
+must survive an update elsewhere. To see each save at once, develop from a
+checkout linked into `plugins/` instead:
 
 ```bash
 ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin

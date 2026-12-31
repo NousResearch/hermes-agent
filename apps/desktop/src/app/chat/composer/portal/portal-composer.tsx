@@ -207,6 +207,24 @@ export function PortalComposer(props: PortalComposerProps) {
     )
   }
 
+  const primaryActions = (
+    <PortalPrimaryActions
+      busy={busy}
+      canSteer={canSteer}
+      canSubmit={canSubmit}
+      cardWaiting={cardWaiting}
+      disabled={disabled}
+      hasComposerPayload={hasComposerPayload}
+      onQueue={onQueue}
+      onStartConversation={() => {
+        setTouched(true)
+        onStartConversation()
+      }}
+      onSteer={onSteer}
+      onStop={onStop}
+    />
+  )
+
   return (
     <div
       className="portal-composer-body"
@@ -271,6 +289,7 @@ export function PortalComposer(props: PortalComposerProps) {
             disabled={disabled}
             onStop={dictation.stop}
             onStopAndSend={dictation.stopAndSend}
+            replyActions={busy ? primaryActions : null}
           />
         </>
       )}
@@ -311,21 +330,7 @@ export function PortalComposer(props: PortalComposerProps) {
             </div>
             <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
               <ContribSlot area={COMPOSER_AREAS.actions} />
-              <PortalPrimaryActions
-                busy={busy}
-                canSteer={canSteer}
-                canSubmit={canSubmit}
-                cardWaiting={cardWaiting}
-                disabled={disabled}
-                hasComposerPayload={hasComposerPayload}
-                onQueue={onQueue}
-                onStartConversation={() => {
-                  setTouched(true)
-                  onStartConversation()
-                }}
-                onSteer={onSteer}
-                onStop={onStop}
-              />
+              {primaryActions}
             </div>
           </div>
         </div>

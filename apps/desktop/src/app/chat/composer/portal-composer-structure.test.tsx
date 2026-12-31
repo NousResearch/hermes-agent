@@ -130,17 +130,21 @@ describe('portal composer card structure (HADESK-378)', () => {
 })
 
 function DictatingComposer({
+  busy = false,
   disabled = false,
   draft = '',
   onStop = vi.fn(),
   onStopAndSend = vi.fn(),
+  onStopReply = vi.fn(),
   partial,
   status = 'recording'
 }: {
+  busy?: boolean
   disabled?: boolean
   draft?: string
   onStop?: () => void
   onStopAndSend?: () => void
+  onStopReply?: () => void
   partial?: string
   status?: 'idle' | 'recording' | 'transcribing'
 }) {
@@ -158,7 +162,7 @@ function DictatingComposer({
             announce={() => {}}
             attachments={[]}
             autoSpeak={false}
-            busy={false}
+            busy={busy}
             canSteer={false}
             canSubmit
             composing={false}
@@ -197,7 +201,7 @@ function DictatingComposer({
             onRemoveAttachment={vi.fn()}
             onStartConversation={vi.fn()}
             onSteer={vi.fn()}
-            onStop={vi.fn()}
+            onStop={onStopReply}
             onToggleAutoSpeak={vi.fn()}
             queuedOverlapsDrawer={false}
             queuedPrompts={[]}
@@ -238,6 +242,14 @@ describe('portal composer while dictating', () => {
     expect(screen.getByRole('button', { name: 'Stop and send' }).hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Stop dictation' }))
     expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a running reply be stopped while the words are being written down', () => {
+    const onStopReply = vi.fn()
+    render(<DictatingComposer busy onStopReply={onStopReply} status="transcribing" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onStopReply).toHaveBeenCalledTimes(1)
   })
 
   it('hands the focus from the mic to Stop, so the same key turns dictation off', () => {

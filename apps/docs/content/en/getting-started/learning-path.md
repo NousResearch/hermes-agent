@@ -95,7 +95,7 @@ Create named agents with their own model, memory, skills, routines, and chats, t
 Extend Hermes Agent with your own tools and reusable skill packages.
 
 1. [Plugins](../user-guide/features/plugins.md)
-2. [Build a Hermes Plugin](../developer-guide/plugins/index.md)
+2. [Write a Python plugin](../developer-guide/plugins/sdk-guide.md)
 3. [Tools Overview](../user-guide/features/tools.md)
 4. [Skills Overview](../user-guide/features/skills.md)
 5. [MCP (Model Context Protocol)](../user-guide/features/mcp.md)

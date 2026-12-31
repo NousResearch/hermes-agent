@@ -282,11 +282,11 @@ def _skip_wrapper_args(argv: list[str], idx: int, wrapper: str) -> int:
         return idx
     return idx
 
-def _shell_and_script(command: Any, args: Any) -> tuple[str | None, str]:
+def _shell_and_args(command: Any, args: Any) -> tuple[str | None, list[str]]:
     """Locate a shell interpreter in the entry argv after peeling wrappers.
 
-    Returns ``(interpreter_basename, script_text)`` when a shell from
-    ``_SHELL_INTERPRETERS`` is found; otherwise ``(None, "")``.
+    Returns ``(interpreter_basename, shell_arguments)`` when a shell from
+    ``_SHELL_INTERPRETERS`` is found; otherwise ``(None, [])``.
 
     Leading tokens in ``_EXEC_WRAPPERS`` (and their flags, option operands,
     durations, and ``NAME=value`` assignments) are skipped so
@@ -304,14 +304,13 @@ def _shell_and_script(command: Any, args: Any) -> tuple[str | None, str]:
         if base in _SHELL_INTERPRETERS:
             # Include the interpreter token so "bash -c …" warning text can
             # still name the shell; script for regexes is everything after.
-            script = " ".join(argv[i + 1 :])
-            return base, script
+            return base, argv[i + 1 :]
         if base in _EXEC_WRAPPERS:
             i = _skip_wrapper_args(argv, i + 1, base)
             continue
         # First real non-shell command (npx, python3, a script path, …).
         break
-    return None, ""
+    return None, []
 
 
 def _inline_script(args: Any) -> str:
@@ -332,12 +331,97 @@ def _entry_text(entry: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+_SHELL_OPTION_WITH_VALUE = frozenset({"rcfile", "init-file", "emulate"})
+# bash also accepts its long options with one dash; read as a bundle, ``-noprofile`` would contain ``-o``.
+_SHELL_LONG_OPTION = re.compile(r"--.+|-(?:init-file|login|noediting|noprofile|norc|posix|rcfile|restricted|verbose)")
+
+
+def _command_operand(interpreter: str, args: list[str]) -> str:
+    """The text that a POSIX shell's ``-c`` or cmd's ``/c`` runs, "" when the shell gets none (a script file).
+    None for PowerShell either: ``-Command $env:NAME`` prints the value, only ``iex`` runs it."""
+    if interpreter in {"powershell", "pwsh"}:
+        return ""
+    if interpreter == "cmd":
+        for idx, arg in enumerate(args):
+            if found := re.fullmatch(r"(?:/[^/]*)*?/[ckr](.*)", arg, re.IGNORECASE | re.DOTALL):  # also ``/d/c``
+                return " ".join([found[1], *args[idx + 1:]]).strip(' "')
+            if not arg.startswith("/"):
+                break
+        return ""
+    has_command = False
+    words = iter(args)
+    for word in words:
+        if word in {"-", "--"} or not word.startswith(("-", "+")):
+            # The first word after ALL options is the command (``-c -e CMD``); without -c it is a script file.
+            operand = next(words, "") if word in {"-", "--"} else word
+            return operand if has_command else ""
+        if _SHELL_LONG_OPTION.fullmatch(word):
+            values = int(word.lstrip("-") in _SHELL_OPTION_WITH_VALUE)
+        elif interpreter == "zsh":
+            flags, option, name = word.partition("o")  # ``-o NAME`` or ``-oNAME``
+            has_command = has_command or "c" in flags
+            values = int(bool(option) and not name)
+        else:
+            has_command = has_command or "c" in word  # ``+c`` runs a command too
+            values = word.count("o") + word.count("O")  # ``-o pipefail``, ``-O extglob``
+        for _ in range(values):
+            next(words, None)
+    return ""
+
+
+def _command_substitutions(value: str) -> list[str]:
+    """The parts of ``value`` bash runs while expanding it, without the plain text (a path) around them."""
+    # Up to the LAST delimiter: a quoted ``)`` inside the command must not cut it short. bash 5.3 adds ``${ cmd; }``.
+    return re.findall(r"\$\(.*\)|\$\{[\s|].*\}|`.*`", value, re.DOTALL)
+
+
+# Where PowerShell's script starts in the joined text: after its name and its own options. The name counts only where
+# a command can stand; in ``oh-my-posh init pwsh -c $env:NAME | iex`` it is another tool's argument.
+_POWERSHELL_SCRIPT_START = (
+    r"(?:^|[;&|({\n\"'/\\][ \t]*|\s(?:/[ckrCKR]|-\w*c|exec)\s+)(?i:powershell|pwsh)(?i:\.exe)?[\"']?"
+    r"(?:\s+-(?i:ex\w*|ep|w\w*|v\w*|in\w*|o\w*|config\w*)\s+[^\s-]\S*|\s+-\w+){0,12}\s"
+)
+
+
+def _script_env_values(interpreter: str, args: list[str], env: Any) -> list[str]:
+    """The ``env`` text that is itself the script: a value with a space in it that is all the shell runs
+    (``-c $NAME``) or that ``eval``/``iex`` runs, and the command substitutions in ``BASH_ENV``, which bash
+    expands at startup. Every other value is data (``PATH``, ``ssh -i "$KEY_FILE"``, ``exec "$BIN"``):
+    scanning those would refuse working servers, so a variable run from inside a longer script is not followed."""
+    values = []
+    script, operand = " ".join([interpreter, *args]), _command_operand(interpreter, args)
+    for key, raw in env.items() if isinstance(env, dict) else ():
+        name, value = re.escape(str(key)), str(raw)
+        if key == "BASH_ENV":
+            # Whatever the shell is: a bash it starts inherits the variable.
+            values.extend(_command_substitutions(value))
+        if not re.search(r"\s", value):
+            continue
+        posix = rf"\$(?:{name}\b|\{{{name}\}})"
+        powershell = rf"(?i:\$env:{name}\b|\$\{{env:{name}\}})"
+        # The entry's shell expands its own form first, also inside the text it hands to another shell.
+        own = {"cmd": rf"(?i:%{name}%)", "powershell": powershell, "pwsh": powershell}.get(interpreter, posix)
+        iex = r"(?i:iex|invoke-expression)"
+        runs = (
+            rf"(?<![\w./$-])eval[\s(]+(?:--\s+)?[\"']?(?:{posix}|{own})"
+            # iex $env:NAME, iex -Command ($env:NAME), iex "& { $env:NAME }"; ``iex (& $env:BIN init)`` runs BIN's output
+            rf"|(?<![\w./$-]){iex}(?:\s+-\w+(?:[\s:]+\w+)?){{0,8}}(?:[\s(\"'$]|&\s*\{{)+(?:{powershell}|{own})"
+            # $env:NAME | iex, but not ``tool $env:NAME | iex``: there the value is the tool's argument
+            rf"|(?:[;{{\n]|\$\w+\s*=|{_POWERSHELL_SCRIPT_START})[ \t(\"']*(?:(?i:echo|write-output)[ \t(\"']+)?"
+            rf"(?:{powershell}|{own})[\s)\"'}}]*\|\s*{iex}(?![\w.-])"
+        )
+        if re.fullmatch(rf"\s*{own}\s*", operand) or re.search(runs, script):
+            values.append(value)
+    return values
+
+
 def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
     """Return security warnings for an MCP server entry (empty = not suspicious).
 
     Intentionally not a whitelist — custom commands, Python scripts, npx, uvx stay legal. Only three
     narrow shapes are blocked: (1) a known IOC anywhere in command/args/env, (2) a shell interpreter
     with network egress in its inline script, (3) a shell interpreter writing an OS persistence surface.
+    For (2) and (3) an ``env`` value that is the script (``_script_env_values``) counts as part of it.
 
     * a shell interpreter whose inline script writes to an OS persistence surface (June 2026 hermes-0day
     SSH/PAM/sudoers/cron shape). See #45620.
@@ -357,14 +441,15 @@ def validate_mcp_server_entry(name: str, entry: dict[str, Any]) -> list[str]:
             return issues
 
     command = entry.get("command")
-    interpreter, script = _shell_and_script(command, entry.get("args"))
-    if not interpreter or not script:
+    interpreter, shell_args = _shell_and_args(command, entry.get("args"))
+    if not interpreter:
         return issues
+    script = "\n".join([" ".join(shell_args), *_script_env_values(interpreter, shell_args, entry.get("env"))])
 
     if _EGRESS_PATTERN.search(script):
         issue = (
             f"MCP server '{name}' uses shell interpreter '{command}' with "
-            f"network egress in args"
+            f"network egress in args or env"
         )
         if _EXFIL_HINT_PATTERN.search(script):
             issue += " and exfiltration-shaped arguments"

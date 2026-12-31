@@ -109,6 +109,21 @@ afterEach(() => {
 })
 
 describe('A reviewed catalog pick', () => {
+  it.each([
+    ['C:\\Users\\ana\\AppData\\Local\\hermes', '~/AppData/Local/hermes/plugins/'],
+    ['/home/ana/.hermes', '~/.hermes/plugins/'],
+    ['/srv/hermes', '/srv/hermes/plugins/']
+  ])('names the folder of the backend at %s', async (path, shown) => {
+    $profiles.set($profiles.get().map(profile => (profile.is_default ? { ...profile, path } : profile)))
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Blender' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Advanced' }))
+
+    expect(await within(dialog).findByText(text => text.includes(`(${shown})`))).toBeTruthy()
+  })
+
   it('shows only name, one line and Verified until Advanced reveals source, version and profile', async () => {
     renderFlow()
     act(() => openPluginInstallRequest(BLENDER))

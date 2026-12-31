@@ -3448,6 +3448,7 @@
     "promptNotices.desktopCommands.toolCalls",
     "promptNotices.desktopCommands.unknownError",
     "promptNotices.desktopCommands.unknownPath",
+    "promptNotices.desktopCommands.voiceChat",
     "promptNotices.legacySendUnconfirmed",
     "promptNotices.mcpReloadDeferred",
     "promptNotices.mcpReloadUnavailable",

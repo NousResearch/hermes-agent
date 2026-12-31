@@ -21,9 +21,15 @@ import { setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { ThemeTool } from '@/components/assistant-ui/theme-picker/theme-tool'
 import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/assistant-ui/thread/agent-delivery'
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
+import { ResponseLineReveal } from '@/components/assistant-ui/thread/response-reveal'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { noteFolded, partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
+import {
+  noteFolded,
+  partFolded,
+  TurnWorkFoldContext,
+  workLineAt
+} from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallBlocked, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -230,6 +236,13 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
   const { query } = useAui().part
   const index = query && 'index' in query ? Number(query.index) : -1
   const messageId = useAuiState(s => s.message.id)
+  const messageRunning = useAuiState(s => s.message.status?.type === 'running')
+  const sawRunningRef = useRef(messageRunning)
+
+  if (messageRunning) {
+    sawRunningRef.current = true
+  }
+
   const fold = use(TurnWorkFoldContext)
   // A run of work that opens with this note draws its "Worked for" line here.
   const line = workLineAt(fold, messageId, index, index)
@@ -242,11 +255,15 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
     return line
   }
 
+  const revealEnabled = sawRunningRef.current && !messageRunning && fold?.folded === true
+
   return (
     <>
       {line}
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
-      <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
+      <ResponseLineReveal enabled={revealEnabled}>
+        <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
+      </ResponseLineReveal>
     </>
   )
 }
@@ -545,7 +562,6 @@ function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string 
 
   return ''
 }
-
 
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly

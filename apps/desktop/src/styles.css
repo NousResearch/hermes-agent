@@ -3025,37 +3025,47 @@ button[data-slot='aui_msg-reactions'] svg {
   }
 }
 
-/* 2-row faded trail for a live chat tool run: previous settled call softly
-   faded at the top via alpha mask (zero blur) + crisp active call below.
-   One shared row-height variable (>= 20px) ensures UserDeviceBadge (18px) and
-   target hints never clip at 90%–175% text scales and keeps scroll aligned. */
+/* Scrolling-row live tool reel (`tool-call-motion.md`):
+   - Stationary 56px viewport with top/bottom gradient mask (applied to viewport,
+     not the moving track)
+   - 23px row pitch; incoming row rises translateY(23px) -> translateY(0)
+   - Center row sharp (opacity 1, blur 0), adjacent rows (opacity 0.48, blur 2px),
+     offscreen rows (opacity 0, blur 4px)
+   - Logo visibility: max 2 marks at once; lower preview text-only; oldest mark
+     fades out in first half of eased motion, incoming mark fades in second half. */
 .tool-trail {
-  --tool-trail-row-height: max(var(--conversation-line-height), 1.25rem);
-  height: calc(var(--tool-trail-row-height) * 2 + var(--tool-row-gap));
+  --tool-trail-viewport-height: 56px;
+  --tool-trail-pitch: 23px;
+  --tool-trail-ease: cubic-bezier(0.42, 0, 0.22, 1);
+  height: var(--tool-trail-viewport-height);
   overflow: hidden;
   overflow: clip;
   isolation: isolate;
 }
 
 .tool-trail[data-tool-trail-faded] {
-  -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
-  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 32%, #000 68%, transparent 100%);
 }
 
 .tool-trail__reel {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--tool-row-gap);
-  transform: translateY(calc(var(--tool-trail-offset, 0) * (var(--tool-trail-row-height) + var(--tool-row-gap)) * -1));
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  gap: 0;
+  padding-top: calc((var(--tool-trail-viewport-height) - var(--tool-trail-pitch)) / 2);
+  transform: translateY(calc(var(--tool-trail-offset, 0) * var(--tool-trail-pitch) * -1));
+  transition: transform var(--tool-trail-duration, 650ms) var(--tool-trail-ease);
 }
 
 .tool-trail__row {
   display: flex;
   align-items: center;
   min-width: 0;
-  height: var(--tool-trail-row-height);
+  height: var(--tool-trail-pitch);
   overflow: hidden;
+  transition:
+    opacity var(--tool-trail-duration, 650ms) var(--tool-trail-ease),
+    filter var(--tool-trail-duration, 650ms) var(--tool-trail-ease);
 }
 
 .tool-trail__row > * {
@@ -3063,15 +3073,98 @@ button[data-slot='aui_msg-reactions'] svg {
   min-width: 0;
 }
 
+.tool-trail__row[data-tool-trail-pos='center'] {
+  opacity: 1;
+  filter: blur(0px);
+}
+
+.tool-trail__row[data-tool-trail-pos='prev'],
+.tool-trail__row[data-tool-trail-pos='next'] {
+  opacity: 0.48;
+  filter: blur(2px);
+}
+
+.tool-trail__row[data-tool-trail-pos='offscreen'] {
+  opacity: 0;
+  filter: blur(4px);
+}
+
+/* Logo visibility: max 2 marks at once (departing center -> prev + incoming center).
+   Lower preview is text-only; oldest mark fades out in first half, incoming fades in second half. */
+.tool-trail__row[data-tool-trail-pos='center'] [data-slot='tool-glyph'] {
+  opacity: 1;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease)
+    calc(var(--tool-trail-duration, 650ms) * 0.5);
+}
+
+.tool-trail__row[data-tool-trail-pos='prev'] [data-slot='tool-glyph'] {
+  opacity: 1;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease) 0ms;
+}
+
+.tool-trail__row[data-tool-trail-pos='next'] [data-slot='tool-glyph'],
+.tool-trail__row[data-tool-trail-pos='offscreen'] [data-slot='tool-glyph'] {
+  opacity: 0;
+  transition: opacity calc(var(--tool-trail-duration, 650ms) * 0.5) var(--tool-trail-ease) 0ms;
+}
+
 .tool-trail[data-tool-trail-instant] .tool-trail__reel,
-:root[data-renderer-animations-paused] .tool-trail__reel {
+.tool-trail[data-tool-trail-instant] .tool-trail__row,
+.tool-trail[data-tool-trail-instant] [data-slot='tool-glyph'],
+:root[data-renderer-animations-paused] .tool-trail__reel,
+:root[data-renderer-animations-paused] .tool-trail__row,
+:root[data-renderer-animations-paused] [data-slot='tool-glyph'] {
   transition: none;
 }
 
+.tool-trail[data-tool-trail-instant] .tool-trail__row {
+  filter: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .tool-trail__reel {
+  .tool-trail__reel,
+  .tool-trail__row,
+  .tool-trail__row [data-slot='tool-glyph'] {
     transition: none;
   }
+
+  .tool-trail__row {
+    filter: none;
+  }
+}
+
+/* Line-by-line response reveal (`tool-call-motion.md`):
+   320ms per line, lineIndex * 120ms delay, cubic-bezier(0.22, 0.65, 0.3, 1),
+   vertical offset -7px -> 0px, opacity 15% -> 100%, clip-path top-to-bottom. */
+@keyframes response-line-reveal-clip {
+  from {
+    opacity: 0.85;
+    transform: translateY(-7px);
+    clip-path: inset(0 0 0 0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(0);
+    clip-path: inset(100% 0 0 0);
+  }
+}
+
+.response-reveal__line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: var(--ui-bg-canvas, transparent);
+  animation: response-line-reveal-clip 320ms cubic-bezier(0.22, 0.65, 0.3, 1) var(--response-line-delay, 0ms) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .response-reveal__masks {
+    display: none;
+  }
+}
+
+:root[data-renderer-animations-paused] .response-reveal__masks {
+  display: none;
 }
 
 @keyframes code-card-stream-enter {

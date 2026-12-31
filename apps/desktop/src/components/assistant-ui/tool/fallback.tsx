@@ -1483,6 +1483,7 @@ interface ToolRunState {
   count: number
   /** Disclosure id of each row in the run, so the run can tell when one is open. */
   entryIds: readonly string[]
+  hasError: boolean
   hasHiddenRunning: boolean
   inlineDiffIds: readonly string[]
   key: string
@@ -1511,12 +1512,13 @@ function toolRunTrailMeta(tools: readonly ToolPart[], entryIds: readonly string[
   }
 
   const cutoff = Math.max(0, visibleCount - 2)
+  const hasError = tools.some(tool => Boolean(tool.isError))
   const hasHiddenRunning = visibleRunningIndices.some(visibleIndex => visibleIndex < cutoff)
   const inlineDiffIds = tools.flatMap((tool, index) =>
     inlineDiffFromResult(toolResultRecord(tool)) ? [entryIds[index]] : []
   )
 
-  return { hasHiddenRunning, inlineDiffIds, silentFlags }
+  return { hasError, hasHiddenRunning, inlineDiffIds, silentFlags }
 }
 
 // assistant-ui compares selector results with `Object.is` and calls the
@@ -1567,7 +1569,7 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
 
     if (cache.current?.signature !== signature || !sameInputs) {
       const entryIds = tools.map(tool => toolEntryDisclosureId(state.message.id, tool))
-      const { hasHiddenRunning, inlineDiffIds, silentFlags } = toolRunTrailMeta(timelineTools, entryIds)
+      const { hasError, hasHiddenRunning, inlineDiffIds, silentFlags } = toolRunTrailMeta(timelineTools, entryIds)
 
       cache.current = {
         signature,
@@ -1585,6 +1587,7 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
           count: tools.length,
           approvalActivity: tools.length > 0 && tools.every(isApprovalActivity),
           entryIds,
+          hasError,
           hasHiddenRunning,
           inlineDiffIds,
           key: `${state.message.id}:${tools[0]?.toolCallId ?? ''}`,
@@ -1658,6 +1661,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
     completedAt,
     count,
     entryIds,
+    hasError,
     hasHiddenRunning,
     inlineDiffIds,
     key,
@@ -1687,11 +1691,19 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
-  // Keep the trail active across the whole running turn (including when text,
-  // reasoning, or a subsequent assistant bubble follows) until TurnWorkFold can
-  // take over. Disable whenever a row is open (explicitly or via an auto-opened
-  // inline diff) or an earlier parallel call is still running outside the window.
-  const trailActive = turnRunning && !summarized && count > 1 && !rowOpen && !representedByApproval && !hasHiddenRunning
+  // Keep the scrolling-row reel active across the whole running turn until
+  // TurnWorkFold takes over. Disable when the user expanded the run, a row is
+  // open (explicitly or via an auto-opened inline diff), a tool failed (keep
+  // failures visible), or an earlier parallel call is still running outside.
+  const trailActive =
+    turnRunning &&
+    !summarized &&
+    count > 1 &&
+    !rowOpen &&
+    !persistedOpen &&
+    !representedByApproval &&
+    !hasHiddenRunning &&
+    !hasError
   const reduced = useReducedMotion()
 
   // The original runtime stays mounted while its summary owns the activity.
@@ -1706,6 +1718,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         enterRef={enterRef}
         expanded={expanded}
         live={live}
+        onExpandTrail={() => setToolDisclosureOpen(disclosureId, true)}
         onToggle={() => setToolDisclosureOpen(disclosureId, !expanded)}
         reduced={Boolean(reduced)}
         representedByApproval={Boolean(representedByApproval)}
@@ -1731,6 +1744,7 @@ function ToolRunFrame({
   enterRef,
   expanded,
   live,
+  onExpandTrail,
   onToggle,
   reduced,
   representedByApproval,
@@ -1748,6 +1762,7 @@ function ToolRunFrame({
   enterRef: EnterAnimationRef
   expanded: boolean
   live: boolean
+  onExpandTrail: () => void
   onToggle: () => void
   reduced: boolean
   representedByApproval: boolean
@@ -1793,7 +1808,13 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <ToolRunTrail active={trailActive} instant={instant} silentFlags={silentFlags} summarized={summarized}>
+        <ToolRunTrail
+          active={trailActive}
+          instant={instant}
+          onToggleExpand={onExpandTrail}
+          silentFlags={silentFlags}
+          summarized={summarized}
+        >
           {children}
         </ToolRunTrail>
       </ToolDrawerBody>

@@ -295,7 +295,8 @@ describe('editing reasoning in the model picker (#51833, #171672)', () => {
       expect(applyPreset).toHaveBeenCalledWith(
         expect.objectContaining({ effort: 'high' }),
         { model: 'gemini-2.5-flash', provider: 'google' },
-        undefined
+        undefined,
+        expect.objectContaining({ inheritEffort: false })
       )
     )
     expect(closeMenu).toHaveBeenCalledOnce()

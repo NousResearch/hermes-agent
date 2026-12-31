@@ -32,7 +32,16 @@ export function declaredEffortChoices(
 
 /** The radio row to mark: a level the model does not offer (the unset `medium` default on a
  *  low/high model) marks the level the route sends for it, so the radio agrees with "Med→Low". */
-export function checkedEffortChoice(effort: string, wire: string | undefined, choices: readonly string[]): string {
+export function checkedEffortChoice(
+  effort: string,
+  wire: string | undefined,
+  choices: readonly string[],
+  pending = false
+): string {
+  if (pending) {
+    return ''
+  }
+
   return !choices.includes(effort) && wire && choices.includes(wire) ? wire : effort
 }
 
@@ -208,7 +217,7 @@ export function ModelOptionsContent({
     [defaultEffort, profileEffort].find(level => isThinkingEnabled(level)) ?? DEFAULT_REASONING_EFFORT
   const showThinkingToggle = reasoning && canDisableReasoning !== false
   const effortChoices = declaredEffortChoices(effortLevels, persistentSupported)
-  const checkedEffort = effortPending ? '' : checkedEffortChoice(effortValue, clamp?.wire, effortChoices)
+  const checkedEffort = checkedEffortChoice(effortValue, clamp?.wire, effortChoices, effortPending)
 
   const setFast = async (enabled: boolean) => {
     if (fastControl.kind === 'variant') {

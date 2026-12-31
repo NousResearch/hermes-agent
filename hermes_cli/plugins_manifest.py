@@ -466,6 +466,8 @@ class PluginManifest:
     # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
+    # Settings id of the plugin that lists this model-provider package there; "" for any other plugin.
+    companion_of: str = ""
     telemetry_namespace: str = ""
 
 

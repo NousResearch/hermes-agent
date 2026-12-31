@@ -1019,6 +1019,9 @@ class _RelayedModelHost:
     def owner_setting(self, key: str) -> tuple[object, ...]:
         return tuple(self._fact("owner_setting")(key))
 
+    def plugin_setting(self, key: str) -> tuple[object, ...]:
+        return tuple(self._fact("plugin_setting")(key))
+
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return {str(name): str(value) for name, value in self._fact("process_env")(keep).items()}
 

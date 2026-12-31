@@ -37,6 +37,10 @@ class _GatedModelHost:
         self._guard()
         return self._inner.owner_setting(key)
 
+    def plugin_setting(self, key: str) -> tuple[object, ...]:
+        self._guard()
+        return self._inner.plugin_setting(key)
+
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         self._guard()
         return self._inner.process_env(keep)

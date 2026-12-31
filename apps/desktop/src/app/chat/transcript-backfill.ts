@@ -44,6 +44,7 @@ import {
 import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
 import { durableRowIds, joinBoundaryToolResults } from './transcript-backfill-overlap'
+import { supersededRows } from './transcript-superseded-rows'
 
 /**
  * Compaction projection can stamp the session's opening USER row
@@ -457,10 +458,7 @@ function transcriptPlaces(messages: ChatMessage[]): Map<number, [lowest: number,
  * front of it. A row with no stored id travels with the next stored row after
  * it, so a page-local fold stays in front of the row it preceded. Rows with no
  * stored id after the last stored row stay at the end (page first, then live).
- * A stored window row newer than every row both sides share and older than the
- * page's newest row is no longer stored, so it is not kept: an in-place
- * compaction archives its head under the same ids but re-inserts the carried
- * tail under fresh ids (the page holds those copies), and a rewind drops rows.
+ * Window rows that are no longer stored are not kept (see `supersededRows`).
  */
 function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessage[]): ChatMessage[] {
   // A folded reply can be the only shared row. Restore its own address before
@@ -483,22 +481,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
 
   const pageNewest = Math.max(...refreshedBySource.keys())
 
-  const newestShared = Math.max(
-    ...previous.flatMap(message => transcriptRowIds(message).filter(rowId => refreshedBySource.has(rowId)))
-  )
-
-  // The overlap check above can pass on a live copy the boundary swap put in
-  // the page, which the raw page does not hold. With no row both sides really
-  // share there is no gap to prove, so nothing is dropped.
-  const noLongerStored = (message: ChatMessage): boolean => {
-    const rowIds = transcriptRowIds(message)
-
-    return (
-      Number.isFinite(newestShared) &&
-      rowIds.length > 0 &&
-      rowIds.every(rowId => rowId > newestShared && rowId < pageNewest)
-    )
-  }
+  const superseded = supersededRows(previous, refreshedTail, pageNewest)
 
   const windowPlaces = transcriptPlaces(previous)
   const pagePlaces = transcriptPlaces(refreshedTail)
@@ -580,7 +563,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const rawPreviousTrailing = place(
-    cut.window.filter(message => !anchorNotice(message) && !noLongerStored(message)),
+    cut.window.filter(message => !anchorNotice(message) && !superseded.has(message)),
     false
   )
 

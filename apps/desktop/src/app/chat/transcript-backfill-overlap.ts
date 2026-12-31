@@ -5,11 +5,34 @@
  * transcript-backfill.ts to keep that module focused.
  */
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import { type ChatMessage, heldSubmissionIds } from '@/lib/chat-messages'
+import { type ChatMessage, heldSubmissionIds, isLocalSystemNotice } from '@/lib/chat-messages'
 
 /** The set of durable row ids a window holds. */
 export function durableRowIds(messages: ChatMessage[]): Set<number> {
   return new Set(messages.flatMap(message => (message.rowId === undefined ? [] : [message.rowId])))
+}
+
+/** Every send a prompt stands for: the ones its stored row names, or the one its live copy is named after. */
+const sendsOf = (message: ChatMessage): string[] =>
+  message.role !== 'user'
+    ? []
+    : message.id.startsWith('user-')
+      ? [message.id.slice('user-'.length), ...heldSubmissionIds(message)]
+      : heldSubmissionIds(message)
+
+/**
+ * Whether a page holds a message, under the same row id or as the copy a compaction re-saved under a
+ * newer one. The copy keeps its `message_uid`; a prompt drawn live has no uid, but its send names it.
+ */
+export function heldBy(page: ChatMessage[]): (message: ChatMessage) => boolean {
+  const rowIds = new Set(page.flatMap(transcriptRowIds))
+  const uids = new Set(page.flatMap(message => message.messageUid ?? []))
+  const sends = new Set(page.flatMap(sendsOf))
+
+  return message =>
+    transcriptRowIds(message).some(id => rowIds.has(id)) ||
+    (message.messageUid !== undefined && uids.has(message.messageUid)) ||
+    sendsOf(message).some(send => sends.has(send))
 }
 
 type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
@@ -114,6 +137,28 @@ function cutsReplyItReplaces(page: ChatMessage[], previous: ChatMessage[]): bool
       message.parts.some(part => part.type === 'tool-call' && !toolIds.has(part.toolCallId))
   )
 }
+
+/**
+ * The page starts inside a reply that a compaction re-saved: the reply in front of the page's first
+ * prompt is in the window too, but its final row is not in the page. The two copies share no final
+ * row to pair them by, so the page has to reach back to that turn's prompt.
+ */
+function startsInsideResavedReply(page: ChatMessage[], previous: ChatMessage[]): boolean {
+  const next = page.findIndex(message => message.role === 'user')
+
+  if (next <= 0) {
+    return false
+  }
+
+  const at = previous.findIndex(heldBy([page[next]]))
+  const reply = previous.slice(0, Math.max(0, at)).findLast(message => !isLocalSystemNotice(message))
+  const finalRow = reply?.role === 'assistant' ? transcriptRowIds(reply).at(-1) : undefined
+
+  return finalRow !== undefined && !page.some(message => transcriptRowIds(message).includes(finalRow))
+}
+
+const startsTooLate = (page: ChatMessage[], previous: ChatMessage[]): boolean =>
+  cutsReplyItReplaces(page, previous) || startsInsideResavedReply(page, previous)
 
 /** The oldest send the window has no stored id for. */
 function oldestUnsavedSend(previous: ChatMessage[]): string | undefined {
@@ -224,7 +269,7 @@ function foldOlderPage(
     state.sendOnly ??= extended
   }
 
-  if (state.shared && !cutsReplyItReplaces(extended, context.previous)) {
+  if (state.shared && !startsTooLate(extended, context.previous)) {
     state.overlap ??= extended
 
     if (placesSend(extended, context.send)) {
@@ -269,7 +314,7 @@ export async function extendRefreshPageToOverlap(
   const startsShared = sharesPrevious(refreshedTail)
   const state: OverlapWalkState = {
     olderPages: [],
-    overlap: startsShared && !cutsReplyItReplaces(refreshedTail, previous) ? refreshedTail : undefined,
+    overlap: startsShared && !startsTooLate(refreshedTail, previous) ? refreshedTail : undefined,
     sendOnly: undefined,
     shared: startsShared
   }

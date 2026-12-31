@@ -285,6 +285,10 @@ def _unavailable_directory() -> Path:
     raise RuntimeError("legacy data directory is unavailable")
 
 
+def _unavailable_shared_directory() -> Path:
+    raise RuntimeError("the shared data directory is unavailable")
+
+
 def _unavailable_prefix() -> str:
     raise RuntimeError("the command prefix is unavailable")
 
@@ -1516,6 +1520,7 @@ class Services:
     _legacy_directory: Callable[[], Path] = field(default=_unavailable_directory, repr=False)
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
+    _shared_directory: Callable[[], Path] = field(default=_unavailable_shared_directory, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
@@ -1572,6 +1577,16 @@ class Services:
     def legacy_data_dir(self) -> Path:
         """Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_dir`. Not created."""
         return self._legacy_directory()
+
+    @property
+    def shared_data_dir(self) -> Path:
+        """One folder for this plugin across every profile of the install. Not created.
+
+        Only for data that is the same in all profiles, such as one install-wide key. Processes of several
+        profiles can write here at once, so lock or replace files atomically. Raises `PermissionError`
+        unless the plugin is bundled with Hermes or installed from its catalog at tier verified or official.
+        """
+        return self._shared_directory()
 
     def curated_memory(self, target: CuratedMemory) -> str:
         """Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable."""

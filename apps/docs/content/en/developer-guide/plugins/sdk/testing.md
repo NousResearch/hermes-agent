@@ -378,6 +378,16 @@ Temporary stand-in for the plugin's `ctx.state` directory, removed on `dispose()
 FakeServices.legacy_data_dir: Path
 ```
 
+### FakeServices.shared_data_dir [#fake-services-shared-data-dir]
+
+Temporary stand-in for the folder every profile shares, removed on `dispose()`. Not created.
+
+Always available here. Hermes raises `PermissionError` for a plugin that is not a reviewed one.
+
+```python
+FakeServices.shared_data_dir: Path
+```
+
 ### FakeServices.profile_home [#fake-services-profile-home]
 
 Profile home directory (defaults to the temporary root removed on `dispose()`).

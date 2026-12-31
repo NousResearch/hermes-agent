@@ -37,6 +37,14 @@ npm install -g git-as-memory
 pip install git-as-memory
 ```
 
+On macOS or Linux, the standalone installer puts `gam` on `PATH`. It installs with `uv tool`, `pipx`, a private Python venv, or `npm -g`, whichever it finds first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/femto/git-as-memory/main/install.sh | bash
+```
+
+If the install directory is not already on `PATH`, the installer appends an `export PATH=...` line to the user's shell rc file. Ask the user before running it, or set `GAM_NO_MODIFY_PATH=1` so it only prints that line. The new `PATH` applies to new shells only. In the current `terminal` session, call `gam` by the full path printed on the installer's last line.
+
 The rest of this skill writes `gam`. If neither package is installed globally, pick one entry point and substitute it for `gam` in every command:
 
 | Entry point | Requirement | Example |

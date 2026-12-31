@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { clearSessionDraft, takeSessionDraft } from '@/store/composer'
+import { DRAFT_STASH_STORAGE_KEY } from '@/store/composer-draft-stash'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { TYPING_STORE_IDLE_MS } from './composer-store-writer'
@@ -165,4 +166,21 @@ it('keeps a draft of only line breaks when the chat is left and opened again', a
   })
   expect(editor().querySelectorAll('br')).toHaveLength(3)
   expect(hint()).toBeNull()
+})
+
+it('shows the hint over an older saved draft that holds only the break of an emptied box', async () => {
+  const { editor, publications, show } = mount()
+  // As an older window left it: one break, saved after this window's own copy.
+  window.localStorage.setItem(
+    DRAFT_STASH_STORAGE_KEY,
+    JSON.stringify({ drafts: { [second]: { at: Date.now() + 1_000, text: '\n' } } })
+  )
+  window.dispatchEvent(new StorageEvent('storage', { key: DRAFT_STASH_STORAGE_KEY }))
+  expect(takeSessionDraft(second).text).toBe('\n')
+  show(second)
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(TYPING_STORE_IDLE_MS)
+  })
+  expect(publications).not.toContain('\n')
+  expect(editor().closest('form')?.querySelector("[data-slot='portal-composer-placeholder']")).toBeTruthy()
 })

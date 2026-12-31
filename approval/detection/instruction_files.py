@@ -113,7 +113,9 @@ def _copy_targets(name: str, words: list[str]) -> list[str]:
     into_directory = False
     remaining = iter(words)
     for word in remaining:
-        if word.startswith("--"):
+        if word == "--":  # only operands follow
+            files.extend(remaining)
+        elif word.startswith("--"):
             flag, attached, _ = word.partition("=")
             directory_flag = flag.startswith("--t")  # --target-directory, which GNU lets one shorten
             into_directory |= directory_flag

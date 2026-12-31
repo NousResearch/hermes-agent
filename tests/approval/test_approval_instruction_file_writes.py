@@ -288,6 +288,21 @@ def test_copies_out_and_other_output_files_stay_quiet(cmd):
     assert detect_dangerous_command(cmd) == (False, None, None)
 
 
+@pytest.mark.parametrize("cmd", [
+    "cp -- -S AGENTS.md",
+    "mv -- draft.md AGENTS.md",
+])
+def test_a_write_beside_a_substitution_or_after_other_options_asks(cmd):
+    assert detect_dangerous_command(cmd)[0] and detect_content_rule_keys(cmd) == [RULE]
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp -- AGENTS.md /tmp/copy.md",
+])
+def test_words_of_a_substitution_or_a_script_are_not_the_commands_own(cmd):
+    assert detect_dangerous_command(cmd) == (False, None, None)
+
+
 @pytest.mark.parametrize("write", ["echo marker >> AGENTS.md", "cp /tmp/AGENTS.md ."])
 def test_an_approved_first_rule_does_not_cover_the_instruction_file_write(write, monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")

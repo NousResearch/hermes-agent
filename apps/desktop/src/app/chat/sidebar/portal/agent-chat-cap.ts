@@ -53,6 +53,8 @@ export interface AgentChatBudgetInput {
     count: number
     showAll?: boolean
     active?: boolean
+    /** An open project folder inside an agent's card: it shares the rows, but has no card of its own. */
+    folder?: boolean
   }[]
 }
 
@@ -70,7 +72,7 @@ function computeUsableAgentPx(input: AgentChatBudgetInput): number {
   const screenPx = input.extraChromePx ?? (input.botScreenRows ?? 0) * BOT_SCREEN_ROW_PX
   const perAgentChromePx =
     input.machineCount * MACHINE_HEADER_PX +
-    input.openAgents.length * AGENT_CARD_CHROME_PX +
+    input.openAgents.filter(agent => !agent.folder).length * AGENT_CARD_CHROME_PX +
     input.collapsedAgentCount * COLLAPSED_AGENT_PX +
     screenPx +
     SAFETY_BUFFER_PX

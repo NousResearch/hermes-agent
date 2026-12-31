@@ -3,6 +3,7 @@ import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
+  type FocusEvent,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
@@ -12,6 +13,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -52,7 +54,7 @@ import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
-import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
+import { $listedSessionStatusById, $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
@@ -110,7 +112,12 @@ export interface SessionListCap {
   onShowLess?: () => void
   /** Older chats the backend has not sent yet: the agent pages them in once its loaded ones are all
    *  shown, so paging lives inside the expanded agent that owns it (HADESK-268). */
-  loadMore?: { loading: boolean; onLoad: () => void }
+  loadMore?: {
+    loading: boolean
+    onLoad: () => void
+    /** A project folder's paging: worded Load older, and offered only once every loaded chat shows. */
+    older?: boolean
+  }
 }
 interface SessionFoldState {
   shown: PortalBranchCluster[]
@@ -181,6 +188,37 @@ function resolveSessionFold(
   return { collapsible, foldable, hiddenCount, isExpanded, shown }
 }
 
+/** Keyboard focus stays in the bar when its focused button goes away or waits on a page: it moves to
+ *  the bar's first button as soon as that one can take it. A real blur (the user moved on) ends it. */
+function useFoldBarFocus() {
+  const barRef = useRef<HTMLDivElement>(null)
+  const focused = useRef(false)
+
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    const first = barRef.current?.querySelector('button')
+
+    if (!focused.current || (active && active !== document.body)) {
+      return
+    }
+
+    if (first && !first.disabled) {
+      first.focus({ preventScroll: true })
+    }
+  })
+
+  return {
+    // A button that turns disabled while it loads also blurs; the user has not left it.
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      focused.current = event.target.matches(':disabled')
+    },
+    onFocus: () => {
+      focused.current = true
+    },
+    ref: barRef
+  }
+}
+
 function SessionFoldBar({
   cap,
   fold,
@@ -191,9 +229,11 @@ function SessionFoldBar({
   onCollapse: () => void
 }) {
   const { t } = useI18n()
+  const focusProps = useFoldBarFocus()
   // An expanded list whose older chats are still behind the fold pages and steps together:
   // Load more must not wait for Show more to reveal every loaded chat first (HADESK-837).
-  const paged = fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore
+  const paged = fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore && !cap.loadMore.older
+  const loadLabel = cap.loadMore?.older ? t.sidebar.loadOlder : t.sidebar.loadMore
 
   return (
     <div
@@ -201,6 +241,7 @@ function SessionFoldBar({
       data-expanded={fold.isExpanded ? 'true' : undefined}
       data-paged={paged ? 'true' : undefined}
       data-slot="portal-session-more-row"
+      {...focusProps}
     >
       {fold.hiddenCount > 0 ? (
         <RowButton
@@ -221,11 +262,11 @@ function SessionFoldBar({
             disabled={cap.loadMore.loading}
             onClick={cap.loadMore.onLoad}
           >
-            {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+            {cap.loadMore.loading ? t.sidebar.loading : loadLabel}
           </RowButton>
         )
       )}
-      {fold.isExpanded && fold.hiddenCount > 0 && cap.loadMore && (
+      {paged && cap.loadMore && (
         <RowButton
           aria-busy={cap.loadMore.loading || undefined}
           className="portal-session-more portal-session-load"
@@ -233,7 +274,7 @@ function SessionFoldBar({
           disabled={cap.loadMore.loading}
           onClick={cap.loadMore.onLoad}
         >
-          {cap.loadMore.loading ? t.sidebar.loading : t.sidebar.loadMore}
+          {cap.loadMore.loading ? t.sidebar.loading : loadLabel}
         </RowButton>
       )}
       {fold.collapsible && (
@@ -241,10 +282,12 @@ function SessionFoldBar({
           aria-expanded={true}
           className="portal-session-more portal-session-less"
           onClick={event => {
-            const group = event.currentTarget.closest('[data-slot="agent-group"]')
+            // A project folder scrolls back to its own header, an agent's list to its card.
+            const group = event.currentTarget.closest('[data-slot="portal-project-group"], [data-slot="agent-group"]')
+            const target = group?.querySelector(':scope > [data-slot="portal-project-item"]') ?? group
             onCollapse()
             ;(cap.onShowLess ?? cap.onToggle)()
-            requestAnimationFrame(() => group?.scrollIntoView?.({ block: 'nearest' }))
+            requestAnimationFrame(() => target?.scrollIntoView?.({ block: 'nearest' }))
           }}
         >
           {t.simplifiedAgents.showFewerChats}
@@ -1274,10 +1317,15 @@ export function SimplifiedSessionList({
   }
   // Rows paint their own dot; the list reads live status for its fold alone, as one letter per
   // session, so it re-renders when a chat's fold standing changes and not on every other flip.
-  const foldStatus = useStoreSelector($sessionDotStateById, states =>
+  // A chat running in another process has no live state here: its row says so, as for the filters.
+  const foldStatus = useStoreSelector($listedSessionStatusById, states =>
     cap && !props.searching
       ? sessions
-          .map(row => (hasLiveTurn(states[row.id] ?? 'idle') ? 'l' : states[row.id] === 'unread' ? 'u' : '-'))
+          .map(row => {
+            const state = states[row.id] ?? (row.is_running ? 'working' : 'idle')
+
+            return hasLiveTurn(state) ? 'l' : state === 'unread' ? 'u' : '-'
+          })
           .join('')
       : ''
   )

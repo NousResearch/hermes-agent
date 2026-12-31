@@ -149,6 +149,33 @@ export function setAgentChatExpansion(key: string, extra: number, window: number
   $portalAgentChatExpansion.set(extra > 0 ? { ...rest, [key]: { extra, window, ...(depth ? { depth } : {}) } } : rest)
 }
 
+/** Redesign-only: how many chats past its cap each project folder shows, by `agentSidebarKey` and
+ *  project id. Show less drops the entry. */
+export const $portalProjectChatExpansion = persistentAtom<Record<string, Record<string, number>>>(
+  'hermes.desktop.portalSidebar.projectChatExpansion.v1',
+  {},
+  Codecs.json(value =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.entries(value).map(([key, folders]) => [
+            key,
+            Object.fromEntries(Object.entries(folders ?? {}).filter(([, extra]) => isPositive(extra))) as Record<
+              string,
+              number
+            >
+          ])
+        )
+      : {}
+  )
+)
+
+/** Remember how far one project folder is opened; no extra chats forgets it. */
+export function setProjectChatExpansion(agentKey: string, projectId: string, extra: number): void {
+  const all = $portalProjectChatExpansion.get()
+  const { [projectId]: _previous, ...rest } = all[agentKey] ?? {}
+  $portalProjectChatExpansion.set({ ...all, [agentKey]: extra > 0 ? { ...rest, [projectId]: extra } : rest })
+}
+
 /** How many of its own chats each expanded agent was left open at, by `agentSidebarKey`. */
 export function savedAgentDepths(): Record<string, number> {
   return Object.fromEntries(
@@ -179,6 +206,7 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentChatExpansion, from, to)
+  rekeyAgentEntry($portalProjectChatExpansion, from, to)
   rekeyAgentEntry($agentChatDepths, from, to)
   rekeyDismissedRoutineRuns(from, to)
 

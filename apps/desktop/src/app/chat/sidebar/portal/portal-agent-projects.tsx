@@ -103,6 +103,13 @@ const DRAGGING = 'opacity-60'
 
 const DEFAULT_PROJECT_ICON = 'folder'
 
+/** Draws one open project's chats. `fold` is absent for a search or filter, which lists every match. */
+export type RenderProjectChats = (
+  sessions: SessionInfo[],
+  worktreeTags: PortalWorktreeTags | undefined,
+  fold: { hasMore: boolean; loadingMore: boolean; onLoadOlder: () => void; projectId: string } | undefined
+) => ReactNode
+
 interface ProjectRowProps {
   agent: SimplifiedAgent
   allAgentSessionIds: readonly string[]
@@ -125,7 +132,7 @@ interface ProjectRowProps {
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: RenderProjectChats
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
   dropHover?: boolean
@@ -548,7 +555,9 @@ interface ProjectChatsProps {
   onLoadOlder?: () => void
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  projectId: string
+  renderChats: RenderProjectChats
+  searching: boolean
   sessions: SessionInfo[]
   worktreeTags?: PortalWorktreeTags
 }
@@ -565,7 +574,9 @@ function ProjectChats({
   onLoadOlder,
   onStartChat,
   open,
+  projectId,
   renderChats,
+  searching,
   sessions,
   worktreeTags
 }: ProjectChatsProps) {
@@ -598,8 +609,12 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(sessions, worktreeTags)}
-          {hasMore && onLoadOlder && (
+          {renderChats(
+            sessions,
+            worktreeTags,
+            searching ? undefined : { hasMore, loadingMore, onLoadOlder: () => onLoadOlder?.(), projectId }
+          )}
+          {searching && hasMore && onLoadOlder && (
             <button
               className="portal-session-more w-full justify-start"
               data-slot="portal-project-load-older"
@@ -921,7 +936,9 @@ function PortalProjectRow({
         onLoadOlder={onLoadOlder}
         onStartChat={startChatInProject}
         open={open}
+        projectId={project.id}
         renderChats={renderChats}
+        searching={searching}
         sessions={sessions}
         worktreeTags={worktreeTags}
       />
@@ -990,7 +1007,7 @@ export interface PortalAgentProjectsProps {
   projectLoadingMore?: ReadonlyMap<string, boolean>
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
-  renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  renderChats: RenderProjectChats
 }
 
 /** A search or status filter opens every matching project; a click on one still collapses (and
@@ -1226,9 +1243,15 @@ export function PortalAgentProjects({
             }}
             onMove={order.onMove}
             onNewSessionSplit={onNewSessionSplit}
-            onToggleOpen={() =>
-              searching ? resultsView.toggle(project.id) : setPortalProjectExpanded(project.id, !open)
-            }
+            onToggleOpen={() => {
+              if (searching) {
+                resultsView.toggle(project.id)
+
+                return
+              }
+
+              setPortalProjectExpanded(project.id, !open)
+            }}
             open={open}
             owner={owner}
             project={project}

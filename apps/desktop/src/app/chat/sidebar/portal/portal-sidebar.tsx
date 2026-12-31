@@ -267,35 +267,6 @@ function resolveAgentProjectSessions(
   return { looseCount: countPortalTopLevelClusters(loose), map }
 }
 
-function countExpandedProjectRows(
-  projects: readonly { id: string }[],
-  expandedProjects: Record<string, boolean>,
-  resolvedMap: Map<string, string | null>,
-  projectCounts?: ReadonlyMap<string, number>
-): number {
-  let rows = projects.length
-
-  for (const project of projects) {
-    if (!expandedProjects[project.id]) {
-      continue
-    }
-
-    let inProject = projectCounts?.get(project.id) ?? 0
-
-    if (projectCounts === undefined) {
-      for (const pid of resolvedMap.values()) {
-        if (pid === project.id) {
-          inProject += 1
-        }
-      }
-    }
-
-    rows += Math.max(1, inProject)
-  }
-
-  return rows
-}
-
 /** What every agent's cap is measured from: its resolved projects and the rows its open card
  *  spends. Selection-independent, so it is memoized on these inputs alone. */
 function measureAgentChats(params: {
@@ -313,7 +284,14 @@ function measureAgentChats(params: {
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
-  const openAgents: { connectionId: null | string; count: number; key: string; profile: string; showAll: boolean }[] = []
+  const openAgents: {
+    connectionId: null | string
+    count: number
+    folder: boolean
+    key: string
+    profile: string
+    showAll: boolean
+  }[] = []
   const resolvedProjectsByAgent = new Map<string, Map<string, string | null>>()
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0
@@ -350,9 +328,19 @@ function measureAgentChats(params: {
 
     provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
-    const projectCounts = new Map<string, number>()
+    // Folder headers take a row each; an open folder's chats then share the rest with the loose ones.
+    const activeProjects = activePortalProjects(agentProjects.projects)
+    projectRowsOverhead += activeProjects.length
+    openAgents.push({
+      connectionId: agent.connectionId,
+      count: resolved.looseCount,
+      folder: false,
+      key,
+      profile: agent.profile,
+      showAll: false
+    })
     // Only an expanded project's chats take rows, so only those are counted here.
-    const expandedList = activePortalProjects(agentProjects.projects).filter(p => params.expandedProjects[p.id])
+    const expandedList = activeProjects.filter(p => params.expandedProjects[p.id])
     const loadedByProject = new Map(expandedList.map(project => [project.id, [] as SessionInfo[]]))
 
     if (expandedList.length) {
@@ -383,22 +371,21 @@ function measureAgentChats(params: {
         removedIds: params.removedIds,
         searching: false
       })
-      projectCounts.set(project.id, view.hasMore ? view.sessions.length + 1 : view.count)
-    }
+      const listed = countPortalTopLevelClusters(view.sessions)
 
-    projectRowsOverhead += countExpandedProjectRows(
-      activePortalProjects(agentProjects.projects),
-      params.expandedProjects,
-      resolved.map,
-      projectCounts
-    )
-    openAgents.push({
-      connectionId: agent.connectionId,
-      count: resolved.looseCount,
-      key,
-      profile: agent.profile,
-      showAll: false
-    })
+      if (listed === 0) {
+        projectRowsOverhead += 1
+      }
+
+      openAgents.push({
+        connectionId: agent.connectionId,
+        count: view.hydrated ? listed + (view.hasMore ? 1 : 0) : Math.max(listed, view.count),
+        folder: true,
+        key: portalProjectCacheKey(owner, project.id),
+        profile: agent.profile,
+        showAll: false
+      })
+    }
   }
 
   return {
@@ -443,6 +430,14 @@ function buildAgentChatLimits(
     })),
     pinnedRows: layout.pinnedRows
   })
+}
+
+/** What an agent's open project folders hold before Show more: one number for all of them. */
+function projectChatLimit(limits: Readonly<Record<string, number>>, agentKey: string): number {
+  return Math.max(
+    AGENT_CHAT_CAP,
+    ...Object.entries(limits).flatMap(([key, limit]) => (key.startsWith(`${agentKey}::`) ? [limit] : []))
+  )
 }
 
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
@@ -803,6 +798,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                   onNewSessionSplit={props.onNewSessionSplit}
                   optimisticMap={optimisticMap}
                   ordering={ordering}
+                  projectLimit={projectChatLimit(dynamicLimits, key)}
                   projectSessions={projectSessionsByAgent.get(key) ?? NO_PROJECT_PAGES}
                   removedIds={removedSessionIds}
                   resolvedMap={resolvedProjectsByAgent.get(key)}

@@ -1,14 +1,17 @@
 import { memo } from 'react'
 
 import type { SessionInfo } from '@/hermes'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $agentChatDepths } from '@/store/agent-chat-pages'
 import {
   $portalAgentChatExpansion,
+  $portalProjectChatExpansion,
   type AgentChatOrder,
   agentSidebarKey,
   type AgentSidebarOwner,
   setAgentChatExpansion,
-  setAgentChatOrder
+  setAgentChatOrder,
+  setProjectChatExpansion
 } from '@/store/agent-sidebar-preferences'
 import { $sessionsLimit, $sidebarFiltersActive, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import {
@@ -29,7 +32,7 @@ import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
 import { AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats, orderProjectChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
-import { PortalAgentProjects } from './portal-agent-projects'
+import { PortalAgentProjects, type RenderProjectChats } from './portal-agent-projects'
 import { countPortalTopLevelClusters } from './portal-branch-groups'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
 
@@ -55,7 +58,7 @@ function agentLoadMore(params: {
   hasMore: boolean
   loaded: number
   loading: boolean
-  loadMore: () => Promise<void>
+  loadMore: () => unknown
 }): SessionListCap['loadMore'] {
   if (!params.hasMore) {
     return undefined
@@ -69,6 +72,75 @@ function agentLoadMore(params: {
       params.expand(extra => Math.max(extra, params.loaded - params.baseLimit) + AGENT_CHAT_STEP)
     }
   }
+}
+
+/** The fold every chat list under an agent shares: Show more steps, Show less, and paging past them. */
+function steppedCap(params: {
+  expand: (next: (extra: number) => number) => void
+  extra: number
+  limit: number
+  loaded: number
+  loadMore: SessionListCap['loadMore']
+}): SessionListCap {
+  const { expand, extra, limit, loaded, loadMore } = params
+
+  return {
+    extra,
+    limit,
+    loadMore,
+    showAll: false,
+    onShowLess: () => expand(() => 0),
+    onShowMore: () => expand(current => current + computeShowMoreStep(Math.max(0, loaded - (limit + current)))),
+    onToggle: () =>
+      expand(current => (current > 0 ? 0 : Math.max(loaded - limit, computeShowMoreStep(loaded - limit))))
+  }
+}
+
+// Provisional rows sit outside the stored-chat cap, so Show more / Load more steps
+// measure stored top-level clusters only.
+const countStoredClusters = (rows: readonly SessionInfo[]) =>
+  countPortalTopLevelClusters(rows.filter(row => !row.provisional))
+
+/** One open project's chats, folded like the agent's own list. */
+function ProjectSessionList({
+  agentKey,
+  branchTags,
+  fold,
+  limit,
+  list,
+  sessions
+}: {
+  agentKey: string
+  branchTags: Parameters<RenderProjectChats>[1]
+  fold: NonNullable<Parameters<RenderProjectChats>[2]>
+  limit: number
+  list: Sidebar['shared']
+  sessions: SessionInfo[]
+}) {
+  const { projectId } = fold
+  const extra = useStoreSelector($portalProjectChatExpansion, all => all[agentKey]?.[projectId] ?? 0)
+  const loaded = countStoredClusters(sessions)
+
+  const expand = (next: (extra: number) => number) =>
+    setProjectChatExpansion(agentKey, projectId, next($portalProjectChatExpansion.get()[agentKey]?.[projectId] ?? 0))
+
+  const loadMore = agentLoadMore({
+    baseLimit: limit,
+    expand,
+    hasMore: fold.hasMore,
+    loaded,
+    loading: fold.loadingMore,
+    loadMore: fold.onLoadOlder
+  })
+
+  return (
+    <FocusedSessionList
+      {...list}
+      branchTags={branchTags}
+      cap={steppedCap({ expand, extra, limit, loaded, loadMore: loadMore && { ...loadMore, older: true } })}
+      sessions={sessions}
+    />
+  )
 }
 
 export function isOwnerSessionPinned(
@@ -131,6 +203,8 @@ interface AgentSessionsProps
   loadingMore: boolean
   localProjectSessions: Readonly<Record<string, PortalLocalProjectReads>>
   onNewSessionSplit?: NewSessionSplitHandler
+  /** How many chats an open project folder holds before its Show more. */
+  projectLimit: number
   optimisticMap: Readonly<Record<string, string | null | undefined>>
   projectSessions: Readonly<Record<string, PortalProjectBackendSessions>>
   removedIds: ReadonlySet<string>
@@ -162,6 +236,7 @@ export const AgentSessions = memo(function AgentSessions({
   onNewSessionSplit,
   optimisticMap,
   ordering,
+  projectLimit,
   projectSessions,
   removedIds,
   resolvedMap,
@@ -240,9 +315,7 @@ export const AgentSessions = memo(function AgentSessions({
     }
   }
 
-  // Provisional rows sit outside the stored-chat cap, so Show more / Load more steps
-  // measure stored top-level clusters only.
-  const looseClusterCount = countPortalTopLevelClusters(looseSessions.filter(row => !row.provisional))
+  const looseClusterCount = countStoredClusters(looseSessions)
 
   return (
     <div className="portal-agent-sessions">
@@ -261,23 +334,31 @@ export const AgentSessions = memo(function AgentSessions({
           projectLoading={projectLoading}
           projectLoadingMore={projectLoadingMore}
           projects={agentProjects.projects}
-          renderChats={(projectChats, worktreeTags) => (
-            <FocusedSessionList
-              {...list}
-              branchTags={worktreeTags}
-              searching={searching}
-              sessions={projectChats}
-            />
-          )}
+          renderChats={(projectChats, worktreeTags, fold) =>
+            fold ? (
+              <ProjectSessionList
+                agentKey={key}
+                branchTags={worktreeTags}
+                fold={fold}
+                limit={projectLimit}
+                list={list}
+                sessions={projectChats}
+              />
+            ) : (
+              <FocusedSessionList {...list} branchTags={worktreeTags} searching={searching} sessions={projectChats} />
+            )
+          }
           searching={searching || filtering}
           sessionsByProject={sessionsByProject}
         />
       )}
       <FocusedSessionList
         {...list}
-        cap={{
+        cap={steppedCap({
+          expand,
           extra: extraChats,
           limit: baseLimit,
+          loaded: looseClusterCount,
           loadMore: agentLoadMore({
             baseLimit,
             expand,
@@ -285,21 +366,8 @@ export const AgentSessions = memo(function AgentSessions({
             loaded: looseClusterCount,
             loading: loadingMore,
             loadMore: () => loadMore(agent)
-          }),
-          showAll: false,
-          onShowLess: () => expand(() => 0),
-          onShowMore: () =>
-            expand(extra => extra + computeShowMoreStep(Math.max(0, looseClusterCount - (baseLimit + extra)))),
-          onToggle: () =>
-            expand(extra =>
-              extra > 0
-                ? 0
-                : Math.max(
-                    looseClusterCount - baseLimit,
-                    computeShowMoreStep(looseClusterCount - baseLimit)
-                  )
-            )
-        }}
+          })
+        })}
         onReorder={
           ordering === 'updated' || ordering === 'manual'
             ? rows => setAgentChatOrder(owner, arrangeAgentChats(rows))

@@ -37,7 +37,10 @@ class FakeInput extends EventEmitter {
   unref = vi.fn()
 }
 
-const settle = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+// Waits for the key to arrive, however busy the machine is. A key that is lost never arrives and fails here.
+const seen = (arrived: () => boolean) => vi.waitFor(() => expect(arrived()).toBe(true), { timeout: 4000 })
 
 function makeStreams() {
   const stdin = new FakeInput()
@@ -55,9 +58,11 @@ describe('TextInput submit clearing', () => {
     const streams = makeStreams()
     const changes: string[] = []
     const submits: string[] = []
+    let current = ''
 
     function Harness() {
       const [value, setValue] = useState('')
+      current = value
 
       return (
         <TextInput
@@ -89,13 +94,13 @@ describe('TextInput submit clearing', () => {
     const full = prefix + finalSyllable
 
     streams.stdin.send(prefix)
-    await settle(25)
+    await seen(() => current === prefix)
 
     streams.stdin.send(finalSyllable, '\r')
-    await settle(25)
+    await seen(() => submits.length === 1 && current === '')
 
     streams.stdin.send('x')
-    await settle(25)
+    await seen(() => current.endsWith('x'))
 
     instance.unmount()
     instance.cleanup()
@@ -109,9 +114,11 @@ describe('TextInput submit clearing', () => {
     const streams = makeStreams()
     const changes: string[] = []
     const submits: string[] = []
+    let current = ''
 
     function Harness() {
       const [value, setValue] = useState('')
+      current = value
 
       return (
         <TextInput
@@ -141,10 +148,10 @@ describe('TextInput submit clearing', () => {
     // Text and the Enter key share one read and one React batch, so the parent value ends
     // where it started ('') and the draft only clears if TextInput re-syncs on submit.
     streams.stdin.send('hello\x1b[13u')
-    await settle(25)
+    await seen(() => submits.length === 1)
 
     streams.stdin.send('x')
-    await settle(25)
+    await seen(() => current.endsWith('x'))
 
     instance.unmount()
     instance.cleanup()
@@ -214,10 +221,11 @@ describe('TextInput submit clearing', () => {
       })
 
       await settle()
+      const lastKey = read.at(-1)!
       streams.stdin.send(read)
-      await settle(50)
+      await seen(() => current.endsWith(lastKey))
       streams.stdin.send('y')
-      await settle(50)
+      await seen(() => current.endsWith('y'))
 
       instance.unmount()
       instance.cleanup()

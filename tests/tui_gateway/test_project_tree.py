@@ -7,6 +7,8 @@ break them.
 
 from __future__ import annotations
 
+import pytest
+
 from tui_gateway import project_tree as pt
 
 _SID = 0
@@ -355,6 +357,15 @@ def test_extended_unc_folder_owns_git_paths_without_duplicating_the_repo():
     assert project["id"] == "p_remote"
     assert project["sessionIds"] == [session["id"]]
     assert len(project["repos"]) == 1
+
+
+@pytest.mark.platforms("windows")
+def test_unc_sibling_name_does_not_prove_a_checkout_was_deleted():
+    root = "//host/share/repo"
+    sibling = root + "-topic"
+    projects = pt.build_tree([], [_session(sibling)], [], resolve=_resolver({root: (root, root)}), hydrate=True)
+    project, = projects["projects"]
+    assert project["path"] == sibling
 
 
 def test_posix_path_identity_remains_case_sensitive():

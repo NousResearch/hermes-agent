@@ -191,9 +191,13 @@ def test_explicit_share_move_persists_checkout_for_offline_tree_and_drill_in(mon
     # A Windows picker supplies an extended path, but Git reports a regular UNC checkout.
     workspace = r"\\?\UNC\files.example.invalid\team\unrelated-name\src"
     linked, = _seed_chats(home, 1, cwd=workspace, prefix="linked", git_branch=None)
-    alternate = checkout.upper().replace("/", "\\")
+    alternate = checkout.replace("files.example.invalid/team", "FILES.EXAMPLE.INVALID/TEAM").replace("/", "\\")
     alias, = _seed_chats(home, 1, cwd=alternate + r"\src", prefix="alias")
     main, = _seed_chats(home, 1, cwd=common + "/src", prefix="home", git_repo_root=common)
+    older, = _seed_chats(home, 1, cwd=checkout + "/older/sub", prefix="older", git_repo_root=common)
+    legacy_path = common + "-topic"
+    legacy, = _seed_chats(home, 1, cwd=legacy_path, prefix="legacy", git_repo_root=common)
+    through_alias, = _seed_chats(home, 1, cwd=common + "/junction", prefix="junction", git_repo_root=common)
     task, = _seed_chats(home, 1, cwd=common + "/.worktrees/t_bad/pkg", prefix="task", git_repo_root=common)
 
     def probe(path, *args):
@@ -214,6 +218,7 @@ def test_explicit_share_move_persists_checkout_for_offline_tree_and_drill_in(mon
         assert db.sessions.get(linked).git_worktree_root == checkout
         assert git_probe.resolve(checkout + "/src") == {"repo_root": common, "worktree_root": checkout}
         db.sessions.update_cwd(alias, alternate + r"\src", "feature", common, git_worktree_root=alternate)
+        db.sessions.update_cwd(through_alias, common + "/junction", "feature", common, git_worktree_root=checkout)
         db.sessions.update_cwd(task, common + "/.worktrees/t_bad/pkg", "task", common,
                                git_worktree_root=common + "/.worktrees/t_bad")
 
@@ -224,14 +229,18 @@ def test_explicit_share_move_persists_checkout_for_offline_tree_and_drill_in(mon
         for overview, detail in [({}, {}), ({"per_project_limit": 25}, {"limit": 25})]:
             tree = _ok_rpc("projects.tree", overview)
             node, = [p for p in tree["projects"] if p["path"] == common]
-            assert set(node["sessionIds"]) == {main, linked, alias, task}
+            assert set(node["sessionIds"]) == {main, linked, alias, task, older, legacy, through_alias}
             page = _ok_rpc("projects.project_sessions", {"project_id": node["id"], **detail})["project"]
             lanes = {g["path"]: g for g in page["repos"][0]["groups"]}
             assert lanes[common]["isMain"]
             assert lanes[common + "/.worktrees"]["isKanban"]
             lane, = [lanes[path] for path in (checkout, alternate) if path in lanes]
             assert not lane["isMain"]
-            assert {s["id"] for s in lane["sessions"]} == {linked, alias}
+            assert {s["id"] for s in lane["sessions"]} == {linked, alias, older, through_alias}
+            assert [s["id"] for s in lanes[common]["sessions"]] == [main]
+            assert not lanes[legacy_path]["isMain"]
+            assert not lanes[legacy_path]["isGit"]
+            assert [s["id"] for s in lanes[legacy_path]["sessions"]] == [legacy]
     assert not probes
 
 

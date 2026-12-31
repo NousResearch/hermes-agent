@@ -146,6 +146,17 @@ const comparisonSegments = (path: string): string[] => {
 /** Canonical per-host comparison key (separator/case/trailing-slash agnostic). */
 const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
 
+/** UNC checkout names can be case-sensitive, even when the desktop runs on Windows. */
+export const checkoutKey = (path: null | string | undefined): string => {
+  if (!path || !/^[/\\]{2}/.test(path)) {
+    return pathKey(path)
+  }
+
+  const [host, share, ...tail] = segments(path.replace(/^[/\\]{2}[?.][/\\]unc[/\\]/i, '//'))
+
+  return [host?.toLowerCase(), share?.toLowerCase(), ...tail].join('/')
+}
+
 /** Segment depth of a path, counted like {@link isPathUnder} compares it. */
 export const pathDepth = (path: null | string | undefined): number => comparisonSegments(path ?? '').length
 
@@ -270,7 +281,7 @@ export function mergeRepoWorktreeGroups(
   const livePathByBranch = new Map<string, string>()
 
   for (const worktree of discoveredWorktrees ?? []) {
-    const wtPath = pathKey(worktree.path)
+    const wtPath = checkoutKey(worktree.path)
     const branch = worktree.branch?.trim()
 
     if (wtPath && branch && !worktree.detached) {
@@ -300,15 +311,21 @@ export function mergeRepoWorktreeGroups(
       return group
     }
 
-    const branchForPath = liveBranchByPath.get(pathKey(group.path))
+    const branchForPath = liveBranchByPath.get(checkoutKey(group.path))
 
     if (branchForPath) {
       return branchForPath !== group.label ? { ...group, label: branchForPath } : group
     }
 
+    // A saved share folder can be offline. A matching branch name elsewhere is
+    // not evidence that this checkout moved, especially for older chats.
+    if (group.isGit === false || /^[/\\]{2}/.test(group.path ?? '')) {
+      return group
+    }
+
     const livePath = livePathByBranch.get(normalize(group.label))
 
-    if (livePath && pathKey(livePath) !== pathKey(group.path)) {
+    if (livePath && checkoutKey(livePath) !== checkoutKey(group.path)) {
       return { ...group, id: livePath, path: livePath }
     }
 
@@ -351,7 +368,7 @@ export function mergeRepoWorktreeGroups(
   const merged: SidebarSessionGroup[] = []
 
   for (const group of reconciled) {
-    const key = !group.isMain && group.path ? pathKey(group.path) : ''
+    const key = !group.isMain && group.path ? checkoutKey(group.path) : ''
     const existing = key ? byPath.get(key) : undefined
 
     if (existing) {
@@ -371,10 +388,10 @@ export function mergeRepoWorktreeGroups(
   }
 
   const seenIds = new Set(merged.map(group => group.id))
-  const seenPaths = new Set(merged.map(group => pathKey(group.path)).filter(Boolean))
+  const seenPaths = new Set(merged.map(group => checkoutKey(group.path)).filter(Boolean))
   // Dedupe by branch label too: a branch shows once even if it's checked out in
   // a linked worktree AND already has a session lane.
-  const seenLabels = new Set(merged.map(group => group.label.toLowerCase()))
+  const seenLabels = new Set(merged.filter(group => group.isGit !== false).map(group => group.label.toLowerCase()))
 
   for (const worktree of discoveredWorktrees ?? []) {
     const wtPath = worktree.path?.trim()
@@ -403,7 +420,7 @@ export function mergeRepoWorktreeGroups(
     const id = worktree.isMain ? branchLaneId(repo.id, label) : wtPath
 
     const alreadySeen =
-      seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(pathKey(wtPath)))
+      seenIds.has(id) || seenLabels.has(label.toLowerCase()) || (!worktree.isMain && seenPaths.has(checkoutKey(wtPath)))
 
     if (alreadySeen) {
       continue
@@ -411,7 +428,7 @@ export function mergeRepoWorktreeGroups(
 
     merged.push({ id, isMain: worktree.isMain, label, path: wtPath, sessions: [] })
     seenIds.add(id)
-    seenPaths.add(pathKey(wtPath))
+    seenPaths.add(checkoutKey(wtPath))
     seenLabels.add(label.toLowerCase())
   }
 
@@ -864,7 +881,7 @@ export function overlayRepoLanes(
   removed: ReadonlySet<string> = NO_REMOVED,
   options: { hasMore?: boolean; knownSnapshotIds?: ReadonlySet<string>; pageTail?: ProjectPageTail | null } = {}
 ): SidebarWorkspaceTree {
-  const repoRootKey = pathKey(repo.path)
+  const repoRootKey = checkoutKey(repo.path)
   let changed = false
   const prevLoaded = repo.groups.reduce((n, g) => n + g.sessions.length, 0)
   let unloaded = Math.max(0, repo.sessionCount - prevLoaded)
@@ -907,11 +924,16 @@ export function overlayRepoLanes(
     // session isn't swallowed by main.
     let lane: SidebarSessionGroup | undefined
     let bestLen = -1
+    const sessionKey = checkoutKey(sessionPath)
 
     for (const g of lanes) {
-      const lanePath = normalizePath(g.path)
+      const lanePath = checkoutKey(g.path)
 
-      if (!lanePath || pathKey(lanePath) === repoRootKey || !isPathUnder(lanePath, sessionPath)) {
+      if (
+        !lanePath ||
+        lanePath === repoRootKey ||
+        (sessionKey !== lanePath && !sessionKey.startsWith(lanePath + '/'))
+      ) {
         continue
       }
 
@@ -1450,10 +1472,7 @@ function repoSessionIds(repos: readonly SidebarWorkspaceTree[]): Set<string> {
  *  Resets cleanly to `freshHead` when the project shrank (possible external deletion on an older page)
  *  or when `freshHead` has zero overlap with previously loaded rows while `freshHead.hasMore` is true
  *  (a >=page-size burst where preserving the old tail cursor would permanently skip the gap). */
-export function mergePagedProjectHead(
-  existing: SidebarProjectTree,
-  freshHead: SidebarProjectTree
-): SidebarProjectTree {
+export function mergePagedProjectHead(existing: SidebarProjectTree, freshHead: SidebarProjectTree): SidebarProjectTree {
   const freshIds = repoSessionIds(freshHead.repos)
   const existingIds = repoSessionIds(existing.repos)
   const hadLoadedTail = existingIds.size > freshIds.size

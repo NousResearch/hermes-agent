@@ -81,6 +81,7 @@ export function SidebarWorkspaceGroup({
   const { t } = useI18n()
   const s = t.sidebar
   const isProfileGroup = group.mode === 'profile'
+  const showActions = Boolean(onRemove || (!group.isMain && !group.isKanban && group.isGit === false && group.path))
   // Totals for the whole profile, not the loaded page — a selector so a refresh
   // that leaves this profile's spend unchanged doesn't repaint its header.
   const usage = useStoreSelector($sessionProfilesUsage, all => all[group.id])
@@ -234,13 +235,13 @@ export function SidebarWorkspaceGroup({
           totals={{ tokens: usage?.tokens ?? 0 }}
         />
       ) : (
-        <WorkspaceContextMenu onRemove={onRemove} path={group.path}>
+        <WorkspaceContextMenu onRemove={onRemove} path={showActions ? group.path : null}>
           <WorkspaceHeader
             action={
-              (onNewSession || onRemove) && (
+              (onNewSession || showActions) && (
                 <div className="flex items-center">
                   {addButton}
-                  {onRemove && <WorkspaceMenu onRemove={onRemove} path={group.path} />}
+                  {showActions && <WorkspaceMenu onRemove={onRemove} path={group.path} />}
                 </div>
               )
             }
@@ -254,7 +255,9 @@ export function SidebarWorkspaceGroup({
       )}
       {open && (
         <>
-          {visibleSessions.length === 0 ? laneEmptyPlaceholder(group.sessionCount, s.noSessions) : renderRows(visibleSessions)}
+          {visibleSessions.length === 0
+            ? laneEmptyPlaceholder(group.sessionCount, s.noSessions)
+            : renderRows(visibleSessions)}
           {nextCount > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(nextCount, group.label)} onClick={lane.showMore} />
           )}

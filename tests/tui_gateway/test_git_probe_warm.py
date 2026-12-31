@@ -98,7 +98,8 @@ def test_history_reuses_only_complete_share_identity_without_probing(monkeypatch
         assert git_probe.resolve(cwd) is None  # no common directory yet
         assert git_probe.common_repo_root(cwd) == root
 
-    alternate = cwd.upper().replace("/", "\\")
+    alternate = cwd.replace("files.example.invalid/group", "FILES.EXAMPLE.INVALID/GROUP").replace("/", "\\")
+    assert git_probe.resolve(cwd.replace("/linked/", "/Linked/")) is None
     assert git_probe.resolve(alternate) == {"repo_root": root, "worktree_root": checkout}
     git_probe.invalidate()
     assert git_probe.resolve(cwd) is None

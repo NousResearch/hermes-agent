@@ -14,6 +14,9 @@ import unicodedata
 from functools import cache
 from typing import Any, Callable, Optional
 
+from tui_gateway.git_probe import checkout_key, is_unc_path
+
+
 # cwd -> ``{"repo_root", "worktree_root"}`` (COMMON main root / this cwd's checkout root);
 # ``None`` when not in git or unprobeable (remote backend).
 Resolve = Callable[[str], Optional[dict]]
@@ -94,7 +97,7 @@ def _lane_key(path_or_lane: str) -> str:
     """Canonicalize only the path portion of a lane id (branch labels stay byte-preserved)."""
     marker = next((m for m in ("::branch::", "::kanban") if m in path_or_lane), None)
     if marker is None:
-        return _path_key(path_or_lane)
+        return checkout_key(path_or_lane) if is_unc_path(path_or_lane) else _path_key(path_or_lane)
     root, suffix = path_or_lane.split(marker, 1)
     return f"{_path_key(root)}{marker}{suffix}"
 
@@ -192,7 +195,10 @@ def _place(
     info = resolve(cwd) if resolve else None
     if info and info.get("repo_root") and info.get("worktree_root"):
         repo_root, worktree_root = info["repo_root"], info["worktree_root"]
-        if _path_key(worktree_root) == _path_key(repo_root) or info.get("is_main"):
+        same = checkout_key(worktree_root) == checkout_key(repo_root) if is_unc_path(worktree_root) else (
+            _path_key(worktree_root) == _path_key(repo_root)
+        )
+        if same or info.get("is_main"):
             return _trunk_placement(repo_root, branch)
         kanban_dir = kanban_worktree_dir(worktree_root)
         if kanban_dir:
@@ -205,7 +211,17 @@ def _place(
         kanban_dir = kanban_worktree_dir(cwd)
         if kanban_dir:
             return _kanban_placement(persisted_root, kanban_dir)
+        if is_unc_path(cwd):
+            folder, root = checkout_key(cwd), checkout_key(persisted_root)
+            if folder != root and not folder.startswith(root.rstrip("\\/") + "\\"):
+                # A legacy row has no verified checkout. Keep the saved folder as the
+                # new-session target, without authorizing worktree actions on it.
+                return _placement(persisted_root, cwd, base_name(cwd) or cwd, cwd, False, False, is_git=False)
         return _trunk_placement(persisted_root, branch)
+
+    if is_unc_path(cwd):
+        # Skipping a share probe is not evidence that a sibling checkout was deleted.
+        return _place_by_heuristic(cwd)
 
     # Unresolvable cwd: a deleted ``<repo>-<suffix>`` worktree still belongs to its parent.
     sibling_root = _probe_sibling_worktree(cwd, resolve) if resolve else ""

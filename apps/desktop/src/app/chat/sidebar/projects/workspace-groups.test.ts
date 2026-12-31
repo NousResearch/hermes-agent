@@ -14,6 +14,7 @@ import {
   NO_PROJECT_ID,
   overlayLiveLanes,
   overlayLivePreviews,
+  overlayRepoLanes,
   projectOwnerBySessionId,
   reconcileEnteredProjectSessions,
   sessionBucketId,
@@ -114,7 +115,7 @@ describe('sortWorktreeGroups', () => {
 })
 
 describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
-  it.each([String.raw`\\Host\Share\Checkouts\Topic`, String.raw`\\?\UNC\Host\Share\Checkouts\Topic`])(
+  it.each([String.raw`\\Host\Share\checkouts\topic`, String.raw`\\?\UNC\Host\Share\checkouts\topic`])(
     'matches saved checkout %s before the branch even if Git uses different separators',
     saved => {
       const other = '//host/share/checkouts/elsewhere'
@@ -140,8 +141,34 @@ describe('mergeRepoWorktreeGroups (visual enhancer)', () => {
     }
   )
 
+  it('keeps case-distinct share folders and does not move an older chat by a matching branch name', () => {
+    const path = String.raw`\\host\share\Topic`
+    const group = lane({
+      id: path,
+      isMain: false,
+      isGit: false,
+      label: 'Topic',
+      path,
+      sessions: [makeCwdSession(path)]
+    })
+    const other = '//host/share/topic'
+    const discovered = [{ branch: 'Topic', detached: false, isMain: false, locked: false, path: other }]
+    const groups = mergeRepoWorktreeGroups({ id: 'repo', path: '//host/share/repo', groups: [group] }, discovered)
+
+    expect(groups.find(g => g.sessions.length)?.path).toBe(path)
+    expect(groups.find(g => g.path === other)?.sessions).toEqual([])
+
+    const live = makeCwdSession(other + '/src', { id: 'live' })
+    const overlaid = overlayRepoLanes(
+      { groups, id: 'repo', label: 'repo', path: '//host/share/repo', sessionCount: 1 },
+      [live]
+    )
+
+    expect(overlaid.groups.find(g => g.path === other)?.sessions).toEqual([live])
+  })
+
   it('does not add an empty detached lane for another spelling of a known worktree', () => {
-    const saved = String.raw`\\Host\Share\Work`
+    const saved = String.raw`\\Host\Share\work`
     const group = lane({ id: saved, label: 'topic', isMain: false, path: saved, sessions: [makeCwdSession(saved)] })
     const discovered = [{ branch: '', detached: true, isMain: false, locked: false, path: '//host/share/work' }]
 

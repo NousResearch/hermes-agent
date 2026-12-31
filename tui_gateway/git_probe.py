@@ -117,7 +117,7 @@ def invalidate() -> None:
 
 def repo_root(cwd: str) -> str:
     """Top-level git repo root for ``cwd`` (``""`` when not a repo)."""
-    return _cache.resolve(root_key(cwd), lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
+    return _cache.resolve(checkout_key(cwd), lambda: run_git(cwd, "rev-parse", "--show-toplevel")) if cwd else ""
 
 
 def common_repo_root(cwd: str) -> str:
@@ -139,7 +139,7 @@ def common_repo_root(cwd: str) -> str:
         # A failed second probe on a share does not prove this is the main checkout.
         return "" if is_unc_path(cwd) else repo_root(cwd)
 
-    return _cache.resolve(f"common:{root_key(cwd)}", _probe)
+    return _cache.resolve(f"common:{checkout_key(cwd)}", _probe)
 
 
 def is_unc_path(path: str) -> bool:
@@ -164,10 +164,18 @@ def root_key(path: str) -> str:
     return key
 
 
+def checkout_key(path: str) -> str:
+    """UNC servers and shares ignore case, but folders on the share may not."""
+    if not is_unc_path(path):
+        return path
+    drive, tail = os.path.splitdrive(os.path.normpath(path))
+    return root_key(drive) + tail
+
+
 def checkout_fields(cwd: str, root: str) -> dict[str, str]:
     """Snapshot a successful explicit lookup for the session's generation-fenced write."""
     if root and is_unc_path(cwd):
-        pair = _cache.cached_pair(root_key(cwd))
+        pair = _cache.cached_pair(checkout_key(cwd))
         if pair and pair["repo_root"] == root:
             return {"git_worktree_root": pair["worktree_root"]}
     return {}
@@ -191,25 +199,38 @@ def history_resolver(persistence, sessions):
     # committed between the listing and this read. A branch or subfolder alone never proves a checkout.
     saved = persistence.sessions.picker_session_facts(tuple(shared), (), ()).roots
     pairs: dict[str, dict[str, str] | None] = {}
+    checkouts: set[str] = set()
     for sid, row in saved.items():
         root, checkout = row.git_repo_root, row.git_worktree_root
         if not root or not checkout or not row.cwd or not is_unc_path(checkout):
             continue
         if row.cwd != shared[sid]["cwd"] or root != shared[sid].get("git_repo_root"):
             continue
-        path, top = root_key(row.cwd), root_key(checkout)
-        if path != top and not path.startswith(top.rstrip(os.sep) + os.sep):
-            continue
+        # A verified checkout may have been reached via an alias. The alias identifies
+        # this directory only. Descendants can inherit only from an actual checkout.
+        top = checkout_key(checkout)
+        if top != checkout_key(root):
+            checkouts.add(top)
         pair = {"repo_root": root, "worktree_root": checkout}
-        for key in (path, top):
+        for key in (checkout_key(row.cwd), top):
             previous = pairs.setdefault(key, pair)
-            if previous and (root_key(previous["repo_root"]) != root_key(root)
-                             or root_key(previous["worktree_root"]) != top):
-                # A reused directory with conflicting identities is not safe to retarget.
+            if previous and (checkout_key(previous["repo_root"]) != checkout_key(root)
+                             or checkout_key(previous["worktree_root"]) != top):
                 pairs[key] = None
 
     def lookup(path):
-        return resolve(path) or pairs.get(root_key(path))
+        live = resolve(path)
+        if live or not is_unc_path(path):
+            return live
+        key = checkout_key(path)
+        if key in pairs:
+            return pairs[key]
+        # Work upwards, nearest first, without touching the share or walking past its root.
+        while (parent := os.path.dirname(key)) != key:
+            if parent in checkouts:
+                return pairs[parent]
+            key = parent
+        return None
 
     return lookup
 
@@ -220,7 +241,7 @@ def resolve(cwd: str) -> dict | None:
     # History reads can fall back to the saved root. Even the isdir before
     # Git's timeout can block on an offline share or wake a WSL distribution.
     if is_unc_path(cwd):
-        return _cache.cached_pair(root_key(cwd))
+        return _cache.cached_pair(checkout_key(cwd))
     worktree_root = repo_root(cwd)
     if not worktree_root:
         return None

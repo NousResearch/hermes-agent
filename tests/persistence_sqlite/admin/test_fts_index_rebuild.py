@@ -20,8 +20,8 @@ import persistence.sqlite.admin._maintenance as maintenance
 from persistence import StoreContention, StoreReplaced
 from persistence.core.errors import PersistenceError
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _FTS_TRIGGERS
-from persistence.sqlite._schema_ddl import LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL
+from persistence.sqlite._schema import _FTS_TRIGGERS, _FTS_TRIGRAM_TRIGGERS
+from persistence.sqlite._schema_ddl import FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL, SCHEMA_VERSION
 from persistence.sqlite.admin import SQLiteStoreAdmin
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -428,6 +428,69 @@ def test_peer_detach_during_v29_upgrade_leaves_trigram_and_version_untouched(tmp
         assert conn.execute("SELECT version FROM schema_version").fetchone() == (29,)
         assert not conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name GLOB 'messages_fts*'").fetchone()
     assert quick_check(path) == before
+
+
+def _v35_store_with_kanban_in_trigram(path: Path) -> Path:
+    """A v35 store: a Kanban worker message is still trigram-indexed under the pre-fix view and
+    triggers (source filter without ``kanban``), the state a store repaired before its first normal
+    open carries."""
+    _store(path)
+    holder = StoreHolder(db_path=path)
+    try:
+        create_session(holder, session_id="kanban", source="kanban")
+        append_message(holder, "kanban", role="assistant", content="note about the zebra worker report")
+    finally:
+        holder.close()
+    with connect(path) as conn:
+        for name in _FTS_TRIGRAM_TRIGGERS:
+            conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+        conn.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
+        conn.executescript(FTS_TRIGRAM_SQL.replace(", 'kanban'", ""))
+        conn.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')")
+        conn.execute("UPDATE schema_version SET version = 35")
+    return path
+
+
+def test_v35_cold_repair_advances_the_version_and_the_next_open_does_not_rebuild_again(tmp_path, monkeypatch):
+    path = _v35_store_with_kanban_in_trigram(tmp_path / "state.db")
+    assert hits(path, "zebra") == (31, 31)  # pre-fix: the worker row is in the trigram index
+    damage_index_blob(path)
+    assert quick_check(path) != ["ok"]
+    versions_during_backfill = []
+
+    def during_repair(info):
+        if not versions_during_backfill and info["phase"] == "backfill":
+            with connect(path) as conn:
+                versions_during_backfill.append(conn.execute("SELECT version FROM schema_version").fetchone()[0])
+
+    assert SQLiteStoreAdmin(path, read_only=False).rebuild_fts_indexes(progress_cb=during_repair)["ok"]
+    # The version moves in the same transaction as the current view and its backfill claim, so no
+    # normal open can find the upgraded view behind an older version and rebuild a second time.
+    assert versions_during_backfill == [SCHEMA_VERSION]
+
+    with connect(path) as conn:
+        assert conn.execute("SELECT version FROM schema_version").fetchone() == (SCHEMA_VERSION,)
+        assert conn.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH 'zebra'").fetchone() == (31,)
+        conn.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('integrity-check')")
+    assert hits(path, "zebra") == (30, 31)  # the worker row left the trigram index; the word index kept it
+    assert leftovers(path) == []
+
+    rebuilds = []
+    migrate = schema._migrate_trigram_cron_exclusion
+
+    def record_rebuild(holder, cursor):
+        rebuilds.append(holder.db_path)
+        return migrate(holder, cursor)
+
+    monkeypatch.setattr(schema, "_migrate_trigram_cron_exclusion", record_rebuild)
+    reopened = StoreHolder(db_path=path)
+    try:
+        assert rebuilds == []
+        with connect(path) as conn:
+            assert conn.execute("SELECT version FROM schema_version").fetchone() == (SCHEMA_VERSION,)
+        assert hits(path, "zebra") == (30, 31)
+    finally:
+        reopened.close()
 
 
 def test_an_old_optimizer_cannot_finish_a_new_rebuild(tmp_path, monkeypatch):

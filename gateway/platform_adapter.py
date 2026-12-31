@@ -395,8 +395,10 @@ class WebhookRequest:
     """One POST to the platform's webhook. Nobody has checked who sent it.
 
     `path` is the configured path, without the `/p/<profile>` prefix. Header names are lowercase, and a
-    repeated header is joined with `, `. `body` holds the exact bytes, for a signature check. `remote` is the
-    peer's address, which behind a reverse proxy is the proxy's. The printed form leaves out headers and body.
+    repeated header is joined with `, `. `body` holds the exact bytes sent, for a signature check. It is
+    still compressed when `content-encoding` says so. On the shared listener Hermes answers 415 to a compressed
+    request instead. `remote` is the peer's address, which behind a reverse proxy is the proxy's. The printed
+    form leaves out headers and body.
     """
 
     path: str

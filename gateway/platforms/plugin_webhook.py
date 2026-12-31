@@ -77,6 +77,11 @@ def _webhook_request(request: "web.Request", body: bytes) -> WebhookRequest:
     return WebhookRequest(request.path, headers, body, request.remote)
 
 
+def _is_encoded(request: "web.Request") -> bool:
+    return any(part.strip().lower() != "identity"
+               for value in request.headers.getall("Content-Encoding", []) for part in value.split(","))
+
+
 def _settle(call: "asyncio.Future[Any]") -> None:
     """Read the outcome of a call that may have no reader left, so asyncio does not report it as lost."""
     if not call.cancelled():
@@ -104,7 +109,8 @@ class PluginWebhook:
         self._adapter, end = adapter, self._endpoint
         if not claim_shared_path(adapter, end.path):
             raise ValueError(f"another platform of this profile already receives webhooks at {end.path}")
-        app = web.Application(client_max_size=end.max_body_bytes)
+        # A signature covers the bytes sent, so aiohttp must not decompress them.
+        app = web.Application(client_max_size=end.max_body_bytes, handler_args={"auto_decompress": False})
         app.router.add_post(end.path, self._serve)
         # On macOS two sockets that share an address can silently split its traffic.
         self._runner = await bind_listener(adapter, app, end.host, end.port, end.path,
@@ -123,6 +129,8 @@ class PluginWebhook:
     async def _serve(self, request: "web.Request") -> "web.StreamResponse":
         if self._closed.done() or not self._is_open():
             return _refusal(503, "Not connected")
+        if self._runner is None and _is_encoded(request):  # the shared listener may have decompressed the body
+            return _refusal(415, "Send the request without Content-Encoding")
         with self._scope():
             work = asyncio.ensure_future(self._answer(request))  # its context keeps the owning profile
         work.add_done_callback(_settle)

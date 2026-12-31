@@ -248,11 +248,11 @@ class Transport:  # plus connect, disconnect, send and get_chat_info
         return RouteResponse(200, "ok")
 
 plugin.platform(Platform(
-    name="relay", label="Relay", available=available, create=create,
+    name="courier", label="Courier", available=available, create=create,
     binds_port=lambda settings: settings.extra.get("mode") == "webhook",
     traits=PlatformTraits(
         listen_port=("webhook_port", 8765),
-        webhook=WebhookSpec(host_key="webhook_host", path_key="webhook_path", default_path="/relay/webhook"),
+        webhook=WebhookSpec(host_key="webhook_host", path_key="webhook_path", default_path="/courier/webhook"),
     ),
 ))
 ```
@@ -262,9 +262,14 @@ seconds. **It does not check who sent a request.** Verify the signature or token
 you trust anything in it, and compare secrets with `hmac.compare_digest`. Leave out `binds_port` if the
 platform always uses webhooks. The user sets the host, port and path in the platform's `extra` settings;
 return them from `seed` to also accept environment variables. The default profile listens on that port.
-Another profile's address is `/p/<profile>/relay/webhook` on the default profile's API server or webhook
+Another profile's address is `/p/<profile>/courier/webhook` on the default profile's API server or webhook
 listener. Only bundled plugins and official or verified catalog plugins at the reviewed version may declare
 a webhook.
+
+On the platform's own port, `request.body` holds the bytes as they were sent. If `content-encoding` says the
+body is compressed, verify the signature first, then decompress it with a size limit of your own. The shared
+listener may decompress a body before Hermes can pass it on, so another profile's webhook answers 415 to any
+`Content-Encoding` other than `identity`. Set the service to send uncompressed requests there.
 
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.

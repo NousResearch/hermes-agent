@@ -3,6 +3,7 @@ discovery in both isolation modes and requests travel over real sockets."""
 
 import asyncio
 import contextlib
+import gzip
 import json
 from types import SimpleNamespace
 
@@ -28,7 +29,7 @@ from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.waiting import async_wait_until
 
 _SOURCE = """
-import asyncio, hashlib, hmac, json, os
+import asyncio, gzip, hashlib, hmac, json, os
 from hermes_constants import get_hermes_home
 from hermes_sdk import Plugin
 from hermes_sdk.platform import (
@@ -60,7 +61,8 @@ class Hook:
         signature = hmac.new(b"key", request.body, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(request.headers.get("x-signature", ""), signature):
             return RouteResponse(401, "bad signature")
-        order = json.loads(request.body)
+        compressed = request.headers.get("content-encoding") == "gzip"
+        order = json.loads(gzip.decompress(request.body) if compressed else request.body)
         if order.get("sleep"):
             await asyncio.sleep(order["sleep"])
         if order.get("raise"):
@@ -144,6 +146,8 @@ def _signed(order, **headers):
     import hmac
 
     body = json.dumps(order).encode()
+    if headers.get("Content-Encoding") == "gzip":
+        body = gzip.compress(body, mtime=0)
     return {"data": body, "headers": {"X-Signature": hmac.new(b"key", body, hashlib.sha256).hexdigest(), **headers}}
 
 
@@ -183,6 +187,17 @@ def test_the_transport_gets_plain_verified_input_on_its_own_port(hosted, tmp_pat
         async with ClientSession() as client:
             with pytest.raises(OSError):
                 await client.post(url)
+
+    asyncio.run(run())
+
+
+def test_a_compressed_body_keeps_the_bytes_the_signature_covers(hosted):
+    async def run():
+        async with _connected(_adapter()) as (client, url):
+            order = _signed({}, **{"Content-Encoding": "gzip"})
+            async with client.post(url, **order) as reply:
+                assert reply.status == 202
+                assert (await reply.json())["size"] == len(order["data"])
 
     asyncio.run(run())
 
@@ -349,6 +364,9 @@ def test_another_profile_is_served_on_the_shared_listener_in_its_own_scope(serve
             assert reply.status == 202
             body = await reply.json()
             assert body["path"] == "/hook"
+            for encoding, status in (("gzip", 415), ("identity, br", 415), (" Identity , identity", 202)):
+                order = _signed({}, **{"Content-Encoding": encoding})
+                assert (await client.post("/p/coder/hook", **order)).status == status
             assert (await client.get("/p/coder/hook")).status == 405
             assert (await client.post("/p/coder/hook", data=b"x" * 2001)).status == 413
             assert (await client.post("/p/ops/hook", **_signed({}))).status == 404

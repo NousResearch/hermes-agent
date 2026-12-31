@@ -5,6 +5,8 @@ from unittest.mock import MagicMock, patch
 from rich.text import Text
 import pytest
 
+from tests.leftover_server import leftover_server
+
 
 # ── CLI tests ──────────────────────────────────────────────────────────────
 
@@ -74,6 +76,33 @@ class TestCLIQuickCommands:
         assert printed == "overridden"
 
 
+
+
+def _classic_cli(command, folder):
+    cli = TestCLIQuickCommands()._make_cli({"serve": {"type": "exec", "command": command}})
+    cli.process_command("/serve")
+    return TestCLIQuickCommands._printed_plain(cli.console.print.call_args[0][0])
+
+
+def _tui_rpc(command, folder):
+    from tui_gateway import server
+    with patch.object(server, "_load_cfg", lambda: {"quick_commands": {"serve": {"type": "exec", "command": command}}}):
+        return server.handle_request({"id": "1", "method": "command.dispatch", "params": {"name": "serve"}})["result"]["output"]
+
+
+def _tui_bang(command, folder):
+    from gateway.session_shell import _run
+    return _run(command, str(folder))["stdout"].strip()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # cleanup-kills a process reparented to init
+@pytest.mark.parametrize("surface", [_classic_cli, _tui_rpc, _tui_bang])
+def test_command_that_leaves_a_server_running_shows_its_output(surface, tmp_path):
+    """Waiting for the server's pipes said "timed out" after 30 s although the command had finished."""
+    with leftover_server(tmp_path) as (command, still_works):
+        assert surface(command, tmp_path) == "last words"
+        still_works()
 
 
 # ── Gateway tests ──────────────────────────────────────────────────────────

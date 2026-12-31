@@ -127,6 +127,16 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     return result
 
 
+def run_until_exit(command: str, *, timeout: float, **popen_kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for a user's own shell command, output captured: done when the command exits, not when
+    a server it left running lets go of the output. That server stays and can keep logging."""
+    proc = subprocess.Popen(  # noqa: S602 -- the user's own command, as at each caller
+        command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace", **popen_kwargs)
+    stdout, stderr, _cut = communicate_until_exit(proc, "", timeout, None, drain_leftover_pipe)
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
 def communicate_until_exit(proc: subprocess.Popen, stdin_text: str, timeout: float, limit: Optional[int],
                            keep_leftover_output: Optional[Callable[[Any], bool]] = None, *, encoding: str = "utf-8",
                            stop_early: Optional[Callable[[], bool]] = None) -> tuple[str, str, bool]:

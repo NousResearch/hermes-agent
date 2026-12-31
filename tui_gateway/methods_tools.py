@@ -498,7 +498,9 @@ def _dispatch_quick(rid, params, session, name, arg):
             return _err(rid, 4018, refused)  # the backend a plugin runs elsewhere starts this profile's commands
         # Sanitized env: the TUI server process holds every API key in os.environ.
         env = _tools_mod("terminal_backends.local").build_subprocess_env()
-        r = subprocess.run(qc.get("command", ""), shell=True, env=env, **_capture_run_kwargs(30))  # noqa: S604 -- quick_commands are user-authored shell snippets from config, never model input
+        r = _tools_mod("agent.shell_hooks.spawn").run_until_exit(
+            qc.get("command", ""), timeout=30, env=env, stdin=subprocess.DEVNULL,
+            creationflags=_tools_mod("hermes_cli._subprocess_compat").windows_hide_flags())
         output = _tools_mod("agent.redaction.cut").hidden_head(
             _joined_output(r), 4000, _tools_mod("agent.redact").redact_sensitive_text)
         if r.returncode != 0:

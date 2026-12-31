@@ -57,14 +57,16 @@ def _spawn_exec_shell(exec_cmd: str, cwd: Optional[str]) -> subprocess.Popen:
     from terminal_backends.local import build_subprocess_env
     return subprocess.Popen(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
         exec_cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=build_subprocess_env(), cwd=cwd,
+        text=True, encoding="utf-8", errors="replace",
         start_new_session=True,  # detached-spawn: ok — awaited; the timeout/cancel path kills its group
     )
 
 
 def _communicate_off_loop(proc: subprocess.Popen) -> asyncio.Future:
-    """``proc.communicate()`` on a daemon thread, settled onto the running loop. Not the loop's
-    executor, and bounded: a pipe a stray descendant still holds must hold neither the loop's
-    shutdown nor the thread. The awaiting command times out first and kills the tree."""
+    """The command's output once it exits (a server it left running stays), read on a daemon thread and
+    settled onto the running loop. Not the loop's executor, whose shutdown would wait for it. A timeout
+    ends the tree here."""
+    from agent.shell_hooks.spawn import communicate_until_exit, drain_leftover_pipe
     from agent.memory_provider import spawn_context_thread
     loop = asyncio.get_running_loop()
     done = loop.create_future()
@@ -75,11 +77,10 @@ def _communicate_off_loop(proc: subprocess.Popen) -> asyncio.Future:
 
     def _run() -> None:
         try:
-            result, error = proc.communicate(timeout=_EXEC_QUICK_COMMAND_TIMEOUT + 5), None
+            result, error = communicate_until_exit(
+                proc, "", _EXEC_QUICK_COMMAND_TIMEOUT, None, drain_leftover_pipe)[:2], None
         except Exception as exc:  # health: allow BLE001 -- handed to the awaiting command, never lost
             result, error = None, exc
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=5)  # reap the shell the timeout path killed
         with contextlib.suppress(RuntimeError):  # the loop closed first: nobody awaits the output
             loop.call_soon_threadsafe(_settle, result, error)
 
@@ -305,13 +306,16 @@ class GatewayInboundHooksMixin:
             # returns, and a cancel there (or a loop shutdown, which cancels the spawn's own task)
             # killed the shell alone. With no await between the fork and ``proc``, any cancel finds it.
             proc = _spawn_exec_shell(exec_cmd, cwd)
-            stdout, stderr = await asyncio.wait_for(_communicate_off_loop(proc), timeout=_EXEC_QUICK_COMMAND_TIMEOUT)
-            output = (stdout or stderr).decode().strip()
+            # The backstop is later than the command's own limit, which its thread enforces: a command that
+            # exits just inside it still has its last output read.
+            stdout, stderr = await asyncio.wait_for(
+                _communicate_off_loop(proc), timeout=_EXEC_QUICK_COMMAND_TIMEOUT + 5)
+            output = (stdout or stderr).strip()
             if output:
                 from agent.redact import redact_sensitive_text
                 output = redact_sensitive_text(output)
             return output or t("gateway.quick_command.no_output")
-        except (TimeoutError, asyncio.CancelledError) as stopped:
+        except (TimeoutError, subprocess.TimeoutExpired, asyncio.CancelledError) as stopped:
             # One cleanup for both, with no await: a cancelled await must not leave the command
             # running either, however often it is cancelled and whether or not the loop lives on.
             if proc is not None:

@@ -1269,6 +1269,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             self._console_print(f"[bold red]{_t('cli.quick.unsupported_type', command=base_cmd)}[/]")
             return True
         import subprocess
+        from agent.shell_hooks.spawn import run_until_exit
         exec_cmd = qcmd.get("command", "")
         if not exec_cmd:
             self._console_print(f"[bold red]{_t('cli.quick.no_command', command=base_cmd)}[/]")
@@ -1282,11 +1283,9 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             # the env is sanitized because this process holds every API key.
             from terminal_backends.local import build_subprocess_env
             from hermes_cli._subprocess_compat import windows_hide_flags
-            result = subprocess.run(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
-                exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=30, env=build_subprocess_env(),
-                creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
-                check=False,
+            result = run_until_exit(
+                exec_cmd, timeout=30, env=build_subprocess_env(),
+                creationflags=windows_hide_flags(),  # no console flash on Windows (#56747)
             )
             # See #56747.
             output = result.stdout.strip() or result.stderr.strip()

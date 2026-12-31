@@ -19,18 +19,19 @@ def waived_rules(comment: str) -> tuple[list[str], str]:
     return (re.split(r"[,\s]+", match.group(1).strip()), match.group(2).strip()) if match else ([], "")
 
 
-# What may not be left behind when a directive is dropped: another directive (`noqa`, `type: ignore`,
-# `/// script`, a quoted `health: allow`). Prose starts with a word or a quote.
-_DIRECTIVE = re.compile(r"""#|noqa|coding[:=]|:\s*(?:allow|ignore|disable|skip)\b|^[\w-]+:|^[^\w`'"(]""", re.IGNORECASE)
+# What may not stay in a reason once its directive is dropped: something a tool finds anywhere in a comment.
+_DIRECTIVE = re.compile(r"""#|\bno(?:qa|sec|sem\w*|lint)\b|coding[:=]|:\s*(?:allow|ignore|disable|skip|off)\b|^[\w-]+:|^[^\w`'"(]""",
+                        re.IGNORECASE)
 
 
 def without_waiver(comment: str) -> str | None:
-    """``comment`` with its waiver's reason as plain prose, or None when that would not be plain prose."""
+    """``comment`` with its waiver's reason as a plain note, or None when the reason could be a directive.
+    ``Note:`` keeps the reason off the ``#``, which is where tools look for theirs (``# pragma no cover``)."""
     match = _ALLOW.search(comment)
     if match is None or _DIRECTIVE.search(match.group(2)):
         return None
     before = comment[: match.start()].rstrip()
-    return f"{before} {match.group(2)}" if before.endswith("#") else None
+    return f"{before} Note: {match.group(2)}" if before.endswith("#") else None
 
 
 def _allow_lines(finding: Finding, fm: FileMeasure) -> list[int]:

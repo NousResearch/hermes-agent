@@ -15,6 +15,7 @@ import pytest
 
 from scripts.code_health import gitio
 from scripts.code_health.py_rules import CHECKERS, Ctx
+from scripts.code_health.report import without_waiver
 from scripts.code_health.ruff_runner import pinned_version
 from tests.scripts.test_code_health import _LEGACY, _SWALLOW, _commit, _git
 
@@ -313,11 +314,12 @@ def test_prose_about_a_suppression_is_not_one(repo):
              "U = 1\n# Written like this:\n# type: ignore\n"
              "X = 1  # better than # type: ignore on every use\n"
              "W = 1  # type: ignore[misc] -- instead of # noqa here\n"
+             "T = 1  # pyright: ignore[reportX] # Prefer a cast over # pyright: ignore\n"
              "V = 1  # noqa: E501 -- instead of # type: ignore here\n")
     (repo / "pkg/b.py").write_text(prose, encoding="utf-8")
     assert _report(repo, "--base", "HEAD") == (0, [])
-    (repo / "pkg/b.py").write_text(prose + "Y = 1  # why # noqa\nZ = 1  # type: ignore # why\n", encoding="utf-8")
-    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 12), ("PGH003", 13)]
+    (repo / "pkg/b.py").write_text(prose + "Y = 1  # noqa # why\nZ = 1  # noqa: E501 # type: ignore\n", encoding="utf-8")
+    assert [(f["rule"], f["line"]) for f in _report(repo, "--base", "HEAD")[1]] == [("PGH004", 13), ("PGH003", 14)]
 
 
 def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
@@ -340,11 +342,14 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
     assert [(f["file"], f["rule"]) for f in standing if f["remediation"] == "mechanical"] == [("pkg/stale.py", "HX026")]
     assert not [f for f in standing if f["file"] == "pkg/a.py"]
 
+    # `# pragma no cover` would drop the line from coverage; `# Note: pragma no cover` does not.
+    assert without_waiver("# health: allow BLE001 -- pragma no cover") == "# Note: pragma no cover"
+
     # Applying the replacement removes that finding, adds none, and leaves the program as it was.
     [fix] = [f for f in standing if f["remediation"] == "mechanical"]
     lines = stale.splitlines()
     lines[fix["line"] - 1] = fix["replacement"]
-    assert lines == ["def f():", "    return 1  # why"]
+    assert lines == ["def f():", "    return 1  # Note: why"]
     (repo / "pkg/stale.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert _report(repo)[1] == [f for f in standing if f != fix]
 
@@ -360,7 +365,7 @@ def test_only_a_waiver_that_waives_nothing_is_mechanical(repo):
     odd = "Y = 1\x0c\nX = 1  " + waive.format("BLE001") + "\u2028reason\n"
     _commit(repo, {"pkg/stale.py": odd})
     [fix] = [f for f in _report(repo)[1] if f["rule"] == "HX026"]
-    assert (fix["line"], fix["replacement"]) == (2, "X = 1  # why\u2028reason")
+    assert (fix["line"], fix["replacement"]) == (2, "X = 1  # Note: why\u2028reason")
 
     # Swapping one stale waiver for another, comment-only lines included, is a new finding.
     lone = "X = 1\n{}\nY = 2\n"

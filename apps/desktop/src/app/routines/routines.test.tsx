@@ -11,6 +11,7 @@ import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $hermesQuestions } from '@/store/ask-hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
@@ -24,13 +25,13 @@ import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { notify, notifyError } from '@/store/notifications'
+import { $desktopOnboarding } from '@/store/onboarding'
 import { $profiles } from '@/store/profile'
+import { $gatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 
-import { requestComposerInsert } from '../chat/composer/focus'
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
-import { startSimplifiedAgentSession } from '../chat/sidebar/simplified-new-session-model'
 import { refreshCronJobs } from '../cron/cron-actions'
 
 import { $heldRoutine } from './routine-held-delete'
@@ -59,14 +60,6 @@ const api = vi.hoisted(() => ({
 vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<typeof HermesApi>()), ...api }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/lib/model-options', () => ({ requestModelOptions: vi.fn(async () => ({ providers: [] })) }))
-vi.mock('../chat/composer/focus', async importOriginal => ({
-  ...(await importOriginal<object>()),
-  requestComposerInsert: vi.fn()
-}))
-vi.mock('../chat/sidebar/simplified-new-session-model', async importOriginal => ({
-  ...(await importOriginal<object>()),
-  startSimplifiedAgentSession: vi.fn()
-}))
 
 const copy = routinesCopy('en')
 
@@ -222,6 +215,7 @@ afterEach(() => {
   selectRoutine(null)
   $heldRoutine.set(null)
   setCronFocusJobId(null)
+  $hermesQuestions.set([])
   setCronJobs([])
   setInterfaceMode('advanced')
   $shellChoice.set(null)
@@ -951,21 +945,48 @@ describe('asking the agent to edit a routine', () => {
     const twin = { ...failing, id: 'job-twin', profile: 'default' } as CronJob
     setCronJobs([twin, failing])
     api.getCronJobs.mockResolvedValue([twin, failing])
-    selectRoutine({ id: failing.id, profile: 'ops' })
+    selectRoutine(refOf({ id: failing.id, profile: 'ops' }))
     renderPage()
 
     fireEvent.click(screen.getByRole('button', { name: 'Ask agent to edit' }))
 
-    expect(vi.mocked(startSimplifiedAgentSession)).toHaveBeenCalledWith({ connectionId: null, profile: 'ops' })
-    // Through the composer's own insert request: the editor shows it, and nothing is sent.
-    await waitFor(() =>
-      expect(vi.mocked(requestComposerInsert)).toHaveBeenCalledWith(
-        copy.editInChatPrompt('Flight price monitor', failing.id),
-        { target: 'main' }
-      )
-    )
-    expect(JSON.stringify(vi.mocked(requestComposerInsert).mock.calls)).not.toContain(twin.id)
+    // One new chat with the routine's agent, the words in its message box and nothing sent.
+    expect($hermesQuestions.get()).toEqual([
+      {
+        owner: { connectionId: null, profile: 'ops' },
+        text: copy.editInChatPrompt('Flight price monitor', failing.id),
+        unsent: true
+      }
+    ])
     expect(api.updateCronJob).not.toHaveBeenCalled()
+  })
+})
+
+describe('asking for a routine in words', () => {
+  it('sends what was typed to the agent in use on Enter, and keeps it while nobody can answer', async () => {
+    const words = 'every weekday at 8, send me a summary of my unread mail'
+    renderPage()
+    const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Describe a routine' })
+    fireEvent.change(field, { target: { value: words } })
+
+    $gatewayState.set('closed')
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('is not connected'))
+    fireEvent.keyDown(field, { key: 'Enter' })
+    $gatewayState.set('open')
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: false })
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Connect a model' })).toBeTruthy())
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect([$hermesQuestions.get(), field.value]).toEqual([[], words])
+
+    act(() => $desktopOnboarding.set({ ...$desktopOnboarding.get(), configured: true }))
+    fireEvent.keyDown(field, { isComposing: true, key: 'Enter' })
+    expect($hermesQuestions.get()).toEqual([])
+    fireEvent.keyDown(field, { key: 'Enter' })
+    expect($hermesQuestions.get()).toEqual([
+      { owner: expect.objectContaining({ profile: 'default' }), text: `Set up a routine: ${words}` }
+    ])
+    expect(field.value).toBe('')
+    expect(api.createCronJob).not.toHaveBeenCalled()
   })
 })
 

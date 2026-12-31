@@ -146,13 +146,13 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toEqual([])
   })
 
-  it('blocks immediate resume-by-id while a turn is busy', () => {
+  it('resumes by id while the current session is busy', () => {
     patchUiState({ busy: true, sid: 'sid-abc' })
-    const ctx = buildCtx({ session: { ...buildSession(), guardBusySessionSwitch: vi.fn(() => true) } })
+    const ctx = buildCtx()
 
     expect(createSlashHandler(ctx)('/resume sid-old')).toBe(true)
-    expect(ctx.session.guardBusySessionSwitch).toHaveBeenCalled()
-    expect(ctx.session.resumeById).not.toHaveBeenCalled()
+    expect(ctx.session.guardBusySessionSwitch).not.toHaveBeenCalled()
+    expect(ctx.session.resumeById).toHaveBeenCalledWith('sid-old')
   })
 
   it('opens the grid-test overlay locally', () => {
@@ -343,6 +343,27 @@ describe('createSlashHandler', () => {
     expect(writeClipboardText).not.toHaveBeenCalled()
   })
 
+  it('bare /copy skips interrupt markers and failure cards for the last real answer', async () => {
+    const writeClipboardText = vi.spyOn(ClipboardModule, 'writeClipboardText').mockResolvedValue(true)
+    vi.spyOn(TerminalSetupModule, 'isRemoteShellSession').mockReturnValue(false)
+
+    const ctx = buildCtx({
+      local: {
+        ...buildLocal(),
+        getHistoryItems: vi.fn(() => [
+          { role: 'assistant', text: 'the real answer' },
+          { noAnswer: true, role: 'assistant', text: '*[interrupted]*' },
+          { noAnswer: true, role: 'assistant', text: 'Provider error: 503' }
+        ])
+      }
+    })
+
+    expect(createSlashHandler(ctx)('/copy')).toBe(true)
+    await vi.waitFor(() => {
+      expect(writeClipboardText).toHaveBeenCalledWith('the real answer')
+    })
+  })
+
   it('keeps native-first copy in local tmux sessions', async () => {
     const tmuxBackup = process.env.TMUX
     process.env.TMUX = '/tmp/tmux-123/default,1,0'
@@ -475,6 +496,17 @@ describe('createSlashHandler', () => {
       action: 'install',
       query: 'foo'
     })
+  })
+
+  it('shows what /skills install installed: the scan report the gateway returned', async () => {
+    const log = 'Fetching: owner/repo/foo\nScan: foo (owner/repo/community)  Verdict: SAFE'
+    const rpc = vi.fn(() => Promise.resolve({ installed: true, log, name: 'foo' }))
+    const ctx = buildCtx({ gateway: { ...buildGateway(), rpc } })
+
+    expect(createSlashHandler(ctx)('/skills install foo')).toBe(true)
+    await vi.waitFor(() =>
+      expect(ctx.transcript.panel).toHaveBeenCalledWith(t('slashCmd.ops.skills.installed', 'foo'), [{ text: log }])
+    )
   })
 
   it('opens the pet picker for /pet list only', () => {

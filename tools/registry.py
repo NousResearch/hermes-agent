@@ -20,7 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
 from home_retirement import per_home
-from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
+from tools.context import ToolNotStarted, bound_dispatched_call, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -813,6 +813,15 @@ class ToolRegistry:
             raise ValueError(
                 f"Tool {name!r}: schema['parameters'] must be an object (JSON Schema dict), "
                 f"got {type(params).__name__}")
+        # Every request serializes the whole tool list, so one value JSON can't encode (a Path or
+        # set default, NaN) fails every turn with "not JSON serializable" (kilocode#15921). Only this
+        # tool is left out, like a rejected shadow below: raising would drop the plugin's other tools.
+        try:
+            json.dumps(schema, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            logger.error("Tool registration REJECTED: '%s' (toolset '%s'): schema is not JSON-serializable: %s",
+                         name, toolset, exc)
+            return
         handler_owner = self._plugin_owner_of(handler)
         caller_owner = self._plugin_namespace_of_module(self._caller_module())
         owner = caller_owner or handler_owner
@@ -1058,7 +1067,8 @@ class ToolRegistry:
             async def invoke_async():
                 return await invoke()
 
-            result = run_async(invoke_async()) if entry.is_async else invoke()
+            with bound_dispatched_call():
+                result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
         except ToolNotStarted as e:
             logger.info("Tool %s not started: %s", name, e)

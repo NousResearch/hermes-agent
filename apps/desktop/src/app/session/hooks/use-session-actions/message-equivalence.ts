@@ -37,6 +37,7 @@ const COMPARED_FIELDS = [
   'asyncResult',
   'asyncResultKind',
   'legacyProcessNotice',
+  'processNotice',
   'pluginCard',
   'id',
   'role',
@@ -54,6 +55,7 @@ const COMPARED_FIELDS = [
   // The inline resend offer and its payload: a refresh that learns or loses it
   // changes whether the notice is actionable.
   'failedTurnRetry',
+  'runtimeFooter',
   'hidden',
   'branchGroupId',
   'interim',
@@ -116,7 +118,7 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
   }
 
   if (aPart.type === 'text' || aPart.type === 'reasoning') {
-    if (aPart.sourceRowId !== bPart.sourceRowId) {
+    if (aPart.sourceRowId !== bPart.sourceRowId || aPart.sourceMessageUid !== bPart.sourceMessageUid) {
       return false
     }
 
@@ -202,6 +204,7 @@ const replyTargetsDiffer = (a: ChatMessage, b: ChatMessage) =>
   (a.replyTo?.rowId ?? null) !== (b.replyTo?.rowId ?? null)
 
 const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
+  a.runtimeFooter !== b.runtimeFooter ||
   a.scheduledReport?.title !== b.scheduledReport?.title ||
   a.scheduledReport?.body !== b.scheduledReport?.body ||
   a.scheduledReport?.diagnostics !== b.scheduledReport?.diagnostics ||

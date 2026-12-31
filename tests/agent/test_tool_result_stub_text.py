@@ -2,7 +2,7 @@
 
 import json
 
-from agent.context_compressor import _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result
+from agent.compaction.context_compressor import _PRUNE_MIN_CHARS, _is_summary_stub, _summarize_tool_result
 
 
 def _summary(name, args, body):
@@ -98,7 +98,7 @@ def test_static_fallback_keeps_refusals_did_not_run(tmp_path):
     long enough to be elided, nor when an earlier prune already replaced it with its archived or unread
     stub. A real exit 126 (also as an unread excerpt) still reads ran, keeping only the stub's summary
     line, and an envelope that only quotes the markers in its output is parsed as output."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.compaction.stubs import unread_excerpt_stub
     from agent.message_metadata import mark_unread_excerpt
     from tools.results import ARCHIVE_POINTER_SEP

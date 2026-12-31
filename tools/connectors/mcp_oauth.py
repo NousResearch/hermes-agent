@@ -12,11 +12,12 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from hermes_constants import get_hermes_home
-from tools.mcp.auth.coordinator import interactive_login
+from tools.mcp.auth.coordinator import interactive_login, staged_sign_in
+from tools.mcp.auth.flows import login_connect_timeout
 
 logger = logging.getLogger(__name__)
 
@@ -32,57 +33,39 @@ class _OAuthFlowError(RuntimeError):
 def probe_with_rollback(
         server_name: str, cfg: dict, hermes_home: str, flow, reconnect_live: bool, *,
         on_commit: Optional[Callable[[], None]] = None) -> None:
-    """Roll back failures through initialize; commit authorization before tool discovery.
+    """Keep the stored sign-in on failures through initialize; commit authorization before tool discovery.
 
     ``on_commit`` runs right after the configuration is saved: a card install persists its setup
     values there, so they land with the authorization and never before it."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
     from tools.mcp.auth.flows import exception_message
-    from tools.mcp.auth import HermesTokenStorage, login_connect_timeout
-    from tools.mcp.auth.coordinator import get_manager
-    manager = get_manager()
-    storage = HermesTokenStorage(server_name)
-    # An attempt that replaced a still-running one starts from that one's half-written files, so
-    # it carries the older attempt's snapshot: the state from before either of them.
-    backup = getattr(flow, "inherited_backup", None) or storage.snapshot()
-    if flow is not None:
-        flow.backup = backup
-    previous_entry = None
     details: dict[str, Any] = {}
     tools: list = []
     discovery_error = ""
 
-    def undo() -> None:
-        # ``manager.remove`` cleared the pre-attempt tokens, so anything on disk now is this
-        # attempt's grant, and it is not being kept: put the snapshot back. A newer attempt for
-        # the same server owns the token files; an older one must not write over it.
-        if flow is not None and _ACTIVE.get((hermes_home, server_name)) not in (None, flow):
-            return
-        storage.restore(backup)
-        manager.restore_entry(server_name, previous_entry, hermes_home=hermes_home)
+    with staged_sign_in(server_name) as publish:
+        try:
+            tools = _probe_single_server(
+                server_name, cfg, connect_timeout=login_connect_timeout(cfg), details=details)
+            if not _oauth_tokens_present(server_name):
+                raise _OAuthFlowError(
+                    "The server responded, but no OAuth token was obtained — "
+                    "this provider may require a manually-registered OAuth client.",
+                    failure_class="auth_required",
+                )
+        except Exception as exc:
+            # ``initialize`` answering is an authorization only when a token landed: a server that
+            # takes a static header, or no credential at all, answers it without one.
+            if not details.get("initialized") or not _oauth_tokens_present(server_name):
+                raise
+            tools, discovery_error = [], exception_message(exc)
 
-    try:
-        previous_entry = manager.remove(server_name, hermes_home=hermes_home)
-        tools = _probe_single_server(
-            server_name, cfg, connect_timeout=login_connect_timeout(cfg), details=details)
-        if not _oauth_tokens_present(server_name):
-            raise _OAuthFlowError(
-                "The server responded, but no OAuth token was obtained — "
-                "this provider may require a manually-registered OAuth client.",
-                failure_class="auth_required",
-            )
-    except Exception as exc:
-        # ``initialize`` answering is an authorization only when a token landed: a server that
-        # takes a static header, or no credential at all, answers it without one.
-        if not details.get("initialized") or not _oauth_tokens_present(server_name):
-            undo()
-            raise
-        tools, discovery_error = [], exception_message(exc)
-    try:
-        _commit(server_name, cfg, on_commit, flow)
-    except AttemptCanceled:
-        undo()
-        raise
+        def adopt() -> None:
+            publish()
+            if on_commit is not None:
+                on_commit()
+
+        _commit(server_name, cfg, adopt, flow)
     if flow is not None:
         flow.tools = [{"name": t, "description": d} for t, d in tools]
         flow.discovery_error = discovery_error
@@ -369,13 +352,21 @@ def _pinned_redirect_uri(cfg: dict) -> str:
     return f"http://{host}:{oauth['redirect_port']}/callback"
 
 
-def choose_callback_receiver(flow, cfg: dict, client_redirect_uri: Optional[str] = None):
-    """Set the redirect consumed by the SDK and return the optional backend HTTP receiver."""
+def choose_callback_receiver(
+    flow, cfg: dict, client_redirect_uri: Optional[str] = None, public_base: Optional[str] = None,
+):
+    """Set the redirect consumed by the SDK and return the optional backend HTTP receiver.
+
+    ``public_base`` is where the asking browser reaches this server; its callback route receives the redirect."""
     if _pinned_loopback(cfg):
         flow.redirect_uri = _pinned_redirect_uri(cfg)
         return None
     if client_redirect_uri is not None:
         flow.redirect_uri = _validate_client_redirect_uri(client_redirect_uri)
+        return None
+    if public_base:
+        flow.redirect_uri = (cfg.get("oauth") or {}).get("redirect_uri") or (
+            f"{public_base}/api/mcp/oauth/callback/{quote(flow.server_name, safe='')}")
         return None
     httpd = _start_loopback_receiver(flow)
     flow.redirect_uri = f"http://127.0.0.1:{httpd.server_address[1]}/callback"
@@ -413,6 +404,7 @@ def start(
     server_name: str, *, url_timeout: float = URL_TIMEOUT_SECONDS,
     client_redirect_uri: Optional[str] = None, cfg: Optional[dict] = None,
     env: Optional[dict[str, str]] = None, on_commit: Optional[Callable[[], None]] = None,
+    public_base: Optional[str] = None,
 ) -> OAuthAttempt:
     """Start a card OAuth flow and wait until its authorization URL is published.
 
@@ -438,9 +430,8 @@ def start(
         older = _ACTIVE.get((hermes_home, server_name))
         _ACTIVE[(hermes_home, server_name)] = flow
     if older is not None and not older.worker_done:
-        flow.inherited_backup = getattr(older, "backup", None)
         cancel_attempt(older)
-    httpd = choose_callback_receiver(flow, cfg, client_redirect_uri)
+    httpd = choose_callback_receiver(flow, cfg, client_redirect_uri, public_base)
     mcp_oauth_sessions.register_flow(flow, httpd=httpd)
     threading.Thread(
         target=run_worker, args=(hermes_home, server_name, cfg, False),
@@ -456,7 +447,7 @@ def start(
         if snapshot.get("authorization_url"):
             return OAuthAttempt(
                 auth_url=snapshot["authorization_url"], flow=flow,
-                detail=_ssh_detail(flow.redirect_uri) if client_redirect_uri is None else "")
+                detail=_ssh_detail(flow.redirect_uri) if client_redirect_uri is None and not public_base else "")
         if snapshot.get("status") == "error":
             raise _OAuthFlowError(
                 snapshot.get("error") or "the OAuth flow failed before authorization",

@@ -1,4 +1,4 @@
-"""Session Insights Engine: aggregates the SQLite state DB into usage insights (tokens, cost estimates, tool/skill
+"""Session Insights Engine: aggregates the SQLite state DB into usage insights (tokens, tool/skill
 usage, activity, model/platform breakdowns). ``InsightsEngine(db).generate(days=30)`` → ``format_terminal(report)``."""
 
 import contextlib
@@ -6,26 +6,16 @@ import json
 import time
 from collections import Counter, defaultdict
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, format_cost_label, format_duration_compact, has_known_pricing
+from agent.usage_pricing import CanonicalUsage, estimate_usage_cost, format_duration_compact, has_known_pricing
 from hermes_cli.timefmt import coerce_epoch
 from hermes_time import safe_strftime
 import itertools
 
 _TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 _SKILL_TOOLS = {"skill_view", "skill_manage"}
-
-
-def _fmt_est_cost(est_cost: float) -> str:
-    """Shared label helper so sub-cent totals render at 4dp, not "~$0.00".
-
-    Routes through ``format_cost_label`` so sub-cent aggregates render at 4dp instead of collapsing to
-    "~$0.00" (#79220 bug class — the same dishonesty this module's cost buckets exist to fix, #77223).
-    """
-    return format_cost_label(Decimal(str(est_cost)))
 
 
 def _estimate_cost(session_or_model: dict[str, Any] | str, input_tokens: int = 0, output_tokens: int = 0, *, cache_read_tokens: int = 0,
@@ -393,15 +383,6 @@ class InsightsEngine:
     def _section(title: str) -> list[str]:
         return [f"  {title}", "  " + "─" * 56]
 
-    @staticmethod
-    def _cost_lines(o: dict, templates: tuple) -> list[str]:
-        """One formatted line per non-zero cost bucket (estimated, included, unknown)."""
-        # Cost breakdown — surface the three buckets so subscription-included and unknown-cost sessions are
-        # visible instead of silently collapsing to $0. See #77223.
-        est_cost = o.get("estimated_cost", 0.0)
-        values = (_fmt_est_cost(est_cost) if est_cost > 0 else "", o.get("included_cost_sessions", 0), o.get("unknown_cost_sessions", 0))
-        return [tpl.format(v) for tpl, v in zip(templates, values) if v]
-
     def format_terminal(self, report: dict) -> str:
         """Format the insights report for terminal display (CLI)."""
         if report.get("empty"):
@@ -434,11 +415,6 @@ class InsightsEngine:
         if o["total_hours"] > 0:
             lines.append(f"  Active time:       ~{format_duration_compact(o['total_hours'] * 3600):<11}  Avg session:     ~{format_duration_compact(o['avg_session_duration'])}")
         lines += [f"  Avg msgs/session:  {o['avg_messages_per_session']:.1f}", ""]
-        # Cost buckets: show included/unknown sessions instead of collapsing to $0.
-        cost_lines = self._cost_lines(o, ("  Estimated:          {}", "  Included:           {} session(s) (subscription — no provider invoice)",
-                                          "  Unknown:            {} session(s) (no pricing data)"))
-        if cost_lines:
-            lines += self._section("💰 Cost") + cost_lines + [""]
         if report["models"]:
             lines += self._section("🤖 Models Used") + [f"  {'Model':<30} {'Sessions':>8} {'Tokens':>12}"]
             lines += [f"  {m['model'][:28]:<30} {m['sessions']:>8} {m['total_tokens']:>12,}" for m in report["models"]] + [""]
@@ -494,9 +470,6 @@ class InsightsEngine:
         if o["total_hours"] > 0:
             lines.append(f"**Active time:** ~{format_duration_compact(o['total_hours'] * 3600)} | **Avg session:** ~{format_duration_compact(o['avg_session_duration'])}")
         lines.append("")
-        cost_parts = self._cost_lines(o, ("{} estimated", "{} included (subscription)", "{} unknown"))
-        if cost_parts:
-            lines += [f"**Cost:** {' | '.join(cost_parts)}", ""]
         if report["models"]:
             lines += ["**🤖 Models:**"] + [f"  {m['model'][:25]} — {m['sessions']} sessions, {m['total_tokens']:,} tokens" for m in report["models"][:5]] + [""]
         if len(report["platforms"]) > 1:

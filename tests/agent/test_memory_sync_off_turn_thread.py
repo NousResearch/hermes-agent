@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-import agent.memory_manager as mm
+import agent.memory_manager.manager as mm
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 from agent.redact_vault_values import clear_vault_redaction_values, register_vault_redaction_value
@@ -95,6 +95,7 @@ def test_a_session_boundary_keeps_the_turn_that_is_still_being_scrubbed(manager,
     monkeypatch.setattr(mm, "_scrub", lambda text, **kw: (started.set(), gate.wait(5), real(text, **kw))[2])
     mgr.sync_all("a", "b", messages=_chat(1))
     assert started.wait(5)
+    threading.Event().wait(0.2)  # health: allow HX013 -- the user's pause is the input: it is what the queued write is owed
     threading.Timer(0.05, gate.set).start()
     {"on_session_end": lambda: mgr.on_session_end([]), "on_session_switch": lambda: mgr.on_session_switch("next"),
      "shutdown_all": mgr.shutdown_all}[boundary]()

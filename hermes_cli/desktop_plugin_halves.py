@@ -30,6 +30,7 @@ from typing import Literal, NamedTuple
 
 from pm.filesystem import is_junction
 from hermes_cli.plugins_manifest import package_manifest_version
+from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
 from utils import rmtree_readonly
 
 logger = logging.getLogger(__name__)
@@ -282,13 +283,14 @@ def _same_bytes(a: Path, b: Path) -> bool:
 
 
 def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...], *, plain: bool) -> bool:
-    """True when the copy at *target* holds the whole half at *source_dir*: the same files and sizes, then the
-    same bytes. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
+    """True when the copy at *target* holds the whole half at *source_dir*: each of its files and sizes, then
+    the same bytes. A file only the copy has is the plugin's own data (a cache it saved beside its code), not a
+    difference. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
     a timestamp-preserving rewrite can each make a timestamp lie. A *plain* source (an installed package or a
     root-layout half, held to the plain-tree rule) with any link never holds, so its refusal is reported on
     every pass while the old copy stays; the link rules apply to a linked dev checkout only."""
-    listing = _tree_listing(source_dir, skip)
-    if listing is None or listing != _tree_listing(target, skip):
+    listing, copy = _tree_listing(source_dir, skip), _tree_listing(target, skip)
+    if listing is None or copy is None or not listing.items() <= copy.items():
         return False
     if plain and any(entry.kind == "link" for entry in listing.values()):
         return False
@@ -446,8 +448,88 @@ def _package_profile(hermes_root: Path, package_dir: Path) -> str:
     return "default" if home == hermes_root else home.name
 
 
-def _homes(hermes_root: Path) -> list[Path]:
+def _all_homes(hermes_root: Path) -> list[Path]:
     return [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
+
+
+def _homes(hermes_root: Path) -> list[Path]:
+    """The default home and every profile's, without the home of a profile a plugin runs elsewhere
+    (Electron's ``localHomes``): the backend that runs it writes that home, so nothing in it may
+    become code the app loads."""
+    return [home for home in _all_homes(hermes_root) if run_elsewhere_for_home(home) is None]
+
+
+class HomeOwner(NamedTuple):
+    """A home's real folder, which folder that is (:func:`_folder_id`), and whether a plugin runs it elsewhere."""
+
+    folder: Path
+    folder_id: tuple[int, int] | None
+    elsewhere: bool
+
+
+def _folder_id(folder: Path) -> tuple[int, int] | None:
+    """Device and file id of *folder*, itself not followed when it is a link. ``None`` when it cannot be read or its
+    filesystem has no file ids (all zero there, so every folder would be the same one)."""
+    try:
+        st = os.lstat(folder)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _home_owners(hermes_root: Path) -> list[HomeOwner]:
+    """Every home's real folder and whether a plugin runs it elsewhere. A profile home that is itself a
+    link counts here, though the pass lists no package from it: what resolves into it is still its own.
+    ``profiles/``, also where it is a link, only leads to the agents: it and a home's link in it are nobody's."""
+    profiles = hermes_root / "profiles"
+    homes = [hermes_root, *(profiles / name for name in _list_dirs(profiles, follow_links=True))]
+    owners = [(Path(os.path.realpath(home)), run_elsewhere_for_home(home) is not None) for home in homes]
+    owners += [(owners[0][0] / "profiles", False), (Path(os.path.realpath(profiles)), False)]
+    return [HomeOwner(folder, _folder_id(folder), elsewhere) for folder, elsewhere in owners]
+
+
+def _places_on_the_way(path: Path) -> list[Path]:
+    """Where *path* really ends, and where each link followed to get there really is. Never raises: what
+    cannot be read is taken for no link, as ``os.path.realpath`` takes it. Each link is followed once, so
+    a loop ends."""
+    places = [Path(os.path.realpath(path))]
+    pending = [path]
+    while pending:
+        step = pending.pop()
+        for part in (step, *step.parents):
+            try:
+                target = os.readlink(part)
+            except (OSError, ValueError):  # no link, or not readable
+                continue
+            folder = Path(os.path.realpath(part.parent))
+            if folder / part.name not in places:
+                places.append(folder / part.name)
+                pending.append(folder / target)
+    return places
+
+
+def _runs_elsewhere(package_dir: Path, owners: list[HomeOwner]) -> bool:
+    """True when *package_dir*'s desktop half is held by a home that runs elsewhere, whatever home lists
+    it: another agent's link to the package or to the whole ``plugins/`` folder brings the same files, and
+    a link kept in such a home picks them, wherever it leads. For each of those places the innermost home
+    that holds it decides (the default home holds every profile's); a checkout outside every home, linked
+    from an agent that runs here, is nobody's. A home is known by which folder it is, not only by its path: a
+    link may spell it in another letter case, and Windows gives a link's target with a ``\\\\?\\`` prefix."""
+    # desktop_source's rule; Path.is_file raises for an unreadable folder before Python 3.14, this does not.
+    half = package_dir if os.path.isfile(package_dir / "plugin.js") else package_dir / "desktop"
+    for place in _places_on_the_way(half):
+        for folder in (place, *place.parents):
+            folder_id = _folder_id(folder)
+            holders = [
+                owner.elsewhere
+                for owner in owners
+                if owner.folder == folder or (folder_id is not None and owner.folder_id == folder_id)
+            ]
+            if any(holders):
+                return True
+            if holders:
+                break
+    return False
 
 
 def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Path]]:
@@ -477,9 +559,12 @@ def adopt_desktop_half(hermes_root: Path, app_root: Path, profile: str, name: st
     home = hermes_root if profile == "default" else hermes_root / "profiles" / profile
     if not all(part and Path(part).name == part and part not in {".", ".."} for part in (name, profile)):
         raise ValueError(f"Not a plugin package: {profile}/{name}")
-    if home not in _homes(hermes_root):
+    homes = _homes(hermes_root)
+    if home not in homes:
         raise ValueError(f"No local agent named {profile}")
     package_dir = home / "plugins" / name
+    if _runs_elsewhere(package_dir, _home_owners(hermes_root)):
+        raise ValueError(f"{profile}'s {name} is a link into an agent that runs elsewhere")
     if desktop_source(package_dir) is None:
         raise ValueError(f"{profile} has no desktop half of {name}")
     with ROOT_WRITER:
@@ -503,12 +588,25 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
     with ROOT_WRITER:
         touched: list[str] = []
         refused: list[dict[str, str]] = []
-        seen: set[str] = set()
         held: set[str] = set()
         homes = _homes(hermes_root)
-        followed = _followed_packages(homes, app_root)
+        owners = _home_owners(hermes_root)
+        followed = _followed_packages(_all_homes(hermes_root), app_root)
+        # A copy taken from a profile a plugin runs elsewhere since keeps its name and its bytes: the pass
+        # neither refreshes it from that home, nor hands the name to another home's package by itself, nor
+        # prunes it while that package still has a desktop half (its recorded layout may have moved).
+        kept = {
+            name
+            for name, package_dir in followed
+            if package_dir.parent.parent not in homes or _runs_elsewhere(package_dir, owners)
+        }
+        seen = set(kept)
+        followed = [entry for entry in followed if entry[0] not in kept]
         candidates = followed + [
-            (name, home / "plugins" / name) for home in homes for name in _list_dirs(home / "plugins", follow_links=True)
+            (name, home / "plugins" / name)
+            for home in homes
+            for name in _list_dirs(home / "plugins", follow_links=True)
+            if not _runs_elsewhere(home / "plugins" / name, owners)
         ]
         tried: set[Path] = set()
         for name, package_dir in candidates:
@@ -535,7 +633,7 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
         for name in _list_dirs(app_root, follow_links=True):
             folder = app_root / name
             marker = read_package_marker(folder)
-            if marker and _source_gone(name, Path(marker["source"]) / "plugin.js"):
+            if marker and name not in kept and _source_gone(name, Path(marker["source"]) / "plugin.js"):
                 if _is_link(folder):
                     folder.unlink(missing_ok=True)
                 else:

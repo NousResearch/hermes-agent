@@ -30,7 +30,7 @@ from hermes_constants import display_hermes_home
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.i18n import t
 from agent.message_metadata import message_identity
-from agent.turn_context import extract_api_content_sidecar
+from session_rules.api_content import extract_api_content_sidecar
 from hermes_cli.cli_agent_setup_mixin import _gateway_open, _retire_agent
 from hermes_cli.cli_commands_session_tools import (
     CLICommandsSessionToolsMixin, _TTYBuf, _accent, _accent_line, _command_arg, _cp, _dim,
@@ -41,8 +41,9 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
-from hermes_cli.cli_loops_mixin import AutomaticPrompt
+from hermes_cli.cli_loops_mixin import AutomaticPrompt, queue_slash_turn
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
+from hermes_cli.cli_stream_mixin import expand_paste_references
 
 
 # Output helpers. Slash-command text is user-visible: every literal below is load-bearing.
@@ -106,13 +107,14 @@ _REASONING_TOGGLES = {
     **dict.fromkeys(("clamp", "collapse", "short"), ("reasoning_full", False, "headline_clamped", None)),
 }
 
-# /bg AIAgent provider-routing kwargs -> HermesCLI attribute carrying the value.
+# /bg AIAgent provider-routing and memory kwargs -> HermesCLI attribute carrying the value.
 _BG_PROVIDER_KWARGS = {
     "providers_allowed": "_providers_only", "providers_ignored": "_providers_ignore",
     "providers_order": "_providers_order", "provider_sort": "_provider_sort",
     "provider_require_parameters": "_provider_require_params",
     "provider_data_collection": "_provider_data_collection",
-    "openrouter_min_coding_score": "_openrouter_min_coding_score", "fallback_model": "_fallback_model"}
+    "openrouter_min_coding_score": "_openrouter_min_coding_score", "fallback_model": "_fallback_model",
+    "skip_memory": "ignore_rules", "skip_memory_prompt": "ignore_rules"}
 
 # /worktree subcommand -> CLICommandsMixin method name (all need a repo root).
 _WORKTREE_SUBCOMMANDS = {
@@ -628,11 +630,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if not ok or not parts:
             return print(f"  {_t('import.usage')}")
         try:
-            profile_dir = import_profile(" ".join(parts), name=name)  # paths may contain spaces
+            left_out: list[str] = []
+            profile_dir = import_profile(" ".join(parts), name=name, left_out=left_out)  # paths may contain spaces
         except (ValueError, FileExistsError, FileNotFoundError) as e:
             return print(f"  {_t('shared.error', error=e)}")
         imported = profile_dir.name
         print(f"  {_t('import.imported', name=imported, path=profile_dir)}")
+        if left_out:
+            print(f"  {_t('import.left_out', settings=', '.join(left_out))}")
         with suppress(Exception):
             if not check_alias_collision(imported):
                 wrapper_path = create_wrapper_script(imported)
@@ -698,7 +703,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             self._session_db.reopen_session(target_id)
         _sync_agent_to_session(self, target_id, parent_session_id=old_session_id, reason="resume")
         title_part = f" \"{session_meta['title']}\"" if session_meta.get("title") else ""
-        from agent.context_compressor import is_user_originated_turn
+        from agent.compaction.context_compressor import is_user_originated_turn
         # Count only user-originated turns: legacy compaction handoffs are durable role=user rows
         # without display_kind.
         msg_count = len([m for m in self._resume_display_history if is_user_originated_turn(m)])
@@ -714,7 +719,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # -c`/`--resume`. The startup resume paths already call this; without it, the terminal/code-exec
         # tools and relative-path resolution keep operating in the wrong repo. Idempotent and a no-op when
         # the session recorded no cwd. See #38562.
-        self._restore_session_cwd(session_meta)
+        self._restore_session_cwd(session_meta, mid_chat=True)
         self._restore_session_yolo(session_meta)
         self._restore_session_model(session_meta)
 
@@ -1142,7 +1147,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if ack:
             __import__("cli")._cli_visible_print("\n" + ack)
         if hasattr(self, "_pending_input"):
-            self._pending_input.put(AutomaticPrompt(msg))
+            queue_slash_turn(self, AutomaticPrompt(msg))
         else:  # pragma: no cover - defensive (no live input loop)
             print(f"  {_t('shared.needs_active_session', command=command)}")
 
@@ -1185,7 +1190,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if connection is not None:
             # The gateway runs the side agent on this session's route (prompt.background); this
             # process never builds one.
-            task_id, wait = gateway_side.start(connection, self.session_id, "background", prompt)
+            from hermes_cli.gateway_client import GatewayRPCError, command_refusal
+            try:
+                task_id, wait = gateway_side.start(connection, self.session_id, "background", prompt)
+            except GatewayRPCError as exc:  # nothing started: say why instead of dropping the text
+                return _cp("  " + command_refusal("/bg", exc))
             _cp(f"  {_t('background.started', number=task_num, preview=preview)}",
                 f"  {_t('background.task_id', task_id=task_id)}", f"  {_t('background.keep_chatting')}\n")
             return self._start_background_worker(task_id, task_num, preview, wait)
@@ -1357,7 +1366,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if connection is not None:
             # The gateway answers from its own copy of the conversation (prompt.btw): the live
             # agent's fork when it has one, else the stored transcript.
-            _task_id, wait = gateway_side.start(connection, self.session_id, "btw", question)
+            from hermes_cli.gateway_client import GatewayRPCError, command_refusal
+            try:
+                _task_id, wait = gateway_side.start(connection, self.session_id, "btw", question)
+            except GatewayRPCError as exc:  # nothing started: say why instead of dropping the text
+                return _cp("  " + command_refusal("/btw", exc))
             preview = _ellipsize(question, 60)
             _cp(*_lines(_gt("btw.started", preview=preview)), "")
             self._side_worker(wait, name="btw-side-question", fail_label="/btw",
@@ -1495,6 +1508,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             mgr, _command_arg(cmd), authorize_gate=lambda: None,
             progress=lambda text: _cp(_dim_line(text)),
             last_user_message=last_user_message_content(getattr(self, "conversation_history", None)),
+            expand=expand_paste_references,
         )
         for line in result.output.splitlines():
             _cp(f"  {line}")
@@ -1506,7 +1520,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _kick_goal(self, prompt: str) -> bool:
         """Queue the next turn without mutating cached conversation history."""
         try:
-            self._pending_input.put(AutomaticPrompt(prompt))
+            queue_slash_turn(self, AutomaticPrompt(prompt))
             return True
         except Exception:
             return False
@@ -1748,6 +1762,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # A model that declares its levels (#164122) is offered only those.
         from hermes_cli.reasoning_persistent import persistent_rejection
         _base = getattr(self, "base_url", None)
+        from agent.codex_service_tiers import prime_catalog_efforts
+        prime_catalog_efforts(_route[0], _route[1], _base)
         # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
         _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state

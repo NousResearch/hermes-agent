@@ -392,6 +392,49 @@ class TestConfigPathTraversal:
 
         assert get_credential_file_mounts() == []
 
+    @pytest.mark.parametrize("failing_look", ["signature", "every look"])
+    def test_mounts_stay_while_the_config_cannot_be_read(self, tmp_path, monkeypatch, failing_look):
+        """The list in force survives an I/O error on config.yaml, with and without an edit before it, so
+        file sync does not delete the credential from a running sandbox."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "oauth.json").write_text("{}")
+        config = tmp_path / "config.yaml"
+        self._write_config(tmp_path, ["oauth.json"])
+        assert len(get_credential_file_mounts()) == 1
+        stat, looks = Path.stat, []
+
+        def failing(self, *args, **kwargs):
+            if self == config:
+                looks.append(self)
+                # "every look" lets the signature through, so both reads of the refresh fail.
+                if failing_look == "signature" or len(looks) > 1:
+                    raise OSError(5, "Input/output error")
+            return stat(self, *args, **kwargs)
+        if failing_look == "every look":
+            self._write_config(tmp_path, [])
+        with monkeypatch.context() as broken:
+            broken.setattr(Path, "stat", failing)
+            assert len(get_credential_file_mounts()) == 1
+        assert looks
+        assert len(get_credential_file_mounts()) == (1 if failing_look == "signature" else 0)
+
+    def test_a_file_missing_during_a_reload_is_mounted_once_it_is_back(self, tmp_path, monkeypatch):
+        """An unrelated config edit while a token file is being replaced does not drop its mount. The file
+        that appears is checked like any other."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        token = tmp_path / "oauth.json"
+        token.write_text("{}")
+        self._write_config(tmp_path, ["oauth.json", "later.json"])
+        assert len(get_credential_file_mounts()) == 1
+
+        token.unlink()
+        self._write_config(tmp_path, ["oauth.json", "later.json", "other.json"])
+        assert get_credential_file_mounts() == []
+        token.write_text("{}")
+        (tmp_path / "auth.json").write_text("{}")
+        (tmp_path / "later.json").symlink_to(tmp_path / "auth.json")
+        assert [m["container_path"] for m in get_credential_file_mounts()] == ["/root/.hermes/oauth.json"]
+
 
 # ---------------------------------------------------------------------------
 # Cache directory mounts

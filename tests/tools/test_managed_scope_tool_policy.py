@@ -95,15 +95,19 @@ def test_managed_env_passthrough_revocation_needs_no_restart(managed_profile):
     assert env_passthrough.is_env_passthrough("OTHER_MANAGED_VAR") is True
 
 
-@pytest.mark.parametrize("failure", ["unreadable once", "malformed"])
-def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, monkeypatch, failure):
-    """A managed edit whose read fails must not put the user's own lists in force. The edit applies
-    once the file can be read."""
+@pytest.mark.parametrize("reset", [False, True], ids=["", "session reset"])
+@pytest.mark.parametrize("failure", ["unreadable once", "held once", "malformed"])
+def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, monkeypatch, failure, reset):
+    """A managed edit whose read fails must not put the user's own lists in force, also when a session
+    reset asks for a fresh read. The edit applies once the file can be read."""
     (managed_profile / "user-creds.json").write_text("{}\n", encoding="utf-8")
     (managed_profile / "config.yaml").write_text(
         "terminal:\n  env_passthrough: [USER_ONLY_VAR]\n  credential_files: [user-creds.json]\n", encoding="utf-8")
 
     def in_force() -> tuple:
+        if reset:
+            env_passthrough.clear_env_passthrough()
+            credential_files.clear_credential_files()
         return (env_passthrough.is_env_passthrough("MANAGED_ONLY_VAR"), env_passthrough.is_env_passthrough("USER_ONLY_VAR"),
                 [m["container_path"] for m in credential_files.get_credential_file_mounts()])
     administrators = (True, False, ["/root/.hermes/managed-creds.json"])
@@ -117,9 +121,10 @@ def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, mon
         assert in_force() == administrators
     managed_file.write_text(
         _MANAGED_CONFIG.replace("    - MANAGED_ONLY_VAR\n", "    - MANAGED_ONLY_VAR\n    - ADDED_VAR\n"), encoding="utf-8")
-    if failure == "unreadable once":
-        def unreadable(_path):
-            raise OSError(5, "Input/output error")
+    if failure != "malformed":
+        def unreadable(path):
+            # On Windows a scanner's hold on the file reads as a refusal that is over a moment later.
+            raise PermissionError(13, "Permission denied", str(path)) if failure == "held once" else OSError(5, "Input/output error")
         with monkeypatch.context() as failing:
             failing.setattr(managed_scope, "_parse_managed_config", unreadable)
             load_user_config_effective()  # any other reader of the config during the failure
@@ -129,16 +134,25 @@ def test_failed_managed_read_keeps_the_administrators_lists(managed_profile, mon
     assert env_passthrough.is_env_passthrough("ADDED_VAR")
 
 
-def test_one_failed_stat_of_the_managed_file_never_applies_the_users_lists(managed_profile, monkeypatch):
-    """The administrator edits an unrelated setting and one look at the file fails, at any point of the reload."""
+@pytest.mark.parametrize("look_at", ["file", "directory"])
+def test_one_failed_look_at_the_managed_scope_never_applies_the_users_lists(managed_profile, monkeypatch, look_at):
+    """The administrator edits an unrelated setting and one look at the file or its directory fails, at any
+    point of the reload."""
     (managed_profile / "config.yaml").write_text("terminal:\n  env_passthrough: [USER_ONLY_VAR]\n", encoding="utf-8")
     managed_dir = managed_scope.get_managed_dir()
     assert managed_dir is not None
     managed_file = managed_dir / "config.yaml"
-    stat, looks, failed = Path.stat, [], 0
+    looked_at = managed_file if look_at == "file" else managed_dir
+    stat, is_dir, looks, failed = Path.stat, Path.is_dir, [], 0
+
+    def one_failed_is_dir(self, *args, **kwargs):  # Python 3.14 answers False, without calling Path.stat
+        try:
+            return one_failure(self) is not None and is_dir(self, *args, **kwargs)
+        except OSError:
+            return False
 
     def one_failure(self, *args, **kwargs):
-        if self == managed_file:
+        if self == looked_at:
             looks.append(self)
             if len(looks) == failed + 1:
                 raise OSError(5, "Input/output error")
@@ -150,6 +164,7 @@ def test_one_failed_stat_of_the_managed_file_never_applies_the_users_lists(manag
         looks.clear()
         with monkeypatch.context() as failing:
             failing.setattr(Path, "stat", one_failure)
+            failing.setattr(Path, "is_dir", one_failed_is_dir)
             during = env_passthrough.get_all_passthrough()
         if len(looks) <= failed:  # nothing failed this time: every look has had its turn
             break

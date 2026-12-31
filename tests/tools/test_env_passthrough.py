@@ -212,18 +212,6 @@ class TestConfigPassthrough:
         assert not is_env_passthrough("REVOKED_KEY")
         assert is_env_passthrough("KEPT_KEY")
 
-    def test_reset_during_a_check_in_another_session(self, tmp_path, monkeypatch):
-        """``/new`` in one session clears the memo while another session's check is filling it."""
-        class ClearedAtOnce(dict):
-            def __setitem__(self, key, value):
-                super().__setitem__(key, value)
-                self.clear()
-
-        (tmp_path / "config.yaml").write_text("terminal: {env_passthrough: [KEPT_KEY]}\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setattr(_ep_mod, "_config_passthrough", ClearedAtOnce())
-        assert is_env_passthrough("KEPT_KEY")
-
     def test_loads_beside_the_config_module_of_an_older_release(self, tmp_path):
         """During ``hermes update`` the running process keeps its old ``hermes_cli.config``, which has no
         ``expand_config_refs``, and loads these modules from the new files."""

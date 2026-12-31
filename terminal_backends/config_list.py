@@ -1,6 +1,7 @@
 """A ``terminal.<setting>`` list from the effective config, built once per profile home and rebuilt when
 the user's or the administrator's config file changes (``env_passthrough``, ``credential_files``)."""
 
+import os
 from typing import Any, Callable, TypeVar
 
 from hermes_cli import managed_scope
@@ -10,11 +11,23 @@ from hermes_cli.config import _load_config_cache_sig, cfg_get, get_config_path
 
 T = TypeVar("T")
 
+_STALE = object()  # in place of a signature: matches none, so the next check reads the files
+
 
 def _momentary(exc: Exception) -> bool:
     """An I/O error says nothing about the file, so nothing is remembered under its signature. A
-    refused or malformed file stays that way until its signature changes."""
-    return isinstance(exc, OSError) and not isinstance(exc, PermissionError)
+    refused or malformed file stays that way until its signature changes, but a refusal that is
+    already over was another program holding the file (Windows). config_effective has the same rule
+    inline: an older process holding that module could not import it from there."""
+    return isinstance(exc, OSError) and (
+        not isinstance(exc, PermissionError) or exc.filename is None or os.access(exc.filename, os.R_OK))
+
+
+def mark_stale(memo: dict[str, tuple[Any, T]]) -> None:
+    """Make the next check of every home in *memo* read the files again. The values stay: a failed
+    read falls back to them, never to the user's own list."""
+    for home_key, (_, value) in list(memo.items()):
+        memo[home_key] = (_STALE, value)
 
 
 def config_list(memo: dict[str, tuple[Any, T]], home_key: str, setting: str, build: Callable[[list], T]) -> T:
@@ -22,10 +35,21 @@ def config_list(memo: dict[str, tuple[Any, T]], home_key: str, setting: str, bui
 
     The signature covers both files; a bare (mtime, size) of config.yaml missed managed edits and
     mtime-preserving replacements. An unreadable managed file changes nothing: without it the user's own
-    list would replace the administrator's. For the user's file the loader's last good copy answers."""
+    list would replace the administrator's. For the user's file the loader's last good copy answers, and
+    the value in *memo* when not even that can be had."""
+    cached = memo.get(home_key)
+    try:
+        return _read_list(memo, home_key, setting, build, cached)
+    except OSError:
+        if cached is None:
+            raise
+        return cached[1]
+
+
+def _read_list(memo: dict[str, tuple[Any, T]], home_key: str, setting: str, build: Callable[[list], T],
+               cached: tuple[Any, T] | None) -> T:
     from hermes_cli.config_effective import expand_config_refs, load_user_config_effective  # health: allow PLC0415 -- an older process cannot import it; the callers go on without the list
     sig = _load_config_cache_sig(get_config_path())[1]
-    cached = memo.get(home_key)
     if cached is not None and cached[0] == sig:
         return cached[1]
     keep = True
@@ -50,4 +74,4 @@ def config_list(memo: dict[str, tuple[Any, T]], home_key: str, setting: str, bui
     value = build(items if isinstance(items, list) else [])
     if keep:
         memo[home_key] = (sig, value)
-    return value  # not read back: a session reset in another thread may have emptied the memo
+    return value

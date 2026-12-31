@@ -11,7 +11,7 @@ from typing import Iterable
 from agent import secret_scope
 from hermes_cli.profile_env import is_global_env
 from hermes_constants import hermes_home_key
-from terminal_backends.config_list import config_list
+from terminal_backends.config_list import config_list, mark_stale
 
 logger = logging.getLogger(__name__)
 
@@ -187,8 +187,8 @@ def clear_env_passthrough() -> None:
     """Reset the passthrough state (e.g. on session reset).
 
     Clears the process-wide skill set; a later ``skill_view`` re-registers its
-    vars on demand, so recovery is a single skill load. Also drops the config
-    memo: a new session re-reads ``terminal.env_passthrough``, including a
+    vars on demand, so recovery is a single skill load. Also marks the config
+    memo stale: a new session re-reads ``terminal.env_passthrough``, including a
     ``${VAR}`` entry whose value changed while the files did not."""
     _get_allowed().clear()
-    _config_passthrough.clear()
+    mark_stale(_config_passthrough)

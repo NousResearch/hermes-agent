@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
@@ -1090,6 +1090,24 @@ def _custom_runtime(rp, base_url: str, api_key: Any, api_mode: Optional[str], **
     """``custom`` runtime dict with URL-detected api_mode fallback and the no-auth placeholder."""
     return rp._runtime("custom", api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
                        api_key or "no-key-required", **extra)
+
+
+def mark_launch_key(runtime: dict[str, Any], explicit_api_key: Optional[str]) -> dict[str, Any]:
+    """Record whether a runtime's credential is the caller's own launch key (CLI ``--api-key``) rather
+    than a stored one. The rung that wins names itself in ``source`` — a named custom provider or a
+    ``model_aliases`` direct alias does not say ``explicit`` — so the key itself decides (#180741)."""
+    key = str(explicit_api_key or "").strip()
+    runtime["explicit_credential"] = bool(key and (runtime.get("api_key") == key or runtime.get("source") == "explicit"))
+    return runtime
+
+
+def runtime_credential_source(runtime: Mapping[str, Any]) -> Optional[str]:
+    """The provenance an agent records for a resolved runtime: ``"explicit"`` when the launch's own key
+    is its credential, else the rung's ``source``. A runtime the resolver marked non-explicit names no
+    source — that route's key came from the store, the environment or its pool (#180741)."""
+    if "explicit_credential" in runtime:
+        return "explicit" if runtime["explicit_credential"] else None
+    return runtime.get("source")
 
 
 # Aliases for direct REST APIs not modeled in PROVIDER_REGISTRY, so ``provider: openai`` (aux slots,

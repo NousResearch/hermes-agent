@@ -80,6 +80,7 @@ describe('macOS strategy', () => {
     const steps: string[] = []
     const applied = strategy.apply({ onStep: step => steps.push(step) })
     expect(steps).toEqual(['fetch'])
+    expect(deps.emitProgress).not.toHaveBeenCalledWith(expect.objectContaining({ stage: 'prepare' }))
     download.resolve([])
     await background
     await applied
@@ -142,6 +143,11 @@ describe('macOS strategy', () => {
     const steps: string[] = []
     const applied = strategy.apply({ onStep: step => steps.push(step) })
     expect(steps).toEqual(['prepare'])
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'prepare',
+      message: 'Verifying the signed macOS update.',
+      percent: null
+    })
     verified.resolve()
     await background
     await applied
@@ -151,7 +157,14 @@ describe('macOS strategy', () => {
     const { events, strategy } = fixture()
     await strategy.apply({ onStep: step => events.push(`step:${step}`) })
     const start = events.indexOf('step:fetch')
-    expect(events.slice(start, start + 6)).toEqual(['step:fetch', 'download', 'step:prepare', 'verify', 'step:install', 'stop'])
+    expect(events.slice(start, start + 6)).toEqual([
+      'step:fetch',
+      'download',
+      'step:prepare',
+      'verify',
+      'step:install',
+      'stop'
+    ])
   })
 
   it('records the intended build only after teardown and reports the old build once', async () => {

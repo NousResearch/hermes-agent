@@ -381,6 +381,24 @@ it('starts with the agent whose card was just clicked while its chat is still on
   expect(getBotOpenGeneration()).toBeGreaterThan(generation)
 })
 
+it('goes to the chat fronted since the click, not to the agent still loading (#179294)', () => {
+  onTestFinished(() => $pendingBotOpen.set(null))
+  const view = render(
+    <SimplifiedNewSession
+      onFallback={vi.fn()}
+      sessions={[makeSessionInfo({ id: 'other-tab', connection_id: 'alpha', profile: 'research' })]}
+    />
+  )
+
+  const generation = getBotOpenGeneration()
+  act(() => $pendingBotOpen.set({ generation, key: 'alpha::default' }))
+  act(() => $selectedStoredSessionId.set('other-tab'))
+  act(() => void fireEvent.click(view.container.querySelector('.portal-new-session-main')!))
+
+  expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith({ connectionId: 'alpha', profile: 'research' })
+  expect(getBotOpenGeneration()).toBeGreaterThan(generation)
+})
+
 it('a new tab is not covered by the clicked agent\'s chat still connecting behind it (#179294)', async () => {
   previewInterfaceMode('advanced')
   onTestFinished(() => {

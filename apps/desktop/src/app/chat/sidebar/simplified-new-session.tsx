@@ -14,7 +14,7 @@ import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
-import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
+import { useStoresSelector } from '@/lib/use-session-slice'
 import { $pendingBotOpen } from '@/plugins/hermes-bots/bot-state'
 import { botRosterKey } from '@/plugins/hermes-bots/data'
 import { bumpBotOpenGeneration } from '@/plugins/hermes-bots/shared'
@@ -40,6 +40,7 @@ import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
   $frontWorkspaceAgent,
+  $openingAgentKey,
   newSessionSplitTarget,
   rankNewSessionAgents,
   sidebarNewChatOpensNewTab,
@@ -140,9 +141,7 @@ export function SimplifiedNewSession({
     })
   })
   const workspaceAgent = useStore($frontWorkspaceAgent)
-  // An agent whose card was just clicked counts as viewed at once: its chat takes seconds to arrive
-  // over a slow link, and New chat meanwhile went to the agent being left (#179294).
-  const openingKey = useStoreSelector($pendingBotOpen, pending => pending?.key)
+  const openingKey = useStore($openingAgentKey)
 
   const opening = openingKey
     ? agents.find(

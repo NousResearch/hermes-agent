@@ -1,10 +1,11 @@
-import { computed } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 import { mainChatOccupied } from '@/app/open-session'
 import { $routeOverlayOpen } from '@/app/routes'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
+import { $pendingBotOpen } from '@/plugins/hermes-bots/shared'
 import { $hermesStarting } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster, agentBackendProfile } from '@/store/fleet-roster'
@@ -12,7 +13,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
-import { $frontContentPane } from '@/store/session-focus'
+import { $focusedStoredSessionId, $frontContentPane } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $workspaceAgents } from '@/store/workspace-agent'
 
@@ -102,6 +103,27 @@ export const $frontWorkspaceAgent = computed(
     return targetProfile && targetProfile !== agent.profile ? { ...agent, targetProfile } : agent
   }
 )
+
+/** The agent whose card was just clicked, while its chat is on the way: it counts as viewed at once, because
+ *  that chat takes seconds to arrive over a slow link (#179294). A chat fronted since is the later choice. */
+export const $openingAgentKey = atom<string | undefined>(undefined)
+
+// A group chat's pane, else the chat being worked in.
+const $frontChat = computed([$frontContentPane, $focusedStoredSessionId], (pane, session) =>
+  pane?.startsWith('plugin-workspace:') ? pane : session
+)
+
+let openedOver: null | string = null
+
+$pendingBotOpen.listen(pending => {
+  openedOver = $frontChat.get()
+  $openingAgentKey.set(pending?.key)
+})
+$frontChat.listen(front => {
+  if (front && front !== openedOver) {
+    $openingAgentKey.set(undefined)
+  }
+})
 
 /** Rank the current agent (`active`, an `agentKey`) first, then frequency weighted by recency in
  *  available chat history. A chat with no machine is `owner`'s, as the sidebar files it. */

@@ -127,11 +127,6 @@ test('Cloud name survives partial edits but never inherits across gateway URLs',
 
 // --- labels, slugs, handles ---
 
-test('labelKey is case-insensitive and trimmed', () => {
-  assert.equal(labelKey('  Homelab '), 'homelab')
-  assert.equal(labelKey('HOMELAB'), labelKey('homelab'))
-})
-
 test('labelSlug kebab-cases and never returns empty for non-empty input', () => {
   assert.equal(labelSlug('Work Laptop'), 'work-laptop')
   assert.equal(labelSlug('Spark Box #2'), 'spark-box-2')

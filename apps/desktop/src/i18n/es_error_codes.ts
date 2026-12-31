@@ -4,6 +4,11 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const esErrorCodes: Partial<ThreadCopy['errorCodes']> = {
+  compression_deferred: {
+    title: 'Primero hay que resumir este chat',
+    body: 'Hermes acorta un chat largo antes de poder responder. No se pierde nada. Vuelve a enviar tu mensaje en un momento.',
+    bodyNoRetry: 'Es posible que ya se hayan ejecutado algunas herramientas. Revisa los resultados antes de continuar.'
+  },
   cron_session_read_only: {
     title: 'Este chat pertenece a una tarea programada',
     body: 'Solo ejecuta esa tarea, así que tu mensaje no se ejecutó. Empieza un chat nuevo para enviarlo.'
@@ -24,6 +29,11 @@ export const esErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'No se puede acceder al servidor de modelos local',
     body: 'El servidor de modelos local aún no está en ejecución: puede que todavía se esté iniciando. Reintenta en un momento o cambia a otro modelo.',
     bodyNoRetry:
-      'El servidor de modelos local está apagado. Inícialo desde la app de escritorio de Hermes o con `hermes model` en una terminal, o cambia a otro modelo.'
+      'En la app de escritorio de Hermes, elige «Instalar entorno» si falta o «Encender» si ya está instalado. También puedes ejecutar `hermes model` en una terminal o cambiar de modelo.'
+  },
+  data_policy_denied: {
+    title: 'Este chat necesita un modelo que no se entrene con tus datos',
+    body: (provider, model) =>
+      `Este chat contiene un resultado de una app conectada. ${model || 'Este modelo'} en ${provider} puede entrenarse con tus datos, así que Hermes no lo envió. Elige un modelo que no lo haga o empieza un chat nuevo.`
   }
 }

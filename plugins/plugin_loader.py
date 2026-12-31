@@ -6,6 +6,7 @@ or an ABC-subclass fallback."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import logging
@@ -71,12 +72,31 @@ def _module_load_lock(module_name: str) -> threading.RLock:
 
 
 def register_synthetic_package(name: str, search_locations: list[str]) -> None:
-    """Register an empty package shell so ``<name>.<child>`` relative imports resolve."""
+    """Register an empty package shell so ``<name>.<child>`` relative imports resolve. A dotted
+    *name* registers each missing ancestor first (as an empty shell)."""
     if name in sys.modules:
         return
+    parent = name.rpartition(".")[0]
+    if parent:
+        register_synthetic_package(parent, [])
     spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
     spec.submodule_search_locations = search_locations
     sys.modules[name] = importlib.util.module_from_spec(spec)
+
+
+def user_namespace(namespace: str, plugin_dir: Path) -> str:
+    """The synthetic package a user plugin at *plugin_dir* loads under: one per canonical (resolved)
+    directory. One process serves many profiles, so two profiles' same-named user plugins must be
+    different modules; an alias of the same directory resolves to the same one."""
+    digest = hashlib.sha256(str(Path(plugin_dir).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{namespace}.p{digest}"
+
+
+def _same_file(mod: Any, init_file: Path) -> bool:
+    try:
+        return Path(mod.__file__).resolve() == init_file.resolve()
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def user_plugins_dir() -> Optional[Path]:
@@ -127,9 +147,9 @@ def read_plugin_description(plugin_dir: Path) -> str:
     """Return ``description`` from ``plugin.yaml`` (empty string if absent/unreadable)."""
     try:
         from utils import fast_safe_load
+        from utils.files import read_regular_text  # health: allow PLC0415 -- same lazy load as its utils neighbour
 
-        with open(plugin_dir / "plugin.yaml", encoding="utf-8-sig") as f:
-            meta = fast_safe_load(f) or {}
+        meta = fast_safe_load(read_regular_text(plugin_dir / "plugin.yaml")) or {}
         return meta.get("description", "")
     except Exception:
         return ""
@@ -144,19 +164,26 @@ class PluginChoice:
     enabled: frozenset = frozenset()
     disabled: frozenset = frozenset()
 
-    def is_disabled(self, plugin_dir: Path, name: str) -> bool:
-        """Whether ``plugins.disabled`` lists the plugin under any spelling the plugin commands write:
-        the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+    @staticmethod
+    def _spellings(plugin_dir: Optional[Path], name: str) -> set[str]:
+        """Every name the plugin lists may use; a pip plugin without a package directory has only its own."""
         from pm.plugins_state import plugin_spellings
 
-        return bool(self.disabled and plugin_spellings(plugin_dir, name) & self.disabled)
+        return {name} if plugin_dir is None else plugin_spellings(plugin_dir, name)
 
-    def allows_import(self, plugin_dir: Path, name: str) -> bool:
+    def disabled_entries(self, plugin_dir: Optional[Path], name: str) -> list[str]:
+        """The entries of ``plugins.disabled`` that name the plugin, under any spelling the plugin commands
+        write: the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+        return sorted(self._spellings(plugin_dir, name) & self.disabled) if self.disabled else []
+
+    def is_disabled(self, plugin_dir: Optional[Path], name: str) -> bool:
+        """Whether ``plugins.disabled`` lists the plugin under any spelling."""
+        return bool(self.disabled_entries(plugin_dir, name))
+
+    def allows_import(self, plugin_dir: Optional[Path], name: str) -> bool:
         """A user plugin's code may run for a listing only when it is turned on: selected for this
         category or in ``plugins.enabled``, and not in ``plugins.disabled``."""
-        from pm.plugins_state import plugin_spellings
-
-        spellings = plugin_spellings(plugin_dir, name)
+        spellings = self._spellings(plugin_dir, name)
         if spellings & self.disabled:
             return False
         return name == self.selected or bool(spellings & self.enabled)
@@ -267,6 +294,8 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
         if refusal:
             logger.warning("%s", refusal)
             return None
+        from hermes_cli.plugins_loader import adopt_published_for
+        adopt_published_for(plugin_dir)
     # _new_module publishes a package shell before executing it so sibling relative
     # imports work. Serialize the complete load so another thread cannot observe
     # that half-built shell as a loaded plugin.
@@ -303,10 +332,16 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
 def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Path,
                                parents: tuple[str, ...], logger: logging.Logger,
                                synthetic_namespace: Optional[str]) -> Optional[Any]:
-    # A synthetic package shell has no __file__; only reuse modules loaded from disk.
+    # A synthetic package shell has no __file__; only reuse modules loaded from disk, and only when
+    # they came from this plugin's file (a cached module of the same name from another directory
+    # is another plugin's code and import-time state).
     cached = sys.modules.get(module_name)
     if cached is not None and getattr(cached, "__file__", None):
-        return cached
+        if _same_file(cached, init_file):
+            return cached
+        logger.warning("Module %s is already loaded from %s; not reusing it for %s",
+                       module_name, cached.__file__, init_file)
+        return None
     for parent in parents:
         _exec_parent_shell(parent)
     if synthetic_namespace:

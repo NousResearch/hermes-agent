@@ -43,7 +43,7 @@
 /* ── Text ── */
 
 .ds-part-title {
-  margin: var(--portal-page-rhythm) 0 0;
+  margin: 0;
   color: var(--portal-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-type-display-lg-size);
@@ -91,8 +91,8 @@
   align-items: center;
   gap: var(--portal-settings-row-pad) var(--portal-page-header-gap);
   padding: var(--portal-settings-row-pad) var(--portal-settings-card-pad);
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
   background: var(--portal-surface-card);
 }
 
@@ -115,7 +115,6 @@
   min-width: 0;
   flex-direction: column;
   gap: var(--portal-settings-row-pad);
-  padding-top: var(--portal-page-header-gap);
   scroll-margin-top: var(--portal-page-top);
 }
 
@@ -143,8 +142,7 @@
 
 .ds-token-list {
   overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-settings-card);
   background: var(--portal-surface-card);
 }
 
@@ -316,8 +314,7 @@
   flex-direction: column;
   gap: var(--portal-settings-row-pad);
   padding: var(--portal-settings-card-pad);
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-settings-card);
   background: var(--portal-surface-card);
 }
 
@@ -378,7 +375,7 @@
 .ds-example figcaption {
   overflow: hidden;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   text-overflow: ellipsis;
@@ -570,8 +567,7 @@
   display: grid;
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-settings-card);
   background: var(--portal-surface-card);
 }
 
@@ -598,8 +594,7 @@
 
 .ds-table-scroll {
   overflow-x: auto;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-card);
+  border-radius: var(--portal-radius-settings-card);
   background: var(--portal-surface-card);
 }
 

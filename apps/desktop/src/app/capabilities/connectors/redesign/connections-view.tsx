@@ -8,7 +8,9 @@ import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
+import type { AccountOperation } from '../data/account-operations'
 import type { WriteOutcome } from '../data/mutations'
+import type { ProviderAppsView } from '../data/provider-apps'
 import type { HostedConnectorsView } from '../data/queries'
 import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
@@ -19,6 +21,7 @@ import { ConnectionSheet } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
 import { ConnectionsDirectoryRedesign } from './connections-directory'
 import { type ConnectionsFilterState, EMPTY_CONNECTIONS_FILTER } from './filter-logic'
+import { ProviderConnectionSheet } from './provider-sheet'
 import { cardCtaKind, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsViewProps {
@@ -28,13 +31,15 @@ export interface ConnectionsViewProps {
   cards: readonly ConnectorCardModel[]
   controller: McpServersController
   hosted: HostedConnectorsView
-  hostedFailed?: boolean
   loading?: boolean
   notices?: ReactNode
+  /** The page's machine, or this computer's internet, is out of reach. */
+  offline?: boolean
   onAddServer?: () => void
   onCloseCard: () => void
   onConnect: (card: ConnectorCardModel, alias?: string) => Promise<WriteOutcome | void>
-  onDisconnectApp: (card: ConnectorCardModel) => Promise<WriteOutcome>
+  /** Signs out exactly the accounts the confirmation named, by id. */
+  onDisconnectApp: (card: ConnectorCardModel, connectionIds: readonly string[]) => Promise<WriteOutcome>
   onGiveUp: (opId: string) => void
   onOpenCard: (card: ConnectorCardModel) => void
   onOpenPlugins?: (plugin: string) => void
@@ -45,6 +50,8 @@ export interface ConnectionsViewProps {
   onRenameAccount: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenameOpened?: () => void
   onRetryHosted?: () => void
+  /** Sends an app's failed sign-in request again. */
+  onRetrySignIn?: (card: ConnectorCardModel, operation: AccountOperation) => void
   /** Stops a connect the drawer is waiting on when no account operation is tracked. */
   onStopWaiting?: (card: ConnectorCardModel) => void
   /** A category See-All page or an app's Tools page owns the page header while open. */
@@ -55,6 +62,9 @@ export interface ConnectionsViewProps {
   openCard: ConnectorCardModel | null
   pendingRename?: PendingRename | null
   profile: ProfileScope
+  /** Model provider rows behind the provider apps (ChatGPT), by provider id. */
+  /** Model provider apps (ChatGPT): their rows, failed state and the pinned owner their drawer acts on. */
+  providerApps?: Pick<ProviderAppsView, 'failed' | 'owner' | 'providers'>
   togglePendingKey?: null | string
 }
 
@@ -71,9 +81,9 @@ export function ConnectionsView({
   cards,
   controller,
   hosted,
-  hostedFailed = false,
   loading = false,
   notices,
+  offline = false,
   onAddServer,
   onCloseCard,
   onConnect,
@@ -88,6 +98,7 @@ export function ConnectionsView({
   onRenameAccount,
   onRenameOpened,
   onRetryHosted,
+  onRetrySignIn,
   onStopWaiting,
   onSubviewChange,
   onToggleForMe,
@@ -95,6 +106,7 @@ export function ConnectionsView({
   openCard,
   pendingRename = null,
   profile,
+  providerApps,
   togglePendingKey = null
 }: ConnectionsViewProps) {
   const interfaceMode = useStore($interfaceMode)
@@ -163,6 +175,12 @@ export function ConnectionsView({
     }
   }
 
+  // "Remove one account instead": stay in the app drawer, whatever page asked for the disconnect.
+  const settleDisconnectInSheet = () => {
+    setDisconnectKey(null)
+    setDisconnectOriginToolsKey(null)
+  }
+
   const openDisconnect = (card: ConnectorCardModel) => {
     setDisconnectOriginToolsKey(toolsCardKey)
     setToolsCardKey(null)
@@ -197,6 +215,9 @@ export function ConnectionsView({
     onVerb(card)
   }
 
+  // A model provider's app (ChatGPT) opens its own drawer: an account and models, no tools.
+  const sheetProvider = activeSheet?.card.provider
+
   return (
     <>
       {toolsCard !== null ? (
@@ -224,12 +245,16 @@ export function ConnectionsView({
           cards={cards}
           category={activeCategory}
           filter={filter}
+          loading={loading}
           mode={mode}
+          offline={offline}
           onBack={() => setActiveCategory(null)}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
           onOpenCard={openSheet}
           onPrefetch={onPrefetch}
+          onRetryHosted={onRetryHosted}
+          phase={hosted.phase}
         />
       ) : (
         <ConnectionsDirectoryRedesign
@@ -238,10 +263,11 @@ export function ConnectionsView({
           cards={cards}
           filter={filter}
           hideHeader
-          hostedFailed={hostedFailed}
           loading={loading}
+          loadingApps={hosted.phase === 'loading' && hosted.rows.length === 0}
           mode={mode}
           notices={notices}
+          offline={offline}
           onAddServer={onAddServer}
           onCtaClick={handleCta}
           onFilterChange={setFilter}
@@ -249,10 +275,23 @@ export function ConnectionsView({
           onPrefetch={onPrefetch}
           onRetryHosted={onRetryHosted}
           onSelectCategory={setActiveCategory}
+          phase={hosted.phase}
         />
       )}
 
-      {activeSheet !== null ? (
+      {activeSheet !== null && sheetProvider !== undefined ? (
+        <ProviderConnectionSheet
+          agentControls={agentControls}
+          card={activeSheet.card}
+          key={cardKey(activeSheet.card)}
+          onClose={closeSheet}
+          onExitComplete={releaseSheet}
+          open={sheetOpen}
+          profile={providerApps?.owner ?? profile}
+          provider={providerApps?.providers.get(sheetProvider)}
+          stale={providerApps?.failed ?? false}
+        />
+      ) : activeSheet !== null ? (
         <ConnectionSheet
           agentControls={agentControls}
           card={activeSheet.card}
@@ -262,7 +301,8 @@ export function ConnectionsView({
           key={cardKey(activeSheet.card)}
           onClose={closeSheet}
           onConnect={alias => onConnect(activeSheet.card, alias)}
-          onDisconnectApp={() => onDisconnectApp(activeSheet.card)}
+          onDisconnectApp={connectionIds => onDisconnectApp(activeSheet.card, connectionIds)}
+          onDisconnectChooseOne={settleDisconnectInSheet}
           onDisconnectDismiss={dismissDisconnect}
           onExitComplete={releaseSheet}
           onGiveUp={onGiveUp}
@@ -273,11 +313,13 @@ export function ConnectionsView({
           onRemoveLocalServer={() => onRemoveLocalServer(activeSheet.card)}
           onRenameAccount={onRenameAccount}
           onRenameOpened={onRenameOpened}
+          onRetry={onRetrySignIn === undefined ? undefined : operation => onRetrySignIn(activeSheet.card, operation)}
           onStopWaiting={onStopWaiting}
           onToggleForMe={onToggleForMe === undefined ? undefined : next => onToggleForMe(activeSheet.card, next)}
           open={sheetOpen}
           pendingRename={pendingRename}
           profile={profile}
+          retrying={busyKey === cardKey(activeSheet.card)}
           togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}

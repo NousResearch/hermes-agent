@@ -149,6 +149,7 @@ export const af: Translations = {
     noMatch: "Geen sessies stem ooreen met jou soektog nie",
     startConversation: "Begin 'n gesprek om dit hier te sien",
     noMessages: "Geen boodskappe",
+    showEarlier: "Wys vroeër boodskappe",
     untitledSession: "Sessie sonder titel",
     deleteSession: "Skrap sessie",
     confirmDeleteTitle: "Skrap sessie?",
@@ -217,7 +218,6 @@ export const af: Translations = {
 
   models: {
     modelsUsed: "Modelle Gebruik",
-    estimatedCost: "Geskatte Koste",
     tokens: "tokens",
     sessions: "sessies",
     avgPerSession: "gem./sessie",
@@ -798,6 +798,12 @@ export const af: Translations = {
       "werkruimtepad (opsioneel, afgelei van toegewysde indien leeg)",
     logTruncated: "(toon laaste 100 KB — volledige log by ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Jou vorige aanmelding by ${name} is steeds in gebruik.`,
+    keep: "Hou",
+    signOut: "Meld af",
+    signedOut: (name: string) => `Afgemeld van ${name}.`,
   },
   channelsCatalog: {
     title: "Beskikbaar om te installeer",

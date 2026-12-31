@@ -19,12 +19,17 @@ import { DisclosureRow } from '@/components/chat/disclosure-row'
 export const SCAFFOLD_LABEL_CLASS =
   'text-[length:var(--conversation-tool-font-size)] leading-(--conversation-line-height) text-(--conversation-scaffold-text)'
 
-/** Durations, counts and diff stats trailing a scaffold label. */
-export const SCAFFOLD_META_CLASS = 'shrink-0 text-[0.625rem] tabular-nums text-(--conversation-scaffold-meta)'
+/** Durations, counts and diff stats trailing a scaffold label; in the redesigned transcript they
+ *  grow with the chat text beside the label (`--conversation-meta-scale`, 1 elsewhere). */
+export const SCAFFOLD_META_CLASS =
+  'shrink-0 text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums text-(--conversation-scaffold-meta)'
 
 /** The fixed cell a scaffold line's leading glyph sits in — status dot, tool
  *  icon, spinner. Same box on every line, so the labels share a left edge. */
 export const SCAFFOLD_GLYPH_CLASS = 'grid size-3.5 shrink-0 place-items-center'
+
+/** The muted success ink a settled task's `Complete` and a connection's `Connected` share. */
+export const WORK_STATUS_SUCCESS_CLASS = 'text-ds-success'
 
 /**
  * One scaffold line. `children` is the label and whatever trails it in flow

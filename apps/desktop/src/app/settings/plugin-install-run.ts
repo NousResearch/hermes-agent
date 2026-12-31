@@ -1,20 +1,24 @@
+import { getMessagingPlatforms } from '@/api/messaging'
 import { enableCatalogDesktopPlugin, enablePackageDesktopHalf } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import {
+  type AgentPluginInspection,
   type AgentPluginInstallResult,
   type AgentPluginLiveNow,
   type DesktopHalfInstallResult,
   type GatewayRequest,
   installAgentPlugin,
   installDesktopPluginHalf,
-  loadAgentPlugins
+  loadAgentPlugins,
+  type PluginCapabilityConsent
 } from '@/store/agent-plugins'
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
-export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>>
+export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
+  Pick<AgentPluginInspection, 'capabilities'>
 
 export type InstallModalCopy = ReturnType<typeof useI18n>['t']['settings']['plugins']['installModal']
 
@@ -72,6 +76,38 @@ export interface InstallPlan {
   remote: boolean
   /** The user chose "Install anyway" on a backend that cannot hold the agent half to the reviewed commit. */
   withoutReviewedCommit?: boolean
+  capabilityConsent?: PluginCapabilityConsent
+}
+
+export function capabilityPinMismatch(probe: ProbeResult | null, pin: string): boolean {
+  return Boolean(probe?.ok && pin && pin !== probe.sha)
+}
+
+export function pinInspectionFailure(
+  probe: ProbeResult | null,
+  pin: string,
+  reason: string | null,
+  copy: { pinInspectionFailed: (pin: string, reason: string) => string; pinInspectionMismatch: (pin: string) => string }
+): string | null {
+  if (reason) {
+    return pin ? copy.pinInspectionFailed(pin, reason) : reason
+  }
+
+  return capabilityPinMismatch(probe, pin) ? copy.pinInspectionMismatch(pin) : null
+}
+
+export function capabilityReviewMatches(detected: ProbeResult, shown: ProbeResult | null): boolean {
+  return (
+    !detected.capabilities || (shown?.capabilities?.hash === detected.capabilities.hash && shown.sha === detected.sha)
+  )
+}
+
+export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityConsent | undefined {
+  if (!probe.capabilities || !probe.sha) {
+    return undefined
+  }
+
+  return { sha: probe.sha, hash: probe.capabilities.hash }
 }
 
 export interface InstallDeps {
@@ -131,7 +167,30 @@ function installOutcome(m: InstallModalCopy, live: AgentPluginLiveNow, nextChat:
   ]
 }
 
-function notifyAgentFollowUps(result: AgentPluginInstallResult, name: string, deps: InstallDeps): void {
+/** Where a missing key can be entered: a messaging platform's own sheet when the key belongs to one (Tools
+ *  & Keys leaves messaging keys out of its list, so its deep link finds no card there), else that page's
+ *  credential card. The catalog is read on click: an unreadable one keeps the keys page. */
+async function missingKeyPage(key: string, profile: string): Promise<string> {
+  const keysPage = `/settings?tab=keys&key=${encodeURIComponent(key)}`
+
+  try {
+    const { platforms } = await getMessagingPlatforms(profile)
+    const platform = platforms.find(entry => entry.env_vars.some(variable => variable.key === key))
+
+    return platform
+      ? `/connections?tab=messaging&platform=${encodeURIComponent(platform.id)}&agentProfile=${encodeURIComponent(profile)}`
+      : keysPage
+  } catch {
+    return keysPage
+  }
+}
+
+function notifyAgentFollowUps(
+  result: AgentPluginInstallResult,
+  name: string,
+  profile: string,
+  deps: InstallDeps
+): void {
   const firstVar = result.missingEnv?.[0]
 
   if (firstVar) {
@@ -141,13 +200,26 @@ function notifyAgentFollowUps(result: AgentPluginInstallResult, name: string, de
       // Deep-link straight to the credential card instead of leaving the user to hunt through Settings.
       action: {
         label: deps.copy.missingEnvAction,
-        onClick: () => deps.navigate(`/settings?tab=keys&key=${encodeURIComponent(firstVar)}`)
+        onClick: async () => {
+          if (!deps.onMachine()) {
+            return
+          }
+
+          const route = window.location.hash
+          const destination = await missingKeyPage(firstVar, profile)
+
+          if (!deps.onMachine() || window.location.hash !== route) {
+            return
+          }
+
+          deps.navigate(destination)
+        }
       }
     })
   }
 
   for (const warning of result.warnings ?? []) {
-    notify({ kind: 'warning', message: warning })
+    notify({ kind: 'warning', durationMs: 0, message: warning })
   }
 }
 
@@ -170,7 +242,8 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
     catalogName: request.catalogName,
     ref: plan.ref,
     inspectedSha: plan.withoutReviewedCommit ? undefined : reviewedCommit(plan),
-    profile: plan.profile
+    profile: plan.profile,
+    capabilityConsent: plan.capabilityConsent
   })
 
   if (!result.ok) {
@@ -185,7 +258,7 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
   report.successes.push(
     [deps.copy.agentSuccess(name), ...installOutcome(deps.copy, result.live, result.nextChat)].join(' · ')
   )
-  notifyAgentFollowUps(result, name, deps)
+  notifyAgentFollowUps(result, name, plan.profile, deps)
 
   return result
 }
@@ -382,7 +455,7 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   }
 
   if (agentResult?.ok && skipsDesktopHalf(plan.request, plan.probe)) {
-    notify({ kind: 'warning', message: deps.copy.desktopUnavailable })
+    notify({ kind: 'warning', durationMs: 0, message: deps.copy.desktopUnavailable })
   }
 
   if (report.errors.length > 0) {
@@ -392,7 +465,7 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
   // Open chats of the profile already have the plugin's MCP tools and skills; say which servers did not connect.
   if (agentResult?.ok && plan.enable) {
     for (const server of agentResult.live.mcpServers.filter(s => !s.connected)) {
-      notify({ kind: 'warning', message: deps.copy.serverNotConnected(server.name, server.error || '') })
+      notify({ kind: 'warning', durationMs: 0, message: deps.copy.serverNotConnected(server.name, server.error || '') })
     }
   }
 

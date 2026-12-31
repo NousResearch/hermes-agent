@@ -284,12 +284,12 @@ def _install_flag_error(args, *, extras: list[str], cross_target, tools_only: bo
 def _split_without(names) -> tuple[list[str], list[str], list[str]]:
     """Sort ``--without`` names into (default packages, droppable extras, unknown)."""
     from pm.defaults import canonical_default_name, default_package_names
-    from pm.extras import droppable_extras
+    from pm.extras import current_name, droppable_extras
 
     packages, extras = set(default_package_names()), set(droppable_extras(repo_root()))
     split: tuple[list[str], list[str], list[str]] = ([], [], [])
     for name in names:
-        package = canonical_default_name(name)
+        package, name = canonical_default_name(name), current_name(name)
         bucket = 0 if package in packages else 1 if name in extras else 2
         split[bucket].append(package if bucket == 0 else name)
     return split
@@ -955,6 +955,17 @@ def cmd_repair(args) -> int:
     return 0
 
 
+#: Parsed `hermes pm` commands that sync the install's dependency environment (`pm.install.sync_venv`):
+#: an install of the venv (named, or the default closure), a repair, and an applied update (the
+#: re-pinned tools are followed by a venv sync).
+_CHANGES_DEPENDENCY_ENVIRONMENT = {
+    "install": lambda args: not args.target and (
+        "venv" in args.names or not args.tools_only and bool(args.extra or not args.names)),
+    "repair": lambda args: True,
+    "update": lambda args: not (args.check or args.termux),
+}
+
+
 def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     """The pinned requirements of declared extras, self-references expanded.
 
@@ -965,6 +976,8 @@ def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     import re
     import tomllib
 
+    from pm.extras import current_name
+
     declared = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
     name = declared["project"]["name"]
     table = declared["project"].get("optional-dependencies", {})
@@ -972,6 +985,7 @@ def _extra_requirements(project: Path, extras: list[str]) -> list[str]:
     pending, seen = list(extras), set()
     while pending:
         extra = pending.pop()
+        extra = extra if extra in table else current_name(extra)
         if extra in seen:
             continue
         if extra not in table:
@@ -1028,14 +1042,19 @@ def cmd_bundle(args) -> int:
 
 
 def main(argv=None) -> int:
-    # Windows consoles default to cp1252; pm prints ✓/✗. Never let the
-    # status glyphs crash the command reporting them. line_buffering:
-    # pm output must stream live in a piped (CI) log, not sit in a block
-    # buffer and flush only at exit.
+    # Isolated (-I) PM runtime children ignore PYTHONUTF8/PYTHONIOENCODING, so
+    # redirected Windows pipes default to cp1252 (and bare C locales to ASCII).
+    # pm prints ✓/✗/⚠/→; pinning utf-8 keeps status glyphs intact instead of
+    # turning ✓ and ✗ into `?` (pm doctor's soft-warning marker).
+    # line_buffering: pm output must stream live in a piped (CI) log, not sit
+    # in a block buffer and flush only at exit.
     for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
         try:
-            stream.reconfigure(errors="replace", line_buffering=True)
-        except (AttributeError, OSError):
+            reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
+        except (OSError, ValueError):
             pass
     parser = argparse.ArgumentParser(prog="hermes pm")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1125,9 +1144,15 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.cmd == "lock" and (args.name is None) != (args.version is None):
         lock_parser.error("--bump NAME and VERSION go together; run with neither to relock uv.lock")
+    from pm.environments import refuse_dependency_change
     from pm.runtime import is_runtime, run_cli
 
     try:
+        changes = _CHANGES_DEPENDENCY_ENVIRONMENT.get(args.cmd)
+        if changes is not None and changes(args):
+            # Before the PM runtime is prepared, a decline is recorded or a tool installed: the
+            # sync this command ends in is refused for a process whose launcher named its state.
+            refuse_dependency_change()
         if not is_runtime():
             return run_cli(list(sys.argv[1:] if argv is None else argv))
         return args.func(args)

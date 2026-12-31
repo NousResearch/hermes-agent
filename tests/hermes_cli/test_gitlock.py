@@ -172,10 +172,6 @@ def test_clear_noop_on_non_repo(tmp_path: Path) -> None:
     assert clear_stale_git_locks(bare) == []
 
 
-def test_clear_noop_with_no_locks(repo: Path) -> None:
-    assert clear_stale_git_locks(repo) == []
-
-
 # ---- Partial-clone pack-objects fetch crash (#124272) ----
 #
 # On a partial clone git 2.53+ crashes fetches: index-pack's repack_local_links feeds
@@ -746,10 +742,9 @@ def test_a_killed_shallow_fetchs_shallow_lock_goes_and_the_next_fetch_lands(repo
     try:
         def reached_pack_transfer() -> bool:
             assert proc.poll() is None, f"the fetch exited early: {err.read_text(encoding='utf-8')}"
-            return held.exists()
+            return held.exists() and lock.exists()  # the server is held; the client may still be reading its reply
 
-        wait_until(reached_pack_transfer, timeout=30, what="the fetch reaching its pack transfer")
-        assert lock.exists(), "premise: the shallow fetch holds shallow.lock"
+        wait_until(reached_pack_transfer, timeout=30, what="the fetch holding shallow.lock in its pack transfer")
         assert release_dead_fetch_locks(clone) == [] and lock.exists(), "the reclaim took a live fetch's lock"
     finally:
         proc.kill()

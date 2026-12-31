@@ -1,18 +1,26 @@
 name: zerofactory
-version: "1.4.1"
+version: "1.5.4"
 repo: https://github.com/hotcode-dev/zerofactory
-sha: f50356eb5098006b3e89f2a7a3d91fe7369237f0
-description: "24/7 AI multi-agent software engineering factory and durable SQLite Kanban board. Flexible triage with Grill Me clarification and EGM sequential spec audit, isolated Git worktrees, deterministic precommit pipeline, thematic continuous review, autonomous self-healing recovery, and Mem0 vector memory. Disclosure — once you turn on auto_start_dispatcher or start the dispatcher from the dashboard it runs background worker subprocesses using Hermes agent profiles (zf-orchestrator, zf-goldfish, zf-builder, zf-reviewer) inside dedicated Git worktrees that push branches and open pull requests on boards' repos, and gives a stuck task one automatic zf-orchestrator recovery run before handing it to you; workers use the profiles' normal approval policy unless you enable allow_unattended_approvals (which passes --yolo and --accept-hooks); mounts a web dashboard at /zerofactory with an embedded SQLite database; workers run each project's .zerofactory/precommit.sh checks; `report-bug` records internal defects locally, and with auto_create_github_issues on (off by default) or --create-issue it files a public GitHub issue on hotcode-dev/zerofactory through your gh login containing the task title and redacted error output; optional Mem0/Qdrant repository memory (off by default) sends memory text to the LLM endpoint you configure."
+sha: 98a9e0a77103a8ff1633ecf34611306054fbc3a3
+description: "24/7 AI multi-agent software engineering factory and durable SQLite Kanban board. Flexible triage with Grill Me clarification and Auto EGM sequential spec audit, isolated Git worktrees, deterministic precommit and anti-slop gates, thematic continuous review, autonomous self-healing recovery, and SQLite FTS5 + Git-grounded Reflect repository memory. Disclosure — Once you start the dispatcher or turn on auto_start_dispatcher, it runs background Hermes worker agents under its own zf-* profiles, in Git worktrees of the repositories you add. They commit, push branches and open pull requests with your git and gh logins, and merge them if you turn on automerge for a board. Workers follow each profile's normal approval settings unless you enable allow_unattended_approvals, which skips approval prompts. Each repository's .zerofactory/precommit.sh is run automatically without an approval prompt. While the dispatcher runs, board memory text is sent to your configured model provider to merge duplicates, at most daily per board, once a board has enough memories; this is on by default and can be turned off per board. Idle scanning and product-idea runs are off by default. It blocks the skill_manage tool in zf-* profiles, checks the Hermes plugin catalog for a newer version, and sends traces to Langfuse only if you configure it. Problem reports stay local unless you enable auto_create_github_issues or pass --create-issue, which posts the task title and redacted error output publicly on hotcode-dev/zerofactory."
 maintainer: hotcode-dev
 tier: community
 category: automation
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/hotcode-dev/zerofactory#readme
 readme: true
+image: https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/assets/cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/docs/screenshots/board.png
+  - https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/docs/screenshots/agents.png
+  - https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/docs/screenshots/activities.png
+  - https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/docs/screenshots/modal-task-detail.png
+  - https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/docs/screenshots/instructions.png
+  - https://raw.githubusercontent.com/hotcode-dev/zerofactory/98a9e0a77103a8ff1633ecf34611306054fbc3a3/docs/screenshots/modal-settings.png
 capabilities:
   provides_tools: []
   provides_hooks:
     - on_kanban_dispatch_tick
+    - pre_tool_call
   provides_middleware: []
   requires_env: []
-

@@ -149,6 +149,7 @@ export const de: Translations = {
     noMatch: "Keine Sitzungen entsprechen deiner Suche",
     startConversation: "Starte eine Unterhaltung, um sie hier zu sehen",
     noMessages: "Keine Nachrichten",
+    showEarlier: "Frühere Nachrichten anzeigen",
     untitledSession: "Sitzung ohne Titel",
     deleteSession: "Sitzung löschen",
     confirmDeleteTitle: "Sitzung löschen?",
@@ -217,7 +218,6 @@ export const de: Translations = {
 
   models: {
     modelsUsed: "Verwendete Modelle",
-    estimatedCost: "Gesch. Kosten",
     tokens: "Tokens",
     sessions: "Sitzungen",
     avgPerSession: "Ø/Sitzung",
@@ -797,6 +797,12 @@ export const de: Translations = {
       "Arbeitsbereichs-Pfad (optional, wird aus zuständiger Person abgeleitet, wenn leer)",
     logTruncated: "(zeige die letzten 100 KB — vollständiges Log unter ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Ihre bisherige Anmeldung bei ${name} wird weiter verwendet.`,
+    keep: "Behalten",
+    signOut: "Abmelden",
+    signedOut: (name: string) => `Von ${name} abgemeldet.`,
   },
   channelsCatalog: {
     title: "Zur Installation verfügbar",

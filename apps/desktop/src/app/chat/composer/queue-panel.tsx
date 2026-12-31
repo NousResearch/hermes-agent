@@ -8,7 +8,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
 import { CornerDownLeft, iconSize, Pencil, SteeringWheel } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { isSteerableEntry, type QueuedPromptEntry } from '@/store/composer-queue'
+import { isSteerableEntry, MAX_AUTO_DRAIN_ATTEMPTS, type QueuedPromptEntry } from '@/store/composer-queue'
 
 interface QueuePanelProps {
   busy: boolean
@@ -19,6 +19,8 @@ interface QueuePanelProps {
    *  the queued turns behind it flow again. Absent on non-canonical hosts. */
   onDiscardLost?: (id: string) => void
   onEdit: (entry: QueuedPromptEntry) => void
+  /** The chat's machine has no connection: entries this app holds wait for it. */
+  offline?: boolean
   /** Lift a park (explicit Stop/Esc halt) and let the queue flow again. */
   onResume: () => void
   onSendNow: (id: string) => void
@@ -38,10 +40,44 @@ const entryPreview = (entry: QueuedPromptEntry, c: Translations['composer']) =>
  *  part of it — the entry gets an in-place expand/collapse toggle (#45664). */
 const shouldOfferExpandedPreview = (preview: string) => preview.length > 140 || preview.includes('\n')
 
+/** Why a message this app holds will not go by itself. */
+const heldReason = (entry: QueuedPromptEntry, offline: boolean, c: Translations['composer']): null | string => {
+  if (entry.deliveryUnknown) {
+    return c.queueUnconfirmedNote
+  }
+
+  return !offline && (entry.drainFailures ?? 0) >= MAX_AUTO_DRAIN_ATTEMPTS ? c.queueNotSentNote : null
+}
+
+function RowNotes({ entry, isEditing, note }: { entry: QueuedPromptEntry; isEditing: boolean; note: null | string }) {
+  const c = useI18n().t.composer
+  const lost = entry.serverStatus === 'unknown'
+  const files = entry.attachments.length
+
+  if (!(entry.automatic || files > 0 || isEditing || lost || note)) {
+    return null
+  }
+
+  return (
+    <div className="mt-0.5 flex items-center gap-1.5 text-[0.64rem] text-muted-foreground/75">
+      {entry.automatic && <span>{c.queueAutomaticNote}</span>}
+      {lost && <span data-slot="queue-lost-note">{c.queueLostNote}</span>}
+      {note && <span data-slot="queue-held-note">{note}</span>}
+      {files > 0 && <span>{c.attachments(files)}</span>}
+      {isEditing && (
+        <span className="text-[color-mix(in_srgb,var(--dt-composer-ring)_78%,var(--muted-foreground))]">
+          {c.editingInComposer}
+        </span>
+      )}
+    </div>
+  )
+}
+
 export function QueuePanel({
   busy,
   editingId,
   entries,
+  offline = false,
   onDelete,
   onDiscardLost,
   onEdit,
@@ -74,7 +110,7 @@ export function QueuePanel({
 
   const renderRow = (entry: QueuedPromptEntry) => {
     const isEditing = editingId === entry.id
-    const attachmentsCount = entry.attachments.length
+    const [icon, tone] = entry.automatic ? ['robot', 'text-muted-foreground/75'] : ['comment', 'text-foreground/92']
 
     // Steer only surfaces where it can actually deliver: a live turn to
     // redirect and an entry the redirect can carry (text-only, no slash).
@@ -87,6 +123,8 @@ export function QueuePanel({
     // The owner died mid-turn and recovered this row as `unknown`: the
     // FIFO behind it is paused until someone acknowledges the loss.
     const lost = entry.serverStatus === 'unknown'
+
+    const heldNote = heldReason(entry, offline, c)
     const preview = entryPreview(entry, c)
     const canExpand = shouldOfferExpandedPreview(preview)
     const isExpanded = expandedIds.has(entry.id)
@@ -99,7 +137,7 @@ export function QueuePanel({
         )}
         dismiss={{ label: c.queueDelete, onDismiss: () => onDelete(entry.id) }}
         key={entry.id}
-        leading={<Codicon className="text-muted-foreground/70" name="comment" size="0.8rem" />}
+        leading={<Codicon className="text-muted-foreground/70" name={icon} size="0.8rem" />}
         trailing={
           <>
             {canExpand && (
@@ -136,28 +174,19 @@ export function QueuePanel({
             })}
           </>
         }
-        trailingVisible={isEditing || lost}
+        trailingVisible={isEditing || lost || heldNote !== null}
       >
         <div className="min-w-0 flex-1">
           <p
             className={cn(
-              'text-[0.73rem] leading-4 text-foreground/92',
+              'text-[0.73rem] leading-4',
+              tone,
               isExpanded ? 'max-h-40 overflow-y-auto whitespace-pre-wrap pr-1' : 'line-clamp-2 break-words'
             )}
           >
             {preview}
           </p>
-          {(attachmentsCount > 0 || isEditing || lost) && (
-            <div className="mt-0.5 flex items-center gap-1.5 text-[0.64rem] text-muted-foreground/75">
-              {lost && <span data-slot="queue-lost-note">{c.queueLostNote}</span>}
-              {attachmentsCount > 0 && <span>{c.attachments(attachmentsCount)}</span>}
-              {isEditing && (
-                <span className="text-[color-mix(in_srgb,var(--dt-composer-ring)_78%,var(--muted-foreground))]">
-                  {c.editingInComposer}
-                </span>
-              )}
-            </div>
-          )}
+          <RowNotes entry={entry} isEditing={isEditing} note={heldNote} />
         </div>
       </StatusRow>
     )
@@ -166,7 +195,18 @@ export function QueuePanel({
   // A lost (`unknown`) turn pauses the FIFO until someone acknowledges it: its card and Discard
   // must be on screen without expanding the section, and the header names the pause (#134889 NF2).
   const lostEntries = entries.filter(entry => entry.serverStatus === 'unknown')
+  // So must a message that will not go by itself.
+  const heldEntries = entries.filter(entry => entry.serverStatus === 'unknown' || entry.deliveryUnknown)
   const paused = parked || lostEntries.length > 0
+  const automaticCount = entries.filter(entry => entry.automatic).length
+  // Rows the gateway holds run there without this app; only the ones held here wait for the connection.
+  const waiting = offline && entries.some(entry => !entry.serverStatus && !entry.deliveryUnknown)
+
+  const label = paused
+    ? c.queuedPaused(entries.length)
+    : waiting
+      ? c.queuedOffline(entries.length)
+      : c.queued(entries.length)
 
   return (
     <StatusSection
@@ -186,8 +226,8 @@ export function QueuePanel({
         ) : undefined
       }
       icon={<Codicon className="text-muted-foreground/70" name={paused ? 'debug-pause' : 'layers'} size="0.8rem" />}
-      label={paused ? c.queuedPaused(entries.length) : c.queued(entries.length)}
-      preview={lostEntries.length > 0 ? lostEntries.map(renderRow) : undefined}
+      label={automaticCount > 0 ? `${label} · ${c.queuedAutomatic(automaticCount)}` : label}
+      preview={heldEntries.length > 0 ? heldEntries.map(renderRow) : undefined}
     >
       {entries.map(renderRow)}
     </StatusSection>
@@ -209,8 +249,7 @@ interface EntryActionsArgs {
 }
 
 /** Per-row trailing actions: discard for a lost row, else edit/steer/send for a local one. A
- *  server row gets only the edit/steer its owner serves, never send-next: reordering it would
- *  break the owner's one FIFO. */
+ *  server row gets only the verbs its owner serves for it: the owner orders its own FIFO. */
 function renderEntryActions({
   busy,
   c,
@@ -270,7 +309,7 @@ function renderEntryActions({
           </Button>
         </Tip>
       )}
-      {!entry.serverStatus && (
+      {(!entry.serverStatus || entry.serverControls?.includes('send_next')) && (
         <Tip label={busy ? c.queueSendNext : c.queueSend}>
           <Button
             aria-label={busy ? c.queueSendNext : c.queueSend}

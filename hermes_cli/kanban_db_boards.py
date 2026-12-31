@@ -48,6 +48,9 @@ def read_board_metadata(board: Optional[str] = None) -> dict:
         "default_workdir": None,
         # Project scope: new tasks inherit it (deterministic worktree + branch).
         "project_id": None,
+        # The agent whose projects.db holds project_id. Absent on boards made before it was
+        # recorded: those resolve in the requesting agent's store, as they always did.
+        "project_profile": None,
         "created_at": None,
         "archived": False,
     }
@@ -70,10 +73,11 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
+    project_profile: Optional[str] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
-    set on first write. ``project_id``/``default_workdir``: ``None`` = unchanged,
-    "" = clear (``project_id`` is not validated here)."""
+    set on first write. ``project_id``/``project_profile``/``default_workdir``: ``None`` =
+    unchanged, "" = clear (not validated here). Setting ``project_id`` without an owner drops it."""
     _kb._assert_not_delegated_child_mutation()
     slug = _kb._slug_or_default(board)
     meta = read_board_metadata(slug)
@@ -86,7 +90,10 @@ def write_board_metadata(
             meta[key] = str(value)
     if archived is not None:
         meta["archived"] = bool(archived)
-    for key, value in (("default_workdir", default_workdir), ("project_id", project_id)):
+    if project_id is not None and project_profile is None:
+        project_profile = ""  # a project set without its owner (or cleared) keeps no stale owner
+    for key, value in (("default_workdir", default_workdir), ("project_id", project_id),
+                       ("project_profile", project_profile)):
         if value is not None:
             meta[key] = str(value) if value else None
     if not meta.get("created_at"):
@@ -100,10 +107,22 @@ def write_board_metadata(
     return meta
 
 
+def retarget_project_owner(old: str, new: str) -> list[str]:
+    """Re-point every board whose project belongs to agent ``old`` at ``new`` (``hermes profile
+    rename`` moved that agent's ``projects.db`` with it). Only ``project_profile`` changes; returns
+    the slugs rewritten."""
+    changed = []
+    for meta in list_boards(include_archived=True):
+        if meta.get("project_profile") == old:
+            write_board_metadata(meta["slug"], project_profile=new)
+            changed.append(meta["slug"])
+    return changed
+
+
 def create_board(
     slug: str, *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, default_workdir: Optional[str] = None,
-    project_id: Optional[str] = None,
+    project_id: Optional[str] = None, project_profile: Optional[str] = None,
 ) -> dict:
     """Create board dir + DB + metadata (``mkdir -p`` semantics: existing board returns its metadata)."""
     normed = _kb._require_slug(slug)
@@ -112,7 +131,8 @@ def create_board(
     # refuse to recreate the archived board's DB (#43243).
     meta = write_board_metadata(
         normed, name=name, description=description, icon=icon, color=color,
-        default_workdir=default_workdir, project_id=project_id, archived=False,
+        default_workdir=default_workdir, project_id=project_id, project_profile=project_profile,
+        archived=False,
     )
     # Touch the DB so list_boards() sees it immediately.
     _kb.init_db(board=normed)
@@ -187,6 +207,7 @@ def remove_board(slug: str, *, archive: bool = True) -> dict:
             color=prior_meta.get("color"),
             default_workdir=prior_meta.get("default_workdir"),
             project_id=prior_meta.get("project_id"),
+            project_profile=prior_meta.get("project_profile"),
             archived=True,
         )
         return {"slug": normed, "action": "archived", "new_path": str(target)}

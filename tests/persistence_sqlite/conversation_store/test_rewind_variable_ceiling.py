@@ -8,6 +8,8 @@ same range predicate the SELECT already uses.
 
 from __future__ import annotations
 
+import sqlite3
+
 import pytest
 
 from persistence.sqlite.conversation._store.messages import append_message, rewind_to_message
@@ -27,16 +29,19 @@ def db(store):
 def test_rewind_survives_transcript_longer_than_variable_ceiling(db):
     sid = "rewind-ceiling"
     create_session(db, sid, "test")
-    # Rewind target is the FIRST user row: everything after it (33,001 rows)
-    # gets deactivated, so the old per-id IN (...) bind would have needed
-    # > SQLITE_MAX_VARIABLE_NUMBER (32766 on SQLite >= 3.32) placeholders and
-    # raised "too many SQL variables".
+    # Rewind target is the FIRST user row: everything after it gets deactivated,
+    # so the old per-id IN (...) bind needed one placeholder per row and raised
+    # "too many SQL variables" once the suffix outgrew the ceiling.
     target_id = append_message(db, sid, "user", "rewind to me")
-    bulk = 33_000
+    bulk = 1_500
     rows = [(sid, "assistant", f"m{i}", 1_700_000_000.0 + i) for i in range(bulk)]
     db._execute_write(lambda conn: conn.executemany(
         "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)", rows))
     append_message(db, sid, "assistant", "tail")
+    # Pin the legacy ceiling after seeding so the test cannot pass against the
+    # old UPDATE on a SQLite build with a higher limit (same seam as
+    # test_corrupt_row_robustness), which also keeps the fixture small.
+    db._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
 
     result = rewind_to_message(db, sid, target_id)
 

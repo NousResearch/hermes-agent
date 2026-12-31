@@ -149,6 +149,7 @@ export const uk: Translations = {
     noMatch: "Жодна сесія не відповідає вашому пошуку",
     startConversation: "Почніть розмову, щоб побачити її тут",
     noMessages: "Немає повідомлень",
+    showEarlier: "Показати попередні повідомлення",
     untitledSession: "Сесія без назви",
     deleteSession: "Видалити сесію",
     confirmDeleteTitle: "Видалити сесію?",
@@ -217,7 +218,6 @@ export const uk: Translations = {
 
   models: {
     modelsUsed: "Використано моделей",
-    estimatedCost: "Орієнт. вартість",
     tokens: "токени",
     sessions: "сесії",
     avgPerSession: "сер./сесію",
@@ -799,6 +799,12 @@ export const uk: Translations = {
       "шлях робочої області (необов'язково, виводиться з виконавця, якщо порожньо)",
     logTruncated: "(показано останні 100 KB — повний журнал у ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Попередній вхід у ${name} досі використовується.`,
+    keep: "Залишити",
+    signOut: "Вийти",
+    signedOut: (name: string) => `Виконано вихід із ${name}.`,
   },
   channelsCatalog: {
     title: "Доступно для встановлення",

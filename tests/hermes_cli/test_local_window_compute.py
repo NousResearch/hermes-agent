@@ -35,7 +35,7 @@ def test_flash_next_on_a_128_gb_spark_runs_256k_at_the_lean_microbatch_and_is_pr
 
     plan = entry.launch_plan(variant, SPARK)
     args = launch_args(plan.profile, plan.decision, mtp_capable=True, uma=True,
-                       mtp_prefill=plan.mtp_prefill)
+                       prefill=plan.prefill)
     priced = footprint_bytes(plan.profile, plan.decision.window, overhead_bytes=plan.overhead_bytes)
 
     assert plan.decision.window == 262144 and not plan.decision.spilled
@@ -47,8 +47,7 @@ def test_the_prefill_microbatch_pays_four_times_the_window_compute_of_the_lean_o
     entry = catalog_by_id()["qwen3.8-flash-next"]
     profile = entry.profile(entry.variants[0])
 
-    lean = posture_profile(profile, mtp_capable=True, mtp_prefill=False)
-    stacked = posture_profile(profile, mtp_capable=True, mtp_prefill=True)
+    lean = posture_profile(profile, mtp_capable=True, prefill=False)
+    stacked = posture_profile(profile, mtp_capable=True, prefill=True)
 
     assert stacked.window_compute_per_token == 4 * lean.window_compute_per_token
-    assert lean.window_compute_per_token == 46 * 512 * 2

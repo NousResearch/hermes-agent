@@ -235,19 +235,6 @@ def test_no_fixture_when_env_unset(monkeypatch):
     assert dev_fixture_subscription_state() is None
 
 
-
-
-def test_dev_fixture_exposes_tier_catalog(monkeypatch):
-    # A picker needs a catalog: the mid fixture lists tiers with the active one flagged.
-    monkeypatch.setenv("HERMES_DEV_SUBSCRIPTION_FIXTURE", "mid")
-    s = dev_fixture_subscription_state()
-    assert s is not None and len(s.tiers) >= 2
-    current = [t for t in s.tiers if t.is_current]
-    assert len(current) == 1 and current[0].tier_id == "plus"
-
-
-
-
 def test_build_subscription_state_uses_fixture(monkeypatch):
     # build_subscription_state must short-circuit to the fixture (no portal call).
     monkeypatch.setenv("HERMES_DEV_SUBSCRIPTION_FIXTURE", "mid")

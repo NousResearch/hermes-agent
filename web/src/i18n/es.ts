@@ -149,6 +149,7 @@ export const es: Translations = {
     noMatch: "Ninguna sesión coincide con tu búsqueda",
     startConversation: "Inicia una conversación para verla aquí",
     noMessages: "Sin mensajes",
+    showEarlier: "Mostrar mensajes anteriores",
     untitledSession: "Sesión sin título",
     deleteSession: "Eliminar sesión",
     confirmDeleteTitle: "¿Eliminar sesión?",
@@ -217,7 +218,6 @@ export const es: Translations = {
 
   models: {
     modelsUsed: "Modelos utilizados",
-    estimatedCost: "Coste est.",
     tokens: "tokens",
     sessions: "sesiones",
     avgPerSession: "prom./sesión",
@@ -798,6 +798,12 @@ export const es: Translations = {
       "ruta del workspace (opcional, derivada del asignado si está vacía)",
     logTruncated: "(mostrando los últimos 100 KB — registro completo en ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Tu sesión anterior en ${name} sigue en uso.`,
+    keep: "Mantener",
+    signOut: "Cerrar sesión",
+    signedOut: (name: string) => `Sesión cerrada en ${name}.`,
   },
   channelsCatalog: {
     title: "Disponible para instalar",

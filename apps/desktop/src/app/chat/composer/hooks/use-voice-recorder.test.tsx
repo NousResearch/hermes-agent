@@ -48,6 +48,7 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 function mount(handlers: {
+  onTranscribeAudio?: (audio: Blob) => Promise<string>
   onTranscript?: (text: string) => void
   onTranscriptAndSend?: (text: string) => void
 } = {}) {
@@ -55,8 +56,7 @@ function mount(handlers: {
     () =>
       useVoiceRecorder({
         focusInput: vi.fn(),
-        maxRecordingSeconds: 120,
-        onTranscribeAudio: vi.fn().mockResolvedValue(''),
+        onTranscribeAudio: handlers.onTranscribeAudio ?? vi.fn().mockResolvedValue(''),
         onTranscript: handlers.onTranscript ?? vi.fn(),
         onTranscriptAndSend: handlers.onTranscriptAndSend
       }),
@@ -80,6 +80,31 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('useVoiceRecorder', () => {
+  it('a second stop while the recorder settles leaves the take to the first one', async () => {
+    const onTranscript = vi.fn()
+    const view = mount({ onTranscribeAudio: vi.fn().mockResolvedValue('Finished dictation'), onTranscript })
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+
+    // The first stop's recording is still pending; a second stop in the same render (or the
+    // recording limit next to a manual stop) meets an inactive recorder, which answers null.
+    let settle!: (value: { audio: Blob; durationMs: number; heardSpeech: boolean }) => void
+    mic.handle.stop
+      .mockImplementationOnce(() => new Promise(resolve => (settle = resolve)))
+      .mockImplementationOnce(async () => null)
+
+    const { dictate } = view.result.current
+    act(() => {
+      dictate()
+      dictate()
+    })
+    await act(async () => settle({ audio: new Blob(['x']), durationMs: 500, heardSpeech: true }))
+
+    await waitFor(() => expect(onTranscript).toHaveBeenCalledExactlyOnceWith('Finished dictation'))
+    expect(mic.handle.stop).toHaveBeenCalledTimes(1)
+  })
+
   it('never inserts an empty transcript into an existing draft', async () => {
     const onTranscript = vi.fn()
     const view = mount({ onTranscript })
@@ -124,5 +149,35 @@ describe('useVoiceRecorder', () => {
     // Plain stop is the path that must never insert an empty transcript (asserted above); the
     // stop-and-send path sends the draft itself, so no transcript is inserted here either.
     expect(onTranscript).not.toHaveBeenCalledWith(expect.stringMatching(/\S/))
+  })
+
+  it('stop-and-send sends through the composer as it is when the words arrive', async () => {
+    mic.handle.stop.mockImplementation(async () => {
+      mic.recording.value = false
+
+      return { audio: new Blob(['a']), durationMs: 900, heardSpeech: true }
+    })
+    let finish = (_text: string) => {}
+    const atClick = vi.fn()
+    const atArrival = vi.fn()
+    const handlers = {
+      onTranscribeAudio: () => new Promise<string>(resolve => (finish = resolve)),
+      onTranscriptAndSend: atClick
+    }
+    const view = mount(handlers)
+
+    act(() => view.result.current.dictate())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('recording'))
+    act(() => view.result.current.stopAndSend())
+    await waitFor(() => expect(view.result.current.voiceStatus).toBe('transcribing'))
+
+    // The reply ended meanwhile: the composer rendered again with a new send.
+    handlers.onTranscriptAndSend = atArrival
+    view.rerender()
+    await waitFor(() => {
+      finish('spoken words')
+      expect(atArrival).toHaveBeenCalledWith('spoken words')
+    })
+    expect(atClick).not.toHaveBeenCalled()
   })
 })

@@ -149,6 +149,7 @@ export const ru: Translations = {
     noMatch: "Нет сессий, соответствующих запросу",
     startConversation: "Начните разговор, чтобы увидеть его здесь",
     noMessages: "Нет сообщений",
+    showEarlier: "Показать предыдущие сообщения",
     untitledSession: "Сессия без названия",
     deleteSession: "Удалить сессию",
     confirmDeleteTitle: "Удалить сессию?",
@@ -217,7 +218,6 @@ export const ru: Translations = {
 
   models: {
     modelsUsed: "Использовано моделей",
-    estimatedCost: "Оценка стоимости",
     tokens: "токены",
     sessions: "сессии",
     avgPerSession: "ср./сессию",
@@ -798,6 +798,12 @@ export const ru: Translations = {
       "путь к рабочей области (необязательно, выводится из исполнителя, если не указан)",
     logTruncated: "(показаны последние 100 KB — полный журнал в ",
     logAt: ")",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `Прежний вход в ${name} всё ещё используется.`,
+    keep: "Оставить",
+    signOut: "Выйти",
+    signedOut: (name: string) => `Выполнен выход из ${name}.`,
   },
   channelsCatalog: {
     title: "Доступно для установки",

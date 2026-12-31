@@ -85,15 +85,18 @@ describe('useDeepLinkHighlight', () => {
     const { container } = renderRoute(<Harness delay={240} />)
 
     expect(container.querySelector('details')?.open).toBe(false)
+    expect(screen.getByTestId('location').textContent).toContain('field=')
 
     await waitFor(() =>
       expect(container.ownerDocument.getElementById(TARGET)?.classList.contains('setting-field-highlight')).toBe(true)
     )
 
     expect(container.querySelector('details')?.open).toBe(true)
-    // The link is consumed only after the row was actually found and flashed.
-    expect(screen.getByTestId('location').textContent).not.toContain('field=')
     expect(container.ownerDocument.activeElement?.id).toBe(TARGET)
+    // The link is consumed only after the row was actually found and flashed.
+    // The router commits that navigation inside startTransition, so the location
+    // catches up a render after the highlight lands: wait for it, not the clock.
+    await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('field='))
   })
 
   it('opens every enclosing disclosure, including nested ones', async () => {

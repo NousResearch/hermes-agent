@@ -1,7 +1,12 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import { pageHonorsLatestOrder, recordTranscriptTail } from '@/store/transcript-tail'
+import { gatewayReauthAsError } from '@/lib/with-timeout'
+import {
+  pageHonorsLatestOrder,
+  recordTranscriptTail,
+  type TranscriptTailCaptureSink
+} from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -14,8 +19,11 @@ import type {
 
 import {
   createSessionMutationClient,
+  isPinOnlySessionMutationPayload,
   type SessionMutationIdentity,
-  type SessionMutationSnapshot
+  type SessionMutationOptions,
+  type SessionMutationSnapshot,
+  STALE_PRECONDITION_RETRIES
 } from '../../../shared/src/session-http-mutations'
 
 import {
@@ -27,10 +35,14 @@ import {
   hermesApi,
   type ProfileScope,
   profileScoped,
+  sessionMutationOwnerPin,
   sessionReadOwnerPin
 } from './client'
+import { requireHistoryReads } from './history-reads'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
+// The sidebar waits for this read: another machine gets the budget the merged list gives it.
+const OTHER_MACHINE_LIST_TIMEOUT_MS = 10_000
 
 function sessionScoped(scope?: ProfileScope): { connectionId?: string; profile?: string } {
   if (scope === undefined || scope === null) {
@@ -113,9 +125,27 @@ function pageWindow(sessions: SessionInfo[], limit: number): SessionInfo[] {
     return sessions
   }
 
-  const recent = sessions.slice(0, limit)
+  // Keep up to `limit` recency rows per gateway connection (plus pinned backfill)
+  // so multi-gateway all-profiles lists never evict a secondary remote machine's
+  // profiles behind an active local gateway. Single-connection inputs behave
+  // identically to `slice(0, limit)` + pinned backfill.
+  const kept: SessionInfo[] = []
+  const pinnedBackfill: SessionInfo[] = []
+  const countByConn = new Map<string, number>()
 
-  return [...recent, ...sessions.slice(limit).filter(session => session.pinned)]
+  for (const session of sessions) {
+    const conn = (session.connection_id ?? '').trim()
+    const used = countByConn.get(conn) ?? 0
+
+    if (used < limit) {
+      countByConn.set(conn, used + 1)
+      kept.push(session)
+    } else if (session.pinned) {
+      pinnedBackfill.push(session)
+    }
+  }
+
+  return [...kept, ...pinnedBackfill]
 }
 
 export async function listSessions(
@@ -151,7 +181,14 @@ export async function listSessions(
 // consumes the whole recents page and starves real conversations.
 export interface SessionSourceFilter {
   source?: string
+  /** Only these sources. A backend older than the parameter ignores it, so pass `excludeSources` too. */
+  sources?: string[]
   excludeSources?: string[]
+  /** Read this saved machine's own list; a machine that is not connected is not dialed. */
+  connectionId?: string
+  /** For the sidebar, which groups chats by machine: a chat two saved connections both reach is a
+   *  row of each. Without it the desktop app lists every chat once. */
+  perConnection?: boolean
 }
 
 export async function listAllProfileSessions(
@@ -163,19 +200,26 @@ export async function listAllProfileSessions(
   filter: SessionSourceFilter = {},
   offset = 0
 ): Promise<PaginatedSessions> {
-  const owner = captureListOwner()
+  const ambientOwner = captureListOwner()
+  const owner = filter.connectionId ?? ambientOwner
   const sourceParam = filter.source ? `&source=${encodeURIComponent(filter.source)}` : ''
+
+  const sourcesParam = filter.sources?.length ? `&sources=${encodeURIComponent(filter.sources.join(','))}` : ''
 
   const excludeParam = filter.excludeSources?.length
     ? `&exclude_sources=${encodeURIComponent(filter.excludeSources.join(','))}`
     : ''
 
+  const perConnectionParam = filter.perConnection ? '&per_connection=1' : ''
+
   const result = await hermesApi<PaginatedSessions>({
-    ...listProfileScoped(profile),
+    ...(filter.connectionId
+      ? { connectionId: filter.connectionId, passive: true, profile }
+      : listProfileScoped(profile)),
     path:
       `/api/profiles/sessions?limit=${limit}&offset=${Math.max(0, offset)}&min_messages=${Math.max(0, minMessages)}` +
-      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${excludeParam}`,
-    timeoutMs: SESSION_LIST_REQUEST_TIMEOUT_MS
+      `&archived=${archived}&order=${order}&profile=${encodeURIComponent(profile)}${sourceParam}${sourcesParam}${excludeParam}${perConnectionParam}`,
+    timeoutMs: filter.connectionId ? OTHER_MACHINE_LIST_TIMEOUT_MS : SESSION_LIST_REQUEST_TIMEOUT_MS
   })
 
   return {
@@ -208,9 +252,13 @@ export interface SidebarSessionSlice {
    *  same profile errors on every slice (one DB open). Legacy per-slice calls
    *  stamp only the slice that actually failed, so a cron I/O error cannot
    *  carry-forward recents. */
-  errors?: Array<{ profile: string; error: string }>
+  errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
   uncovered_connections?: string[]
+  /** Chats per profile. When the answer spans machines, `agent_totals` has each machine's own (`''`:
+   *  the one its untagged rows are from) and this adds up the names they share. */
+  profile_totals?: Record<string, number>
+  agent_totals?: Record<string, Record<string, number>>
 }
 
 /** Which profiles filled their per-profile window in a returned page. The
@@ -235,7 +283,7 @@ export interface SidebarSessionsResponse {
   recents: SidebarSessionSlice
   cron: SidebarSessionSlice
   messaging: SidebarSessionSlice
-  errors?: Array<{ profile: string; error: string }>
+  errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Profiles that failed while another profile's rows are still in the slices. */
   profiles_failed?: Record<string, { failed?: boolean; retry?: boolean; error?: string }>
   /** `{profile: 'corrupt'}` for each profile whose state.db the backend has found
@@ -249,6 +297,8 @@ export interface SidebarSessionsRequest {
   recentsExclude: string[]
   cronLimit: number
   messagingLimit: number
+  /** The platforms to list; an older backend goes by `messagingExclude` alone. */
+  messagingSources?: string[]
   messagingExclude: string[]
 }
 
@@ -278,11 +328,14 @@ export function resetSidebarBatchCapability() {
 async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<SidebarSessionsResponse> {
   const [recents, cron, messaging] = await Promise.all([
     listAllProfileSessions(req.recentsLimit, 1, 'exclude', 'recent', req.recentsProfile, {
-      excludeSources: req.recentsExclude
+      excludeSources: req.recentsExclude,
+      perConnection: true
     }),
-    listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron' }),
+    listAllProfileSessions(req.cronLimit, 1, 'exclude', 'recent', req.recentsProfile, { source: 'cron', perConnection: true }),
     listAllProfileSessions(req.messagingLimit, 1, 'exclude', 'recent', req.recentsProfile, {
-      excludeSources: req.messagingExclude
+      sources: req.messagingSources,
+      excludeSources: req.messagingExclude,
+      perConnection: true
     })
   ])
 
@@ -295,16 +348,23 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
   const response: SidebarSessionsResponse = {
     recents: {
       profiles_truncated: profilesTruncatedFrom(recents.sessions, req.recentsLimit),
+      profile_totals: recents.profile_totals,
+      agent_totals: recents.agent_totals,
       sessions: recents.sessions,
-      ...(recentsErrors.length ? { errors: recentsErrors } : {})
+      ...(recentsErrors.length ? { errors: recentsErrors } : {}),
+      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {})
     },
     cron: {
       sessions: cron.sessions,
-      ...(cronErrors.length ? { errors: cronErrors } : {})
+      ...(cronErrors.length ? { errors: cronErrors } : {}),
+      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {})
     },
     messaging: {
+      profile_totals: messaging.profile_totals,
+      agent_totals: messaging.agent_totals,
       sessions: messaging.sessions,
-      ...(messagingErrors.length ? { errors: messagingErrors } : {})
+      ...(messagingErrors.length ? { errors: messagingErrors } : {}),
+      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {})
     }
   }
 
@@ -356,6 +416,10 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     params.set('messaging_exclude', req.messagingExclude.join(','))
   }
 
+  if (req.messagingSources?.length) {
+    params.set('messaging_sources', req.messagingSources.join(','))
+  }
+
   let result: SidebarSessionsResponse
 
   try {
@@ -377,21 +441,27 @@ export async function listSidebarSessions(req: SidebarSessionsRequest): Promise<
     return listSidebarSessionsLegacy(req)
   }
 
+  const sliceErrors = (slice?: SidebarSessionSlice) =>
+    slice?.errors?.length ? slice.errors : result.errors?.length ? result.errors : undefined
+  const recentsErrors = sliceErrors(result.recents)
+  const cronErrors = sliceErrors(result.cron)
+  const messagingErrors = sliceErrors(result.messaging)
+
   return {
     recents: {
       ...result.recents,
       sessions: stampRowsWithOwningConnection(result.recents?.sessions ?? [], owner, true),
-      ...(result.errors?.length ? { errors: result.errors } : {})
+      ...(recentsErrors ? { errors: recentsErrors } : {})
     },
     cron: {
       ...result.cron,
       sessions: stampRowsWithOwningConnection(result.cron?.sessions ?? [], owner, true),
-      ...(result.errors?.length ? { errors: result.errors } : {})
+      ...(cronErrors ? { errors: cronErrors } : {})
     },
     messaging: {
       ...result.messaging,
       sessions: stampRowsWithOwningConnection(result.messaging?.sessions ?? [], owner, true),
-      ...(result.errors?.length ? { errors: result.errors } : {})
+      ...(messagingErrors ? { errors: messagingErrors } : {})
     },
     errors: result.errors,
     profiles_failed: result.profiles_failed,
@@ -411,7 +481,8 @@ class MissingMutationSnapshotRoute extends Error {}
 export function mutateSessionFenced<T>(
   key: string,
   read: () => Promise<SessionMutationSnapshot>,
-  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>
+  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>,
+  options: SessionMutationOptions = {}
 ): Promise<T> {
   return runSessionMutation(
     key,
@@ -425,7 +496,8 @@ export function mutateSessionFenced<T>(
 
         throw error
       }),
-    send
+    send,
+    options
   ).catch(error => {
     if (!(error instanceof MissingMutationSnapshotRoute)) {
       throw error
@@ -435,17 +507,31 @@ export function mutateSessionFenced<T>(
   })
 }
 
-export function mutateSessionHttp<T>(
+function sessionMutationScope(id: string, profile?: ProfileScope) {
+  const pinned = Boolean(profile && typeof profile === 'object' && profile.pinnedRoute)
+
+  return {
+    connectionId: pinned
+      ? ((profile as { connectionId?: null | string }).connectionId ?? null)
+      : getApiRequestConnection(),
+    ...sessionScoped(profile),
+    ...sessionMutationOwnerPin(id, profile)
+  }
+}
+
+export async function mutateSessionHttp<T>(
   id: string,
-  method: 'PATCH' | 'DELETE',
+  method: 'DELETE' | 'PATCH',
   payload: Record<string, unknown>,
   profile?: ProfileScope,
   beforeSend?: (identity: Partial<SessionMutationIdentity>) => void,
-  revalidate?: () => Promise<void>
+  revalidate?: () => Promise<void>,
+  after?: Promise<unknown>,
+  options: SessionMutationOptions = {}
 ): Promise<T> {
   // Null is the window's v1 route (its primary, local or remote); defaulting it to
   // the registry's 'local' source would pin a remote primary's edits to this machine.
-  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const scope = sessionMutationScope(id, profile)
   const path = `/api/sessions/${encodeURIComponent(id)}`
   const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
   const suffix = query.size ? `?${query}` : ''
@@ -463,7 +549,8 @@ export function mutateSessionHttp<T>(
     if (method === 'DELETE') {
       const params = new URLSearchParams(query)
 
-      for (const [name, value] of Object.entries(identity)) {
+      // A DELETE has no body: its options (`keep_pinned`) and the fence identity ride the query.
+      for (const [name, value] of Object.entries({ ...payload, ...identity })) {
         params.set(name, String(value))
       }
 
@@ -478,10 +565,24 @@ export function mutateSessionHttp<T>(
     })
   }
 
+  // Capture the complete route (including a null primary) before a queued edit waits,
+  // but take its revision snapshot only once the previous save has settled.
+  if (after) {
+    await after
+  }
+
+  // A bare `{ pinned }` edit is idempotent, so a stale fence is re-read and retried: pin-sync
+  // repaints the row from the answered write, and a conflict left here would silently revert
+  // the toggle on the next page. Everything else (archive carries `pinned: false` too, rename,
+  // unread, delete) keeps the original contract: show the conflict, never re-fence behind the
+  // user's back.
+  const stalePreconditionRetries = isPinOnlySessionMutationPayload(payload) ? STALE_PRECONDITION_RETRIES : 0
+
   return mutateSessionFenced(
     key,
     () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
-    send
+    send,
+    { ...options, stalePreconditionRetries }
   )
 }
 
@@ -494,16 +595,38 @@ export function setSessionArchived(id: string, archived: boolean, profile?: Prof
   )
 }
 
-export function setSessionPinnedRemote(id: string, pinned: boolean, profile?: string | null): Promise<{ ok: boolean }> {
-  return mutateSessionHttp(id, 'PATCH', { pinned }, sessionWriteProfile(profile))
+export function setSessionPinnedRemote(
+  id: string,
+  pinned: boolean,
+  profile?: ProfileScope,
+  options?: SessionMutationOptions
+): Promise<{ ok: boolean }> {
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { pinned },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile),
+    undefined,
+    undefined,
+    undefined,
+    options
+  )
 }
 
-export function setSessionUnreadRemote(id: string, unread: boolean, profile?: ProfileScope): Promise<{ ok: boolean }> {
+export function setSessionUnreadRemote(
+  id: string,
+  unread: boolean,
+  profile?: ProfileScope,
+  after?: Promise<unknown>
+): Promise<{ ok: boolean }> {
   return mutateSessionHttp(
     id,
     'PATCH',
     { unread },
-    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile),
+    undefined,
+    undefined,
+    after
   )
 }
 
@@ -542,7 +665,7 @@ export interface SessionProjectMembershipResult {
 }
 
 export function getSessionMutationSnapshot(id: string, profile?: ProfileScope): Promise<SessionMutationSnapshot> {
-  const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(profile) }
+  const scope = sessionMutationScope(id, profile)
   const query = new URLSearchParams(scope.profile ? { profile: scope.profile } : {})
   const suffix = query.size ? `?${query}` : ''
 
@@ -607,17 +730,30 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 // the given `profile`). The backend resolves exact ids and unique prefixes and
 // 404s when the id isn't on that profile — so a cheap by-id lookup replaces the
 // cross-profile list scan when locating an unknown id's owner.
-export function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
+export async function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
   // profile.
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
   const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
 
-  return hermesApi<SessionInfo>({
+  const row = await hermesApi<SessionInfo>({
     ...scope,
     path: `/api/sessions/${encodeURIComponent(id)}${suffix}`
+  }).catch(error => {
+    throw gatewayReauthAsError(error)
   })
+
+  return withBooleanFlags(row)
+}
+
+/** This route answers its flags as SQLite's 0/1 where the lists answer booleans. Pin sync reads a
+ *  `pinned` that is no boolean as "this gateway cannot say" and sent its own stale pin back, so an
+ *  unpinned chat was pinned again by opening it (#169317). A flag the gateway left out stays out. */
+function withBooleanFlags(row: SessionInfo): SessionInfo {
+  const flags = (['archived', 'pinned'] as const).filter(flag => typeof row?.[flag] === 'number')
+
+  return flags.length ? { ...row, ...Object.fromEntries(flags.map(flag => [flag, Boolean(row[flag])])) } : row
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes
@@ -628,10 +764,12 @@ export function getSessionMessages(
   id: string,
   profile?: ProfileScope,
   page: {
+    beforeCursor?: string
     limit?: number
     offset?: number
     order?: 'latest' | 'oldest'
     includeCompacted?: boolean
+    omitToolOutputs?: boolean
     toolPreviewChars?: number
   } = {},
   options: { passive?: boolean } = {}
@@ -649,7 +787,7 @@ export function getSessionMessages(
     query.set('limit', String(page.limit))
   }
 
-  if (page.offset !== undefined) {
+  if (page.offset !== undefined && !page.beforeCursor) {
     query.set('offset', String(page.offset))
   }
 
@@ -665,12 +803,22 @@ export function getSessionMessages(
     query.set('tool_preview_chars', String(page.toolPreviewChars))
   }
 
+  if (page.omitToolOutputs) {
+    query.set('omit_tool_outputs', 'true')
+  }
+
+  if (page.beforeCursor) {
+    query.set('before_cursor', page.beforeCursor)
+  }
+
   const suffix = query.size ? `?${query.toString()}` : ''
 
   return hermesApi<SessionMessagesResponse>({
     ...sessionScope,
     path: `/api/sessions/${encodeURIComponent(id)}/messages${suffix}`,
     ...(options.passive ? { passive: true } : {})
+  }).catch(error => {
+    throw gatewayReauthAsError(error)
   })
 }
 
@@ -714,10 +862,73 @@ export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
  */
 export const LATEST_SESSION_MESSAGES_LIMIT = 120
 
+// ── Click-time / resume coalescing (HADESK-427) ─────────────────────────────
+// A session switch fires the click-time prefetch, the provisional paint path,
+// and the resume prefetch within the same tick. They all ask for the same
+// newest page. Coalesce the in-flight read AND a just-settled response for a
+// short window so the switch dispatches ONE `GET /messages` instead of two or
+// three duplicates.
+//
+// Keyed by the EXACT resolved request route (connection, profile), the stored
+// id, and passive-ness: a cross-profile probe at the same time must never
+// receive another backend's page, and a passive background read must never
+// satisfy a foreground read. `tailCapture` callers bypass the cache entirely —
+// a tail capture must run for its own caller.
+const LATEST_MESSAGES_HANDOFF_TTL_MS = 2_000
+const LATEST_MESSAGES_PREFETCH_MAX = 8
+
+interface LatestMessagesPrefetchEntry {
+  at: number
+  handoff: boolean
+  promise: Promise<SessionMessagesResponse>
+  settled: boolean
+}
+
+const latestMessagesPrefetch = new Map<string, LatestMessagesPrefetchEntry>()
+
+function latestMessagesPrefetchKey(
+  connectionId: string,
+  profile: string,
+  id: string,
+  passive: boolean
+): string {
+  return JSON.stringify([connectionId, profile, id, passive])
+}
+
+function pruneLatestMessagesPrefetch(now: number): void {
+  for (const [key, entry] of latestMessagesPrefetch) {
+    if (entry.settled && now - entry.at > LATEST_MESSAGES_HANDOFF_TTL_MS) {
+      latestMessagesPrefetch.delete(key)
+    }
+  }
+
+  while (latestMessagesPrefetch.size > LATEST_MESSAGES_PREFETCH_MAX) {
+    const oldest = latestMessagesPrefetch.keys().next().value
+
+    if (oldest === undefined) {
+      break
+    }
+
+    latestMessagesPrefetch.delete(oldest)
+  }
+}
+
+/** Test/reset seam (also used by gateway teardown): forget every coalesced
+ *  in-flight or settled click-prefetch handoff. */
+export function clearLatestSessionMessagesPrefetch(): void {
+  latestMessagesPrefetch.clear()
+}
+
 export function getLatestSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { passive?: boolean } = {}
+  options: {
+    /** Click-time producer (`seed`) or resume consumer (`consume`). A settled
+     *  seed is adopted ONCE; consumer-started reads never settle into a cache. */
+    handoff?: 'consume' | 'seed'
+    passive?: boolean
+    tailCapture?: TranscriptTailCaptureSink
+  } = {}
 ): Promise<SessionMessagesResponse> {
   // Key pagination by the effective request owner, not the caller's spelling
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
@@ -727,11 +938,74 @@ export function getLatestSessionMessages(
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
+  const { tailCapture, ...requestOptions } = options
+  const coalesce = !tailCapture
+  const effectiveConnectionId = route.connectionId || ambientConnectionId || ''
+  const effectiveProfile = route.profile || getApiRequestProfile() || 'default'
+  const handoff = options.handoff
+  // Only speculative click/resume reads coalesce. Normal reads must stay
+  // independent: overlapping refreshes at the same owner each tail-capture
+  // their own page, and a settled click handoff is adopted exactly once.
+  const prefetchKey =
+    coalesce && handoff !== undefined
+      ? latestMessagesPrefetchKey(effectiveConnectionId, effectiveProfile, id, Boolean(options.passive))
+      : null
+
+  const recordResolvedPage = (authoritativePage: SessionMessagesResponse) => {
+    // A backend that predates the `profile` field cannot name itself; its
+    // untagged read landed on the ambient profile.
+    const owner = {
+      ...route,
+      connectionId: ambientConnectionId,
+      profile: route.profile || authoritativePage.profile || ambientProfile
+    }
+
+    if (tailCapture) {
+      tailCapture.capture(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        tailCapture.capture(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    } else {
+      recordTranscriptTail(id, authoritativePage, route, owner)
+
+      if (authoritativePage.session_id && authoritativePage.session_id !== id) {
+        recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
+      }
+    }
+
+    return authoritativePage
+  }
+
+  if (prefetchKey) {
+    const now = Date.now()
+    pruneLatestMessagesPrefetch(now)
+
+    const cached = latestMessagesPrefetch.get(prefetchKey)
+
+    if (cached) {
+      if (!cached.settled) {
+        // Even an in-flight join consumes the seed: once this promise settles
+        // the entry must disappear, so a later read goes to the network.
+        if (handoff === 'consume') {
+          cached.handoff = false
+        }
+
+        return cached.promise
+      }
+
+      if (handoff === 'consume' && cached.handoff) {
+        latestMessagesPrefetch.delete(prefetchKey)
+
+        return cached.promise
+      }
+    }
+  }
 
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
   // silently ends at the compaction boundary and earlier turns are unreachable.
-  return getSessionMessages(
+  const request = getSessionMessages(
     id,
     profile,
     {
@@ -740,7 +1014,7 @@ export function getLatestSessionMessages(
       includeCompacted: true,
       toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
     },
-    options
+    requestOptions
   ).then(async page => {
     // Order-echo guard. A backend built before the `order` param silently drops
     // it (FastAPI ignores unknown query params) and serves the OLDEST page
@@ -752,28 +1026,46 @@ export function getLatestSessionMessages(
     // is the one paging contract both backend generations honour.
     const authoritativePage = pageHonorsLatestOrder(page)
       ? page
-      : await completeTranscriptForOrderlessBackend(id, profile, page, options)
+      : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
 
-    // Record whether the tail was truncated (page came back full) and where
-    // the next older page starts, so "Show earlier" can backfill over REST
-    // (app/chat/transcript-backfill). Keyed under both the requested id and
-    // the resolved id — callers hold either.
-    // A backend that predates the `profile` field cannot name itself; its
-    // untagged read landed on the ambient profile.
-    const owner = {
-      ...route,
-      connectionId: ambientConnectionId,
-      profile: route.profile || page.profile || ambientProfile
-    }
-
-    recordTranscriptTail(id, authoritativePage, route, owner)
-
-    if (authoritativePage.session_id && authoritativePage.session_id !== id) {
-      recordTranscriptTail(authoritativePage.session_id, authoritativePage, route, owner)
-    }
-
-    return authoritativePage
+    // Record the tail (and arm "Show earlier") under both the requested and
+    // resolved id; callers hold either. A cached adoption re-records too.
+    return recordResolvedPage(authoritativePage)
   })
+
+  if (!prefetchKey) {
+    return request
+  }
+
+  const entry: LatestMessagesPrefetchEntry = {
+    at: Date.now(),
+    handoff: handoff === 'seed',
+    promise: request,
+    settled: false
+  }
+
+  latestMessagesPrefetch.set(prefetchKey, entry)
+  pruneLatestMessagesPrefetch(entry.at)
+
+  request.then(
+    () => {
+      // Only a click-time handoff stays adoptable after settling; a normal
+      // read must never be served stale to the next sequential caller.
+      entry.settled = true
+      entry.at = Date.now()
+
+      if (!entry.handoff && latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
+        latestMessagesPrefetch.delete(prefetchKey)
+      }
+    },
+    () => {
+      if (latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
+        latestMessagesPrefetch.delete(prefetchKey)
+      }
+    }
+  )
+
+  return request
 }
 
 /**
@@ -859,24 +1151,35 @@ export function getOlderSessionMessages(
   id: string,
   profile: ProfileScope,
   offset: number,
-  limit: number = LATEST_SESSION_MESSAGES_LIMIT
+  limit: number = LATEST_SESSION_MESSAGES_LIMIT,
+  beforeCursor?: string
 ): Promise<SessionMessagesResponse> {
   return getSessionMessages(id, profile, {
     includeCompacted: true,
     limit,
-    offset,
+    ...(beforeCursor ? { beforeCursor } : { offset }),
     order: 'latest',
     toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
   })
 }
 
+/** getAllSessionMessages stopped: the transcript is over the Desktop safe-load cap. */
+export class TranscriptTooLargeError extends Error {
+  constructor() {
+    super('Session transcript exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.')
+    this.name = 'TranscriptTooLargeError'
+  }
+}
+
+/** `omitToolOutputs`: a text-only read. The backend leaves plain tool results out and serves larger pages; one
+ *  that cannot is refused on the first page (`HistoryReadsUnsupportedError`). */
 export async function getAllSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { maxJsonChars?: number; passive?: boolean } = {}
+  options: { maxJsonChars?: number; omitToolOutputs?: boolean; passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const messages: SessionMessage[] = []
-  const pageSize = 500
+  const pageSize = options.omitToolOutputs ? 5000 : 500
   const maxJsonChars = options.maxJsonChars ?? 32_000_000
   let jsonChars = 0
   let offset = 0
@@ -890,18 +1193,21 @@ export async function getAllSessionMessages(
         limit: pageSize,
         offset,
         order: 'oldest',
-        includeCompacted: true
+        includeCompacted: true,
+        ...(options.omitToolOutputs ? { omitToolOutputs: true, toolPreviewChars: 1 } : {})
       },
       { passive: options.passive }
     )
+
+    if (options.omitToolOutputs) {
+      requireHistoryReads(page)
+    }
 
     resolvedSessionId = page.session_id
     jsonChars += (JSON.stringify(page.messages) ?? '').length
 
     if (jsonChars > maxJsonChars) {
-      throw new Error(
-        'Session transcript exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.'
-      )
+      throw new TranscriptTooLargeError()
     }
 
     messages.push(...page.messages)
@@ -924,7 +1230,12 @@ export function deleteSession(id: string, profile?: ProfileScope): Promise<{ ok:
 export function renameSession(
   id: string,
   title: string,
-  profile?: string | null
+  profile?: ProfileScope
 ): Promise<{ ok: boolean; title: string }> {
-  return mutateSessionHttp(id, 'PATCH', { title }, sessionWriteProfile(profile))
+  return mutateSessionHttp(
+    id,
+    'PATCH',
+    { title },
+    profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
+  )
 }

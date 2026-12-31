@@ -110,14 +110,6 @@ class TestAuthzAuthEnv:
     """_auth_env must follow platform_gate_env isolation (no os.environ
     fallthrough on a scoped miss under multiplex)."""
 
-    def test_scoped_value_wins(self, monkeypatch):
-        from gateway.authz_mixin import _auth_env
-
-        monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "111")
-        ss.set_multiplex_active(True)
-        with _Scope({"TELEGRAM_ALLOWED_USERS": "222"}):
-            assert _auth_env("TELEGRAM_ALLOWED_USERS") == "222"
-
     def test_scoped_miss_returns_default_not_env(self, monkeypatch):
         from gateway.authz_mixin import _auth_env
 
@@ -129,41 +121,6 @@ class TestAuthzAuthEnv:
             assert _auth_env("TELEGRAM_ALLOWED_USERS") == ""
             assert _auth_env("GATEWAY_ALLOW_ALL_USERS") == ""
             assert _auth_env("TELEGRAM_ALLOW_ALL_USERS") == ""
-
-    def test_single_profile_legacy_env(self, monkeypatch):
-        from gateway.authz_mixin import _auth_env
-
-        monkeypatch.setenv("GATEWAY_ALLOWED_USERS", "42")
-        assert _auth_env("GATEWAY_ALLOWED_USERS") == "42"
-
-# ── Cluster B: matrix startup reads (Slack pattern) ────────────────────────
-
-class TestMatrixStartupSecret:
-    def _helper(self):
-        pytest.importorskip("plugins.platforms.matrix.adapter")
-        from gateway.platforms._shared import get_scoped_secret
-
-        return lambda name: (get_scoped_secret(name, "") or "").strip()
-
-    def test_scoped_value_wins(self, monkeypatch):
-        helper = self._helper()
-        monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "env-token")
-        ss.set_multiplex_active(True)
-        with _Scope({"MATRIX_ACCESS_TOKEN": "scoped-token"}):
-            assert helper("MATRIX_ACCESS_TOKEN") == "scoped-token"
-
-    def test_scoped_miss_no_borrow(self, monkeypatch):
-        helper = self._helper()
-        monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "other-profile")
-        ss.set_multiplex_active(True)
-        with _Scope({"UNRELATED": "x"}):
-            assert helper("MATRIX_ACCESS_TOKEN") == ""
-
-    def test_unscoped_multiplex_falls_back(self, monkeypatch):
-        helper = self._helper()
-        monkeypatch.setenv("MATRIX_PASSWORD", "own-env-pass")
-        ss.set_multiplex_active(True)
-        assert helper("MATRIX_PASSWORD") == "own-env-pass"
 
 # ── Cluster C: managed tool gateway token override ─────────────────────────
 

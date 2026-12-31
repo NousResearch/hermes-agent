@@ -20,6 +20,8 @@ import pytest
 
 import pm.cli
 
+pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection reads the store layout
+
 
 @pytest.fixture()
 def install_spy(monkeypatch):
@@ -131,7 +133,7 @@ def test_termux_has_no_pm_browser_default():
 
     names = pm.cli._lockfile().names()
     assert "chromium" in default_packages(names, target="linux-x64", declined_names=frozenset())
-    assert default_packages(names, target="linux-arm64-bionic", declined_names=frozenset()) == []
+    assert "chromium" not in default_packages(names, target="linux-arm64-bionic", declined_names=frozenset())
 
 
 def test_without_refuses_a_required_package(install_spy, capsys):

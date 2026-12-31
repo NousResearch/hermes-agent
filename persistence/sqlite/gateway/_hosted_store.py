@@ -10,9 +10,11 @@ from __future__ import annotations
 import sqlite3
 import threading
 from contextlib import closing
+from weakref import WeakKeyDictionary
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
+from hermes_constants import profile_layout_root
 from persistence import PermanentStoreError, StoreContention
 from persistence.gateway.hosted_rooms import HostedPlacement
 from session_rules.hosted_rooms import _JOURNAL_MODE_LOCK_RETRIES
@@ -24,7 +26,7 @@ __all__ = ["HostedFiles", "SchemaStep", "file_identity", "shared_state_path"]
 
 T = TypeVar("T")
 
-# Every hosted-room connection waits up to 10 s for the file's locks.
+# Default lock wait unless a read-only handle requests its own.
 HOSTED_PATIENCE_S = 10.0
 SHARED_STATE_NAME = "shared-state.db"
 ATTACHMENT_DIR_NAME = "hosted-room-attachments"
@@ -32,14 +34,18 @@ ATTACHMENT_DIR_NAME = "hosted-room-attachments"
 # (ready(conn, path) -> bool, initialize(conn, path) -> None); initialize runs inside BEGIN IMMEDIATE.
 SchemaStep = tuple[Callable[[sqlite3.Connection, Path], bool], Callable[[sqlite3.Connection, Path], None]]
 
+# Per open ``state.db``: the file and its ``schema_version`` each step was last found current on. On ``state.db``
+# ``ready`` reads table and index definitions only, and SQLite raises that number on every change to them, by any
+# connection of any process, so an equal pair is the same answer.
+_steps_current: WeakKeyDictionary[Any, dict[Callable[..., bool], tuple[int, int, int]]] = WeakKeyDictionary()
+
 _file_locks: dict[str, threading.Lock] = {}
 _file_locks_guard = threading.Lock()
 
 
 def shared_state_path(profile_dir: Path) -> Path:
     """The install's root ``shared-state.db`` for ``profile_dir``: beside ``profiles/`` for a named profile."""
-    home = Path(profile_dir)
-    return (home.parent.parent if home.parent.name == "profiles" else home) / SHARED_STATE_NAME
+    return profile_layout_root(Path(profile_dir)) / SHARED_STATE_NAME
 
 
 def file_identity(path: Path) -> tuple[str, int, int] | None:
@@ -49,6 +55,15 @@ def file_identity(path: Path) -> tuple[str, int, int] | None:
     except OSError:
         return None
     return str(path.resolve()), info.st_dev, info.st_ino
+
+
+def _schema_stamp(conn: sqlite3.Connection, path: Path) -> tuple[int, int, int] | None:
+    """The file at *path* and its schema's version; None while there is no file to name."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, conn.execute("PRAGMA schema_version").fetchone()[0]
 
 
 def _file_lock(path: Path) -> threading.Lock:
@@ -93,9 +108,9 @@ def _open_shared_reader(path: Path, steps: tuple[SchemaStep, ...]) -> sqlite3.Co
     return conn
 
 
-def _open_read_only_reader(path: Path, steps: tuple[SchemaStep, ...]) -> sqlite3.Connection:
-    """The read connection of a read-only handle: ``mode=ro``, so a missing file stays missing; a file whose steps are not current is refused, never set up."""
-    conn = sqlite3.connect(read_only_db_uri(path), uri=True, timeout=HOSTED_PATIENCE_S)
+def _open_read_only_reader(path: Path, steps: tuple[SchemaStep, ...], *, timeout_s: float | None = None) -> sqlite3.Connection:
+    """The read connection of a read-only handle: ``mode=ro``, so a missing file stays missing; a file whose steps are not current is refused, never set up. ``timeout_s`` is the lock wait (default the hosted-room patience)."""
+    conn = sqlite3.connect(read_only_db_uri(path), uri=True, timeout=HOSTED_PATIENCE_S if timeout_s is None else timeout_s)
     try:
         conn.row_factory = sqlite3.Row
         if not all(ready(conn, path) for ready, _ in steps):
@@ -112,6 +127,8 @@ class HostedFiles:
     def __init__(self, store: SQLiteStore, steps: tuple[SchemaStep, ...] = ()) -> None:
         self._store = store
         self._steps = steps
+        patience = store.read_patience_s if store.read_only else None
+        self._read_timeout_s = HOSTED_PATIENCE_S if patience is None else patience
 
     def path(self, placement: HostedPlacement) -> Path:
         """The database file ``placement`` names; raises ``RuntimeError`` once the store's backend has closed."""
@@ -134,9 +151,16 @@ class HostedFiles:
     def _prepare_profile(self) -> None:
         """Run each step that is not current on the profile's ``state.db``, each in its own holder write."""
         holder = self._store.holder()
+        if not self._steps:
+            return
+        known = _steps_current.setdefault(holder, {})
         for ready, initialize in self._steps:
-            with holder._read_ctx_with_timeout(HOSTED_PATIENCE_S) as conn:
-                current = ready(conn, holder.db_path)
+            with holder._read_ctx_with_timeout(self._read_timeout_s) as conn:
+                # Read before the check: a change in between leaves an older number, and the next call checks again.
+                stamp = _schema_stamp(conn, holder.db_path)
+                current = stamp is not None and known.get(ready) == stamp
+                if not current and (current := ready(conn, holder.db_path)) and stamp is not None:
+                    known[ready] = stamp
             if not current:
                 holder._execute_write(lambda conn: initialize(conn, holder.db_path), patience_s=HOSTED_PATIENCE_S)
 
@@ -160,11 +184,19 @@ class HostedFiles:
             lock.release()
 
     def _hosted_read(self, placement: HostedPlacement, fn: Callable[[sqlite3.Connection], T]) -> T:
-        """Run ``fn(conn)`` on a read connection of the placement's file after the steps, waiting up to the hosted-room lock wait. A read-only handle opens the shared file ``mode=ro`` and needs it set up already."""
+        """Read with the handle's lock wait. A read-only handle opens the shared file ``mode=ro`` and needs it set up already."""
         if placement == "profile":
+            holder = self._store.holder()
+            with holder._read_ctx_with_timeout(self._read_timeout_s) as conn:
+                stamp = _schema_stamp(conn, holder.db_path) if self._steps else None
+                known = _steps_current.get(holder, {})
+                if not self._steps or stamp is not None and all(known.get(ready) == stamp for ready, _ in self._steps):
+                    return fn(conn)
             self._prepare_profile()
-            with self._store.holder()._read_ctx_with_timeout(HOSTED_PATIENCE_S) as conn:
+            with self._store.holder()._read_ctx_with_timeout(self._read_timeout_s) as conn:
                 return fn(conn)
-        open_reader = _open_read_only_reader if self._store.read_only else _open_shared_reader
-        with closing(open_reader(self.path(placement), self._steps)) as conn:
+        path = self.path(placement)
+        reader = (_open_read_only_reader(path, self._steps, timeout_s=self._read_timeout_s)
+                  if self._store.read_only else _open_shared_reader(path, self._steps))
+        with closing(reader) as conn:
             return fn(conn)

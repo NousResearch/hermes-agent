@@ -148,6 +148,7 @@ export const zh: Translations = {
     noMatch: "没有匹配的会话",
     startConversation: "开始对话后将显示在此处",
     noMessages: "暂无消息",
+    showEarlier: "显示更早的消息",
     untitledSession: "无标题会话",
     deleteSession: "删除会话",
     confirmDeleteTitle: "删除会话？",
@@ -215,7 +216,6 @@ export const zh: Translations = {
 
   models: {
     modelsUsed: "使用模型数",
-    estimatedCost: "预估费用",
     tokens: "Token",
     sessions: "会话",
     avgPerSession: "平均/会话",
@@ -793,6 +793,12 @@ export const zh: Translations = {
       "工作区路径（可选，留空则根据负责人推导）",
     logTruncated: "（显示最后 100 KB — 完整日志位于 ",
     logAt: "）",
+  },
+  mcpSignIn: {
+    kept: (name: string) => `仍在使用之前登录 ${name} 的账户。`,
+    keep: "保留",
+    signOut: "退出登录",
+    signedOut: (name: string) => `已退出 ${name}。`,
   },
   channelsCatalog: {
     title: "可安装",

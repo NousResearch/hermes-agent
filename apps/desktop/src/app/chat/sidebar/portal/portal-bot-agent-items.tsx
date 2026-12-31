@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { lazy, Suspense } from 'react'
 
+import { togglePaneReveal } from '@/components/pane-shell'
 import { Codicon } from '@/components/ui/codicon'
 import {
   ContextMenuCheckboxItem,
@@ -36,6 +37,7 @@ import { $botSections, botSectionId, createBotSection, moveBotsToSection } from 
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { refreshProfiles } from '@/store/profile'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { useAgentRosterRow } from '../agent-sections'
 import { agentOwner, type SimplifiedAgent } from '../use-simplified-agents'
@@ -84,6 +86,58 @@ export const CONTEXT_AGENT_MENU_KIT: AgentMenuKit = {
   SubTrigger: ContextMenuSubTrigger
 }
 
+/** Move to section: filing, as the Bots pane's row menu does it (one field on the bot's own meta),
+ *  for the sidebar's agent menu and the Agents page's cards alike. New section… hands the row to
+ *  `onNewSection`, whose owner keeps the name dialog open after this menu closes. */
+export function AgentSectionSubmenu({
+  agent,
+  kit,
+  onNewSection
+}: {
+  agent: SimplifiedAgent
+  kit: AgentMenuKit
+  onNewSection: (row: RosterRow) => void
+}) {
+  const b = useBots()
+  const meta = useStore($botMeta)
+  const sections = useStore($botSections)
+  // Filing reads and writes the row the agent lists group by.
+  const filed = useAgentRosterRow(agent)
+  const currentSectionId = botSectionId(filed, meta)
+
+  return (
+    <kit.Sub>
+      <kit.SubTrigger>
+        <Codicon aria-hidden name="folder" size="1rem" />
+        <span>{b.sections.moveTo}</span>
+      </kit.SubTrigger>
+      <kit.SubContent>
+        {sections.map(section => (
+          <kit.Item
+            disabled={section.id === currentSectionId}
+            key={section.id}
+            onSelect={() => void moveBotsToSection([filed], section.id)}
+          >
+            <Codicon aria-hidden name="folder" size="1rem" />
+            <span>{section.name}</span>
+          </kit.Item>
+        ))}
+        {sections.length ? <kit.Separator /> : null}
+        <kit.Item onSelect={() => onNewSection(filed)}>
+          <Codicon aria-hidden name="new-folder" size="1rem" />
+          <span>{b.sections.newSectionEllipsis}</span>
+        </kit.Item>
+        {currentSectionId ? (
+          <kit.Item onSelect={() => void moveBotsToSection([filed], null)}>
+            <Codicon aria-hidden name="inbox" size="1rem" />
+            <span>{b.sections.removeFromSection}</span>
+          </kit.Item>
+        ) : null}
+      </kit.SubContent>
+    </kit.Sub>
+  )
+}
+
 /** Bot Mode actions inside the Redesign agent kebab & right-click menu. Mounted only while the
  *  hermes-bots plugin is loaded; keeps every verb functional and styled in the design system. */
 export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; kit: AgentMenuKit }) {
@@ -96,10 +150,6 @@ export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; ki
   const pinned = isBotPinned(bot, meta)
   const groups = botGroups(botMeta)
   const hasRecent = Boolean(botRecentSession(bot))
-  const sections = useStore($botSections)
-  // Filing reads and writes the row the agent lists group by.
-  const filed = useAgentRosterRow(agent)
-  const currentSectionId = botSectionId(filed, meta)
 
   const togglePin = () => {
     void ensureBotMetadata(bot)
@@ -151,38 +201,14 @@ export function PortalBotAgentItems({ agent, kit }: { agent: SimplifiedAgent; ki
         <Codicon aria-hidden name="organization" size="1rem" />
         <span>{groups.length ? b.bot.groupsMenu(groups.join(', ')) : b.bot.manageGroups}</span>
       </kit.Item>
-      {/* Filing, as the Bots pane's row menu does it: one field on the bot's own meta. */}
-      <kit.Sub>
-        <kit.SubTrigger>
-          <Codicon aria-hidden name="folder" size="1rem" />
-          <span>{b.sections.moveTo}</span>
-        </kit.SubTrigger>
-        <kit.SubContent>
-          {sections.map(section => (
-            <kit.Item
-              disabled={section.id === currentSectionId}
-              key={section.id}
-              onSelect={() => void moveBotsToSection([filed], section.id)}
-            >
-              <Codicon aria-hidden name="folder" size="1rem" />
-              <span>{section.name}</span>
-            </kit.Item>
-          ))}
-          {sections.length ? <kit.Separator /> : null}
-          <kit.Item onSelect={() => $portalSectionBot.set(filed)}>
-            <Codicon aria-hidden name="new-folder" size="1rem" />
-            <span>{b.sections.newSectionEllipsis}</span>
-          </kit.Item>
-          {currentSectionId ? (
-            <kit.Item onSelect={() => void moveBotsToSection([filed], null)}>
-              <Codicon aria-hidden name="inbox" size="1rem" />
-              <span>{b.sections.removeFromSection}</span>
-            </kit.Item>
-          ) : null}
-        </kit.SubContent>
-      </kit.Sub>
+      <AgentSectionSubmenu agent={agent} kit={kit} onNewSection={row => $portalSectionBot.set(row)} />
       <kit.Separator />
-      <kit.Item onSelect={() => void openAgentScreen(owner.connectionId, owner.profile)}>
+      <kit.Item
+        onSelect={() => {
+          togglePaneReveal('sessions', 'close')
+          void openAgentScreen(owner.connectionId, owner.profile)
+        }}
+      >
         <Monitor aria-hidden />
         <span>{b.screen.menu}</span>
       </kit.Item>
@@ -232,7 +258,10 @@ export function PortalBotAgentDialogs() {
         <LazyGroupDialog
           bot={grouping}
           onClose={() => $portalGroupBot.set(null)}
-          onCreated={(group, origin) => openGroupChat(group, origin)}
+          onCreated={(group, origin) => {
+            noteUserSessionOpen()
+            openGroupChat(group, origin)
+          }}
         />
       ) : null}
       {filing ? (

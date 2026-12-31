@@ -7,6 +7,7 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { FieldLabelProvider } from '@/components/ui/field-label'
 import {
   canAnimateSheet,
   type CloseIconElements,
@@ -19,6 +20,7 @@ import {
   startSheetExit,
   startSheetReveal
 } from '@/components/ui/sheet-motion'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -65,7 +67,9 @@ function Sheet({
 
   return (
     <SheetOpenContext.Provider value={openContext}>
-      <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      <FieldLabelProvider value={undefined}>
+        <SheetPrimitive.Root data-slot="sheet" onOpenChange={handleOpenChange} open={open} {...props} />
+      </FieldLabelProvider>
     </SheetOpenContext.Provider>
   )
 }
@@ -90,7 +94,7 @@ function SheetOverlay({
   return (
     <SheetPrimitive.Overlay
       className={cn(
-        'fixed inset-0 z-50 bg-black/22 backdrop-blur-[0.125rem]',
+        'fixed inset-0 z-50 bg-black/22',
         !animated &&
           'data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
         className
@@ -354,10 +358,13 @@ function RightSheetContent({
       <SheetOverlay animated ref={overlayRef} style={exiting ? { pointerEvents: 'none' } : undefined} />
       <SheetPrimitive.Content
         className={cn(
-          'fixed inset-y-0 right-0 z-50 flex h-full w-3/4 flex-col gap-3 border-l border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md sm:max-w-sm',
+          // contain: layout makes the sheet the containing block for poppers
+          // portaled into it, so Floating UI scales them by the Webapp's root zoom.
+          'fixed inset-y-0 right-0 z-50 flex h-full w-3/4 flex-col gap-3 border-l border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md [contain:layout] sm:max-w-sm',
           className
         )}
         data-sheet-motion="right"
+        data-sheet-side="right"
         data-slot="sheet-content"
         forceMount
         // The body stays mounted through the exit; inert keeps a dismissed form from taking Enter or typing.
@@ -401,7 +408,9 @@ function StaticSheetContent({
       <SheetOverlay />
       <SheetPrimitive.Content
         className={cn(
-          'fixed z-50 flex flex-col gap-3 border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500',
+          // contain: layout makes the sheet the containing block for poppers
+          // portaled into it, so Floating UI scales them by the Webapp's root zoom.
+          'fixed z-50 flex flex-col gap-3 border-(--ui-stroke-secondary) bg-(--ui-sidebar-surface-background) text-[length:var(--conversation-text-font-size)] shadow-md transition ease-in-out [contain:layout] data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500',
           side === 'right' &&
             'inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm',
           side === 'left' &&
@@ -412,6 +421,7 @@ function StaticSheetContent({
             'inset-x-0 bottom-0 h-auto border-t data-[state=closed]:slide-out-to-bottom data-[state=open]:slide-in-from-bottom',
           className
         )}
+        data-sheet-side={side}
         data-slot="sheet-content"
         ref={attachRef}
         {...props}
@@ -422,6 +432,7 @@ function StaticSheetContent({
             <SheetPrimitive.Close
               aria-label={t.common.close}
               className="absolute top-3 right-3 rounded-md p-1 text-(--ui-text-tertiary) opacity-70 ring-offset-background transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary"
+              data-slot="sheet-close"
             >
               <Codicon name="close" size="1rem" />
               <span className="sr-only">{t.common.close}</span>
@@ -454,7 +465,8 @@ function useSheetExitPayload<T extends object>(live: T | null): { payload: T | n
   return { payload: live ?? retained, release }
 }
 
-function SheetContent({ onExitComplete, side = 'right', ...props }: SheetContentProps) {
+function SheetContent({ onExitComplete, onInteractOutside, side = 'right', ...rest }: SheetContentProps) {
+  const props = { ...rest, onInteractOutside: keepOpenForToast(onInteractOutside) }
   const attrs = props as Record<string, unknown>
   const isSidebar = attrs['data-sidebar'] !== undefined || attrs['data-slot'] === 'sidebar'
 

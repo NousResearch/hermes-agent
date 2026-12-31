@@ -135,7 +135,10 @@ def transition(tmp_path):
     )
     (package / "main.py").write_text("")
     (package / "update_cmd_config.py").write_text("_LAST_SIBLING_SNAPSHOTS = {}\n")
-    (package / "update_cmd_posix_pause.py").write_text("adopt_left_pending = lambda token: None\n")
+    (package / "update_cmd_posix_pause.py").write_text(
+        "adopt_left_pending = lambda token: None\n"
+        "adopt_kept_live_isolated = lambda token: None\n"
+    )
     (package / "update_inventory.py").write_text(
         "from types import SimpleNamespace\nRuntimeRecord = UpdatePlan = SimpleNamespace\n"
     )
@@ -795,9 +798,9 @@ def test_windows_completion_child_gets_a_non_interactive_stdin(transition):
 @pytest.mark.live_system_guard_bypass
 def test_interrupt_reaps_completion_descendants_before_return(transition, monkeypatch):
     import io
-    import psutil
     import time
     from hermes_cli import update_completion
+    from tests.waiting import kill_if_alive, pid_gone
 
     root, _git, _old, _new, request = transition
     (root / "hermes_cli/update_completion.py").write_text(
@@ -822,15 +825,14 @@ def test_interrupt_reaps_completion_descendants_before_return(transition, monkey
         assert pids
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
-            if not psutil.pid_exists(pids[0]) or psutil.Process(pids[0]).status() == psutil.STATUS_ZOMBIE:
+            if pid_gone(pids[0]):
                 break
             time.sleep(0.02)
         else:
             pytest.fail("completion descendant survived parent cancellation")
     finally:
         for pid in pids:
-            if psutil.pid_exists(pid):
-                psutil.Process(pid).kill()
+            kill_if_alive(pid)
 
 
 @pytest.mark.platforms("windows")
@@ -923,3 +925,34 @@ def test_only_correlated_terminal_receipt_can_acknowledge_success(transition, en
     response = run_completion(request)
     assert response["exit_code"] == (0 if correlated else 1)
     assert response["receipt"] == (receipt if correlated else None)
+
+
+@pytest.mark.parametrize("payload", [
+    b"{bad",                      # truncated object
+    b"",                          # empty file
+    b"\xff\xfe",                  # not UTF-8: a decode error, not a parse error
+    b"[]",                        # valid JSON, wrong shape
+    b"null",
+    b'"x"',
+    b"{}",                        # missing schema
+    b'{"source": "x"}',
+    b'{"schema": 2, "source": "x"}',
+    b'{"schema": 1}',             # missing source
+    b'{"schema": 1, "source": null}',
+    b'{"schema": 1, "source": 5}',
+])
+def test_unreadable_completion_request_is_one_controlled_refusal(tmp_path, monkeypatch, payload):
+    """A corrupt request must die as the same ValueError as an unsupported schema.
+
+    The old ``request["schema"]`` read leaked JSONDecodeError, UnicodeDecodeError,
+    TypeError and KeyError from a file this process is handed by another interpreter,
+    so the parent reported whatever class the decoder happened to raise.
+    """
+    request_path = tmp_path / "request.json"
+    request_path.write_bytes(payload)
+    monkeypatch.setattr(sys, "argv", [
+        str(update_completion.__file__), str(request_path), str(tmp_path / "result.json"),
+    ])
+    with pytest.raises(ValueError, match="unsupported source completion request") as error:
+        update_completion.main()
+    assert type(error.value) is ValueError

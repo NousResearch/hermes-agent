@@ -1,8 +1,8 @@
+import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
 import { type Translations, useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
-import type { CollapsedLiveSummary } from '@/store/session-dot-state'
+import type { CollapsedLiveSummary, SessionDotState } from '@/store/session-dot-state'
 
-import { PortalStatusGlyph } from './portal-live-mark'
 import { PortalTypeLabel, type TypeLabelSegment } from './portal-type-label'
 
 type RowCopy = Translations['sidebar']['row']
@@ -63,20 +63,36 @@ export interface PortalCollapsedRollupProps {
 export function PortalCollapsedRollup({ align = 'end', className, slotKey, summary }: PortalCollapsedRollupProps) {
   const { t } = useI18n()
 
-  if (!summary.dominant) {
-    return null
-  }
+  return summary.dominant ? (
+    <RollupLine
+      align={align}
+      className={className}
+      segments={buildCollapsedRollupSegments(summary, t.sidebar.row)}
+      slotKey={slotKey}
+      state={summary.dominant}
+    />
+  ) : null
+}
 
-  const segments = buildCollapsedRollupSegments(summary, t.sidebar.row)
-
+/** A state's mark and its words, on one line. */
+export function RollupLine({
+  align,
+  className,
+  segments,
+  slotKey,
+  state
+}: Pick<PortalCollapsedRollupProps, 'align' | 'className' | 'slotKey'> & {
+  segments: TypeLabelSegment[]
+  state: SessionDotState
+}) {
   return (
     <span
       aria-hidden="true"
       className={cn('portal-collapsed-rollup', className)}
       data-slot="collapsed-live-rollup"
-      data-state={summary.dominant}
+      data-state={state}
     >
-      <PortalStatusGlyph state={summary.dominant} />
+      <PortalStatusGlyph state={state} />
       <PortalTypeLabel align={align} segments={segments} slotKey={slotKey} />
     </span>
   )

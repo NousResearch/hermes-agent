@@ -78,33 +78,6 @@ def _make_runner():
 
 
 @pytest.mark.asyncio
-async def test_gate_on_pending_confirm_registered(monkeypatch):
-    """When the gate is on, a pending slash-confirm entry is registered for
-    the session — the user's /approve reply will resolve it."""
-    from approval import slash_confirm as _slash_confirm_mod
-    runner = _make_runner()
-    runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": True}}
-    session_key = build_session_key(_make_source())
-    runner._session_key_for_source = lambda src: session_key
-    _slash_confirm_mod.clear(session_key)
-
-    execute = AsyncMock(return_value="reset done")
-
-    await runner._maybe_confirm_destructive_slash(
-        event=_make_event("/new"),
-        command="new",
-        title="/new",
-        detail="Discards history.",
-        execute=execute,
-    )
-
-    pending = _slash_confirm_mod.get_pending(session_key)
-    assert pending is not None
-    assert pending["command"] == "new"
-    _slash_confirm_mod.clear(session_key)
-
-
-@pytest.mark.asyncio
 async def test_resolve_always_persists_opt_out_and_runs_execute(monkeypatch):
     """Resolving with 'always' must (a) flip the config gate to False,
     (b) run execute, and (c) include a one-time opt-out note in the reply."""

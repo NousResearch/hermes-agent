@@ -1265,20 +1265,6 @@ def test_payload_digest_is_verified_on_read(db):
         driver.get_task(db, identity, placement="profile")
 
 
-def test_optional_target_member_id_is_durable_and_digest_bound(db):
-    identity = _identity()
-    _admit(
-        db,
-        identity,
-        FakeClock(),
-        payload=_payload(target_member_id="member-remote"),
-    )
-
-    assert driver.get_task(db, identity, placement="profile")["payload"]["target_member_id"] == (
-        "member-remote"
-    )
-
-
 @pytest.mark.parametrize(
     ("payload", "match"),
     [

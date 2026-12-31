@@ -75,14 +75,19 @@ def worker_env(monkeypatch, tmp_path):
 
 
 def test_show_defaults_to_env_task_id(worker_env):
-    from tools import kanban_tools as kt
-    out = kt._handle_show({})
-    d = json.loads(out)
-    assert "task" in d
+    from tools.calls import handle_function_call
+
+    d = json.loads(handle_function_call("kanban_show", {}))
+    assert "error" not in d, d
     assert d["task"]["id"] == worker_env
     assert d["task"]["status"] == "running"
-    assert "worker_context" in d
-    assert "runs" in d
+    assert d["history"]["detail"] == "compact"
+    assert "worker_context" not in d
+    assert d["runs"][-1]["id"] == d["task"]["current_run_id"]
+
+    full = json.loads(handle_function_call("kanban_show", {"detail": "full"}))
+    assert full["history"]["detail"] == "full"
+    assert "worker-test" in full["worker_context"]
 
 
 def test_show_bare_call_outside_worker_returns_orientation_not_error(monkeypatch, worker_env):
@@ -793,14 +798,16 @@ def test_comment_rejects_caller_supplied_author(worker_env):
 
 
 def test_create_happy_path(worker_env):
-    from tools import kanban_tools as kt
-    out = kt._handle_create({
+    from tools.calls import handle_function_call
+    out = handle_function_call("kanban_create", {
         "title": "child task",
         "assignee": "peer",
         "parents": [worker_env],
+        "max_retries": 1,
+        "max_iterations": 4,
     })
     d = json.loads(out)
-    assert d["ok"] is True
+    assert d.get("ok") is True, d
     assert d["task_id"]
     assert d["status"] == "todo"  # parent isn't done yet
     assert d["gated"] is True and d["gated_by"] == worker_env
@@ -811,8 +818,35 @@ def test_create_happy_path(worker_env):
         child = kb.get_task(conn, d["task_id"])
         assert child.title == "child task"
         assert child.assignee == "peer"
+        assert (child.max_retries, child.max_iterations) == (1, 4)
     finally:
         conn.close()
+
+
+def test_only_orchestrator_can_edit_and_clear_task_budgets(monkeypatch, worker_env):
+    from tools.calls import handle_function_call
+    from tools.schemas import get_tool_definitions
+
+    args = {"task_id": worker_env, "max_retries": 2, "max_iterations": 6}
+    worker_tools = get_tool_definitions(enabled_toolsets=["kanban"], quiet_mode=True)
+    assert "kanban_set_limits" not in {t["function"]["name"] for t in worker_tools}
+    refused = json.loads(handle_function_call("kanban_set_limits", args))
+    assert "orchestrator-only" in refused["error"]
+
+    monkeypatch.delenv("HERMES_KANBAN_TASK")
+    orchestrator_tools = get_tool_definitions(enabled_toolsets=["kanban"], quiet_mode=True)
+    assert "kanban_set_limits" in {t["function"]["name"] for t in orchestrator_tools}
+    edited = json.loads(handle_function_call("kanban_set_limits", args))
+    assert edited == {"ok": True, "task_id": worker_env, "max_retries": 2, "max_iterations": 6}
+
+    cleared = json.loads(handle_function_call("kanban_set_limits", {
+        "task_id": worker_env, "max_retries": None,
+    }))
+    assert cleared == {"ok": True, "task_id": worker_env, "max_retries": None, "max_iterations": 6}
+    shown = json.loads(handle_function_call("kanban_show", {"task_id": worker_env}))
+    assert shown["task"]["max_retries"] is None
+    assert shown["task"]["max_iterations"] == 6
+    assert shown["runs"][-1]["max_iterations"] is None
 
 
 @pytest.mark.parametrize("explicit", [{"workspace_kind": "scratch"}, {"project": ""}])

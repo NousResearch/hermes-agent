@@ -2625,7 +2625,8 @@ def canvas_tool(args, *, session_id=None, **_):
 
 - It returns the JSON value the handler returned, or raises `PluginClientRequestError`:
   `reason == "unanswered"` when no window answered (none attached, every attached one declined or has
-  the desktop half off, the turn was stopped, or `timeout` passed; once every viewer declined it raises
+  the desktop half off, the window that took it moved to another agent, the turn was stopped, or
+  `timeout` passed; once every viewer declined it raises
   at once) and `reason == "failed"` when the handler threw (the message is its error). There is no
   fallback value. Under `plugins.isolation: host` the same class and `reason` reach your code.
 - It blocks the calling thread; call it from a tool handler or a worker thread, never from the gateway
@@ -3167,7 +3168,7 @@ optional_env:
     password: false
 ```
 
-**Full guide:** [Adding Platform Adapters](../adding-platform-adapters.md) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/irc/` for a stdlib-only working example.
+**Full guide:** [Adding Platform Adapters](../adding-platform-adapters.md) — complete `BasePlatformAdapter` contract, message routing, auth gating, setup wizard integration. Look at `plugins/platforms/ntfy/` for a small working example.
 
 ### Memory provider plugins — add a cross-session knowledge backend
 

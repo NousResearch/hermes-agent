@@ -63,6 +63,7 @@ from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
 from agent.checkpoints.staging import (
     _exclude_store_args,
+    _is_vanished_path_error,
     _normalize_path,
     _stage_all_args,
     _store_pathspecs,
@@ -167,9 +168,7 @@ DEFAULT_EXCLUDES = [
     # hundreds of MB of cache that are never project state.
     "chrome_cdp_profile/",
     "agent-browser-chrome-*/",
-    # Claude subscription DirectSDK request folders: temp dirs the provider creates and removes
-    # per request. A snapshot that runs while one is being removed fails its `git add -A`.
-    "claude-directsdk-*/",
+    "claude-directsdk-*/",  # model-provider scratch dirs, deleted mid-run
 ]
 
 # Git subprocess timeout (seconds).
@@ -1833,7 +1832,7 @@ class CheckpointManager:
         return cap > 0 and _size_exceeds(str(path), cap)
 
     def _stage_with_oversize_preflight(
-        self, store: Path, working_dir: str, index_file: Path,
+        self, store: Path, working_dir: str, index_file: Path, *, _retry: bool = True,
     ) -> tuple[bool, str, list[str]]:
         """Stage the worktree without opening files already over the size cap.
 
@@ -1853,19 +1852,27 @@ class CheckpointManager:
                 # store self-exclusion rides in the same file.
                 oversize_pathspec = self._write_oversize_pathspec(
                     oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
-                add_args.extend([
-                    f"--pathspec-from-file={oversize_pathspec}",
-                    "--pathspec-file-nul",
-                ])
+                add_args = ["add", "-A", f"--pathspec-from-file={oversize_pathspec}",
+                            "--pathspec-file-nul"]
         try:
-            ok, err = _add_with_vanished_retry(
-                add_args, store, working_dir, index_file, _GIT_TIMEOUT * 2,
-            )
-            return ok, err, tracked_oversize
+            # LC_ALL=C keeps the vanished-path wording matched below in English. The first
+            # attempt's vanished-path failure is retried below, so it logs at DEBUG only.
+            ok, _, err = _run_git(
+                add_args, store, working_dir, extra_env={"LC_ALL": "C"},
+                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                quiet_if=_is_vanished_path_error if _retry else None)
         finally:
+            # Removed per attempt so a retry never reuses a stale pathspec file.
             if oversize_pathspec is not None:
                 _unlink_quiet(oversize_pathspec)
+        # A path deleted under the scan is gone for good, so rescan and stage once more.
+        if not ok and _retry and _is_vanished_path_error(err):
+            logger.debug(
+                "Checkpoint git-add retried after a path vanished during staging: %s", err
+            )
+            return self._stage_with_oversize_preflight(
+                store, working_dir, index_file, _retry=False)
+        return ok, err, tracked_oversize
 
     def _oversize_paths_for_staging(
         self, store: Path, working_dir: str, index_file: Path,

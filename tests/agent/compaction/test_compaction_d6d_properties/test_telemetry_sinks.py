@@ -640,6 +640,7 @@ _C5_CODEX = {
     "committed": ("hermes", True, TurnResult(thread_id="t1", turn_id="c1"), ("committed", None, "provider")),
     "failed": ("hermes", True, TurnResult(thread_id="t1", error=f"boom {_C5_SECRET}"),
                ("failed", "codex_compaction_failed", "none")),
+    "detached": ("hermes", True, TurnResult(thread_id="t1"), ("aborted", "codex_session_changed", "none")),
     "raises": ("hermes", True, RuntimeError(f"boom {_C5_SECRET}"), ("aborted", "exception:RuntimeError", "none")),
     "checkpoint": ("hermes", True, TurnResult(thread_id="t1"),
                    ("aborted", "exception:CompressionCheckpointUnavailable", "none")),
@@ -657,6 +658,8 @@ def test_codex_route_logs_and_marks_one_provider_record_per_exit(llm, exit_, app
         agent.api_mode, agent.codex_app_server_auto_compaction = "codex_app_server", mode
         agent._codex_session = _C5CodexTransport(result)
         agent.compression_checkpoint_required = exit_ == "checkpoint"
+        if exit_ == "detached":
+            agent.status_callback = lambda *_: agent._close_codex_session()
         msgs = [{"role": "user", "content": _C5_SECRET}]
         try:
             assert agent._compress_context(msgs, "system", approx_tokens=approx, force=force)[0] is msgs

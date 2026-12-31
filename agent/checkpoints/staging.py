@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 _VANISHED_PATH_ERROR = re.compile(
     r"fatal: adding files failed|unable to index file|unable to stat", re.IGNORECASE
 )
+# The errno text of a path that vanished mid-scan: gone ("No such file") or replaced by a
+# file/dir of the other kind ("Not a directory"). Persistent failures (Permission denied,
+# File name too long, index.lock) carry neither.
+_VANISHED_PATH_SIGNS = ("No such file", "Not a directory")
 
 
 def _normalize_path(path_value: str) -> Path:
@@ -63,7 +67,7 @@ def _stage_all_args(base: Path, working_dir) -> list[str]:
 
 def _is_vanished_path_error(stderr: str) -> bool:
     """Whether a failed ``git add`` lost a path mid-scan rather than hitting a real error."""
-    return "No such file or directory" in stderr and bool(
+    return any(sign in stderr for sign in _VANISHED_PATH_SIGNS) and bool(
         _VANISHED_PATH_ERROR.search(stderr)
     )
 

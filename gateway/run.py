@@ -1937,6 +1937,7 @@ from gateway.session import (
 # DeliveryRouter's private-chat reply-anchor requirement. Compute the routed metadata ONCE so both the text
 # send (via DeliveryRouter) and the media send agree.
 from gateway.delivery import DeliveryRouter
+from gateway.telegram_identity import conversation_key
 from gateway.turn_lease import SessionTurnLeaseRegistry
 from gateway.session_state import SessionState, legacy_dict_property
 from gateway.authz_mixin import GatewayAuthorizationMixin
@@ -2084,8 +2085,8 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
 
 
 def _runtime_agent_kwargs(runtime: dict) -> dict:
-    """AIAgent constructor kwargs shared by every runtime-provider resolution.
-    ``request_overrides`` passes through as resolved so the provider's request body reaches each turn."""
+    """AIAgent constructor kwargs shared by every runtime-provider resolution (``request_overrides`` as resolved)."""
+    from hermes_cli.runtime_provider_custom import runtime_credential_source
     return {
         "api_key": runtime.get("api_key"),
         "base_url": runtime.get("base_url"),
@@ -2094,7 +2095,7 @@ def _runtime_agent_kwargs(runtime: dict) -> dict:
         "api_mode": runtime.get("api_mode"),
         "command": runtime.get("command"),
         "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
+        "credential_pool": runtime.get("credential_pool"), "credential_source": runtime_credential_source(runtime),
         "request_overrides": runtime.get("request_overrides")}
 
 
@@ -2278,31 +2279,6 @@ def _build_media_placeholder(event) -> str:
         location = url if to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) else "unavailable in this sandbox"
         parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
-
-
-def _build_document_context_note(
-    display_name: str, agent_path: str | None, mtype: str, *, content_inlined: bool = True) -> str:
-    """Context note prepended to a user turn when they attach a document.
-    ``content_inlined=False`` = cached without content, so tell the agent to read it. Binary docs must
-    say *extract* the text; "ask the user" made it punt."""
-    if agent_path is None:
-        inline = " Its content has been included below." if content_inlined else ""
-        return f"[The user sent a document: '{display_name}'. File unavailable in this sandbox.{inline}]"
-    if mtype.startswith("text/") and content_inlined:
-        return (
-            f"[The user sent a text document: '{display_name}'. Its content has been included below. "
-            f"The file is also saved at: {agent_path}]")
-    if mtype.startswith("text/"):
-        return (
-            f"[The user sent a text document: '{display_name}'. It is saved at: {agent_path}. "
-            f"Its content is not inlined here. Read the cached file yourself before answering "
-            f"when the user's request involves its contents.]")
-    return (
-        f"[The user sent a document: '{display_name}'. It is saved at: {agent_path}. "
-        f"Its text is not inlined here (it's a binary format such as PDF or DOCX). "
-        f"To read it, extract the document's text yourself — for example with the "
-        f"terminal tool or the pdf skill's OCR support — before answering, instead "
-        f"of asking the user to paste the contents.]")
 
 
 def _format_duration(seconds: float) -> str:
@@ -3289,9 +3265,8 @@ class GatewayRunner(
                 except Exception:
                     _profile = None
         from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
-        return build_session_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
-            group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False), profile=_profile)
+        return conversation_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db), (), lambda src: build_session_key(
+            src, getattr(config, "group_sessions_per_user", True), getattr(config, "thread_sessions_per_user", False), _profile))
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})

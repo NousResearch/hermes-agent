@@ -18,6 +18,7 @@ _ALIASES = {"nb": "no-Bokmål", "nn": "no-Nynorsk", "no": "no-Bokmål", "ku": "k
             "uz": "uz-Latn", "fil": "tl", "iw": "he", "in": "id"}
 _TRADITIONAL = ("hant", "tw", "hk", "mo")
 _EXACT = {code.replace("_", "-").casefold(): code for code in PACK_OF}
+_MAX_CODE_PARTS = 1 + max(code.count("-") for code in _EXACT)
 
 
 def language_code(value: object) -> Optional[str]:
@@ -26,10 +27,12 @@ def language_code(value: object) -> Optional[str]:
         return None
     raw = value.strip()
     parts = raw.split(".")[0].replace("_", "-").casefold().split("-")
+    # Prefer the longest named script or dialect before inferring one from the region (zh-Hans-HK) or base (uz-Cyrl-UZ).
+    for size in range(min(len(parts), _MAX_CODE_PARTS), 1, -1):
+        if exact := _EXACT.get("-".join(parts[:size])):
+            return exact
     if parts[0] == "zh" or raw in ("繁體中文", "简体中文", "繁体中文", "簡體中文"):
         return "zh-Hant" if raw.startswith("繁") or any(p in _TRADITIONAL for p in parts) else "zh-Hans"
-    if exact := _EXACT.get("-".join(parts)):  # a script or dialect the user named: uz-Cyrl, no-Nynorsk
-        return exact
     base = _ALIASES.get(parts[0], parts[0])
     if base == "sr" and "latn" in parts:
         return "sr_latn"
@@ -77,8 +80,19 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def language_codes(hint: object) -> list[str]:
+    """The languages a setting names, as written: ``"en, ko"`` is two, for someone who speaks both."""
+    return list(dict.fromkeys(code for part in _text(hint).split(",") if (code := part.strip())))
+
+
+def single_language(hint: object) -> Optional[str]:
+    """The one language to force, for an engine that takes one. None, so it detects, when none or several are named."""
+    codes = language_codes(hint)
+    return codes[0] if len(codes) == 1 else None
+
+
 def pinned_language(stt_config: dict[str, Any], env_language: str = "") -> Optional[str]:
-    """The language the user set, as written, or None when TinyASR should detect it.
+    """The language the user set, as written (several with commas), or None when TinyASR should detect any.
 
     ``stt.language: en`` is the shipped default (and seeded into config.yaml by the installers), there
     because Whisper guesses short clips badly; it says nothing about what the user speaks."""
@@ -98,5 +112,4 @@ def needs_whisper(config: dict[str, Any]) -> bool:
     model = _text(local.get("model") if isinstance(local, dict) else None)
     version = config.get("_config_version")
     chosen = {"", "tinyasr"} | ({"base"} if not isinstance(version, int) or version < TINYASR_SINCE_CONFIG else set())
-    pinned = pinned_language(stt)
-    return model not in chosen or (pinned is not None and language_code(pinned) is None)
+    return model not in chosen or not all(map(language_code, language_codes(pinned_language(stt))))

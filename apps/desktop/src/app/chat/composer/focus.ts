@@ -860,9 +860,7 @@ const visibleModelMenuSurfaces = (): HTMLElement[] =>
     ? []
     : queryAllVisible<HTMLElement>('[data-composer-target]').filter(el => !el.closest('[data-route-covered]'))
 
-/** The chat surface inside the zone the pointer is over, if any. Mirrors the
- *  tab verbs' hover-first targeting (`tabTargetGroupId`, #74447): the model
- *  hotkey lands in the pane you're pointing at without clicking into it first.
+/** The chat surface inside the zone the pointer is over, if any.
  *  Hidden keep-alive tabs and route-covered surfaces are skipped. */
 const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): ComposerTarget | null => {
   const zone = $hoveredTreeGroup.get()
@@ -877,8 +875,8 @@ const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): Composer
 }
 
 /** Toggle ONE composer's model menu — the `composer.modelPicker` hotkey.
- *  Targets the pane under the pointer first (the tab-verb convention), then
- *  the active visible composer. Returns false when no visible chat surface is
+ *  Targets the chat in use, never another one the pointer rests on; only when
+ *  that chat is off screen does the pointer pick one. Returns false when no visible chat surface is
  *  on screen (settings, library, profiles…), so the caller can fall back to the
  *  full model-picker dialog instead of dispatching into a hidden pill. The
  *  hotkey passes `now`: the next key is already meant for the menu's search. */
@@ -889,7 +887,6 @@ export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
     return false
   }
 
-  const hovered = composerTargetInHoveredZone(surfaces)
   const active = resolveActive('modelMenu')
   const activeVisible = surfaces.some(el => el.dataset.composerTarget === active)
   const fallback = (surfaces[0]?.dataset.composerTarget as ComposerTarget | undefined) ?? active
@@ -897,7 +894,7 @@ export const requestModelMenuToggle = ({ now = false } = {}): boolean => {
   const send = now ? dispatchNow : dispatch
 
   send<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
-    target: hovered ?? (activeVisible ? active : fallback)
+    target: activeVisible ? active : (composerTargetInHoveredZone(surfaces) ?? fallback)
   })
 
   return true

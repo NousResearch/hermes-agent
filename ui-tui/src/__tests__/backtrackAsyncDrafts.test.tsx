@@ -47,7 +47,7 @@ beforeEach(() => {
   resetUiState()
   resetOverlayState()
   $pendingRewind.set(null)
-  patchUiState({ busy: false, sid: 'A' })
+  patchUiState({ busy: false, pasteCollapseLines: 5, sid: 'A' })
 })
 
 afterEach(() => {

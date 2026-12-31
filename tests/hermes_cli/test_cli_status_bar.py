@@ -45,13 +45,19 @@ def _attach_agent(
         session_total_tokens=total_tokens,
         session_api_calls=api_calls,
         get_rate_limit_state=lambda: None,
-        context_compressor=SimpleNamespace(
-            last_prompt_tokens=context_tokens,
-            context_length=context_length,
-            compression_count=compressions,
-        ),
+        context_compressor=_compressor(context_tokens, context_length, compressions),
     )
     return cli_obj
+
+
+def _compressor(context_tokens: int, context_length: int, compressions: int = 0):
+    """A real built-in engine holding one provider reading (the status bar reads it via context_snapshot)."""
+    from agent.compaction.context_compressor import ContextCompressor
+
+    compressor = ContextCompressor(model="gpt-4o", config_context_length=context_length, quiet_mode=True)
+    compressor.update_from_response({"prompt_tokens": context_tokens, "completion_tokens": 0})
+    compressor.compression_count = compressions
+    return compressor
 
 
 class TestCLIStatusBar:
@@ -143,6 +149,52 @@ class TestCLIStatusBar:
         text = cli_obj._build_status_bar_text(width=120)
 
         assert "🗜️ 3" in text
+
+    def test_bar_drops_the_pre_compaction_reading_until_the_next_one(self):
+        """Right after a compaction the last provider reading priced the old prompt: the bar shows no
+        occupancy (not the stale 75%) until the next real reading, then that one."""
+        cli_obj = _attach_agent(
+            _make_cli(), prompt_tokens=10_000, completion_tokens=2_000, total_tokens=12_000,
+            api_calls=5, context_tokens=150_000, context_length=200_000, compressions=1,
+        )
+        assert cli_obj._get_status_bar_snapshot()["context_percent"] == 75
+
+        compressor = cli_obj.agent.context_compressor
+        compressor.note_native_compaction_checkpoint()
+        snap = cli_obj._get_status_bar_snapshot()
+        assert (snap["context_tokens"], snap["context_percent"], snap["context_length"]) == (0, 0, 200_000)
+        assert snap["context_estimated"] is False and "150K" not in cli_obj._build_status_bar_text(width=120)
+
+        compressor.update_from_response({"prompt_tokens": 30_000, "completion_tokens": 0})
+        snap = cli_obj._get_status_bar_snapshot()
+        assert (snap["context_tokens"], snap["context_percent"]) == (30_000, 15)
+
+    def test_usage_drops_the_pre_compaction_reading(self, capsys):
+        """/usage formats the same snapshot: right after a compaction it shows no stale occupancy."""
+        cli_obj = _attach_agent(
+            _make_cli(), prompt_tokens=10_000, completion_tokens=2_000, total_tokens=12_000,
+            api_calls=5, context_tokens=150_000, context_length=200_000, compressions=1,
+        )
+        cli_obj._account_usage_view = lambda: ([], [], False, None)
+        cli_obj.verbose = False
+        cli_obj._show_usage()
+        assert "150,000 / 200,000 (75%)" in capsys.readouterr().out
+
+        cli_obj.agent.context_compressor.note_native_compaction_checkpoint()
+        cli_obj._show_usage()
+        out = capsys.readouterr().out
+        assert "0 / 200,000 (0%)" in out and "150,000" not in out
+
+    def test_bar_reads_a_fake_engine_as_no_meter(self):
+        """Only a real engine (or a snapshot source) feeds the meter; a duck-typed double reads as none."""
+        cli_obj = _attach_agent(
+            _make_cli(), prompt_tokens=1, completion_tokens=1, total_tokens=2,
+            api_calls=1, context_tokens=12_000, context_length=200_000,
+        )
+        cli_obj.agent.context_compressor = SimpleNamespace(
+            last_prompt_tokens=12_000, context_length=200_000, compression_count=4)
+        snap = cli_obj._get_status_bar_snapshot()
+        assert snap["context_length"] is None and snap["context_percent"] is None and snap["compressions"] == 0
 
 
 

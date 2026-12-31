@@ -136,7 +136,9 @@ def _build_mcp_http_client(
     server_name: str = "",
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
-    proxy mounts, redirect-header boundary, and optional rejection recorder."""
+    proxy mounts, redirect-header boundary, and optional rejection recorder. It never follows a
+    redirect on its own: the SDK transports follow the same-origin ones themselves, and any other
+    target is a server-chosen address (loopback, cloud metadata) that must not get this server's headers."""
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
     inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
@@ -147,7 +149,7 @@ def _build_mcp_http_client(
         configured_header_names=configured_header_names or set(),
     )
     kwargs: dict = {
-        "follow_redirects": True,
+        "follow_redirects": False,
         "timeout": timeout,
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
@@ -212,6 +214,8 @@ def _stdio_launch(config: dict) -> tuple:
     cwd = config.get("cwd")
     if cwd is None:
         cwd = _runtime_cwd.resolve_context_cwd() or None
+    elif isinstance(cwd, str):
+        cwd = os.path.expanduser(cwd)  # like `command:`; the spawn never runs a shell to expand `~`
     return command, env, cwd
 
 

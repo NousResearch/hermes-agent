@@ -1,10 +1,12 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { dismissRoutineFailure } from '@/app/routines/routine-dismissal'
 import type { CronJob } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests } from '@/store/clarify'
-import { beginCronJobsRequest, commitCronJobsRequest, setCronJobs } from '@/store/cron'
+import { $cronJobs, beginCronJobsRequest, commitCronJobsRequest, setCronJobs } from '@/store/cron'
+import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { $liveWorkRoster, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { clearAllPrompts, clearApprovalRequest, setApprovalRequest } from '@/store/prompts'
 import {
@@ -136,6 +138,11 @@ it('includes schedule runs, scoped schedule failures and offscreen background wo
   )
   expect(result.current.get('gateway-b')).toEqual({ kind: 'failed', since: Date.parse('2026-11-10T09:00:00Z') })
   expect(result.current.get('gateway-a')?.kind).toBe('running')
+
+  // Dismissing it on the Routines page quiets the agent's mark too: only its live chat is left.
+  act(() => dismissRoutineFailure($cronJobs.get()[0]))
+  expect(result.current.get('gateway-b')?.kind).toBe('running')
+  act(() => $dismissedRoutineRuns.set({}))
   act(() =>
     commitCronJobsRequest(beginCronJobsRequest('gateway-b\u0000research'), [
       {

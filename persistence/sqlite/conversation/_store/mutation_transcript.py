@@ -2,6 +2,7 @@
 
 
 from session_rules.turns import STEER_DISPLAY_KIND
+from persistence.sqlite.conversation._store.compaction_display import rewind_repaired_replies
 from persistence.sqlite.conversation._store.sql_common import _placeholders
 from persistence.sqlite.conversation._store.messages import _active_transcript_counts, _check_transcript_write_guards, _insert_message_rows, _split_rewind_target
 from persistence.sqlite.conversation._store.messages_sql import _ACTIVE_IDS_SQL, _SET_COUNTERS_SQL
@@ -40,6 +41,7 @@ def rewind_in_transaction(holder, conn, session_id, target_message_id, *,
             "AND display_kind = ? AND display_order > id AND display_order IN ("
             "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND display_kind = ? AND id >= ?)",
             (session_id, STEER_DISPLAY_KIND, session_id, STEER_DISPLAY_KIND, target_message_id))
+        rewind_repaired_replies(conn, session_id, target_message_id)
         conn.execute(f"UPDATE messages SET active = 0 WHERE id IN ({_placeholders(ids)})", ids)
         # The same trigger can also reset an unrelated surviving link on this clock tick.
         for row_id in ids:

@@ -18,9 +18,9 @@ Two failure amplifiers when the auxiliary compression route times out:
 
 from types import SimpleNamespace
 
-from agent import context_compressor
+from agent.compaction import context_compressor
 from agent.auxiliary_client import _call_fallback_candidate_sync
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from tests.fakes.fake_llm_provider import MODEL_ID, Error
 
 

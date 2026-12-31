@@ -649,6 +649,10 @@ than 60 reference files), and `oversized-body` (a `SKILL.md` body past ~24k char
 loads the whole file and it stays in context for the rest of the session). They warn; they never
 block a write.
 
+Saving or patching a `.py` file under `scripts/` also checks that Python can compile it. If it cannot,
+the result carries a `syntax_error` naming the file and line, so the agent can repair the helper
+straight away. The file is still saved, and the script is never run.
+
 ### Actions
 
 | Action | Use for | Key params |

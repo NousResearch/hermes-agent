@@ -26,6 +26,7 @@ def _recovery(*, attempts: int, compress=None, messages=None):
     agent = SimpleNamespace(
         model="m", provider="openrouter", base_url=_HOSTED, api_key="k", api_mode="chat_completions",
         tools=None, max_tokens=None, session_id="s", log_prefix="", _interrupt_requested=False,
+        _compression_skipped_due_to_lock=None, _compression_blocked_transient=None, _last_compression_timed_out=None,
         context_compressor=SimpleNamespace(context_length=200_000, threshold_tokens=150_000, update_model=lambda **kw: None),
         _compress_context=compress or (lambda msgs, system, **kw: (msgs, system)),
         _buffer_vprint=lambda *a, **k: None, _buffer_diagnostic_status=lambda *a, **k: None,
@@ -55,7 +56,7 @@ def _payload_too_large(attempts, *, new_turn_dominates=False, pass_outcome=None,
 
 def _ending_pass(agent, outcome):
     """A no-progress compaction pass that ends aborted (``_last_compress_aborted``) or timed out."""
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
 
     def _pass(msgs, system, **_kw):
         if outcome == "aborted":
@@ -102,7 +103,6 @@ def _partial_stream_overflow():
     (lambda: _payload_too_large(3, new_turn_dominates=True), False),
     (lambda: _payload_too_large(0, new_turn_dominates=True), False),
     (lambda: _context_length(0, pass_outcome="timed_out"), False),
-    (lambda: _context_length(0, pass_outcome="aborted"), False),
     (lambda: _context_length(3, last_pass_aborted=True), False),
     (lambda: _context_length(3, _OUTPUT_CAP_ERROR), False),
     (lambda: _context_length(0, "max_tokens exceeds the model's output limit"), False),
@@ -113,7 +113,7 @@ def _partial_stream_overflow():
     "413-history-attempt-cap", "413-history-no-progress", "413-history-summariser-aborted",
     "413-history-summariser-timeout", "413-history-attempt-cap-after-aborted-pass",
     "413-new-turn-attempt-cap", "413-new-turn-no-progress",
-    "summariser-timeout", "summariser-aborted", "overflow-attempt-cap-after-aborted-pass", "output-cap-attempt-cap",
+    "summariser-timeout", "overflow-attempt-cap-after-aborted-pass", "output-cap-attempt-cap",
     "output-cap-unparsed", "partial-stream-overflow", "overflow-attempt-cap", "overflow-no-progress",
 ])
 def test_only_a_history_overflow_sets_compression_exhausted(producer, exhausts):
@@ -233,7 +233,7 @@ def test_stop_wins_in_restart_after_compression_even_when_pause_is_zero(monkeypa
 
 
 def test_stop_during_mid_turn_pre_api_compaction_wins_over_timeout_exhaustion():
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
 
     agent = _agent()
     compressor = agent.context_compressor

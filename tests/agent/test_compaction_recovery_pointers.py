@@ -11,7 +11,7 @@ class TestRecoveryFooterRoleScope:
     """
 
     def test_recovery_footer_searches_all_roles_with_full_detail(self):
-        from agent.context_compressor import _build_recovery_footer
+        from agent.compaction.context_compressor import _build_recovery_footer
 
         footer = _build_recovery_footer("sess-123", region_len=10)
         assert (
@@ -20,7 +20,7 @@ class TestRecoveryFooterRoleScope:
         ) in footer
 
     def test_recovery_footer_empty_without_session(self):
-        from agent.context_compressor import _build_recovery_footer
+        from agent.compaction.context_compressor import _build_recovery_footer
 
         assert _build_recovery_footer("", region_len=10) == ""
 

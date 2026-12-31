@@ -297,6 +297,7 @@ _CATEGORY_MERGE: dict[str, str] = {
     # agent tab rather than spawning a one-field orphan category.
     "runtime": "agent",
     "session": "general",
+    "session_search": "general",
     "nous": "agent",
     "connections": "agent",
     "auth": "security",

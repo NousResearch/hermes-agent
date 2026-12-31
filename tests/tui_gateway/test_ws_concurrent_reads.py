@@ -321,12 +321,12 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
 
 # The test's own copy, on purpose: a method that starts leaving the ordered chain must be argued here too.
 LEAVES_THE_CHAIN = {"prompt.submit", "shell.exec", "session.resume", "file.attach",
-                    "image.attach_bytes", "media.attach_bytes"}
+                    "image.attach_bytes", "media.attach_bytes", "rollback.file_restore"}
 READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "subagent.list", "process.list",
          "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list", "model.options",
          "setup.status", "inbox.list"}
 OWN_LANE = {"session.interrupt", "session.redirect", "session.steer", "prompt.cancel", "prompt.replace_queued",
-            "prompt.steer_queued", "client.capabilities", "client.activity", "clarify.lock", "gateway.ping"}
+            "prompt.steer_queued", "prompt.send_queued_next", "client.capabilities", "client.activity", "clarify.lock", "gateway.ping"}
 
 
 @pytest.fixture

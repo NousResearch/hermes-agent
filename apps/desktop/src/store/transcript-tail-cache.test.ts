@@ -94,6 +94,40 @@ describe('transcript tail cache', () => {
     expect(loadTranscriptTail('sess-54')).not.toBeNull()
   })
 
+  const prefix = 'hermes.transcript-tail.v2:'
+  const indexKey = 'hermes.transcript-tail.v2-index'
+  const totalLimit = 1536 * 1024
+  const footprint = () =>
+    Object.keys(window.localStorage)
+      .filter(key => key.startsWith(prefix) || key === indexKey)
+      .reduce((total, key) => total + key.length + (window.localStorage.getItem(key)?.length ?? 0), 0)
+
+  it('evicts old tails by total stored size before reaching the entry count cap', () => {
+    const unrelated = 'hermes.desktop.preparedSubmissions.v2:example'
+    window.localStorage.setItem(unrelated, 'keep')
+    for (let i = 0; i < 8; i += 1) {
+      saveTranscriptTail(`budget-${i}`, [msg(`tail-${i}`, 250_000)], 'work')
+    }
+    expect(footprint()).toBeLessThanOrEqual(totalLimit)
+    expect(loadTranscriptTail('budget-0', 'work')).toBeNull()
+    expect(loadTranscriptTail('budget-1', 'work')).toBeNull()
+    expect(loadTranscriptTail('budget-2', 'work')?.[0].id).toBe('tail-2')
+    expect(loadTranscriptTail('budget-7', 'work')?.[0].id).toBe('tail-7')
+    expect(loadTranscriptTail('budget-7', 'other')).toBeNull()
+    expect(window.localStorage.getItem(unrelated)).toBe('keep')
+  })
+
+  it('charges tails left behind by a failed index write', () => {
+    for (let i = 0; i < 6; i += 1) {
+      saveTranscriptTail(`indexed-${i}`, [msg(`tail-${i}`, 250_000)])
+    }
+    window.localStorage.setItem(prefix + 'orphan', JSON.stringify({ messages: [msg('orphan', 250_000)], savedAt: 1 }))
+    saveTranscriptTail('indexed-2', [msg('newest', 250_000)])
+    expect(footprint()).toBeLessThanOrEqual(totalLimit)
+    expect(loadTranscriptTail('orphan')).toBeNull()
+    expect(loadTranscriptTail('indexed-0')?.[0].id).toBe('tail-0')
+  })
+
   it('repairs a poisoned persisted tail carrying a duplicate toolCallId (#87857)', () => {
     // A tail written by an older build can hold one message with two tool-call
     // parts sharing an id. This path paints DIRECTLY into the view and the same

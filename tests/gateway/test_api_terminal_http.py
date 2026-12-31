@@ -1,4 +1,5 @@
 """Transport projections never report a non-successful result as completion."""
+import itertools
 import json
 from unittest.mock import AsyncMock
 
@@ -8,6 +9,11 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
+from gateway.platforms.api_server_openai_routes import _response_status
+from gateway.platforms.event import ProcessingOutcome
+from gateway.run_turn_runner import _persisted_turn
+from gateway.session_producer_lifecycle import _executed_outcome
+from gateway.session_results import prepare_result, settled_outcome
 
 
 @pytest.mark.asyncio
@@ -39,10 +45,15 @@ async def test_responses_terminal_result_is_not_success(flag, status, stream):
 @pytest.mark.parametrize('result,finish,code', [
     ({'turn_exit_reason': 'max_iterations_reached(2/2)'}, 'length', 'iteration_budget_exhausted'),
     ({'interrupted': True}, 'cancelled', 'agent_error'),
+    *(({'turn_exit_reason': reason, 'failed': False, 'interrupted': False, 'failure_reason': 'loop_error'},
+       'error', 'agent_error')
+      for reason in ('redirect_restart_limit_exceeded', 'rebuilt_restart_limit_exceeded')),
+    ({'completed': True}, 'stop', None),
 ])
-async def test_chat_budget_exhausted_turn_is_length_not_cancelled(stream, result, finish, code):
-    """A turn that ran out of iterations delivers its wrap-up as ``length`` with a distinct code; a
-    broker reading "cancelled" (reserved for user interrupts) would discard a usable answer."""
+async def test_chat_finish_reason_is_cancelled_only_when_interrupted(stream, result, finish, code):
+    """A broker reading "cancelled" discards the answer, so it is reserved for user interrupts: a turn
+    that ran out of iterations delivers its wrap-up as ``length`` with a distinct code, and one the
+    loop gave up on is an ``error``."""
     adapter = APIServerAdapter(PlatformConfig(enabled=True))
     adapter._run_agent = AsyncMock(return_value=(
         {'final_response': 'wrap-up', 'completed': False, 'messages': [], **result}, {}))
@@ -63,10 +74,11 @@ async def test_chat_budget_exhausted_turn_is_length_not_cancelled(stream, result
                 content = final['choices'][0]['message']['content']
             assert content == 'wrap-up'
             assert final['choices'][0]['finish_reason'] == finish
-            assert final['hermes']['error_code'] == code
+            assert final.get('hermes', {}).get('error_code') == code
     finally:
         adapter._response_store.close()
         adapter._run_idempotency_store.close()
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('flag,status', [('failed', 'failed'), ('interrupted', 'cancelled')])
@@ -92,3 +104,36 @@ async def test_session_chat_terminal_result_is_not_success(flag, status):
     finally:
         adapter._response_store.close()
         adapter._run_idempotency_store.close()
+
+
+_ABSENT = object()
+_FLAGS = (_ABSENT, None, False, True)
+
+
+def test_every_projection_agrees_with_the_settled_outcome(monkeypatch):
+    """The processing hook, the persisted-turn receipt and the Responses status each show the outcome
+    settlement commits, for every combination of the flags a producer can set or leave out."""
+    monkeypatch.setattr('agent.persisted_turn_receipt.persisted_turn_receipt',
+                        lambda messages, index, history, final, status, **_: {'status': status})
+    hooks = {'interrupted': ProcessingOutcome.CANCELLED, 'failed': ProcessingOutcome.FAILURE,
+             'completed': ProcessingOutcome.SUCCESS}
+    receipts = {'interrupted': 'interrupted', 'failed': 'error', 'completed': 'complete'}
+    row = {'payload': {'text': 'hello'}}
+    cases = 0
+    for flags in itertools.product(_FLAGS, _FLAGS, (_ABSENT, False, True), _FLAGS, (_ABSENT, None, '', 'boom')):
+        result = {key: value for key, value in zip(
+            ('completed', 'failed', 'partial', 'interrupted', 'error'), flags, strict=True) if value is not _ABSENT}
+        # Settlement stamps its verdict on the result it is given, so it gets its own copy.
+        settled, _ = prepare_result(row, '', 'completed', {'result': {**result, 'messages': []}, 'usage': {}})
+        expected = ('interrupted' if result.get('interrupted') is True
+                    else 'failed' if result.get('failed') is True or result.get('error') == 'boom' else 'completed')
+        assert settled == settled_outcome(result) == expected, result
+        # A caller that already knows the turn failed keeps that verdict unless the flags say otherwise.
+        assert settled_outcome(result, default='failed') == ('failed' if settled == 'completed' else settled), result
+        assert _executed_outcome({'result': result}) is hooks[settled], result
+        assert _persisted_turn(None, [], result, None) == {'status': receipts[settled]}, result
+        unfinished = 'incomplete' if result.get('completed') is False else 'completed'
+        assert _response_status(result) == {
+            'interrupted': 'cancelled', 'failed': 'failed', 'completed': unfinished}[settled], result
+        cases += 1
+    assert cases == 768

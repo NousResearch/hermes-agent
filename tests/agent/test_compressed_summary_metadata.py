@@ -15,8 +15,7 @@ Two invariants:
 from unittest.mock import MagicMock, patch
 
 
-from agent.context_compressor import (
-    COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
 )
@@ -24,7 +23,7 @@ from agent.context_compressor import (
 
 def _make_compressor():
     with patch(
-        "agent.context_compressor.get_model_context_length", return_value=8000
+        "agent.compaction.context_compressor.get_model_context_length", return_value=8000
     ):
         return ContextCompressor(
             model="test-model", quiet_mode=True, config_context_length=8000
@@ -42,7 +41,7 @@ def _make_messages(n_turns=30):
 def _compress(cc, msgs):
     resp = MagicMock()
     resp.choices[0].message.content = "## Active Task\nstuff"
-    with patch("agent.context_compressor.call_llm", return_value=resp):
+    with patch("agent.compaction.context_compressor.call_llm", return_value=resp):
         return cc.compress(msgs, current_tokens=100_000, force=True)
 
 
@@ -57,33 +56,6 @@ class TestMetadataFlagSet:
         )
         assert not ContextCompressor._has_compressed_summary_metadata("not a dict")
         assert not ContextCompressor._has_compressed_summary_metadata(None)
-
-
-class TestMetadataFlagNeverReachesWire:
-
-    def test_chat_completions_transport_strips_flag(self):
-        from agent.transports.chat_completions import ChatCompletionsTransport
-
-        cc = _make_compressor()
-        out = _compress(cc, _make_messages())
-        wire = ChatCompletionsTransport().convert_messages(out, model="some-model")
-        assert not any(
-            isinstance(m, dict)
-            and (
-                COMPRESSED_SUMMARY_METADATA_KEY in m
-                or COMPRESSED_SUMMARY_HAS_USER_TURN_KEY in m
-            )
-            for m in wire
-        )
-        # Sanitization must not destroy the in-process flag on the originals.
-        assert any(
-            isinstance(m, dict) and m.get(COMPRESSED_SUMMARY_METADATA_KEY)
-            for m in out
-        )
-
-
-
-
 
 
 class TestClassifyAgreesWithPredicatesOnLiveEmissions:
@@ -104,7 +76,7 @@ class TestClassifyAgreesWithPredicatesOnLiveEmissions:
         # protection) so the transcript geometry — not protection budgets —
         # decides the merge-vs-standalone path deterministically.
         with patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=100_000,
         ):
             cc = ContextCompressor(

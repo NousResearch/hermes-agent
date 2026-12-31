@@ -129,6 +129,9 @@ def build_screen_parser(computer_use_sub, add_json_flag) -> None:
     def _cmd(args):
         handler = SCREEN_ACTIONS.get(str(getattr(args, "computer_use_screen_action", None) or ""))
         if handler is not None:
+            # A plugin may serve this profile's screen, and nothing else in this process loads plugins.
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()
             return handler(args)
         screen.print_help()
     screen.set_defaults(screen_func=_cmd)

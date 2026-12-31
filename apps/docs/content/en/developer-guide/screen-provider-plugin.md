@@ -103,6 +103,25 @@ There is no provider fallback for a profile it serves or owns. If `screen_id`, `
 unavailable status); core never shows or drives its own or another screen instead. A provider that
 raises from `serves()` without owning the profile is different: the registry logs and skips it.
 
+### One plugin for the driver and the screen
+
+A plugin can supply both the [`computer_use` driver](./plugins/index.md#computer-use-backend-plugins) and the
+screen. Declare `kind: standalone` in `plugin.yaml`: without it, a plugin that mentions the computer-use
+provider API is treated as driver-only, and `ctx.register_screen_provider` never runs. Then select the driver
+with `computer_use.backend` and list the plugin in `plugins.enabled`. Core loads it once for each role, and each
+load offers only its own registrar, so check before calling:
+
+```python
+def register(ctx):
+    if hasattr(ctx, "register_computer_use_provider"):
+        ctx.register_computer_use_provider(MyDriver())
+    if hasattr(ctx, "register_screen_provider"):
+        ctx.register_screen_provider(MyScreen())
+```
+
+The two loads are separate module objects. Keep state that both halves need outside the module's globals, for
+example in a socket or file under the profile's home.
+
 ### Profiles with a sandboxed terminal
 
 A provider supplies what people see and control, not the display that tools run on. When the profile's
@@ -175,6 +194,13 @@ against it are not fenced, and `browser_cdp` dials nothing except that override.
 puts a *viewer* on a browser the agent also drives over CDP gives you Take Over over the screen, not
 over those commands. If you need the agent to stop there too, keep the browser on the profile's own
 display (core-launched, so fenced) instead of attaching it by override.
+
+If something outside Hermes also drives the screen, have it ask who is in control before it acts. Run
+`hermes computer-use screen status --json` for that profile and read `lease.holder`, which is `"human"` or
+`"agent"`. It covers private and shared screens, and an unreadable record reads as `"human"`. The exit code says
+whether the screen is running, not who holds it. Do not read `lease.json` yourself: which file decides depends
+on the screen. This is a check, not a fence, so a takeover that starts right after it does not interrupt an
+action already under way.
 
 Two more limits apply to a provider that serves a desktop core did not start:
 

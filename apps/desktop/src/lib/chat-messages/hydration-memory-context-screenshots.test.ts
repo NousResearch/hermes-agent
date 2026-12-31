@@ -56,3 +56,38 @@ describe('toChatMessages with a screenshot followed by a memory-context block', 
     expect(message.attachmentRefs).toEqual(['@image:/tmp/shot.png'])
   })
 })
+
+describe('toChatMessages with a literal memory-context block in the caption', () => {
+  it('keeps a caption block at line start visible alongside the screenshot', () => {
+    const caption = ['<memory-context>', 'quoted from the docs', '</memory-context>', 'What does this mean?'].join('\n')
+    const { message, text } = historyText(
+      [caption, '', '[Image attached at: /tmp/shot.png]', '[screenshot]', MEMORY_CONTEXT].join('\n')
+    )
+
+    expect(text).toBe(caption)
+    expect(message.attachmentRefs).toEqual(['@image:/tmp/shot.png'])
+  })
+
+  it('keeps an indented caption block visible alongside the screenshot', () => {
+    const caption = ['  <memory-context>', '  quoted from the docs', '  </memory-context>', 'Explain it.'].join('\n')
+    const { message, text } = historyText(
+      [caption, '', '[Image attached at: /tmp/shot.png]', '[screenshot]', MEMORY_CONTEXT].join('\n')
+    )
+
+    expect(text).toContain('<memory-context>')
+    expect(text).toContain('quoted from the docs')
+    expect(text).toContain('Explain it.')
+    expect(text).not.toContain('Runtime note')
+    expect(message.attachmentRefs).toEqual(['@image:/tmp/shot.png'])
+  })
+
+  it('keeps a caption block when no memory block trails the screenshot', () => {
+    const caption = ['<memory-context>', 'quoted from the docs', '</memory-context>', 'Look here.'].join('\n')
+    const { message, text } = historyText(
+      [caption, '', '[Image attached at: /tmp/shot.png]', '[screenshot]'].join('\n')
+    )
+
+    expect(text).toBe(caption)
+    expect(message.attachmentRefs).toEqual(['@image:/tmp/shot.png'])
+  })
+})

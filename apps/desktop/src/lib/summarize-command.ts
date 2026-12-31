@@ -7,10 +7,45 @@ const PIPE_TAIL_HEADS = new Set(['head', 'tail', 'wc', 'sort', 'uniq'])
 
 const basename = (head: string): string => head.split('/').pop() || head
 
+// Only skip a complete heredoc. Leave partial input visible while the tool call is streaming.
+function heredocEnd(input: string, start: number, delimiter: string, stripTabs: boolean): number {
+  while (start < input.length) {
+    const newline = input.indexOf('\n', start)
+    const end = newline === -1 ? input.length : newline
+    const line = input.slice(start, end).replace(/\r$/, '')
+
+    if ((stripTabs ? line.replace(/^\t+/, '') : line) === delimiter) {
+      return end
+    }
+
+    start = end + 1
+  }
+
+  return -1
+}
+
 // Split on command-chain separators, but NOT pipe. A pipe usually belongs to
 // the segment's output plumbing (`cmd 2>&1 | tail -20`); condensed-milk strips
 // that after segmenting instead of treating it as a separate producer.
-function splitCompoundCommand(input: string): string[] {
+function splitCompoundCommand(input: string) {
+  const opener = /<<(-?)[ \t]*(['"]?)([\w.-]+)\2(?=[ \t\r\n;|&<>]|$)/y
+  const pending: { delimiter: string; stripTabs: boolean }[] = []
+  let skippedBody = false
+  let inComment = false
+  function readHeredocOpener(ch: string, i: number): void {
+    if (ch === '#' && (i === 0 || /[\s;|&]/.test(input[i - 1]!))) inComment = true
+    if (ch === '\n') inComment = false
+
+    if (!inComment && ch === '<' && input[i - 1] !== '<' && input[i - 1] !== '\\') {
+      opener.lastIndex = i
+      const match = opener.exec(input)
+
+      if (match) {
+        pending.push({ delimiter: match[3]!, stripTabs: match[1] === '-' })
+      }
+    }
+  }
+
   const segments: string[] = []
   let buf = ''
   let quote: '"' | "'" | null = null
@@ -35,6 +70,22 @@ function splitCompoundCommand(input: string): string[] {
       continue
     }
 
+    readHeredocOpener(ch, i)
+
+    // Shells read queued heredocs in order at the next unquoted newline.
+    if (ch === '\n' && pending.length) {
+      for (const { delimiter, stripTabs } of pending) {
+        const end = heredocEnd(input, i + 1, delimiter, stripTabs)
+
+        if (end === -1) break
+
+        skippedBody = true
+        i = end
+      }
+
+      pending.length = 0
+    }
+
     const op =
       input.startsWith('&&', i) || input.startsWith('||', i)
         ? input.slice(i, i + 2)
@@ -55,7 +106,7 @@ function splitCompoundCommand(input: string): string[] {
 
   segments.push(buf)
 
-  return segments.map(segment => stripPipeTail(segment.trim())).filter(Boolean)
+  return { segments: segments.map(segment => stripPipeTail(segment.trim())).filter(Boolean), skippedBody }
 }
 
 function splitWords(segment: string): string[] {
@@ -192,10 +243,11 @@ export function summarizeShellCommand(raw: string): string {
     return ''
   }
 
-  const segments = splitCompoundCommand(original)
+  const { segments, skippedBody } = splitCompoundCommand(original)
 
   if (segments.length <= 1) {
-    return cleanSegment(original) || original
+    const single = skippedBody ? segments[0] ?? original : original
+    return cleanSegment(single) || single
   }
 
   const core = segments.map(cleanSegment).filter(segment => {

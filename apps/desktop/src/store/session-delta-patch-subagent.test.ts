@@ -158,11 +158,26 @@ describe('applySessionsChangeDelta subagent delegation', () => {
 
     // Explicit false must win over stale-sub already sitting in $sessions.
     getSessionMock.mockResolvedValueOnce({
-      ...makeSession({ id: 'sub-off', last_active: 2000, message_count: 2, parent_session_id: 'p1', source: 'subagent' }),
+      ...makeSession({
+        id: 'sub-off',
+        last_active: 2000,
+        message_count: 2,
+        parent_session_id: 'p1',
+        source: 'subagent'
+      }),
       show_subagents: false
     })
     const offResult = await applySessionsChangeDelta(
-      [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['sub-off']), treeChanged: false }],
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['sub-off']),
+          treeChanged: false
+        }
+      ],
       'local'
     )
     expect(offResult.fallbackToFullRefresh).toBe(false)
@@ -170,11 +185,27 @@ describe('applySessionsChangeDelta subagent delegation', () => {
 
     // Explicit true upserts into $sessions without triggering truncated project-tree refresh.
     getSessionMock.mockResolvedValueOnce({
-      ...makeSession({ cwd: '/repo', id: 'sub-on', last_active: 2500, message_count: 3, parent_session_id: 'p1', source: 'subagent' }),
+      ...makeSession({
+        cwd: '/repo',
+        id: 'sub-on',
+        last_active: 2500,
+        message_count: 3,
+        parent_session_id: 'p1',
+        source: 'subagent'
+      }),
       show_subagents: true
     })
     const onResult = await applySessionsChangeDelta(
-      [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['sub-on']), treeChanged: false }],
+      [
+        {
+          connectionId: null,
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['sub-on']),
+          treeChanged: false
+        }
+      ],
       'local'
     )
     expect(onResult).toEqual({

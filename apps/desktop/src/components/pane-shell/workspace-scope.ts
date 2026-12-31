@@ -43,7 +43,8 @@ export interface WorkspaceSessionRoute {
  *  orphaned roster row) — it never disables the `+`, which falls back to an
  *  ordinary session: bot chats and session tabs share the one main strip. */
 export type WorkspaceNewSessionTarget =
-  { kind: 'blocked'; message: string } | { kind: 'route'; route: WorkspaceSessionRoute }
+  | { kind: 'blocked'; message: string }
+  | { kind: 'route'; route: WorkspaceSessionRoute }
 
 /** Sessions uses its established ambient behavior (`null`). */
 export const $workspaceNewSessionTarget = atom<WorkspaceNewSessionTarget | null>(null)
@@ -74,7 +75,8 @@ export const $workspaceOwnerChats = persistentAtom<Readonly<Record<string, reado
     value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(
           Object.entries(value).filter(
-            (entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every(id => typeof id === 'string')
+            (entry): entry is [string, string[]] =>
+              Array.isArray(entry[1]) && entry[1].every(id => typeof id === 'string')
           )
         )
       : {}

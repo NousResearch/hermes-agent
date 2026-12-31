@@ -100,7 +100,11 @@ export function useSettingSave({ owner, settingKey, fields, refetch }: SettingSa
 
     // A number is typed digit by digit; a switch or a pick is already the whole answer.
     return arm(
-      () => queues.set(ownerId, (queues.get(ownerId) ?? Promise.resolve()).then(() => save(edit))),
+      () =>
+        queues.set(
+          ownerId,
+          (queues.get(ownerId) ?? Promise.resolve()).then(() => save(edit))
+        ),
       typeof edit.value === 'number' ? 550 : 0
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one save per edit

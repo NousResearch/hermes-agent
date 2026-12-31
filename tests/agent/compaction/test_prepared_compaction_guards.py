@@ -1,19 +1,20 @@
-"""Regression tests for local single-GPU prepared-compaction skip:
-- local provider aliases on non-default ports (provider and requested_provider),
-- managed llama.cpp runtime (is_managed_provider),
-- local single-GPU loopback ports (:11434, :1234, :8080, :9931, :18434) and LAN :11434,
-- remote positive controls (:8080, :1234, :9931) and loopback proxy (:4000),
-- auxiliary.compression route override (remote aux runs; local aux skips).
+"""A background summary must not hold up a reply on a local single-GPU server.
+
+It is skipped only mid-turn (origin ``tool-batch``) and only when the chat and its summaries both run locally.
 """
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
 
 from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.modes import prepared as pc
 from agent.compaction.modes.prepared import PreparedCompaction
 from agent.model_metadata import estimate_messages_tokens_rough
+from hermes_constants import get_hermes_home
 
 
 def _prose_messages(n_turns: int = 20, chars: int = 6_000) -> list[dict]:
@@ -71,83 +72,68 @@ def _make_agent(
     )
 
 
-def test_local_single_gpu_aliases_ports_and_managed_runtime_skip_prepare():
+LOCAL = "http://127.0.0.1:1234/v1"
+REMOTE = "https://gpu.example.com/v1"
+
+
+def _prepares(*, provider="custom", requested="", base_url=LOCAL, aux=None, origin="tool-batch") -> bool:
+    """Whether a pass starts, with ``auxiliary.compression`` read from a real config.yaml (JSON is YAML)."""
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({
+        "auxiliary": {"compression": aux or {}},
+        "providers": {
+            "local-summary": {"base_url": LOCAL, "default_model": "m"},
+            "hosted-summary": {"base_url": REMOTE, "default_model": "m"},
+        },
+    }), encoding="utf-8")
     msgs = _prose_messages()
-    # Non-default ports ensure provider/requested_provider alias matching is exercised directly (not via port).
-    local_cases = [
-        ("ollama", "", "http://10.0.0.5:11435/v1"),
-        ("ollama-launch", "", "http://10.0.0.5:11435/v1"),
-        ("lmstudio", "", "http://10.0.0.5:5555/v1"),
-        ("lm-studio", "", "http://10.0.0.5:5555/v1"),
-        ("lm_studio", "", "http://10.0.0.5:5555/v1"),
-        ("llamacpp", "", "http://10.0.0.5:5555/v1"),
-        ("llama.cpp", "", "http://10.0.0.5:5555/v1"),
-        ("llama-cpp", "", "http://10.0.0.5:5555/v1"),
-        # requested_provider carrying local aliases when resolved provider is "custom"
-        ("custom", "ollama", "http://10.0.0.5:11435/v1"),
-        ("custom", "lmstudio", "http://10.0.0.5:1234/v1"),
-        ("custom", "llamacpp", "http://127.0.0.1:57676/v1"),
-        # Loopback single-GPU default ports + LAN Ollama :11434
-        ("custom", "", "http://127.0.0.1:11434/v1"),
-        ("custom", "", "http://192.168.1.25:11434/v1"),
-        ("custom", "", "http://localhost:1234/v1"),
-        ("custom", "", "http://127.0.0.1:8080/v1"),
-        ("custom", "", "http://127.0.0.1:9931/v1"),
-        ("custom", "", "http://127.0.0.1:18434/v1"),
-    ]
-    with patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={}):
-        for provider, req_provider, base_url in local_cases:
-            cc = _make_compressor(msgs)
-            agent = _make_agent(cc, provider=provider, requested_provider=req_provider, base_url=base_url)
-            assert pc.maybe_prepare(agent, msgs, origin="turn-end") is None, (provider, req_provider, base_url)
-            assert len(cc.calls) == 0
-
-        # Managed llama.cpp server on an ephemeral port (provider="custom", empty requested_provider)
-        cc_managed = _make_compressor(msgs)
-        with patch("hermes_cli.local_runtime.capabilities.is_managed_provider", return_value=True):
-            agent = _make_agent(cc_managed, provider="custom", base_url="http://127.0.0.1:57676/v1")
-            assert pc.maybe_prepare(agent, msgs, origin="turn-end") is None
-            assert len(cc_managed.calls) == 0
+    cc = _make_compressor(msgs)
+    agent = _make_agent(cc, provider=provider, requested_provider=requested, base_url=base_url)
+    thread = pc.maybe_prepare(agent, msgs, origin=origin)
+    if thread is not None:
+        thread.join(5.0)
+    assert len(cc.calls) == (thread is not None)
+    return thread is not None
 
 
-def test_remote_routes_loopback_proxy_and_remote_aux_still_prepare():
-    msgs = _prose_messages()
-    positive_cases = [
-        ("nous", "", "https://api.example/v1"),
-        # Remote servers on local-looking ports MUST NOT skip
-        ("custom", "", "https://gpu.example.com:8080/v1"),
-        ("custom", "", "https://gpu.example.com:1234/v1"),
-        ("custom", "", "https://gpu.example.com:9931/v1"),
-        # Loopback API proxy (LiteLLM / OpenShell on :4000) MUST NOT skip
-        ("custom", "", "http://127.0.0.1:4000/v1"),
-    ]
-    with patch("agent.auxiliary_client._get_auxiliary_task_config", return_value={}):
-        for provider, req_provider, base_url in positive_cases:
-            cc = _make_compressor(msgs)
-            agent = _make_agent(cc, provider=provider, requested_provider=req_provider, base_url=base_url)
-            t = pc.maybe_prepare(agent, msgs, origin="turn-end")
-            assert t is not None, (provider, req_provider, base_url)
-            t.join(5.0)
-            assert len(cc.calls) == 1
+@pytest.mark.parametrize(("provider", "requested", "base_url", "prepares"), [
+    # Names decide on any local port.
+    *((name, "", "http://10.0.0.5:5555/v1", False)
+      for name in ("ollama", "ollama-launch", "lmstudio", "lm-studio", "lm_studio", "llamacpp", "llama.cpp", "llama-cpp")),
+    ("custom", "ollama", "http://10.0.0.5:11435/v1", False),
+    ("custom", "llamacpp", "http://127.0.0.1:57676/v1", False),
+    # Default ports.
+    *(("custom", "", f"http://127.0.0.1:{port}/v1", False) for port in (11434, 1234, 8080, 9931, 18434)),
+    ("custom", "", "http://192.168.1.25:11434/v1", False),
+    # Hosted servers, local-looking or not, and a local API proxy.
+    ("nous", "", "https://api.example/v1", True),
+    ("custom", "", "https://gpu.example.com:8080/v1", True),
+    ("custom", "", "https://gpu.example.com:11434/v1", True),
+    ("custom", "ollama", "https://ollama.com/v1", True),
+    ("custom", "", "http://127.0.0.1:4000/v1", True),
+])
+def test_mid_turn_summary_waits_only_for_a_local_chat_server(provider, requested, base_url, prepares):
+    assert _prepares(provider=provider, requested=requested, base_url=base_url) is prepares
 
-    # Local chat with an explicit remote auxiliary.compression route MUST still prepare
-    cc_remote_aux = _make_compressor(msgs)
-    with patch(
-        "agent.auxiliary_client._get_auxiliary_task_config",
-        return_value={"provider": "openrouter", "model": "google/gemini-2.5-flash"},
-    ):
-        agent = _make_agent(cc_remote_aux, provider="lmstudio", base_url="http://127.0.0.1:1234/v1")
-        t = pc.maybe_prepare(agent, msgs, origin="turn-end")
-        assert t is not None
-        t.join(5.0)
-        assert len(cc_remote_aux.calls) == 1
 
-    # Local chat with an explicit local auxiliary.compression route MUST skip
-    cc_local_aux = _make_compressor(msgs)
-    with patch(
-        "agent.auxiliary_client._get_auxiliary_task_config",
-        return_value={"provider": "ollama", "model": "qwen3:8b"},
-    ):
-        agent = _make_agent(cc_local_aux, provider="lmstudio", base_url="http://127.0.0.1:1234/v1")
-        assert pc.maybe_prepare(agent, msgs, origin="turn-end") is None
-        assert len(cc_local_aux.calls) == 0
+@pytest.mark.parametrize(("base_url", "aux", "prepares"), [
+    (LOCAL, {"provider": "local-summary"}, False),
+    (LOCAL, {"provider": "custom:local-summary"}, False),
+    (LOCAL, {"provider": "custom"}, False),
+    (LOCAL, {"provider": "ollama"}, False),
+    (LOCAL, {"provider": "openrouter"}, True),
+    (LOCAL, {"provider": "hosted-summary"}, True),
+    (LOCAL, {"base_url": REMOTE, "api_key": "k"}, True),
+    (LOCAL, {"base_url": REMOTE}, False),  # no key: the URL is ignored and summaries follow the chat
+    (REMOTE, {"base_url": LOCAL, "api_key": "k"}, True),  # hosted chat, local summaries: nothing to compete for
+])
+def test_mid_turn_summary_follows_the_configured_summary_server(base_url, aux, prepares):
+    assert _prepares(base_url=base_url, aux=aux) is prepares
+
+
+def test_managed_llamacpp_on_any_port_waits():
+    with patch("hermes_cli.local_runtime.capabilities.is_managed_provider", return_value=True):
+        assert not _prepares(base_url="http://127.0.0.1:57676/v1")
+
+
+def test_turn_end_still_prepares_on_a_local_server():
+    assert _prepares(origin="turn-end")

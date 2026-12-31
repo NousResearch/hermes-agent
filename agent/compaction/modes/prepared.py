@@ -519,64 +519,53 @@ _LOCAL_SINGLE_GPU_PORTS = frozenset({11434, 1234, 8080, 9931, 18434})
 
 
 @runtime_checkable
-class _ProviderHost(Protocol):
+class _RouteHost(Protocol):
     provider: Any
-
-
-@runtime_checkable
-class _RequestedProviderHost(Protocol):
     requested_provider: Any
-
-
-@runtime_checkable
-class _BaseUrlHost(Protocol):
     base_url: Any
 
 
 def _endpoint_is_local_single_gpu(provider: str, base_url: str = "", requested_provider: str = "") -> bool:
-    """True when ``(provider, requested_provider, base_url)`` targets a local single-GPU backend."""
+    """True when ``(provider, requested_provider, base_url)`` targets a local single-GPU backend. A hosted URL wins
+    over a local-sounding provider name (``ollama`` pointed at ollama.com)."""
+    from agent.model_metadata import is_local_endpoint
     from hermes_cli.local_runtime.capabilities import is_managed_provider
     from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 
     p = (provider or "").strip().lower()
     rp = (requested_provider or "").strip().lower()
     url = (base_url or "").strip()
+    if url and not is_local_endpoint(url):
+        return False
     local_aliases = _LOCAL_SINGLE_GPU_PROVIDERS | LLAMACPP_ALIASES
-    if p in local_aliases or rp in local_aliases:
+    if p in local_aliases or rp in local_aliases or is_managed_provider(p, url):
         return True
-    if is_managed_provider(p, url):
-        return True
-    if url:
-        from urllib.parse import urlsplit
+    from urllib.parse import urlsplit
 
+    try:
         parsed = urlsplit(url)
-        host = (parsed.hostname or "").lower()
-        try:
-            port = parsed.port
-        except ValueError:
-            port = None
-        if port == 11434 or (host in _LOCAL_SINGLE_GPU_HOSTS and port in _LOCAL_SINGLE_GPU_PORTS):
-            return True
-    return False
+        host, port = (parsed.hostname or "").lower(), parsed.port
+    except ValueError:
+        return False
+    return port == 11434 or (host in _LOCAL_SINGLE_GPU_HOSTS and port in _LOCAL_SINGLE_GPU_PORTS)
 
 
-def _is_local_single_gpu_route(agent: Any) -> bool:
-    """True when the effective background compression route targets a local single-GPU backend."""
-    from agent.auxiliary_client import _get_auxiliary_task_config
+def _summary_shares_local_gpu(agent: Any) -> bool:
+    """True when the chat AND its summaries run on a local single-GPU backend, so a background summary would hold up
+    the reply. Either one elsewhere leaves nothing to compete for."""
+    if not isinstance(agent, _RouteHost):
+        return False
+    if not _endpoint_is_local_single_gpu(agent.provider, agent.base_url, agent.requested_provider):
+        return False
+    from agent.auxiliary_client import _resolve_task_provider_model
+    from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 
-    aux_cfg = _get_auxiliary_task_config("compression")
-    if isinstance(aux_cfg, dict):
-        aux_provider = str(aux_cfg.get("provider") or "").strip().lower()
-        aux_base_url = str(aux_cfg.get("base_url") or "").strip()
-        if aux_provider and aux_provider not in ("auto", "main"):
-            return _endpoint_is_local_single_gpu(aux_provider, aux_base_url)
-
-    provider = str(agent.provider or "").strip() if isinstance(agent, _ProviderHost) else ""
-    requested_provider = (
-        str(agent.requested_provider or "").strip() if isinstance(agent, _RequestedProviderHost) else ""
-    )
-    base_url = str(agent.base_url or "").strip() if isinstance(agent, _BaseUrlHost) else ""
-    return _endpoint_is_local_single_gpu(provider, base_url, requested_provider)
+    provider, _model, base_url, _key, _mode = _resolve_task_provider_model("compression")
+    if not base_url:
+        if provider in ("auto", "main", "custom"):
+            return True  # no endpoint of its own: summaries follow the chat
+        base_url = (_get_named_custom_provider(provider, resolve_credentials=False) or {}).get("base_url")
+    return _endpoint_is_local_single_gpu(provider, base_url or "")
 
 
 def _blocked_for_platform(agent: Any, origin: str) -> bool:
@@ -926,7 +915,10 @@ class PreparedCompaction:
             return True  # compression off, or another path (Codex app-server, server-side) owns compaction
         if agent._persist_disabled:
             return True  # a background-review fork of the live session
-        if self._needs_provider_context or _blocked_for_platform(agent, origin) or _is_local_single_gpu_route(agent):
+        if self._needs_provider_context or _blocked_for_platform(agent, origin):
+            return True
+        # Mid-turn the summary would queue ahead of the reply. At turn end the GPU is idle while the user reads.
+        if origin == "tool-batch" and _summary_shares_local_gpu(agent):
             return True
         if (
             compressor.awaiting_real_usage_after_compression

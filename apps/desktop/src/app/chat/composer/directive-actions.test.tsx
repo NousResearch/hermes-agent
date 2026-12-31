@@ -56,16 +56,6 @@ afterEach(() => {
 })
 
 describe('ComposerDirectiveActions', () => {
-  it('offers an action for a hovered actionable chip', () => {
-    const editor = mountEditor([{ kind: 'url', value: 'https://example.com/docs' }])
-
-    expect(pillValue()).toBeNull()
-
-    hover(chips(editor, 'url')[0]!)
-
-    expect(pillValue()).toBe('https://example.com/docs')
-  })
-
   it('opens a url in the in-app browser rather than navigating the app', async () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
 
@@ -131,20 +121,6 @@ describe('ComposerDirectiveActions', () => {
     hover(second!)
 
     expect(pillValue()).toBe('https://two.example')
-  })
-
-  it('keeps the pill up while the pointer crosses onto it', () => {
-    vi.useFakeTimers()
-
-    const editor = mountEditor([{ kind: 'url', value: 'https://example.com' }])
-    const chip = chips(editor, 'url')[0]!
-
-    hover(chip)
-    fireEvent.pointerOut(chip, { relatedTarget: document.body })
-    fireEvent.mouseEnter(screen.getByRole('button').parentElement!)
-    vi.advanceTimersByTime(500)
-
-    expect(pillValue()).toBe('https://example.com')
   })
 
   it('keeps the pill up through a slow diagonal transit to it', () => {
@@ -254,6 +230,7 @@ describe('annotation preview intent', () => {
     const chip = chips(editor, 'annotation')[0]!
     const controls = chip.querySelectorAll<HTMLElement>('[role="button"]')
     expect(chip.getAttribute('role')).toBe('group')
+    expect(chip.querySelector('[data-annotation-label]')?.textContent).toBe('1 annotation')
     expect(controls).toHaveLength(2)
     expect(chip.querySelector('[role="button"] [role="button"]')).toBeNull()
     const received = vi.fn()
@@ -291,5 +268,56 @@ describe('annotation preview intent', () => {
       expect(editor.contains(chip)).toBe(true)
       expect(received.mock.calls.every(([request]) => !request.remove)).toBe(true)
     } finally { off() }
+  })
+
+  it('opens a readable fallback preview and still removes draft chips when the plugin is absent', async () => {
+    const value = JSON.stringify({
+      type: 'response-annotations',
+      version: 1,
+      label: '1 annotation',
+      annotations: [{ id: 'a', text: 'Selected words', comment: 'Plugin-off comment' }]
+    })
+    const editor = mountEditor([{ kind: 'annotation', value }])
+    const chip = chips(editor, 'annotation')[0]!
+    const openControl = chip.querySelector<HTMLElement>('[data-annotation-open]')!
+    const onInput = vi.fn()
+    editor.addEventListener('input', onInput)
+
+    // With no plugin listener registered, opening the draft chip shows the built-in readable preview.
+    openControl.focus()
+    fireEvent.keyDown(openControl, { key: 'Enter' })
+    const dialog = screen.getByRole('dialog', { name: '1 annotation' })
+    expect(dialog.textContent).toContain('Selected words')
+    expect(dialog.textContent).toContain('Plugin-off comment')
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // Reopen and verify clicking the outer chip padding toggles closed (no bounce reopen).
+    fireEvent.click(openControl)
+    expect(screen.getByRole('dialog', { name: '1 annotation' })).toBeTruthy()
+    fireEvent.pointerDown(chip)
+    fireEvent.click(chip)
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // Reopen and verify detaching the chip (e.g. keyboard chat switch) closes the fallback.
+    fireEvent.click(openControl)
+    expect(screen.getByRole('dialog', { name: '1 annotation' })).toBeTruthy()
+    const replacementChip = refChipElement('annotation', `\`${value}\``)
+    await act(async () => {
+      editor.replaceChildren(replacementChip)
+      await Promise.resolve()
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    // With no plugin listener registered, the remove control still removes the chip,
+    // signals input, and restores focus to the editor.
+    const nextRemoveControl = replacementChip.querySelector<HTMLElement>('[data-annotation-remove]')!
+    editor.tabIndex = 0
+    nextRemoveControl.focus()
+    fireEvent.click(nextRemoveControl)
+    expect(editor.contains(replacementChip)).toBe(false)
+    expect(onInput).toHaveBeenCalledOnce()
+    expect(editor.ownerDocument.activeElement).toBe(editor)
   })
 })

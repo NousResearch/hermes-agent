@@ -17,7 +17,9 @@ const gatewayMocks = vi.hoisted(() => {
   const instances: {
     close: ReturnType<typeof vi.fn>
     connectionState: string
+    dialTarget?: () => null | { connectionId?: null | string }
     emitState: (state: string) => void
+    requestHandler?: (request: unknown) => unknown
   }[] = []
 
   return {
@@ -53,6 +55,11 @@ vi.mock('@/hermes', () => ({
       this.emitState('open')
     }
     onEvent = vi.fn(() => () => {})
+    onRequest = (handler: (request: unknown) => unknown) => {
+      ;(this as { requestHandler?: unknown }).requestHandler = handler
+
+      return () => {}
+    }
     onState = vi.fn((listener: (state: string) => void) => {
       this.stateListener = listener
 
@@ -60,7 +67,8 @@ vi.mock('@/hermes', () => ({
         this.stateListener = null
       }
     })
-    constructor() {
+    constructor(options?: { dialTarget?: () => unknown }) {
+      ;(this as { dialTarget?: unknown }).dialTarget = options?.dialTarget
       gatewayMocks.instances.push(this as never)
     }
   }
@@ -87,7 +95,8 @@ const {
   pruneSecondaryGateways,
   retainGatewayForAgent,
   retainGatewayForSessionTurn,
-  setPrimaryGateway
+  setPrimaryGateway,
+  setPrimaryGatewayConnection
 } = await import('./gateway')
 
 function installDesktop(stub: Record<string, unknown>): void {
@@ -95,6 +104,7 @@ function installDesktop(stub: Record<string, unknown>): void {
 }
 
 beforeEach(() => {
+  gatewayMocks.connect.mockReset().mockResolvedValue(undefined) // a refused dial must not outlive its test
   configureGatewayRegistry({ onEvent: vi.fn() } as never)
   setPrimaryGateway({ connectionState: 'open' } as never, 'default')
 })
@@ -219,14 +229,14 @@ describe('connection-scoped dial failure identity (#95421)', () => {
       await expect(openGatewayForAgent('work', 'default')).rejects.toBe(dialError)
       await expect(openGatewayForAgent('homelab', 'default')).rejects.toBe(dialError)
 
-      const messages = errorSpy.mock.calls.map(([message]) => String(message))
+      const messages = errorSpy.mock.calls.map(args => args.slice(0, -1).join(' '))
 
       expect(messages).toHaveLength(2)
       expect(new Set(messages).size).toBe(2)
       expect(messages.join(' ')).not.toContain('wss://')
 
-      for (const [, error] of errorSpy.mock.calls) {
-        expect(error).toBe(dialError)
+      for (const args of errorSpy.mock.calls) {
+        expect(args.at(-1)).toBe(dialError)
       }
     } finally {
       errorSpy.mockRestore()
@@ -421,6 +431,72 @@ describe('secondary connection timeout (#93454)', () => {
       vi.useRealTimers()
     }
   })
+})
+
+describe('a legacy secondary speaks for one connection', () => {
+  it('declares for the connection its requests are tagged with, not the one its profile route resolved to', async () => {
+    installDesktop({
+      getConnection: vi.fn(async ({ profile }: { profile: string }) => ({
+        authMode: 'token',
+        baseUrl: 'https://spark.invalid',
+        connectionId: 'spark',
+        mode: 'remote',
+        profile,
+        token: 'fake-test-token',
+        wsUrl: 'wss://spark.invalid/ws'
+      }))
+    })
+
+    const onServerRequest = vi.fn()
+
+    configureGatewayRegistry({ onEvent: vi.fn(), onServerRequest } as never)
+    await ensureGatewayForProfile('work')
+
+    const [secondary] = gatewayMocks.instances
+
+    secondary!.requestHandler!({ id: 'srq-1', method: 'device.authorize', params: {} })
+
+    const tagged = onServerRequest.mock.calls[0]![0].connectionId ?? null
+
+    expect(secondary!.dialTarget!()?.connectionId ?? null).toBe(tagged)
+  })
+})
+
+it("tags a request with the gateway its own socket dialled, on a pooled socket and on the window's", async () => {
+  const onServerRequest = vi.fn()
+  const deviceTargets = () => onServerRequest.mock.calls.map(([request]) => request.deviceTarget?.target)
+  let target = 'first'
+
+  configureGatewayRegistry({ onEvent: vi.fn(), onServerRequest } as never)
+  installDesktop({
+    getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
+      authMode: 'token',
+      baseUrl: 'https://spark.invalid',
+      connectionId,
+      deviceTarget: { connectionId: 'spark', target },
+      mode: 'remote',
+      profile,
+      token: 'fake-test-token',
+      wsUrl: 'wss://spark.invalid/ws'
+    }))
+  })
+  await openGatewayForAgent('spark', 'work')
+  target = 'second'
+  gatewayMocks.instances[0]!.requestHandler!({ id: 'srq-1', method: 'device.authorize', params: {} })
+  expect(deviceTargets()).toEqual(['first'])
+
+  try {
+    const deviceTarget = { connectionId: 'spark', target: 'window' }
+
+    setPrimaryGatewayConnection({ connectionId: 'spark', deviceTarget, mode: 'remote' })
+    dispatchPrimaryServerRequest({ id: 'srq-2', method: 'device.authorize', params: {} } as never, 'work')
+    // A route that names no saved connection still says which one its address was.
+    setPrimaryGatewayConnection({ deviceTarget, mode: 'remote' })
+    dispatchPrimaryServerRequest({ id: 'srq-3', method: 'device.authorize', params: {} } as never, 'work')
+    expect(deviceTargets()).toEqual(['first', 'window', 'window'])
+  } finally {
+    setPrimaryGatewayConnection(null)
+  }
 })
 
 describe('server→client request routing without a registry handler (#112791)', () => {

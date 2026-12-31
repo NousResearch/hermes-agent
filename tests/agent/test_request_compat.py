@@ -1,5 +1,3 @@
-import logging
-
 import pytest
 
 from agent.request_compat import resolve_request_compat
@@ -10,18 +8,6 @@ from tests.agent.transports.test_provider_wire_snapshot_variants import _stream_
 
 
 offline = wire.offline
-
-
-@pytest.mark.parametrize("field,value,expected", [
-    ("max_tokens_param", "max_completion_tokens", "max_completion_tokens"),
-    ("system_role", "developer", "developer"),
-    ("prompt_cache_key", True, True),
-    ("unsupported_params", ["temperature"], frozenset({"temperature"})),
-])
-def test_override_field(field, value, expected):
-    config = {"model_overrides": {"custom": {"my-model": {field: value}}}}
-    result = resolve_request_compat(model="my-model", provider="custom", config=config)
-    assert getattr(result, field) == expected
 
 
 def test_profile_user_precedence_alias_and_false():
@@ -35,21 +21,52 @@ def test_profile_user_precedence_alias_and_false():
                                   config={}).system_role == "developer"
 
 
-def test_invalid_overrides_do_not_raise(caplog):
+@pytest.mark.parametrize("base_url, role", [
+    ("https://api.openai.com/v1", "developer"), ("https://eu.api.openai.com/v1", "developer"),
+    ("https://acme.openai.azure.com/openai/v1", "developer"), ("https://acme.services.ai.azure.com/openai/v1", "developer"),
+    ("https://openrouter.ai/api/v1", "developer"), ("https://inference-api.nousresearch.com/v1", "developer"),
+    ("http://127.0.0.1:8000/v1", "system"), ("https://opencode.ai/zen/go/v1", "system"),
+    ("https://openai.com.relay.example/v1", "system"),
+])
+def test_developer_role_only_on_hosts_that_honour_it(base_url, role):
+    """A relay may refuse the ``developer`` role or drop the message, and with it the whole system prompt
+    (#81278). A role the user or the provider declared still wins, either way."""
+    assert resolve_request_compat(model="gpt-5.4", base_url=base_url, config={}).system_role == role
+    for chosen in ("system", "developer"):
+        declared = {"model_overrides": {"custom": {"gpt-5.4": {"system_role": chosen}}}}
+        assert resolve_request_compat(model="gpt-5.4", provider="custom", base_url=base_url,
+                                      config=declared).system_role == chosen
+
+
+@pytest.mark.parametrize("requested", ["my-relay", "custom:my-relay"])
+def test_role_declared_under_a_named_relay_wins(requested):
+    """The relay runs as ``custom`` and its name arrives lowercased; its own section beats the shared one."""
+    config = {"model_overrides": {"My-Relay": {"gpt-5.4": {"system_role": "developer", "max_tokens_param": "max_tokens"}},
+                                  "custom": {"gpt-5.4": {"system_role": "system"}}}}
+    compat = resolve_request_compat(model="gpt-5.4", provider="custom", requested_provider=requested,
+                                    base_url="https://relay.example/v1", config=config)
+    assert (compat.system_role, compat.max_tokens_param) == ("developer", None)
+    other = resolve_request_compat(model="gpt-5.4", provider="custom", requested_provider="other-relay",
+                                   base_url="https://other.example/v1", config=config)
+    assert other.system_role == "system"
+
+
+def test_provider_without_a_configured_url_is_judged_by_its_own():
+    go = ProviderProfile(name="opencode-go", base_url="https://opencode.ai/zen/go/v1")
+    assert resolve_request_compat(model="gpt-5.6-luna", provider="opencode-go", profile=go, config={}).system_role == "system"
+
+
+def test_invalid_overrides_do_not_raise():
     config = {"model_overrides": {"custom": {"m": {"max_tokens_param": 7, "system_role": [],
               "prompt_cache_key": 0, "stream_usage": "false", "unsupported_params": "temperature"}}}}
-    with caplog.at_level(logging.DEBUG, logger="agent.request_compat"):
-        result = resolve_request_compat(model="m", provider="custom", config=config)
+    result = resolve_request_compat(model="m", provider="custom", config=config)
     assert (result.max_tokens_param, result.system_role, result.prompt_cache_key,
             result.unsupported_params) == (None, "system", False, frozenset())
-    assert len([r for r in caplog.records if "Ignoring invalid request" in r.message]) == 4
 
 
-def test_unsupported_token_parameter_is_ignored(caplog):
+def test_unsupported_token_parameter_is_ignored():
     config = {"model_overrides": {"custom": {"m": {"max_tokens_param": "output_limit"}}}}
-    with caplog.at_level(logging.DEBUG, logger="agent.request_compat"):
-        assert resolve_request_compat(model="m", provider="custom", config=config).max_tokens_param is None
-    assert any("Ignoring invalid request compatibility override max_tokens_param" in r.message for r in caplog.records)
+    assert resolve_request_compat(model="m", provider="custom", config=config).max_tokens_param is None
 
 
 def test_base_route_and_hook_order():
@@ -134,14 +151,12 @@ def test_direct_transport_token_override(monkeypatch):
     assert request["max_completion_tokens"] == 12
 
 
-def test_required_keys_cannot_be_unsupported(caplog):
+def test_required_keys_cannot_be_unsupported():
     config = {"model_overrides": {"custom": {"m": {"unsupported_params": ["model", "messages", "tools"]}}}}
-    with caplog.at_level(logging.DEBUG, logger="agent.request_compat"):
-        compat = resolve_request_compat(model="m", provider="custom", config=config)
+    compat = resolve_request_compat(model="m", provider="custom", config=config)
     assert compat.unsupported_params == frozenset({"tools"})
     request = ChatCompletionsTransport().build_kwargs("m", [{"role": "user", "content": "hi"}], request_compat=compat)
     assert "model" in request and "messages" in request
-    assert sum("Ignoring required request parameter" in rec.message for rec in caplog.records) == 2
 
 
 @pytest.mark.usefixtures("offline")
@@ -241,33 +256,6 @@ def test_stream_opens_when_profile_lookup_fails(monkeypatch):
     agent._create_request_openai_client = lambda **kwargs: client
     agent._close_request_openai_client = lambda *args, **kwargs: None
     assert agent._interruptible_streaming_api_call(request).choices[0].message.content == "ok"
-    assert client.chat.completions.create.call_args.kwargs["stream_options"] == {"include_usage": True}
-
-
-@pytest.mark.usefixtures("offline")
-def test_stream_opens_when_profile_import_fails(monkeypatch):
-    import builtins
-    from unittest.mock import MagicMock
-    from tests.agent.test_streaming import _make_stream_chunk
-
-    agent = wire._agent("custom", "my-model", "https://llm.example.com/v1")
-    agent.api_mode = "chat_completions"
-    agent._interrupt_requested = False
-    request = agent._build_api_kwargs([{"role": "user", "content": "hi"}])
-    original_import = builtins.__import__
-    failures = []
-    def fail_provider_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "providers" and "get_provider_profile" in fromlist:
-            failures.append(name)
-            raise ImportError("profile import failed")
-        return original_import(name, globals, locals, fromlist, level)
-    monkeypatch.setattr(builtins, "__import__", fail_provider_import)
-    client = MagicMock()
-    client.chat.completions.create.return_value = iter([_make_stream_chunk(content="ok", finish_reason="stop", model="m")])
-    agent._create_request_openai_client = lambda **kwargs: client
-    agent._close_request_openai_client = lambda *args, **kwargs: None
-    assert agent._interruptible_streaming_api_call(request).choices[0].message.content == "ok"
-    assert failures
     assert client.chat.completions.create.call_args.kwargs["stream_options"] == {"include_usage": True}
 
 

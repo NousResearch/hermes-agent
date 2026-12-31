@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { DialReadiness } from '@/api/dial-readiness'
 import type { DesktopConnectionConfig } from '@/global'
 import { en } from '@/i18n/en'
+import { getRuntimeI18nLocale, setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $desktopBoot, applyDesktopBootProgress, failDesktopBoot } from '@/store/boot'
 import { readableError } from '@/store/notifications'
 
 import { sshGatewayAttachIpcError } from '../../../shared/src/ssh-gateway-attach-errors'
 
-import { sshBootFailureHeadline } from './boot-failure-reauth'
+import { sshBootFailureHeadline, sshFailureMessage } from './boot-failure-reauth'
 
 const ssh = { mode: 'ssh', sshHost: 'box' } as DesktopConnectionConfig
 const copy = en.settings.gateway
@@ -51,6 +53,22 @@ describe('an SSH gateway attach failure', () => {
     expect(readableError(wrapped, copy.sshErrUnknown).message).toBe(error.message)
   })
 
+  it('localizes the remaining pause after IPC without changing the gateway reason', () => {
+    const previous = getRuntimeI18nLocale()
+    try {
+      setRuntimeI18nLocale('fr')
+      const error = attachFailure('gateway-attach-retry', 'Retry paused for 3 s.\nGateway ticket channel: no hello')
+      const received = throughInvoke('hermes:connection', sshGatewayAttachIpcError(error))
+      const expected = `Nouvelle tentative suspendue pendant 3 s.\nGateway ticket channel: no hello\n${OPT_OUT_SENTENCE}`
+
+      expect(readableError(received, copy.sshErrUnknown).message).toBe(expected)
+      failDesktopBoot(received.message)
+      expect(sshBootFailureHeadline(ssh, $desktopBoot.get().error, copy, $desktopBoot.get().errorKind)).toBe(expected)
+    } finally {
+      setRuntimeI18nLocale(previous)
+    }
+  })
+
   it('leaves real SSH failures on their own wording', () => {
     expect(sshBootFailureHeadline(ssh, 'SSH authentication failed (publickey).', copy, 'auth-failed')).toBe(copy.sshErrAuth)
     expect(sshBootFailureHeadline(ssh, 'ssh timed out after 15000ms', copy, 'timeout')).toBe(copy.sshErrTimeout)
@@ -90,5 +108,82 @@ describe('an SSH gateway attach failure', () => {
 
     failDesktopBoot('Timed out connecting to Hermes backend')
     expect($desktopBoot.get().errorKind ?? null).toBeNull()
+  })
+})
+
+// The renderer's readiness gate fails a public dial with these texts once SSH, the tunnel and the
+// remote backend are already up; `drive` plays the transport events that end the dial.
+async function readinessFailure(drive: (gate: DialReadiness) => void): Promise<string> {
+  const gate = new DialReadiness(() => false)
+  const dial = gate.begin(1, false)
+  drive(gate)
+
+  return dial.then(
+    () => 'ready',
+    (error: Error) => error.message
+  )
+}
+
+const closedBeforeReady = (detail: string) => (gate: DialReadiness) => {
+  gate.trackTransport('open')
+  gate.trackTransport('closed', detail)
+}
+
+describe('a gateway socket failure on an SSH connection', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('a readiness timeout is shown as the gateway timing out, not as SSH', async () => {
+    vi.useFakeTimers()
+    const message = await readinessFailure(() => vi.advanceTimersByTime(15_000))
+
+    expect(message).toBe('Hermes gateway protocol readiness timed out')
+    expect(sshFailureMessage(ssh, message, copy)).toBe(message)
+    expect(sshBootFailureHeadline(ssh, message, copy)).toBe(message)
+  })
+
+  it.each([
+    ['the gateway is still starting', 'code 4513: gateway_unavailable: gateway_starting:not_ready'],
+    ['the gateway refused this user', 'code 4513: gateway_unavailable: gateway_inaccessible:authorization'],
+    ['the dial was cut off', 'code 4513: gateway_unavailable: dial_timeout'],
+    ['the gateway went away', 'code 4514: going away']
+  ])('a relay close before readiness (%s) keeps the gateway reason', async (_label, detail) => {
+    const message = await readinessFailure(closedBeforeReady(detail))
+
+    expect(message).toBe(`Hermes gateway connection closed before protocol readiness (${detail})`)
+    expect(sshFailureMessage(ssh, message, copy)).toBe(message)
+    expect(sshBootFailureHeadline(ssh, message, copy)).toBe(message)
+  })
+
+  it.each([
+    'Hermes gateway is not connected',
+    'Could not connect to Hermes gateway (no WebSocket open within 15000 ms)',
+    'Timed out minting the gateway WebSocket URL'
+  ])('%s: keeps its own words', message => {
+    expect(sshFailureMessage(ssh, message, copy)).toBe(message)
+    expect(sshBootFailureHeadline(ssh, message, copy)).toBe(message)
+  })
+
+  it('a dial that never opened fails as not connected, kept as is', async () => {
+    const message = await readinessFailure(gate => gate.fail())
+
+    expect(sshBootFailureHeadline(ssh, message, copy)).toBe('Hermes gateway is not connected')
+  })
+
+  it.each([
+    ['ssh timed out after 15000ms', copy.sshErrTimeout],
+    ['Timed out waiting for the remote dashboard to announce its port', copy.sshErrTimeout],
+    ['Timed out connecting to Hermes backend', copy.sshErrTimeout],
+    ['SSH authentication failed (publickey).', copy.sshErrAuth],
+    ['Host key verification failed.', copy.sshErrHostKey],
+    ['bash: hermes: command not found', copy.sshErrNotInstalled],
+    ['unsupported remote platform', copy.sshErrPlatform],
+    ['Hermes on the host needs an update', copy.sshErrUpdateRequired],
+    ['ssh: connect to host box port 22: Network is unreachable', copy.sshErrUnreachable],
+    ['unexpected failure', copy.sshErrUnknown]
+  ])('a real SSH failure (%s) keeps its localized SSH sentence', (error, expected) => {
+    expect(sshFailureMessage(ssh, error, copy)).toBe(expected)
+    expect(sshBootFailureHeadline(ssh, error, copy)).toBe(expected)
   })
 })

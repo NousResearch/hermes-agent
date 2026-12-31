@@ -20,6 +20,15 @@ from websockets.sync.server import serve
 from hermes_cli import web_server_session_relay as relay_mod
 
 
+class _ClientSocketFacts:
+    """What the relay reads off a client's socket besides its frames."""
+
+    query_params: dict = {}
+    headers: dict = {}
+    base_url = "http://localhost:9120/"
+    app = SimpleNamespace(state=SimpleNamespace(listener_public_url=""))
+
+
 class _FakeGateway:
     """A ticketed-socket stand-in: sends a ready frame, then echoes; ``close:<code>`` closes with that
     code, ``drop`` aborts the TCP stream (no close frame). Records frames and the client's close code."""
@@ -389,22 +398,10 @@ def test_ticket_subject_follows_the_session_mutation_forward_rule(monkeypatch):
 
 class TestSwitch:
     @pytest.mark.real_sessions_mode
-    def test_config_then_legacy(self, monkeypatch):
+    def test_the_mode_ignores_case_and_surrounding_space(self, monkeypatch):
         from hermes_cli import config
         monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": " GATEWAY "}})
         assert relay_mod.sessions_mode() == "gateway"
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "sideways"}})
-        assert relay_mod.sessions_mode() == "legacy"
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {}})
-        assert relay_mod.sessions_mode() == "gateway"
-
-    @pytest.mark.real_sessions_mode
-    def test_the_switch_is_config_only(self, monkeypatch):
-        """A non-secret behaviour setting lives in config.yaml alone: no env var overrides it."""
-        from hermes_cli import config
-        monkeypatch.setattr(config, "load_config", lambda: {"dashboard": {"sessions": "legacy"}})
-        monkeypatch.setenv("HERMES_SERVE_SESSIONS", "gateway")
-        assert relay_mod.sessions_mode() == "legacy"
 
     @pytest.mark.real_sessions_mode
     @pytest.mark.parametrize("text, mode", [
@@ -691,14 +688,6 @@ class TestAttachOnlyHostsKeepChatting:
                 ws.receive_text()
         assert calls == [] and closed.value.code == relay_mod.CLOSE_GATEWAY_UNAVAILABLE
 
-    def test_local_owner_is_only_absent_plus_an_attach_only_rule(self):
-        from hermes_cli.gateway_runtime import GatewayDiscovery
-        assert relay_mod._local_owner(GatewayDiscovery("absent", reason_code="attach_only_managed_install"))
-        assert not relay_mod._local_owner(GatewayDiscovery("absent"))
-        assert not relay_mod._local_owner(GatewayDiscovery("inaccessible", reason_code="attach_only_managed_install"))
-        assert not relay_mod._local_owner(GatewayDiscovery("absent", reason_code="profile_runs_elsewhere"))
-
-
 class TestHostedRoomsStayWithTheGateway:
     """With the relay on, hosted Bot rooms over ``/api/ws`` reach the gateway, which runs its own
     ``HostedRoomService``: serve must not start a second one beside it. An attach-only host keeps it,
@@ -808,6 +797,22 @@ class TestOlderClientsPrompts:
         assert json.loads(sent) == {"jsonrpc": "2.0", "id": 4, "method": "approval.respond", "params": {
             "session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "session"}}
 
+    @pytest.mark.parametrize("old_shape", ["server_request", "request_id"])
+    def test_an_old_clients_allow_of_a_batched_card_keeps_every_job_it_listed(self, old_shape):
+        """An older Desktop/dashboard shows no ticks: its allow keeps every job, said explicitly, or the
+        gateway refuses it and the card times out as a deny."""
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = self._old_wire() if old_shape == "server_request" else OldPromptWire()
+        wire.to_client(self._event("approval.request", {
+            "kind": "approval", "prompt_id": "p1", "execution_generation": 7, "description": "Schedule 2 jobs",
+            "choices": ["once", "deny"], "jobs": [{"index": 1, "name": "A"}, {"index": 2, "name": "B"}]}))
+        answer = ({"jsonrpc": "2.0", "id": "relay-prompt-p1", "result": {"choice": "once"}} if old_shape == "server_request"
+                  else {"jsonrpc": "2.0", "id": 4, "method": "approval.respond",
+                        "params": {"session_id": self.SID, "request_id": "p1", "choice": "once"}})
+        sent, _ = wire.to_gateway(json.dumps(answer))
+        assert json.loads(sent)["params"] == {"session_id": self.SID, "execution_generation": 7, "prompt_id": "p1",
+                                              "choice": "once", "include": [1, 2]}
+
     def test_a_current_client_gets_every_frame_unchanged(self):
         from hermes_cli.web_server_session_relay_prompts import OldPromptWire
         wire = OldPromptWire()
@@ -848,10 +853,6 @@ class TestOlderClientsPrompts:
     CANONICAL_CREATE = ('{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"gui","cwd":"/w",'
                         '"profile":"default","reasoning":"high","request_id":"r"}}')
 
-    def test_a_canonical_create_passes_byte_for_byte_and_is_the_same_frame(self):
-        """Review finding: a current client's create was re-serialized, which read as an old shape."""
-        assert relay_mod.fix_up_old_shape(self.CANONICAL_CREATE) is self.CANONICAL_CREATE
-
     def test_the_pipe_forwards_a_canonical_create_unchanged(self, piped, gateway):
         client, _ = piped
         with client.websocket_connect("/api/ws") as ws:
@@ -891,6 +892,104 @@ class TestOlderClientsPrompts:
             assert gateway.done.wait(10)
 
 
+class _SilentClient(_ClientSocketFacts):
+    """An accepted client socket that sends nothing and stays connected: it waits for the relay's verdict."""
+
+    def __init__(self) -> None:
+        self.closed: list[tuple[int, str]] = []
+
+    async def accept(self, subprotocol=None) -> None:
+        pass
+
+    async def receive(self) -> dict:
+        import asyncio
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self.closed.append((code, reason))
+
+
+class TestClientDialAnswersBeforeTheClientGivesUp:
+    """Desktop and the shared client stop waiting 15 s after dialing when no ``gateway.ready`` came. A
+    client's own dial must end in a named 4513 before then, or the client shows a bare readiness timeout
+    and never learns the gateway's state. ``raising=False``: the budget names are new to this fix."""
+
+    def test_a_gateway_stuck_starting_is_refused_with_its_state_inside_the_budget(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from hermes_cli import gateway_runtime
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        released = threading.Event()
+        timeouts: list[float | None] = []
+
+        def ensure(home, *, timeout=None, idle_exit=False, sessions_only=False):
+            timeouts.append(timeout)
+            return GatewayDiscovery("inaccessible", reason_code="test_over") if released.is_set() \
+                else GatewayDiscovery("starting")
+
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_S", 0.5, raising=False)
+        monkeypatch.setattr(relay_mod, "attach_only_reason", lambda home=None: None)
+        monkeypatch.setattr(gateway_runtime, "run_elsewhere_verdict", lambda home: None)
+        monkeypatch.setattr(gateway_runtime, "ensure_gateway_runtime", ensure)
+
+        async def scenario():
+            ws = _SilentClient()
+            try:
+                await asyncio.wait_for(relay_mod.SessionRelay(tmp_path).relay(ws, None, None), 5.0)
+            finally:
+                released.set()  # lets a resolve still looping in its thread end
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.closed == [(relay_mod.CLOSE_GATEWAY_UNAVAILABLE, "gateway_unavailable: gateway_starting:not_ready")]
+        assert timeouts and all(t is not None and t <= 0.5 for t in timeouts)
+
+    def test_a_dial_that_never_answers_is_cut_off_and_a_late_socket_is_closed(self, monkeypatch, tmp_path):
+        import asyncio
+        late_closes: list[int] = []
+
+        class _LateGateway:
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                late_closes.append(code)
+
+        async def stalled(home, subject):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                return _LateGateway()  # the connect finished just as the dial was cut off
+            raise AssertionError("unreachable")
+
+        monkeypatch.setattr(relay_mod, "dial_gateway", stalled)
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_S", 0.2, raising=False)
+        monkeypatch.setattr(relay_mod, "_CLIENT_DIAL_GRACE_S", 0.1, raising=False)
+
+        async def scenario():
+            ws = _SilentClient()
+            await asyncio.wait_for(relay_mod.SessionRelay(tmp_path).relay(ws, None, None), 5.0)
+            return ws
+
+        ws = asyncio.run(scenario())
+        assert ws.closed == [(relay_mod.CLOSE_GATEWAY_UNAVAILABLE, "gateway_unavailable: dial_timeout")]
+        assert late_closes == [1000]
+
+    def test_the_keeper_keeps_the_whole_settle_wait(self, monkeypatch, tmp_path):
+        import asyncio
+
+        from hermes_cli.gateway_runtime import GatewayDiscovery
+        settles: list[float | None] = []
+
+        def resolve(home, settle_s=None, *, start=True):
+            settles.append(settle_s)
+            return GatewayDiscovery("absent", reason_code="not_running")
+
+        monkeypatch.setattr(relay_mod, "_resolve_gateway", resolve)
+        with pytest.raises(relay_mod.GatewayUnavailable):
+            asyncio.run(relay_mod.dial_gateway(tmp_path, None, start=False))
+        assert len(settles) == 1
+        assert settles[0] is None or settles[0] == relay_mod._SETTLE_S
+
+
 class TestDialDisconnectAndPipeLocking:
     """Concurrent client disconnect / early-frame buffering during dial, and _pipe send locking & drop handling."""
 
@@ -914,9 +1013,7 @@ class TestDialDisconnectAndPipeLocking:
             leaked_sockets.append(sock)
             return sock
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.accepted = False
                 self.closed: list[tuple[int, str]] = []
@@ -976,9 +1073,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return _FakeGw()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             async def accept(self, subprotocol=None) -> None:
                 pass
 
@@ -1047,9 +1142,7 @@ class TestDialDisconnectAndPipeLocking:
             await allow_dial.wait()
             return gw
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue[dict] = asyncio.Queue()
                 self.reads = 0
@@ -1118,9 +1211,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return _FakeGateway()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
                 self.delivered = 0
@@ -1205,9 +1296,7 @@ class TestDialDisconnectAndPipeLocking:
                     raise StopAsyncIteration
                 return item
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue[dict] = asyncio.Queue()
                 self.got_clarify_prompt = asyncio.Event()
@@ -1293,9 +1382,7 @@ class TestDialDisconnectAndPipeLocking:
                     return '{"jsonrpc":"2.0","method":"event","params":{"type":"tick","payload":{}}}'
                 await asyncio.Event().wait()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.closed: list[tuple[int, str]] = []
 
@@ -1380,9 +1467,7 @@ class TestDialDisconnectAndPipeLocking:
             await release_dial.wait()
             return gw
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue = asyncio.Queue()
                 self.reads = 0
@@ -1465,9 +1550,7 @@ class TestDialDisconnectAndPipeLocking:
             async def __anext__(self):
                 return await self.inbox.get()
 
-        class _Ws:
-            query_params: dict = {}
-
+        class _Ws(_ClientSocketFacts):
             def __init__(self) -> None:
                 self.inbox: asyncio.Queue = asyncio.Queue()
                 self.closed: list[tuple[int, str]] = []

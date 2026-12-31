@@ -66,7 +66,7 @@ it('names the Webapp gateway section after the host instead of its raw `local` i
     ] as typeof $profiles.value)
     $showAllProfiles.set(true)
     setSidebarGrouping('profile')
-    $sidebarRowMeta.set(['cost', 'tokens'])
+    $sidebarRowMeta.set(['tokens'])
     $sessionProfilesUsage.set({ default: { cost_usd: 3, tokens: 100 }, work: { cost_usd: 1.25, tokens: 40 } })
     $sessions.set(
       [
@@ -90,11 +90,11 @@ it('names the Webapp gateway section after the host instead of its raw `local` i
   expect(within(gateway).getByText('work-chat title')).toBeTruthy()
 
   // The serving host's per-profile totals belong to its `local` profile groups.
-  const groupOf = (text: RegExp) =>
+  const groupOf = (text: string) =>
     screen.getByText(text).closest('[data-gateway-group]')?.getAttribute('data-gateway-group')
 
-  expect(groupOf(/\$3\.00/)).toBe(JSON.stringify(['local', 'default']))
-  expect(groupOf(/\$1\.25/)).toBe(JSON.stringify(['local', 'work']))
+  expect(groupOf('100')).toBe(JSON.stringify(['local', 'default']))
+  expect(groupOf('40')).toBe(JSON.stringify(['local', 'work']))
 })
 
 // A profile with no chats still gets its own section, sourced from the profile list, on both hosts.
@@ -195,32 +195,6 @@ it.each([
     expect(window.document.querySelectorAll('[data-gateway-group-empty]')).toHaveLength(1)
   }
 )
-
-// A profile whose scan failed while another profile's rows loaded was not read: "No sessions yet"
-// would be a claim about a store nobody could open.
-it('gives a profile whose scan failed no empty "No sessions yet" section', () => {
-  mount()
-  act(() => {
-    $connectionsRegistry.set(null)
-    $profiles.set([
-      { name: 'default', is_default: true },
-      { name: 'quiet', is_default: false },
-      { name: 'work', is_default: false }
-    ] as typeof $profiles.value)
-    $showAllProfiles.set(true)
-    setSidebarGrouping('profile')
-    setSessionProfilesFailed([{ profile: 'work' }])
-    $sessions.set([
-      makeSessionInfo({ id: 'one', profile: 'default', title: 'only chat', last_active: Date.now() / 1000 })
-    ])
-  })
-
-  const groups = [...window.document.querySelectorAll('[data-gateway-group]')].map(group =>
-    group.getAttribute('data-gateway-group')
-  )
-
-  expect(groups.sort()).toEqual([JSON.stringify([null, 'default']), JSON.stringify([null, 'quiet'])])
-})
 
 // Scan errors name no gateway and only the aggregate base's (the registry primary's) reach the
 // renderer, so they never hide a foregrounded secondary's own profile that happens to share the

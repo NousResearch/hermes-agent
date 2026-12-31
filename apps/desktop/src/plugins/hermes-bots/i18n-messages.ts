@@ -123,6 +123,7 @@ export type BotsMessages = {
     statusUnknown: string
     unavailable: string
     retryNow: string
+    loadingGatewayBots: string
     rosterUnavailable: (reason: string) => string
     waitingForGateway: string
   }
@@ -203,6 +204,7 @@ export type BotsMessages = {
     openChatFailedMessage: string
     /** One-line reasons a redesign agent row's failed open states in the toast body. */
     openReasonParked: (botName: string) => string
+    openReasonUpdating: (machine: string) => string
     openReasonUnreachable: string
     openReasonTimeout: (botName: string) => string
     openGateways: string
@@ -366,6 +368,8 @@ export type BotsMessages = {
     imageSwitchKeep: string
     start: string
     attaching: string
+    attachTimedOut: string
+    viewerLoadFailed: string
     streamLost: string
     reconnect: string
     takeOver: string

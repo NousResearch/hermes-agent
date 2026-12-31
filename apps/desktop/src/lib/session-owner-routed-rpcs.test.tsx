@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import type * as GatewayStore from '@/store/gateway'
-import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { $yoloActive, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 import { stubResizeObserver } from '@/test/jsdom'
 
@@ -93,6 +93,9 @@ describe('session_id RPCs go to the session owner, not the ambient socket', () =
       session_id: RUNTIME,
       value: '1'
     })
+    expect($sessionStates.get()[RUNTIME]?.yolo).toBe(true)
+    // This chat is not the one in front: its YOLO must not show there or arm the next new chat.
+    expect($yoloActive.get()).toBe(false)
   })
 
   it('session.title renames the live runtime on its owner instead of dropping to REST', async () => {

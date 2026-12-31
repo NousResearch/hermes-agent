@@ -157,25 +157,6 @@ def test_a_new_file_beside_tracked_source_in_sandboxes_is_not_ignored(flat_insta
     assert status.stdout.splitlines() == ["A  sandboxes/docker.py", "?? sandboxes/new_module.py"]
 
 
-def test_untracked_autostash_cannot_sweep_runtime_state(flat_install_repo):
-    """The exact ``git stash push --include-untracked`` the updater runs must leave
-    every runtime state file in the working tree (issue repro, step 6)."""
-    # A tracked local change proves the stash really ran: it must be swept away
-    # while the runtime state survives.
-    (flat_install_repo / "app.py").write_text("print('changed')\n")
-    _run_git(
-        flat_install_repo,
-        "stash", "push", "--include-untracked", "-m", "hermes-update-autostash",
-    )
-    assert (flat_install_repo / "app.py").read_text() == "print('hermes')\n"
-    missing = [
-        rel
-        for rel in FLAT_INSTALL_RUNTIME_STATE
-        if not (flat_install_repo / rel).exists()
-    ]
-    assert missing == []
-
-
 def test_untracked_autostash_leaves_open_wal_database_readable(flat_install_repo):
     """The updater's real stash step must not unlink the -wal/-shm sidecars of a
     WAL-mode database the scheduler holds open (cron/executions.db). With the

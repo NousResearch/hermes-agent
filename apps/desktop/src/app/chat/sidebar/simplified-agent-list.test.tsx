@@ -7,7 +7,7 @@ import type { AgentSettingsOwner } from '@/app/agent-settings/data'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { en } from '@/i18n/en'
-import { $hiddenSidebarAgents, $portalAgentsSectionOpen, agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $connection, $gatewayState } from '@/store/session'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -59,6 +59,8 @@ function mount(agents: SimplifiedAgent[], query = '', extra: Partial<ComponentPr
 }
 
 /** The section header's own "+", as distinct from a machine row's ("New agent: <machine>"). */
+/** A search no agent matches: no machine row is drawn, so the header offers New agent. */
+const MISS = 'no agent is called this'
 const fallback = () => screen.queryByRole('button', { name: en.profiles.newProfile })
 
 beforeEach(() => {
@@ -81,7 +83,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   $hiddenSidebarAgents.set([])
-  $portalAgentsSectionOpen.set(true)
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -91,12 +92,8 @@ it('offers New agent in the Agents header only while no machine row is there to 
   mount([STUDIO])
   expect(fallback()).toBeNull()
 
-  act(() => $portalAgentsSectionOpen.set(false))
-  expect(fallback()).not.toBeNull()
-
   cleanup()
-  $portalAgentsSectionOpen.set(true)
-  mount([STUDIO], 'no agent is called this')
+  mount([STUDIO], MISS)
   expect(fallback()).not.toBeNull()
 
   cleanup()
@@ -124,8 +121,7 @@ it('with one machine that cannot take an agent, waits in place and says why', as
     sources: [{ connectionId: 'studio', label: 'Studio', reachable: true }]
   } as never)
   $gatewayState.set('closed')
-  $portalAgentsSectionOpen.set(false)
-  mount([STUDIO])
+  mount([STUDIO], MISS)
 
   const button = screen.getByRole('button', { name: `${en.profiles.newProfile} · ${en.shell.gatewayMenu.offline}` })
   fireEvent.click(button)
@@ -142,8 +138,7 @@ it('with one machine, starts the agent on it directly', async () => {
     agents: [{ connectionId: 'studio', profile: 'default' }],
     sources: [{ connectionId: 'studio', label: 'Studio', reachable: true }]
   } as never)
-  $portalAgentsSectionOpen.set(false)
-  mount([STUDIO])
+  mount([STUDIO], MISS)
 
   fireEvent.click(fallback()!)
 
@@ -152,8 +147,7 @@ it('with one machine, starts the agent on it directly', async () => {
 })
 
 it('with several machines, asks which, and starts the agent on the one picked', async () => {
-  $portalAgentsSectionOpen.set(false)
-  mount([STUDIO, LAB])
+  mount([STUDIO, LAB], MISS)
 
   fireEvent.pointerDown(fallback()!, { button: 0, ctrlKey: false })
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Lab box' }))
@@ -173,8 +167,7 @@ it('lists a machine that cannot take an agent, disabled, with the reason its row
       { connectionId: 'lab', label: 'Lab box', reachable: false }
     ]
   } as never)
-  $portalAgentsSectionOpen.set(false)
-  mount([STUDIO, LAB])
+  mount([STUDIO, LAB], MISS)
 
   fireEvent.pointerDown(fallback()!, { button: 0, ctrlKey: false })
   const item = await screen.findByRole('menuitem', { name: /Lab box/ })

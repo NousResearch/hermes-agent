@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection, HermesApiRequest } from '@/global'
 import { CLOUD_SNAPSHOT_POLL_MS } from '@/lib/cloud-machines-client'
+import { $onlyAgent } from '@/store/ask-hermes'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -14,8 +15,10 @@ import { cloudMachinesCopy } from './cloud-machines-copy'
 import { actionErrorMessage } from './cloud-machines-state'
 import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 
 const copy = cloudMachinesCopy('en')
+const ACCOUNT_REFUSALS = ['insufficient_balance', 'portal_signin_required']
 
 const alphaRow: DesktopRegistryConnection = {
   authMode: 'oauth',
@@ -147,6 +150,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $onlyAgent.set(null)
   vi.useRealTimers()
   $shellChoice.set(null)
   clearNotifications()
@@ -155,6 +159,40 @@ afterEach(() => {
 })
 
 describe('Hermes Cloud on the Machines page', () => {
+  it('offers the native Portal picker on Light without asking a local gateway', async () => {
+    install(snap([]))
+    const cloud = { status: vi.fn().mockResolvedValue({ signedIn: true }), discover: vi.fn().mockResolvedValue({ agents: [] }) }
+    Object.assign(window.hermesDesktop, { remoteOnlyBackend: true, cloud })
+    renderPanel([])
+    expect(api).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' }))
+    expect(await screen.findByText('No cloud machines yet')).toBeTruthy()
+    expect(cloud.discover).toHaveBeenCalledOnce()
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('disconnects the last gateway-linked machine on Light without a local snapshot', async () => {
+    install(snap([]))
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry: { ...registry, primary: '', connections: [] } })
+    Object.assign(window.hermesDesktop, {
+      connections: { ...window.hermesDesktop.connections, remove },
+      remoteOnlyBackend: true
+    })
+    render(
+      <CloudModePanel activeConnectionId={alphaRow.id} connectingId={null} connections={[alphaRow]} onUse={onUse} />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: copy.disconnect }))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(copy.disconnectConfirmDesc(alphaRow.label, false))).toBeTruthy()
+    expect(remove).not.toHaveBeenCalled()
+    fireEvent.click(dialog.getByRole('button', { name: copy.disconnect }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(remove).toHaveBeenCalledExactlyOnceWith(alphaRow.id)
+    expect(api).not.toHaveBeenCalled()
+  })
+
   it('says how to sign in with no account, and offers neither Create machine nor another account', async () => {
     install(snap([]))
     renderPanel()
@@ -265,7 +303,8 @@ describe('Hermes Cloud on the Machines page', () => {
       copy.errors.portal_signin_required
     ],
     ['busy', '503: {"detail":{"code":"busy","message":"Locked","retryAfterSeconds":5}}', copy.errors.busy]
-  ])('tells what to do when Start is refused with %s', async (_code, failure, message) => {
+  ])('tells what to do when Start is refused with %s', async (code, failure, message) => {
+    $onlyAgent.set({ connectionId: 'local', profile: 'default' })
     install(snap([account('u1:org-a', 'Alpha', [machine({ id: 'm9', name: 'Napper', status: 'STOPPED' })])]))
     gateway.start.mockRejectedValue(new Error(failure))
     renderPanel([])
@@ -276,6 +315,25 @@ describe('Hermes Cloud on the Machines page', () => {
       expect($notifications.get().at(-1)).toMatchObject({ kind: 'error', message, title: copy.startFailed })
     )
     expect(message).not.toBe(copy.errors.unknown)
+    // Hermes cannot pay or sign in for them; it can look into the rest.
+    expect(Boolean($notifications.get().at(-1)?.origin)).toBe(!ACCOUNT_REFUSALS.includes(code))
+  })
+
+  it('offers no Ask Hermes when Reconnect is refused for a payment', async () => {
+    $onlyAgent.set({ connectionId: 'local', profile: 'default' })
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', [
+          machine({ dashboardUrl: 'https://alpha.example', disconnected: true, id: 'm1', name: 'Napper' })
+        ])
+      ])
+    )
+    gateway.connect.mockRejectedValue(new Error('402: {"detail":{"code":"insufficient_balance","minBalanceUsd":5}}'))
+    renderPanel([])
+    fireEvent.click(await screen.findByRole('button', { name: copy.reconnect }))
+
+    await waitFor(() => expect($notifications.get().at(-1)?.title).toBe(copy.reconnectFailed))
+    expect($notifications.get().at(-1)?.origin).toBeUndefined()
   })
 
   it('shows the machine serving this window as This device, never as a saved copy to use', async () => {
@@ -577,7 +635,10 @@ describe('Hermes Cloud in Saved connections', () => {
   const renderRegistry = () =>
     render(
       <StrictMode>
-        <ConnectionsRegistrySection />
+        <SettingsPageHeaderActionsHost>
+          <SettingsPageHeaderSlot />
+          <ConnectionsRegistrySection />
+        </SettingsPageHeaderActionsHost>
       </StrictMode>
     )
 

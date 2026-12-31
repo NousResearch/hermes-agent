@@ -46,6 +46,29 @@ function BadgePill({ badge }: { badge: MessagingCatalogPlatform['badge'] }) {
   )
 }
 
+/** What the catalog discloses about a platform: its first sentence, and the rest on expand. An older
+ *  backend sends only the first sentence. */
+function CatalogDisclosure({ className, row }: { className: string; row: MessagingCatalogPlatform }) {
+  const { t } = useI18n()
+
+  const lead = (
+    <>
+      <span className="font-medium">{t.messaging.catalog.disclosure}</span> {row.disclosure}
+    </>
+  )
+
+  if (row.disclosure_more) {
+    return (
+      <details className={className}>
+        <summary className="cursor-pointer">{lead}</summary>
+        <p>{row.disclosure_more}</p>
+      </details>
+    )
+  }
+
+  return row.disclosure ? <p className={className}>{lead}</p> : null
+}
+
 export function CatalogPlatformRow({
   active,
   onSelect,
@@ -166,7 +189,13 @@ export function CatalogPlatformDetail({
         return
       }
 
-      notify({ kind: 'success', title: c.installed(target.title), message: c.installedDetail })
+      const warning = result.warnings?.join('\n')
+      notify({
+        kind: warning ? 'warning' : 'success',
+        durationMs: warning ? 0 : undefined,
+        title: c.installed(target.title),
+        message: warning || c.installedDetail
+      })
       await onInstalled(target, result.platforms ?? [], profile)
     } catch (err) {
       if (stillShown()) {
@@ -187,7 +216,13 @@ export function CatalogPlatformDetail({
     return (
       <>
         <header className="msg-sheet-head">
-          <div className="msg-sheet-toprow">
+          <div className="msg-sheet-titlerow">
+            <div className="msg-sheet-titlegroup">
+              <SheetTitle asChild>
+                <h2 className="msg-sheet-title">{row.title}</h2>
+              </SheetTitle>
+              <CatalogInfoBadge badge={row.badge} />
+            </div>
             <SheetCloseButton
               aria-label={t.common.close}
               asDialogClose
@@ -195,25 +230,8 @@ export function CatalogPlatformDetail({
               srLabel={t.common.close}
             />
           </div>
-          <div className="msg-sheet-identity">
-            <span className="msg-sheet-logo">
-              <PlatformAvatar className="conn-logo-mark" platformId={row.name} platformName={row.title} />
-            </span>
-            <div className="msg-sheet-heading">
-              <div className="msg-sheet-titlerow">
-                <SheetTitle asChild>
-                  <h2 className="msg-sheet-title">{row.title}</h2>
-                </SheetTitle>
-                <CatalogInfoBadge badge={row.badge} />
-              </div>
-              <p className="msg-sheet-desc">{row.summary}</p>
-              {row.disclosure && (
-                <p className="msg-sheet-help">
-                  <span className="font-medium">{c.disclosure}</span> {row.disclosure}
-                </p>
-              )}
-            </div>
-          </div>
+          <p className="msg-sheet-desc">{row.summary}</p>
+          <CatalogDisclosure className="msg-sheet-help" key={row.name} row={row} />
         </header>
 
         <div className="msg-sheet-body">
@@ -229,7 +247,7 @@ export function CatalogPlatformDetail({
           )}
 
           {failure && (
-            <ErrorBanner>
+            <ErrorBanner className="msg-sheet-error">
               {failure.error}
               {failure.command && (
                 <span className="block">
@@ -270,11 +288,7 @@ export function CatalogPlatformDetail({
             <span className={CAPTION}>{c.notInstalled}</span>
           </div>
           <p className={cn('mt-1', CAPTION)}>{row.summary}</p>
-          {row.disclosure && (
-            <p className={cn('mt-1', CAPTION)}>
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
-            </p>
-          )}
+          <CatalogDisclosure className={cn('mt-1', CAPTION)} key={row.name} row={row} />
         </div>
       </header>
 

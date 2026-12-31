@@ -1,5 +1,12 @@
 /** Self-contained response references: the draft, queue and saved message all
- * carry the same data. No local-storage lookup is required to recover a reply. */
+ * carry the same data. No local-storage lookup is required to recover a reply.
+ *
+ * Wire contract (v1, documented in `apps/desktop/docs/response-annotations.md`):
+ *   - Token: `@annotation:\`<escaped-json>\`` (backticks, `@`, `<`, `>`, `/` escaped as `\uXXXX`)
+ *   - Payload: `{ type: 'response-annotations', version: 1, label: string (<=80), annotations: 1..1000 }`
+ *   - Entry: `{ id: non-empty unique string, text: non-empty string (<=64k), comment: string (<=64k) }`
+ *   - Total wire JSON length: `<= 512_000` UTF-16 code units.
+ */
 export interface ResponseAnnotation {
   id: string
   text: string
@@ -48,8 +55,28 @@ export function captureResponseSelection(): { text: string; range: Range; anchor
   return { text, range, anchor: range.getBoundingClientRect() }
 }
 
+function isValidResponseAnnotation(item: ResponseAnnotation | null | undefined, ids: Set<string>): boolean {
+  if (
+    !item ||
+    typeof item.id !== 'string' ||
+    !item.id ||
+    ids.has(item.id) ||
+    typeof item.text !== 'string' ||
+    !item.text ||
+    item.text.length > 64_000 ||
+    typeof item.comment !== 'string' ||
+    item.comment.length > 64_000
+  ) {
+    return false
+  }
+
+  ids.add(item.id)
+
+  return true
+}
+
 export function parseResponseAnnotations(value: string): ResponseAnnotations | null {
-  if (value.length > MAX_WIRE_CHARS) {
+  if (typeof value !== 'string' || value.length > MAX_WIRE_CHARS) {
     return null
   }
 
@@ -71,21 +98,9 @@ export function parseResponseAnnotations(value: string): ResponseAnnotations | n
     const ids = new Set<string>()
 
     for (const item of data.annotations) {
-      if (
-        !item ||
-        typeof item.id !== 'string' ||
-        !item.id ||
-        ids.has(item.id) ||
-        typeof item.text !== 'string' ||
-        !item.text ||
-        item.text.length > 64_000 ||
-        typeof item.comment !== 'string' ||
-        item.comment.length > 64_000
-      ) {
+      if (!isValidResponseAnnotation(item, ids)) {
         return null
       }
-
-      ids.add(item.id)
     }
 
     return data
@@ -107,14 +122,33 @@ export function formatResponseAnnotations(data: ResponseAnnotations): string {
   return `@annotation:\`${value}\``
 }
 
-export function openResponseAnnotations(request: ResponseAnnotationOpen): void {
-  if (parseResponseAnnotations(request.value)) {
-    window.dispatchEvent(new CustomEvent(OPEN_EVENT, { detail: request }))
+/** Dispatches an annotation open/preview request to registered consumers.
+ *  Returns `true` when a consumer claimed the request (by handling `onResponseAnnotationsOpen`
+ *  without returning `false`, or calling `event.preventDefault()`). Returns `false` when no
+ *  consumer claimed it so the host can render its built-in read-only fallback preview. */
+export function openResponseAnnotations(request: ResponseAnnotationOpen): boolean {
+  if (!parseResponseAnnotations(request.value)) {
+    return false
   }
+
+  const event = new CustomEvent<ResponseAnnotationOpen>(OPEN_EVENT, {
+    cancelable: true,
+    detail: request
+  })
+  window.dispatchEvent(event)
+
+  return event.defaultPrevented
 }
 
-export function onResponseAnnotationsOpen(listener: (request: ResponseAnnotationOpen) => void): () => void {
-  const receive = (event: Event) => listener((event as CustomEvent<ResponseAnnotationOpen>).detail)
+/** Subscribe to annotation open/preview requests. Returning anything other than `false`
+ *  claims the request and suppresses the host's built-in plugin-absent fallback preview. */
+export function onResponseAnnotationsOpen(listener: (request: ResponseAnnotationOpen) => unknown): () => void {
+  const receive = (event: Event) => {
+    if (listener((event as CustomEvent<ResponseAnnotationOpen>).detail) !== false) {
+      event.preventDefault()
+    }
+  }
+
   window.addEventListener(OPEN_EVENT, receive)
 
   return () => window.removeEventListener(OPEN_EVENT, receive)

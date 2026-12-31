@@ -210,23 +210,36 @@ print_banner() {
     printf '%s\n' "$C_NC"
 }
 
+terminal_output() {
+    [ -t 1 ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ]
+}
+
 # Interactive runs collapse child-process output (git, uv, pm, the builds)
 # into one status line. CI, --verbose and a non-terminal stdout -- the
 # Hermes-Setup --json driver, E2E transcripts -- keep the full stream those
 # readers parse.
 quiet_output() {
-    [ "$VERBOSE" = true ] && return 1
-    if [ -n "${CI:-}" ] || [ -n "${GITHUB_ACTIONS:-}" ] || [ -n "${HERMES_INSTALL_VERBOSE:-}" ]; then
-        return 1
-    fi
-    [ -t 1 ]
+    terminal_output && [ "$VERBOSE" != true ] && [ -z "${HERMES_INSTALL_VERBOSE:-}" ]
 }
 
 status_line() {
-    local text="  $1" width=$(( $2 - 1 ))
+    local text="  $1" width=$(( $2 - 1 )) label="${3:-}"
+    # Keep the live detail visible even with a long checkout path.
+    if [ -n "$label" ] && (( ${#label} + 2 + ${#text} <= width )); then
+        text="  $label: $1"
+    fi
     [ "${#text}" -le "$width" ] || text="${text:0:width}"
     printf '\r\033[K%s%s%s' "$C_DIM" "$text" "$C_NC"
 }
+
+# Child diagnostics can contain local details. Keep the umask local to log
+# creation and narrow older logs before appending, without following a link.
+prepare_install_log() (
+    umask 077
+    mkdir -p "${INSTALL_LOG%/*}" && [ ! -L "$INSTALL_LOG" ] &&
+        { [ ! -e "$INSTALL_LOG" ] || [ -f "$INSTALL_LOG" ]; } &&
+        : >> "$INSTALL_LOG" && chmod go-rwx "$INSTALL_LOG"
+)
 
 # run_logged [--may-fail] LABEL CMD...: run CMD. Quiet mode shows LABEL with
 # CMD's latest output line rewritten in place, appends everything to
@@ -238,7 +251,7 @@ run_logged() {
     if [ "$1" = --may-fail ]; then may_fail=true; shift; fi
     local label="$1"; shift
     RUN_LOGGED_ERROR=""
-    if ! quiet_output || ! { mkdir -p "${INSTALL_LOG%/*}" && : >> "$INSTALL_LOG"; } 2>/dev/null; then
+    if ! quiet_output || ! prepare_install_log 2>/dev/null; then
         log "$label"
         local err rc
         err="$(mktemp 2>/dev/null)" || { "$@"; return; }
@@ -249,7 +262,16 @@ run_logged() {
         rm -f "$err"
         return "$rc"
     fi
-    local start cols rc line shown
+    local start cols rc line
+    # Git redraws on bare CR. Split before read waits for a newline.
+    # The splitter's stdout is also a pipe. Unbuffer it on macOS and
+    # GNU systems so a short update reaches the terminal before EOF.
+    local redraw=(tr)
+    if [ "$(uname -s)" = Darwin ]; then
+        redraw=(/usr/bin/tr -u)
+    elif command -v stdbuf >/dev/null 2>&1; then
+        redraw=(stdbuf -o0 tr)
+    fi
     start=$(( $(wc -l < "$INSTALL_LOG") + 1 ))
     cols="$(tput cols 2>/dev/null)" || cols=80
     [ "${cols:-0}" -gt 20 ] 2>/dev/null || cols=80
@@ -257,16 +279,14 @@ run_logged() {
     status_line "$label" "$cols"
     # stdin closed: under `curl | bash` it is the script itself, and nothing
     # run here may prompt behind a status line.
-    "$@" </dev/null 2>&1 | {
+    # Log before translation so CRLF diagnostics still count as one line.
+    "$@" </dev/null 2>&1 | tee -a "$INSTALL_LOG" | LC_ALL=C "${redraw[@]}" '\r' '\n' |
         while IFS= read -r line || [ -n "$line" ]; do
-            line="${line%$'\r'}"
-            printf '%s\n' "$line" >&3
-            # git and uv redraw progress with bare CRs; show the newest.
-            shown="${line##*$'\r'}"
-            [ -z "$shown" ] || status_line "$label: $shown" "$cols"
+            [ -z "$line" ] || status_line "$line" "$cols" "$label"
         done
-    } 3>>"$INSTALL_LOG"
     rc=${PIPESTATUS[0]}
+    # Keep an unterminated final diagnostic separate from the next header.
+    [ -z "$(tail -c 1 "$INSTALL_LOG")" ] || printf '\n' >> "$INSTALL_LOG"
     printf '\r\033[K'
     [ "$rc" -eq 0 ] || RUN_LOGGED_ERROR="$(tail -n +"$(( start + 1 ))" "$INSTALL_LOG" | error_line)"
     if [ "$rc" -ne 0 ] && [ "$may_fail" = false ]; then
@@ -396,6 +416,15 @@ uv_bootstrap_target() {
     esac
 }
 
+# curl has no idle timeout of its own: a transfer that stalls mid-body waits
+# forever and never reaches the mirror fallback in ensure_uv. Below 1 KiB/s
+# for 30s counts as a stall, so curl exits 28 (a fallback status) instead.
+fetch_uv_archive() { # $1 = url, $2 = destination
+    # The shell opens the output file, not curl: a confined curl (the snap Ubuntu
+    # suggests when curl is missing) has a private /tmp and cannot write `-o` paths.
+    curl -LsSf --connect-timeout 15 --speed-limit 1024 --speed-time 30 "$1" > "$2"
+}
+
 # Provision uv for this host from the pinned pm/lock.json artifact. Stages
 # the EXACT artifact pm itself uses into the same store slot
 # (<store>/uv-<version>-<target>/, the store pm's store_root() resolves),
@@ -424,7 +453,7 @@ ensure_uv() {
         mkdir -p "$_tmp"
         local _fetched_from="$UV_PIN_URL"
         # Only network availability failures permit trying identical mirrored bytes.
-        if curl -LsSf "$UV_PIN_URL" -o "$_tmp/uv.tar.gz"; then
+        if fetch_uv_archive "$UV_PIN_URL" "$_tmp/uv.tar.gz"; then
             :
         else
             local _curl_status=$?
@@ -432,7 +461,7 @@ ensure_uv() {
                 5|6|7|18|22|28|52|55|56) ;;
                 *) rm -rf "$_tmp"; fail "failed to download pinned uv from $UV_PIN_URL (curl $_curl_status)" download_failed ;;
             esac
-            if [ -n "${UV_PIN_MIRROR:-}" ] && curl -LsSf "$UV_PIN_MIRROR" -o "$_tmp/uv.tar.gz"; then
+            if [ -n "${UV_PIN_MIRROR:-}" ] && fetch_uv_archive "$UV_PIN_MIRROR" "$_tmp/uv.tar.gz"; then
                 _fetched_from="$UV_PIN_MIRROR"
             else
                 rm -rf "$_tmp"
@@ -445,6 +474,10 @@ ensure_uv() {
         else
             _digest="$(shasum -a 256 "$_tmp/uv.tar.gz" | cut -d' ' -f1)"
         fi
+        # GNU coreutils prefixes the output line with a backslash when it had to
+        # escape the file name (a backslash or newline in the path), so `cut`
+        # yields the marker glued to the digest; `shasum` never escapes.
+        _digest="${_digest#\\}"
         if [ "$_digest" != "$UV_PIN_SHA256" ]; then
             rm -rf "$_tmp"
             fail "uv download digest mismatch from $_fetched_from (expected $UV_PIN_SHA256, got $_digest)" download_digest_mismatch
@@ -452,7 +485,8 @@ ensure_uv() {
         # Release tarballs record the builder's uid (1001); as root, tar would
         # restore it and hand the uv that root runs to that local account. -o,
         # not --no-same-owner: busybox tar without long options takes only -o.
-        if ! tar -o -xzf "$_tmp/uv.tar.gz" -C "$_tmp"; then
+        # Run inside the folder: tar reads a backslash in a path argument as an escape.
+        if ! (cd "$_tmp" && tar -o -xzf uv.tar.gz); then
             rm -rf "$_tmp"
             fail "failed to extract pinned uv archive" uv_unusable
         fi
@@ -746,7 +780,24 @@ stable_target() {
 
 # Fetch tag $release into checkout $1 (releases can be cut off main, on release/* branches).
 fetch_release() {
-    run_logged --may-fail "Fetching $release" git -C "$1" fetch origin "+refs/tags/$release:refs/tags/$release"
+    run_logged --may-fail "Fetching $release" \
+        git -C "$1" fetch ${progress:+"$progress"} origin "+refs/tags/$release:refs/tags/$release"
+}
+
+# A blobless checkout downloads the file contents through git's own lazy fetch,
+# which prints no progress through a pipe: on a fresh stable install that is about
+# a third of the download behind a frozen status line. Fetch them first, the way
+# that lazy fetch asks for them, but with progress; the checkout then finds them.
+# $1 checkout, $2 revision. Best effort: whatever this misses, the checkout fetches.
+fetch_checkout_blobs() {
+    local list rc
+    list="$(mktemp 2>/dev/null)" || return 1
+    git -C "$1" ls-tree -r "$2" | awk '$2 == "blob" { print $3 }' > "$list" \
+        && git -C "$1" -c fetch.negotiationAlgorithm=noop fetch ${progress:+"$progress"} --no-tags \
+            --no-write-fetch-head --recurse-submodules=no --filter=blob:none origin --stdin < "$list"
+    rc=$?
+    rm -f "$list"
+    return "$rc"
 }
 
 # Stable applies but cannot be reached. A fresh install stops (installing main instead would be
@@ -760,8 +811,56 @@ stable_unreachable() {
     fail "$1$(native_detail). Rerun the installer to retry, or pass --channel main to install main's tip" git_fetch_failed
 }
 
+# A blobless clone's checkout lazy-fetches the files from the promisor remote; some networks and
+# GitHub edges refuse that request (HTTP 400, #153258) while an ordinary clone works. Clone again
+# without a filter into the same unpublished staging dir ($1/tree), with full history: a shallow
+# checkout fails a pinned rerun's ancestry check, and `hermes update` deepens it with the same
+# filtered requests this network refuses. Keep it only when it resolves to the commit the partial
+# clone named for the pin or release tag.
+# Reads stage_repository's $release and $progress. Returns non-zero, tree removed, on any failure.
+unfiltered_clone_fallback() {
+    local tree="$1/tree" want="" target=HEAD got
+    if [ -n "$INSTALL_COMMIT$release" ]; then
+        target="${INSTALL_COMMIT:-$release}"
+        want="$(git -C "$tree" rev-parse --verify --quiet "$target^{commit}")" || want=""
+        [ -n "$want" ] || return 1
+    fi
+    log_warn "checkout of the partial clone failed; downloading ${INSTALL_COMMIT:-${release:-$BRANCH}} again without a filter"
+    rm -rf "$tree"
+    if ! run_logged --may-fail "Cloning $REPO_URL ($BRANCH) without a filter" git clone ${progress:+"$progress"} \
+        --no-checkout --branch "$BRANCH" "$REPO_URL" "$tree"; then
+        rm -rf "$tree"
+        return 1
+    fi
+    if [ -n "$release" ]; then
+        fetch_release "$tree" || { rm -rf "$tree"; return 1; }
+    elif [ -n "$INSTALL_COMMIT" ]; then
+        run_logged --may-fail "Fetching $INSTALL_COMMIT" \
+            git -C "$tree" fetch ${progress:+"$progress"} origin "$want" || { rm -rf "$tree"; return 1; }
+        target="$want"
+    fi
+    # Revalidate: the tag (or pin) must still name the commit the partial clone resolved.
+    got="$(git -C "$tree" rev-parse --verify --quiet "$target^{commit}")" || got=""
+    if [ -z "$got" ] || { [ -n "$want" ] && [ "$got" != "$want" ]; }; then
+        log_warn "the unfiltered clone resolves $target to ${got:-nothing}, not $want; not publishing it"
+        rm -rf "$tree"
+        return 1
+    fi
+    if [ "$target" = HEAD ]; then
+        run_logged --may-fail "Checking out files" git -C "$tree" reset --hard HEAD || { rm -rf "$tree"; return 1; }
+    else
+        run_logged --may-fail "Checking out $target" \
+            git -C "$tree" checkout ${progress:+"$progress"} --force --detach "$target" || { rm -rf "$tree"; return 1; }
+    fi
+}
+
 stage_repository() {
-    local pinned=false channel="" release="" origin
+    local pinned=false channel="" release="" origin progress=""
+    # Both display modes pipe Git's stderr. Request progress explicitly
+    # for the status line or an interactive verbose stream.
+    if quiet_output || { terminal_output && [ -t 2 ]; }; then
+        progress=--progress
+    fi
     drop_git_location_env
     # An interrupted clone from an older installer can leave a .git with no
     # initial commit, where stash/checkout abort ("You do not have the
@@ -790,7 +889,7 @@ stage_repository() {
         # An explicit HERMES_REPO_URL names the source for reruns too, not
         # just the first clone.
         if [ -n "${HERMES_REPO_URL:-}" ]; then
-            git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL" || fail "cannot point origin at $REPO_URL" git_fetch_failed
+            git -C "$INSTALL_DIR" remote set-url origin "$REPO_URL" || fail "cannot update origin URL" git_fetch_failed
         fi
         # No recorded choice: an official checkout tracks stable, as `hermes update` does.
         if [ -z "$channel" ]; then
@@ -835,7 +934,7 @@ stage_repository() {
             # new filter is recorded only after that succeeds, so `hermes update` retries otherwise.
             if [ "$(git -C "$INSTALL_DIR" config --get remote.origin.partialclonefilter)" = tree:0 ]; then
                 if run_logged --may-fail "Fetching directory history once (treeless checkout)" \
-                    git -C "$INSTALL_DIR" -c gc.auto=0 -c maintenance.auto=false fetch --refetch \
+                    git -C "$INSTALL_DIR" -c gc.auto=0 -c maintenance.auto=false fetch ${progress:+"$progress"} --refetch \
                     --filter=blob:none origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH"; then
                     git -C "$INSTALL_DIR" config remote.origin.partialclonefilter blob:none \
                         || log_warn "could not record the blobless filter in $INSTALL_DIR"
@@ -866,7 +965,8 @@ stage_repository() {
                 return 0
             fi
         else
-            run_logged "Fetching origin/$BRANCH" git -C "$INSTALL_DIR" fetch origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
+            run_logged "Fetching origin/$BRANCH" \
+                git -C "$INSTALL_DIR" fetch ${progress:+"$progress"} origin "+refs/heads/$BRANCH:refs/remotes/origin/$BRANCH" \
                 || fail "git fetch failed$(native_detail)" git_fetch_failed
         fi
         local stamp
@@ -891,7 +991,7 @@ stage_repository() {
         if [ -n "$release" ]; then
             # Detached at the release commit, the way `hermes update` places a stable checkout;
             # branches (and any commits on them) stay where they are.
-            run_logged "Checking out $release" git -C "$INSTALL_DIR" checkout --detach "$release" \
+            run_logged "Checking out $release" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} --detach "$release" \
                 || fail "git checkout failed$(native_detail)" git_checkout_failed
             return 0
         fi
@@ -899,9 +999,10 @@ stage_repository() {
         # narrow checkout (detached at its tag, no local branch) gets the branch
         # created at the fetched tip.
         if git -C "$INSTALL_DIR" show-ref --verify --quiet "refs/heads/$BRANCH"; then
-            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout "$BRANCH" || fail "git checkout failed$(native_detail)" git_checkout_failed
+            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} "$BRANCH" \
+                || fail "git checkout failed$(native_detail)" git_checkout_failed
         else
-            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout -b "$BRANCH" "origin/$BRANCH" \
+            run_logged "Checking out $BRANCH" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} -b "$BRANCH" "origin/$BRANCH" \
                 || fail "git checkout failed$(native_detail)" git_checkout_failed
         fi
         if ! run_logged --may-fail "Fast-forwarding to origin/$BRANCH" \
@@ -944,14 +1045,11 @@ stage_repository() {
             fi
         fi
         mkdir -p "$(dirname "$INSTALL_DIR")"
-        local staged attempt label cloned=false progress=() materialize=(reset --hard HEAD) no_checkout=""
+        local staged attempt label cloned=false materialize=(reset --hard HEAD) no_checkout=""
         release="$(stable_target "$REPO_URL")"
         [ "$release" != - ] || stable_unreachable "could not look up the latest stable release"
         [ -z "$INSTALL_COMMIT$release" ] || no_checkout=--no-checkout
         [ -z "$release" ] || log "Installing the latest stable release ($release); --channel main follows every commit"
-        # Phase lines ("Receiving objects: 42%") feed the status line; git
-        # prints none to a pipe unless asked.
-        if quiet_output; then progress=(--progress); fi
         staged="$(mktemp -d "$(dirname "$INSTALL_DIR")/.hermes-clone-XXXXXX")" || fail "cannot stage clone" filesystem_error
         for attempt in 1 2 3; do
             # Blobless: every commit, tree and release tag (runtime identity is
@@ -959,11 +1057,11 @@ stage_repository() {
             # still resolve), file contents fetched on demand. Not treeless:
             # a long-lived treeless checkout re-downloads whole trees on every
             # checkout and history walk (#129712).
-            label="Cloning $REPO_URL ($BRANCH) into $INSTALL_DIR"
+            label="Cloning repository ($BRANCH) into $INSTALL_DIR"
             [ "$attempt" = 1 ] || label="$label (attempt $attempt of 3)"
             # A pinned install materializes only the pin (below): checking out the
             # branch tip first fetches and rewrites every file the two differ in.
-            if run_logged "$label" git clone ${progress[@]+"${progress[@]}"} \
+            if run_logged "$label" git clone ${progress:+"$progress"} \
                 --filter=blob:none ${no_checkout:+"$no_checkout"} --branch "$BRANCH" "$REPO_URL" "$staged/tree"; then
                 cloned=true
                 break
@@ -975,7 +1073,7 @@ stage_repository() {
             # The checkout step is where throttled downloads die: clone the
             # graph alone, then retry materializing the tree separately.
             log_warn "direct clone failed; trying deferred checkout"
-            if run_logged "Cloning history" git clone ${progress[@]+"${progress[@]}"} \
+            if run_logged "Cloning history" git clone ${progress:+"$progress"} \
                 --filter=blob:none --no-checkout --branch "$BRANCH" "$REPO_URL" "$staged/tree"; then
                 cloned=deferred
             fi
@@ -992,14 +1090,17 @@ stage_repository() {
         fi
         if [ -n "$release" ]; then
             fetch_release "$staged/tree" || { rm -rf "$staged"; stable_unreachable "could not fetch $release"; }
-            materialize=(checkout --force --detach "$release")
         fi
         if [ -n "$INSTALL_COMMIT$release" ] || [ "$cloned" = deferred ]; then
             # The checkout step is where throttled downloads die: retry it alone.
             # A pin detaches HEAD and leaves the branch at its tip, as the published pin did.
-            [ -z "$INSTALL_COMMIT" ] || materialize=(checkout --force --detach "$INSTALL_COMMIT")
+            if [ -n "$INSTALL_COMMIT$release" ]; then
+                materialize=(checkout ${progress:+"$progress"} --force --detach "${INSTALL_COMMIT:-$release}")
+            fi
             cloned=false
             for attempt in 1 2; do
+                [ -z "$progress" ] || run_logged --may-fail "Downloading files (attempt $attempt of 2)" \
+                    fetch_checkout_blobs "$staged/tree" "${INSTALL_COMMIT:-${release:-HEAD}}" || :
                 if run_logged "Checking out ${INSTALL_COMMIT:-${release:-files}} (attempt $attempt of 2)" \
                     git -C "$staged/tree" "${materialize[@]}"; then
                     cloned=true
@@ -1008,6 +1109,15 @@ stage_repository() {
                 fi
                 [ "$attempt" = 2 ] || sleep 5
             done
+            if [ "$cloned" = false ]; then
+                local checkout_error="$RUN_LOGGED_ERROR"
+                if unfiltered_clone_fallback "$staged"; then
+                    cloned=true
+                    [ -z "$INSTALL_COMMIT" ] || pinned=true
+                else
+                    RUN_LOGGED_ERROR="$checkout_error"
+                fi
+            fi
             if [ "$cloned" = false ]; then
                 rm -rf "$staged"
                 fail "could not check out ${INSTALL_COMMIT:-the cloned tree}; no checkout published$(native_detail)" git_checkout_failed
@@ -1037,7 +1147,7 @@ stage_repository() {
         # make the next plain rerun "update" onto a different line.
         git -C "$INSTALL_DIR" merge-base --is-ancestor "$INSTALL_COMMIT" "origin/$BRANCH" 2>/dev/null \
             || fail "commit $INSTALL_COMMIT is not on branch $BRANCH" commit_not_on_branch
-        run_logged "Pinning $INSTALL_COMMIT" git -C "$INSTALL_DIR" checkout "$INSTALL_COMMIT" \
+        run_logged "Pinning $INSTALL_COMMIT" git -C "$INSTALL_DIR" checkout ${progress:+"$progress"} "$INSTALL_COMMIT" \
             || fail "could not pin commit $INSTALL_COMMIT$(native_detail)" git_checkout_failed
     fi
 }
@@ -1129,9 +1239,20 @@ append_shell_path() {
     if [ -f "$rc" ] && grep -E "$pattern" "$rc" >/dev/null 2>&1; then
         return 0
     fi
-    mkdir -p "$(dirname "$rc")"
-    printf '\n# Hermes Agent command\n%s\n' "$line" >> "$rc" || fail "cannot update PATH in $rc" filesystem_error
+    # A generated rc (Home Manager links it into a read-only store) must not end the install.
+    if ! { mkdir -p "$(dirname "$rc")" && printf '\n# Hermes Agent command\n%s\n' "$line" >> "$rc"; } 2>/dev/null; then
+        log_warn "could not write $rc; to use hermes in new terminals, add this line to your shell config: $line"
+        return 0
+    fi
     log_success "added ~/.local/bin to PATH in $rc"
+}
+
+fish_config_path() {
+    # fish reads config.fish under $XDG_CONFIG_HOME when set; the XDG spec ignores a relative value.
+    case "${XDG_CONFIG_HOME:-}" in
+        /*) printf '%s' "$XDG_CONFIG_HOME/fish/config.fish" ;;
+        *) printf '%s' "$HOME/.config/fish/config.fish" ;;
+    esac
 }
 
 wire_shell_path() {
@@ -1141,11 +1262,12 @@ wire_shell_path() {
     local login_shell="${SHELL:-/bin/bash}"
     case "${login_shell##*/}" in
         zsh)
-            append_shell_path "$HOME/.zshrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
-            append_shell_path "$HOME/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
+            # zsh reads its startup files from $ZDOTDIR when set (XDG setups), never ~/.zshrc then.
+            append_shell_path "${ZDOTDIR:-$HOME}/.zshrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
+            append_shell_path "${ZDOTDIR:-$HOME}/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
             ;;
         fish)
-            append_shell_path "$HOME/.config/fish/config.fish" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
+            append_shell_path "$(fish_config_path)" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
             ;;
         *)
             append_shell_path "$HOME/.bashrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
@@ -1274,14 +1396,22 @@ print_path_reload_hint() {
     # parent's PATH. The inherited PATH is the parent's, so it says whether
     # the user can run `hermes` right away.
     case ":$PATH:" in *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) return 0 ;; esac
-    local rc
+    local rc file=""
     local login_shell="${SHELL:-}"
     case "${login_shell##*/}" in
-        zsh) rc="source ~/.zshrc" ;;
-        fish) rc="source ~/.config/fish/config.fish" ;;
-        bash|"") rc="source ~/.bashrc" ;;
-        *) rc=". ~/.profile" ;;
+        zsh) file="${ZDOTDIR:-$HOME}/.zshrc"; rc="source ~/.zshrc"; [ -z "${ZDOTDIR:-}" ] || printf -v rc 'source %q' "$ZDOTDIR/.zshrc" ;;
+        fish)
+            file="$(fish_config_path)"
+            rc="source ~/.config/fish/config.fish"
+            [ -z "${XDG_CONFIG_HOME:-}" ] || printf -v rc 'source %q' "$(fish_config_path)"
+            ;;
+        bash|"") file="$HOME/.bashrc"; rc="source ~/.bashrc" ;;
+        *) file="$HOME/.profile"; rc=". ~/.profile" ;;
     esac
+    if ! grep -q '\.local/bin' "$file" 2>/dev/null; then
+        log "To use hermes, add ~/.local/bin to your PATH, then open a new terminal"
+        return 0
+    fi
     log "Reload your shell to use hermes: open a new terminal, or run: $rc"
 }
 

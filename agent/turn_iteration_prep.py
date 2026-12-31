@@ -17,15 +17,25 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
-from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
-from agent.turn_context_compaction import _reanchor
+from agent.interrupt_control import (
+    hand_back_unapplied_redirect,
+    interrupted_by_system_reason,
+    interrupted_during_api_call_reason,
+)
+from agent.iteration_budget import take_back_iteration
+from agent.route_verdicts import route_visit
+from agent.compaction.turn.preflight_flow import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
 logger = logging.getLogger("agent.conversation_loop")
 
 
-def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
-    """True when ``messages[idx]`` is this turn's user row (verbatim, or its user-originated view)."""
+def _anchors_current_turn(messages: Any, idx: Any, user_message: Any, turn_uid: Any = None) -> bool:
+    """True when ``messages[idx]`` is this turn's user row: with a staged ``turn_uid`` the row holding it (-1 once
+    no row does: fails closed), else verbatim, or its user-originated view."""
+    if isinstance(turn_uid, str) and turn_uid:
+        from session_rules.turns import turn_row_index
+        return isinstance(idx, int) and turn_row_index(messages, turn_uid) == idx
     if not isinstance(idx, int) or not 0 <= idx < len(messages):
         return False
     msg = messages[idx]
@@ -83,7 +93,7 @@ def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
             "continue. A diff or commit alone is not completion evidence."
         )
     # Only the current tool-result tail is mutable; an older turn may already be cached.
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     if (not messages or messages[-1].get("role") != "tool"
             or messages[-1].get(_DB_PERSISTED_MARKER)):
         return False
@@ -108,6 +118,36 @@ class IterationPrep:
     messages: Any
     request_logger: Any
     current_turn_user_idx: Any
+    active_system_prompt: Any = None
+
+
+def _route_prompt_key(agent: Any) -> tuple[Any, ...]:
+    """Stable identity of the active route for binding ``active_system_prompt``."""
+    return (
+        route_visit(agent),
+        agent.model,
+        agent.provider,
+        agent.base_url,
+        agent.api_mode,
+    )
+
+
+def _sync_active_system_prompt_for_route(agent: Any, active_system_prompt: Any, turn_id: Any) -> Any:
+    """Single owner for rebinding the turn loop's ``active_system_prompt`` after a mid-turn route
+    transition. Same-route local overrides (ASCII sanitization, compaction) stay intact; a mid-turn
+    ``None`` cached prompt (wire switch) never clobbers ``active_system_prompt``; a new ``turn_id``
+    binds its initial route key without overwriting the turn's initial prompt."""
+    if turn_id is None:
+        return active_system_prompt
+    route_key = _route_prompt_key(agent)
+    prev = vars(agent).get("_loop_prompt_route_binding")
+    if isinstance(prev, tuple) and len(prev) == 2 and prev[0] == turn_id and prev[1] != route_key:
+        sp = agent._cached_system_prompt
+        if isinstance(sp, str) and sp:
+            active_system_prompt = sp
+    with suppress(Exception):
+        agent._loop_prompt_route_binding = (turn_id, route_key)
+    return active_system_prompt
 
 
 # Retire hidden interrupt placeholders whose text the model echoes on replay
@@ -143,6 +183,7 @@ def _neutralise_replay_echo_ghosts(seq: list[dict[str, Any]]) -> tuple[list[dict
 
 def prepare_iteration(
     agent: Any, *, messages: Any, api_call_count: Any, user_message: Any = None, current_turn_user_idx: Any = None,
+    active_system_prompt: Any = None, turn_id: Any = None,
 ) -> IterationPrep:
     """Prepare ``messages`` for this iteration in the original order. Every mutation here is
     cache-safe by construction: steer text is appended as a new (not yet persisted) user row, the ghost-row
@@ -154,6 +195,8 @@ def prepare_iteration(
     if getattr(agent, "_nous_wire_pending", None):
         from agent.nous_wire import apply_pending_wire_switch
         apply_pending_wire_switch(agent)
+
+    active_system_prompt = _sync_active_system_prompt_for_route(agent, active_system_prompt, turn_id)
 
     # Fire step_callback for gateway hooks (agent:step event).
     if agent.step_callback is not None:
@@ -243,7 +286,8 @@ def prepare_iteration(
     # tool rows: prefix canonicalization then drops the assistant tool_call whose result fell past the
     # split, the orphaned result is sanitized away, and the model silently loses tool output that
     # state.db still holds. A valid index always lands on this turn's user row; re-anchor otherwise.
-    if user_message is not None and not _anchors_current_turn(messages, current_turn_user_idx, user_message):
+    if user_message is not None and not _anchors_current_turn(
+            messages, current_turn_user_idx, user_message, agent._current_turn_message_uid):
         _reanchored_idx = _reanchor(agent, messages, user_message)
         request_logger.info(
             "Re-anchored stale current_turn_user_idx %s -> %s (session=%s)",
@@ -253,6 +297,7 @@ def prepare_iteration(
     return IterationPrep(
         action="fallthrough", messages=messages, request_logger=request_logger,
         current_turn_user_idx=current_turn_user_idx,
+        active_system_prompt=active_system_prompt,
     )
 
 
@@ -286,14 +331,17 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     the turn finalizer's hand-back. Never inserts mid-list: rows before the tail belong to an
     earlier turn or were already sent and flushed append-only, so an insert would make the
     live request differ from every replay of state.db and break the prompt cache."""
-    if not (messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"):
+    from session_rules.recovery import trailing_tool_run_has_receipt
+    if not trailing_tool_run_has_receipt(messages):
         return False
     steer_text = agent._drain_pending_steer()
     if not steer_text:
         return False
-    from agent.prompt_builder import steer_user_row
-    messages.append(steer_user_row(steer_text))
+    from agent.interrupt_control import notify_steer_drained
+    from agent.voice_turn_route import spoken_steer_row
+    messages.append(spoken_steer_row(agent, steer_text))
     logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
+    notify_steer_drained(agent, steer_text, "before_request")
     return True
 
 
@@ -308,9 +356,12 @@ class ApiCallAnnouncement:
 
 def announce_api_call(
     agent: Any, *, messages: Any, api_messages: Any, api_call_count: Any, approx_tokens: Any,
-    total_chars: Any,
+    total_chars: Any, _turn_recall: Any = None,
 ) -> ApiCallAnnouncement:
-    """Print the request summary (verbose) or start the quiet-mode thinking indicator."""
+    """Print the request summary (verbose) or start the quiet-mode thinking indicator. The turn's first
+    request going out also shows its recall indicator (``TurnRecall.announce_first``, once per turn)."""
+    if _turn_recall is not None:
+        _turn_recall.announce_first()
     thinking_spinner = None
     if not agent.quiet_mode:
         agent._vprint(f"\n{agent.log_prefix}🔄 Making API call #{api_call_count}/{agent.max_iterations}...")
@@ -379,15 +430,22 @@ def begin_iteration(
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"
             )
-        agent._persist_session(messages, conversation_history)
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
+        )
+        _detached_steers = detach_undispatched_steer_rows(agent, messages)
+        try:
+            agent._persist_session(messages, conversation_history)
+        finally:
+            reattach_undispatched_steer_rows(messages, _detached_steers)
 
     # Reset per-turn checkpoint dedup so each iteration can take one snapshot.
     agent._checkpoint_mgr.new_turn()
 
     if agent._interrupt_requested:
         interrupted = True
-        _issuer = interrupt_issuer(agent)
-        _turn_exit_reason = f"interrupted_by_system({_issuer})" if _issuer else "interrupted_by_user"
+        _turn_exit_reason = interrupted_by_system_reason(agent) or "interrupted_by_user"
         if not agent.quiet_mode:
             agent._safe_print("\n⚡ Breaking out of tool loop due to interrupt...")
         return _verdict("break")
@@ -445,10 +503,12 @@ def apply_retry_restarts(
     final_response: Any, retry_count: Any, max_retries: Any, api_call_count: Any,
     restart_count: Any, length_continue_retries: Any,
     _preflight_compression_blocked: Any, _turn_exit_reason: Any,
+    _iteration_start: tuple[int, bool], _iteration_budget_charged: bool,
 ) -> RetryRestartVerdict:
     """Consume the ``TurnRetryState`` restart flags after the retry loop, in the original
-    priority order. Refunds the iteration budget/count for restarts that produced no valid
-    assistant item; ``restart_with_rebuilt_messages`` is the single consumer that clears
+    priority order. Takes back what ``begin_iteration`` took (call count, and the budget charge
+    or the grace call) for restarts that produced no valid assistant item;
+    ``restart_with_rebuilt_messages`` is the single consumer that clears
     ``_preflight_compression_blocked`` so the fallback gets a fresh preflight (#84733).
 
     The two refunding restart paths (redirect and rebuilt-for-fallback) are bounded by
@@ -483,14 +543,11 @@ def apply_retry_restarts(
             )
             # The correction that tripped the cap was never applied; hand it back as the
             # next user turn (result["pending_steer"]) instead of losing it to clear_interrupt().
-            _unapplied = agent._drain_pending_redirect()
-            if _unapplied:
-                agent.steer(_unapplied)
+            hand_back_unapplied_redirect(agent)
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.
-        api_call_count -= 1
-        agent.iteration_budget.refund()
+        api_call_count = take_back_iteration(agent, _iteration_start, _iteration_budget_charged)
         _retry.restart_with_redirected_messages = False
         return _verdict("continue")
 
@@ -499,8 +556,7 @@ def apply_retry_restarts(
         return _verdict("break")
 
     if _retry.restart_with_compressed_messages:
-        api_call_count -= 1
-        agent.iteration_budget.refund()
+        api_call_count = take_back_iteration(agent, _iteration_start, _iteration_budget_charged)
         # Compression restarts count toward the retry limit so a compression that
         # shrinks messages but not enough can't loop forever.
         retry_count += 1
@@ -542,8 +598,7 @@ def apply_retry_restarts(
             return _verdict("break")
         # A stall/failure escalated to the fallback chain: re-issue against the
         # active fallback provider, refunding budget/count for the stalled attempt.
-        api_call_count -= 1
-        agent.iteration_budget.refund()
+        api_call_count = take_back_iteration(agent, _iteration_start, _iteration_budget_charged)
         _retry.restart_with_rebuilt_messages = False
         # Failover shrank the compressor window: clear the preflight block so
         # preflight re-runs before the first fallback call (single consumer).

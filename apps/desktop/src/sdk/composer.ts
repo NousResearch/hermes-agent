@@ -1,4 +1,5 @@
 import {
+  type ComposerFeature,
   type ComposerInsertMode,
   type ComposerTarget,
   getActiveComposer,
@@ -34,7 +35,8 @@ import { $sessionStates } from '@/store/session-states'
  * that session); a runtime id is mapped to its stored id first.
  */
 const resolveComposerAddress = (
-  sessionId: null | string | undefined
+  sessionId: null | string | undefined,
+  feature: ComposerFeature = 'focus'
 ): { ids: string[]; stored: string; target: 'active' | ComposerTarget | null } => {
   const id = typeof sessionId === 'string' ? sessionId.trim() : ''
 
@@ -61,7 +63,7 @@ const resolveComposerAddress = (
   // same session is visible in a tile. Honor that exact active tile; routing
   // to the hidden primary would silently drop focus restoration. The shared
   // bus already heals hidden active targets to the visible chat surface.
-  const target = !shownInPrimary || getActiveComposer() === tileTarget ? tileTarget : 'main'
+  const target = !shownInPrimary || getActiveComposer(feature) === tileTarget ? tileTarget : 'main'
 
   return { ids, stored, target }
 }
@@ -77,18 +79,26 @@ const resolveComposerAddress = (
  *  resolves to no live surface returns `null`/`false` (or is dropped, for
  *  `focus`) — it never broadcasts and never throws. */
 export const composerHost = {
-  /** User-initiated dictation into a plugin field using the addressed composer's STT settings.
-   * Stop transcribes; cancel discards audio. The caller must cancel when its field closes.
-   * Returns null if the surface is absent, busy recording, or disabled. Never submits. */
+  /** Imperative user-initiated dictation into a non-React plugin field using the addressed
+   *  composer's recorder, STT settings, and voice-ownership lifecycle. React plugin surfaces
+   *  should prefer `useSurfaceDictation` + `DictationStrip` from `@/sdk`.
+   *  Stop transcribes; cancel discards audio. The caller must cancel when its field closes.
+   *  Returns null if the surface is absent, disabled, or already owns a dictation (including
+   *  pending microphone acquisition). Latches `allowSend: false` so stop-and-send never submits
+   *  speech or an existing composer draft. */
   dictation: {
     version: 1,
     start: (sessionId: null | string, recipient: DictationRecipient) => {
-      const { target } = resolveComposerAddress(sessionId)
+      const { target } = resolveComposerAddress(sessionId, 'dictation')
 
-      return target === null ? null : startComposerDictation(target === 'active' ? getActiveComposer() : target, recipient)
+      return target === null
+        ? null
+        : startComposerDictation(target === 'active' ? getActiveComposer('dictation') : target, recipient)
     }
   },
-  /** Self-contained annotation chips; feature-detect this on older desktops. */
+  /** Self-contained versioned annotation chips (`apps/desktop/docs/response-annotations.md`);
+   *  feature-detect `version === 1` on older desktops. Unclaimed open requests fall back to
+   *  Desktop's built-in read-only preview so saved messages stay readable if the plugin is disabled. */
   annotations: {
     version: 1,
     captureSelection: captureResponseSelection,

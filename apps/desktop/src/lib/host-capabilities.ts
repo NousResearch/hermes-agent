@@ -31,6 +31,8 @@ export const HOST_CAPABILITIES = Object.freeze({
   clipboardIpc: 'native',
   /** Gateway connection management (switch, connect, recover) lives on this host. */
   gatewayManagement: 'native',
+  /** The browser may refuse sound until the user touches the page (Electron windows never do). */
+  gestureGatedSound: 'browser',
   /** Links may open in the in-app browser pane instead of the OS browser. */
   inAppLinks: 'native',
   /** A composer press keeps editor focus (iOS blurs before submit runs). */
@@ -49,6 +51,9 @@ export const HOST_CAPABILITIES = Object.freeze({
   originScopedPrefs: 'browser',
   /** The profile rail shows its squares (drag, hold-to-recolor) instead of always condensing. */
   profileRailSquares: 'native',
+  /** A terminal opens on a URL or Cloud gateway's own host terminal (the Webapp's tabs reach saved
+   *  gateways through its relay instead). */
+  remoteHostTerminals: 'native',
   /** A failed terminal spawn arms a retry (the shell runs on the server). */
   retryTerminalSpawn: 'browser',
   /** Preview file watches poll the gateway host instead of the local OS filesystem. */

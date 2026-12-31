@@ -27,7 +27,7 @@ desktop app** (`hermes desktop`) SDK — the `@hermes/plugin-sdk` module and
 its own, unrelated plugin system on `window.__HERMES_PLUGIN_SDK__` with a
 `manifest.json` — documented at
 [Extending the Dashboard](../user-guide/features/extending-the-dashboard.md). Python
-CLI/gateway plugins are documented at [Build a Hermes Plugin](./plugins/index.md).
+CLI/gateway plugins are documented in the [Python SDK guide](./plugins/sdk-guide.md).
 The three do not share code, APIs, or delivery. Only the backend `plugin_api.py`
 namespace (`/api/plugins/<id>`) is shared between the desktop and dashboard SDKs.
 :::
@@ -109,7 +109,7 @@ moves is the place it lands:
 | `workspace.pageHeader` | The workspace page header. | The same. |
 | `statusBar.left` / `.right` | The status bar (Advanced; Simple shows the bar only when it carries something that must stay reachable). | **Currently limited**: no status bar. Items are listed in the rail's **System** popover, under its collapsed System disclosure, in Advanced mode only. |
 | `themes` | Listed and painted. | Listed; the redesign paints its own layout tokens over a theme, and **theme CSS written against classic markup is currently limited** there. |
-| Composer areas, `modelMenu.row`, `palette`, `keybinds`, `chat.empty`, `transcript.*`, `kanban.card.badges`, `appearance.extra`, Settings ▸ Plugins pages, `layouts`, `host.openWorkspace` | Their surface. | The same surface in the redesign's frame. |
+| Composer areas, `modelMenu.row`, `palette`, `keybinds`, `chat.empty`, `chat.overlay`, `transcript.*`, `kanban.card.badges`, `appearance.extra`, Settings ▸ Plugins pages, `layouts`, `host.openWorkspace` | Their surface. | The same surface in the redesign's frame. |
 
 Contracts that do not change with the shell:
 
@@ -192,8 +192,10 @@ save again.
 :::note[No JSX, no build]
 The disk file is loaded **uncompiled**, so JSX syntax will not parse. Write UI
 with `jsx()` / `jsxs()` calls from `react/jsx-runtime` (or `React.createElement`).
-The only importable specifiers are `@hermes/plugin-sdk`, `react`, and
-`react/jsx-runtime` — everything else fails to resolve, on purpose.
+Runtime plugins can import `@hermes/plugin-sdk`, `@hermes/plugin-sdk/status`,
+`react`, `react/jsx-runtime`, and `react/jsx-dev-runtime`. Other imports are rejected.
+For a single status chip, use `import { defineStatus } from '@hermes/plugin-sdk/status'`
+and `export default defineStatus({ id: 'sync', label: 'Connected' })`.
 :::
 
 ## The plugin contract
@@ -239,6 +241,8 @@ interface PluginContext {
   socket: (path: string, onMessage: (data: unknown) => void) => () => void
   /** Gateway event stream by type (`'*'` = all). Tracked: removed on unload/reload/disable. */
   onEvent: (type: string, listener: (event: GatewayEvent) => void) => () => void
+  /** Answer your own Python half's `ctx.request_client(...)` (see "Answering your Python half"). */
+  onRequest: (name: string, handler: (request: PluginRequest) => unknown) => () => void
   /** Any other cleanup to run on unload/reload/disable (store subscriptions, injected DOM). */
   onDispose: (fn: () => void) => void
   /** Scoped timers and DOM listeners — cleared with the plugin. Each returns a disposer. */
@@ -525,6 +529,72 @@ listener plus a `requestAnimationFrame` loop that polled the transcript's rows
 and scroll position, then toggled its own root attribute): the CSS above is the
 whole migration.
 
+### Chat overlays
+
+Use `CHAT_OVERLAY_AREA` (`chat.overlay`) for a visual that follows a chat, rather
+than a row inside the composer. Desktop supplies a clipped, click-through layer
+for each visible chat with a docked composer. The layer unmounts when the tab
+hides, the composer floats, or the session changes. A tile gets its own instance.
+
+```javascript
+import { CHAT_OVERLAY_AREA, useChatOverlay } from '@hermes/plugin-sdk'
+import { jsx } from 'react/jsx-runtime'
+
+function Marker() {
+  const { composer, busy } = useChatOverlay(16)
+  return jsx('span', {
+    'aria-hidden': true,
+    style: {
+      position: 'absolute', top: composer.top - 12, left: composer.left + 20,
+      width: 8, height: 8, borderRadius: '50%', background: 'currentColor',
+      opacity: busy ? 1 : 0.4
+    }
+  })
+}
+
+export default {
+  id: 'chat-marker',
+  name: 'Chat marker',
+  register(ctx) {
+    ctx.register({ id: 'marker', area: CHAT_OVERLAY_AREA, render: Marker })
+  }
+}
+```
+
+Call `useChatOverlay(clearance)` inside the contribution. `clearance` requests
+extra space after the last message in CSS pixels. It defaults to zero. The
+largest active request wins, capped at 120. Pass zero when not drawing. Only
+opt individual controls into hit testing with `pointerEvents: 'auto'`.
+
+- `width`, `height` and `composer: { left, top, width }` use CSS pixels from
+  the layer's top left. The composer edge follows the visible status drawer
+  and strips as they open or close.
+- `sessionId` is the runtime ID, or `null` for a fresh draft and while a chat
+  is still resuming; it can change without a remount. `busy`, `focused`,
+  `landing` and `scrolledUp` describe this chat, not the whole window.
+- `onActivity(listener)` returns an unsubscribe function. The listener receives
+  `{ type: 'pointer', x, y }`, `{ type: 'leave' }` or `{ type: 'input' }`,
+  never a draft or a DOM event. `focusComposer()` returns focus to this input.
+- `playTextEffect({ x, y, mode, radius, durationMs })` targets nearby prose or
+  the landing title. Only `x` and `y` are required, in the same local CSS pixels
+  as pointer activity. The radius defaults to 160 (maximum 480).
+  - `mode: 'ripple'` (default) accents words for 900 ms (maximum 2000).
+  - `mode: 'scatter'` sends up to 360 visible characters bouncing down to the
+    composer edge, then rewinds them into place. It lasts 5500 ms by default
+    (maximum 6000). Scrolling the pane or typing cancels the animation.
+
+The host draws the effect. You get a cancel function, never text, ranges or a
+count of matches. A new call replaces this contribution's effect. Reduced
+motion gets a static accent. Without CSS Custom Highlights the call is a no-op.
+Earlier hosts with `playTextEffect` ignore `mode` and play the word ripple.
+Keep gameplay independent of whether the effect paints anything:
+
+```js
+const cancel = chat.playTextEffect({ mode: 'scatter', x, y, radius: 260 })
+// On replay or early dismissal:
+cancel()
+```
+
 ### Composer extensions
 
 `COMPOSER_AREAS` (`top`, `bottom`, `underside`, `leading`, `actions`,
@@ -535,7 +605,11 @@ banner strip above the input and `bottom` a row below the input grid, both
 inside the composer chrome; `underside` is the floating strip BELOW the whole
 composer with no chrome of its own — the seat for a suggestion pill or a status
 hint that should sit outside the input frame (the next-prompt plugin renders its
-"next prompt" pill there).
+"next prompt" pill there). A control registered in `leading` or `actions` puts
+the card in its two-row layout while it is mounted — the input keeps a row of its
+own, `+` and the tool lane take the next one — so a plugin's icon never squeezes
+the input or truncates the model name; the single-row pill comes back when the
+last such control unregisters.
 
 ### Composer context menu — rows on a right-click in the input [#composer-context-menu]
 
@@ -702,6 +776,47 @@ and its siblings; the pet-wallet row uses the [pet bubble](#pet-bubble) door):
 
 `sessionId` in the table is the id the plugin's UI is bound to; for a composer
 slot render it is `host.state.focusedSessionId.get()`.
+
+**A surface of your own that takes typing.** A plugin pane with its own input (the group rooms
+are one) holds the app's active-composer key while the user works in it. Requests aimed at "the
+active composer" then reach that input instead of the chat beside it in a split: Escape-to-stop,
+type-to-focus, the focus and dictation keys, `host.composer` verbs addressed to `null`, and
+unfocused image pastes.
+
+```tsx
+import { DictationStrip, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
+
+// owner: the connection and profile your surface belongs to (recording, STT settings, transcription)
+const dictation = useSurfaceDictation({ focusInput, onTranscript: text => append(text), owner })
+
+const { holds } = useActiveComposerClaim(surfaceRef, {
+  target: 'my-plugin:room-1',
+  focus: typeChar => { input.focus(); if (typeChar) append(typeChar) },
+  insert: (text, mode) => { append(text); return true },
+  draft: { read: () => draft, write: text => { setDraft(text); return true } },
+  dictate: dictation.dictate,
+  escape: true, // your own Escape handler stops or dismisses
+  available: feature => !locked // withdraw a feature for a moment
+})
+
+{dictation.status !== 'idle' && (
+  <DictationStrip activity={dictation.activity} cancel={dictation.cancel}
+    onStop={dictation.dictate} onStopAndSend={dictation.stopAndSend} />
+)}
+```
+
+A click or focus inside `surfaceRef` claims the key, and one anywhere else hands it back. A dialog, menu, popover or the command palette opened over the surface does not count as leaving it. It also
+lapses while the element is unmounted or in a hidden pane. Each handler you pass is a feature the
+key covers. A feature you leave out, or that `available` withdraws, goes on to the chat that held
+the key before the claim, so nothing aimed at the active composer lands nowhere. Voice
+conversations, submits, ref chips, the model menu, screenshots, approval keys and the HUD always go
+to that chat.
+`holds()` tells whether the user's last click or focus was inside the surface. Work that settles later, such as a transcript, should move focus back only while it holds. `useSurfaceDictation` runs the composer's own recorder and transcription. Without `onTranscriptAndSend`, the strip's ↑ lands the words through `onTranscript`. Render `DictationStrip`
+whenever its `status` is not `idle` so the open mic stays visible.
+
+For your own key handlers, `OVERLAY_SURFACE_SELECTOR` is the selector the app uses to stand down
+while a dialog, menu, listbox or popper layer is open, `isEditableTarget` tells a text field from
+other targets, and `isImeComposing` flags a key that belongs to an IME composition.
 
 ### Session rows — decorations + the session list API
 
@@ -1143,6 +1258,22 @@ next navigation.
 frame and its realm; nothing is registered app-side for it (the Webapp routes
 guest shells through one shared listener that holds frames only weakly).
 
+*Web apps that need their own origin — `siteOrigin`.* Some hosted web apps
+(editors, whiteboards) read their own `localStorage`/IndexedDB on boot and crash
+in an opaque origin. `<SandboxedFrame src="https://app.example.com" siteOrigin />`
+lets an **`https:` page on another origin than the app's** keep that origin:
+the frame gets `allow-same-origin` added to its tokens. That pair is only an
+escape when the frame is same-origin with its parent; a cross-origin site still
+reaches nothing of the app's (the isolation every ordinary cross-origin iframe
+has), while popups, top navigation and modals stay shut. The site gets its own
+cookies and storage, partitioned under the app by the browser. `siteOrigin` is
+ignored for `data:`, `http:` and an `src` on the app's own origin. The check is
+made on `src`: a site that later navigates its frame onto the app's origin is
+blanked when that page loads, but scripts on it can run before then, so give
+`siteOrigin` only to a site you trust as much as your plugin. Older hosts
+ignore the prop; check `typeof sdk.frameSandboxFor === 'function'` when your
+embed cannot run without it.
+
 Migration for **rss-reader** (#115972): replace the stubbed `/preview` → 501 →
 `host.openWorkspace('rss-browser')` → empty `RssBrowserFrame` → `ctx.os.openExternal`
 chain with `<SandboxedFrame src={article.url} title={article.title} />` inside
@@ -1201,7 +1332,7 @@ Rules the host enforces so the surface stays safe:
 - First registration wins on a name collision; namespace adventurous names
   with your slug (`myplugin-board`, not `board`).
 
-Core ships one directive as the reference consumer: `::preview{file="…"}`
+Core ships `::preview` as the reference consumer: `::preview{file="…"}`
 renders the workspace HTML file **live inside the message** — a sandboxed
 `srcdoc` iframe with an opaque origin (scripts run and the widget is fully
 interactive; no reach into the app, its storage, or the bridge). The frame
@@ -1210,9 +1341,22 @@ follows the content live, and a theme prelude hands
 the document the app's resolved tokens (`--foreground`, `--muted-foreground`,
 `--accent`, `--border`, `--card`), the app font, and a transparent
 background — so widget-shaped HTML reads as native while a full page keeps
-its own design. Non-HTML targets and remote machines fall back to the
-classic preview card. Tell the agent about your directive in a skill (that's
+its own design. Non-HTML targets and files outside the session's working
+directory fall back to the classic preview card, which
+opens the file only when the user clicks it. Tell the agent about your directive in a skill (that's
 how it learns to emit it).
+
+Core also ships `::setting{key="display.show_reasoning"}`: the Settings row for
+one `config.yaml` key, live in the reply. The directive carries only the key. The
+label, description, control and current value come from the app, read from the
+machine and profile that own that chat, and nothing changes until the user clicks.
+Only everyday switches, numbers and choices from a fixed list the app ships become a
+control. Approvals, security, credentials, URLs, paths, anything that gets run, any
+field that takes typed text, and any provider, engine, model or voice show as a link to
+their Settings page, a key Settings does not have shows as plain text, and an administrator-pinned
+key shows locked. Text your plugin draws with `MessageTextContent` belongs to no chat, so
+the row is a link there unless you pass `owner={{ connectionId, profile }}`, the agent
+that wrote the text.
 
 Previewed widgets can also **talk back**. Inside the frame,
 `window.hermes.send('get-price eth')` (or a declarative
@@ -1226,8 +1370,12 @@ throttled to one per second per frame. Nothing is truncated or dropped
 silently: `send()` returns a Promise that resolves `{ ok: true }` once the
 prompt reaches the chat's composer, or `{ ok: false, error }` where `error` is
 `too_long` (with `maxLength`), `throttled` (with `retryAfterMs`), `invalid`,
-or `undelivered` (no visible composer took it). Check it before showing a
-widget as saved.
+`no_user_activity`, or `undelivered` (no visible composer took it). Check it
+before showing a widget as saved. A prompt is taken only within a few seconds
+of a click or key press by the person using the app, and resolves
+`no_user_activity` otherwise. Send from the handler of the click itself: a
+prompt sent on load, from a timer or from a scripted click is refused unless
+the person happens to have just used the app.
 
 ### Tool media renderers — draw the files your own tools produce [#tool-media-renderers]
 
@@ -1281,7 +1429,7 @@ function SoundCard({ file, args, result, sessionId, fallback }) {
 
 | Prop | What it is |
 |------|------------|
-| `file` | `{ path, name, kind, mime, resolveUrl() }`. `path` is the path on the **backend's** machine exactly as the `MEDIA:` line wrote it; never open it yourself. `resolveUrl()` returns a URL this window can load with a local or a remote backend: a range-streaming route for audio and video, a data URL for anything else (capped by the host's file reader), read from the backend that owns the chat. A large file (a 3D model) is better served by your own `plugin_api.py` route, called with `ctx.rest` and the `path`. |
+| `file` | `{ path, name, kind, mime, resolveUrl(), showInFolder }`. `path` is the path on the **backend's** machine exactly as the `MEDIA:` line wrote it; never open it yourself. `resolveUrl()` returns a URL this window can load with a local or a remote backend: a range-streaming route for audio and video, a data URL for anything else (capped by the host's file reader), read from the backend that owns the chat. A large file (a 3D model) is better served by your own `plugin_api.py` route, called with `ctx.rest` and the `path`. `showInFolder` opens Explorer or Finder on the file; it is `null` when the file is not on this computer (always in the Webapp), so draw your button only when it is set. |
 | `toolName`, `toolCallId` | The producing call. |
 | `args`, `result` | The call's arguments and result payload (the result as the tool returned it: an object, or a string). A reopened chat rebuilds them from history, so read fields defensively: `args` can carry display keys (`context`, labels) and `result` can arrive parsed where it was a JSON string live. |
 | `sessionId` | The chat whose transcript shows the file (same meaning as a directive's `sessionId`), or `null`. |
@@ -1290,7 +1438,7 @@ function SoundCard({ file, args, result, sessionId, fallback }) {
 What the host guarantees:
 
 - **Ownership is provenance, never file type.** A claim counts only for tools
-  your package's own code registered: native tools from `ctx.register_tool` in
+  your package's own code registered: native tools from [`@plugin.tool`](./plugins/sdk/plugin.md#plugin-tool) (or the legacy `ctx.register_tool`) in
   the same package's `plugin.yaml` plugin, or the tools of the MCP servers your
   portable package declares (a trailing `*` matches by prefix, e.g.
   `mcp__meshy__*`). The backend reports the exact tool names per package
@@ -1446,15 +1594,31 @@ host.state.awaitingResponse // ReadableAtom<boolean>  true until the first assis
 host.state.busy             // ReadableAtom<boolean>  focused chat is working after a send
 host.state.busyBySession    // ReadableAtom<Record<string, boolean>>  runtime id → mid-turn
 host.state.focusedSessionId // ReadableAtom<string | null>  (runtime id of the FOCUSED session — tile-aware; prefer for session.* RPC)
-host.state.focusedSessionProfile // ReadableAtom<string>  (owner profile of the focused chat — prefer over `profile` for per-bot/profile readouts)
+host.state.focusedSessionProfile // ReadableAtom<string>  (owner profile of the focused chat — same value as `profile`)
+host.state.focusedSessionOwner // ReadableAtom<{ connectionId, profile } | null>  (machine and agent of the focused chat)
 host.state.focusedStoredSessionId // ReadableAtom<string | null>  (durable id — navigation / session-list matching)
 host.state.focusedUsage     // ReadableAtom<UsageStats | null>  (live streamed usage of the focused session, no RPC needed)
 host.state.cwd              // ReadableAtom<string>
 host.state.gateway          // ReadableAtom<string>  socket state ('idle' | 'connecting' | 'open' | …)
 host.state.model            // ReadableAtom<string>
-host.state.profile          // ReadableAtom<string>
+host.state.profile          // ReadableAtom<string>  the agent the plugin is used for (see below)
+host.state.gatewayProfile   // ReadableAtom<string>  the agent the window's gateway socket is homed on
 host.state.viewport         // ReadableAtom<{ width, height, narrow }>
 ```
+
+`profile` names the agent the plugin is being used for: the owner of the focused
+chat, or a draft's agent, else the window's own agent. It follows focus live, and
+`ctx.rest` / `ctx.socket` always go to that same agent's backend. The machine is
+`focusedSessionOwner?.connectionId`, else `connectionId`; key anything you cache from
+`ctx.rest` by both. `focusedSessionOwner` is null when no single machine is known for
+the chat. If several machines or agents claim it, `profile` and `ctx.rest` both mean
+the window's own agent. A list refresh or a compression of the chat in front does not
+change the value. `profile` is not the socket's home. One backend serves every
+agent, so opening another agent's chat leaves the socket where it was. A plugin that fences work to the socket reads
+`gatewayProfile` with `connectionId` and `gateway`. Your plugin's desktop half is
+app-level, so the app runs one copy of it whichever agent is on screen. When an
+agent has a different version installed, the Plugins page says so and offers
+"Use vX in the app".
 
 `viewport.narrow` is true below the 640px sidebar dock point, in both shells. The redesign
 turns its own sidebar and page panels into sheets below 1024px; that is shell chrome, not
@@ -1476,7 +1640,8 @@ session's `view.$busy`) — never from `gateway`, and never from a process-globa
 busy flag.
 
 ```ts
-host.notify({ kind, message, title?, detail?, action? })  // toast; returns id
+host.notify({ kind, message, title?, detail?, action?, durationMs? })  // toast; returns id. An error or warning without a
+                                          // button closes after a while and is kept in Notifications; durationMs: 0 keeps it up
 host.notifyError(error, fallbackMessage)                   // toast an error
 ctx.os.notify({ title, body?, silent?, icon?, activate?, onActivate?, actions? })
                                            // native OS notification (attributed to your plugin)
@@ -1495,12 +1660,23 @@ host.openSession(id, { profile?, intent? }) // open a stored session core-style;
                                            //   profile: soft-swap to that profile's backend first
                                            //   intent: 'in-place' (default) | 'stack' | 'tab' | 'window'
 host.newChat(profile?)                     // fresh chat draft, optionally in another profile
-host.openWorkspace(id, { render, title?, minWidth?, onClose?, approvalScope? })
+host.openWorkspace(id, { render, title?, minWidth?, onClose?, approvalScope?, conversation? })
                                            // dock a plugin-rendered tab into the MAIN
                                            //   workspace zone and reveal it; returns a disposer.
                                            //   approvalScope: 'per-profile' (a room of several
                                            //   profiles) shows a per-profile approvals hint in
-                                           //   the statusbar instead of the active profile's mode
+                                           //   the statusbar instead of the active profile's mode.
+                                           //   conversation: true makes opening it take over as the
+                                           //   conversation being worked in, as opening a chat does
+host.setWorkspaceTitle(paneId, title)      // rename the open pane `plugin-workspace:<id>`: its tab
+                                           //   takes the title where it is, nothing is fronted
+host.publishWorkspaceAgent(paneId, { connectionId, profile })
+                                           // the agent New chat starts while pane
+                                           //   `plugin-workspace:<id>` is in front; returns the
+                                           //   function that withdraws it. Publish only while the
+                                           //   view is on screen (see host.paneVisibility)
+host.paneNeedsUser(paneId)                 // a card in this pane now waits for the user: a page
+                                           //   expanded over it gives the layout back
 host.paneVisibility(paneId)                // ReadableAtom<boolean> — is a contributed pane
                                            //   actually on screen (its zone's active tab)?
 host.onEvent(type, fn)                     // gateway event stream ('*' = all); returns disposer.
@@ -2015,6 +2191,7 @@ type DesktopSettingValues = {
   'reasoning.collapsedByDefault': boolean
   sessionListDensity: 'compact' | 'comfortable' | 'detailed'
   tabStripDefault: 'auto' | 'always' | 'never'
+  'turnWorkFold.v1': boolean // Appearance → Fold finished turns into one line
 }
 host.settings.get<K extends DesktopSettingKey>(key: K): DesktopSettingValues[K]
 host.settings.set<K extends DesktopSettingKey>(key: K, value: DesktopSettingValues[K]): void
@@ -2333,12 +2510,15 @@ is never overwritten.
 
 #### Developing a unified package
 
-The app loads the **copy** in `desktop-plugins/<id>/`, not your package. An
-installed package (catalog, Git URL, `file://` path) is refreshed only when its
-source `plugin.js` is newer than the copy and something asks — **Rescan** in
-**Capabilities → Plugins**, an install/update through the app, or a restart —
-so editing `~/.hermes/plugins/<id>/desktop/plugin.js` in place does nothing
-on screen until then. Develop from a checkout linked into `plugins/` instead:
+The app loads the **copy** in `desktop-plugins/<id>/`, not your package. The copy
+of an installed package (catalog, Git URL, `file://` path) is replaced when a
+file of its desktop half differs from it, or its `plugin.yaml` version changed.
+The app looks when the package's `plugin.js` or manifest is replaced (an open
+window follows within about ten seconds, and waits for unsent text), when it
+connects, and on **Rescan** in **Capabilities → Plugins**. Files your plugin
+saves in that folder stay only until the copy is replaced, so keep data that
+must survive an update elsewhere. To see each save at once, develop from a
+checkout linked into `plugins/` instead:
 
 ```bash
 ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin
@@ -2347,7 +2527,8 @@ ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin
 A linked package's copy is marked `"linked": true`. The app watches the
 checkout's `desktop/plugin.js`; every save re-syncs the copy (by content, not
 mtime, so `git stash pop` counts) and hot-reloads the plugin. Catalog and Git
-installs keep the mtime rule.
+installs compare the whole half the same way whenever a pass runs; only the
+live file watch stays linked-only.
 
 `hermes plugins doctor <path-or-id>` warns when the copy differs from your
 source and names the copy it found:
@@ -2374,6 +2555,9 @@ remote backend the install dialog clones the desktop half separately into
 was installed on the remote host without that clone shows its Desktop half as
 **unavailable (remote backend)** on the Plugins page — not as a pending copy —
 and the tooltip points at **Install from Git** with the Desktop target checked.
+Once cloned, that half follows the agent it was installed for: when the plugin is
+updated on the other machine, the app moves its copy to the same commit on connect,
+hourly, or right after an update made in the app.
 :::
 
 ### Distributing with an install link [#install-link]
@@ -2434,11 +2618,61 @@ never auto-import Python. This is a security boundary, not an oversight
 (GHSA-mcfc-hp25-cjv7).
 :::
 
+#### Answering your Python half — `ctx.onRequest` [#plugin-requests]
+
+A plugin TOOL sometimes needs its desktop half to act and report back (drive an
+embedded editor, read a pane the plugin draws). The Python half calls
+`ctx.request_client(session_id, name, payload, timeout=60)` (see [Asking your desktop half](./plugins/index.md#asking-your-desktop-half)), a legacy call the Python SDK
+[does not cover yet](./plugins/sdk-guide.md#outside-the-current-sdk); the backend
+asks the windows viewing that chat **one at a time** with a `plugin.request`
+for **your** plugin, and each routes it to the handler you registered:
+
+```javascript
+register(ctx) {
+  if (typeof ctx.onRequest !== 'function') return // older host
+  ctx.onRequest('canvas.run', async request => {
+    // request: { payload, sessionId, windowShowsSession, windowServesProfile, signal, decline }
+    if (!request.windowShowsSession) return request.decline()
+    return await runOnMyCanvas(request.payload, request.signal) // JSON → the Python call's return value
+  })
+}
+```
+
+- Only your own Python half reaches your handlers: the backend stamps the
+  sender's plugin id and the app looks handlers up under the id it loaded you
+  with.
+- The returned (or resolved) value must be JSON-encodable; it is what
+  `request_client` returns. A throw answers the call with
+  `PluginClientRequestError(reason="failed")` carrying the message.
+- One call runs your handler in at most one window: a window that returns
+  `request.decline()` (or has no handler for the name: the desktop half is off
+  there) passes it to the next. A terminal running `hermes chat` always
+  declines. Once every window declined, the Python side gets
+  `reason="unanswered"` at once instead of waiting out its deadline. A window
+  that disconnects AFTER receiving the request may still be running it, so the
+  call is not passed on: it ends `reason="unanswered"`.
+- `windowServesProfile` is true when the chat belongs to the (connection,
+  profile) your `ctx.rest` calls go to, the agent of the chat in front;
+  `windowShowsSession` is true only when it does AND this window shows the chat. Decline a request whose
+  `windowServesProfile` is false, so a background profile's chat never acts on
+  the foreground profile's data.
+- `signal` aborts when the Python side stops waiting (the turn was stopped or
+  the deadline passed), or when another agent's chat comes to the front or this
+  window switches to another profile or gateway (`ctx.rest` would then reach the
+  new one). Its answer is never sent, even when the handler ignores the signal: the
+  Python side gets `reason="unanswered"` at once and no other window runs it. Stop
+  the work and check `signal.aborted` before each `ctx.rest` write.
+- No answer at all (no window attached, every one declined, the turn stopped,
+  the deadline passed) is `reason="unanswered"` on the Python side. The request
+  is never replayed to a window that reconnects.
+
 #### Pushing events to your desktop half
 
 Your backend runs inside the gateway process, so it can push an update to your
 own desktop half over the app's global event stream — the same stream
-`host.onEvent` subscribes to:
+`host.onEvent` subscribes to. A Python SDK plugin calls
+[`services.events.emit("feed.updated", {"count": 3})`](./plugins/sdk/services.md#event-service-emit); start with
+the [Python SDK guide](./plugins/sdk-guide.md). Legacy plugins call:
 
 ```python
 from hermes_cli.plugin_events import broadcast_plugin_event
@@ -2651,7 +2885,7 @@ pipeline as a trust boundary.
 | React / state | `useValue`, `atom`, `computed`, `useQuery`, `useMutation`, `useQueryClient`, `queryClient`, `Contribute`, `WorkspacePageHeaderControl` |
 | Theming | `useTheme`, `requestTheme`, `setAccentOverride`, `$accentOverride`, `retintTheme`, `themeHue`, `DesktopTheme`, `DesktopThemeColors`, plus OKLCH math (`hexToOklch`, `oklchToHex`, `oklchToSrgb255`, `mixOklab`, `maxChroma`, `hueDelta`, `normalizeHex`) and sRGB measures (`contrastRatio` — `number | null`, null for unparseable input — `readableOn`) |
 | UI kit | `Button`, `Input`, `Textarea`, `Select*`, `Switch`, `Checkbox`, `SegmentedControl`, `Tabs*`, `Dialog*`, `ConfirmDialog`, `DropdownMenu*`, `ContextMenu*`, `Popover*`, `Tip`/`Tooltip*`, `Badge`, `Kbd`/`KbdGroup`, `SearchField`, `ScrollArea`, `Separator`, `Skeleton`, `GlyphSpinner`, `Loader`, `EmptyState`, `ErrorState`, `CopyButton`, `StatusDot`, `LogView`, `Codicon`, `DecodeText`, `SandboxedFrame` |
-| Helpers | `cn`, `icons`, `haptic`, `useI18n`, `profileColor`, `profileColorSoft`, `relativeTime`, `fmtDateTime`, `fmtDayTime`, `coarseElapsed`, `evaluateRuntimeReadiness`, `catalogProviderMatches`, `PROFILE_ID_ARG_RE` (the profile-id grammar) |
+| Helpers | `cn`, `icons`, `haptic`, `useActiveComposerClaim` (with the `ComposerFeature` / `ComposerInsertMode` types), `useSurfaceDictation`, `DictationStrip`, `OVERLAY_SURFACE_SELECTOR`, `isEditableTarget`, `isImeComposing`, `useI18n` (strings plus language-config `isLoadingConfig` / `configLoadError`), `useI18nConfigStatus` (just those two status fields), `profileColor`, `profileColorSoft`, `relativeTime`, `fmtDateTime`, `fmtDayTime`, `coarseElapsed`, `evaluateRuntimeReadiness`, `catalogProviderMatches`, `PROFILE_ID_ARG_RE` (the profile-id grammar) |
 
 The canonical, always-current export list is `apps/desktop/src/sdk/index.ts`.
 

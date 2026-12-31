@@ -13,13 +13,18 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { AnnotationFallbackPopover } from '@/components/assistant-ui/annotation-fallback-popover'
 import { DIRECTIVE_ACTIONS, type DirectiveAction } from '@/components/assistant-ui/directive-text'
 import { composerFloatingPill } from '@/components/chat/composer-dock'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { wantsNativeBrowser } from '@/lib/external-link'
-import { openResponseAnnotations } from '@/lib/response-annotations'
+import {
+  openResponseAnnotations,
+  parseResponseAnnotations,
+  type ResponseAnnotations
+} from '@/lib/response-annotations'
 import { cn } from '@/lib/utils'
 
 /** Moving between the chip and the pill crosses a gap where neither is hovered.
@@ -71,7 +76,24 @@ function anchorFor(chip: HTMLElement): Anchor | null {
 export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<HTMLElement | null> }) {
   const { t } = useI18n()
   const [anchor, setAnchor] = useState<Anchor | null>(null)
+  const [fallbackAnnotation, setFallbackAnnotation] = useState<{
+    anchor: { bottom: number; left: number; top: number }
+    chip: HTMLElement
+    data: ResponseAnnotations
+    opener: HTMLElement | null
+  } | null>(null)
+  const fallbackRef = useRef(fallbackAnnotation)
+  fallbackRef.current = fallbackAnnotation
   const hideTimerRef = useRef<number | undefined>(undefined)
+
+  const closeFallback = useCallback((restoreFocus = false) => {
+    const opener = fallbackRef.current?.opener
+    setFallbackAnnotation(null)
+
+    if (restoreFocus && opener?.isConnected) {
+      opener.focus({ preventScroll: true })
+    }
+  }, [])
 
   const cancelHide = useCallback(() => {
     window.clearTimeout(hideTimerRef.current)
@@ -91,7 +113,7 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
       const editor = editorRef.current
       const chip = editor && actionableChipAt(event.target, editor)
 
-      if (chip?.dataset.refKind !== 'annotation') {
+      if (!editor || chip?.dataset.refKind !== 'annotation') {
         return
       }
 
@@ -99,8 +121,38 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
       event.stopPropagation()
       const rect = chip.getBoundingClientRect()
       const remove = event.target instanceof Element && Boolean(event.target.closest('[data-annotation-remove]'))
-      openResponseAnnotations({ value: chip.dataset.refId!, editable: true, anchor: rect, remove })
+      const wasOpenForChip = fallbackRef.current?.chip === chip
+      const claimed = openResponseAnnotations({ value: chip.dataset.refId!, editable: true, anchor: rect, remove })
       setAnchor(null)
+
+      if (claimed) {
+        setFallbackAnnotation(null)
+
+        return
+      }
+
+      if (remove) {
+        setFallbackAnnotation(null)
+        chip.remove()
+        editor.dispatchEvent(new Event('input', { bubbles: true }))
+        editor.focus({ preventScroll: true })
+
+        return
+      }
+
+      if (wasOpenForChip) {
+        setFallbackAnnotation(null)
+
+        return
+      }
+
+      const parsed = parseResponseAnnotations(chip.dataset.refId!)
+
+      if (parsed) {
+        const opener =
+          event.target instanceof Element ? event.target.closest<HTMLElement>('[data-annotation-open]') ?? chip : chip
+        setFallbackAnnotation({ anchor: layoutRect(chip), chip, data: parsed, opener })
+      }
     }
 
     const onPointerOver = (event: PointerEvent) => {
@@ -173,46 +225,88 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     }
   }, [cancelHide, editorRef, hideSoon])
 
+  useEffect(() => {
+    const editor = editorRef.current
+    const chip = fallbackAnnotation?.chip
+
+    if (!editor || !chip) {
+      return
+    }
+
+    if (!chip.isConnected || !editor.contains(chip)) {
+      setFallbackAnnotation(null)
+
+      return
+    }
+
+    // Dismiss the draft fallback immediately if a keyboard chat switch or
+    // programmatic draft replacement detaches the chip from the mounted editor.
+    const observer = new MutationObserver(() => {
+      if (!chip.isConnected || !editor.contains(chip)) {
+        setFallbackAnnotation(null)
+      }
+    })
+    observer.observe(editor, { childList: true, subtree: true })
+
+    return () => observer.disconnect()
+  }, [editorRef, fallbackAnnotation])
+
+  const fallbackPopover = fallbackAnnotation ? (
+    <AnnotationFallbackPopover
+      anchor={fallbackAnnotation.anchor}
+      anchorElement={fallbackAnnotation.chip}
+      data={fallbackAnnotation.data}
+      onClose={closeFallback}
+      opener={fallbackAnnotation.opener}
+    />
+  ) : null
+
   if (!anchor) {
-    return null
+    return fallbackPopover
   }
 
-  return createPortal(
-    <div
-      className="fixed z-(--z-over-modal) -translate-y-full pb-1"
-      data-slot="composer-directive-action"
-      data-value={anchor.value}
-      onMouseEnter={cancelHide}
-      onMouseLeave={hideSoon}
-      style={{ left: anchor.left, top: anchor.top }}
-    >
-      <button
-        className={cn(composerFloatingPill, 'shadow-nous')}
-        // The pill is the composer's stand-in for clicking the link, so it
-        // honours the same convention: ⌘/Ctrl-click escapes to the system
-        // browser instead of the in-app pane.
-        onAuxClick={event => {
-          // Middle-click never fires `click`; it's the other half of the
-          // open-elsewhere convention.
-          if (event.button === 1) {
-            anchor.action.run(anchor.value, { native: true })
-            setAnchor(null)
-          }
-        }}
-        onClick={event => {
-          anchor.action.run(anchor.value, { native: wantsNativeBrowser(event.nativeEvent) })
-          setAnchor(null)
-        }}
-        // Never let the press reach the editor: mousedown inside a
-        // contenteditable moves the caret and can collapse a selection the user
-        // still wants, and the edit composer treats a blur as "cancel".
-        onMouseDown={event => event.preventDefault()}
-        type="button"
-      >
-        <Codicon className="shrink-0 opacity-70" name={anchor.action.icon} size="0.75rem" />
-        {anchor.action.label(t)}
-      </button>
-    </div>,
-    document.body
+  return (
+    <>
+      {createPortal(
+        <div
+          className="fixed z-(--z-over-modal) -translate-y-full pb-1"
+          data-modal-inert=""
+          data-slot="composer-directive-action"
+          data-value={anchor.value}
+          onMouseEnter={cancelHide}
+          onMouseLeave={hideSoon}
+          style={{ left: anchor.left, top: anchor.top }}
+        >
+          <button
+            className={cn(composerFloatingPill, 'shadow-nous')}
+            // The pill is the composer's stand-in for clicking the link, so it
+            // honours the same convention: ⌘/Ctrl-click escapes to the system
+            // browser instead of the in-app pane.
+            onAuxClick={event => {
+              // Middle-click never fires `click`; it's the other half of the
+              // open-elsewhere convention.
+              if (event.button === 1) {
+                anchor.action.run(anchor.value, { native: true })
+                setAnchor(null)
+              }
+            }}
+            onClick={event => {
+              anchor.action.run(anchor.value, { native: wantsNativeBrowser(event.nativeEvent) })
+              setAnchor(null)
+            }}
+            // Never let the press reach the editor: mousedown inside a
+            // contenteditable moves the caret and can collapse a selection the user
+            // still wants, and the edit composer treats a blur as "cancel".
+            onMouseDown={event => event.preventDefault()}
+            type="button"
+          >
+            <Codicon className="shrink-0 opacity-70" name={anchor.action.icon} size="0.75rem" />
+            {anchor.action.label(t)}
+          </button>
+        </div>,
+        document.body
+      )}
+      {fallbackPopover}
+    </>
   )
 }

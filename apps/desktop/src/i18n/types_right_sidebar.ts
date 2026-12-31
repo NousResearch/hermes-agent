@@ -47,7 +47,11 @@ export interface RightSidebarTranslations {
   terminalGatewayRemoved: string
   terminalGatewayRemovedBody: string
   terminalGatewayNoShellBody: string
+  terminalGatewayTooOldBody: string
+  terminalGatewayUnresolvedBody: string
+  terminalPasteRefused: string
   terminalDisconnectedBody: string
+  terminalExitedBody: (code: null | number, signal: null | string) => string
   terminalDropUploadFailed: (name: string) => string
   terminalDropTooLargeTitle: string
   terminalDropTooLarge: (names: string, limit: string) => string

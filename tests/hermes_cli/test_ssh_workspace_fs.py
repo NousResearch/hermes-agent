@@ -149,6 +149,7 @@ def test_ssh_workspace_factory_disables_agent_file_sync(monkeypatch):
             "port": 2222,
             "key_path": "/keys/id_ed25519",
             "sync_files": False,
+            "passthrough_env": False,
         }
     ]
 
@@ -538,3 +539,109 @@ def test_ssh_workspace_fs_stat_file_shell_distinguishes_missing_from_non_regular
     with pytest.raises(SshWorkspaceFsError) as directory:
         backend.stat_file(str(subdir))
     assert directory.value.code == "ENOTREG"
+
+
+def test_ssh_workspace_probes_succeed_under_multiplex_with_env_passthrough(monkeypatch, tmp_path):
+    """Regression for #166472: Webapp SSH file probes, init_session, and ssh-rename-probe must not
+    raise UnscopedSecretError on a multiplexed gateway when terminal.env_passthrough is configured."""
+    import subprocess
+
+    from agent import secret_scope
+    from hermes_cli import profiles as profiles_mod, web_server
+    from hermes_cli.config import invalidate_env_cache
+    from starlette.testclient import TestClient
+    from terminal_backends import env_passthrough, ssh as ssh_env
+    from tests.waiting import wait_until
+
+    work_home = tmp_path / "profiles" / "work"
+    work_home.mkdir(parents=True)
+    ssh_cfg = (
+        "terminal:\n"
+        "  backend: ssh\n"
+        "  cwd: /srv/work\n"
+        "  ssh_host: ssh.example\n"
+        "  ssh_user: dev\n"
+        "  env_passthrough:\n"
+        "    - MY_SERVICE_KEY\n"
+    )
+    (tmp_path / "config.yaml").write_text(ssh_cfg, encoding="utf-8")
+    (work_home / "config.yaml").write_text(ssh_cfg, encoding="utf-8")
+    (tmp_path / ".env").write_text("MY_SERVICE_KEY=default-secret\n", encoding="utf-8")
+    (work_home / ".env").write_text("MY_SERVICE_KEY=work-secret\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(profiles_mod, "_get_default_hermes_home", lambda: tmp_path)
+    invalidate_env_cache()
+    monkeypatch.setattr(env_passthrough, "_config_passthrough", {})
+    monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
+    monkeypatch.setattr(ssh_workspace_fs, "_RENAME_PROBES_IN_FLIGHT", set())
+    monkeypatch.setattr(ssh_env.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(
+        ssh_env,
+        "run_capture",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 0, stdout="/home/dev\n" if "HOME" in cmd[-1] else "ok\n", stderr=""
+        ),
+    )
+
+    spawned_calls: list[tuple[list[str], dict | None]] = []
+
+    class FakeProc:
+        def __init__(self, out: str):
+            self.stdout = io.StringIO(out)
+            self.returncode = 0
+            self.pid = None
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def fake_popen(cmd, stdin_data=None, **kwargs):
+        spawned_calls.append((list(cmd), kwargs.get("env")))
+        script = cmd[-1]
+        if "__HERMES_PY3_OK__" in script:
+            return FakeProc("__HERMES_PY3_OK__")
+        if "branch --show-current" in script:
+            return FakeProc("main\n")
+        return FakeProc("")
+
+    monkeypatch.setattr(ssh_env, "_popen_bash", fake_popen)
+
+    thread_errors: list[BaseException | None] = []
+    prev_hook = threading.excepthook
+    threading.excepthook = lambda args: thread_errors.append(args.exc_value)
+    prev_auth = getattr(web_server.app.state, "auth_required", None)
+    web_server.app.state.auth_required = False
+    secret_scope.set_multiplex_active(True)
+    try:
+        client = TestClient(web_server.app, raise_server_exceptions=False)
+        client.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+        resp = client.get("/api/fs/default-cwd", params={"profile": "work"})
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {"cwd": "/srv/work", "branch": "main"}
+        assert ssh_workspace_fs._BACKENDS["work"][1]._env._snapshot_ready is True
+
+        terminal = {"backend": "ssh", "cwd": "/srv/work", "ssh_host": "ssh.example", "ssh_user": "dev"}
+        assert ssh_workspace_fs.probe_ssh_rename_support_nonblocking("probe-work", terminal) is None
+        wait_until(
+            lambda: "probe-work" not in ssh_workspace_fs._RENAME_PROBES_IN_FLIGHT,
+            what="ssh-rename-probe-probe-work finished",
+        )
+        assert thread_errors == []
+        assert ssh_workspace_fs.probe_ssh_rename_support_nonblocking("probe-work", terminal) is True
+    finally:
+        secret_scope.set_multiplex_active(False)
+        threading.excepthook = prev_hook
+        if prev_auth is None:
+            delattr(web_server.app.state, "auth_required")
+        else:
+            web_server.app.state.auth_required = prev_auth
+
+    assert spawned_calls
+    for cmd, env in spawned_calls:
+        assert not any(arg.startswith("SendEnv=") for arg in cmd)
+        assert env is None

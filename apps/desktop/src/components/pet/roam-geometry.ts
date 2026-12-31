@@ -7,6 +7,9 @@
  */
 
 import { titlebarHeightNow } from '@/app/shell/use-touch-titlebar'
+import { layoutRect, layoutViewport } from '@/lib/browser-zoom'
+
+import { PET_FEET_DROP_PX } from './pet-bounds'
 
 /**
  * A horizontal surface the pet can stand and walk on. `y` is the surface line
@@ -29,17 +32,16 @@ const PERCH_SELECTORS = ['[data-slot="composer-surface"]', '[data-slot="profile-
 // the bar rather than covering it.
 const FLOOR_BAR_SELECTOR = '[data-slot="statusbar"]'
 
-// Sprites carry a few px of transparent padding below the feet; sink the pet by
-// this much so the visible feet meet the surface instead of hovering above it.
-const FEET_DROP_PX = 4
 // Snap distance: how close the feet must be to count as "on this ledge".
 export const GROUND_EPS = 2
 
-const vw = (): number => window.innerWidth || 800
-const vh = (): number => window.innerHeight || 600
+// Ledges and the pet's own `position: fixed` coordinates share layout CSS
+// pixels; under the Webapp's CSS zoom the raw window metrics are screen pixels.
+const vw = (): number => layoutViewport().width || 800
+const vh = (): number => layoutViewport().height || 600
 
 /** The y a pet of height `petH` rests at when standing on `ledge`. */
-export const groundTop = (ledge: Ledge, petH: number): number => ledge.y - petH + FEET_DROP_PX
+export const groundTop = (ledge: Ledge, petH: number): number => ledge.y - petH + PET_FEET_DROP_PX
 
 /**
  * Do the pet's walkable x-ranges on two ledges overlap enough to step across?
@@ -76,7 +78,7 @@ function floorY(width: number, height: number, petH: number): number {
   const bar = document.querySelector(FLOOR_BAR_SELECTOR)
 
   if (bar) {
-    const rect = bar.getBoundingClientRect()
+    const rect = layoutRect(bar)
 
     if (rect.width >= width * 0.5 && height - rect.bottom < 4 && rect.top - petH >= 0) {
       return rect.top
@@ -101,7 +103,7 @@ export function snapshotLedges(petW: number, petH: number, topInset = 0): Ledge[
       continue
     }
 
-    const rect = el.getBoundingClientRect()
+    const rect = layoutRect(el)
     const left = Math.max(0, rect.left)
     const right = Math.min(width - petW, rect.right - petW)
 
@@ -110,7 +112,7 @@ export function snapshotLedges(petW: number, petH: number, topInset = 0): Ledge[
     if (
       right <= left + 2 ||
       rect.top - petH < 0 ||
-      rect.top - petH + FEET_DROP_PX < topInset ||
+      rect.top - petH + PET_FEET_DROP_PX < topInset ||
       rect.top > height - 8 ||
       height - rect.top < 12
     ) {

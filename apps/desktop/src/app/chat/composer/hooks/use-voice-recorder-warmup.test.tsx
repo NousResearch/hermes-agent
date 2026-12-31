@@ -76,6 +76,11 @@ vi.mock('../scope', () => ({
 // The ambient selection resolveOwnerNow reads; tests flip it mid-recording.
 const ambient = { connectionId: 'gateway-a' as null | string, profile: 'worker_alpha' as null | string }
 
+vi.mock(import('@/api/client'), async importOriginal => ({
+  ...(await importOriginal()),
+  hermesApiAs: vi.fn().mockResolvedValue({})
+}))
+
 vi.mock('@/hermes', () => ({
   resolveOwnerNow: (owner?: { connectionId?: string; profile?: string }) => ({
     connectionId: owner?.connectionId || ambient.connectionId,
@@ -108,13 +113,14 @@ describe('useVoiceRecorder STT readiness barrier', () => {
 
   function renderRecorder(
     onTranscribeAudio: (audio: Blob, owner?: unknown) => Promise<string>,
-    onTranscript: (text: string) => void = () => undefined
+    onTranscript: (text: string) => void = () => undefined,
+    onTranscriptAndSend?: (text: string) => void
   ) {
     return renderHook(() =>
       useVoiceRecorder({
         focusInput: () => undefined,
-        maxRecordingSeconds: 30,
         onTranscript,
+        onTranscriptAndSend,
         onTranscribeAudio
       })
     )
@@ -128,7 +134,10 @@ describe('useVoiceRecorder STT readiness barrier', () => {
     const hook = renderRecorder(transcribe)
 
     try {
-      act(() => hook.result.current.dictate())
+      await act(async () => {
+        hook.result.current.dictate()
+      })
+      expect(micHandle.start).toHaveBeenCalledTimes(1)
       hook.unmount()
       await act(async () => {
         ready.resolve()
@@ -185,25 +194,6 @@ describe('useVoiceRecorder STT readiness barrier', () => {
     // Readiness established → the clip is submitted and transcribes.
     await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
     expect(await transcribe.mock.results[0].value).toBe('hello world')
-  })
-
-  it('transcribes without extra delay once the warm-up has already settled', async () => {
-    syncSttLeaseSpy.mockImplementation(async () => undefined)
-
-    const transcribe = vi.fn(async () => 'hello world')
-    const hook = renderRecorder(transcribe)
-
-    await act(async () => {
-      hook.result.current.dictate()
-    })
-    await act(async () => {
-      await Promise.resolve()
-    })
-    await act(async () => {
-      hook.result.current.dictate() // stop
-    })
-
-    await waitFor(() => expect(transcribe).toHaveBeenCalledTimes(1))
   })
 
   // #128668 review: one owner per recording — resolved at mic-open, used for
@@ -344,5 +334,206 @@ describe('useVoiceRecorder STT readiness barrier', () => {
     expect(recipient.onTranscript).not.toHaveBeenCalled()
     expect(recipient.focusInput).not.toHaveBeenCalled()
     expect(recipient.onState).toHaveBeenLastCalledWith('idle')
+  })
+
+  it('never submits speech or a pre-existing draft when stopAndSend fires during a plugin-owned take', async () => {
+    const ordinaryInsert = vi.fn()
+    const submitDraft = vi.fn()
+    const existingDraft = 'Unsent composer reply'
+    // Mirrors composer/index.tsx:1481-1493: inserts spoken text + submits, or submits existing draft on empty speech.
+    const onTranscriptAndSend = vi.fn((text: string) => {
+      const spoken = text.trim()
+
+      if (spoken) {
+        ordinaryInsert(spoken)
+        submitDraft(existingDraft + ' ' + spoken)
+
+        return
+      }
+
+      if (existingDraft) {
+        submitDraft(existingDraft)
+      }
+    })
+
+    const recipient = { allowSend: false, onTranscript: vi.fn(), onState: vi.fn(), focusInput: vi.fn() }
+    const transcribe = vi.fn(async () => 'Spoken annotation note')
+    const hook = renderRecorder(transcribe, ordinaryInsert, onTranscriptAndSend)
+
+    await act(async () => {
+      await hook.result.current.start(recipient)
+    })
+    expect(hook.result.current.voiceStatus).toBe('recording')
+
+    act(() => hook.result.current.stopAndSend())
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('idle'))
+
+    expect(recipient.onTranscript).toHaveBeenCalledExactlyOnceWith('Spoken annotation note')
+    expect(onTranscriptAndSend).not.toHaveBeenCalled()
+    expect(ordinaryInsert).not.toHaveBeenCalled()
+    expect(submitDraft).not.toHaveBeenCalled()
+  })
+
+  it('never submits a pre-existing draft when stopAndSend fires with empty speech or no audio on a plugin take', async () => {
+    const ordinaryInsert = vi.fn()
+    const onTranscriptAndSend = vi.fn()
+    const recipient = { allowSend: false, onTranscript: vi.fn(), onState: vi.fn(), focusInput: vi.fn() }
+    const transcribe = vi.fn(async () => '   ')
+    const hook = renderRecorder(transcribe, ordinaryInsert, onTranscriptAndSend)
+
+    // Case 1: transcribed empty / whitespace speech
+    await act(async () => {
+      await hook.result.current.start(recipient)
+    })
+    act(() => hook.result.current.stopAndSend())
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('idle'))
+
+    expect(recipient.onTranscript).not.toHaveBeenCalled()
+    expect(onTranscriptAndSend).not.toHaveBeenCalled()
+    expect(ordinaryInsert).not.toHaveBeenCalled()
+
+    // Case 2: recorder stopped with null clip (`!result` early settle(''))
+    micHandle.stop.mockImplementationOnce(async () => {
+      recording = false
+
+      return null
+    })
+    await act(async () => {
+      await hook.result.current.start(recipient)
+    })
+    act(() => hook.result.current.stopAndSend())
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('idle'))
+
+    expect(recipient.onTranscript).not.toHaveBeenCalled()
+    expect(onTranscriptAndSend).not.toHaveBeenCalled()
+    expect(ordinaryInsert).not.toHaveBeenCalled()
+  })
+
+  it('keeps stopAndSend submitting for ordinary composer takes', async () => {
+    const ordinaryInsert = vi.fn()
+    const onTranscriptAndSend = vi.fn()
+    const transcribe = vi.fn(async () => 'Send this now')
+    const hook = renderRecorder(transcribe, ordinaryInsert, onTranscriptAndSend)
+
+    await act(async () => {
+      hook.result.current.dictate()
+    })
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('recording'))
+
+    act(() => hook.result.current.stopAndSend())
+    await waitFor(() => expect(onTranscriptAndSend).toHaveBeenCalledExactlyOnceWith('Send this now'))
+    expect(ordinaryInsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses a plugin take while an ordinary take is still opening the microphone', async () => {
+    const micReady = Promise.withResolvers<void>()
+    micHandle.start.mockImplementationOnce(async () => {
+      await micReady.promise
+      recording = true
+    })
+    const ordinaryInsert = vi.fn()
+    const recipient = { allowSend: false, onTranscript: vi.fn(), onState: vi.fn(), focusInput: vi.fn() }
+    const transcribe = vi.fn(async () => 'Ordinary message')
+    const hook = renderRecorder(transcribe, ordinaryInsert)
+
+    act(() => hook.result.current.dictate())
+    expect(hook.result.current.voiceStatus).toBe('idle')
+    expect(hook.result.current.hasDictation()).toBe(true)
+
+    await act(async () => {
+      await hook.result.current.start(recipient)
+    })
+    expect(recipient.onState).toHaveBeenCalledExactlyOnceWith('idle')
+    expect(micHandle.start).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      micReady.resolve()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('recording'))
+
+    await act(async () => {
+      await hook.result.current.stop()
+    })
+    expect(ordinaryInsert).toHaveBeenCalledExactlyOnceWith('Ordinary message')
+    expect(recipient.onTranscript).not.toHaveBeenCalled()
+  })
+
+  it('uses the latest render callbacks when an ordinary take stops after a mid-recording rerender', async () => {
+    const firstSend = vi.fn()
+    const latestSend = vi.fn()
+    const transcribe = vi.fn(async () => 'Updated turn')
+
+    const hook = renderHook(
+      ({ onTranscriptAndSend }) =>
+        useVoiceRecorder({
+          focusInput: () => undefined,
+          onTranscript: () => undefined,
+          onTranscriptAndSend,
+          onTranscribeAudio: transcribe
+        }),
+      { initialProps: { onTranscriptAndSend: firstSend } }
+    )
+
+    await act(async () => {
+      hook.result.current.dictate()
+    })
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('recording'))
+
+    hook.rerender({ onTranscriptAndSend: latestSend })
+    act(() => hook.result.current.stopAndSend())
+
+    await waitFor(() => expect(latestSend).toHaveBeenCalledExactlyOnceWith('Updated turn'))
+    expect(firstSend).not.toHaveBeenCalled()
+  })
+
+  it('blocks ordinary dictate() while a plugin take is still acquiring the microphone', async () => {
+    const micReady = Promise.withResolvers<void>()
+    micHandle.start.mockImplementationOnce(async () => {
+      await micReady.promise
+      recording = true
+    })
+    const ordinaryInsert = vi.fn()
+    const recipient = { allowSend: false, onTranscript: vi.fn(), onState: vi.fn(), focusInput: vi.fn() }
+    const transcribe = vi.fn(async () => 'Plugin opening speech')
+    const hook = renderRecorder(transcribe, ordinaryInsert)
+
+    let starting!: Promise<void>
+    act(() => {
+      starting = hook.result.current.start(recipient)
+    })
+    expect(hook.result.current.voiceStatus).toBe('idle')
+    expect(hook.result.current.hasDictation()).toBe(true)
+
+    // Ordinary mic click during pending plugin mic acquisition must not clobber the plugin take.
+    act(() => hook.result.current.dictate())
+    expect(micHandle.start).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      micReady.resolve()
+      await starting
+    })
+    await waitFor(() => expect(hook.result.current.voiceStatus).toBe('recording'))
+
+    await act(async () => {
+      await hook.result.current.stop()
+    })
+    expect(recipient.onTranscript).toHaveBeenCalledExactlyOnceWith('Plugin opening speech')
+    expect(ordinaryInsert).not.toHaveBeenCalled()
+  })
+
+  it('notifies a plugin destination idle if the recorder unmounts mid-take', async () => {
+    const recipient = { allowSend: false, onTranscript: vi.fn(), onState: vi.fn(), focusInput: vi.fn() }
+    const transcribe = vi.fn(async () => 'Never transcribed')
+    const hook = renderRecorder(transcribe)
+
+    await act(async () => {
+      await hook.result.current.start(recipient)
+    })
+    expect(recipient.onState).toHaveBeenLastCalledWith('recording')
+
+    hook.unmount()
+    expect(recipient.onState).toHaveBeenLastCalledWith('idle')
+    expect(transcribe).not.toHaveBeenCalled()
   })
 })

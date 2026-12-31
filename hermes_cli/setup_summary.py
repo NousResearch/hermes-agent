@@ -19,8 +19,8 @@ _TTS_SUMMARY_DEFAULT = ("Edge TTS", ())
 _STT_SUMMARY_ROWS = {
     "openai": ("OpenAI", ("VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY")), "groq": ("Groq Whisper", ("GROQ_API_KEY",)),
     "elevenlabs": ("ElevenLabs Scribe", ("ELEVENLABS_API_KEY",)), "xai": ("xAI", ()),
-    "deepinfra": ("DeepInfra", ("DEEPINFRA_API_KEY",))}
-_STT_SUMMARY_DEFAULT = ("Local Whisper", "faster_whisper", "run 'hermes tools' → Speech-to-Text")
+    "deepinfra": ("DeepInfra", ("DEEPINFRA_API_KEY",)), "gemini": ("Google Gemini", ("GEMINI_API_KEY", "GOOGLE_API_KEY"))}
+_STT_SUMMARY_DEFAULT = ("Local transcription", "local_stt", "run 'hermes tools' → Speech-to-Text")
 
 # Browser "missing" hint keyed by the configured provider; anything else gets the generic hint.
 _BROWSER_MISSING_HINTS = {
@@ -48,6 +48,13 @@ _READY_ROWS = (
     ("hermes doctor", "       Check for issues"))
 
 
+def _module_ready(module: str) -> bool:
+    if module != "local_stt":
+        return _setup._module_installed(module)
+    from hermes_cli.nous_subscription import _local_stt_backend_available
+    return _local_stt_backend_available()
+
+
 def _voice_provider_status(kind: str, provider: str, rows: dict, default: tuple) -> tuple:
     """Summary row for a TTS/STT provider. A keyed provider whose key is missing
     falls through to the default row, matching the runtime fallback."""
@@ -57,7 +64,7 @@ def _voice_provider_status(kind: str, provider: str, rows: dict, default: tuple)
     if isinstance(row[1], tuple):
         return (f"{kind} ({row[0]})", True, None)
     label, module, hint = row
-    if _setup._module_installed(module):
+    if _module_ready(module):
         return (f"{kind} ({label}{' local' if kind == 'Text-to-Speech' else ''})", True, None)
     return (f"{kind} ({label} — not installed)", False, hint)
 

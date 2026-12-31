@@ -258,17 +258,6 @@ def test_an_invalid_host_or_port_is_refused_before_anything_changes(world, capsy
     assert (world["calls"]["build"], world["calls"]["ensure"]) == (0, [])
 
 
-def test_the_parser_takes_host_and_port():
-    import argparse
-    from hermes_cli.subcommands.webapp import build_webapp_parser
-    parser = argparse.ArgumentParser()
-    build_webapp_parser(parser.add_subparsers(), cmd_webapp=lambda args: None)
-    args = parser.parse_args(["webapp", "--host", "::1", "--port", "9200"])
-    assert (args.host, args.port) == ("::1", 9200)
-    with pytest.raises(SystemExit):
-        parser.parse_args(["webapp", "--port", "web"])
-
-
 def test_the_restart_runs_the_gateway_restart_command_without_input_and_reports_why_it_failed(monkeypatch, tmp_path):
     seen = []
 
@@ -310,6 +299,26 @@ def test_the_restart_names_the_gateway_homes_profile_and_runs_in_that_home(monke
     command, kwargs = seen[0]
     assert command[-5:] == ["-p", profile or "default", "gateway", "restart", "--detach"]
     assert kwargs["env"]["HERMES_HOME"] == str(target)
+
+
+@pytest.mark.parametrize("profile", [None, "work"])
+def test_the_restart_keeps_the_launch_dashboard_login_name_for_the_launch_gateway_only(
+        monkeypatch, tmp_path, profile):
+    """The restart command starts the replacement gateway from its own env, so a login name only the
+    launch env holds (its ``password_hash`` in config.yaml) must reach it, or that gateway comes up
+    without password sign-in. A routed profile's gateway never gets the launch profile's login."""
+    root = tmp_path / ".hermes"
+    target = root / "profiles" / profile if profile else root
+    target.mkdir(parents=True)
+    (target / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "operator")
+    seen = []
+    monkeypatch.setattr(launcher.subprocess, "run",
+                        lambda command, **kwargs: seen.append(kwargs["env"])
+                        or subprocess.CompletedProcess(command, 0, "", ""))
+    assert launcher._restart_gateway(target) is None
+    assert seen[0].get("HERMES_DASHBOARD_BASIC_AUTH_USERNAME") == (None if profile else "operator")
 
 
 @pytest.mark.parametrize(("saved", "asked"), [

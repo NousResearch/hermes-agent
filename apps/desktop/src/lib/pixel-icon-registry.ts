@@ -71,6 +71,7 @@ import { Delete as PxDelete } from 'pixelarticons/react/Delete.js'
 import { Dock as PxDock } from 'pixelarticons/react/Dock.js'
 import { Dog as PxDog } from 'pixelarticons/react/Dog.js'
 import { Download as PxDownload } from 'pixelarticons/react/Download.js'
+import { Expand as PxExpand } from 'pixelarticons/react/Expand.js'
 import { ExternalLink as PxExternalLink } from 'pixelarticons/react/ExternalLink.js'
 import { Eye as PxEye } from 'pixelarticons/react/Eye.js'
 import { EyeOff as PxEyeOff } from 'pixelarticons/react/EyeOff.js'
@@ -104,6 +105,7 @@ import { Joystick as PxJoystick } from 'pixelarticons/react/Joystick.js'
 import { Key as PxKey } from 'pixelarticons/react/Key.js'
 import { Keyboard as PxKeyboard } from 'pixelarticons/react/Keyboard.js'
 import { Layout as PxLayout } from 'pixelarticons/react/Layout.js'
+import { Leaf as PxLeaf } from 'pixelarticons/react/Leaf.js'
 import { LetterACircle as PxLetterACircle } from 'pixelarticons/react/LetterACircle.js'
 import { Library as PxLibrary } from 'pixelarticons/react/Library.js'
 import { Lightbulb as PxLightbulb } from 'pixelarticons/react/Lightbulb.js'
@@ -167,7 +169,6 @@ import { SquareAlert as PxSquareAlert } from 'pixelarticons/react/SquareAlert.js
 import { SquareCursor as PxSquareCursor } from 'pixelarticons/react/SquareCursor.js'
 import { Star as PxStar } from 'pixelarticons/react/Star.js'
 import { Stop as PxStop } from 'pixelarticons/react/Stop.js'
-import { StopSolid as PxStopSolid } from 'pixelarticons/react/StopSolid.js'
 import { Sun as PxSun } from 'pixelarticons/react/Sun.js'
 import { Target as PxTarget } from 'pixelarticons/react/Target.js'
 import { Terminal as PxTerminal } from 'pixelarticons/react/Terminal.js'
@@ -287,6 +288,27 @@ const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
     })
   )
 
+/** A solid stop square: the set's own `stop-solid` is a frame with a punched-out centre (its inner
+ *  subpath winds against the outer one), so the composer's stop control read as a hollow box with a
+ *  white dot in the middle. This draws the filled twin on the same 24×24 2px grid — a 20-unit square
+ *  (larger than the set's 16, so it sits proportioned inside the 36px circle) with one 2px step per
+ *  corner. Every subpath winds the same way and none nests, so the fill stays solid (#HADESK-580). */
+const PxStopSolid: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M4 2h16v2H4zM2 4h20v2H2zM2 6h20v12H2zM2 18h20v2H2zM4 20h16v2H4z'
+    })
+  )
+
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
   algorithm: PxAlgorithm,
@@ -361,6 +383,7 @@ export const PIXEL_ICONS = {
   dog: PxDog,
   download: PxDownload,
   'external-link': PxExternalLink,
+  expand: PxExpand,
   eye: PxEye,
   'eye-off': PxEyeOff,
   file: PxFile,
@@ -393,6 +416,7 @@ export const PIXEL_ICONS = {
   key: PxKey,
   keyboard: PxKeyboard,
   layout: PxLayout,
+  leaf: PxLeaf,
   'letter-a-circle': PxLetterACircle,
   library: PxLibrary,
   lightbulb: PxLightbulb,

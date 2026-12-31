@@ -1,0 +1,18 @@
+name: nvidia-doca
+title: NVIDIA DOCA
+repo: https://github.com/NVIDIA/skills
+sha: 1c25de31e8c7b7beadace9a26f6d733c0cb90b43
+subdir: plugins/nvidia-doca
+version: "1.0.2"
+description: "NVIDIA DOCA skills for developing, deploying, operating and debugging applications on BlueField DPUs and ConnectX NICs: SDK setup, DOCA libraries (Flow, RDMA, DMA, GPUNetIO, Comch and more), services, tools, BlueField deployment and upgrades, and hardware-safe change procedures. Portable Agent Plugins v1 package with 53 skills; no code, scripts, tools, hooks or stored credentials. Disclosure — skill-only package (no code); its skills run read-only checks of a DOCA host and reach the BlueField over RShim, SSH or BMC only when you confirm the agent is on that host; setup, deployment and upgrade steps include privileged commands (sudo package installs, `docker pull`/`docker run` of NVIDIA images, including a telemetry container that runs privileged with host namespaces, `mlxconfig`, firmware burns, BFB reflash), which the skills hand to you or run only after you confirm; a wrong firmware or BFB step can take the card or host offline; BMC credentials and any NGC API key come from you and are never printed; doca-perftest runs network benchmarks between your hosts and can start the remote server over existing passwordless SSH; the skills open NVIDIA's public documentation pages for current commands and flags."
+maintainer: NVIDIA
+tier: community
+category: tools
+docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-doca
+image: https://raw.githubusercontent.com/NVIDIA/skills/1c25de31e8c7b7beadace9a26f6d733c0cb90b43/plugins/nvidia-skills/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

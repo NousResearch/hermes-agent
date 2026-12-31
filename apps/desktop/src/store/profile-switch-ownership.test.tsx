@@ -271,6 +271,9 @@ describe('switch assurances follow the send owner', () => {
     expect(view.container.querySelector('[data-slot="composer-send-target"]')?.textContent).toContain('ops')
     act(() => vi.advanceTimersByTime(SWITCH_STALLED_MS))
     expect(view.container.querySelector('[data-slot="chat-switch-indicator"]')?.textContent).toContain('ops')
+    // Opening a chat dials its own agent: nothing to disambiguate, so no row is inserted above the composer.
+    act(() => $gatewaySwapTarget.set('ops'))
+    expect(view.container.querySelector('[data-slot="composer-send-target"]')).toBeNull()
     vi.useRealTimers()
     await requestForSessionProfile(knownOwnerForSession('stored-existing'), ambient, 'prompt.submit', { session_id: 'runtime', profile: 'shared' })
     expect(fixture.requestAgent).toHaveBeenLastCalledWith(

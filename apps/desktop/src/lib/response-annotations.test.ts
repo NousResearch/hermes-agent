@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { composerPlainText, refChipHtml } from '@/app/chat/composer/rich-editor'
 import { referenceRe } from '@/components/assistant-ui/reference-kinds'
 
-import { captureResponseSelection, formatResponseAnnotations, parseResponseAnnotations } from './response-annotations'
+import {
+  captureResponseSelection,
+  formatResponseAnnotations,
+  onResponseAnnotationsOpen,
+  openResponseAnnotations,
+  parseResponseAnnotations
+} from './response-annotations'
 
 describe('response annotation references', () => {
   it('does not offer response annotations for selected user text or the main draft', () => {
@@ -46,11 +52,19 @@ describe('response annotation references', () => {
     expect(composerPlainText(editor).trimEnd()).toBe('Existing reply ' + token)
   })
 
-  it('refuses invalid, duplicate or oversized entries rather than hiding data', () => {
+  it('refuses invalid, non-string, unknown-version, duplicate or oversized entries rather than hiding data', () => {
+    expect(parseResponseAnnotations(null as unknown as string)).toBeNull()
+    expect(parseResponseAnnotations(undefined as unknown as string)).toBeNull()
     for (const value of [
       '{}',
       'not json',
-      JSON.stringify({ type: 'response-annotations', version: 1, label: '1', annotations: [] })
+      JSON.stringify({ type: 'response-annotations', version: 1, label: '1', annotations: [] }),
+      JSON.stringify({
+        type: 'response-annotations',
+        version: 2,
+        label: '1 annotation',
+        annotations: [{ id: 'a', text: 'Future version', comment: '' }]
+      })
     ]) {
       expect(parseResponseAnnotations(value)).toBeNull()
     }
@@ -100,5 +114,39 @@ describe('response annotation references', () => {
       })
     ).toThrow()
     expect(data.annotations).toHaveLength(1000)
+  })
+
+  it('reports whether an open request was claimed by a consumer so hosts can fall back when no plugin listens', () => {
+    const value = JSON.stringify({
+      type: 'response-annotations',
+      version: 1,
+      label: '1 annotation',
+      annotations: [{ id: 'a', text: 'Passage', comment: 'Note' }]
+    })
+
+    // No plugin listener -> unclaimed (false).
+    expect(openResponseAnnotations({ value, editable: false })).toBe(false)
+    // Invalid payload -> never dispatched or claimed.
+    expect(openResponseAnnotations({ value: '{}', editable: false })).toBe(false)
+
+    // Listener explicitly declining with `false` -> unclaimed.
+    const offDecline = onResponseAnnotationsOpen(() => false)
+
+    try {
+      expect(openResponseAnnotations({ value, editable: false })).toBe(false)
+    } finally {
+      offDecline()
+    }
+
+    // Standard consumer listener (void / Promise return) -> claimed (true).
+    const received = vi.fn()
+    const offClaim = onResponseAnnotationsOpen(received)
+
+    try {
+      expect(openResponseAnnotations({ value, editable: false })).toBe(true)
+      expect(received).toHaveBeenCalledWith({ value, editable: false })
+    } finally {
+      offClaim()
+    }
   })
 })

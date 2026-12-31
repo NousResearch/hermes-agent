@@ -19,7 +19,6 @@ from xml.parsers.expat import ExpatError
 
 from gateway.runtime_contract import RuntimeState
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_platform.resolver import system_tool
 
 
 class RuntimeStartError(RuntimeError):
@@ -216,15 +215,18 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
     domains = [f"gui/{os.getuid()}", f"user/{os.getuid()}"]  # windows-footgun: ok — native launchd only
     found = []
     loaded = []
+    hosting = []  # domains that can host a job (not 125): a headless account has no gui/<uid>
     for domain in domains:
         result = _run(["launchctl", "print", f"{domain}/{label}"], deadline)
+        if result.returncode != 125:
+            hosting.append(domain)
         if result.returncode == 0:
             loaded.append(result.stdout)
             found.append(ExistingService("launchd", ("launchctl", "kickstart", f"{domain}/{label}"),
                                          "state = running" in result.stdout))
             continue
-        # launchctl's native absent-service code; other errors retain uncertainty.
-        if result.returncode != 113:
+        # A missing service (113) or unsupported domain (125) cannot host this job.
+        if result.returncode not in {113, 125}:
             raise RuntimeStartError("service_manager_unavailable")
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
@@ -235,7 +237,8 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
         definition = _verify_binding(plistlib.loads, read_definition(plist))
         _verify_binding(verify_launchd_plist, definition, label, home)
         # Load ONLY the existing file, never bootout/rewrite or kickstart -k.
-        return ExistingService("launchd", ("launchctl", "bootstrap", domains[0], str(plist)))
+        # Same domain the installer picks (``gateway_launchd``): user/<uid> when gui/<uid> can't host.
+        return ExistingService("launchd", ("launchctl", "bootstrap", (hosting or domains[1:])[0], str(plist)))
     return None
 
 
@@ -279,15 +282,29 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
         from hermes_cli.gateway_runtime_service_identity import LogonOnlyTask, verify_windows_task
         unverified = "service_identity_unverified"
         definition = query(unverified, "schtasks.exe", "/Query", "/TN", name, "/XML")
+        try:
+            from hermes_platform.resolver.windows_system import system_tool
+            whoami = system_tool("whoami")
+        except ImportError:  # partly updated install without the resolver: run it by name
+            whoami = None
         # By path: Git for Windows' GNU whoami (rejects /USER) can come first by bare name (#157356).
         accounts = list(csv.reader(io.StringIO(query(unverified, "whoami.exe", "/USER", "/FO", "CSV", "/NH",
-                                                     executable=system_tool("whoami.exe")))))
+                                                     executable=whoami))))
         if len(accounts) != 1 or len(accounts[0]) != 2:
             raise RuntimeStartError("service_identity_unverified", detail=(
                 f"whoami.exe /USER printed {len(accounts)} row(s) of {[len(row) for row in accounts]} field(s), "
                 "expected one account and SID"))
         try:
             _verify_binding(verify_windows_task, definition, home, *accounts[0], task_name=name)
+        except RuntimeStartError as exc:
+            if exc.reason != "service_disabled":
+                raise
+            # A disabled task never starts this gateway, and the bare reason code told nobody why (#125437 M):
+            # name the task and the two ways back.
+            raise RuntimeStartError("service_disabled", detail=(
+                f'The Scheduled Task "{name}" that starts this gateway is disabled. Enable it in Task Scheduler '
+                f'or run: schtasks /Change /TN "{name}" /ENABLE  (or `hermes gateway install` to register it '
+                "again).")) from None
         except LogonOnlyTask:
             # The registration installers made before the wscript launcher still runs this home's .cmd
             # wrapper, with a logon trigger and no restart policy. Running it would open a console

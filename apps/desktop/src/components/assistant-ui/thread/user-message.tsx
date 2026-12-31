@@ -1,29 +1,42 @@
-import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  type FC,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
-import {
-  messageAttachmentRefs,
-  messageContentText,
-  PROCESS_NOTIFICATION_RE
-} from '@/components/assistant-ui/thread/content'
+import { messageAttachmentRefs, messageContentText } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
+import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
 import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
-import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import { renderUserMessageText, UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
+import {
+  replyGate, replyTargetAttrs, startReplyToMessage, USER_ACTION_ICON_BUTTON_CLASS,
+  UserReplyActionButton, UserReplyHeader
+} from '@/components/assistant-ui/thread/user-reply-header'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import { legacyCronReport } from '@/lib/chat-messages/scheduled-report'
 import { triggerHaptic } from '@/lib/haptics'
 import { StopFilled } from '@/lib/icons'
 import { LruCache } from '@/lib/lru-cache'
@@ -31,6 +44,7 @@ import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { togglePromptPinned, usePromptPinActive } from '@/store/prompt-pin'
+import type { ReplyTarget } from '@/store/reply-target'
 import { usePortalShell } from '@/store/shell-variant'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { isSecondaryWindow, isWatchWindow } from '@/store/windows'
@@ -45,11 +59,19 @@ export function hasTextSelection(): boolean {
 export function StickyHumanMessageContainer({
   attachments,
   children,
-  messageId
+  messageId,
+  replyEnabled = true,
+  replyRowId,
+  sessionKey
 }: {
   attachments?: ReactNode
   children: ReactNode
   messageId?: string
+  /** False for a message with no quotable text (attachment-only, watch window): it is
+   *  no quote source and offers no Reply. The row anchor still lands for a persisted quote. */
+  replyEnabled?: boolean
+  replyRowId?: number
+  sessionKey?: null | string
 }) {
   // Unpinned (store/prompt-pin.ts), the prompt stays in flow and scrolls away with its turn.
   const pinned = usePromptPinActive()
@@ -67,6 +89,7 @@ export function StickyHumanMessageContainer({
         )}
         data-message-id={messageId}
         data-prompt-unpinned={pinned ? undefined : ''}
+        {...replyTargetAttrs(replyEnabled, messageId, replyRowId, sessionKey)}
         data-role="user"
         data-slot="aui_user-message-root"
       >
@@ -96,10 +119,6 @@ export const USER_BUBBLE_BASE_CLASS =
 export const userBubbleDragClass = (secondaryWindow: boolean): string =>
   secondaryWindow ? '[-webkit-app-region:no-drag]' : ''
 
-export const USER_ACTION_ICON_BUTTON_CLASS =
-  'grid place-items-center rounded-md bg-transparent text-(--ui-text-secondary) transition-colors hover:bg-(--ui-control-active-background) hover:text-foreground disabled:cursor-default disabled:text-(--ui-text-quaternary) disabled:opacity-70'
-
-export const USER_ACTION_ICON_SIZE = '0.6875rem'
 export const StopGlyph = <StopFilled aria-hidden className="size-3.5 -translate-y-px" />
 
 // Agent-to-agent deliveries ("Message from 🤖 <sender>: …", the Bot Mode /
@@ -262,6 +281,22 @@ const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
   return <BackgroundResult process report={detail} text={headline} />
 }
 
+// Media in the prompt (photos, players) lives BELOW the sticky bubble, in the
+// same row as the attachment refs. Inside the bubble it sits in the edit
+// button, so clicking a thumbnail opened the editor instead of the image.
+function UserMessageAttachments({ media, refs }: { media: readonly ReactNode[]; refs: readonly string[] }) {
+  if (!refs.length && !media.length) {
+    return null
+  }
+
+  return (
+    <div className="mb-2 flex flex-wrap gap-1" data-slot="aui_user-message-attachments">
+      {refs.length > 0 && <DirectiveContent text={refs.join(' ')} />}
+      {media}
+    </div>
+  )
+}
+
 function isChipOnlyTurn(hasBody: boolean, attachmentRefs: readonly string[]): boolean {
   return (
     !hasBody &&
@@ -274,6 +309,7 @@ interface UserBubbleActionsProps {
   fullText: string
   messageId: string
   onCancel?: () => Promise<void> | void
+  onReply?: () => void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
   runtimeUserOrdinal: RestoreMessageTarget['userOrdinal']
   showRestore: boolean
@@ -288,6 +324,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   fullText,
   messageId,
   onCancel,
+  onReply,
   onRequestRestoreConfirm,
   runtimeUserOrdinal,
   showRestore,
@@ -296,7 +333,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
 }) => {
   const copy = useI18n().t.assistant.thread
 
-  if (touch && !showStop && !showRestore) {
+  if (touch && !showStop && !showRestore && !onReply) {
     return null
   }
 
@@ -310,11 +347,12 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       )}
       data-slot="aui_user-bubble-tail"
     >
-      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />}
+      {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && !onReply && 'pr-0.5')} />}
+      {onReply ? <UserReplyActionButton label={copy.reply} onReply={onReply} touch={touch} /> : null}
       {showStop ? (
         <button
           aria-label={copy.stop}
-          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-5', USER_ACTION_ICON_BUTTON_CLASS)}
+          className={cn('pointer-events-auto', touch ? 'size-11' : 'size-6', USER_ACTION_ICON_BUTTON_CLASS)}
           onClick={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -344,7 +382,8 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
             }}
             type="button"
           >
-            <Codicon name="discard" size="0.875rem" />
+            {/* Not `discard`: beside Reply, its arrow reads as a second Reply. */}
+            <Codicon name="debug-restart" size="0.875rem" />
           </button>
         </Tip>
       ) : null}
@@ -352,7 +391,46 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   )
 }
 
+// Shorter than a platform long press (Android 400 ms, iOS 500 ms), which selects text.
+const TAP_MAX_MS = 400
+const TAP_MAX_TRAVEL_PX = 10
+/** Content inside a bubble that answers its own tap: links, chips, media. */
+const OWN_TAP_TARGET = 'a, button, summary, [role="button"], img, video, audio'
+
+/** Tells a short tap from a long press, a drag-select or a scroll. The click is
+ *  judged against how its press began: a tap on a touch host can leave a
+ *  selection behind by click time (Firefox Android selects under the finger),
+ *  so the live selection would read a plain tap as a drag-select. */
+function useTapPress() {
+  const pressRef = useRef<{ hadSelection: boolean; time: number; touch: boolean; x: number; y: number } | null>(null)
+
+  const onPress = (event: ReactPointerEvent) => {
+    const touch = isTouchInteraction(event.nativeEvent)
+    pressRef.current = { hadSelection: hasTextSelection(), time: event.timeStamp, touch, x: event.clientX, y: event.clientY }
+
+    return touch
+  }
+
+  const isTap = (event: ReactMouseEvent) => {
+    const press = pressRef.current
+
+    return (
+      press !== null &&
+      !press.hadSelection &&
+      event.timeStamp - press.time < TAP_MAX_MS &&
+      Math.hypot(event.clientX - press.x, event.clientY - press.y) <= TAP_MAX_TRAVEL_PX
+    )
+  }
+
+  // A mouse or the keyboard on the edit button: a live text highlight wins.
+  const opensEditor = (event: ReactMouseEvent) =>
+    event.detail !== 0 && pressRef.current?.touch ? isTap(event) : !hasTextSelection()
+
+  return { isTap, onPress, opensEditor, pressRef }
+}
+
 interface TouchUserBubbleProps {
+  canReply: boolean
   children: ReactNode
   className: string
   editable: boolean
@@ -365,11 +443,12 @@ interface TouchUserBubbleProps {
 }
 
 /** Touch bubble: the prose stays plain selectable text, so a long press keeps
- *  the platform's selection handles and Copy, and editing is an explicit button
- *  below it instead of a tap on the bubble. A clamped prompt gets an explicit
- *  expand toggle in the same row. The row leaves room for the Stop/Restore
- *  cluster pinned over its end. */
+ *  the platform's selection handles and Copy, and a short tap edits. The edit
+ *  button below it stays as the visible, labelled way in. A clamped prompt gets
+ *  an explicit expand toggle in the same row. The row leaves room for the
+ *  Reply and Stop/Restore cluster pinned over its end. */
 function TouchUserBubble({
+  canReply,
   children,
   className,
   editable,
@@ -381,13 +460,33 @@ function TouchUserBubble({
   showStop
 }: TouchUserBubbleProps) {
   const copy = useI18n().t.assistant.thread
+  const aui = useAui()
+  const takesEdits = useAuiState(s => s.thread.capabilities.edit)
+  const { isTap, onPress } = useTapPress()
+  const stopOrRestore = showStop || showRestore
+  const clusterRoom = canReply && stopOrRestore ? 'pr-22' : (canReply || stopOrRestore) && 'pr-11'
+
+  const editOnTap = (event: ReactMouseEvent) => {
+    if (!isTap(event) || (event.target as Element).closest(OWN_TAP_TARGET)) {
+      return
+    }
+
+    notifyThreadEditOpen()
+    triggerHaptic('selection')
+    aui.composer().beginEdit()
+  }
 
   return (
     <>
-      <div className={cn(className, 'cursor-text')} data-selectable-text="true">
+      <div
+        className={cn(className, 'cursor-text')}
+        data-selectable-text="true"
+        onClick={editable && takesEdits ? editOnTap : undefined}
+        onPointerDown={onPress}
+      >
         {children}
       </div>
-      <div className={cn('flex justify-end', (showStop || showRestore) && 'pr-11')}>
+      <div className={cn('flex justify-end', clusterRoom)}>
         {pinnable && <PromptPinButton touch />}
         {expandable && (
           <Button
@@ -488,8 +587,8 @@ function CornerPromptPin({ offered, touch }: { offered: boolean; touch: boolean 
 /** Sticky human bubbles clamp with a soft fade so a long prompt doesn't
  *  dominate the viewport while the response streams underneath. On a mouse the
  *  clamp lifts only in the edit composer (see styles.css), never on hover.
- *  Touch and watch windows open no editor on tap, so there an explicit
- *  `expanded` toggle lifts the clamp instead. We measure the *unclamped* inner
+ *  Touch and watch windows also get an explicit `expanded` toggle, to read a
+ *  long prompt without editing it. We measure the *unclamped* inner
  *  wrapper so the ResizeObserver only fires on real content / width changes,
  *  not on every frame while the outer max-height animates open, and compare it
  *  with the clamp's own max-height so the fade and toggle only appear when
@@ -577,6 +676,49 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
   return { bodyClamped: pinned && bodyClamped, clampActive, clampInnerRef, expanded, setExpanded }
 }
 
+/** Machine-authored user-role notices retain their stored role and raw edit source. */
+function userDeliveryNotice(
+  messageText: string,
+  readOnly: boolean,
+  attachmentRefs: readonly string[],
+  legacyProcessNotice: boolean
+) {
+  // A background-process notice stored before producers declared their presentation (hydration
+  // flags only such a row): rendered as it always was, after all hooks above have run.
+  if (legacyProcessNotice) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <ProcessNotificationNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
+  if (AGENT_MESSAGE_RE.test(messageText.trim())) {
+    return (
+      <MessagePrimitive.Root
+        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
+        data-role="user"
+        data-slot="aui_user-message-root"
+      >
+        <AgentMessageNote text={messageText.trim()} />
+      </MessagePrimitive.Root>
+    )
+  }
+
+  const report = legacyCronReport(messageText, attachmentRefs.length > 0)
+
+  if (report) {
+    return <ScheduledReport {...report} attachmentRefs={attachmentRefs} editable={!readOnly} />
+  }
+
+  return null
+}
+
 export const UserMessage: FC<{
   onCancel?: () => Promise<void> | void
   onRequestRestoreConfirm?: (messageId: string, target: RestoreMessageTarget) => void
@@ -588,6 +730,9 @@ export const UserMessage: FC<{
   const content = useAuiState(s => s.message.content)
   const messageText = messageContentText(content)
   const threadRunning = useAuiState(s => s.thread.isRunning)
+  const scope = useComposerScope()
+  const replyTo = useAuiState(s => s.message.metadata?.custom?.replyTo as undefined | ReplyTarget)
+  const rootRowId = useAuiState(s => s.message.metadata?.custom?.rowId as number | undefined)
 
   const latestUserId = useAuiState(s => {
     for (let i = s.thread.messages.length - 1; i >= 0; i--) {
@@ -624,35 +769,27 @@ export const UserMessage: FC<{
   // edited, restored, or stopped from here. The bubble stays a button that
   // toggles the 2-line clamp so long prompts are still fully readable.
   const readOnly = isWatchWindow()
+  const { onPress, opensEditor, pressRef } = useTapPress()
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
   useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
 
-  // Injected background-process notification, not a human prompt — render the
-  // compact system-style notice (after all hooks above have run).
-  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 flex-col items-stretch"
-        data-role="user"
-        data-slot="aui_user-message-root"
-      >
-        <ProcessNotificationNote text={messageText.trim()} />
-      </MessagePrimitive.Root>
-    )
-  }
+  const startReply = useCallback(
+    () => startReplyToMessage({ author: 'user', messageId, readOnly, rowId: rootRowId, scopeKey: scope.sessionKey, target: scope.target, text: messageText }),
+    [messageId, messageText, readOnly, rootRowId, scope.sessionKey, scope.target]
+  )
+  const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
-  // Agent-to-agent delivery, not a human prompt — attributed inter-agent card.
-  if (AGENT_MESSAGE_RE.test(messageText.trim())) {
-    return (
-      <MessagePrimitive.Root
-        className="flex w-full min-w-0 flex-col items-stretch pb-(--conversation-turn-gap)"
-        data-role="user"
-        data-slot="aui_user-message-root"
-      >
-        <AgentMessageNote text={messageText.trim()} />
-      </MessagePrimitive.Root>
-    )
+  const { body, media } = useMemo(
+    () => renderUserMessageText({ className: 'wrap-anywhere', separateMedia: true, text: messageText }),
+    [messageText]
+  )
+
+  const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
+  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs, legacyProcessNotice)
+
+  if (notice) {
+    return notice
   }
 
   const hasBody = messageText.trim().length > 0
@@ -678,12 +815,13 @@ export const UserMessage: FC<{
     <div
       className={cn(clampActive && 'sticky-human-clamp')}
       data-clamped={clampActive && bodyClamped ? 'true' : undefined}
+      {...contentAttrs}
     >
       {/* Match the edit composer's collapsed line box (min-h-[1.25rem]) so
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
           turn 1px. */}
       <div className="min-h-[1.25rem]" ref={clampInnerRef}>
-        <UserMessageText className="wrap-anywhere" text={messageText} />
+        {body}
       </div>
     </div>
   ) : (
@@ -706,20 +844,25 @@ export const UserMessage: FC<{
           // it. No negative margin: -mt-* pulls the row up into the sticky box,
           // where the sticky-prompt clip hides its top even at rest. Image refs
           // render as thumbnails, file refs as chips; no border.
-          attachmentRefs.length > 0 && !chipOnlyTurn ? (
-            <div className="mb-2 flex flex-wrap gap-1">
-              <DirectiveContent text={attachmentRefs.join(' ')} />
-            </div>
-          ) : null
+          chipOnlyTurn ? null : <UserMessageAttachments media={media} refs={attachmentRefs} />
         }
         messageId={messageId}
+        replyEnabled={canReply}
+        replyRowId={rootRowId}
+        sessionKey={scope.sessionKey}
       >
         <ActionBarPrimitive.Root className="relative w-full max-w-full" data-slot="aui_user-bubble-actions">
           <div className="human-message-with-todos-wrapper flex w-full flex-col gap-0">
+            {/* Above the bubble, outside the pin's anchoring wrapper: CornerPromptPin is
+                absolutely placed against the bubble's top-end corner, so a quote header
+                inside that wrapper would push the pin down beside it. */}
+            <UserReplyHeader copy={copy} reply={replyTo} />
             <ReactionPicker
               onOpenChange={setPickerOpen}
+              onReply={onReply}
               onSelect={pickEmoji}
               open={pickerOpen}
+              replyLabel={copy.reply}
               selected={shownReactions.find(reaction => reaction.author === 'user')?.emoji}
             >
               <div
@@ -748,6 +891,7 @@ export const UserMessage: FC<{
               >
                 {touch ? (
                   <TouchUserBubble
+                    canReply={Boolean(onReply)}
                     className={bubbleClassName}
                     editable={!readOnly}
                     expandable={bodyClamped}
@@ -789,17 +933,27 @@ export const UserMessage: FC<{
                       aria-label={copy.editMessage}
                       className={bubbleClassName}
                       onClick={event => {
-                        if (hasTextSelection()) {
+                        if (!opensEditor(event)) {
                           event.preventDefault()
                           event.stopPropagation()
 
                           return
                         }
 
+                        // A keyboard activation (Enter/Space: a click with no pointer
+                        // presses, detail 0) never had the pointerdown that takes the
+                        // edit hold, and a touch press may still become a scroll: both
+                        // take it here before the editor mounts.
+                        if (event.detail === 0 || pressRef.current?.touch) {
+                          notifyThreadEditOpen()
+                        }
+
                         triggerHaptic('selection')
                       }}
-                      onPointerDown={() => {
-                        if (hasTextSelection()) {
+                      onPointerDown={event => {
+                        const touchPress = onPress(event)
+
+                        if (touchPress || hasTextSelection()) {
                           return
                         }
 
@@ -816,6 +970,7 @@ export const UserMessage: FC<{
                   fullText={messageText}
                   messageId={messageId}
                   onCancel={onCancel}
+                  onReply={onReply}
                   onRequestRestoreConfirm={onRequestRestoreConfirm}
                   runtimeUserOrdinal={runtimeUserOrdinal}
                   showRestore={showRestore}

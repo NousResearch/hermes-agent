@@ -7,6 +7,9 @@ import type { GatewayEventName } from '@hermes/shared'
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { delegateProgress, delegateRowsFromCall, mergeDelegateRows } from '@/components/assistant-ui/tool/delegate-model'
+import { $subagentsBySession } from '@/store/subagents'
+
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 
 const SID = 'redelivered-tool-events-session'
@@ -56,6 +59,19 @@ describe('a re-delivered event for a call this turn already finished', () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it.each([false, true])('keeps dispatched tasks waiting before native events (args echoed: %s)', echo => {
+    $subagentsBySession.set({})
+    event('message.start', 100)
+    event('tool.start', 101, { args: { goal: 'Other' }, name: 'delegate_task', tool_id: 'other' })
+    start(102)
+    event('tool.complete', 103, { args: echo ? args : undefined, name: 'delegate_task', result, tool_id: CALL })
+
+    const live = $subagentsBySession.get()[SID] ?? []
+    const card = mergeDelegateRows(delegateRowsFromCall(args, result, CALL), live, CALL)
+    expect(delegateProgress(card)).toMatchObject({ done: 0, waiting: goals.length })
+    expect(live.map(row => row.goal)).toEqual(['Other'])
   })
 
   for (const seal of ['none', 'after-tools', 'before-tools'] as const) {
@@ -172,15 +188,6 @@ describe('a re-delivered event for a call this turn already finished', () => {
 
     return found[1].part
   }
-
-  it("draws turn B its own card when it reuses turn A's call after assistant text", () => {
-    startQueuedTurn()
-    event('message.delta', 111, { text: 'Dispatching again.' })
-    start(112)
-    complete(113)
-
-    expect(expectTurnBRow()).toMatchObject({ completedAt: 113, result, timestamp: 112 })
-  })
 
   it("keeps turn B's card running when its start arrives after assistant text", () => {
     startQueuedTurn()

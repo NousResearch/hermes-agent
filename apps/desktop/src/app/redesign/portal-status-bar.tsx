@@ -2,8 +2,10 @@ import './portal-status-bar.css'
 
 import {
   closestCenter,
+  type CollisionDetection,
   DndContext,
   type DragEndEvent,
+  type KeyboardCoordinateGetter,
   KeyboardSensor,
   PointerSensor,
   useSensor,
@@ -14,6 +16,7 @@ import {
   horizontalListSortingStrategy,
   SortableContext,
   sortableKeyboardCoordinates,
+  type SortingStrategy,
   useSortable
 } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
@@ -21,6 +24,7 @@ import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, 
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
+import { useApprovalOwnerSync, useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import {
   STATUSBAR_WAITING,
   StatusbarControls,
@@ -33,12 +37,9 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { $portalShell } from '@/store/shell-variant'
 import {
@@ -113,21 +114,11 @@ function useBarHiddenByViewport(): boolean {
  *  mounts while the bar is open. Read it here while the bar is collapsed, so the System popover's
  *  pill never sits on its optimistic default. */
 function useCollapsedApprovalModeSync(portal: boolean, barOpen: boolean): void {
-  const profile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
   // The active socket is part of the route: a switch to another gateway re-reads the mode.
   const routeIdentity = useStore($gateway)
 
-  useEffect(() => {
-    if (!portal || barOpen || gatewayState !== 'open') {
-      return
-    }
-
-    void syncApprovalModeForProfile(
-      (method, params) => requestGatewayForActiveRoute(profile, method, params),
-      profile
-    ).catch(() => undefined)
-  }, [gatewayState, profile, portal, barOpen, routeIdentity])
+  useApprovalOwnerSync(useFocusedApprovalOwner(), portal && !barOpen && gatewayState === 'open', routeIdentity)
 }
 
 const onBar = (item: StatusbarItem, contributed: ReadonlySet<string>) =>
@@ -216,7 +207,7 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
     return null
   }
   const frame = (
-    <div data-open={open || undefined} data-slot="portal-status-bar">
+    <div data-modal-inert="" data-open={open || undefined} data-slot="portal-status-bar">
       <PortalStatusBarMenuContext.Provider value={open}>{children}</PortalStatusBarMenuContext.Provider>
       <Tip label={<TipKeybindLabel actionId="view.toggleStatusbar" text={label} />}>
         <button
@@ -244,6 +235,47 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
     ),
     document.body
   )
+}
+
+// A chip that draws nothing now keeps its place in the order as an empty box. A move leaves these boxes out
+// everywhere: as a target, in the preview's gaps, and in the steps of the arrow keys.
+const drawnChipCollision: CollisionDetection = args =>
+  closestCenter({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(({ id }) => args.droppableRects.get(id)?.width)
+  })
+
+const drawnChipStrategy: SortingStrategy = args => {
+  const drawn = args.rects.flatMap((rect, index) => (rect?.width ? [index] : []))
+  const index = drawn.indexOf(args.index)
+
+  return index < 0
+    ? null
+    : horizontalListSortingStrategy({
+        ...args,
+        activeIndex: drawn.indexOf(args.activeIndex),
+        index,
+        overIndex: drawn.indexOf(args.overIndex),
+        rects: drawn.map(at => args.rects[at])
+      })
+}
+
+/** Centers the lifted chip on the next drawn one: the target is found by centers, so chips of any width take turns. */
+const drawnChipCoordinates: KeyboardCoordinateGetter = (event, args) => {
+  if (event.code !== 'ArrowLeft' && event.code !== 'ArrowRight') {
+    return sortableKeyboardCoordinates(event, args)
+  }
+
+  event.preventDefault()
+
+  const { collisionRect, droppableRects, over } = args.context
+  const chips = [...droppableRects].filter(([, rect]) => rect.width > 0).sort((a, b) => a[1].left - b[1].left)
+  const at = chips.findIndex(([id]) => id === over?.id)
+  const target = at < 0 ? undefined : chips[at + (event.code === 'ArrowRight' ? 1 : -1)]?.[1]
+
+  return target && collisionRect
+    ? { x: target.left + (target.width - collisionRect.width) / 2, y: target.top }
+    : undefined
 }
 
 /** One chip on the bar, in the box the bar lays out. A sortable chip is its own keyboard stop for
@@ -319,7 +351,7 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
   // A small travel before a press becomes a move, so a click still opens a chip's popover or runs it.
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    useSensor(KeyboardSensor, { coordinateGetter: drawnChipCoordinates })
   )
 
   useEffect(
@@ -408,13 +440,13 @@ export function PortalStatusBarItems(props: { contributed: ReadonlySet<string>; 
     <div data-slot="portal-status-bar-items">
       <DndContext
         accessibility={{ screenReaderInstructions: { draggable: copy.reorderInstructions } }}
-        collisionDetection={closestCenter}
+        collisionDetection={drawnChipCollision}
         onDragCancel={endMove}
         onDragEnd={handleDragEnd}
         onDragStart={startMove}
         sensors={sensors}
       >
-        <SortableContext items={sortableIds} strategy={horizontalListSortingStrategy}>
+        <SortableContext items={sortableIds} strategy={drawnChipStrategy}>
           <StatusbarDragHostContext.Provider value={dragHost}>
             {sortable.map(item => (
               <SortableStatusChip

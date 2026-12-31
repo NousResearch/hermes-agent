@@ -1,10 +1,12 @@
 'use client'
 
 import type { Unstable_DirectiveFormatter, Unstable_DirectiveSegment, Unstable_TriggerItem } from '@assistant-ui/core'
-import type { FC, MouseEvent } from 'react'
+import { type FC, type MouseEvent, useCallback, useRef, useState } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
+import { markBidiIsolated } from '@/lib/bidi'
+import { layoutRect } from '@/lib/browser-zoom'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { openResponseAnnotations, parseResponseAnnotations } from '@/lib/response-annotations'
@@ -12,6 +14,7 @@ import { useSessionLinkTitle } from '@/lib/session-link-title'
 import { parseSessionRefValue, sessionRefFallbackLabel } from '@/lib/session-refs'
 import { cn } from '@/lib/utils'
 
+import { AnnotationFallbackPopover } from './annotation-fallback-popover'
 import {
   referenceKind,
   referenceRe,
@@ -152,8 +155,12 @@ function needsQuoting(value: string): boolean {
   return /[\s()[\]{}<>"'`]/.test(value)
 }
 
-export function formatRefValue(value: string): string {
-  if (!needsQuoting(value)) {
+export function formatRefValue(value: string, kind?: string): string {
+  // Bare references lose sentence punctuation during chip parsing. Only a
+  // generated file/folder knows those characters belong to the literal path.
+  const literalEnding = (kind === 'file' || kind === 'folder') && /[,.;!?]$/.test(value)
+
+  if (!needsQuoting(value) && !literalEnding) {
     return value
   }
 
@@ -204,7 +211,7 @@ export const hermesDirectiveFormatter: Unstable_DirectiveFormatter = {
       const kindMatch = rawText.match(/^@([^:]+):/)
       const kind = kindMatch?.[1] ?? item.type
 
-      return `@${kind}:${formatRefValue(insertId)}`
+      return `@${kind}:${formatRefValue(insertId, kind)}`
     }
 
     // Fallback for legacy callers that pass raw `id` strings.
@@ -212,7 +219,7 @@ export const hermesDirectiveFormatter: Unstable_DirectiveFormatter = {
       return `@${item.id}`
     }
 
-    return `@${item.type}:${formatRefValue(item.id)}`
+    return `@${item.type}:${formatRefValue(item.id, item.type)}`
   },
   parse(text: string): readonly Unstable_DirectiveSegment[] {
     return parseDirectiveText(text)
@@ -336,7 +343,7 @@ export function openSessionRef(value: string) {
   }
 
   triggerHaptic('selection')
-  // navigate is unused for the `tab` intent (focus-or-tile only).
+  // The `tab` intent routes nothing; the visit entry uses the registered live router.
   void import('@/app/open-session').then(({ openSession }) => openSession(sessionId, () => undefined, 'tab'))
 }
 
@@ -411,6 +418,7 @@ export const SessionRefLink: FC<{
   return (
     <a
       {...refAttrs('session', 'wrap-anywhere')}
+      dir="auto"
       href="#"
       onClick={event => {
         event.preventDefault()
@@ -428,11 +436,19 @@ export const SessionRefLink: FC<{
 /** A skill referenced inside a sent message — the rendered twin of the
  *  composer's slash pill, so a picked skill stays a chip after send. */
 export const SlashChip: FC<{ kind: SlashChipKind; label: string; value: string }> = ({ kind, label, value }) => (
-  <span {...refAttrs(kind)} data-slot="aui_slash-chip" title={value}>
+  <span {...refAttrs(kind)} data-slot="aui_slash-chip" dir="auto" title={value}>
     <DirectiveIcon type={kind} />
     {label}
   </span>
 )
+
+function directiveChipText(type: string, id: string, label: string, pastedContent: string) {
+  if (type === 'file' && isPastedContentPath(id)) {
+    return pastedContent
+  }
+
+  return type === 'annotation' ? <span data-annotation-label="">{label}</span> : label
+}
 
 /** A directive reference in a sent message. A kind whose action declares an
  *  `href` (url) renders as a real anchor — every transcript link's gestures
@@ -447,16 +463,53 @@ export const DirectiveChip: FC<{
   onClick?: () => void
 }> = ({ type, label, id, nested, onClick }) => {
   const { t } = useI18n()
+  const [fallback, setFallback] = useState<{
+    anchor: { bottom: number; left: number; top: number }
+    opener: HTMLElement | null
+  } | null>(null)
+  const fallbackRef = useRef(fallback)
+  fallbackRef.current = fallback
+  const parsedAnnotation = type === 'annotation' ? parseResponseAnnotations(id) : null
+  const closeFallback = useCallback((restoreFocus = false) => {
+    const opener = fallbackRef.current?.opener
+    setFallback(null)
+
+    if (restoreFocus && opener?.isConnected) {
+      opener.focus({ preventScroll: true })
+    }
+  }, [])
   // An `onClick` override is a bespoke activation, not the kind's link action —
   // an override must not turn its carrier into a link.
-  const action = onClick ? undefined : DIRECTIVE_ACTIONS[type]
-  const activate = onClick ?? (action ? () => action.run(id) : undefined)
+  const action = onClick || (type === 'annotation' && !parsedAnnotation) ? undefined : DIRECTIVE_ACTIONS[type]
+  const activate =
+    onClick ??
+    (type === 'annotation' && parsedAnnotation
+      ? (opener?: HTMLElement | null) => {
+          const anchor = opener ? layoutRect(opener) : { bottom: 0, left: 0, top: 0 }
+          const wasOpen = fallbackRef.current !== null
+          const claimed = openResponseAnnotations({
+            anchor: opener ? opener.getBoundingClientRect() : undefined,
+            editable: false,
+            value: id
+          })
+
+          if (claimed || wasOpen) {
+            setFallback(null)
+
+            return
+          }
+
+          setFallback({ anchor, opener: opener ?? null })
+        }
+      : action
+        ? () => action.run(id)
+        : undefined)
   const href = action?.href?.(id)
 
   const body = (
     <>
       <DirectiveIcon type={type} />
-      {type === 'file' && isPastedContentPath(id) ? t.desktop.pastedContent : label}
+      {directiveChipText(type, id, label, t.desktop.pastedContent)}
     </>
   )
 
@@ -464,6 +517,7 @@ export const DirectiveChip: FC<{
     ...refAttrs(type, cn('wrap-anywhere', activate && 'cursor-pointer')),
     'data-directive-id': id,
     'data-slot': 'aui_directive-chip',
+    dir: 'auto',
     title: type === 'annotation' ? undefined : id
   }
 
@@ -482,9 +536,9 @@ export const DirectiveChip: FC<{
   }
 
   // Stopping the event keeps a chip click from also opening the bubble's edit composer.
-  const onClickChip = (event: MouseEvent) => {
+  const onClickChip = (event: MouseEvent<HTMLElement>) => {
     event.stopPropagation()
-    activate()
+    activate(event.currentTarget)
   }
 
   // Annotation chips (sent-message rendering) open their popover on hover/focus
@@ -492,6 +546,8 @@ export const DirectiveChip: FC<{
   const annotationHandlers =
     type === 'annotation'
       ? {
+          'aria-expanded': fallback ? true : undefined,
+          'aria-haspopup': 'dialog' as const,
           onBlur: () => openResponseAnnotations({ value: id, editable: false, interaction: 'leave' }),
           onPointerDown: (event: MouseEvent) => event.stopPropagation(),
           onPointerLeave: () => openResponseAnnotations({ value: id, editable: false, interaction: 'leave' })
@@ -500,26 +556,36 @@ export const DirectiveChip: FC<{
 
   // `nested`: a file-only turn renders its chips inside the bubble's own edit button, where a
   // <button> is invalid markup, so the chip is a focusable span with button semantics.
-  return nested ? (
+  const chip = nested ? (
     <span
       {...props}
       {...annotationHandlers}
       onClick={onClickChip}
       onFocus={event => {
         if (type === 'annotation') {
-          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'focus' })
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'focus'
+          })
         }
       }}
       onKeyDown={event => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           event.stopPropagation()
-          activate()
+          activate(event.currentTarget)
         }
       }}
       onPointerEnter={event => {
         if (type === 'annotation') {
-          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'hover' })
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'hover'
+          })
         }
       }}
       role="button"
@@ -534,12 +600,22 @@ export const DirectiveChip: FC<{
       onClick={onClickChip}
       onFocus={event => {
         if (type === 'annotation') {
-          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'focus' })
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'focus'
+          })
         }
       }}
       onPointerEnter={event => {
         if (type === 'annotation') {
-          openResponseAnnotations({ value: id, editable: false, anchor: event.currentTarget.getBoundingClientRect(), interaction: 'hover' })
+          openResponseAnnotations({
+            value: id,
+            editable: false,
+            anchor: event.currentTarget.getBoundingClientRect(),
+            interaction: 'hover'
+          })
         }
       }}
       type="button"
@@ -547,4 +623,26 @@ export const DirectiveChip: FC<{
       {body}
     </button>
   )
+
+  return (
+    <>
+      {chip}
+      {fallback && parsedAnnotation ? (
+        <AnnotationFallbackPopover
+          anchor={fallback.anchor}
+          data={parsedAnnotation}
+          onClose={closeFallback}
+          opener={fallback.opener}
+        />
+      ) : null}
+    </>
+  )
 }
+
+// A chip's own label must never vote on the direction of the prose around it —
+// a leading Latin `@file:` before Hebrew text still leaves the line RTL, while
+// the chip itself resolves with `dir="auto"`.
+markBidiIsolated(SessionRefChip)
+markBidiIsolated(SessionRefLink)
+markBidiIsolated(SlashChip)
+markBidiIsolated(DirectiveChip)

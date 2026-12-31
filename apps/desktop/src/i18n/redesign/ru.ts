@@ -6,7 +6,7 @@ import type { RedesignOverlay } from './types'
 export const ruRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      'Здесь показаны результаты, которые регулярные задачи этого агента отправляют во «Входящие». Настройки доставки и последние запуски задачи смотрите в разделе «Регулярные задачи».',
+      'Здесь показаны результаты, которые регулярные задачи отправляют во «Входящие». Настройки доставки и последние запуски задачи смотрите в разделе «Регулярные задачи».',
     newResultsTitle: (count: number) => `Новых результатов регулярных задач: ${count}`
   },
   sharedMetrics: {
@@ -59,8 +59,6 @@ export const ruRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      'Другая установка Hermes использует этого агента. Обе установки используют общие настройки и данные, поэтому изменения могут конфликтовать. Можно продолжить работу или закрыть другую установку перед внесением изменений.',
     errors: {
       gatewayAuthFailed: 'Аутентификация на компьютере не удалась — проверьте API_SERVER_KEY.'
     },
@@ -199,8 +197,9 @@ export const ruRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Канал обновлений компьютера',
         heldBody: (v: string) =>
-          `Эта сборка новее стабильного релиза ${v}, и ваши чаты уже используют её среду выполнения Hermes, которую ${v} не может открыть. Hermes останется на этой сборке до выхода нового стабильного релиза.`
+          `Эта сборка новее релиза ${v}, и ваши чаты уже используют её среду выполнения Hermes, которую ${v} не может открыть. Hermes останется на этой сборке до выхода нового релиза.`
       }
     },
     connections: {
@@ -559,6 +558,8 @@ export const ruRedesign: RedesignOverlay = {
       grouping: 'Компьютер и агент',
       aliasHint: 'Меняется только отображаемое имя; имена компьютера и агента остаются прежними.'
     },
+    hidePinnedDetails: 'Скрыть агента и компьютер',
+    showPinnedDetails: 'Показать агента и компьютер',
     profileRail: 'Панель агентов',
     nav: {
       cron: 'Регулярные задачи',
@@ -575,6 +576,8 @@ export const ruRedesign: RedesignOverlay = {
       showAllCount: count => `Показать все чаты (${count})`
     },
     row: {
+      pinFailed: 'Не удалось закрепить чат',
+      unpinFailed: 'Не удалось открепить чат',
       ownedByProfile: profile => `Агент: ${profile}`,
       copyIdFailed: 'Не удалось скопировать ID чата',
       sessionActions: 'Действия с чатом',
@@ -708,7 +711,9 @@ export const ruRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Компьютер, на котором работал этот терминал, удалён, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayNoShellBody:
-      'На этом компьютере нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.'
+      'На этом компьютере нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
+    terminalGatewayTooOldBody: 'Hermes на этом компьютере слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые компьютеры, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.'
   },
   preview: {
     saveScopeChanged: 'Чтобы сохранить этот черновик, вернитесь к исходному подключению и агенту.',
@@ -764,7 +769,10 @@ export const ruRedesign: RedesignOverlay = {
       gatewayDisconnected: 'Hermes не подключён',
       alwaysDescription: pattern =>
         `Это добавит паттерн «${pattern}» в ваш постоянный список разрешений (~/.hermes/config.yaml). Агент больше не будет спрашивать о подобных командах — ни в этом чате, ни в будущих.`,
-      allowSession: 'Разрешить в этом чате'
+      allowSession: 'Разрешить в этом чате',
+      spoken: {
+        allowedSession: target => `Разрешено в этом чате: ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: 'Hermes не подключён'
@@ -780,6 +788,20 @@ export const ruRedesign: RedesignOverlay = {
       reloadFailed: 'Сервер сохранён, но перезагрузка MCP-инструментов не удалась — они загрузятся в следующем чате'
     },
     tool: {
+      cronRow: {
+        running: 'Настраиваю регулярную задачу',
+        leftOutUnnamed: 'Регулярная задача не выбрана',
+        done: {
+          create: name => `Настроено: «${name}»`
+        },
+        unnamed: {
+          create: 'Регулярная задача настроена',
+          update: 'Регулярная задача обновлена',
+          remove: 'Регулярная задача удалена',
+          pause: 'Регулярная задача приостановлена',
+          resume: 'Регулярная задача возобновлена'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Регулярная задача',
@@ -823,7 +845,8 @@ export const ruRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Перезапустите бэкенд desktop, чтобы применить изменения cwd к этому активному чату.',
     sessionExported: 'Чат экспортирован',
     sessionExportFailed: 'Не удалось экспортировать чат',
-    sessionOpenFailed: 'Не удалось открыть этот чат'
+    sessionOpenFailed: 'Не удалось открыть этот чат',
+    sessionReconnectFailed: 'Не удалось переподключиться к этому чату'
   },
   catalog: {
     installDescription: 'Навык будет доступен в новых чатах. Устанавливайте только из источников, которым доверяете.',

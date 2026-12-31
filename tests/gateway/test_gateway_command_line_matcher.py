@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from gateway.status import (
+    _gateway_command_subcommand as subcommand,
     gateway_spawn_intent_subcommand as spawn_intent,
     looks_like_gateway_command_line as matches,
     looks_like_gateway_runtime_command_line as matches_runtime,
@@ -154,6 +155,18 @@ def test_spawn_intent_keeps_read_only_subcommands_spawnable():
 
 def test_spawn_intent_ignores_inline_source_without_a_gateway_argv():
     assert spawn_intent('python -c "import time; time.sleep(1)" 14980') is None
+
+
+def test_a_repeated_spawn_intent_scan_is_answered_from_the_cache():
+    """A scan looks up one entry per token of the inline source (the plugin validator's probe has over 1024);
+    a cache smaller than the scan evicts each entry before the next scan asks for it."""
+    cmd = " ".join(["python", "-c", *(f"x{n}=0;" for n in range(1500))])
+    subcommand.cache_clear()
+    assert spawn_intent(cmd) is None
+    first = subcommand.cache_info()
+    assert first.misses > 1024 and first.maxsize >= 4096
+    assert spawn_intent(cmd) is None
+    assert subcommand.cache_info().misses == first.misses
 
 
 # Atomic Hermes' bundled desktop runner (regression for #22418): it shares

@@ -106,6 +106,7 @@ def test_lanes_select_starts_each_policy_from_its_own_base():
     assert lane_set.select(policy="canary") == lane_set.CANARY
     assert lane_set.select() == lane_set.DEFAULT
     assert lane_set.select(policy="canary", with_=["termux"]) == lane_set.CANARY | {"termux"}
+    assert lane_set.select(policy="canary", with_=["windows-store"]) == lane_set.CANARY | {"windows-store"}
     assert lane_set.select(policy="canary", without=["nix"]) == lane_set.CANARY - {"nix"}
     assert lane_set.select(policy="canary", only=["windows", "smoke"]) == {"windows", "smoke"}
     with pytest.raises(ValueError, match="cannot run upgrade"):
@@ -152,7 +153,7 @@ def test_canary_admission_needs_its_prerelease_and_emits_the_canary_policy(tmp_p
     assert jobs == lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert jobs["publish-canary"] and not jobs["publish-bundles"]
     assert not jobs["candidates-termux"] and not jobs["termux-checks"]
-    assert jobs["candidates-linux-x64"] and jobs["candidates-linux-arm64"]
+    assert jobs["candidates-linux-x64"] and jobs["candidates-linux-arm64"] and jobs["candidates-light"]
     # Old stable -> this commit runs unbundled (install-e2e); no signed-package upgrade arm runs.
     assert jobs["install-e2e"]
     assert not any(jobs[job] for job in ("transitions-win32", "windows-packaged", "macos-packaged-arm64"))

@@ -132,7 +132,7 @@ def test_fresh_process_resume_restores_identical_full_prompt_without_callback(tm
         def render(_session_info):
             count = int(calls_path.read_text() or "0") if calls_path.exists() else 0
             calls_path.write_text(str(count + 1))
-            return "original bytes" if os.environ["TEST_PHASE"] == "first" else "CHANGED"
+            return "original bytes" * 500 if os.environ["TEST_PHASE"] == "first" else "CHANGED"
         ctx.register_system_prompt_section("example.rules", render, position="after_memory")
         plugins._plugin_manager = manager
 

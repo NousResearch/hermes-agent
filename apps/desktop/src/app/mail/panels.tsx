@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 
 export interface PendingDraftRow {
   draftId?: string
+  fingerprint?: string
   preview?: string
   state?: string
   subject?: string
@@ -60,7 +61,7 @@ export interface MailViewData {
   defaultDomain?: string
   inboxes?: MailInboxView[]
   thread?: ThreadDetail | null
-  threads?: { items?: ThreadSummary[] } | null
+  threads?: { items?: ThreadSummary[]; nextPageToken?: null | string } | null
 }
 
 export interface MailCalendarLinks {
@@ -136,14 +137,20 @@ export function ClaimInboxCard({
 
 export function InboxTabPanel({
   activeThread,
+  busy,
   folder,
+  nextPageToken,
+  onLoadMore,
   onSelectFolder,
   onSelectThread,
   selectedThreadId,
   threads
 }: {
   activeThread: ThreadDetail | null
+  busy: boolean
   folder: 'all' | 'inbox' | 'sent'
+  nextPageToken: null | string
+  onLoadMore: () => void
   onSelectFolder: (next: 'all' | 'inbox' | 'sent') => void
   onSelectThread: (threadId: string) => void
   selectedThreadId: null | string
@@ -191,6 +198,11 @@ export function InboxTabPanel({
               )
             })
           )}
+          {nextPageToken ? (
+            <Button disabled={busy} onClick={onLoadMore} size="sm" variant="outline">
+              Load older threads
+            </Button>
+          ) : null}
         </div>
 
         <div className="rounded-xl border border-border bg-card p-5 lg:col-span-3">
@@ -339,8 +351,13 @@ export function ApprovalsTabPanel({
             </div>
             <div className="flex gap-2">
               <Button
-                disabled={busy || !draft.draftId || !inboxId}
-                onClick={() => void runAction({ draftId: draft.draftId, inboxId, kind: 'approve' }, 'Draft approved and sent')}
+                disabled={busy || !draft.draftId || !draft.fingerprint || !inboxId}
+                onClick={() =>
+                  void runAction(
+                    { draftId: draft.draftId, fingerprint: draft.fingerprint, inboxId, kind: 'approve' },
+                    'Draft approved and sent'
+                  )
+                }
                 size="sm"
               >
                 Approve & send

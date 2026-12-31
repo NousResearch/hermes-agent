@@ -64,7 +64,15 @@ describe('MailView', () => {
           inboxes: [
             {
               address: 'alex@agentmail.to',
-              drafts: [{ draftId: 'd-1', preview: 'Hello there', subject: 'Follow up', to: ['sam@example.com'] }],
+              drafts: [
+                {
+                  draftId: 'd-1',
+                  fingerprint: 'a'.repeat(64),
+                  preview: 'Hello there',
+                  subject: 'Follow up',
+                  to: ['sam@example.com']
+                }
+              ],
               inboxId: 'alex@agentmail.to',
               outboundMode: 'draft_first'
             }
@@ -94,7 +102,7 @@ describe('MailView', () => {
         null,
         'default',
         'hermes_mail.control',
-        { action: { draftId: 'd-1', inboxId: 'alex@agentmail.to', kind: 'approve' } },
+        { action: { draftId: 'd-1', fingerprint: 'a'.repeat(64), inboxId: 'alex@agentmail.to', kind: 'approve' } },
         40_000
       )
     })

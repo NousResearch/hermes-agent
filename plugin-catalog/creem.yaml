@@ -12,12 +12,12 @@ description: |-
   - Make discount codes
   - Look up customers and check whether their subscription is active
   - Change or cancel subscriptions
-  - Refund payments
+  - Refund payments in full
   - Manage license keys and webhooks
 
   Try "How much revenue did I make this month?" or "Create a $29 monthly product and give me a checkout link."
 
-  No API key needed. You sign in through your browser and choose the store, test or live mode, and what Hermes can access.
+  No API key needed. You sign in through your browser and choose the store, test or live mode, and what Hermes is allowed to do.
 
   Uses the official CREEM MCP server: https://mcp.creem.io/mcp
 maintainer: CREEM

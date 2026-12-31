@@ -214,6 +214,39 @@ def test_rejected_refresh_only_removes_its_own_shared_entry(homes, monkeypatch, 
     assert auth_nous._read_shared_nous_state() == expected
 
 
+@pytest.mark.parametrize("shared_next", ["kept_beside", "other_renews", "other_signs_in", "same_account_signs_in"])
+def test_a_refused_profile_goes_on_only_as_its_own_account(homes, monkeypatch, shared_next):
+    """B was the shared login when it was refused: whichever account the store holds next, B's requests stay B's."""
+    hermes_home, _ = homes
+    rejected, other = _state("KB", "RTB", issued=-500, sub="uB"), _state("KA2", "RTA2", issued=-10, sub="uA")
+    _seed(hermes_home, rejected, rejected)
+    if shared_next == "kept_beside":
+        auth_nous._write_shared_nous_state(other, renewal=True)
+
+    def refuse(**_kwargs):
+        raise auth_mod.AuthError("refused", provider="nous", code="invalid_grant", relogin_required=True)
+
+    monkeypatch.setattr(auth_mod, "_refresh_access_token", refuse)
+    with pytest.raises(auth_mod.AuthError, match="refused"):
+        auth_mod.resolve_nous_runtime_credentials(force_refresh=True)
+    if shared_next == "same_account_signs_in":
+        auth_nous._write_shared_nous_state(_state("KB2", "RTB2", issued=-5, sub="uB"), renewal=False)
+        auth_mod.resolve_nous_runtime_credentials()
+        assert _profile_refresh_token(hermes_home) == "RTB2"
+        return
+    if shared_next != "kept_beside":
+        auth_nous._write_shared_nous_state(other, renewal=shared_next == "other_renews")
+    for _ in range(2):
+        with pytest.raises(auth_mod.AuthError):
+            auth_mod.resolve_nous_runtime_credentials()
+    assert "refresh_token" not in _profile_state(hermes_home)
+    # A sibling on A, holding A's spent token, finds the next one in the store.
+    spent = _state("KA", "RTA", issued=-600, sub="uA")
+    with auth_nous._nous_shared_store_lock():
+        assert auth_nous._merge_shared_nous_oauth_state(spent) is True
+    assert spent["refresh_token"] == "RTA2"
+
+
 def test_a_quarantined_profile_recovers_from_a_siblings_relogin(homes):
     """A quarantined profile has no tokens (so no known identity) and must still adopt the fresh login."""
     hermes_home, _ = homes

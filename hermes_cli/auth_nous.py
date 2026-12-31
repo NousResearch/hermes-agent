@@ -31,7 +31,7 @@ from hermes_cli.auth_constants import (
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
 from hermes_cli.login_inheritance import (
-    _SHARED_RENEWAL_KEY, clear_shared_nous_login, login_setting_held, may_publish_nous_login,
+    _SHARED_RENEWAL_KEY, _nous_identity, clear_shared_nous_login, login_setting_held, may_publish_nous_login,
     may_use_shared_nous_login, same_nous_grant)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
@@ -577,10 +577,10 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
         return False  # a free-tier identity has no refresh token; nothing to merge into an OAuth state
     refresh_changed = shared_refresh.strip() != str(state.get("refresh_token") or "").strip()
     order = _nous_state_order(shared, state)
-    # A quarantined profile has no access token, so its identity reads as unknown: it must still
-    # recover from a sibling's re-login (ca6513542d5), so an empty profile adopts on order alone.
+    # A quarantined profile recovers from a sibling's re-login (ca6513542d5) to the account it was refused
+    # on. One with no account recorded (an older quarantine) is unknown and adopts on order alone.
     known_same = _same_known_nous_identity(shared, state)
-    same = known_same or not _nonempty_str(state.get("access_token"))
+    same = known_same or not (_nonempty_str(state.get("access_token")) or _nous_identity(state)[1])
     # Unstamped on both sides: no evidence either way, keep the legacy "a different token wins".
     # Never across identities: a profile signed in as one account keeps it (profiles are islands).
     if not (same and (order == 1 or (order is None and refresh_changed))):
@@ -624,15 +624,6 @@ def _nous_shared_shape(src: dict[str, Any]) -> dict[str, Any]:
                                "anon_token", "user_id", "org_id", "connectors_token",
                                WELCOME_CLAIM_FLAG)
            if src.get(k) not in (None, "")}}
-
-
-def _nous_identity(state: dict[str, Any]) -> tuple[str, Any]:
-    """Who a Nous state is: the guest's ``anon_`` credential, else the account's JWT subject (which,
-    unlike the refresh token, survives a refresh)."""
-    from hermes_cli.anon_auth import is_guest_state
-    if is_guest_state(state):
-        return "guest", state.get("anon_token")
-    return "account", _decode_jwt_claims(state.get("access_token")).get("sub")
 
 
 def _shared_copy_is_newer(held: Optional[dict[str, Any]], state: dict[str, Any], *, same: bool) -> bool:
@@ -785,7 +776,8 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     rejected = dict(state)
     for key in (*_FLAT_OAUTH_TOKEN_KEYS, *_NOUS_EMPTY_AGENT_KEY_FIELDS):
         state.pop(key, None)
-    state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
+    state["last_auth_error"] = {
+        **_last_auth_error_marker("nous", error, reason=reason), "account": _nous_identity(rejected)[1]}
     _clear_shared_nous_state(reason, rejected)
     invalidate_nous_auth_status_cache()
 
@@ -815,6 +807,7 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
     from hermes_cli.auth import (
         _read_shared_nous_state, _write_shared_nous_state, refresh_nous_oauth_from_state,
         _is_terminal_nous_refresh_error)
+    shared = None
     try:
         with _nous_shared_store_lock(timeout_seconds=_shared_lock_timeout(timeout_seconds)):
             shared = _read_shared_nous_state()
@@ -841,8 +834,8 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
         _oauth_trace(
             "nous_shared_import_failed", error_type=type(exc).__name__,
             **({"error_code": getattr(exc, "code", None)} if is_auth else {}))
-        if is_auth and _is_terminal_nous_refresh_error(exc):
-            _clear_shared_nous_state("shared_import_terminal_refresh_failure")
+        if shared and is_auth and _is_terminal_nous_refresh_error(exc):
+            _clear_shared_nous_state("shared_import_terminal_refresh_failure", shared)
         logger.debug("Shared Nous import failed: %s", exc)
         return None
     return refreshed

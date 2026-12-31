@@ -102,6 +102,19 @@ def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
 
 
+def _nous_identity(state: dict[str, Any]) -> tuple[str, Any]:
+    """Who a Nous state is: the guest's ``anon_`` credential, else the account's JWT subject (which,
+    unlike the refresh token, survives a refresh). A login the Portal refused has no token left: it is
+    still the account recorded at that point, so the profile never goes on as (and bills) another one."""
+    from hermes_cli.anon_auth import is_guest_state
+    if is_guest_state(state):
+        return "guest", state.get("anon_token")
+    refused = state.get("last_auth_error")
+    if not state.get("access_token") and isinstance(refused, dict):
+        return "account", refused.get("account")
+    return "account", _decode_jwt_claims(state.get("access_token")).get("sub")
+
+
 def may_use_shared_nous_login(shared: dict[str, Any], own: Optional[dict[str, Any]], *, publishing: bool = False) -> bool:
     """Whether this profile may read *shared*, the cross-profile Nous store. A profile that does not
     inherit the default profile's logins may only while its *own* login is the same grant, imported

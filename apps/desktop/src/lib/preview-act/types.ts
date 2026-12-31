@@ -65,15 +65,36 @@ export interface PreviewActDelta {
   same?: number
 }
 
+/** upload: a file the gateway read for the agent — name, MIME type, bytes as base64. */
+export interface PreviewUploadFile {
+  b64: string
+  name: string
+  type: string
+}
+
 /** A normalized action. `kind` is the verb; the rest is per-verb payload. */
 export interface PreviewActAction {
   /** scroll distance in px. Defaults to ~90% of the viewport height. */
   amount?: number
+  /** upload: the file to attach to an input[type=file] (or a dropzone holding one). */
+  file?: PreviewUploadFile
   key?: string
   /** `pin`/`unpin`/`hold` never reach the engine — they resolve their targets
    *  through `locate`/`elements` and then talk to the overlay — but they arrive
    *  on the same wire. */
-  kind: 'click' | 'elements' | 'hold' | 'hover' | 'locate' | 'pin' | 'press' | 'scroll' | 'strobe' | 'type' | 'unpin'
+  kind:
+    | 'click'
+    | 'elements'
+    | 'hold'
+    | 'hover'
+    | 'locate'
+    | 'pin'
+    | 'press'
+    | 'scroll'
+    | 'strobe'
+    | 'type'
+    | 'unpin'
+    | 'upload'
   /** locate: also give the target keyboard focus, for a key press that must not
    *  be preceded by a click (which would activate the control instead). */
   focus?: boolean

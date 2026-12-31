@@ -381,6 +381,14 @@ class PreviewVaultOperation(Params):
     expression: str | None = None
 
 
+class PreviewUploadFile(Params):
+    """A gateway-side file an upload action carries to the guest page."""
+
+    name: str
+    type: str = "application/octet-stream"
+    b64: str
+
+
 class PreviewActRequestParams(ServerRequestParams):
     """``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."""
 
@@ -395,6 +403,13 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    #: upload: the bytes already read by the gateway (see ``_upload_payload``);
+    #: ``path``/``filename``/``mime`` ride along as given (the tool has already
+    #: resolved them into ``file``, and the dispatch guard checks none is dropped).
+    file: PreviewUploadFile | None = None
+    path: str | None = None
+    filename: str | None = None
+    mime: str | None = None
     #: A group-chat member's action, as in ``ReadRangeRequestParams``.
     room_id: str | None = None
     profile: str | None = None

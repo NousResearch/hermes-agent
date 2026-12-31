@@ -407,6 +407,107 @@ export function actInPageCore(
   })
 
   const fail = (error: string) => answer({ error, success: false })
+  /** upload: read the payload, pick the file input, set native `files`, and fire
+   *  input+change (a dropzone with no input inside gets `drop` instead). */
+  const upload = (): PreviewActResult => {
+    const f = action.file
+
+    if (!f || !f.b64) {
+      return fail('upload needs a file payload: pass path to drive_preview upload.')
+    }
+
+    let bin: string
+
+    try {
+      bin = atob(f.b64)
+    } catch {
+      return fail('upload: the file payload is not valid base64.')
+    }
+
+    const bytes = new Uint8Array(bin.length)
+
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i)
+    }
+
+    const file = new File([bytes], f.name || 'file', { type: f.type || 'application/octet-stream' })
+    const dt = new DataTransfer()
+
+    dt.items.add(file)
+
+    const target = action.ref || action.selector ? resolve() : {}
+
+    if (target.error) {
+      return fail(target.error)
+    }
+
+    // An input[type=file] is the target itself; a row/dropzone selector finds the
+    // input inside. Several inside (a page's autofill hook plus its real field)
+    // means the LAST one — the form's own field. Bare: the first on the page.
+    let input: HTMLInputElement | null = null
+
+    if (target.el) {
+      if (target.el.tagName === 'INPUT' && (target.el as HTMLInputElement).type === 'file') {
+        input = target.el as HTMLInputElement
+      } else {
+        const inside = target.el.querySelectorAll('input[type=file]')
+
+        if (inside.length) {
+          input = inside[inside.length - 1] as HTMLInputElement
+        }
+      }
+    } else {
+      input = doc.querySelector('input[type=file]')
+    }
+
+    if (!input) {
+      // A dropzone with no input inside still takes the file through `drop`.
+      const zone = target.el as HTMLElement | undefined
+
+      if (zone && typeof DragEvent === 'function') {
+        zone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+
+        return answer({ acted: 'dropped ' + file.name + ' on ' + describe(zone), success: true })
+      }
+
+      return fail(target.el ? describe(target.el) + ' has no file input inside it.' : 'No input[type=file] on the page.')
+    }
+
+    // Assign native `files` (React's onChange reads event.target.files), then
+    // input+change — what file widgets listen to. No OS picker ever opens.
+    try {
+      input.files = dt.files
+    } catch {
+      // jsdom's files setter wants a real FileList; the guest page never throws.
+      Object.defineProperty(input, 'files', { configurable: true, value: dt.files })
+    }
+
+    input.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }))
+
+    return answer({ acted: 'attached ' + file.name + ' to ' + describe(input), success: true })
+  }
+
+  /** scroll: `ref`/`selector` scrolls that box, bare scrolls the page. */
+  const scroll = (): PreviewActResult => {
+    const target = action.ref || action.selector ? resolve() : {}
+
+    if (target.error) {
+      return fail(target.error)
+    }
+
+    const scroller = (target.el as HTMLElement | undefined) || null
+    const page = Math.round((win ? win.innerHeight : 800) * 0.9)
+    const by = action.to === 'top' ? -1e7 : action.to === 'bottom' ? 1e7 : (action.amount ?? page)
+
+    if (scroller) {
+      scroller.scrollBy({ behavior: glide, top: by })
+    } else if (win) {
+      win.scrollBy({ behavior: glide, top: by })
+    }
+
+    return answer({ acted: scroller ? 'scrolled ' + describe(scroller) : 'scrolled the page', success: true })
+  }
 
   /** Where to point at `el`, for pointer events that read position: in its own
    *  document's viewport, as they are dispatched there. */
@@ -458,23 +559,11 @@ export function actInPageCore(
   }
 
   if (action.kind === 'scroll') {
-    const target = action.ref || action.selector ? resolve() : {}
+    return scroll()
+  }
 
-    if (target.error) {
-      return fail(target.error)
-    }
-
-    const scroller = (target.el as HTMLElement | undefined) || null
-    const page = Math.round((win ? win.innerHeight : 800) * 0.9)
-    const by = action.to === 'top' ? -1e7 : action.to === 'bottom' ? 1e7 : (action.amount ?? page)
-
-    if (scroller) {
-      scroller.scrollBy({ behavior: glide, top: by })
-    } else if (win) {
-      win.scrollBy({ behavior: glide, top: by })
-    }
-
-    return answer({ acted: scroller ? 'scrolled ' + describe(scroller) : 'scrolled the page', success: true })
+  if (action.kind === 'upload') {
+    return upload()
   }
 
   const target = resolve()

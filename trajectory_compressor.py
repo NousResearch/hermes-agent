@@ -26,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 
-from utils import base_url_host_matches, base_url_hostname
+from utils import base_url_host_matches, base_url_hostname, is_truthy_value
 import fire
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich.console import Console
@@ -143,13 +143,17 @@ _YAML_SECTIONS: dict[str, tuple[str, ...]] = {
 }
 
 
+_DEFAULT_TOKENIZER = "moonshotai/Kimi-K2-Thinking"
+
+
 @dataclass
 class CompressionConfig:
     """Configuration for trajectory compression (tokenizer / targets / protected turns / summarizer / output / processing / metrics)."""
-    tokenizer_name: str = "moonshotai/Kimi-K2-Thinking"
-    # When True, loading the tokenizer runs Python code shipped in the ``tokenizer_name`` repository.
-    # Some tokenizers need it (the Kimi default does); set it to False for any that does not.
-    trust_remote_code: bool = True
+    tokenizer_name: str = _DEFAULT_TOKENIZER
+    # When on, loading the tokenizer runs Python code shipped in the ``tokenizer_name`` repository.
+    # Unset means on only for the built-in default, which needs it: a tokenizer the user swapped in
+    # has to opt in with ``trust_remote_code: true``, so its code never runs unasked.
+    trust_remote_code: Optional[bool] = None
     target_max_tokens: int = 15250
     summary_target_tokens: int = 750
     protect_first_system: bool = True
@@ -190,6 +194,13 @@ class CompressionConfig:
                     value = value or config.base_url  # ``base_url: null`` keeps the default
                 setattr(config, attr, value)
         return config
+
+    def tokenizer_code_trusted(self) -> bool:
+        """Whether loading the tokenizer may run its repository's code (a quoted ``"false"`` is off)."""
+        value = self.trust_remote_code
+        if value is None:
+            return self.tokenizer_name == _DEFAULT_TOKENIZER
+        return isinstance(value, (bool, int, str)) and is_truthy_value(value)  # a list or mapping is not a yes
 
 
 @dataclass
@@ -337,16 +348,18 @@ class TrajectoryCompressor:
 
     def _init_tokenizer(self):
         """Initialize HuggingFace tokenizer for token counting."""
+        trusted = self.config.tokenizer_code_trusted()
         try:
             from transformers import AutoTokenizer
-            if self.config.trust_remote_code:
+            if trusted:
                 self.logger.warning(
                     "trust_remote_code is on for tokenizer '%s': loading it runs code from that repository. "
                     "Only use it with a repository you trust.", self.config.tokenizer_name)
-            self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=self.config.trust_remote_code)
+            self.tokenizer = AutoTokenizer.from_pretrained(self.config.tokenizer_name, trust_remote_code=trusted)
             print(f"✅ Loaded tokenizer: {self.config.tokenizer_name}")
         except Exception as e:
-            raise RuntimeError(f"Failed to load tokenizer '{self.config.tokenizer_name}': {e}")
+            hint = "" if trusted else " (if this tokenizer needs its repository's code, set tokenizer.trust_remote_code: true in the config)"
+            raise RuntimeError(f"Failed to load tokenizer '{self.config.tokenizer_name}': {e}{hint}")
 
     def _init_summarizer(self):
         """Route summarization through call_llm for known providers, else a raw client."""

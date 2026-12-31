@@ -228,8 +228,9 @@ attempt anyway:
   instead of letting the transcript grow into `compression_exhausted`. A chat
   that ends there is kept on every surface (Desktop, TUI, CLI, API and
   messaging apps): its user can pick a bigger model, `/compress` or `/new`.
-  Only a conversation nobody can act on, a bot's DM or a webhook route, is
-  reset to a fresh session. A successful summary
+  Its `/loop` is paused with one notice. A conversation its sender cannot act
+  on (a bot's, a webhook route, or a person whom slash access grants neither
+  `/new` nor `/model`) is reset to a fresh session. A successful summary
   resets the budget; `abort_on_summary_failure: true` still hard-aborts every
   attempt.
 - **Provider-proven overflow** — when the provider itself rejects the request

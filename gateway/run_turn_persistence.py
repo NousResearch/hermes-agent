@@ -486,7 +486,7 @@ class GatewayTurnPersistenceMixin:
             guidance = _context_overflow_reply() if detached_route_of(source) else ""
             if guidance not in (response or ""):
                 response = f"{response}\n\n{guidance}" if response else guidance
-            await self._pause_exhausted_wakes(session_entry, source, event)  # ty: ignore[unresolved-attribute]  # GatewayRunner mixin
+            await self._pause_exhausted_wakes(session_entry, source, event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)

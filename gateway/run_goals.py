@@ -700,7 +700,7 @@ class GatewayGoalsMixin:
 
         try:
             await self._warm_goals_session_db("loop pause")
-            if session_entry is not None and await self._run_in_executor_with_context(pause):
+            if session_entry is not None and await self._run_in_executor_with_context(pause):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 await self._defer_goal_status_notice_after_delivery(
                     source, t("gateway.loop.paused_chat_too_long"), run_generation=turn_run_generation(event))
         except Exception:

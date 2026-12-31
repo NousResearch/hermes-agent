@@ -211,18 +211,11 @@ class MCPServerTask:
         version = getattr(init, "protocol_version", None)
         if isinstance(version, str) and version:
             return version
-        supported = getattr(init, "supported_versions", None)
-        if isinstance(supported, (list, tuple)):
-            modern = [v for v in supported if isinstance(v, str) and v >= _FIRST_PINGLESS_PROTOCOL_VERSION]
-            if modern:
-                return max(modern)
         return None
 
     def _session_is_pingless(self) -> bool:
         version = self._negotiated_protocol_version()
         return version is not None and version >= _FIRST_PINGLESS_PROTOCOL_VERSION
-
-
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -392,8 +385,7 @@ class MCPServerTask:
 
         version = self._negotiated_protocol_version()
         if version is not None and version >= _FIRST_PINGLESS_PROTOCOL_VERSION:
-            if hasattr(session, "send_discover"):
-                await asyncio.wait_for(session.send_discover(version), timeout=_KEEPALIVE_RPC_TIMEOUT)
+            await asyncio.wait_for(session.send_discover(version), timeout=_KEEPALIVE_RPC_TIMEOUT)
             return
 
         async def list_tools():

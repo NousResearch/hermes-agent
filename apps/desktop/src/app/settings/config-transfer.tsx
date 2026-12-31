@@ -67,7 +67,7 @@ export function useConfigTransfer(importInputRef: RefObject<HTMLInputElement | n
       await invalidateHermesConfig(scope)
       onConfigSaved?.()
     } catch (err) {
-      notifyError(err, t.settings.resetFailed)
+      notifyError(err, t.settings.resetFailed, { durationMs: 0 })
     }
   }
 

@@ -67,7 +67,7 @@ function leftoverAccessOf(rowId: string, name: string, p: PluginsCopy): () => Pr
   return async () => {
     if (file) {
       await offerUnclaimedAccess(file, name, earlier?.id, !unidentified).catch(error =>
-        notifyError(error, p.folderAccess.loadFailed(name))
+        notifyError(error, p.folderAccess.loadFailed(name), { durationMs: 0 })
       )
     }
   }

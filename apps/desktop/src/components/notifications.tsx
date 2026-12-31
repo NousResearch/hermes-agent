@@ -219,6 +219,9 @@ function BottomRightStack({
   return createPortal(
     <div
       aria-label={copy.region}
+      // An open dialog hides the page from screen readers except what is marked live. Without this the empty
+      // region is hidden with it, and an error that comes up then is never announced. The cards speak, not it.
+      aria-live={anchored ? 'off' : undefined}
       className={cn(
         REGION_BASE,
         anchored ? 'hermes-toast-region' : 'right-4 bottom-4',

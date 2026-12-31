@@ -759,6 +759,12 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
+    help: 'claim and manage Hermes Mail inbox, pending draft approvals, held mail, and calendar',
+    name: 'mail',
+    run: () => patchOverlayState({ mail: true })
+  },
+
+  {
     help: 'view & toggle plugins (no arg opens the hub; enable/disable <name> for direct toggle)',
     name: 'plugins',
     run: (arg, ctx, cmd) => {

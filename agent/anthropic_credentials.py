@@ -1059,6 +1059,16 @@ def resolve_anthropic_console_key(*, model: Optional[str] = None, past_login: bo
     return _available_anthropic_token(key, model)
 
 
+def chosen_anthropic_key(key) -> Optional[str]:
+    """*key* unless it is the environment's Console key: a session built on it does not take a later
+    ``ANTHROPIC_API_KEY`` for its rotation. Outside a profile scope the origin is unknown and *key* stays."""
+    from agent.secret_scope import UnscopedSecretError
+    try:
+        return None if key == resolve_anthropic_console_key() else key
+    except UnscopedSecretError:
+        return key
+
+
 def select_anthropic_fallback(pool_token, claude_token) -> Optional[str]:
     """Shared fallback order; callers supply either runtime or read-only credential access."""
     token = _first_env("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")

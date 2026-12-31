@@ -1032,14 +1032,18 @@ class ClientLifecycleMixin:
         # with an OAuth/setup token, silently moving a pay-per-token route onto the subscription, and would
         # renew an expired Claude Code login this session never uses. A callable key source is never
         # materialized here. The key itself decides, never the possibly stale ``_is_anthropic_oauth`` flag.
+        # An empty key has no such route to keep: it takes whatever credential turns up.
         from agent.anthropic_credentials import _is_oauth_token, resolve_anthropic_console_key
         raw_key = self._anthropic_api_key
         if not isinstance(raw_key, str):
             return False
         resolve = resolve_anthropic_token
-        if not _is_oauth_token(raw_key):
+        if raw_key and not _is_oauth_token(raw_key):
             # Off the official hosts a key hidden behind an OAuth variable stays home: see official_host above.
-            resolve = functools.partial(resolve_anthropic_console_key, past_login=official_host)
+            # A key the agent was built with that was not the environment's (an explicit key, a pool row without
+            # its pool) is no rotation of ANTHROPIC_API_KEY either.
+            past_login = official_host and raw_key != getattr(self, "_anthropic_chosen_key", None)
+            resolve = functools.partial(resolve_anthropic_console_key, past_login=past_login)
         # One 401, one resolution: the second step reuses the first step's answer, because the resolver itself
         # refreshes an expired Claude Code login and asking again would spend that grant a second time.
         seen = self.__dict__.pop("_anthropic_401_resolution", None) if after_401 else None

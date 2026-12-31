@@ -637,7 +637,7 @@ def _print_key_banner(key, label: str, warn_missing: bool = False) -> None:
 def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     """anthropic_messages: native Anthropic SDK (or AnthropicBedrock for Bedrock+Claude)."""
     from agent.anthropic_adapter import build_anthropic_client
-    from agent.anthropic_credentials import native_anthropic_fallback_token
+    from agent.anthropic_credentials import chosen_anthropic_key, native_anthropic_fallback_token
     agent.client = None
     agent._client_kwargs = {}
     agent._anthropic_base_url = base_url
@@ -668,8 +668,8 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
                 _mm_exc,
             )
 
-    agent.api_key = effective_key
-    agent._anthropic_api_key = effective_key
+    agent.api_key = agent._anthropic_api_key = effective_key
+    agent._anthropic_chosen_key = chosen_anthropic_key(effective_key) if _is_native_anthropic else None
     # OAuth only for native Anthropic routes (the anthropic provider, or a custom provider whose host
     # is exactly api.anthropic.com, incl. a key_cmd callable token — #114967). Third-party
     # providers (MiniMax, Kimi, GLM, LiteLLM proxies) that accept the Anthropic protocol must never

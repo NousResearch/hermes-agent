@@ -89,6 +89,7 @@ def credential_home(tmp_path, monkeypatch):
 
 CONSOLE_OLD = "sk-ant-" + "api03-fixture-old"
 CONSOLE_NEW = "sk-ant-" + "api03-fixture-new"
+OAUTH_LIVE = "sk-ant-" + "oat01-fixture-live"
 PROXY = "https://proxy.example/anthropic"
 
 
@@ -154,6 +155,61 @@ def test_static_key_session_never_renews_the_claude_code_login(credential_home, 
     assert renewals == []
     assert login.read_bytes() == before
     assert agent.api_key == agent._anthropic_api_key == CONSOLE_OLD
+
+
+def _built_agent(**kwargs):
+    """An agent from the real constructor, which is where the origin of its key is known."""
+    return AIAgent(provider="anthropic", api_mode="anthropic_messages", model=MODEL, quiet_mode=True,
+                   skip_context_files=True, skip_memory=True, enabled_toolsets=[], **kwargs)
+
+
+@pytest.mark.parametrize("variable", ["ANTHROPIC_TOKEN", "ANTHROPIC_API_KEY"])
+def test_agent_built_without_a_key_adopts_a_credential_that_appears_later(credential_home, monkeypatch, variable):
+    """No key means no pay-per-token route to keep: the global resolver still answers."""
+    agent = _built_agent(base_url="https://api.anthropic.com")
+    assert agent._anthropic_api_key == ""
+    credential = OAUTH_LIVE if variable == "ANTHROPIC_TOKEN" else CONSOLE_NEW
+    monkeypatch.setenv(variable, credential)
+
+    assert agent._try_refresh_anthropic_client_credentials() is True
+    assert agent.api_key == agent._anthropic_api_key == credential
+    assert agent._is_anthropic_oauth is (variable == "ANTHROPIC_TOKEN")
+
+
+@pytest.mark.parametrize("oauth_variable", ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_TOKEN"])
+@pytest.mark.parametrize("origin", ["explicit", "pool row", "environment"])
+def test_only_a_key_from_the_environment_follows_it_past_an_oauth_variable(
+        credential_home, monkeypatch, origin, oauth_variable):
+    """A key the caller chose stays; one that came from ANTHROPIC_API_KEY follows its rotation."""
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    monkeypatch.setenv(oauth_variable, OAUTH_LIVE)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CONSOLE_OLD if origin == "environment" else CONSOLE_NEW)
+    if origin == "pool row":
+        (credential_home / "hermes" / "auth.json").write_text(json.dumps({"credential_pool": {"anthropic": [{
+            "id": "seat", "label": "seat", "auth_type": "api_key", "priority": 0,
+            "source": "manual", "access_token": CONSOLE_OLD,
+        }]}}), encoding="utf-8")
+        runtime = resolve_runtime_provider(requested="anthropic", target_model=MODEL)
+    else:
+        runtime = resolve_runtime_provider(requested="anthropic", explicit_api_key=CONSOLE_OLD, target_model=MODEL)
+    assert runtime["api_key"] == CONSOLE_OLD
+    agent = _built_agent(api_key=runtime["api_key"], base_url=runtime["base_url"])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CONSOLE_NEW)
+    followed = origin == "environment"
+
+    assert agent._try_refresh_anthropic_client_credentials() is followed
+    assert agent._refresh_anthropic_after_401() is False
+    assert agent.api_key == agent._anthropic_api_key == (CONSOLE_NEW if followed else CONSOLE_OLD)
+
+
+def test_agent_with_a_given_key_is_built_outside_a_profile_scope(credential_home, monkeypatch):
+    """A multi-profile gateway refuses unscoped environment reads; a build that needs none still works."""
+    from agent import secret_scope
+    monkeypatch.setattr(secret_scope, "is_multiplex_active", lambda: True)
+    with pytest.raises(secret_scope.UnscopedSecretError):
+        secret_scope.get_secret("ANTHROPIC_API_KEY")
+    agent = _built_agent(api_key=CONSOLE_OLD, base_url="https://api.anthropic.com")
+    assert agent._anthropic_api_key == CONSOLE_OLD
 
 
 def test_callable_key_source_is_preserved_without_materializing(monkeypatch):

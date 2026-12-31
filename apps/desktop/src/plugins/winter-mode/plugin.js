@@ -513,14 +513,20 @@ export const createSnowfall = (fill = 0) => ({
   at: null
 })
 
-/** Every chat has its own snow, bare when first shown. Drafts have no id and share theirs.
+/** Every chat has its own snow, bare when first shown. Drafts have no id and share theirs. A chat
+ *  not opened for the last 30 others starts bare again.
  *  shortcut: lost with the runtime id (app or gateway restart), store it if that bothers. */
 const snowfalls = new Map()
+const KEPT_SNOWFALLS = 30
 export function snowfallOf(sessionId) {
-  if (!snowfalls.has(sessionId)) {
-    snowfalls.set(sessionId, createSnowfall())
+  const snow = snowfalls.get(sessionId) ?? createSnowfall()
+  // Back in as the newest: the first key is always the chat not opened for longest.
+  snowfalls.delete(sessionId)
+  snowfalls.set(sessionId, snow)
+  if (snowfalls.size > KEPT_SNOWFALLS) {
+    snowfalls.delete(snowfalls.keys().next().value)
   }
-  return snowfalls.get(sessionId)
+  return snow
 }
 
 /** Seconds since this snow last moved. Two views of one chat do not grow it twice, and what
@@ -877,33 +883,61 @@ function Toggle({ icon: Icon, label, on, onToggle }) {
   })
 }
 
-function Winter({ allYear, inChats, inNewChat, toggle }) {
-  const open = useValue(allYear) || inSeason(new Date())
+/** Whether this is a new chat. `landing` only says so for a centred one; any other reports the same
+ *  as a chat that is still resuming, which the pane tells apart: that one is stored or loading. */
+function useDraft({ landing, sessionId }, layerRef) {
+  const unclear = !landing && !sessionId
+  const [draft, setDraft] = useState(false)
+  useLayoutEffect(() => {
+    const surface = layerRef.current.closest('[data-chat-surface]')
+    if (!unclear || !surface) {
+      return
+    }
+    const read = () =>
+      setDraft(!surface.dataset.composerConversation && !surface.querySelector('[data-slot="transcript-placeholder"]'))
+    read()
+    const observer = new MutationObserver(read)
+    observer.observe(surface, { attributeFilter: ['data-composer-conversation'] })
+    const thread = surface.querySelector('[data-slot="thread"]')
+    if (thread) {
+      observer.observe(thread, { childList: true, subtree: true })
+    }
+    return () => {
+      observer.disconnect()
+      setDraft(false)
+    }
+  }, [layerRef, unclear])
+  return landing || (unclear && draft)
+}
+
+function Winter({ inChats, inNewChat, toggle }) {
   const newChatOn = useValue(inNewChat)
   const chatsOn = useValue(inChats)
   const t = usePluginI18n(ID)
-  const live = useChatOverlay(0).landing === false
-  const on = open && (live ? chatsOn : newChatOn)
-  const chat = useChatOverlay(live && on ? LIVE_DRIFT + 8 : 0)
+  const layerRef = useRef(null)
+  const { landing, sessionId } = useChatOverlay()
+  const draft = useDraft({ landing, sessionId }, layerRef)
+  // A chat without an id is still resuming: whose snow it is shows in a moment.
+  const live = Boolean(sessionId) && !draft
+  const on = draft ? newChatOn : live && chatsOn
+  const reported = useChatOverlay(on && live ? LIVE_DRIFT + 8 : 0)
+  const chat = useMemo(() => ({ ...reported, landing: draft }), [draft, reported])
   // Whoever never asked for snow gets one button in a new chat, and nothing in a running one.
   const wanted = newChatOn || chatsOn
-  if (!open || (live && !wanted)) {
-    return null
-  }
 
   return jsxs('div', {
+    ref: layerRef,
     style: { position: 'absolute', inset: 0 },
     children: [
-      // A chat without an id is still resuming: whose snow it is shows in a moment.
-      on && (chat.landing || chat.sessionId) && jsx(Snow, { chat }, `${chat.sessionId}|${live}`),
+      on && jsx(Snow, { chat }, `${chat.sessionId}|${draft}`),
       jsxs('div', {
         style: { position: 'absolute', top: 8, right: 8, display: 'flex', gap: 2 },
         children: [
-          !live &&
+          draft &&
             jsx(Toggle, { icon: icons.Snowflake, label: t('newChat'), on: newChatOn, onToggle: () => toggle(inNewChat, 'newChat') }),
           wanted &&
             jsx(Toggle, {
-              icon: live ? icons.Snowflake : icons.MessageCircle,
+              icon: draft ? icons.MessageCircle : icons.Snowflake,
               label: t('chats'),
               on: chatsOn,
               onToggle: () => toggle(inChats, 'chats')
@@ -912,6 +946,10 @@ function Winter({ allYear, inChats, inNewChat, toggle }) {
       })
     ]
   })
+}
+
+function Season(props) {
+  return useValue(props.allYear) || inSeason(new Date()) ? jsx(Winter, props) : null
 }
 
 function Settings({ allYear, inChats, inNewChat, toggle }) {
@@ -957,7 +995,8 @@ export default {
       ctx.storage.set(key, state.get())
     }
     const props = { allYear, inChats, inNewChat, toggle }
-    ctx.register({ id: 'snow', area: CHAT_OVERLAY_AREA, render: () => jsx(Winter, props) })
+    ctx.register({ id: 'snow', area: CHAT_OVERLAY_AREA, render: () => jsx(Season, props) })
+    ctx.onDispose(() => snowfalls.clear())
     ctx.registerSettingsPage?.({ id: 'settings', title: 'Winter Mode', render: () => jsx(Settings, props) })
   }
 }

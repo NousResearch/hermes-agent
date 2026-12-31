@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from cron import after_trigger
 from cron.jobs import parse_schedule
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from hermes_cli.main import _build_cli_parser
@@ -97,7 +98,7 @@ def test_reference_lists_advertised_tool_actions():
             assert not missing, f"{name} actions missing from tools-reference.md: {sorted(missing)}"
 
 
-def test_automation_cli_examples_parse_without_dispatch():
+def test_automation_cli_examples_parse_without_dispatch(monkeypatch):
     parser, _ = _build_cli_parser()
     for lang in ("en", "zh-Hans"):
         for guide in ("user-guide/features/cron.md", "guides/pipe-script-output.md"):
@@ -105,6 +106,7 @@ def test_automation_cli_examples_parse_without_dispatch():
             text = page.read_text(encoding="utf-8").replace("\\\n", " ")
             examples = re.findall(r"^hermes ((?:cron|send) .+)$", text, re.MULTILINE)
             assert examples, page
+            created: dict = {}
             for line in examples:
                 if "[..." in line:
                     continue  # Synopsis, not an invocation.
@@ -120,6 +122,9 @@ def test_automation_cli_examples_parse_without_dispatch():
                         args.append(token)
                     parsed = parser.parse_args(args)
                     if args[:2] == ["cron", "create"]:
+                        if parsed.schedule.startswith("after "):  # names a job an earlier example creates
+                            monkeypatch.setattr(after_trigger, "_find", lambda ref: created.get(ref))
                         parse_schedule(parsed.schedule)
+                        created[parsed.name] = {"id": "example", "name": parsed.name}
                 except (SystemExit, ValueError) as exc:
                     pytest.fail(f"{page}: invalid CLI example: hermes {line} ({exc})")

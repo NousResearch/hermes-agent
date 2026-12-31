@@ -35,6 +35,7 @@ import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
 import { refreshCronJobs } from '../cron/cron-actions'
 
 import { $heldRoutine } from './routine-held-delete'
+import { $machineRoutines, machineEndpoint } from './routine-machines'
 import { RUNS_BATCH } from './routine-runs'
 import { routinesByAgent } from './routines-by-agent'
 import { routinesCopy } from './routines-copy'
@@ -915,6 +916,36 @@ describe('creating a routine', () => {
     await act(() => new Promise(resolve => setTimeout(resolve)))
 
     expect($routineSheet.get()).toEqual({ mode: 'closed' })
+  })
+})
+
+describe('following another routine', () => {
+  it('offers only the routines of its own agent on its own machine', async ({ onTestFinished }) => {
+    const registry = $connectionsRegistry.get()
+    onTestFinished(() => {
+      $connectionsRegistry.set(registry)
+      $machineRoutines.set({})
+    })
+    $connectionsRegistry.set({
+      connections: [
+        { id: 'local', kind: 'local', label: 'This computer' },
+        { id: 'studio', kind: 'remote', label: 'Studio', url: 'http://studio.test' }
+      ],
+      primary: 'local'
+    } as never)
+    const elsewhere = { ...brief, connection_id: 'studio', id: 'job-studio', name: 'Studio brief' } as CronJob
+    $machineRoutines.set({ studio: { endpoint: machineEndpoint('studio')!, failure: null, jobs: [elsewhere], unread: [] } })
+    renderPage()
+    expect(await screen.findByText('Studio brief')).toBeTruthy()
+
+    const created = await openNewRoutine()
+    fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.after }))
+    fireEvent.click(within(created).getByRole('combobox', { name: copy.chooseRoutine }))
+
+    const offered = (await screen.findAllByRole('option')).map(option => option.textContent)
+    expect(offered).toEqual([brief.name, paused.name])
   })
 })
 

@@ -18,6 +18,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
+from cron.after_trigger import context_sources, hand_off_context
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -44,8 +45,9 @@ def _parse_wake_gate(script_output: str) -> bool:
 
 
 def _prepend_context_block(prompt: str, heading: str, intro: str, body: str) -> str:
-    """Prefix ``prompt`` with a fenced ``## heading`` data block."""
-    return f"## {heading}\n{intro}\n\n```\n{body}\n```\n\n{prompt}"
+    """Prefix ``prompt`` with a ``## heading`` data block whose fence is longer than any in ``body``."""
+    fence = "`" * max(3, 1 + max(map(len, re.findall("`+", body)), default=0))
+    return f"## {heading}\n{intro}\n\n{fence}\n{body}\n{fence}\n\n{prompt}"
 
 
 def _job_skill_names(job: dict) -> list[str]:
@@ -202,14 +204,27 @@ def _bound_script_output(job: dict, output: str) -> str:
 
 
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
-    """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
-    context_from = job.get("context_from")
+    """Prepend the latest output of each ``context_from`` job, then what the run that started this one
+    reported; returns ``(prompt, injected)``."""
+    prompt, injected = _inject_latest_outputs(job, prompt)
+
+    def read_answer(path: Path) -> str:
+        answer = _archive_answer(path.read_text(encoding="utf-8-sig"))
+        return _clip_to_context_budget(answer, path, DEFAULT_RESULT_SIZE_CHARS) if answer else ""
+
+    if (hand_off := hand_off_context(job, read_answer)) is None:
+        return prompt, injected
+    why, report = hand_off
+    if not report:
+        return f"## Why this run started\n{why} It had nothing to report.\n\n{prompt}", True
+    return _prepend_context_block(prompt, "Why this run started", f"{why} What it reported:", report), True
+
+
+def _inject_latest_outputs(job: dict, prompt: str) -> tuple[str, bool]:
+    context_from = context_sources(job)
     if not context_from:
         return prompt, False
-    from cron.jobs import get_cron_output_dir
-    output_dir = get_cron_output_dir()
-    if isinstance(context_from, str):
-        context_from = [context_from]
+    from cron.jobs import _job_output_dir
     injected = False
     # All sources together stay near one tool result, however many the job reads from.
     limit = max(_MIN_CONTEXT_CHARS, DEFAULT_RESULT_SIZE_CHARS // max(1, len(context_from)))
@@ -218,8 +233,9 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
         if isinstance(source_job_id, str) and source_job_id.strip().lower() == "self":
             source_job_id = str(job.get("id") or "")
         is_self = source_job_id == job.get("id")
-        # Traversal guard — valid job IDs are hex strings.
-        if not source_job_id or not all(c in "0123456789abcdef" for c in source_job_id):
+        try:
+            source_dir = _job_output_dir(source_job_id)  # refuses anything but one path component
+        except ValueError:
             logger.warning(
                 "context_from: skipping invalid job_id %r for job_id=%r name=%r%s",
                 source_job_id, job.get("id"), job.get("name"),
@@ -228,7 +244,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
             continue
         try:
             output_files = sorted(
-                (output_dir / source_job_id).glob("*.md"), key=lambda f: f.stat().st_mtime,
+                source_dir.glob("*.md"), key=lambda f: f.stat().st_mtime,
                 reverse=True,
             )
             latest_output = ""

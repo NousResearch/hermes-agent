@@ -49,7 +49,7 @@ import {
   validateDraft
 } from './routine-draft'
 import { DeliveryField, ScheduleField } from './routine-fields'
-import { routineTitle } from './routine-model'
+import { routineSpent, routineTitle } from './routine-model'
 import { AdvancedFields, AgentField, type StartFrom, StartFromField, useHasAgentChoice } from './routine-sheet-fields'
 import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
 import type { RoutineSource } from './routine-source'
@@ -342,7 +342,10 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           {agentChoice && (
             <AgentField
               connectionId={job?.connection_id}
-              locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+              locked={Boolean(job || staged)}
+              onChange={profile => set({ pick: draft.pick && { ...draft.pick, afterId: '' }, profile })}
+              profile={draft.profile}
+            />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -411,6 +414,8 @@ interface FieldsProps {
 function RoutineFields({ developer, draft, error, job, set, source }: FieldsProps) {
   const copy = useRoutinesCopy()
   const scriptOnly = job ? jobIsScriptOnly(job) : false
+  // Another machine's agent of the same name has its own routines, which this one cannot follow.
+  const owner = refOf({ connection_id: job?.connection_id, id: job?.id ?? '', profile: draft.profile })
 
   return (
     <>
@@ -444,7 +449,14 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
           )}
         </Field>
       )}
-      <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
+      <ScheduleField
+        invalid={error === 'schedule'}
+        onChange={pick => set({ pick })}
+        others={source.jobs.filter(
+          other => other.id !== owner.id && sameRoutine({ ...other, id: owner.id }, owner) && !routineSpent(other)
+        )}
+        pick={draft.pick}
+      />
       <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} scope={job ? source.scopeFor(job) : source.createScope(draft.profile)} value={draft.deliver} />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>

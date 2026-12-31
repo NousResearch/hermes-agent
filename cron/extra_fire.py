@@ -10,6 +10,8 @@ reads that stamp, so a crash between claim and completion leaves ``next_run_at``
 from datetime import datetime
 from typing import Any, Optional
 
+from cron import after_trigger
+
 RESTORE_KEY = "manual_run_restore_at"  # trigger_job's overwritten next_run_at
 _CLAIM_KEY = "extra_slot"
 
@@ -53,7 +55,7 @@ def stamp_claim(job: dict[str, Any], slot: str) -> None:
     job.pop(RESTORE_KEY, None)
 
 
-_SLOT_FIELDS = ("next_run_at", "pending_slot", RESTORE_KEY)
+_SLOT_FIELDS = ("next_run_at", "pending_slot", RESTORE_KEY, after_trigger.HANDED_OFF)
 _SCHEDULE_FIELDS = (*_SLOT_FIELDS, "schedule", "timezone", "enabled", "state", "manual_run_at")
 
 
@@ -62,12 +64,20 @@ def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_ma
 
     undo = {key: job[key] for key in _SLOT_FIELDS if key in job} if save_manual_undo else None
     job.pop("pending_slot", None)
+    handed_off = job.pop(after_trigger.HANDED_OFF, None)
     if slot := pending_slot(job, now, manual_fire):
         stamp_claim(job, slot)
     elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
         nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))
         if nxt:
             job["next_run_at"] = nxt
+    elif after_trigger.is_after(job):  # nothing is due again until the job it follows ends again
+        job["next_run_at"] = None
+        job.pop(RESTORE_KEY, None)
+        if handed_off is None:  # a run-now: there is no slot to keep, but it is still an extra fire
+            job["fire_claim"][_CLAIM_KEY] = after_trigger.KIND
+        else:
+            job["fire_claim"][after_trigger.HANDED_OFF] = handed_off
     return undo
 
 

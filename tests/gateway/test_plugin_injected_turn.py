@@ -116,7 +116,7 @@ def probe(monkeypatch):
     from agent import background_review, side_question_lease
 
     monkeypatch.setattr(background_review, "build_cache_parity_fork",
-                        lambda parent, task_cfg, *, max_iterations, write_origin: (_ScriptedFork(), {}, False))
+                        lambda parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None: (_ScriptedFork(), {}, False))
     monkeypatch.setattr(background_review, "release_cache_parity_fork",
                         lambda parent, fork, *, task, session_id=None: {})
     state = SimpleNamespace(calls=[], injected=[], live=[], turns=[], prompt=PROMPT, session_key=None,
@@ -297,7 +297,7 @@ async def _start_background_work(monkeypatch, probe):
 
     fork = _Interruptible()
     monkeypatch.setattr(background_review, "build_cache_parity_fork",
-                        lambda parent, task_cfg, *, max_iterations, write_origin: (fork, {}, False))
+                        lambda parent, task_cfg, *, max_iterations, write_origin, cache_fork_tag=None: (fork, {}, False))
     parent, token = contextvars.copy_context().run(_issue_lease_in_a_turn_scope)
     parent._interrupt_requested = False
     handle = probe.ctx.fork_session(token, "Worth sharing?", tools=["cw_offer"])

@@ -21,6 +21,7 @@ from contextvars import ContextVar
 from typing import Any, Awaitable, Callable, Optional
 
 from gateway.platforms.base import SendResult
+from plugins.platforms.telegram.telegram_chat_migration import sent_message_id
 from plugins.platforms.telegram.telegram_media_budget import media_sources, scaled_budgets
 from plugins.platforms.telegram.telegram_media_retry import send_media_retrying, unconfirmed_media_result
 
@@ -135,7 +136,7 @@ class TelegramMediaFloodMixin:
                 msg = await self._send_media(
                     getattr(self._bot, f"send_{media_key}"), chat_id, reply_to, metadata, media_key,
                     reset_media=lambda: f.seek(0), **build_kwargs(f))
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=sent_message_id(msg))
         except Exception as e:  # health: allow BLE001 -- upload boundary: flood recovery or the caller's on_error (which logs) owns every failure
             recovered = await self._media_flood_recover(e, chat_id, redo, what, source, metadata)
             if recovered is not None:

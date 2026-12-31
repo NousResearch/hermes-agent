@@ -2,7 +2,7 @@ import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
-import { $writingPastCard } from '../app/overlayStore.js'
+import { $clarifyPages, $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { approvalInclude } from '../lib/approvalJobs.js'
@@ -56,7 +56,9 @@ const APPROVAL_CARDS: Record<string, (req: ApprovalReq) => ApprovalCard> = {
       labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
       title: s.editTitle
     }
-  }
+  },
+  // One paid job: the description is what it costs; only allow / deny are offered.
+  spend: req => ({ ...APPROVAL_CARDS.schedule_edit!(req), title: messages().prompt.approval.spendTitle })
 }
 
 export const approvalCard = (req: ApprovalReq): ApprovalCard =>
@@ -108,7 +110,10 @@ type ApprovalKey = {
 }
 
 type ApprovalAction =
-  { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
+  | { kind: 'choose'; choice: ApprovalChoice }
+  | { kind: 'move'; delta: -1 | 1 }
+  | { kind: 'noop' }
+  | { kind: 'page' }
 
 /** How long a prompt must have been on screen before a key may approve it. */
 export const APPROVAL_KEY_GRACE_MS = 500
@@ -471,8 +476,23 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
   )
 }
 
+/** Rows outside the clarify panel's own lines: the prompt cell's padding and the status/composer rows. */
+const CLARIFY_OUTER_ROWS = 7
+
+/** Terminal rows `text` takes once wrapped to `width` columns, the way Ink lays it out. */
+const wrappedRows = (text: string, width: number) =>
+  text
+    .split('\n')
+    .reduce((n, line) => n + wrapAnsi(line, Math.max(1, width), { hard: true, trim: false }).split('\n').length, 0)
+
+/** Alt+PgDn is 1, Alt+PgUp is -1, any other key 0. */
+const questionPageStep = (key: { meta: boolean; pageDown: boolean; pageUp: boolean }) =>
+  key.meta ? Number(key.pageDown) - Number(key.pageUp) : 0
+
 export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }: ClarifyPromptProps) {
   const T = useT()
+  const termRows = useStdout().stdout?.rows ?? 24
+  const [qPage, setQPage] = useState(0)
   const [sel, setSel] = useState(0)
   const [custom, setCustom] = useState('')
   const [typing, setTyping] = useState(false)
@@ -500,6 +520,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     )
 
     setActive(next)
+    setQPage(0)
     setSel(restored.sel)
     setCustom(restored.custom)
     setTyping(false)
@@ -519,6 +540,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 
     if (next >= 0) {
       setActive(next)
+      setQPage(0)
       setSel(0)
       setCustom('')
       setTyping(false)
@@ -532,6 +554,60 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   const multi = activeQuestion?.multiSelect ?? false
   const answeredCount = questions.filter(q => answers[q.qid] !== undefined).length
   const remainingCount = questions.length - answeredCount
+
+  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
+
+  const hint = typing
+    ? T.prompt.clarify.typingHint(enterAction)
+    : multi
+      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
+      : T.prompt.clarify.hint(enterAction)
+
+  const footer = `${answeredCount}/${questions.length} answered · ${hint}`
+
+  // The active question is wrapped to the panel and paged when it is taller than the room the
+  // terminal leaves once everything else in the panel is drawn at its wrapped height: header, the
+  // other questions (one line each until Tab selects them), saved answers, choices, page line, footer.
+  const rowWidth = Math.max(20, cols - 4)
+
+  const questionLines = (activeQuestion?.question ?? '')
+    .split('\n')
+    .flatMap(line => wrapAnsi(line, Math.max(20, cols - 6), { hard: true, trim: false }).split('\n'))
+
+  const choiceLabels =
+    typing || activeChoices.length === 0
+      ? [`> ${custom}`]
+      : [...activeChoices, T.prompt.clarify.other].map((c, ci) => `▸ ${multi ? '[ ] ' : ''}${ci + 1}. ${c}`)
+
+  const savedAnswerRows = questions.reduce((n, q) => {
+    const answer = answers[q.qid]
+
+    return answer === undefined
+      ? n
+      : n + wrappedRows(answer ? clarifyAnswerText(answer, q.multiSelect) : T.prompt.clarify.skipped, rowWidth)
+  }, 0)
+
+  const otherRows =
+    2 +
+    (questions.length - 1) +
+    savedAnswerRows +
+    choiceLabels.reduce((n, label) => n + wrappedRows(label, rowWidth), 0) +
+    wrappedRows(footer, Math.max(20, cols - 2))
+
+  const pageSize = Math.max(3, termRows - otherRows - CLARIFY_OUTER_ROWS)
+  const qPages = Math.max(1, Math.ceil(questionLines.length / pageSize))
+  // A resize or entering Other changes the page size: keep the page index inside the new range.
+  const qPageNow = Math.min(qPage, qPages - 1)
+  const { end: qEnd, start: qStart } = commandPage(questionLines.length, qPageNow, pageSize)
+  // `v` is a letter of the answer wherever one is typed.
+  const letterKey = typing || activeChoices.length === 0 ? '' : 'v / '
+
+  // The global handlers leave Alt+PgUp/PgDn to this prompt only while it has pages to turn.
+  useEffect(() => {
+    $clarifyPages.set(qPages)
+
+    return () => $clarifyPages.set(1)
+  }, [qPages])
 
   const lockActive = (value: string) => {
     if (activeQuestion) {
@@ -551,6 +627,19 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 
   const togglePick = (choice: string) =>
     setPicked(current => (current.includes(choice) ? current.filter(v => v !== choice) : [...current, choice]))
+
+  // Alt+PgUp/PgDn page the active question in every mode (plain PgUp/PgDn keep scrolling the
+  // transcript behind the prompt); `v` steps through the pages like the approval prompt while
+  // choosing, wrapping back to the top.
+  useInput((ch, key) => {
+    const step = questionPageStep(key)
+
+    if (step) {
+      setQPage(p => Math.max(0, Math.min(qPages - 1, Math.min(p, qPages - 1) + step)))
+    } else if (ch === 'v' && !key.ctrl && !key.meta && !typing && activeChoices.length) {
+      setQPage(p => (Math.min(p, qPages - 1) + 1) % qPages)
+    }
+  })
 
   useInput((ch, key) => {
     if (key.escape) {
@@ -582,8 +671,8 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     }
 
     if (activeChoices.length === 0) {
-      // Open-ended question: any keypress starts typing (TextInput below).
-      setTyping(true)
+      // Open-ended question: any keypress but the pager's starts typing (TextInput below).
+      setTyping(!questionPageStep(key))
 
       return
     }
@@ -625,14 +714,6 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     }
   })
 
-  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
-
-  const hint = typing
-    ? T.prompt.clarify.typingHint(enterAction)
-    : multi
-      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
-      : T.prompt.clarify.hint(enterAction)
-
   return (
     <Box flexDirection="column">
       <Text bold>
@@ -652,11 +733,24 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 
         return (
           <Box flexDirection="column" key={q.qid}>
-            <Text>
-              <Text bold={isActive} color={isActive ? t.color.text : t.color.muted}>
-                {marker} {q.question}
+            {isActive ? (
+              <>
+                {questionLines.slice(qStart, qEnd).map((line, li) => (
+                  <Text bold color={t.color.text} key={li} wrap="truncate-end">
+                    {li === 0 ? `${marker} ` : '  '}
+                    {line || ' '}
+                  </Text>
+                ))}
+
+                {qPages > 1 ? (
+                  <Text color={t.color.warn}>{T.prompt.clarify.page(qStart + 1, qEnd, questionLines.length, letterKey)}</Text>
+                ) : null}
+              </>
+            ) : (
+              <Text color={t.color.muted} wrap="truncate-end">
+                {marker} {q.question.split('\n')[0]}
               </Text>
-            </Text>
+            )}
 
             {answer !== undefined ? (
               // The locked answer on its own line, in the ok color, so the
@@ -698,9 +792,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
         )
       })}
 
-      <Text color={t.color.muted}>
-        {answeredCount}/{questions.length} answered · {hint}
-      </Text>
+      <Text color={t.color.muted}>{footer}</Text>
     </Box>
   )
 }

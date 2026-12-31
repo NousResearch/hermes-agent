@@ -3,11 +3,13 @@ import { type ReactElement, type ReactNode, useEffect, useRef, useState } from '
 import { useNavigate } from 'react-router'
 
 import { NEW_CHAT_ROUTE } from '@/app/routes'
+import { prepareNewSessionFor } from '@/app/session/new-session-route'
 import {
   localModelsCatalogOptions,
   localModelsHardwareOptions,
   localModelsKey,
   type LocalModelsOwner,
+  showLocalModelsOwner,
   useLocalModelsOwner,
   useLocalModelsStatus,
   useLocalRuntimeJobs
@@ -23,7 +25,7 @@ import { LocalModelsOwnerProvider, useScopedLocalModelsOwner } from './local-mod
 import { LocalModelsQuickstart } from './local-models-quickstart'
 import { LocalModelsRuntimeSection } from './local-models-runtime-section'
 import { SettingsContent, SettingsSkeleton } from './primitives'
-import { ActiveProfileNote } from './profile-scope'
+import { SettingsTargetNote, useSettingsOwner } from './profile-scope'
 import { SettingsOverview } from './settings-card'
 
 interface LocalModelsSettingsProps {
@@ -32,7 +34,8 @@ interface LocalModelsSettingsProps {
 }
 
 export function LocalModelsSettings({ header }: LocalModelsSettingsProps = {}): ReactElement {
-  const owner: LocalModelsOwner = useLocalModelsOwner()
+  const pinned = useSettingsOwner()
+  const owner: LocalModelsOwner = useLocalModelsOwner(pinned?.profile, pinned?.connectionId)
 
   return (
     <LocalModelsOwnerProvider key={JSON.stringify(localModelsKey(owner))} value={owner}>
@@ -44,7 +47,9 @@ export function LocalModelsSettings({ header }: LocalModelsSettingsProps = {}): 
 function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactElement {
   const redesign = usePortalShell()
   const owner: LocalModelsOwner = useScopedLocalModelsOwner()
+  const pinned = Boolean(useSettingsOwner())
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
+  useEffect(() => showLocalModelsOwner(owner), [owner])
   const { data: status } = useLocalModelsStatus(owner, true, true)
   const { data: hardware } = useQuery(localModelsHardwareOptions(owner))
   const { data: catalog } = useQuery(localModelsCatalogOptions(owner))
@@ -82,10 +87,19 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
         seen.add(j.job_id)
       } else if (j.status === 'done' && seen.has(j.job_id)) {
         seen.delete(j.job_id)
+
+        // A page pinned to one agent set the model up for THAT agent, not for the one the window is on.
+        if (pinned) {
+          prepareNewSessionFor({
+            profile: owner.profile,
+            route: owner.connectionId ? { connectionId: owner.connectionId, profile: owner.profile } : null
+          })
+        }
+
         navigate(NEW_CHAT_ROUTE)
       }
     }
-  }, [jobs, navigate])
+  }, [jobs, navigate, owner, pinned])
 
   if (!status || !catalog) {
     return <SettingsSkeleton sections={[{ rows: 2 }, { rows: 4 }]} />
@@ -96,6 +110,8 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   // Keep an active Quickstart visible across remounts. After a bundle upgrade
   // a staged model may need only Install runtime, never a new recommendation.
   const qJob = runningQuickstart ?? null
+
+  const note = <SettingsTargetNote className={redesign ? undefined : 'mb-5'} connectionId={owner.connectionId} profile={owner.profile} />
 
   const needsSetup = status.models.length === 0
   // The setup hero is reserved for an automatic recommendation. A
@@ -120,6 +136,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
         heroModel={heroModel}
         job={qJob}
         lastError={lastError}
+        note={note}
         onConfigure={() => setConfigure(true)}
       />
     )
@@ -137,7 +154,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   return (
     <SettingsContent>
       {header}
-      <ActiveProfileNote className={redesign ? undefined : 'mb-5'} />
+      {note}
       {redesign ? <SettingsOverview>{sections}</SettingsOverview> : sections}
     </SettingsContent>
   )

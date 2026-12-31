@@ -530,6 +530,13 @@ export function desktopMetricsEnabled(): boolean {
   return ownsRequestScope(boundOwner) && $desktopMetricsGate.get() === 'on'
 }
 
+/** On, and bound to this very agent (a page can edit one the window is not on). `''` is 'local'. */
+export function desktopMetricsEnabledFor(owner: { connectionId?: null | string; profile: string }): boolean {
+  const agent = `${owner.connectionId || 'local'}|${owner.profile.trim() || 'default'}`
+
+  return desktopMetricsEnabled() && boundOwner?.replace(/^\|/, 'local|') === agent
+}
+
 /** FNV-1a: the local key never carries a profile name. */
 function scopeKey(value: string): string {
   let hash = 0x811c9dc5

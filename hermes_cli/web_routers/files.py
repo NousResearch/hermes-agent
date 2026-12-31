@@ -49,7 +49,7 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace,
+    _resolve_managed_path, _session_workspace, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -1500,7 +1500,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     with _io_errors("File is not writable", "Could not write file"):
         # A Desktop that does not send "exact" dropped the file's CRs: end lines as text mode does on this host.
         data = (text if payload.exact else text.replace("\n", os.linesep)).encode("utf-8")
-        atomic_write_bytes(target, data, preserve_owner=True)
+        save_in_place(target, data)
     return {"ok": True, "path": str(target), "byteSize": len(data)}
 
 

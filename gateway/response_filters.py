@@ -268,6 +268,18 @@ def _is_damaged_silent_marker(text: str) -> bool:
     return truncated or _within_one_edit(letters, _SILENT_LETTERS)
 
 
+def is_silent_task_result(result: Any, response: Any) -> bool:
+    """A finished background turn's answer that is only a marker or opens with the bracketed tag
+    (``[SILENT] nothing new``). The tag must open the text as written: quoted, in a code span, or later in
+    a sentence it is content. An unfinished, failed, partial or interrupted turn is never silent."""
+    if not isinstance(response, str) or not isinstance(result, dict) or result.get("completed") is not True:
+        return False
+    if any(result.get(key) for key in ("failed", "partial", "interrupted", "error")):
+        return False
+    text = _canonical_silence_candidate(response)
+    return text in LIVE_GATEWAY_SILENT_MARKERS or text.startswith(_BRACKETED_SILENCE_MARKERS)
+
+
 def is_autonomous_silence_response(response: Any) -> bool:
     """Loose silence matcher for autonomous lanes (cron, webhook).
 
@@ -340,7 +352,7 @@ def _producer_card(event: Any) -> dict:
     text = metadata.get("display_text")
     if (getattr(event, "internal", False) and metadata.get("display_kind") in PRODUCER_NOTICE_DISPLAY_KINDS
             and isinstance(text, str) and text.strip()):
-        return {"display_text": text}
+        return {"display_text": text, **({"work_succeeded": True} if metadata.get("completion_succeeded") is True else {})}
     return {}
 
 

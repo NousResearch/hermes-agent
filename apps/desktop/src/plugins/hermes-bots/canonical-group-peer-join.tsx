@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { type CanonicalDriverStatus, canonicalMemberName } from './canonical-group-activity'
 import { type GroupMethods, offersGroupMethod } from './canonical-group-capabilities'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
+import { useShownMembers } from './canonical-group-names'
 import { $peerJoinErrors, canRejoinPeer, peerAttentionText, PeerJoinError, peerJoinKey, peerJoinText, type PeerMemberState, peerMemberStates, peerRenewalSettled, rejoinPeer, renewPeers, startAgainWithout } from './canonical-group-peers'
 import { endCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
 import type { CanonicalGroupBinding, CanonicalRoom, CanonicalRoomMember, GroupCreationIntent } from './canonical-groups'
@@ -30,6 +31,8 @@ export function peerRenewalBeforeSend(binding: CanonicalGroupBinding, state: Ren
 
   return peerRenewalSettled(binding)
 }
+
+const NO_MEMBERS: CanonicalRoomMember[] = []
 
 const STATUS_WORDS = { missing: 'peerNotJoined', needs_reauthorization: 'peerRejoin', unavailable: 'peerAway' } as const
 
@@ -80,16 +83,22 @@ interface JoinRowsProps {
 export function CanonicalPeerJoinRows({ state, ...props }: JoinRowsProps & {
   state: { room: CanonicalRoom; driver_status?: CanonicalDriverStatus } | null
 }) {
+  const members = useShownMembers(props.binding.connectionId, state?.room.members ?? NO_MEMBERS)
+
   if (!state?.driver_status) {return null}
-  const waiting = peerMemberStates(state.room.members, state.driver_status.peer_routes).filter(({ status }) => WAITING.has(status))
+  const waiting = peerMemberStates(members, state.driver_status.peer_routes).filter(({ status }) => WAITING.has(status))
 
   return <>
     {waiting.length > 0 && <PeerWaitingRows binding={props.binding} driver={state.driver_status} waiting={waiting} />}
-    {offersGroupMethod(props.methods, 'groups.peer.register') && <PeerJoinRows {...props} room={state.room} routes={state.driver_status.peer_routes} />}
+    {offersGroupMethod(props.methods, 'groups.peer.register') && <PeerJoinRows {...props} room={state.room} routes={state.driver_status.peer_routes} shown={members} />}
   </>
 }
 
-function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }: JoinRowsProps & { room: CanonicalRoom; routes: unknown }) {
+/** `room` is what requests carry; `shown` is the same seats under their agents' names. */
+function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced, shown }: JoinRowsProps & {
+  room: CanonicalRoom; routes: unknown; shown: CanonicalRoomMember[]
+}) {
+  const nameOf = (member: CanonicalRoomMember) => canonicalMemberName(shown.find(seat => seat.member_id === member.member_id) ?? member)
   const labels = useCanonicalGroupLabels()
   const errors = useValue($peerJoinErrors)
   const [busy, setBusy] = useState(false)
@@ -131,8 +140,8 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
     const key = registerCanonicalGroup({ connectionId: binding.connectionId, profile: binding.profile }, next.room)
 
     if (next.ended) {endCanonicalGroup(binding)} else {
-      host.notify({ kind: 'error', message: next.unjoined.length
-        ? labels.peerStartWithoutKept.replace('{reason}', next.unjoined.map(({ member, error }) => peerJoinText(error, canonicalMemberName(member), labels)).join(' ') +
+      host.notify({ kind: 'error', durationMs: 0, message: next.unjoined.length
+        ? labels.peerStartWithoutKept.replace('{reason}', next.unjoined.map(({ member, error }) => peerJoinText(error, nameOf(member), labels)).join(' ') +
           (next.unjoined.some(({ error }) => error instanceof PeerJoinError && error.reason === 'registration_unconfirmed') ? '' : ' ' + labels.peerStartWithoutRetry))
         : next.disbandError instanceof Error ? next.disbandError.message
         : labels.peerStartWithoutKept.replace('{reason}', labels.disbandUnconfirmed) })
@@ -147,7 +156,7 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
 
   return <div className="px-4 py-2"><div className="mx-auto grid w-full max-w-3xl gap-2" data-peer-join="">
     {away.map(({ member, status, reason }) => {
-      const name = canonicalMemberName(member)
+      const name = nameOf(member)
       const error = errors[peerJoinKey(binding, member.member_id)]
       const words = status === 'needs_attention' ? peerAttentionText(reason, labels) : labels[STATUS_WORDS[status as keyof typeof STATUS_WORDS] ?? 'peerAway']
       // The gateway that runs the group chat reaches a saved machine itself; an address needs this Desktop there.
@@ -165,6 +174,6 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
     })}
     {removing && <ConfirmDialog cancelLabel={labels.cancel} confirmLabel={labels.startGatewayGroup} description={labels.peerStartWithoutConfirm}
       destructive onClose={() => setRemoving(null)}
-      onConfirm={remove} open title={labels.peerStartWithout.replace('{name}', canonicalMemberName(removing))} />}
+      onConfirm={remove} open title={labels.peerStartWithout.replace('{name}', nameOf(removing))} />}
   </div></div>
 }

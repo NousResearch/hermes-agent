@@ -674,7 +674,9 @@ def _file_to_data_url(path: Path, raw: Optional[bytes] = None) -> Optional[str]:
     if _read_blocked(path):
         return None
     try:
-        raw = path.read_bytes() if raw is None else raw
+        from pm.filesystem import long_root  # a retained upload's path can pass Windows MAX_PATH
+
+        raw = long_root(path).read_bytes() if raw is None else raw
     except Exception as exc:
         logger.warning("image_routing: failed to read %s — %s", path, exc)
         return None
@@ -707,9 +709,11 @@ def build_native_content_parts(
     """
     skipped: list[str] = []
     attached: list[tuple[str, str]] = []  # (url, hint)
+    from pm.filesystem import long_root  # a retained upload's path can pass Windows MAX_PATH
+
     for raw_path in image_paths:
         p = Path(raw_path)
-        data_url = _file_to_data_url(p) if p.exists() and p.is_file() else None
+        data_url = _file_to_data_url(p) if long_root(p).is_file() else None
         if data_url:
             attached.append((data_url, f"[Image attached at: {raw_path}]"))
         else:

@@ -213,7 +213,7 @@ _SEED = """
     ("v1.1.2", "agent.compaction.prepared_compaction"),
     ("5b2b57121", PREPARED),
 ])
-@pytest.mark.parametrize("action", ["compress", "handover", "delete", "reset"])
+@pytest.mark.parametrize("action", ["compress", "handover", "delete", "reset", "close", "evict"])
 def test_gateway_loaded_after_update_with_cached_prepared(tmp_path, revision, old, action):
     # A source-only runner can stage the same git-show files before copying the checkout.
     path = REPO / f".prepared-{revision}.py"
@@ -250,6 +250,22 @@ def test_gateway_loaded_after_update_with_cached_prepared(tmp_path, revision, ol
             current.hand_over(source, target)
             assert detached.prepared_compaction is state
             current.hand_over(None, source)
+        elif {action!r} in ("close", "evict"):
+            # Its finished summary is still saved for the chat's next agent, and its running pass cancelled.
+            from unittest.mock import MagicMock, patch
+            from run_agent import AIAgent
+            source = MagicMock(context_compressor=live, session_id="S1")
+            release = current.release_for_agent if {action!r} == "close" else AIAgent.release_clients
+            window = ("S1", 1, 2, (("user", None, "x"), ("assistant", None, "y")))
+            state._entry = prior.PreparedSummary(*window, summary="s", body="b")
+            with patch.object(live, "_durable_write", return_value=True) as write:
+                release(source)
+                (_, _, saved), _ = write.call_args
+                assert saved[current.SAVED_SUMMARY_KEY]["summary"] == "s"
+            running = state._pending = prior._PendingPass(prior._Window(*window))
+            release(source)
+            assert running.cancelled.is_set() and state._pending is None
+            current.stop_checkpoint_for_agent(source)
         elif {action!r} == "reset":
             from unittest.mock import patch
             with patch.object(live, "_durable_write") as write:

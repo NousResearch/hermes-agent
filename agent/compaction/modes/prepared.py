@@ -338,7 +338,8 @@ def defer_for_running_prepared(
     prepared = _prepared_state(compressor)
     if not isinstance(prepared, PreparedCompaction) or _for_a_fork(prepared):
         return False
-    prepared.acquire_left(compressor)
+    if _survives_replacement(prepared):
+        prepared.acquire_left(compressor)
     if not prepared.has_running_pass():
         return False
     session_id = compressor._session_id or agent.session_id
@@ -1318,7 +1319,7 @@ def note_main_request(agent: Any, api_kwargs: dict[str, Any], rows: int) -> None
 def stop_checkpoint_for_agent(agent: Any) -> None:
     """The user pressed Stop on *agent*'s turn."""
     compressor, state = _agent_prepared(agent)
-    if state is not None:
+    if state is not None and _survives_replacement(state):  # older states never ask a server for a checkpoint
         state.acquire_left(compressor)
         state.stop_checkpoint_pass()
 
@@ -1327,6 +1328,9 @@ def release_clients_for_agent(agent: Any) -> None:
     """Soft release: the registry already owns the pass, even if eviction preceded its start."""
     compressor, state = _agent_prepared(agent)
     if state is None:
+        return
+    if not _survives_replacement(state):
+        state.save(compressor, "agent released", "agent_released")
         return
     with _handoffs:
         if state._pending is not None and _key(compressor._persistence, compressor._session_id) is not None:
@@ -1338,9 +1342,12 @@ def release_clients_for_agent(agent: Any) -> None:
 
 
 def release_for_agent(agent: Any, *, end_session: bool = False) -> None:
-    """Close the stream and release the in-memory copy. Finished work is already durable."""
-    _, prepared = _agent_prepared(agent)
-    if prepared is not None:
+    """Close the stream and release the in-memory copy. Finished work is already durable, except where the
+    state is from before the update: that one saves its own."""
+    compressor, prepared = _agent_prepared(agent)
+    if prepared is not None and not _survives_replacement(prepared):
+        prepared.save(compressor, "agent released", "agent_released")
+    elif prepared is not None:
         with _handoffs:
             prepared._ended |= end_session  # a mid-turn eviction can precede the turn-end pass
             prepared.discard("agent released", "agent_released")

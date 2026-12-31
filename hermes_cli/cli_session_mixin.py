@@ -975,8 +975,8 @@ class CLISessionMixin:
         # swallow exceptions but would lose every field after the failure.
         return is_session_yolo_enabled(getattr(self, "session_id", None) or "default")
 
-    def _toggle_yolo(self):
-        """Toggle per-session YOLO mode (skip dangerous-command approvals).
+    def _toggle_yolo(self, enabled=None):
+        """Toggle (or set, with *enabled*) per-session YOLO mode (skip dangerous-command approvals).
 
         Mirrors the gateway/TUI ``/yolo`` handlers. Deliberately does NOT touch
         ``HERMES_YOLO_MODE``: that env var is frozen into ``approval.gate._YOLO_MODE_FROZEN``
@@ -1000,7 +1000,7 @@ class CLISessionMixin:
         db = getattr(self, "_session_db", None)  # getattr: tests call this unbound against a stand-in
         # The row is created lazily on the first turn; until then with_session_yolo records the toggle.
         persist = (lambda on: db.set_session_yolo(session_key, on)) if db and session_key != "default" else None
-        if toggle_session_yolo(session_key, persist=persist):
+        if toggle_session_yolo(session_key, enabled, persist=persist):
             state = f"{_Colors.BOLD}{_Colors.GREEN}{t('cli.shared.label_on_upper')}{_Colors.RESET}"
             _cprint(f"  {t('cli.session.yolo_on', state=state)}")
         else:
@@ -1114,7 +1114,7 @@ class CLISessionMixin:
                 from hermes_cli._subprocess_compat import windows_hide_flags
 
                 if os.name == "nt":
-                    argv = ["cmd", "/c", "cls"]  # `cls` is a cmd builtin, not an exe
+                    argv = ["cmd", "/c", "cls"]  # windows-footgun: ok — a cmd builtin; the OS searches System32 before PATH
                 else:
                     clear_bin = shutil.which("clear")
                     argv = [clear_bin] if clear_bin else []

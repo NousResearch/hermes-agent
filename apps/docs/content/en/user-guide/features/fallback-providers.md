@@ -255,7 +255,9 @@ fallback_providers / fallback_model → skip the task (warn)
 When several auxiliary fallback models share a custom endpoint, the cooldown depends on the failure:
 
 - **One model:** A temporary rate limit, server error, overload, or invalid response (such as HTTP 200 without a completion) puts the failed fallback model on cooldown for 60 seconds. Other models at the same URL remain eligible. Auto routing also skips the affected model during that time.
-- **Whole endpoint:** A billing failure or exhausted account quota affects every model at that URL, including routes registered under another alias. A fallback request that times out also puts the endpoint on cooldown. A different custom endpoint remains eligible.
+- **All models on the account:** A billing failure, exhausted account quota, or fallback timeout affects all models using that account at that URL, including routes registered under another alias. A different custom endpoint remains eligible.
+
+In either case, a fallback entry with a known different account at the same URL remains eligible. If Hermes cannot distinguish the accounts, it applies the cooldown to both.
 
 Built-in providers retain their shared-account health checks.
 
@@ -365,7 +367,7 @@ When you set an explicit auxiliary provider (e.g. `auxiliary.vision.provider: gl
 
 Transient HTTP 429 rate limits (`Retry-After: ...`) are treated as request constraints, not capacity problems — they respect your explicit provider choice and do **not** trigger the fallback ladder. Only daily/monthly quota exhaustion, payment errors, and connection failures bypass the explicit-provider gate.
 
-**Auth errors (HTTP 401) on an explicit provider** walk only step 2: if you wrote `auxiliary.<task>.fallback_chain`, its entries are tried in order (and a chain entry that dies mid-request hands off to the next one); the main agent model and the auto-detection chain are never consulted, because you did not opt that task into them. Without a chain the task fails on the auth error as before. Auth is credential-wide, so chain entries on the same provider label are skipped — point the spare at a different provider (a separate `providers:` entry counts).
+**Auth errors (HTTP 401) on an explicit provider** walk only step 2: if you wrote `auxiliary.<task>.fallback_chain`, its entries are tried in order (and a chain entry that dies mid-request hands off to the next one); the main agent model and the auto-detection chain are never consulted, because you did not opt that task into them. Without a chain the task fails on the auth error as before. Auth is credential-wide, so chain entries on the same provider label are skipped unless the entry names a different account with its own `api_key` or `key_env`. A different provider (a separate `providers:` entry counts) works too.
 
 For users on `provider: auto` (no explicit aux provider), the existing auto-detection chain runs in place of steps 2–3. Its first step is already the main agent model, so `auto` users get the same outcome with zero config.
 

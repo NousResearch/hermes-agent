@@ -953,12 +953,16 @@ def test_a_walk_where_every_entry_fails_tries_each_lane_once(is_async):
     assert [request for request in sent if request[0] != "sk-primary"] == _REFRESHED_WALK
 
 
-@pytest.mark.parametrize("model", ["busy", "ready"])
-def test_custom_router_discovery_skips_only_the_cooled_model(model):
+@pytest.mark.parametrize("model,key,skip", [
+    ("busy", "sk-router", True),
+    ("ready", "sk-router", False),
+    ("busy", "sk-second", False),
+])
+def test_custom_router_discovery_skips_only_the_cooled_model(model, key, skip):
     from agent import auxiliary_client as aux
 
     url = "https://router.example/v1"
-    router, spare = MagicMock(), MagicMock()
+    router, spare = MagicMock(api_key=key), MagicMock()
     with patch.multiple(
         aux, _current_custom_base_url=lambda: url,
         _get_provider_chain=lambda: [
@@ -967,9 +971,12 @@ def test_custom_router_discovery_skips_only_the_cooled_model(model):
         ],
         _aux_unhealthy_until={}, _aux_unhealthy_reason={}, _aux_unhealthy_logged_at={},
     ):
-        aux._mark_provider_unhealthy("custom:router", base_url=url, model="busy", reason="rate limit", ttl=60)
-        expected = (spare, "other", "api-key") if model == "busy" else (router, model, "local/custom")
+        aux._mark_provider_unhealthy("custom:router", base_url=url, model="busy", reason="rate limit", ttl=60,
+                                     credential=aux.credential_fingerprint("sk-router"))
+        expected = (spare, "other", "api-key") if skip else (router, model, "local/custom")
         assert aux._try_discovery_chain() == expected
+        with patch.object(aux, "_discovery_chain_allowed", return_value=True):
+            assert aux._try_payment_fallback("zai") == expected
 
 
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
@@ -1031,4 +1038,5 @@ def test_custom_router_fallback_models_share_only_account_quarantine(
         assert sent[0] == "primary"
         assert sent == ["primary"] * sent.count("primary") + expected_fallbacks
         assert aux._is_provider_unhealthy(provider, url, "busy")
+        assert not aux._is_provider_unhealthy(provider, url, "busy", aux.credential_fingerprint("sk-second"))
         assert aux._is_provider_unhealthy(provider, url, "ready") == ("ready" not in expected_fallbacks)

@@ -484,7 +484,7 @@ def _reap_disconnected_agent_processes(
     from gateway.run import _reap_gateway_turn_processes
     threading.Thread(
         target=copy_context().run, args=(_reap_gateway_turn_processes, process_task_id, process_baseline),
-        kwargs={"source": source, "is_still_current": is_still_current},
+        kwargs={"source": source, "is_still_current": is_still_current, "home": getattr(agent, "_process_owner_home", "")},
         name=f"api-turn-reaper-{process_task_id[:12]}", daemon=True).start()
 
 
@@ -498,11 +498,12 @@ _TURN_PROCESS_EPOCH_COUNTER = itertools.count(1)
 def _publish_turn_process_ownership(agent: Any, task_id: str) -> None:
     """Snapshot the process baseline and claim the task_id's epoch — the single place every
     API-server agent lifecycle records turn ownership (marker names cannot drift)."""
+    from terminal_backends.process_owner import conversation_home
     from terminal_backends.process_registry import process_registry
     with _TURN_PROCESS_EPOCH_LOCK:
         epoch = next(_TURN_PROCESS_EPOCH_COUNTER)
         _TURN_PROCESS_EPOCHS[task_id] = epoch
-    agent._gateway_turn_process_task_id = task_id
+    agent._process_owner_home, agent._gateway_turn_process_task_id = conversation_home(), task_id
     agent._gateway_turn_process_baseline = process_registry.snapshot_running_ids(task_id)
     agent._gateway_turn_process_epoch = epoch
 
@@ -518,8 +519,7 @@ def _clear_turn_process_ownership(agent: Any) -> None:
             # newer concurrent run owns the entry otherwise.
             if _TURN_PROCESS_EPOCHS.get(task_id) == epoch:
                 del _TURN_PROCESS_EPOCHS[task_id]
-    agent._gateway_turn_process_task_id = ""
-    agent._gateway_turn_process_baseline = frozenset()
+    agent._gateway_turn_process_task_id, agent._gateway_turn_process_baseline = "", frozenset()
     agent._gateway_turn_process_epoch = None
 
 
@@ -1753,12 +1753,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return self._model_routes.get(model_alias) if isinstance(model_alias, str) else None
 
     def _stored_session_model(self, session: Any) -> Optional[str]:
-        """The model persisted on a session row, minus the virtual alias (replaying
-        "hermes-agent" upstream as a provider model id 400s)."""
-        stored = session.get("model") if isinstance(session, dict) else None
-        if not stored or stored == self._model_name:
-            return None
-        return stored
+        """The model persisted on a session row (``api_server_request_options.stored_session_model``)."""
+        from gateway.platforms.api_server_request_options import stored_session_model
+        return stored_session_model(self, session)
 
     @staticmethod
     def _clean_runtime_id(value: Any, *, max_len: int = 200) -> str:
@@ -2162,7 +2159,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "max_iterations": max_iterations, "quiet_mode": True, "verbose_logging": False,
             "ephemeral_system_prompt": ephemeral_system_prompt or None,
             "enabled_toolsets": enabled_toolsets, "session_id": session_id,
-            "platform": "api_server",
+            "platform": "api_server", "openrouter_min_coding_score": (user_config.get("openrouter") or {}).get("min_coding_score"),
             "stream_delta_callback": stream_delta_callback,
             "tool_progress_callback": tool_progress_callback,
             "tool_start_callback": tool_start_callback,

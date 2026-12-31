@@ -60,6 +60,7 @@ import {
 } from '@/lib/media'
 import { isWebKitEngine } from '@/lib/platform'
 import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { proseLanguage } from '@/lib/prose-language'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -532,7 +533,14 @@ function MarkdownImageContent({
   const framed = Boolean(image.frameStyle)
 
   return (
-    <span className="relative my-2 block max-w-full" data-slot="aui_markdown-image" style={image.frameStyle}>
+    // A wide picture leaves the bottom of its frame empty. The frame takes no
+    // clicks, so that part opens nothing (#170030); the picture and the buttons
+    // on it take theirs back.
+    <span
+      className={cn('relative my-2 block max-w-full', framed && 'pointer-events-none')}
+      data-slot="aui_markdown-image"
+      style={image.frameStyle}
+    >
       {image.src ? (
         <ZoomableImage
           {...props}
@@ -540,7 +548,7 @@ function MarkdownImageContent({
           buttonClassName={framed ? 'flex h-full items-start' : undefined}
           className={cn(
             'm-0 block h-auto w-auto max-w-full rounded-lg object-scale-down shadow-[0_0.0625rem_0.125rem_color-mix(in_srgb,#000_4%,transparent),0_0.625rem_1.5rem_color-mix(in_srgb,#000_5%,transparent)]',
-            framed ? 'max-h-full' : 'max-h-(--image-preview-height)',
+            framed ? 'max-h-full pointer-events-auto' : 'max-h-(--image-preview-height)',
             className
           )}
           containerClassName={
@@ -658,6 +666,30 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
 // once and every code subtree remounts. Only the consumers below re-render.
 const MarkdownStreamingContext = createContext(false)
 
+const BLOCK_TAG_RE = /^(?:blockquote|h[1-6]|ol|p|pre|table|ul)$/
+
+/** A list item's own line in its language. The blocks nested in the item stay outside, so they
+ *  neither vote on it nor inherit it. */
+function itemProse(children: ReactNode): ReactNode {
+  const parts = Array.isArray(children) ? (children as ReactNode[]) : [children]
+
+  const nested = parts.findIndex(
+    part => isValidElement<{ node?: { tagName?: string } }>(part) && BLOCK_TAG_RE.test(part.props.node?.tagName ?? '')
+  )
+
+  const own = nested < 0 ? parts : parts.slice(0, nested)
+  const lang = proseLanguage(own)
+
+  return lang
+    ? [
+        <span key="own" lang={lang}>
+          {own}
+        </span>,
+        ...parts.slice(own.length)
+      ]
+    : children
+}
+
 // Text direction is resolved from each component's own subtree instead of
 // relying on the browser's `dir="auto"`. Auto voters (paragraphs, headings,
 // list/quote boxes, table cells) walk their children for the first strong
@@ -714,7 +746,7 @@ function MarkdownParagraph({
           }
 
           return (
-            <p className={paragraphClass} key={index} {...props}>
+            <p className={paragraphClass} key={index} lang={proseLanguage(segment.text)} {...props}>
               {segment.text.trim()}
             </p>
           )
@@ -732,7 +764,7 @@ function MarkdownParagraph({
   }
 
   return (
-    <p className={paragraphClass} {...props}>
+    <p className={paragraphClass} lang={proseLanguage(children)} {...props}>
       {children}
     </p>
   )
@@ -837,7 +869,12 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return (
-            <h1 className={cn('my-1 font-semibold', HEADING_SIZES.h1, className)} dir={dir} {...props}>
+            <h1
+              className={cn('my-1 font-semibold', HEADING_SIZES.h1, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
               {children}
             </h1>
           )
@@ -846,7 +883,12 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return (
-            <h2 className={cn('my-1 font-semibold', HEADING_SIZES.h2, className)} dir={dir} {...props}>
+            <h2
+              className={cn('my-1 font-semibold', HEADING_SIZES.h2, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
               {children}
             </h2>
           )
@@ -855,7 +897,12 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return (
-            <h3 className={cn('my-1 font-semibold', HEADING_SIZES.h3, className)} dir={dir} {...props}>
+            <h3
+              className={cn('my-1 font-semibold', HEADING_SIZES.h3, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
               {children}
             </h3>
           )
@@ -864,7 +911,12 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return (
-            <h4 className={cn('my-1 font-semibold', HEADING_SIZES.h4, className)} dir={dir} {...props}>
+            <h4
+              className={cn('my-1 font-semibold', HEADING_SIZES.h4, className)}
+              dir={dir}
+              lang={proseLanguage(children)}
+              {...props}
+            >
               {children}
             </h4>
           )
@@ -875,7 +927,7 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return (
-            <h5 className={className} dir={dir} {...props}>
+            <h5 className={className} dir={dir} lang={proseLanguage(children)} {...props}>
               {children}
             </h5>
           )
@@ -884,7 +936,7 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return (
-            <h6 className={className} dir={dir} {...props}>
+            <h6 className={className} dir={dir} lang={proseLanguage(children)} {...props}>
               {children}
             </h6>
           )
@@ -898,7 +950,7 @@ function MarkdownTextSurface({
           const dir = resolveAutoDir(boxDir, children)
 
           return previewOnly ? (
-            <p dir={dir} {...props}>
+            <p dir={dir} lang={proseLanguage(children)} {...props}>
               {decorateText ? decorateText(children) : children}
             </p>
           ) : (
@@ -963,8 +1015,12 @@ function MarkdownTextSurface({
         // plaintext rule in styles.css.
         li: function ListItem({ children, className, ...props }: ComponentProps<'li'>) {
           return (
-            <li className={cn('leading-(--dt-line-height)', className)} dir={boxDir === 'auto' ? undefined : boxDir} {...props}>
-              {decorateText ? decorateText(children) : children}
+            <li
+              className={cn('leading-(--dt-line-height)', className)}
+              dir={boxDir === 'auto' ? undefined : boxDir}
+              {...props}
+            >
+              {itemProse(decorateText ? decorateText(children) : children)}
             </li>
           )
         },
@@ -976,7 +1032,12 @@ function MarkdownTextSurface({
           <thead className={cn('m-0 bg-muted/35 text-muted-foreground', className)} {...props} />
         ),
         th: ({ children, className, ...props }: ComponentProps<'th'>) => (
-          <ResizableMarkdownTh className={className} dir={resolveAutoDir(boxDir, children)} {...props}>
+          <ResizableMarkdownTh
+            className={className}
+            dir={resolveAutoDir(boxDir, children)}
+            lang={proseLanguage(children)}
+            {...props}
+          >
             {children}
           </ResizableMarkdownTh>
         ),
@@ -990,6 +1051,7 @@ function MarkdownTextSurface({
               className
             )}
             dir={resolveAutoDir(boxDir, children)}
+            lang={proseLanguage(children)}
             {...props}
           >
             {decorateText ? decorateText(children) : children}

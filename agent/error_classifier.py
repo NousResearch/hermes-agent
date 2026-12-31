@@ -1,8 +1,7 @@
 """API error classification for smart failover and recovery.
 
-A priority-ordered pipeline maps an API exception to a ``ClassifiedError``
-whose recovery hints (retry, rotate credential, fallback, compress, abort) the
-retry loop in run_agent.py consults instead of re-matching strings itself.
+A priority-ordered pipeline maps an API exception to a ``ClassifiedError`` whose recovery hints (retry,
+rotate credential, fallback, compress, abort) the retry loop consults instead of re-matching strings itself.
 """
 
 from __future__ import annotations
@@ -18,6 +17,8 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.google_quota_errors import google_quota_wall
+from agent.image_count_limit import IMAGE_COUNT_LIMIT_RE
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
     _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
@@ -26,8 +27,7 @@ from agent.retry_utils import (
 
 logger = logging.getLogger(__name__)
 
-# Synthetic code for the OpenAI SDK rejecting a provider's SSE ``data:`` field
-# before any completion chunk arrives; distinct from generic JSON parse errors.
+# Synthetic code: the OpenAI SDK rejected a provider's SSE ``data:`` field before any completion chunk.
 PROVIDER_STREAM_NON_JSON_ERROR_CODE = "provider_stream_non_json_data"
 
 # Same rejection with an EMPTY payload: the frame carried no ``data`` at all (``data:`` /
@@ -57,6 +57,7 @@ class FailoverReason(enum.Enum):
     payload_too_large = "payload_too_large"  # request body over a byte cap (413) — shrink images, then compress
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
+    too_many_images = "too_many_images"   # Provider rejects more than N images in one prompt — strip oldest and retry
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
     provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
@@ -172,9 +173,8 @@ _BILLING_ERROR_CODES = frozenset({
     "insufficient_quota", "billing_not_active", "payment_required", "insufficient_credits",
     "no_usable_credits", "balance_depleted", "model_not_supported_on_free_tier",
     "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
-    # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family:
-    # a credit balance or an org/project spend or usage cap is exhausted —
-    # terminal for this credential until limits are raised.
+    # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family: a credit balance or an org/project
+    # spend or usage cap is exhausted, terminal for this credential until limits are raised.
     "credit_balance_exhausted", "organization_spend_limit_exceeded",
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
     # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
@@ -209,7 +209,7 @@ _OVERLOADED_PATTERNS = (
 # the signals that mark such a limit as transient (periodic quota, not billing).
 _USAGE_LIMIT_PATTERNS = ("usage limit", "quota", "limit exceeded", "key limit exceeded")
 _USAGE_LIMIT_TRANSIENT_SIGNALS = (
-    "try again", "retry", "resets at", "reset in", "resets in", "reset after", "available in",
+    "try again", "retry", "resets at", "reset at", "resets until", "rests until", "reset in", "resets in", "reset after", "available in",
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
 
@@ -457,9 +457,9 @@ _PROVIDER_POLICY_BLOCKED_PATTERNS = (
 _ACCOUNT_POLICY_BLOCK_PATTERNS = ("blocked for a previous policy violation",)
 
 # Per-prompt safety-filter blocks, deterministic for the unchanged request (fall back at once). Each phrase
-# is verbatim from one provider (#18028, #32421, #115218, Alibaba guardrail in/out, z-ai, opencode's provider-
-# error corpus) — never a bare word like "policy" that collides with billing/auth, nor the spaced "content
-# filter" of echoed config (z-ai's 403, 61 misrouted auth-fallback retries on 2026-09-12, is matched whole).
+# is verbatim from one provider (#18028, #32421, #115218, Alibaba guardrail in/out, z-ai, opencode's error corpus)
+# — never a bare word like "policy" that collides with billing/auth, nor the spaced "content filter" of echoed
+# config (z-ai's 403 is matched whole), nor xAI's 403 code "permission-denied", which account denials share.
 _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "flagged for possible cybersecurity risk", "trusted access for cyber",
     "violates our usage policies", "violates openai's usage policies", "your request was flagged by",
@@ -469,7 +469,7 @@ _CONTENT_POLICY_BLOCKED_PATTERNS = (
     "request blocked by content filter", "potentially violating our usage policy", "claude refused to respond",
     "blocked by content filtering policy", "rejected by the safety system", "blocked due to safety violations",
     "rejected as a result of our safety system", "request rejected in accordance with our terms of use",
-    "detected potentially unsafe or sensitive content",
+    "detected potentially unsafe or sensitive content", "i can't help with that request", "content violates usage guidelines",
 )
 # Structured refusal codes (error.code/type, OpenRouter metadata.error_type, its Anthropic skin's
 # error.error_type); sensitive_words_detected is NewAPI relays' word filter, sent as a generic 500.
@@ -617,7 +617,7 @@ _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
 _V_CONTEXT_OVERFLOW = _v(_R.context_overflow, should_compress=True)
 _V_PAYLOAD_TOO_LARGE = _v(_R.payload_too_large, should_compress=True)
 _V_OVERLOADED, _V_SERVER_ERROR, _V_TIMEOUT, _V_UNKNOWN = map(_v, (_R.overloaded, _R.server_error, _R.timeout, _R.unknown))
-_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT = _v(_R.image_too_large), _v(_R.image_corrupt)
+_V_IMAGE_TOO_LARGE, _V_IMAGE_CORRUPT, _V_TOO_MANY_IMAGES = _v(_R.image_too_large), _v(_R.image_corrupt), _v(_R.too_many_images, **_ABORT_FALLBACK)
 _V_MULTIMODAL, _V_INVALID_ENCRYPTED = _v(_R.multimodal_tool_content_unsupported), _v(_R.invalid_encrypted_content)
 _V_REASONING_MANDATORY = _v(_R.reasoning_mandatory, should_compress=False, should_fallback=False)
 _V_REASONING_CONFIGURATION = _v(_R.reasoning_configuration, retryable=False, should_fallback=False)
@@ -772,7 +772,7 @@ def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> 
 # bytes need strip not shrink; image-shrink is cheaper than context compression.
 _IMAGE_TOOL_RULES = (
     (_MULTIMODAL_TOOL_CONTENT_PATTERNS, _V_MULTIMODAL), (_IMAGE_CORRUPT_PATTERNS, _V_IMAGE_CORRUPT),
-    (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
+    ((IMAGE_COUNT_LIMIT_RE,), _V_TOO_MANY_IMAGES), (_IMAGE_TOO_LARGE_PATTERNS, _V_IMAGE_TOO_LARGE),
 )
 
 # Overflow signals arriving as 5xx (llama.cpp reports overflow as 500; busy /
@@ -1435,6 +1435,8 @@ def _status_429(c: _Ctx) -> Verdict:
     # A structured wall code is decisive (LiteLLM's ``terminal_quota_exhausted``); _by_error_code never sees a 429's.
     if c.code in _BILLING_ERROR_CODES or c.code in _DETAIL_WALL_CODES.values():
         return _ERROR_CODE_VERDICTS[c.code]
+    if wall := google_quota_wall(_error_payload(c.body), c.msg):
+        return _v(_R(wall[0]), retryable=False, **_ROTATE_FALLBACK, error_context=wall[1])
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same key (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
         return _V_OVERLOADED
@@ -1465,8 +1467,7 @@ def _status_429(c: _Ctx) -> Verdict:
 
 
 def _status_5xx(c: _Ctx) -> Verdict:
-    # Request-validation errors as 5xx (codex.nekos.me) fail fast instead of
-    # retry-flooding — unless the parameter was injected server-side.
+    # Request-validation errors as 5xx (codex.nekos.me) fail fast, unless the parameter was injected server-side.
     validation = any(p in c.msg for p in _REQUEST_VALIDATION_PATTERNS) or c.code in _5XX_VALIDATION_CODES
     if validation and not _is_server_injected_param_rejection(c.msg, c.provider_slug):
         return _V_FORMAT_ERROR
@@ -1981,8 +1982,7 @@ def _extract_message(error: Exception, body: dict) -> str:
 
 
 def _is_openrouter_upstream_error(body: Any, provider: str) -> bool:
-    """OpenRouter's "Provider returned error" wrapper: the key is healthy, the
-    upstream failed, so credential rotation is the wrong recovery."""
+    """OpenRouter's "Provider returned error" wrapper: the key is healthy, so rotating credentials is no recovery."""
     err = _error_obj(body)
     if str(err.get("message") or "").strip().lower() != "provider returned error":
         return False

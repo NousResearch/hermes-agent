@@ -127,7 +127,7 @@ it('shows the selected route when the last response used a fallback', async () =
 it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
   vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
   const onOpenChange = vi.fn()
-  renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupProfile: 'alias' })
+  renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupOwner: { connectionId: 'remote', profile: 'alias' } })
   fireEvent.click(await screen.findByText('Sign in again'))
   expect(onOpenChange).toHaveBeenCalledWith(false)
   expect(startManualProviderOAuth).toHaveBeenCalledWith('example', { connectionId: 'remote', profile: 'alias' })

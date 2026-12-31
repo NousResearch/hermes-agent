@@ -39,7 +39,7 @@ import {
   type InlineRefInput,
   insertInlineRefsIntoEditor
 } from '@/app/chat/composer/inline-refs'
-import { chipTypedPathOnSpace, pathifyRefs } from '@/app/chat/composer/path-refs'
+import { chipPastedRefs, chipTypedPathOnSpace } from '@/app/chat/composer/path-refs'
 import {
   beginComposerComposition,
   composerPlainText,
@@ -55,7 +55,7 @@ import { detectTrigger, openDirectiveScope, textBeforeCaret, type TriggerState }
 import { composerTextEntryProps, touchTapFocusHandlers } from '@/app/chat/composer/touch-text-entry'
 import { ComposerTriggerPopover } from '@/app/chat/composer/trigger-popover'
 import { isRedoShortcut, isUndoShortcut } from '@/app/chat/composer/undo-history'
-import { chipTypedUrlOnSpace, linkifyUrls } from '@/app/chat/composer/url-refs'
+import { chipTypedUrlOnSpace } from '@/app/chat/composer/url-refs'
 import { type DropFailure, dropWarning } from '@/app/chat/hooks/drop-warning'
 import {
   extractDroppedFiles,
@@ -77,6 +77,7 @@ import { USER_ACTION_ICON_BUTTON_CLASS, USER_ACTION_ICON_SIZE } from '@/componen
 import { Codicon } from '@/components/ui/codicon'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { useActiveOption } from '@/lib/active-option'
 import { attachmentDisplayText, attachmentId, pathLabel } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
@@ -543,13 +544,13 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
             refs.push(ref)
           }
         } catch (err) {
-          notifyError(err, t.desktop.dropFiles)
+          notifyError(err, t.desktop.dropFiles, { durationMs: 0 })
         }
       }
 
       // A warning, as in the main composer, so the same drop looks the same wherever it lands.
       if (failures.length) {
-        notify({ kind: 'warning', title: t.desktop.dropFiles, ...dropWarning(failures, t.desktop.dropFilesMore) })
+        notify({ kind: 'warning', durationMs: 0, title: t.desktop.dropFiles, ...dropWarning(failures, t.desktop.dropFilesMore) })
       }
 
       return refs
@@ -703,7 +704,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     // in front of the chip.
     insertComposerContentsAtCaret(
       event.currentTarget,
-      pathifyRefs(linkifyUrls(pastedText)),
+      chipPastedRefs(pastedText, event.currentTarget),
       openDirectiveScope(event.currentTarget)
     )
     syncDraftFromEditor(event.currentTarget)
@@ -894,6 +895,8 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   }
 
   const handleKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
+  const completionOpen = Boolean(trigger) && !isEmptySlashArgumentStage(trigger, triggerItems.length > 0)
+  const completionList = useActiveOption(completionOpen, triggerItems[triggerActive]?.id)
 
   return (
     <ComposerPrimitive.Root className="contents" data-slot="aui_edit-composer-root">
@@ -910,11 +913,12 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
           onDrop={handleDrop}
           ref={rootRef}
         >
-          {trigger && !isEmptySlashArgumentStage(trigger, triggerItems.length > 0) && (
+          {trigger && completionOpen && (
             <ComposerTriggerPopover
               activeIndex={triggerActive}
               items={triggerItems}
               kind={trigger.kind}
+              listId={completionList.listId}
               loading={triggerLoading}
               onHover={(index, moved) => {
                 setTriggerActive(index)
@@ -935,7 +939,9 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
             data-expanded={expanded ? 'true' : undefined}
           >
             <div
+              {...completionList.fieldProps}
               aria-label={copy.editMessage}
+              aria-multiline
               // The main composer's text entry: off on desktop, the platform's on touch.
               {...composerTextEntryProps(touchPointer)}
               {...tapFocus}

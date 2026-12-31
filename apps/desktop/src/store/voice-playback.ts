@@ -1,7 +1,8 @@
 import { atom } from 'nanostores'
 
 export type VoicePlaybackSource = 'read-aloud' | 'voice-conversation'
-export type VoicePlaybackStatus = 'idle' | 'preparing' | 'speaking'
+/** `blocked`: the browser refuses sound until the user taps; the reply waits for that tap. */
+export type VoicePlaybackStatus = 'blocked' | 'idle' | 'preparing' | 'speaking'
 
 export interface VoicePlaybackState {
   audioElement: HTMLAudioElement | null

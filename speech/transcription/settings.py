@@ -187,14 +187,16 @@ def is_managed_audio_gateway(base_url: Any) -> bool:
 
 def served_stt_model(provider: str, model: str, base_url: Optional[str]) -> str:
     """*model*, or the provider's default when *model* belongs to the other vendor or was shut down.
-    Only on the vendor's own host or the Nous gateway to it: any other endpoint may serve the configured name."""
-    host, foreign, default = {
-        "groq": ("api.groq.com", OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL),
-        "openai": ("api.openai.com", GROQ_MODELS, DEFAULT_STT_MODEL)}.get(provider, ("", frozenset(), model))
-    if model not in foreign | RETIRED_GROQ_MODELS:
+    Behind ``openai`` may be someone's own server, which can serve any name: replaced only for OpenAI itself and
+    the Nous gateway to it."""
+    if provider == "groq":
+        foreign, default = OPENAI_MODELS, DEFAULT_GROQ_STT_MODEL
+    elif provider == "openai" and (base_url_host_matches(base_url or OPENAI_BASE_URL, "api.openai.com")
+                                   or is_managed_audio_gateway(base_url)):
+        foreign, default = GROQ_MODELS, DEFAULT_STT_MODEL
+    else:
         return model
-    if not (base_url_host_matches(base_url or OPENAI_BASE_URL, host)
-            or (provider == "openai" and is_managed_audio_gateway(base_url))):
+    if model not in foreign | RETIRED_GROQ_MODELS:
         return model
     logger.info("Model %s not available on %s, using %s", model, stt_provider_label(provider), default)
     return default

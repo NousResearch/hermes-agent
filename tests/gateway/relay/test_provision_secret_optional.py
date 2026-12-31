@@ -343,8 +343,9 @@ def test_undecodable_200_body_raises_runtime_error(monkeypatch):
 
 def test_self_provision_survives_non_json_connector_response(monkeypatch):
     """E2E through self_provision_relay's NEVER-raises contract: a 200 with a
-    non-JSON body must be logged + skipped per platform, not escape as
-    JSONDecodeError and crash gateway boot."""
+    non-JSON body must be logged + skipped per platform instead of escaping as
+    JSONDecodeError (gateway/run_startup.py catches an escaping error, which
+    skips relay registration at boot)."""
     _post_returning(monkeypatch, "<html>proxy error</html>")
     monkeypatch.setattr(relay, "_resolve_relay_identity_token", lambda: "tok", raising=True)
     monkeypatch.setenv("GATEWAY_RELAY_URL", "https://connector.example")

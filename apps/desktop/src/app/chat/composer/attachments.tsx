@@ -3,6 +3,7 @@ import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { ImageLightbox } from '@/components/chat/zoomable-image'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useImageDownload } from '@/hooks/use-image-download'
@@ -27,7 +28,7 @@ export function AttachmentList({
 }) {
   return (
     <div
-      className="flex max-w-full flex-shrink-0 flex-wrap gap-1.5 px-1 pt-1 overflow-hidden"
+      className="flex max-w-full flex-shrink-0 flex-wrap gap-1.5 p-1 overflow-hidden"
       data-slot="composer-attachments"
     >
       {attachments.filter(Boolean).map(attachment => (
@@ -42,14 +43,17 @@ export function AttachmentList({
   )
 }
 
-
 /** Redesign chips name the file and its extension; classic keeps the label as authored. */
 function attachmentDisplayLabel(label: string, portal: boolean): string {
   return portal ? (label.split(/[\\/]/).pop() ?? label) : label
 }
 
 /** Size/type is diagnostic on the redesign: only an upload error earns the second line. */
-function attachmentDisplayDetail(detail: string | undefined, portal: boolean, hasUploadError: boolean): string | undefined {
+function attachmentDisplayDetail(
+  detail: string | undefined,
+  portal: boolean,
+  hasUploadError: boolean
+): string | undefined {
   return portal && !hasUploadError ? undefined : detail
 }
 
@@ -198,12 +202,12 @@ function AttachmentPill({
   return (
     <>
       <Tip label={attachment.path || attachment.detail || attachment.label}>
-        <div className="group/attachment relative min-w-0 shrink-0">
+        <div className="flex min-w-0 max-w-full items-center gap-1">
           <button
             aria-busy={isUploading || undefined}
             aria-label={canPreview ? c.previewLabel(attachment.label) : attachment.label}
             className={cn(
-              'flex max-w-56 items-center gap-2 rounded-2xl border bg-background/50 px-2 py-1.5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors disabled:cursor-default',
+              'flex min-w-0 max-w-56 items-center gap-2 rounded-2xl border bg-background/50 px-2 py-1.5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.18)] transition-colors disabled:cursor-default',
               hasUploadError
                 ? 'border-destructive/45 hover:border-destructive/60'
                 : 'border-border/60 hover:border-primary/35 hover:bg-accent/45'
@@ -233,15 +237,16 @@ function AttachmentPill({
             </span>
           </button>
           {onRemove && (
-            <button
+            <Button
               aria-label={c.removeAttachment(attachment.label)}
-              className="absolute -right-1 -top-1 grid size-3.5 place-items-center rounded-full border border-border/70 bg-background text-muted-foreground opacity-0 shadow-xs transition hover:bg-accent hover:text-foreground group-hover/attachment:opacity-100 focus-visible:opacity-100"
               data-slot="composer-attachment-remove"
               onClick={() => onRemove(attachment.id)}
+              size="icon-compact"
               type="button"
+              variant="secondary"
             >
-              <Codicon name="close" size="0.625rem" />
-            </button>
+              <Codicon name="close" size="1rem" />
+            </Button>
           )}
         </div>
       </Tip>

@@ -44,8 +44,16 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
   return createPortal(
     <div
       aria-label="Window controls"
+      // The cluster stands in for the caption buttons Windows/Linux draw at the physical
+      // top-right; their reading order must not follow the document direction. A flex row
+      // mirrors its main axis with the inherited direction, so under <html dir="rtl">
+      // (a right-to-left locale such as Arabic) the buttons would read close, maximize,
+      // minimize instead of minimize, maximize, close. Pin the cluster's own direction so
+      // the native order and the corner rounding stay direction-independent in every locale;
+      // the fixed right-0 box position is already physical and needs no pin.
       className="pointer-events-auto fixed right-0 top-0 z-(--z-window-controls) flex h-[2.125rem] w-[8.625rem] items-stretch overflow-hidden bg-transparent text-[10px] select-none [-webkit-app-region:no-drag]"
       data-window-controls=""
+      dir="ltr"
       role="group"
     >
       <button

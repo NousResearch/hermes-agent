@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+import json
 import textwrap
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
 
 
 
@@ -220,7 +226,7 @@ def _make_agent(tmp_path, monkeypatch, config_body: str = "", **overrides):
 
 
 def test_streaming_request_timeout_uses_header_timeout(monkeypatch, tmp_path):
-    """The per-request streaming httpx.Timeout takes header_timeout_seconds as its read timeout."""
+    """The stream keeps its body-read budget; header_timeout_seconds bounds only the response-head wait."""
     from agent.chat_completion_helpers import _StreamingCall
 
     agent = _make_agent(tmp_path, monkeypatch, """\
@@ -231,7 +237,8 @@ def test_streaming_request_timeout_uses_header_timeout(monkeypatch, tmp_path):
     """)
     call = _StreamingCall(agent, {"model": agent.model, "messages": []}, None)
 
-    assert call._stream_timeouts() == (1800.0, 600.0, 60.0)
+    assert call._stream_timeouts() == (1800.0, 1800.0, 60.0)
+    assert call._stream_header_timeout() == 600.0
 
 
 def test_streaming_request_timeout_uses_model_header_timeout_override(monkeypatch, tmp_path):
@@ -248,7 +255,8 @@ def test_streaming_request_timeout_uses_model_header_timeout_override(monkeypatc
     """)
     call = _StreamingCall(agent, {"model": agent.model, "messages": []}, None)
 
-    assert call._stream_timeouts() == (1800.0, 45.0, 60.0)
+    assert call._stream_timeouts() == (1800.0, 1800.0, 60.0)
+    assert call._stream_header_timeout() == 45.0
 
 
 def test_streaming_request_timeout_without_header_keeps_request_timeout(monkeypatch, tmp_path):
@@ -344,3 +352,210 @@ def test_init_fallback_openai_rung_uses_header_timeout(monkeypatch, tmp_path):
 
     timeout = kwargs["timeout"]
     assert (timeout.write, timeout.read, timeout.connect) == (1800.0, 600.0, 10.0)
+
+
+def test_header_timeout_resolves_a_named_custom_route(monkeypatch, tmp_path):
+    """A named custom route runs as provider ``custom``; its entry is found through requested_provider."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_config(tmp_path, """\
+        providers:
+          ollama-local:
+            base_url: http://127.0.0.1:11434/v1
+            request_timeout_seconds: 1800
+            header_timeout_seconds: 600
+            models:
+              llama3:
+                header_timeout_seconds: 45
+    """)
+    from hermes_cli.timeouts import get_provider_header_timeout, get_provider_request_timeout
+
+    assert get_provider_header_timeout("custom", "llama3", requested_provider="custom:ollama-local") == 45.0
+    assert get_provider_header_timeout("custom", "other", requested_provider="custom:ollama-local") == 600.0
+    assert get_provider_request_timeout("custom", "other", requested_provider="custom:ollama-local") == 1800.0
+    assert get_provider_header_timeout("custom", "llama3") is None
+
+
+def test_header_timeout_resolves_a_tuning_only_named_custom_route(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _write_config(tmp_path, """\
+        providers:
+          ollama-local:
+            header_timeout_seconds: 600
+    """)
+    from hermes_cli.timeouts import get_provider_header_timeout
+
+    assert get_provider_header_timeout("custom", "llama3", requested_provider="custom:ollama-local") == 600.0
+
+
+def test_non_streaming_chat_request_uses_the_header_timeout(monkeypatch, tmp_path):
+    """The non-streaming chat request carries the header-capped timeout to the transport."""
+    from agent.chat_completion_helpers import _build_chat_completions_kwargs
+
+    agent = _make_agent(tmp_path, monkeypatch, """\
+        providers:
+          openai:
+            request_timeout_seconds: 1800
+            header_timeout_seconds: 600
+    """, api_mode="chat_completions")
+    kwargs = _build_chat_completions_kwargs(
+        agent, [{"role": "user", "content": "hi"}], [], None, None, None)
+
+    timeout = kwargs["timeout"]
+    assert (timeout.write, timeout.read, timeout.connect) == (1800.0, 600.0, 10.0)
+
+
+def _sse_chunk(text: str) -> bytes:
+    payload = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m",
+               "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}
+    return f"data: {json.dumps(payload)}\n\n".encode()
+
+
+class _SlowStreamHandler(BaseHTTPRequestHandler):
+    """Sends SSE chunks; ``/slow-headers`` delays the response head, ``/slow-body`` delays the first chunk."""
+    protocol_version = "HTTP/1.1"
+    header_delay = 0.5
+    body_delay = 0.5
+
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if "/slow-headers" in self.path:
+            time.sleep(self.header_delay)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        if "/slow-body" in self.path:
+            time.sleep(self.body_delay)
+        self.wfile.write(_sse_chunk("ok"))
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
+
+
+@pytest.fixture
+def slow_stream_endpoint():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SlowStreamHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _header_timeout_agent(monkeypatch, tmp_path, base_url: str):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    _write_config(tmp_path, """\
+        providers:
+          ollama-local:
+            request_timeout_seconds: 5
+            header_timeout_seconds: 0.2
+    """)
+    from run_agent import AIAgent
+
+    return AIAgent(
+        model="llama3", provider="custom", requested_provider="custom:ollama-local",
+        api_key="sk-dummy", base_url=base_url, quiet_mode=True, skip_context_files=True,
+        skip_memory=True, platform="cli",
+    )
+
+
+def test_loopback_stream_with_delayed_body_outlives_the_header_timeout(monkeypatch, tmp_path, slow_stream_endpoint):
+    """Headers arrive at once, the first chunk after the header deadline: the body read budget applies."""
+    agent = _header_timeout_agent(monkeypatch, tmp_path, slow_stream_endpoint.rstrip("/") + "/slow-body")
+    request = {"model": "llama3", "messages": [{"role": "user", "content": "hi"}]}
+
+    response = agent._interruptible_streaming_api_call(request)
+
+    assert response.choices[0].message.content == "ok"
+
+
+def test_loopback_stream_with_delayed_headers_fails_at_the_header_timeout(monkeypatch, tmp_path, slow_stream_endpoint):
+    """A stalled response head ends at header_timeout_seconds, not at the 5s request timeout."""
+    agent = _header_timeout_agent(monkeypatch, tmp_path, slow_stream_endpoint.rstrip("/") + "/slow-headers")
+    request = {"model": "llama3", "messages": [{"role": "user", "content": "hi"}]}
+
+    started = time.monotonic()
+    with pytest.raises(Exception) as excinfo:
+        agent._interruptible_streaming_api_call(request)
+    elapsed = time.monotonic() - started
+
+    assert "timeout" in str(excinfo.value).lower() or "timed out" in str(excinfo.value).lower()
+    assert elapsed < 0.45
+
+
+_ANTHROPIC_SSE = (
+    b'event: message_start\ndata: {"type":"message_start","message":{"id":"msg_1","type":"message",'
+    b'"role":"assistant","model":"llama3","content":[],"stop_reason":null,"stop_sequence":null,'
+    b'"usage":{"input_tokens":1,"output_tokens":1}}}\n\n'
+    b'event: content_block_start\ndata: {"type":"content_block_start","index":0,'
+    b'"content_block":{"type":"text","text":""}}\n\n'
+    b'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,'
+    b'"delta":{"type":"text_delta","text":"ok"}}\n\n'
+    b'event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n'
+    b'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn",'
+    b'"stop_sequence":null},"usage":{"output_tokens":1}}\n\n'
+    b'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+)
+
+
+class _SlowAnthropicHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    body_delay = 0.5
+
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.flush()
+        time.sleep(self.body_delay)
+        self.wfile.write(_ANTHROPIC_SSE)
+        self.wfile.flush()
+        self.close_connection = True
+
+
+def test_loopback_anthropic_stream_with_delayed_body_outlives_the_header_timeout(monkeypatch, tmp_path):
+    """The native Anthropic stream also restores its body-read budget after headers arrive."""
+    pytest.importorskip("anthropic")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    _write_config(tmp_path, """\
+        providers:
+          ollama-local:
+            request_timeout_seconds: 5
+            header_timeout_seconds: 0.2
+    """)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SlowAnthropicHandler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        from run_agent import AIAgent
+        agent = AIAgent(
+            model="llama3", provider="custom", requested_provider="custom:ollama-local",
+            api_mode="anthropic_messages", api_key="sk-ant-dummy",
+            base_url=f"http://127.0.0.1:{server.server_port}", quiet_mode=True,
+            skip_context_files=True, skip_memory=True, platform="cli",
+        )
+        response = agent._interruptible_streaming_api_call(
+            {"model": "llama3", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 16})
+        assert response.content[0].text == "ok"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

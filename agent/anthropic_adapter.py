@@ -428,8 +428,8 @@ def _attribution_headers() -> dict[str, str]:
 def _client_timeout(timeout, header_timeout=None):
     """httpx.Timeout with the caller's read timeout (default 900s) and a 10s connect.
 
-    A configured ``header_timeout`` caps the read timeout, so a stalled response header
-    (or a stalled body read) ends at that deadline instead.
+    A configured ``header_timeout`` is the deadline for the response headers; the normal body-read
+    budget resumes once they arrive (see ``restore_body_read_timeout``).
     """
     from httpx import Timeout
     read = timeout if (isinstance(timeout, (int, float)) and timeout > 0) else 900.0
@@ -438,21 +438,33 @@ def _client_timeout(timeout, header_timeout=None):
     return Timeout(timeout=float(read), connect=10.0)
 
 
-def stream_timeout_kwargs(agent: Any, stale: float | None) -> dict[str, Any]:
-    """The ``timeout`` one ``messages.stream()`` call needs over its client's own. The client reads with the
-    provider's request timeout; when that is the profile's default it must not end a stream before the *stale*
-    deadline, nor before a local server has read the prompt. Empty when the client's own timeout is right."""
+def stream_body_read_timeout(agent: Any, stale: float | None) -> float:
+    """The normal socket read budget for a stream body: the provider's request timeout raised to the
+    *stale* deadline or a local server's prompt-prefill grace, or the native client's 900s default."""
     from agent.process_transport import waits_like_local
-    from hermes_cli.timeouts import get_provider_header_timeout, get_provider_request_timeout, get_stream_read_timeout
-    request = get_provider_request_timeout(agent.provider, agent.model)
+    from hermes_cli.timeouts import DEFAULT_ANTHROPIC_TIMEOUT, get_provider_request_timeout, get_stream_read_timeout
+    requested = getattr(agent, "requested_provider", None)
+    request = get_provider_request_timeout(agent.provider, agent.model, requested_provider=requested)
     if request is None:
-        return {}
-    read = get_stream_read_timeout(agent.provider, agent.model, request, stale=stale,
-                                   local=waits_like_local(agent.base_url, agent.provider))
-    header = get_provider_header_timeout(agent.provider, agent.model)
+        return DEFAULT_ANTHROPIC_TIMEOUT
+    return get_stream_read_timeout(agent.provider, agent.model, request, stale=stale,
+                                    local=waits_like_local(agent.base_url, agent.provider),
+                                    requested_provider=requested)
+
+
+def stream_timeout_kwargs(agent: Any, stale: float | None) -> dict[str, Any]:
+    """The ``timeout`` one ``messages.stream()`` call needs over its client's own. The read deadline is the
+    configured header timeout when set; otherwise the provider's request timeout, raised so the profile's
+    default never ends a stream before the *stale* deadline or before a local server has read the prompt.
+    Empty when the client's own timeout is right."""
+    from hermes_cli.timeouts import get_provider_header_timeout, get_provider_request_timeout
+    requested = getattr(agent, "requested_provider", None)
+    request = get_provider_request_timeout(agent.provider, agent.model, requested_provider=requested)
+    read = stream_body_read_timeout(agent, stale)
+    header = get_provider_header_timeout(agent.provider, agent.model, requested_provider=requested)
     if header is not None:
         return {"timeout": _client_timeout(read, header)}
-    return {"timeout": _client_timeout(read)} if read > request else {}
+    return {"timeout": _client_timeout(read)} if request is not None and read > request else {}
 
 
 def _request_origin(url) -> tuple[str, str, int | None]:

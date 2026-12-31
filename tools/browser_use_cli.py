@@ -35,8 +35,8 @@ from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
-    namespace_harness_dirs, sidecar_daemon_name)
+    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_page_url,
+    harness_pid_file, namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
@@ -1127,6 +1127,24 @@ def _own_conversation_tab(env: dict, conversation: Optional[str]) -> None:
         env["BH_OWNER"] = hashlib.sha256(conversation.encode()).hexdigest()[:20]
 
 
+def _landing_refusal(env: dict, *, local_sidecar: bool, local_browser: bool) -> Optional[str]:
+    """Why this call's output must be withheld: the page its tab ended on is one the browser may not open (an
+    address put together at run time, or a redirect; ``_code_url_verdict`` reads only the literals). None otherwise,
+    also when the daemon does not answer or drives no web page. Asked of the daemon, not of the script's helpers,
+    so nothing the script defined or printed answers for it."""
+    from tools.browser_url_policy import hybrid_routes_locally, landing_error  # health: allow PLC0415 -- as _code_url_verdict: the policy loads with the first browser call
+    url = harness_page_url(env)
+    if url is None:
+        return None
+    # A LOCAL browser beside a cloud provider may show what the hybrid sidecar may (a fallback, the real profile).
+    err = landing_error(url, auto_local=local_sidecar or (local_browser and hybrid_routes_locally(url)))
+    if err is None:
+        return None
+    logger.warning("browser_exec: output withheld, the page it ended on is refused: %s", err)
+    return (f"{err} The browser ended on that page after the code ran, so the output was withheld. What the code did "
+            "before that (clicks, typing, submits) already happened: do not repeat it. Open another page to continue.")
+
+
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
                  task_id: Optional[str] = None, local: bool = False, conversation: Optional[str] = None):
     """Run Python code through the browser-use CLI, and return its output. ``conversation`` (default
@@ -1226,7 +1244,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 if hard_stop_pending():
                     return {"error_result": tool_error(_STOPPED_BEFORE_START)}
                 voided.update(cloud_fallback)  # from here on the script may act in that browser
-                return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
+                proc = _run_cli_killing_process_group(cmd, code, env, timeout)
+                if refusal := _landing_refusal(env, local_sidecar=local_sidecar, local_browser=bot_desktop_browser):
+                    return {"error_result": tool_error(refusal, **cloud_fallback)}
+                return {"proc": proc}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
                     f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "

@@ -142,6 +142,29 @@ def evaluate_url_safety(url: str, *, auto_local: bool = False) -> Optional[dict]
     return err or _url_policy_error(url, auto_local=auto_local)
 
 
+def landing_error(url: str, *, auto_local: bool = False) -> Optional[str]:
+    """Why the page a browser_exec call ended on may not be read, else None. ``evaluate_url_safety`` judges an
+    address before it is opened; by now the page is open and the script's actions are done, so what it refuses only
+    out of caution passes: a key-shaped URL (sign-in and confirmation pages have them), userinfo, and a host this
+    machine cannot resolve (a cloud browser can). Names the host only: the rest of the URL is the page's own text."""
+    host = _url_hostname(url)
+    if is_always_blocked_url(url):
+        return f"Blocked: {host} is a cloud metadata endpoint."
+    bare = f"https://[{host}]/" if ":" in host else f"https://{host}/"
+    if eval_ssrf_guard_active() and not auto_local and _resolves(host) and not is_safe_url(bare):
+        return (f"Blocked: {host} is a private or internal address (only the user can allow these, with "
+                "browser.allow_private_urls).")
+    blocked = check_website_access(url)
+    return blocked["message"] if blocked else None
+
+
+def _resolves(host: str) -> bool:
+    try:
+        return bool(socket.getaddrinfo(host, None))
+    except (OSError, UnicodeError):
+        return False
+
+
 def eval_ssrf_guard_active() -> bool:
     """True when page-driven private-network access must be guarded: a non-local backend (cloud browser,
     off-host CDP, or a containerized terminal whose host browser reaches networks it can't) without

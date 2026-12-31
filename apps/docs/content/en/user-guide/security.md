@@ -1191,10 +1191,20 @@ Cloud-metadata endpoints are refused on every row except `terminal`, sidecar and
 local Chromium included: a metadata URL written in `browser_exec` code, in a URL a raw CDP call
 fetches, or in a script or HTML it injects is refused before the browser sees it. Raw CDP params the
 call never fetches are not checked: typed text (`Input.*`), dialog answers, cookie scope URLs and
-request blocking or interception patterns. The check reads the URL literals the agent writes, not a
-URL assembled at run time (string concatenation, escapes) or split by a tab or newline the browser drops; it does not watch the browser afterwards, so a public page that redirects to, or
-fetches from, a metadata address is not stopped by it. On a cloud VM, block the metadata service at
-the network too (IMDSv2 with hop limit 1, a firewall rule). To keep the agent's browser off private hosts while a cloud provider is
+request blocking or interception patterns. The pre-execution check reads the URL literals the agent
+writes, not a URL assembled at run time (string concatenation, escapes) or split by a tab or newline
+the browser drops.
+
+After the code has run, Hermes asks the browser which page the session's tab ended on. It withholds the
+call's output when that page is a cloud-metadata endpoint, a site on your website blocklist, or a
+private address on a row that refuses private addresses (with hybrid routing also when the cloud browser itself,
+not the sidecar, ended on one). That catches an address assembled at run time
+and a public page that redirects. The code's clicks and submits have already happened by then, and the
+message to the agent says so. Only that last page is checked: a page opened and left again during the call,
+another tab, and requests the code makes itself (`urllib`) are not. The output is returned when the browser does not
+answer.
+
+On a cloud VM, block the metadata service at the network too (IMDSv2 with hop limit 1, a firewall rule). To keep the agent's browser off private hosts while a cloud provider is
 configured, set `browser.auto_local_for_private_urls: false`; that matters most on
 hosted installs (Docker, a VPS), where the sidecar sees the host's own loopback
 services and its LAN.

@@ -104,7 +104,7 @@ def _ask_daemon(env: dict, request: dict, timeout: float) -> Optional[dict]:
             req = {**request, **({"token": token} if token else {})}
             conn.sendall((json.dumps(req) + "\n").encode())
             data = b""
-            while not data.endswith(b"\n") and len(data) < 1 << 16:
+            while not data.endswith(b"\n") and len(data) < 1 << 23:  # a page picks its URL (Chrome: 2 MB) and title
                 chunk = conn.recv(1 << 12)
                 if not chunk:
                     break
@@ -123,6 +123,15 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
     reply = _ask_daemon(env, {"meta": "connection_status", "owner": harness_owner(env)}, timeout)
     target = reply.get("target_id") if reply else None
     return target if isinstance(target, str) and target else None
+
+
+def harness_page_url(env: dict, timeout: float = 5.0) -> Optional[str]:
+    """The http(s) URL of the owner's current page as the browser reports it, creating no tab; None without one or
+    without an answer."""
+    reply = _ask_daemon(env, {"meta": "connection_status", "owner": harness_owner(env)}, timeout)
+    page = reply.get("page") if reply else None
+    url = page.get("url") if isinstance(page, dict) else None
+    return url if isinstance(url, str) and url.lower().startswith(("http://", "https://")) else None
 
 
 def harness_endpoint(env: dict, timeout: float = 2.0) -> Optional[str]:

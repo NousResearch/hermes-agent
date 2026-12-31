@@ -11,19 +11,23 @@ import '@/app/redesign/portal-controls.css'
 import '@/app/redesign/portal-artwork.css'
 import '@/app/redesign/portal-hud.css'
 import '@/app/chat/stage.css'
+import '@/app/discovery/discovery.css'
 
 import { AssistantRuntimeProvider, type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react'
+import { atom } from 'nanostores'
 import type { CSSProperties, ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
-import { useShowChatBar } from '@/app/chat/chat-surface-state'
+import { composerShowsEmpty, useShowChatBar } from '@/app/chat/chat-surface-state'
 import { ChatBar } from '@/app/chat/composer'
 import { FloatingComposerSurface } from '@/app/chat/composer/floating-surface'
 import { claimFloatingComposer } from '@/app/chat/composer/floating-target'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import type { ChatBarState } from '@/app/chat/composer/types'
 import { useChatPageAttributes } from '@/app/chat/landing'
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
+import { HeldExchange } from '@/app/discovery/held-exchange'
 import { Thread } from '@/components/assistant-ui/thread'
 import { ComposerSlot } from '@/components/free-tier/trial-ended'
 import { PaneGroupContext, PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
@@ -33,7 +37,10 @@ import { $backdrop } from '@/store/backdrop'
 import { $composerPopoutGesturesEnabled, setComposerPoppedOut } from '@/store/composer-popout'
 import { enqueueQueuedPrompt } from '@/store/composer-queue'
 import { $freeTierNotices } from '@/store/free-tier-notices'
+import { holdPrompt } from '@/store/held-prompt'
 import { $shellChoice } from '@/store/shell-variant'
+import { $visitorAccess } from '@/store/visitor-access'
+import { recordVoiceSpokenLine, VOICE_CALL_TURN, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 const params = new URLSearchParams(window.location.search)
 const place = params.get('place') ?? 'docked'
@@ -42,8 +49,7 @@ const root = document.documentElement
 
 $shellChoice.set(!classic)
 root.dataset.shell = classic ? 'classic' : 'portal'
-root.classList.add('dark')
-root.dataset.artworkDark = params.get('page') === 'artwork' ? 'ascend' : 'none'
+root.dataset.artworkLight = params.get('page') === 'artwork' ? 'ascend' : 'none'
 $backdrop.set(params.get('page') === 'backdrop')
 
 if (place === 'popped-out') {
@@ -55,13 +61,28 @@ if (place === 'trial-ended') {
   $freeTierNotices.set([{ id: 'ended', placement: 'limit_card', title: 'Your trial has ended' }])
 }
 
-if (place === 'status-line') {
-  registry.register({ area: 'composer.top', id: 'test:status', render: () => <div style={{ height: 24 }}>82% left</div> })
+// `?box=tall`: a box grown well past one line.
+if (place === 'status-line' || params.get('box') === 'tall') {
+  const height = place === 'status-line' ? 24 : 260
+  registry.register({ area: 'composer.top', id: 'test:status', render: () => <div style={{ height }}>82% left</div> })
 }
 
 if (place === 'tray') {
   enqueueQueuedPrompt('a', { attachments: [], text: 'And book the hotel' })
   enqueueQueuedPrompt('a', { attachments: [], text: 'Then the train' })
+}
+
+// A chat with no messages yet: truly empty, or with text of its own to scroll.
+const noMessages = place === 'empty' || place === 'held' || place === 'voice-call'
+const LINES = Array.from({ length: 60 }, (_, line) => `Last line ${line} gjpqy walks the old town and eats by the river`)
+
+if (place === 'held') {
+  $visitorAccess.set({ kind: 'sign_up_required', signUpUrl: 'https://portal.example/sign-up' })
+  holdPrompt(LINES.join('\n'))
+}
+
+if (place === 'voice-call') {
+  LINES.forEach((line, at) => recordVoiceSpokenLine(voiceTurnKey('a', VOICE_CALL_TURN), line, 'work', { at }))
 }
 
 const state: ChatBarState = {
@@ -70,7 +91,7 @@ const state: ChatBarState = {
   voice: { active: false, enabled: true }
 }
 
-const messages: ThreadMessageLike[] = Array.from({ length: 6 }, (_, turn): ThreadMessageLike[] => [
+const messages: ThreadMessageLike[] = Array.from({ length: noMessages ? 0 : 6 }, (_, turn): ThreadMessageLike[] => [
   { content: `Question ${turn}`, id: `u${turn}`, role: 'user' },
   {
     content: `${`Walk the old town, then eat by the river. `.repeat(12)}\n\nLast line ${turn} gjpqy`,
@@ -79,6 +100,9 @@ const messages: ThreadMessageLike[] = Array.from({ length: 6 }, (_, turn): Threa
     status: { reason: 'stop', type: 'complete' }
   }
 ]).flat()
+
+/** The window's own new chat, where a held message shows. */
+const HERE = { primary: true, routed: false }
 
 function Chat({ id }: { id: string }) {
   const showChatBar = useShowChatBar({ resumeExhausted: false })
@@ -98,7 +122,7 @@ function Chat({ id }: { id: string }) {
             <AssistantRuntimeProvider runtime={runtime}>
               <div
                 className="relative isolate flex h-full min-w-0 flex-1 flex-col overflow-hidden"
-                {...useChatPageAttributes(false, false)}
+                {...useChatPageAttributes(false, composerShowsEmpty(noMessages, false, false), HERE)}
                 data-chat-surface=""
                 data-composer-surface-id={id}
               >
@@ -107,6 +131,7 @@ function Chat({ id }: { id: string }) {
                   data-slot="composer-bounds"
                 >
                   <Thread clampToComposer={showChatBar} sessionId={id} sessionKey={id} />
+                  <HeldExchange {...HERE} />
                 </div>
                 {showChatBar && (
                   <ComposerSlot empty={false} fallback={null}>
@@ -174,10 +199,19 @@ function Places(): ReactNode {
   )
 }
 
-createRoot(document.getElementById('root')!).render(
+const stage = document.getElementById('root')!
+
+// The page as the shell paints it (portal-shell.css): the canvas under the stage's veil.
+if (!classic) {
+  stage.style.background = 'var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--portal-surface-canvas)'
+}
+
+createRoot(stage).render(
   <MemoryRouter>
     <I18nProvider configClient={null} initialLocale="en">
-      <Places />
+      <SessionViewProvider value={{ ...PRIMARY_SESSION_VIEW, $transcriptStoredId: atom('a') }}>
+        <Places />
+      </SessionViewProvider>
     </I18nProvider>
   </MemoryRouter>
 )

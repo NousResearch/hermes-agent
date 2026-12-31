@@ -753,7 +753,7 @@ const ChatViewContent = memo(function ChatViewContent({
         'relative isolate flex h-full min-w-0 flex-col overflow-hidden bg-(--ui-chat-surface-background)',
         className
       )}
-      {...useChatPageAttributes(landing.centered, composerEmpty)}
+      {...useChatPageAttributes(landing.centered, composerEmpty, { primary: isPrimary, routed: isRoutedSessionView })}
       data-chat-surface=""
       {...surfaceAttention(groupId, surfaceFocused, surfaceHovered)}
       {...composerSurfaceAttributes(composerScope.target, composerSurfaceId, queueSessionKey)}

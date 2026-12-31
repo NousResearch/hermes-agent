@@ -82,12 +82,12 @@
     [data-artwork-light]:not(.dark, [data-custom-skin], [data-artwork-light='none'])
   )
   [data-composer-docked]:not([data-chat-empty]:not([data-chat-empty-owned]))
-  [data-slot='aui_thread-viewport']:not([data-hud-shell] *),
+  :is([data-slot='aui_thread-viewport'], [data-slot='held-exchange']):not([data-hud-shell] *),
 :root[data-shell='portal']
   [data-composer-docked][data-chat-backdrop]:not([data-chat-empty]:not([data-chat-empty-owned]))
-  [data-slot='aui_thread-viewport']:not([data-hud-shell] *) {
+  :is([data-slot='aui_thread-viewport'], [data-slot='held-exchange']):not([data-hud-shell] *) {
   --dock-side: calc((100% - var(--portal-conversation-column) - 10px) / 2);
-  --dock-top: calc(100% - var(--composer-surface-measured-height) - 4px);
+  --dock-top: calc(100% - var(--dock-overlap, var(--composer-surface-measured-height)) - 4px);
   mask-image:
     linear-gradient(
       to bottom,

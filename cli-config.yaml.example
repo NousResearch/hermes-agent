@@ -1589,6 +1589,10 @@ platform_toolsets:
 #         # reply policy. Failures remain visible.
 #         # Restart the gateway after changing room overrides.
 #         allow_silence: true
+#   email:
+#     quote_original: false    # Append the received email, "> " quoted, below the final reply to it
+#     quote_max_chars: 10000   # Length limit of the quoted block
+#     quote_header: "On {date}, {name} <{address}> wrote:"
 #   slack:
 #     extra:
 #       # Render live tool calls as Slack-native plan/task cards. This explicit

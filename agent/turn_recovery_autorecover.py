@@ -24,6 +24,10 @@ included, bounded to 2 s and abandoned on Stop; turns polling the same hop at on
 no retry, cycle or durable budget spent — then resumes the SAME API call, staggered behind other
 turns the same reconnect released (never past the wait's budget).
 ``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
+
+With a backup provider still pending, the same wait runs BEFORE the switch, but only while no backup's
+own first hop answers either: then the machine is offline and switching cannot help. A backup that
+answers (at once, or later during the wait) is used exactly as without the wait.
 """
 
 from __future__ import annotations
@@ -135,8 +139,11 @@ def is_connect_failure(api_error: Any) -> bool:
 def first_hop(agent: Any) -> Optional[tuple[str, int]]:
     """``(host, port)`` this route connects to first: the env proxy (honouring NO_PROXY) when one
     applies to ``base_url``, else the ``base_url`` host itself."""
+    return _hop_for_url(str(agent.base_url or ""))
+
+
+def _hop_for_url(base_url: str) -> Optional[tuple[str, int]]:
     from agent.process_bootstrap import _get_proxy_for_base_url
-    base_url = str(agent.base_url or "")
     target = _get_proxy_for_base_url(base_url) or base_url
     parts = urlsplit(target if "://" in target else f"//{target}")
     if parts.scheme and parts.scheme.lower() not in _DEFAULT_PORTS:
@@ -146,6 +153,32 @@ def first_hop(agent: Any) -> Optional[tuple[str, int]]:
     except ValueError:
         return None
     return (parts.hostname, port) if parts.hostname else None
+
+
+def _backup_url(entry: dict[str, Any]) -> str:
+    """The endpoint a ``fallback_providers`` entry names, from config alone ("" when only building its
+    client could tell). Never the network: this runs while the machine may be offline."""
+    if url := str(entry.get("base_url") or "").strip():
+        return url
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_declared_providers import provider_env_base_url
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    from hermes_cli.runtime_provider import _get_named_custom_provider
+    from hermes_constants import OPENROUTER_BASE_URL
+    provider = str(entry.get("provider") or "").strip().lower()
+    if named := _get_named_custom_provider(provider, resolve_credentials=False):
+        return str(named.get("base_url") or "")
+    if provider == "openrouter":
+        return get_env_value_prefer_dotenv("OPENROUTER_BASE_URL") or OPENROUTER_BASE_URL
+    pconfig = PROVIDER_REGISTRY.get(provider)
+    return provider_env_base_url(pconfig) or pconfig.inference_base_url if pconfig else ""
+
+
+def _pending_backup_hops(agent: Any) -> list[tuple[str, int]]:
+    """First hops of the backups not tried yet; empty when any is unknown, so the switch runs as usual."""
+    hops = [_hop_for_url(url) if (url := _backup_url(entry)) else None
+            for entry in agent._fallback_chain[agent._fallback_index:]]
+    return [] if None in hops else [hop for hop in hops if hop]
 
 
 def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> None:
@@ -237,14 +270,15 @@ def _announce_wait(agent: Any, hop: tuple[str, int], cap_s: float, waited: float
 
 def wait_for_network(
     agent: Any, api_error: Any, classified: Any, _retry: Any, *, messages: Any,
-    conversation_history: Any, api_call_count: int,
+    conversation_history: Any, api_call_count: int, before_fallback: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Park the turn until the route's first hop accepts a connection again, then resume the same
     API call (``{"action": "continue"}``). ``None`` when this is not an offline failure (the hop
     answers, or the error carried an HTTP status), the wait is off, or its budget is spent — the
     ordinary ladder then decides. Stop/interrupt ends the wait at once, like the ladder's.
     A claimed native Telegram foreground turn's wait is recorded as read-only evidence for its whole span
-    (``agent/turn_wait_evidence.py``) and dropped before any exit, the resumed call included."""
+    (``agent/turn_wait_evidence.py``) and dropped before any exit, the resumed call included.
+    ``before_fallback``: a backup is pending, so ``None`` also when one of them answers."""
     cap_s = offline_wait_seconds()
     waited = _retry.offline_waited_s
     if (cap_s <= waited or classified.reason not in TRANSIENT_REASONS or classified.status_code is not None
@@ -253,6 +287,9 @@ def wait_for_network(
     hop = first_hop(agent)
     if hop is None:
         return None
+    backups = _pending_backup_hops(agent) if before_fallback else []
+    if before_fallback and (not backups or any(hop_reachable(agent, backup) for backup in backups)):
+        return None
     reachable = hop_reachable(agent, hop)
     if reachable:
         return None
@@ -260,7 +297,7 @@ def wait_for_network(
     started = time.monotonic()  # recording the evidence is charged to the wait's own budget
     binding = wait_started(agent, remaining_s=cap_s - waited) if reachable is False else None
     try:
-        return _await_hop(agent, hop, reachable, cap_s, waited, _retry, started=started, messages=messages,
+        return _await_hop(agent, hop, reachable, cap_s, waited, _retry, started=started, backups=backups, messages=messages,
                           conversation_history=conversation_history, api_call_count=api_call_count)
     finally:
         if binding is not None:
@@ -268,7 +305,7 @@ def wait_for_network(
 
 
 def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_s: float, waited: float, _retry: Any,
-               *, started: float, messages: Any, conversation_history: Any,
+               *, started: float, backups: list[tuple[str, int]], messages: Any, conversation_history: Any,
                api_call_count: int) -> Optional[dict[str, Any]]:
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
@@ -304,6 +341,12 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
         # limit (another turn's refusal may predate the hop's return); a check still running is joined.
         cutoff = deadline if time.monotonic() >= deadline else observed
         reachable = hop_reachable(agent, hop, newer_than=cutoff)
+        if reachable is False and any(hop_reachable(agent, backup, newer_than=cutoff) for backup in backups):
+            # Online again, or never offline: one last look at this route, else the backup takes over.
+            reachable = hop_reachable(agent, hop, newer_than=time.monotonic())
+            if reachable is False:
+                _retry.offline_waited_s = min(waited + time.monotonic() - started, cap_s)
+                return None
         observed = time.monotonic()
     if not reachable:
         _retry.offline_waited_s = cap_s

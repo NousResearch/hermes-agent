@@ -177,15 +177,24 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     monkeypatch.setattr(m, "_discover_launchd", list)
     monkeypatch.setattr(m, "_left_running", lambda units, jobs: (units, jobs, []))
     monkeypatch.setattr(m, "_discover_bare", lambda service_pids: ([dict(bare)], []))
-    monkeypatch.setattr(m, "_ask_to_drain", lambda entry: reachable.append(pause_record.waiting_for_gateway(home)) or True)
+    monkeypatch.setattr(m, "_ask_to_drain", lambda entry: True)
     monkeypatch.setattr(m, "_drain_budget", lambda: 0.5)
+    monkeypatch.setattr("hermes_cli.update_cmd_drain_report.drain_progress_reporter",
+                        lambda *a, **k: lambda: reachable.append(pause_record.waiting_for_gateway(home)))
+    real_resume = m.resume_paused_set
+
+    def resume(token):  # a rollback restarts stopped siblings here, with the busy gateway still up
+        reachable.append(("rollback", pause_record.waiting_for_gateway(home)))
+        real_resume(token)
+
+    monkeypatch.setattr(m, "resume_paused_set", resume)
     for name in ("_stop_unit", "_stop_job", "_start_unit", "_start_job", "_relaunch_bare"):
         monkeypatch.setattr(m, name, lambda *a, _n=name, **k: touched.append(_n) or 0)
     try:
         assert m._pause(m._empty_token()) is None
         assert [g.poll() for g in gateways] == [None, None], "a busy gateway was killed"
-        assert reachable == [True, True], "new clients were refused while the update waited"
-        assert not pause_record.waiting_for_gateway(home), "new clients would attach while files move"
+        assert reachable[0] is True, "new clients were refused while the update waited"
+        assert reachable[-1] == ("rollback", False), "new clients could attach after the wait ended"
     finally:
         for g in gateways:
             g.kill()
@@ -194,6 +203,39 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     out = capsys.readouterr().out
     assert out.count("still running live work (chat turn agent:main:telegram:dm:1") == 2, out
     assert "`hermes update --force` stops it now" in out
+
+
+@pytest.mark.platforms("posix")
+def test_a_wait_cut_short_by_an_error_stops_admitting_clients_at_once(tmp_path, monkeypatch):
+    """One gateway exits and stopping its unit fails, long before the deadline: the update goes on
+    without the pause, so the sibling that still runs takes no new clients from there."""
+    from hermes_cli import update_cmd_posix_pause as m, update_pause_record as pause_record
+    done, busy = (subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
+                  for _ in range(2))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    entries = [{"pid": p.pid, "home": str(home), "ct": None} for p in (done, busy)]
+    token = pause_record.record_pause({**m._empty_token(), "resume_needed": True}, None, [])
+    seen = []
+
+    def fail(entry):
+        seen.append(pause_record.waiting_for_gateway(home))
+        raise RuntimeError("unit stop failed")
+
+    monkeypatch.setattr(m, "_ask_to_drain", lambda entry: True)
+    monkeypatch.setattr(m, "_drain_budget", lambda: 60.0)
+    monkeypatch.setattr(m, "_alive", lambda pid, ct=None: pid != done.pid)
+    monkeypatch.setattr(m, "_disarm", fail)
+    try:
+        with pytest.raises(RuntimeError, match="unit stop failed"):
+            m._stop_gateways(token, entries)
+        assert seen == [True]
+        assert not pause_record.waiting_for_gateway(home)
+    finally:
+        for g in (done, busy):
+            g.kill()
+            g.wait(timeout=10)
 
 
 @pytest.mark.platforms("posix")
@@ -1766,6 +1808,7 @@ def test_leave_running_preserves_prior_isolated_entry_on_recycled_pid(tmp_path, 
     monkeypatch.setattr(record, "record_pause", lambda *a, **kw: None)
     monkeypatch.setattr(record, "mark_stop_requested", lambda *a, **kw: None)
     monkeypatch.setattr(record, "mark_stop_sent", lambda *a, **kw: None)
+    monkeypatch.setattr(record, "mark_waiting", lambda *a, **kw: None)
     monkeypatch.setattr(record, "sync", lambda _t: None)
     monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda *a, **kw: "alive")
     monkeypatch.setattr(drain_report, "report_restart_left_pending", lambda *a, **kw: None)

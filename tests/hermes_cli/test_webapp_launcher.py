@@ -307,6 +307,19 @@ def test_a_gateway_that_will_not_start_is_reported(world, capsys):
     assert world["calls"]["control"] == []
 
 
+@pytest.mark.parametrize("why", ["new port", "just turned on"])
+def test_a_gateway_an_update_waits_for_is_not_restarted_a_second_time(world, capsys, why):
+    """That restart could start a gateway while the update moves files; the pending one applies the settings."""
+    world["monkeypatch"].setattr(launcher, "_ensure", lambda home: True)
+    world["states"][:] = ["ready"]
+    if why == "just turned on":
+        world["answers"]["webapp-launch"] = {"ok": False, "error": "off"}
+        world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "off"}}
+    assert launcher.cmd_webapp(_args(port=9555 if why == "new port" else None)) == 1
+    assert "restarted" not in world["calls"]
+    assert "waiting for running work to finish" in capsys.readouterr().out
+
+
 def test_signing_out_with_no_gateway_running_still_replaces_the_stored_credential(world, capsys):
     from gateway.webapp_listener import TOKEN_PATH, browser_session_token
     before = browser_session_token(world["root"])

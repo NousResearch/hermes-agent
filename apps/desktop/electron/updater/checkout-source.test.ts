@@ -13,7 +13,7 @@ import { markerPath } from '../update-marker'
 import * as updaterProcess from '../updater-process'
 
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
-import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
+import { readSourceActiveWork, readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 const repository: string = path.resolve(import.meta.dirname, '../../../..')
@@ -520,4 +520,29 @@ it('validates sourceChannelName for stable, canary, and main and rejects other n
   expect(() => sourceChannelName('beta')).toThrow(/stable, canary, or main/i)
   expect(() => sourceChannelName('')).toThrow(/stable, canary, or main/i)
   expect(() => sourceChannelName(null)).toThrow(/stable, canary, or main/i)
+})
+
+// The app may be served by another machine, so the installation's own interpreter is asked, and an
+// answer it cannot give never blocks the update.
+it.skipIf(process.platform === 'win32')('asks this installation what it is running', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'active-work-'))
+  const interpreter = path.join(root, 'python')
+  const log = vi.fn()
+
+  const answer = (body: string): Promise<readonly unknown[]> => {
+    fs.writeFileSync(interpreter, `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+
+    return readSourceActiveWork({ python: interpreter, updateRoot: root, hermesHome: path.join(root, 'home') }, log)
+  }
+
+  try {
+    const work = await answer(`printf '{"active_work": [{"kind": "chat", "args": "%s", "home": "%s"}]}' "$*" "$HERMES_HOME"`)
+    expect(work).toEqual([{ kind: 'chat', args: '-m hermes_cli.source_active_work', home: path.join(root, 'home') }])
+    expect(log).not.toHaveBeenCalled()
+
+    expect(await answer('echo "No module named hermes_cli.source_active_work" >&2; exit 1')).toEqual([])
+    expect(log).toHaveBeenCalledTimes(1)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

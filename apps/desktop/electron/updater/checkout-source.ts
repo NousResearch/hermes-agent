@@ -85,6 +85,41 @@ export async function sourceUpdateEnvironment(
   return env
 }
 
+const ACTIVE_WORK_TIMEOUT_MS = 15_000
+
+/**
+ * What this device's own gateways are running (`hermes_cli/source_active_work.py`), whatever machine
+ * serves the app. Empty when that cannot be told in time: the update then waits for it unasked.
+ */
+export async function readSourceActiveWork(
+  probe: Pick<SourceUpdateProbe, 'hermesHome' | 'python' | 'updateRoot'>,
+  log: (message: string) => void
+): Promise<readonly unknown[]> {
+  try {
+    const managed = existsSync(path.join(probe.updateRoot, 'pm'))
+    const command = managed ? resolveInstallationLauncher(probe.updateRoot, false, probe.hermesHome) : probe.python
+
+    if (!command) {
+      throw new Error('no interpreter for this installation')
+    }
+
+    const { stdout } = await execute(command, [managed ? '--run-module' : '-m', 'hermes_cli.source_active_work'], {
+      cwd: probe.updateRoot,
+      env: await sourceUpdateEnvironment(probe.updateRoot, probe.hermesHome),
+      encoding: 'utf8',
+      timeout: ACTIVE_WORK_TIMEOUT_MS
+    })
+
+    const work = (JSON.parse(stdout) as { active_work?: unknown }).active_work
+
+    return Array.isArray(work) ? work : []
+  } catch (error) {
+    log(`[updates] could not tell what this device is running: ${error instanceof Error ? error.message : String(error)}`)
+
+    return []
+  }
+}
+
 /** Python owns config identity and publication checks; this bridge only transports them. */
 export async function readSourceUpdate(probe: SourceUpdateProbe): Promise<SourceUpdate | null> {
   // The install launcher boots PM's committed Python and dependency generation.

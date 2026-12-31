@@ -7,7 +7,7 @@ import type { UpdaterApplyResultWire, UpdaterStrategy } from './index'
 
 /** Why this apply waits for the user, or null to go ahead: nothing it would wait for is running. */
 export async function runningWorkRefusal(
-  strategy: Pick<UpdaterStrategy, 'activeWork' | 'canStopActiveWork' | 'mechanism'>,
+  strategy: Pick<UpdaterStrategy, 'activeWork' | 'mechanism'> & { canStopActiveWork?: boolean },
   confirmed: boolean
 ): Promise<UpdaterApplyResultWire | null> {
   const activeWork = confirmed ? [] : ((await strategy.activeWork?.()) ?? [])
@@ -21,7 +21,7 @@ export async function runningWorkRefusal(
     mechanism: strategy.mechanism,
     error: 'active-work',
     activeWork,
-    ...(strategy.canStopActiveWork?.() ? { canStopActiveWork: true } : {})
+    ...(strategy.canStopActiveWork ? { canStopActiveWork: true } : {})
   }
 }
 
@@ -33,25 +33,6 @@ export function localUpdateAllRow<Row extends object>(base: Row, result: Updater
     ...(result.error === 'active-work'
       ? { skipped: true, reason: result.error, activeWork: result.activeWork, canStopActiveWork: result.canStopActiveWork }
       : { detail: result.message || 'update started' })
-  }
-}
-
-/** The gateway's own list of what a stop would interrupt (`hermes_cli/web_routers/actions.py`). */
-export const ACTIVE_WORK_PATH = '/api/hermes/update/active-work'
-
-/** What this device is running; empty when that cannot be told, as an unreadable answer never blocks an update. */
-export async function readActiveWork(
-  fetchWork: () => Promise<unknown>,
-  log: (message: string) => void
-): Promise<readonly unknown[]> {
-  try {
-    const work = ((await fetchWork()) as { active_work?: unknown } | null)?.active_work
-
-    return Array.isArray(work) ? work : []
-  } catch (error) {
-    log(`[updates] could not tell what this device is running: ${error instanceof Error ? error.message : String(error)}`)
-
-    return []
   }
 }
 

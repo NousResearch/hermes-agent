@@ -130,18 +130,29 @@ it.skipIf(IS_WINDOWS).each([
     return { unref: (): void => {} }
   })
 
+  const launched = (): boolean | undefined => {
+    fs.rmSync(markerPath(deps.hermesHome), { force: true })
+
+    return spawned.pop()?.includes('--force')
+  }
+
   try {
     const strategy = createCheckoutStrategy(deps)
-    expect(strategy.canStopActiveWork?.()).toBe(supported)
-    expect(await strategy.activeWork?.()).toEqual(supported ? [chat] : [])
+    const refusal = { ok: false, error: 'active-work', activeWork: [chat], canStopActiveWork: true }
+    expect(await strategy.apply()).toMatchObject(supported ? refusal : { handedOff: true })
+    expect(launched()).toBe(supported ? undefined : false)
 
     expect(await strategy.apply({ confirmActiveWork: true })).toMatchObject({ handedOff: true })
-    fs.rmSync(markerPath(deps.hermesHome), { force: true })
+    expect(launched()).toBe(false)
     expect(await strategy.apply({ confirmActiveWork: true, stopActiveWork: true })).toMatchObject({ handedOff: true })
-    expect(spawned.map(args => args.includes('--force'))).toEqual([false, supported])
+    expect(launched()).toBe(supported)
 
+    // The fresh check decides: with nothing to install no work is stopped, and a failed check says so.
     deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', updateAvailable: false })
-    expect(await strategy.activeWork?.()).toEqual([])
+    expect(await strategy.apply({ confirmActiveWork: true, stopActiveWork: true })).toMatchObject({ handedOff: true })
+    expect(launched()).toBe(false)
+    deps.readSourceUpdate = async () => ({ supported: true, branch: 'main', error: 'fetch-failed' })
+    expect(await strategy.apply()).toMatchObject({ ok: false, error: 'fetch-failed' })
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

@@ -34,8 +34,10 @@ def test_slash_reasoning_and_yolo_reach_the_live_session() -> None:
             assert "high" in out and agent.reasoning_config == {"enabled": True, "effort": "high"}
             write_key.assert_not_called()  # session scope: config.yaml untouched
 
-            assert "OFF" in _exec("s1", "/yolo of")["result"]["output"]  # a typo never turns approvals off
-            assert not is_session_yolo_enabled("live-key")
+            for typo, usage in (("/yolo of", "Usage: /yolo [on|off]"), ("/reasoning hihg", "Usage: /reasoning <")):
+                assert usage in _exec("s1", typo)["result"]["output"]
+            assert not is_session_yolo_enabled("live-key")  # a typo never turns approvals off
+            assert agent.reasoning_config == {"enabled": True, "effort": "high"}
             assert "ON" in _exec("s1", "/yolo")["result"]["output"]
             assert is_session_yolo_enabled("live-key")
             assert "OFF" in _exec("s1", "/yolo off")["result"]["output"]
@@ -44,8 +46,22 @@ def test_slash_reasoning_and_yolo_reach_the_live_session() -> None:
         toggle_session_yolo("live-key", False)
 
 
-def test_unrecognised_reasoning_form_still_reaches_the_worker() -> None:
-    worker = SimpleNamespace(run=lambda cmd: f"worker:{cmd}", pop_seed=lambda: "")
-    session = {"session_key": "k", "agent": None, "slash_worker": worker}
-    with patch.dict(server._sessions, {"s2": session}):
-        assert _exec("s2", "/reasoning bogus")["result"]["output"] == "worker:/reasoning bogus"
+def test_mistyped_yolo_changes_nothing_in_the_cli_and_messaging(monkeypatch) -> None:
+    import asyncio
+
+    import cli
+    from approval.gate import is_session_yolo_enabled
+    from gateway.platforms.base import MessageEvent
+    from gateway.slash_commands import GatewaySlashCommandsMixin
+
+    said = []
+    monkeypatch.setattr(cli, "_cprint", said.append)
+    host = SimpleNamespace(session_id="typo-key", _toggle_yolo=lambda *a: said.append(a))
+    for typed in ("/yolo of", "/yolo off", "/yolo"):
+        cli.HermesCLI._cmd_yolo(host, typed)
+    assert said == ["  Usage: /yolo [on|off]", (False,), ()]
+
+    # The runner stand-in has no attributes: a typo is answered before any state is read.
+    reply = asyncio.run(GatewaySlashCommandsMixin._handle_yolo_command(SimpleNamespace(), MessageEvent(text="/yolo of")))
+    assert "Usage: /yolo [on|off]" in str(reply)
+    assert not is_session_yolo_enabled("typo-key")

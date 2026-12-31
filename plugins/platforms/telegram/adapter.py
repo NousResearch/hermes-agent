@@ -3846,7 +3846,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     @property
     def _EA_REASON_LABEL(self) -> str:
-        return f"{_html.escape(t('gateway.exec_approval.reason_label'))}: "
+        return f"{_html.escape(ea_t('gateway.exec_approval.reason_label'))}: "
 
     @property
     def _EA_SMART_DENY_LINE(self) -> str:
@@ -4416,7 +4416,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             count = 0
         with approval_kind_scope(self._approval_kinds.pop(approval_id, "command")):  # the tap runs outside the send's binding
             if count:
-                label = t("platform.telegram.approval." + {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(choice, "resolved_generic"))
+                label = ea_t("platform.telegram.approval." + {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(choice, "resolved_generic"))
                 edit_text = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
             else:
                 label = t("platform.telegram.approval.expired")

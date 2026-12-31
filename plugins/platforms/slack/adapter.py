@@ -5821,7 +5821,7 @@ class SlackAdapter(SlackNativeStopMixin, SlackSocketLifecycleMixin, SlackVaultCo
             count = 0
         # The click runs outside the send's binding: rebuild the card as it was sent.
         with approval_kind_scope(self._approval_kinds.pop(approval_key, "command")):
-            decision_text = (t(self._APPROVAL_DECISION_KEYS[choice], user=user_name) if count
+            decision_text = (ea_t(self._APPROVAL_DECISION_KEYS[choice], user=user_name) if count
                              else approval_expired_text("platform.shared.approval_expired"))
             body = self._section_text(message).replace(self._ea_deadline_line(), "")
         await self._finalize_interactive_message(

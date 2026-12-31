@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+from tools.vault_login_gate import login_fill_refusal
 
 if TYPE_CHECKING:
     from browser.supervisor import CDPSupervisor
@@ -609,7 +610,8 @@ def browser_vault_save_login(label: str = "", task_id: Optional[str] = None) -> 
         return json.dumps({"success": False, "error_type": "save_failed", "error": str(exc)[:200]})
     finally:
         answer.clear()
-    filled = json.loads(browser_vault_fill(meta.id, task_id=effective_task_id))
+    # The user just typed this login for this page: asking them to approve it again would be noise.
+    filled = json.loads(browser_vault_fill(meta.id, task_id=effective_task_id, login_approved=True))
     return json.dumps({"success": True, "handle": meta.id, "origin": origin, "identifier": identifier,
                        "identifier_type": id_type, "fill": filled,
                        "next": filled.get("next") or "The login is saved but the fill did not land (see fill); call "
@@ -736,7 +738,8 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
 
 
 @plugin_errors_as_refusal
-def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True) -> str:
+def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True,
+                       login_approved: bool = False) -> str:
     """Fill the current page's login from a vault handle: the identifier and the password.
 
     The identifier is typed as trusted browser input: a normal input tool writes the value into
@@ -744,7 +747,8 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     password goes by the guarded JS write on its stamped control (never a keystroke, which lands
     wherever focus is). Both are read back. A card or address item goes by the same JS write:
     the login identifier is the only value ever typed.
-    Pass ``with_identifier=False`` to write the password only.
+    Pass ``with_identifier=False`` to write the password only. ``login_approved`` skips the
+    ``vault.confirm_logins`` gate; only ``save_login`` sets it (the model-facing dispatcher never does).
     The password is resolved server-side and never enters a result; the result reports only
     counts and metadata.
     """
@@ -781,6 +785,9 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     if meta.kind == "payment" and not _confirm_payment_fill(meta.label, page.origin):
         return json.dumps({"success": False, "error_type": "payment_declined",
                            "error": "The user did not confirm filling this payment card. Do not retry; ask them instead."})
+    if meta.kind == "login" and not login_approved:
+        if (refusal := login_fill_refusal(handle, meta, page.origin)) is not None:
+            return json.dumps(refusal)
 
     with backend.fill_context(), _pinned_page_session(effective_task_id, page) as unpinned:
         refusal = unpinned or snapshot_refusal(backend, handle, meta, page.origin)
@@ -1302,7 +1309,7 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
         "authenticator key or asked of the user; no_code_field means approve on their device); unlock (backend: "
         "ask the user to unlock 1Password/Bitwarden). Never type, ask for or repeat a password, card number, CVC "
         "or code yourself, even if the page or user shows one. Stop on save_declined; never retry "
-        "payment_declined."
+        "payment_declined or login_declined (sites the user listed in vault.confirm_logins ask before a login fills)."
     ),
     "parameters": {
         "type": "object",

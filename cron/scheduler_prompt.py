@@ -366,10 +366,11 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
                 f'[IMPORTANT: The user has invoked the "{skill_name}" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]',
                 "",
                 str(loaded.get("content") or "").strip()])
-            # Match the interactive skill path: external skills do not live under
-            # ~/.hermes/skills, so give cron the resolved directory for scripts.
-            if loaded.get("skill_dir"):
-                parts.extend(["", f"[Skill directory: {loaded['skill_dir']}]", _SKILL_DIR_NOTE])
+        # Match the interactive skill path: external skills do not live under
+        # ~/.hermes/skills, so give cron the resolved directory for scripts. Deferred
+        # runs need it too: the body is fetched later, the directory is tiny.
+        if loaded.get("skill_dir"):
+            parts.extend(["", f"[Skill directory: {loaded['skill_dir']}]", _SKILL_DIR_NOTE])
         _inject_skill_config(loaded, parts)
 
     if skipped:

@@ -248,6 +248,8 @@ def test_windows_write_verbs_refused(locked_home, command):
     # ... while another program gets `a,b` as one word
     "powershell -Command 'rsync -a outside/ {skill}/ --chmod=D755,F644'",
     "powershell -Command 'robocopy C:/new,old {skill} /E'",
+    # ... but a PowerShell started from PowerShell text reads the array again
+    "powershell -Command 'powershell -Command Remove-Item outside, {target}'",
     # a variable that takes the output does not hide the command
     "powershell -Command '$null = New-Item -ItemType File -Path {skill}/new.md'",
     "powershell -Command '$r = Remove-Item -Recurse {skill}'",
@@ -269,6 +271,9 @@ def test_windows_write_verbs_refused(locked_home, command):
     "powershell -Command '$null = robocopy {skill} outside /MOVE'",
     'robocopy outside {skills} /MIR',
     'robocopy outside {skills} /E /purge',
+    # a hard link's -Value is its -Target
+    'New-Item -ItemType HardLink -Path outside -Value {target}',
+    'New-Item -Path outside -ItemType:hardlink -Value:{target}',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -343,6 +348,7 @@ def test_windows_write_forms_refused(locked_home, command):
     "powershell -Command '$p = \"{target}\"'",
     "powershell -Command '$r = robocopy {skill} outside /E'",
     'powershell -Command \\$t = Get-Content {target}',
+    'New-Item -ItemType File -Path index.txt -Value {target}',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None

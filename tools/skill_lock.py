@@ -430,8 +430,9 @@ _CMDLET_ALIASES = frozenset({"copy", "del", "erase", "rd", "rmdir", "rm", "move"
 
 
 def _powershell_arguments(verb: str, args: list[str]) -> list[str]:
-    """*args* as *verb* gets them: only a cmdlet takes arrays, another program gets `a,b` as one word."""
-    if "-" in verb or verb in _CMDLET_ALIASES:
+    """*args* as *verb* gets them: only a cmdlet takes arrays, another program gets `a,b` as one word.
+    A PowerShell started from here reads its words again, arrays included."""
+    if "-" in verb or verb in _CMDLET_ALIASES or verb in ("powershell", "pwsh"):
         return args
     return [",".join(group) for group in _arrays(args)]
 
@@ -457,6 +458,15 @@ def _without_parameter_values(groups: list[list[str]]) -> list[list[str]]:
     return kept
 
 
+def _hard_link_target_named(groups: list[list[str]]) -> list[list[str]]:
+    """New-Item's `-Value` is the content of a file, but another name for `-Target` when it makes a link."""
+    if not any(word.lower().rpartition(":")[2] == "hardlink" for group in groups for word in group):
+        return groups
+    named = [(group, group[0].partition(":")) for group in groups]
+    return [["-target" + colon + joined, *group[1:]] if len(name) > 1 and "-value".startswith(name.lower()) else group
+            for group, (name, colon, joined) in named]
+
+
 def _new_item_paths(groups: list[list[str]]) -> list[str]:
     """What ``New-Item [-Path] DIR -Name FILE`` creates: the name below every path. The value of any
     other parameter counts by itself: a hard link to `-Target` is a second way to write that file."""
@@ -479,9 +489,11 @@ def _new_item_paths(groups: list[list[str]]) -> list[str]:
 def _written_operands(verb: str, args: list[str], powershell: bool = False) -> list[str]:
     """The operands of a verb that writes all of them; *powershell*: its aliases take cmdlet parameters."""
     if "-" in verb or (powershell and verb in _CMDLET_ALIASES):
-        groups = _without_parameter_values(_arrays(args if powershell else _mark_commas(args)))
+        groups = _arrays(args if powershell else _mark_commas(args))
         if verb in ("new-item", "mkdir"):
+            groups = _without_parameter_values(_hard_link_target_named(groups))
             return [path for path in _new_item_paths(groups) if path]
+        groups = _without_parameter_values(groups)
         args = [word for group in groups for word in group]
     switches = {f"/{letter}" for letter in _CMD_LETTER_SWITCHES.get(verb, "")}
     operands = [a for a in _operands(args) if a.lower() not in switches]

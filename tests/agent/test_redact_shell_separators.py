@@ -155,6 +155,18 @@ def test_an_empty_assignment_keeps_the_program_visible(command):
     assert redact_approval_display(command, force=True, is_command=True) == command
 
 
+@pytest.mark.parametrize("command, shown", [
+    # A guard is no field separator: a ``;`` in front of a piece starts the semicolon-delimited
+    # connection-string reading, which takes the program for the tail of a value.
+    ("echo $(date) && host=db password= rm -rf build",
+     "echo $(date) && host=db password= rm -rf build"),
+    ("echo $(date) && host=db password=s3cret rm -rf build",
+     "echo $(date) && host=db password=*** rm -rf build"),
+])
+def test_a_guarded_piece_keeps_the_program_visible(command, shown):
+    assert redact_approval_display(command, force=True, is_command=True) == shown
+
+
 @pytest.mark.parametrize("text, shown", [
     # Only the shell reading ends the value at a space; logs and chat text keep masking it.
     (f"DB_PASSWORD= {S}", "DB_PASSWORD= ***"),

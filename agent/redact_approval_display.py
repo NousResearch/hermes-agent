@@ -88,7 +88,8 @@ _WORD_RE = re.compile(r"[^\s\"'=]+")
 _WORK_PER_CHAR, _WORK_FLOOR = 4, 1_000_000  # characters masked per command, a fraction of a second
 # Keeps a piece that does not start a command from matching the start-of-line rules without naming a
 # program for the assignment scan either: a word in front of ``KEY= value`` makes it a data argument.
-_GUARD = "; "
+# A ``|`` separates nothing else: a ``;`` starts the semicolon-delimited connection-string reading.
+_GUARD = "| "
 
 
 class ShellCommand(str):

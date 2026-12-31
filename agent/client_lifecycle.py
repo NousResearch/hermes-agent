@@ -110,6 +110,57 @@ def credential_refresh_lock(agent: Any) -> threading.RLock:
     return vars(agent).setdefault("_credential_lock", threading.RLock())
 
 
+def _anthropic_client_leases(agent: Any) -> dict[int, list[Any]]:
+    """Per-agent active borrow counts for ``_anthropic_client`` guarded by :func:`credential_refresh_lock`."""
+    return vars(agent).setdefault("_anthropic_client_leases", {})
+
+
+def borrow_anthropic_client(agent: Any, client: Any) -> Any:
+    """Mark *client* as in-flight so credential rotation defers closing its transport until release."""
+    if client is None:
+        return None
+    with credential_refresh_lock(agent):
+        leases = _anthropic_client_leases(agent)
+        entry = leases.get(id(client))
+        if entry is None:
+            leases[id(client)] = [client, 1, False]
+        else:
+            entry[1] += 1
+    return client
+
+
+def release_anthropic_client(agent: Any, client: Any) -> None:
+    """Release an in-flight borrow of *client*, closing it now if rotation retired it meanwhile."""
+    if client is None:
+        return
+    should_close = False
+    with credential_refresh_lock(agent):
+        leases = _anthropic_client_leases(agent)
+        entry = leases.get(id(client))
+        if entry is None:
+            return
+        entry[1] -= 1
+        if entry[1] <= 0:
+            leases.pop(id(client), None)
+            should_close = bool(entry[2])
+    if should_close:
+        with suppress(Exception):
+            client.close()
+
+
+def retire_anthropic_client(agent: Any, client: Any) -> None:
+    """Close *client* immediately unless an off-lock borrower still holds it, in which case defer close."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        entry = _anthropic_client_leases(agent).get(id(client))
+        if entry is not None and entry[1] > 0:
+            entry[2] = True
+            return
+    with suppress(Exception):
+        client.close()
+
+
 def _credential_locked(method):
     """Run a credential-refresh method under :func:`credential_refresh_lock`."""
     @functools.wraps(method)
@@ -1088,20 +1139,21 @@ class ClientLifecycleMixin:
         """Rebuild the Anthropic client on ``new_token`` and move every holder of the old one."""
         if not new_token or new_token == self._anthropic_api_key:
             return False
-        with suppress(Exception):
-            self._anthropic_client.close()
-        try:
-            base_url = getattr(self, "_anthropic_base_url", None)
-            self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
-        except Exception as exc:
-            logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc, exc_info=True)
-            return False
-        old_token = self._anthropic_api_key
-        self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
-        if self.api_key == old_token:
-            self.api_key = new_token
-        self._move_anthropic_token_holders(old_token, new_token)
-        return True
+        with credential_refresh_lock(self):
+            old_client = self._anthropic_client
+            try:
+                base_url = getattr(self, "_anthropic_base_url", None)
+                self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
+            except Exception as exc:
+                logger.warning("Failed to rebuild Anthropic client after credential refresh: %s", exc, exc_info=True)
+                return False
+            retire_anthropic_client(self, old_client)
+            old_token = self._anthropic_api_key
+            self._anthropic_api_key, self._is_anthropic_oauth = new_token, self._anthropic_oauth_flag(new_token)
+            if self.api_key == old_token:
+                self.api_key = new_token
+            self._move_anthropic_token_holders(old_token, new_token)
+            return True
 
     def _move_anthropic_token_holders(self, old_token: str, new_token: str) -> None:
         # A refresh revokes the old token: every holder of it (the compressor's main_runtime, the
@@ -1263,12 +1315,13 @@ class ClientLifecycleMixin:
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
         old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
-            with suppress(Exception):
-                self._anthropic_client.close()
-            self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
-            self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
-            self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
-            self.api_key, self.base_url = runtime_key, stripped_base
+            with credential_refresh_lock(self):
+                old_client = self._anthropic_client
+                self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
+                self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
+                retire_anthropic_client(self, old_client)
+                self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)
+                self.api_key, self.base_url = runtime_key, stripped_base
             # A moved route's copies belong to the old endpoint; adopt_main_credential re-checks them.
             if route_changed:
                 from agent.route_verdicts import reset_route_verdicts

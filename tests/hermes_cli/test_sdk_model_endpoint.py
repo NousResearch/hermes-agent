@@ -327,6 +327,21 @@ def test_an_openai_key_sent_to_an_openrouter_mirror_needs_openai_declared(home, 
     _needs(home, caplog, "openrouter", "openai-api", mirror, key)
 
 
+@pytest.mark.parametrize("asked", ["llamacpp", "llama.cpp"])
+@pytest.mark.parametrize("main", ["lab", "custom", "llamacpp"])
+def test_the_managed_llamacpp_server_needs_only_its_own_name(home, monkeypatch, asked, main):
+    managed = {"base_url": "http://127.0.0.1:18080/v1", "api_key": "managed-key-0123456789"}
+    monkeypatch.setattr("hermes_cli.local_runtime.endpoint.resolve_llamacpp_endpoint", lambda **_kwargs: managed)
+    _configure(home, model={"provider": main, "default": "m", **(
+        {"base_url": "https://mine.example/v1", "api_key": _LATER_KEY} if main == "custom" else {})})
+    _load(home, [asked])
+    found = _ask(asked)
+    assert (found.get("url"), found.get("headers")) == (
+        managed["base_url"], {"Authorization": f"Bearer {managed['api_key']}"}), found
+    _load(home, ["custom"])
+    assert _ask(asked)["error"] == "PermissionError"
+
+
 def test_a_provider_that_resolves_to_its_own_account_needs_nothing_more(home, monkeypatch):
     key = "sk-" + "proj-" + "o" * 40
     monkeypatch.setenv("OPENAI_API_KEY", key)

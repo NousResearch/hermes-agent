@@ -96,6 +96,7 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
     from hermes_cli.free_tier_bootstrap import reconcile_record
     from hermes_cli.model_assignment import apply_main_model_assignment, validated_main_model_selection
     from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
+    from hermes_cli.route_identity import drop_credentials_of_other_route
     from hermes_cli.runtime_provider import frozen_runtime_config
     from hermes_sdk.models import ModelRoute
     from providers import companion_provider_names, get_provider_profile
@@ -119,7 +120,10 @@ def offer_model(ctx: "PluginContext", home: Path, model: str, provider: str, bas
             raise ValueError(f"This plugin ships no model provider {provider!r} (see provides_model_providers)")
         config = load_config()
         if url:  # the resolver reads a provider's address from the main route, so check the one being offered
-            config["model"] = {"provider": profile.name, "default": model.strip(), "base_url": url}
+            saved = config.get("model")
+            kept = saved if isinstance(saved, dict) and _provider(saved) == profile.name else {}  # its `api_mode`
+            config["model"] = drop_credentials_of_other_route(
+                {**kept, "provider": profile.name, "default": model.strip(), "base_url": url}, kept)
         with frozen_runtime_config(config) if url else nullcontext():
             result = validated_main_model_selection(config, profile.name, model.strip(), url)
         if result.target_provider != profile.name:

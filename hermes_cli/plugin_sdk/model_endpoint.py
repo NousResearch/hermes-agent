@@ -75,6 +75,8 @@ def _account(asked: str, runtime: Mapping[str, Any], normalize: Callable[[str], 
 
     from .facts import _is_main_route, _main_model
 
+    if runtime.get("source") == "local-runtime":  # Hermes' own llama.cpp server, which only its names resolve to
+        return asked
     used, url = str(runtime.get("provider") or "").strip().lower(), str(runtime.get("base_url") or "")
     config = load_config_readonly() or {}
     if used == "custom" and _get_named_custom_provider(asked, config=config, resolve_credentials=False):

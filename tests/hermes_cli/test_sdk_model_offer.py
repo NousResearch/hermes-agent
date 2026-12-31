@@ -451,6 +451,23 @@ def test_a_model_is_checked_at_the_address_being_offered(kit, query) -> None:
     assert _config(kit.home)["model"]["base_url"] == url
 
 
+@in_process
+@pytest.mark.parametrize("url, same", [(URL, True), ("http://127.0.0.1:4998/v1", False)])
+def test_an_offer_made_again_with_its_address_keeps_the_saved_api_mode(kit, monkeypatch, url, same) -> None:
+    from hermes_cli import model_assignment
+
+    checked, validate = [], model_assignment.validated_main_model_selection
+    monkeypatch.setattr(model_assignment, "validated_main_model_selection",
+                        lambda config, *args: checked.append(dict(config["model"])) or validate(config, *args))
+    kit.offer(base_url=URL)
+    _edit(kit.home, model={**_config(kit.home)["model"], "api_mode": "anthropic_messages", "key_env": "KIT_ROUTE_KEY"})
+    assert kit.offer(model="kit/fast", base_url=url) == ["kit-route", "kit/fast", url]
+    model = _config(kit.home)["model"]
+    assert (model["default"], model["api_mode"], model["base_url"]) == ("kit/fast", "anthropic_messages", url)
+    # A key saved for the old address is neither kept for another one nor used to check it.
+    assert ("key_env" in model, "key_env" in checked[-1]) == (same, same)
+
+
 @pytest.fixture
 def plane(kit, monkeypatch):
     """Remote Config serving *kit*'s config from here on."""

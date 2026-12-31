@@ -11,7 +11,10 @@ from agent.dsml_markup import StreamingDsmlScrubber
 from agent.stream_delivery import StreamDeliveryMixin
 from agent.think_scrubber import StreamingThinkScrubber
 from cli import _strip_reasoning_tags
+from tests.agent import test_length_continuation_window_headroom as length_cut
+from tests.agent.test_run_agent import _mock_response
 
+loop_agent = length_cut.loop_agent
 P = "\uff5c"  # fullwidth vertical bar
 
 
@@ -95,3 +98,11 @@ def test_retry_after_a_stream_cut_inside_a_call_shows_its_text():
     agent._claim_stream_writer()
     agent._fire_stream_delta("The answer.")
     assert "".join(agent.shown) == "The answer."
+
+
+def test_answer_after_a_length_cut_inside_a_call_is_kept(loop_agent):
+    loop_agent.client.chat.completions.create.side_effect = [
+        length_cut._length_response(f'Checking. <{P}DSML{P}invoke name="terminal">par', prompt_tokens=4_000),
+        _mock_response(content="The answer is 4."),
+    ]
+    assert length_cut._run(loop_agent, "go")["final_response"] == "Checking. The answer is 4."

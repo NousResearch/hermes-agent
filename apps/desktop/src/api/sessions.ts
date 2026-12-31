@@ -255,6 +255,8 @@ export interface SidebarSessionSlice {
   errors?: Array<{ connection_id?: string; profile: string; error: string }>
   /** Saved gateways this slice holds no rows from (see `PaginatedSessions.uncovered_connections`). */
   uncovered_connections?: string[]
+  /** See `PaginatedSessions.partial_connections`. */
+  partial_connections?: PaginatedSessions['partial_connections']
   /** Chats per profile. When the answer spans machines, `agent_totals` has each machine's own (`''`:
    *  the one its untagged rows are from) and this adds up the names they share. */
   profile_totals?: Record<string, number>
@@ -352,19 +354,22 @@ async function listSidebarSessionsLegacy(req: SidebarSessionsRequest): Promise<S
       agent_totals: recents.agent_totals,
       sessions: recents.sessions,
       ...(recentsErrors.length ? { errors: recentsErrors } : {}),
-      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {})
+      ...(recents.uncovered_connections ? { uncovered_connections: recents.uncovered_connections } : {}),
+      ...(recents.partial_connections ? { partial_connections: recents.partial_connections } : {})
     },
     cron: {
       sessions: cron.sessions,
       ...(cronErrors.length ? { errors: cronErrors } : {}),
-      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {})
+      ...(cron.uncovered_connections ? { uncovered_connections: cron.uncovered_connections } : {}),
+      ...(cron.partial_connections ? { partial_connections: cron.partial_connections } : {})
     },
     messaging: {
       profile_totals: messaging.profile_totals,
       agent_totals: messaging.agent_totals,
       sessions: messaging.sessions,
       ...(messagingErrors.length ? { errors: messagingErrors } : {}),
-      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {})
+      ...(messaging.uncovered_connections ? { uncovered_connections: messaging.uncovered_connections } : {}),
+      ...(messaging.partial_connections ? { partial_connections: messaging.partial_connections } : {})
     }
   }
 

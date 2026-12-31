@@ -110,12 +110,14 @@ export function assembleSidebarSessionSlices(recents: unknown, cron: unknown, me
   const slice = (data: unknown) => {
     const errors = errorsOf(data)
     const uncovered = fieldOf(data, 'uncovered_connections')
+    const partial = fieldOf(data, 'partial_connections')
     const totals = fieldOf(data, 'agent_totals')
 
     return {
       sessions: rowsOf(data),
       ...(errors ? { errors } : {}),
       ...(Array.isArray(uncovered) ? { uncovered_connections: uncovered } : {}),
+      ...(partial ? { partial_connections: partial } : {}),
       ...(totals ? { agent_totals: totals } : {})
     }
   }

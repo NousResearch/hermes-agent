@@ -31,6 +31,8 @@ export interface RegistrySessionSourceDeps {
   installId: (connectionId: string, descriptor: unknown) => Promise<string | undefined>
   /** SSH: named profiles the connection's default backend serves. */
   sharedProfiles: (connectionId: string, backends: SessionBackend[]) => string[] | undefined
+  /** This device's profiles, pooled or not. */
+  profilesOnDisk?: () => string[]
   pendingMs?: number
 }
 
@@ -77,7 +79,8 @@ export async function collectRegistrySessionSources(
     if (backends.length) {
       const backendId = await deps.installId(connection.id, backends[0].descriptor)
       const sharedProfiles = connection.kind === 'ssh' ? deps.sharedProfiles(connection.id, backends) : undefined
-      sources.push({ backendId, backends, connectionId: connection.id, kind: connection.kind, sharedProfiles })
+      const profilesOnDisk = connection.kind === 'local' ? deps.profilesOnDisk?.() : undefined
+      sources.push({ backendId, backends, connectionId: connection.id, kind: connection.kind, profilesOnDisk, sharedProfiles })
     }
   }
 

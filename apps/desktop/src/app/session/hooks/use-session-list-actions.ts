@@ -409,6 +409,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             incoming: page,
             previous: previousMessaging,
             slice: 'messaging',
+            partialConnections: result.partial_connections,
             uncoveredConnections: result.uncovered_connections
           })
         ),
@@ -527,6 +528,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
               errors: result.errors,
               incoming,
               previous: previousInPlatform,
+              partialConnections: result.partial_connections,
               uncoveredConnections: result.uncovered_connections
             }),
             sessionsToKeep(displayProfile)
@@ -730,6 +732,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                 previous,
                 previousOnScreen: prev,
                 slice: 'recents',
+                partialConnections: recents.partial_connections,
                 uncoveredConnections: recents.uncovered_connections
               })
             )
@@ -822,6 +825,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                   incoming: page,
                   previous: prev,
                   slice: 'cron',
+                  partialConnections: result.cron.partial_connections,
                   uncoveredConnections: result.cron.uncovered_connections
                 })
               ),
@@ -858,6 +862,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
                 incoming: messagingPage,
                 previous: previousMessaging,
                 slice: 'messaging',
+                partialConnections: result.messaging.partial_connections,
                 uncoveredConnections: result.messaging.uncovered_connections
               })
             ),

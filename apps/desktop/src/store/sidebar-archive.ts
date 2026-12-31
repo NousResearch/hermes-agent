@@ -80,7 +80,7 @@ function ingestPage(rows: readonly SessionInfo[], seen: Set<string>, sessions: S
 }
 
 function noteCoverage(page: ArchivedPage, connections: Set<string>, profiles: Set<string>): void {
-  for (const connId of page.uncovered_connections ?? []) {
+  for (const connId of [...(page.uncovered_connections ?? []), ...Object.keys(page.partial_connections ?? {})]) {
     if (connId) {
       connections.add(connId)
     }

@@ -453,7 +453,12 @@ export interface RegistrySessionSource {
   /** The connection's gateway install_id, when known. Sources sharing one are the same backend
    *  and count their session totals once; a source without one is never summed with another. */
   backendId?: string
+  /** This device: the profiles it has on disk, read or not. */
+  profilesOnDisk?: string[]
 }
+
+/** Per connection, the profiles an answer that covers it did not read: all but `read`, or `unread`. */
+export type PartialReads = Record<string, { read?: string[]; unread?: string[] }>
 
 type PinnedRegistrySessionSource = Pick<RegistrySessionSource, 'connectionId'> &
   Partial<Pick<RegistrySessionSource, 'backends' | 'kind' | 'sharedProfiles'>>
@@ -545,6 +550,14 @@ export type GetJsonForDescriptor = (descriptor: unknown, path: string) => Promis
 interface PagedSessionRows {
   rows: unknown[]
   first: unknown
+  /** Profiles the aggregate names as failed. */
+  failed: string[]
+}
+
+const failedProfilesOf = (page: unknown): string[] => {
+  const errors = page && typeof page === 'object' ? (page as { errors?: unknown }).errors : null
+
+  return Array.isArray(errors) ? errors.map(error => String(error?.profile ?? '').trim()).filter(Boolean) : []
 }
 
 /** Read one registry source without sending a page larger than the backend cap. */
@@ -566,13 +579,14 @@ async function fetchSessionRowsInPages(
     if (!needsPaging) {
       const page = await getPage(`${basePath}?${searchParams}`)
 
-      return { rows: rowsOf(page), first: page }
+      return { rows: rowsOf(page), first: page, failed: failedProfilesOf(page) }
     }
 
     const sessions: unknown[] = []
     const backfilled: unknown[] = []
     const seenIds = new Set<string>()
     const backfilledIds = new Set<string>()
+    const failed = new Set<string>()
     let first: unknown
     let pageOffset = requestedOffset
     let targetOffset = requestedOffset + requestedLimit
@@ -585,6 +599,7 @@ async function fetchSessionRowsInPages(
 
       const page = await getPage(`${basePath}?${pageParams}`)
       first ??= page
+      failedProfilesOf(page).forEach(profile => failed.add(profile))
       const pageRows = rowsOf(page)
 
       const total = nonNegativeNumber(page && typeof page === 'object' ? (page as { total?: unknown }).total : null)
@@ -642,7 +657,7 @@ async function fetchSessionRowsInPages(
       sessions.push(row)
     }
 
-    return { rows: sessions, first }
+    return { rows: sessions, first, failed: [...failed] }
   } catch {
     return null
   }
@@ -660,14 +675,15 @@ async function fetchSessionRowsInPages(
  * browser for those.
  *
  * A dead or erroring gateway contributes nothing rather than breaking the
- * sidebar.
+ * sidebar. One that answered for some of its profiles names them in `partial`.
  */
 export async function fetchRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
   getJson: GetJsonForDescriptor,
   reportedTotals?: Map<string, number>,
-  answered?: Set<string>
+  answered?: Set<string>,
+  partial?: PartialReads
 ): Promise<unknown[]> {
   const rows: unknown[] = []
 
@@ -725,19 +741,28 @@ export async function fetchRegistrySessionRows(
   }
 
   // Each backend's own list, labelled with the profile it runs as.
-  const readEachBackend = (source: RegistrySessionSource) =>
-    Promise.all(
+  const readEachBackend = async (source: RegistrySessionSource) => {
+    const read: string[] = []
+
+    await Promise.all(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
         params.delete('profile')
-        const read = await fetchSessionRowsInPages('/api/sessions', params, path => getJson(descriptor, path))
+        const list = await fetchSessionRowsInPages('/api/sessions', params, path => getJson(descriptor, path))
 
-        if (read) {
-          recordTotals(read.first, source.connectionId, profileLabel || 'default')
-          tag(read.rows, source.connectionId, profileLabel || 'default')
+        if (list) {
+          read.push(profileLabel || 'default')
+          recordTotals(list.first, source.connectionId, profileLabel || 'default')
+          tag(list.rows, source.connectionId, profileLabel || 'default')
         }
       })
     )
+
+    if (partial && read.length) {
+      const { profilesOnDisk } = source
+      partial[source.connectionId] = profilesOnDisk ? { unread: profilesOnDisk.filter(name => !read.includes(name)) } : { read }
+    }
+  }
 
   await Promise.all(
     sources.map(async source => {
@@ -767,6 +792,10 @@ export async function fetchRegistrySessionRows(
         recordTotals(aggregate.first, source.connectionId, null)
         tag(aggregate.rows, source.connectionId, null)
 
+        if (partial && aggregate.failed.length) {
+          partial[source.connectionId] = { unread: aggregate.failed }
+        }
+
         return
       }
 
@@ -786,6 +815,10 @@ export async function fetchRegistrySessionRows(
       if (read) {
         recordTotals(read.first, source.connectionId, 'default')
         tag(read.rows, source.connectionId, null)
+
+        if (partial) {
+          partial[source.connectionId] = { read: ['default'] }
+        }
       }
     })
   )

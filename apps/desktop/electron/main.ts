@@ -392,7 +392,7 @@ import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
-import { localProfileIsLive } from './local-profile-liveness'
+import { localProfileIsLive, localProfilesOnDisk } from './local-profile-liveness'
 import { readBridged, resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
 import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
@@ -14117,7 +14117,7 @@ async function interceptSessionRequestForRemote(request, registryConnectionId = 
     const remoteProfiles = configuredRemoteProfileNames()
 
     const registrySources = await pooledRegistrySessionSources(
-      shouldIncludeLocalRegistrySessionSource(registryConnectionId, !globalRemoteActive())
+      shouldIncludeLocalRegistrySessionSource(registryConnectionId, !primaryBackendIsRemote())
     )
 
     if (remoteProfiles.length === 0 && registrySources.length === 0) {
@@ -14151,7 +14151,7 @@ async function interceptSessionRequestForRemote(request, registryConnectionId = 
     const remoteProfiles = configuredRemoteProfileNames()
 
     const registrySources = await pooledRegistrySessionSources(
-      shouldIncludeLocalRegistrySessionSource(registryConnectionId, !globalRemoteActive())
+      shouldIncludeLocalRegistrySessionSource(registryConnectionId, !primaryBackendIsRemote())
     )
 
     if (remoteProfiles.length === 0 && registrySources.length === 0) {
@@ -14377,12 +14377,12 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   // trap). Reads omit include_hidden, so Bot Mode's hidden canonical chats
   // stay out of the global list, same as local sessions.
   const registrySources = registrySourcesOverride || (await pooledRegistrySessionSources())
-  const answered = new Set<string>(primaryOwner && !base?.errors?.length ? [primaryOwner] : [])
+  const [partial, answered] = [{}, new Set<string>(primaryOwner && !base?.errors?.length ? [primaryOwner] : [])]
   if (registrySources.length) {
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
-    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals, await primaryRowsPerConnection(searchParams, rowsOf(base), globalRemoteSessions.aggregateBackend))
+    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals, await primaryRowsPerConnection(searchParams, rowsOf(base), globalRemoteSessions.aggregateBackend), partial)
   }
 
   const recency = s => s?.[order] ?? s?.started_at ?? 0
@@ -14390,11 +14390,11 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
   const archivedOnly = searchParams.get('archived') === 'only'
   const ownerScope = ownerSessionScope(primaryProfileTotals, remoteOutcomes, pinned, primaryOwner, registryTotals)
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner), agentTotals: ownerScope.agentTotals }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered, !globalRemoteActive()) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner), agentTotals: ownerScope.agentTotals }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered, !primaryBackendIsRemote()), partial_connections: partial }
 }
 
 // A URL/cloud registry primary is never pooled; see canAggregatePinnedRegistryRead.
-function pinnedRegistryAggregateAvailable(id: null | string, profile: null | string | undefined, sources: RegistrySessionSource[]): Promise<boolean> { return canAggregatePinnedRegistryRead(id, profile, sources, !globalRemoteActive(), () => primaryAggregateConnectionId(globalRemoteSessions.aggregateBackend)) }
+function pinnedRegistryAggregateAvailable(id: null | string, profile: null | string | undefined, sources: RegistrySessionSource[]): Promise<boolean> { return canAggregatePinnedRegistryRead(id, profile, sources, !primaryBackendIsRemote(), () => primaryAggregateConnectionId(globalRemoteSessions.aggregateBackend)) }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.
 async function pooledRegistrySessionSources(includeLocal = false): Promise<RegistrySessionSource[]> {
@@ -14407,7 +14407,7 @@ async function pooledRegistrySessionSources(includeLocal = false): Promise<Regis
       scopePrefix: backendScopePrefix,
       reusedPrimary: connectionId => reusedPrimarySshDescriptor(registry, connectionId),
       installId: (connectionId, descriptor) => boundedInstallId(probeConnectionInstallId(connectionId, descriptor)),
-      sharedProfiles: sharedSshProfiles
+      sharedProfiles: sharedSshProfiles, profilesOnDisk: () => localProfilesOnDisk(HERMES_HOME)
     },
     includeLocal
   )
@@ -14535,7 +14535,7 @@ async function handleHermesApiRequest(request) {
           kind: () => registryConnectionKind(registryConnectionId)
         }
       : undefined,
-    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId, !globalRemoteActive())
+    async () => withUncoveredConnections(request, await forwardHermesApiRequest(request, registryConnectionId), isAllProfilesSessionListRequest(request?.method, request?.path) ? readDesktopConnectionsRegistry().connections : undefined, registryConnectionId, !primaryBackendIsRemote())
   )
 }
 

@@ -12,6 +12,9 @@ import sys
 import threading
 
 
+_normcase = os.path.normcase
+
+
 def _pm_generation_dirs(prefixes) -> set[Path]:
     """The PM generation dir (``<installs>/<key>/{environments,test-environment}/<gen>``) around
     each prefix that is a generation's ``venv``."""
@@ -21,6 +24,120 @@ def _pm_generation_dirs(prefixes) -> set[Path]:
         if venv.name in ("venv", ".venv") and venv.parent.parent.name in ("environments", "test-environment"):
             found.add(venv.parent)
     return found
+
+
+def _payload_manifest_paths() -> set[Path]:
+    """The sealed-payload manifest PM probes BESIDE the checkout.
+
+    ``pm.environments._payload_manifest`` reads ``<checkout>/../manifest.json``
+    (and ``<checkout>/manifest.json``) to decide whether the tree is a sealed
+    payload. The default install checks the repo out INSIDE the home
+    (``INSTALL_DIR=$HERMES_HOME/hermes-agent``), so on that layout the checkout's
+    PARENT is the home itself and the probe lands on ``$HERMES_HOME/manifest.json``
+    -- which this guard refuses, failing every test that reaches a PM entry point
+    (``pm.paths.store_root`` -> ``pm.environments.store_root`` -> the probe).
+
+    That read is the payload lookup itself, not Hermes state: the manifest
+    carries the payload's paths, and by contract a manifest that does not name
+    this tree reads as "not a payload" rather than an error. Only these two
+    files are exempt; every other path under the home stays guarded.
+    """
+    checkout = Path(__file__).resolve().parent.parent
+    return {checkout.parent / "manifest.json", checkout / "manifest.json"}
+
+
+def _pm_install_stamp_paths() -> set[Path]:
+    """The install stamps PM probes while it resolves the store.
+
+    ``pm.environments.store_root`` walks the checkout's ANCESTORS looking for the
+    install stamp that names the store (``install_stamp_path(directory)`` for the tree
+    and each of its parents). On a default install the checkout's parent IS the home
+    (``INSTALL_DIR=$HERMES_HOME/hermes-agent``), so the walk probes
+    ``$HERMES_HOME/install-stamp.json`` -- which this guard refuses, failing every test
+    that resolves a store.
+
+    A stamp is install metadata (what was installed, by which build), not Hermes state:
+    it names no account action. Ask PM where the stamps are rather than guessing a
+    layout. Only the stamps on the checkout's own ancestor chain are exempt; every
+    other path under the home stays guarded.
+    """
+    paths: set[Path] = set()
+    try:
+        from pm.paths import install_stamp_path, repo_root
+    except Exception:  # a checkout without PM must not break the guard
+        return paths
+    try:
+        root = Path(repo_root()).resolve()
+    except Exception:
+        return paths
+    for directory in (root, *root.parents):
+        try:
+            stamp = Path(install_stamp_path(directory))
+        except Exception:
+            continue
+        for candidate in (stamp, stamp.resolve()):
+            paths.add(candidate)
+    return paths
+
+
+def _pm_install_state_paths() -> set[Path]:
+    """The install-state facts PM reads to learn what it installed.
+
+    Two different lookups land here. ``pm.paths.facts_path`` / ``runtime_facts_path``
+    are the records of the installed tools (names, versions, digests, env), read on
+    ordinary entry points -- ``pm.install._facts`` is consulted while resolving the
+    active interpreter -- so a test that touches PM at all reads them.
+
+    ``pm.environments.owning_home_root`` names the root that installed this checkout
+    by checking ``<root>/installs/<install_key>/facts.json`` under the checkout's PARENT
+    and under the platform default home. On a default install the checkout sits INSIDE
+    the home, so that probe lands on the home's own install state.
+
+    These are install state, not user state: they name tools and their digests, never
+    anything the account did. Ask PM where they are rather than guessing a layout.
+    """
+    paths: set[Path] = set()
+    try:
+        from hermes_constants import _get_platform_default_hermes_home
+        from pm.environments import install_key
+        from pm.paths import facts_path, repo_root, runtime_facts_path
+    except Exception:  # a checkout without PM must not break the guard
+        return paths
+    for resolver in (facts_path, runtime_facts_path):
+        try:
+            paths.add(Path(resolver()))
+        except Exception:
+            continue
+    try:
+        root = Path(repo_root()).resolve()
+        key = str(install_key(root))
+    except Exception:
+        return paths
+    candidates = [root.parent]
+    try:
+        candidates.append(Path(_get_platform_default_hermes_home()))
+    except Exception:
+        pass
+    for candidate in dict.fromkeys(candidates):
+        paths.add(candidate / "installs" / key / "facts.json")
+    return paths
+
+
+def _pm_probe_dirs(paths) -> set[str]:
+    """The directories PM's own path resolution stats on the way to a probe file.
+
+    ``Path.resolve`` realpath()s each component of a probe, so the guard sees the
+    probe's parent directories as metadata reads too. They are the lookup's own
+    path walk, not state.
+    """
+    dirs: set[str] = set()
+    for path in paths:
+        try:
+            for parent in Path(path).parents:
+                dirs.add(_normcase(os.fspath(parent)))
+        except Exception:
+            continue
+    return dirs
 
 
 _INTERPRETER_PREFIXES = tuple({
@@ -46,8 +163,14 @@ _INTERPRETER_PREFIXES = tuple({
 # The same prefixes as plain strings for the check() fast path. PurePath comparison folds case on
 # Windows; ``os.path.normcase`` (identity on POSIX) reproduces that for string compares. Prefixes
 # resolve once at import, as before: they are fixed for the process lifetime.
-_normcase = os.path.normcase
-_INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+_INTERPRETER_PREFIX_STRS = tuple(os.path.normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
+# The payload manifest PM probes beside the checkout, and the install-state files PM reads
+# to learn what it installed. Exempt from READS only: writing any of them is still Hermes
+# state, and stays refused.
+_PM_PROBE_PATHS = _payload_manifest_paths() | _pm_install_state_paths() | _pm_install_stamp_paths()
+_PM_PROBE_STRS = tuple(_normcase(os.fspath(p)) for p in _PM_PROBE_PATHS)
+# The directories those probes sit in: PM's path resolution stats them on the way in.
+_PM_PROBE_DIR_STRS = _pm_probe_dirs(_PM_PROBE_PATHS)
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -73,6 +196,45 @@ class HomeIOGuard:
         self.installed_apps = installed_apps
         self.checking = threading.local()
         self.directories: dict[int, Path] = {}
+
+    @staticmethod
+    def _read_exempt(path: str, *, metadata: bool, destructive: bool) -> bool:
+        """True when touching this path is not I/O against Hermes state.
+
+        The interpreter's own installation (a PM-managed python under ~/.hermes/tools) is
+        not Hermes state: stdlib source reads (linecache, traceback) are not either, nor is
+        realpath() walking up through its ancestors.
+
+        So are the files PM PROBES to resolve the payload and the store: the sealed-payload
+        manifest beside the checkout, the install stamps on the checkout's ancestor chain,
+        and the install-state facts (see _payload_manifest_paths, _pm_install_stamp_paths,
+        _pm_install_state_paths). Those READS are the lookup itself.
+
+        Reads only: writing any of them is still Hermes state, and stays refused.
+        """
+        for prefix in _INTERPRETER_PREFIX_STRS:
+            if _within(path, prefix) or (metadata and _contains(path, prefix)):
+                return True
+        if destructive:
+            return False
+        if path in _PM_PROBE_STRS:
+            return True
+        return metadata and path in _PM_PROBE_DIR_STRS
+
+    @staticmethod
+    def _resolved_exempt(path: str, *, destructive: bool) -> bool:
+        """True when this RESOLVED path is not I/O against Hermes state.
+
+        A fixture symlink to the running interpreter resolves into its installation, and a
+        symlinked checkout's parent resolves to the real home -- where the same PM probes
+        are still the lookup.
+        """
+        for prefix in _INTERPRETER_PREFIX_STRS:
+            if _within(path, prefix):
+                return True
+        if destructive:
+            return False
+        return path in _PM_PROBE_STRS
 
     def check(self, value, *, dir_fd=None, metadata=False, destructive=False):
         if value is None or isinstance(value, int) or getattr(self.checking, "active", False):
@@ -116,10 +278,10 @@ class HomeIOGuard:
                     return
             # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
             # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
-            # realpath() walking up through its ancestors.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
-                    return
+            # realpath() walking up through its ancestors. The files PM PROBES to resolve the
+            # payload and the store are the lookup itself, not a read of Hermes state.
+            if self._read_exempt(absolute, metadata=metadata, destructive=destructive):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
@@ -129,10 +291,11 @@ class HomeIOGuard:
                 resolved = _normcase(os.path.realpath(absolute))
             if metadata and resolved in roots:
                 return
-            # A fixture symlink to the running interpreter resolves into its installation.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(resolved, prefix):
-                    return
+            # A fixture symlink to the running interpreter resolves into its installation,
+            # and a symlinked checkout's parent resolves to the real home: the same reads
+            # are still the lookup.
+            if self._resolved_exempt(resolved, destructive=destructive):
+                return
             for root in roots:
                 if _within(resolved, root):
                     self.refuse(value)

@@ -7,9 +7,9 @@ process (the store through ``open_persistence``, the agent's own persistence lay
 messages as fast as it can. Readers hammer the list, stats, detail and messages routes in parallel.
 
 Invariants while the writer runs: every read is a 200 (never a lock/busy error), the list total
-never goes backwards across sequential reads and never exceeds what the writer has committed, a
-session detail's ``message_count`` equals the messages the messages route returns for it. After the
-writer stops, the API total equals the raw row count in SQLite.
+never goes backwards across sequential reads and lies between the row counts SQLite held just before
+the request and just after the response, a session detail's ``message_count`` equals the messages the
+messages route returns for it. After the writer stops, the API total equals the raw row count in SQLite.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable
+from pathlib import Path
 
 import pytest
 
@@ -32,7 +32,8 @@ SEEDED = 40
 WRITE_SECONDS = 8.0
 
 # Writes sessions + messages in the agent's own persistence layer; prints the committed count after
-# every session so the harness knows an upper bound at any instant.
+# every session. The harness reads these lines late by any amount, so they say that writing started
+# and how it ended, never how many rows exist right now: ``_stored_total`` answers that.
 _WRITER = r"""
 import sys, time
 from persistence_assembly import open_persistence, profile_scope
@@ -60,7 +61,8 @@ class Writer:
             text=True, start_new_session=True)
         self.committed = 0
         self.done: int | None = None
-        threading.Thread(target=self._pump, daemon=True, name="dash-writer").start()
+        self._pump_thread = threading.Thread(target=self._pump, daemon=True, name="dash-writer")
+        self._pump_thread.start()
 
     def _pump(self) -> None:
         assert self.proc.stdout is not None
@@ -70,6 +72,12 @@ class Writer:
                 self.done = int(parts[1])
             elif parts and parts[0].isdigit():
                 self.committed = int(parts[0])
+
+    def finish(self) -> str:
+        """Wait for the writer to exit and for its last line to be read; returns its stderr."""
+        self.proc.wait(timeout=60)
+        self._pump_thread.join(timeout=60)
+        return self.proc.stderr.read() if self.proc.stderr else ""
 
 
 @pytest.fixture(scope="module")
@@ -85,18 +93,25 @@ def env(tmp_path_factory: pytest.TempPathFactory):
         sb.finish()
 
 
-def _read_round(d: H.Dashboard, committed: Callable[[], int]) -> list[str]:
-    """One list read + detail/messages consistency for its newest rows. The upper bound is read
-    AFTER the response: everything the writer reported by then, plus the one session in flight."""
+def _stored_total(db: Path) -> int:
+    """The sessions committed to SQLite at this instant, read past the dashboard and the writer's reports."""
+    return H.db_rows(db, "SELECT COUNT(*) FROM sessions WHERE parent_session_id IS NULL")[0][0]
+
+
+def _read_round(d: H.Dashboard, db: Path) -> list[str]:
+    """One list read + detail/messages consistency for its newest rows. The writer only adds sessions,
+    so a correct total lies between the store's own counts taken before the request and after the
+    response, however late any thread of this process runs."""
     problems: list[str] = []
+    before = _stored_total(db)
     r = d.request("GET", "/api/sessions", params={"limit": 100, "order": "recent"})
-    upper_bound = committed() + 1
+    after = _stored_total(db)
     if r.status_code != 200:
         return [f"GET /api/sessions -> {r.status_code} {r.text[:200]}"]
     body = r.json()
     total = body["total"]
-    if not SEEDED <= total <= SEEDED + upper_bound:
-        problems.append(f"total {total} outside [{SEEDED}, {SEEDED + upper_bound}] (writer committed {upper_bound})")
+    if not before <= total <= after:
+        problems.append(f"total {total} outside [{before}, {after}], the rows SQLite held around the read")
     for row in body["sessions"][:2]:
         sid = row["id"]
         det = d.request("GET", f"/api/sessions/{sid}")
@@ -125,7 +140,7 @@ def test_session_routes_stay_consistent_under_a_concurrent_writer(env) -> None:
     def reader() -> list[str]:
         out: list[str] = []
         while w.done is None and w.proc.poll() is None:
-            got = _read_round(d, lambda: w.committed)
+            got = _read_round(d, p.db)
             out += [g for g in got if not g.startswith("@")]
             totals.extend(int(g[7:]) for g in got if g.startswith("@total="))
         return out
@@ -147,8 +162,7 @@ def test_session_routes_stay_consistent_under_a_concurrent_writer(env) -> None:
         futs = [pool.submit(reader) for _ in range(4)] + [pool.submit(ordered)]
         for f in futs:
             problems += f.result(timeout=WRITE_SECONDS + 120)
-    w.proc.wait(timeout=60)
-    err = w.proc.stderr.read() if w.proc.stderr else ""
+    err = w.finish()
     assert w.proc.returncode == 0 and w.done, f"writer failed rc={w.proc.returncode}: {err[-2000:]}"
     assert w.done >= 20, f"writer committed only {w.done} sessions: the contention window never opened"
     assert len(totals) >= 10 and len(series) >= 10, f"too few reads overlapped the writer ({len(totals)}, {len(series)})"
@@ -156,7 +170,7 @@ def test_session_routes_stay_consistent_under_a_concurrent_writer(env) -> None:
     backwards = [(a, b) for a, b in itertools.pairwise(series) if b < a]
     assert not backwards, f"session total went backwards between sequential reads: {backwards[:5]}"
 
-    raw = H.db_rows(p.db, "SELECT COUNT(*) FROM sessions WHERE parent_session_id IS NULL")[0][0]
+    raw = _stored_total(p.db)
     final = d.ok("GET", "/api/sessions", params={"limit": 1})["total"]
     assert final == raw == SEEDED + w.done, f"api total {final}, sqlite {raw}, expected {SEEDED + w.done}"
     newest = d.ok("GET", f"/api/sessions/live-{w.done - 1:05d}/messages")["messages"]

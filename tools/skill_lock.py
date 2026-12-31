@@ -688,6 +688,21 @@ def _after_cmd_condition(argv: list[str]) -> list[str]:
     return argv
 
 
+# `$r = `, `$r=`, `[string]$script:r += `; bash text in double quotes spells the variable `\$r`.
+_POWERSHELL_VARIABLE = r"\\?(?:\[[\w.\[\]]+\])?\$[^\s=]*?"
+_POWERSHELL_ASSIGNMENT = re.compile(rf"(?:{_POWERSHELL_VARIABLE})?(?:[-+*/%]|\?\?)?=(.*)", re.DOTALL)
+
+
+def _after_powershell_assignment(argv: list[str]) -> list[str]:
+    """The command whose output ``$r = COMMAND`` (also chained) keeps."""
+    while argv and re.match(_POWERSHELL_VARIABLE, argv[0]):
+        operator = 0 if "=" in argv[0] else 1
+        if not (m := _POWERSHELL_ASSIGNMENT.fullmatch(argv[operator] if operator < len(argv) else "")):
+            break
+        argv = [m[1]] * bool(m[1]) + argv[operator + 1:]
+    return argv
+
+
 def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | None:
     """``powershell -Command ...`` / ``cmd /c ...``: the words after the flag are that shell's command."""
     if verb not in ("powershell", "pwsh", "cmd") or scope.depth >= 3:
@@ -703,7 +718,7 @@ def _check_windows_shell(verb: str, args: list[str], scope: _Scope) -> str | Non
                 return next((r for reading in readings if (r := _command_refusal(
                     inner[0], scope.cwd, scope.locked, scope.record, scope.depth + 1, reading))), None)
             inner = _after_cmd_condition(inner) if shell == "cmd" else inner
-            inner = _mark_commas(inner) if shell == "powershell" else inner
+            inner = _after_powershell_assignment(_mark_commas(inner)) if shell == "powershell" else inner
             return _argv_refusal(inner, scope.cwd, scope.locked, scope.record, scope.depth + 1, scope.env,
                                  shell == "powershell") if inner else None
     return None
@@ -782,7 +797,7 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0, she
             if reason := next((r for path in _expand(target, cwd, env)
                                if (r := _hit(path, locked, record))), None):
                 return reason
-        argv = _strip_wrappers(argv)
+        argv = _strip_wrappers(_after_powershell_assignment(argv) if shell == "powershell" else argv)
         if shell in _CMD_READINGS:
             argv = _after_cmd_condition(argv)
         if argv and (directory := _cd_target(argv, bool(shell))) is not None:

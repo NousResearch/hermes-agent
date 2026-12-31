@@ -248,6 +248,19 @@ def test_windows_write_verbs_refused(locked_home, command):
     # ... while another program gets `a,b` as one word
     "powershell -Command 'rsync -a outside/ {skill}/ --chmod=D755,F644'",
     "powershell -Command 'robocopy C:/new,old {skill} /E'",
+    # a variable that takes the output does not hide the command
+    "powershell -Command '$null = New-Item -ItemType File -Path {skill}/new.md'",
+    "powershell -Command '$r = Remove-Item -Recurse {skill}'",
+    "powershell -Command '$null=Remove-Item {target}'",
+    "powershell -Command '$r= Remove-Item {target}'",
+    "powershell -Command '$r =Remove-Item {target}'",
+    "powershell -Command '$script:r += Remove-Item {target}'",
+    "powershell -Command '[string]$a = $b = Remove-Item {target}'",
+    "powershell -Command 'if (Test-Path x) {{ $null = Remove-Item {target} }}'",
+    "powershell -Command '$null = Set-Location {skill}; Remove-Item SKILL.md'",
+    'powershell -Command "\\$null = Remove-Item {target}"',
+    'powershell -Command \\$null = Remove-Item {target}',
+    'powershell -Command \\$null=Remove-Item {target}',
 ])
 def test_windows_write_forms_refused(locked_home, command):
     assert _refusal(command, locked_home)
@@ -315,6 +328,11 @@ def test_windows_write_forms_refused(locked_home, command):
     'cp {target} outside >&$LOG_FD',
     'copy {target} outside /-Y',
     'robocopy /LOG+:out.log {skill} outside',
+    "powershell -Command '$null = Get-Content {target}'",
+    "powershell -Command '$x = \"hello\"; Get-Content {target}'",
+    "powershell -Command '$p = \"{target}\"'",
+    "powershell -Command '$r = robocopy {skill} outside /E'",
+    'powershell -Command \\$t = Get-Content {target}',
 ])
 def test_windows_reads_and_non_recursive_forms_allowed(locked_home, command):
     assert _refusal(command, locked_home) is None

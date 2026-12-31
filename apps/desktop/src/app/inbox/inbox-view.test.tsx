@@ -21,6 +21,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { ProfileInfo } from '@/types/hermes'
 
 import { InboxNavBadge } from '../chat/sidebar/inbox-nav-badge'
+import { RouteTileContext } from '../overlays/overlay-view'
 import { CRON_ROUTE } from '../routes'
 
 import { InboxView } from './index'
@@ -45,7 +46,7 @@ function Where() {
   return <output aria-label="path">{pathname + search}</output>
 }
 
-async function renderInbox(redesign: boolean) {
+async function renderInbox(redesign: boolean, inSplit = false) {
   // The shell leaf drives wording; $shellChoice drives which page (and DOM) the component renders.
   providePortalPresentation(atom(redesign))
   $shellChoice.set(redesign)
@@ -53,7 +54,9 @@ async function renderInbox(redesign: boolean) {
     <MemoryRouter initialEntries={['/inbox']}>
       <I18nProvider configClient={null} initialLocale="en">
         <InboxNavBadge />
-        <InboxView />
+        <RouteTileContext.Provider value={inSplit}>
+          <InboxView />
+        </RouteTileContext.Provider>
         <Where />
       </I18nProvider>
     </MemoryRouter>
@@ -266,22 +269,56 @@ it.each([false, true])(
   }
 )
 
-/** jsdom has no layout: stack the rows 100px apart in a box whose top edge is y=0, and follow its scroll. */
+/** jsdom has no layout: stack the rows 100px apart in a 300px box whose top edge is y=0, and follow its scroll.
+ *  The list reads its layout while it mounts, so the fakes sit on the prototype. Returns the undo, which puts
+ *  back the exact descriptors: every file in this project shares one environment. */
 function layOutRows() {
+  const proto = HTMLElement.prototype
   const offsets = new WeakMap<Element, number>()
-  vi.spyOn(HTMLElement.prototype, 'scrollTop', 'get').mockImplementation(function (this: HTMLElement) {
-    return offsets.get(this) ?? 0
-  })
-  vi.spyOn(HTMLElement.prototype, 'scrollTop', 'set').mockImplementation(function (this: HTMLElement, top: number) {
-    offsets.set(this, top)
-  })
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const list = this.closest('ul')
-    const index = list ? [...list.children].indexOf(this) : -1
 
-    return new DOMRect(0, index < 0 ? 0 : index * 100 - (offsets.get(list!.parentElement!) ?? 0), 0, 100)
-  })
-  HTMLElement.prototype.scrollIntoView ??= () => {}
+  const top = (element: Element) => {
+    const list = element.closest('ul')
+
+    return list && list !== element ? [...list.children].indexOf(element) * 100 - (offsets.get(list.parentElement!) ?? 0) : 0
+  }
+
+  const fakes: PropertyDescriptorMap = {
+    getBoundingClientRect: {
+      value(this: HTMLElement) {
+        return new DOMRect(0, top(this), 0, this.tagName === 'LI' ? 100 : 300)
+      }
+    },
+    scrollIntoView: {
+      value(this: HTMLElement) {
+        const box = this.closest('ul')!.parentElement!
+        box.scrollTop += Math.min(top(this), 0) + Math.max(top(this) - 200, 0)
+      }
+    },
+    scrollTop: {
+      get(this: HTMLElement) {
+        return offsets.get(this) ?? 0
+      },
+      set(this: HTMLElement, value: number) {
+        offsets.set(this, value)
+      }
+    }
+  }
+
+  const before = Object.keys(fakes).map(key => [key, Object.getOwnPropertyDescriptor(proto, key)] as const)
+
+  for (const [key, fake] of Object.entries(fakes)) {
+    Object.defineProperty(proto, key, { ...fake, configurable: true })
+  }
+
+  return () => {
+    for (const [key, original] of before) {
+      Reflect.deleteProperty(proto, key)
+
+      if (original) {
+        Object.defineProperty(proto, key, original)
+      }
+    }
+  }
 }
 
 const results = (...ids: string[]) => ({
@@ -299,16 +336,22 @@ const results = (...ids: string[]) => ({
 
 const scroller = () => screen.getAllByRole('listitem')[0].parentElement!.parentElement!
 
+/** Open a result with the keyboard: the focus is on its row when Enter lands. */
+function openByKeyboard(name: RegExp) {
+  const row = screen.getByRole('button', { name })
+  row.focus()
+  fireEvent.keyDown(row, { key: 'Enter' })
+  fireEvent.click(row)
+}
+
 it('comes back to the row you were reading, with keyboard focus on the result you opened', async () => {
-  layOutRows()
+  const undoLayout = layOutRows()
 
   try {
     vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('a', 'b', 'c', 'd', 'e'))
     await renderInbox(true)
     scroller().scrollTop = 230
-    const opener = screen.getByRole('button', { name: /^d/ })
-    fireEvent.keyDown(opener, { key: 'Enter' })
-    fireEvent.click(opener)
+    openByKeyboard(/^d/)
     cleanup()
 
     // One arrived above while the list was away; the store hears of it before the page is back.
@@ -326,6 +369,48 @@ it('comes back to the row you were reading, with keyboard focus on the result yo
     await renderInbox(true)
     expect(scroller().scrollTop).toBe(0)
   } finally {
-    vi.restoreAllMocks()
+    undoLayout()
+  }
+})
+
+it('leaves the place of the page alone when an Inbox in a split opens and closes', async () => {
+  const undoLayout = layOutRows()
+
+  try {
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('a', 'b', 'c', 'd', 'e'))
+    await renderInbox(true)
+    scroller().scrollTop = 230
+    openByKeyboard(/^d/)
+    cleanup()
+
+    await renderInbox(true, true)
+    expect(scroller().scrollTop).toBe(0)
+    expect(document.activeElement).toBe(document.body)
+    cleanup()
+
+    await renderInbox(true)
+    expect(scroller().scrollTop).toBe(230)
+    expect(screen.getByRole('button', { name: /^d/ }).matches(':focus')).toBe(true)
+  } finally {
+    undoLayout()
+  }
+})
+
+it('forgets the opened result once you scroll past it in an Inbox that stayed open', async () => {
+  const undoLayout = layOutRows()
+
+  try {
+    vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue(results('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'))
+    await renderInbox(true)
+    // The chat was already open elsewhere, so the list is still here.
+    openByKeyboard(/^b/)
+    scroller().scrollTop = 430
+    cleanup()
+
+    await renderInbox(true)
+    expect(scroller().scrollTop).toBe(430)
+    expect(document.activeElement).toBe(document.body)
+  } finally {
+    undoLayout()
   }
 })

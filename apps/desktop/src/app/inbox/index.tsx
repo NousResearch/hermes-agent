@@ -39,7 +39,7 @@ import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
 import { InboxRowCard } from './inbox-row'
-import { InboxScroller, rememberOpenedResult } from './inbox-scroller'
+import { InboxScroller } from './inbox-scroller'
 
 type InboxRun = Pick<
   SessionInfo,
@@ -119,7 +119,6 @@ export function InboxView(props: InboxViewProps) {
         forgetSessionOwnerHintsForSession(id)
       }
 
-      rememberOpenedResult(item.key)
       requestSessionResume(id, ownerRoute)
       openSession(id, navigate, 'in-place', { ownerRoute, workspaceMode: 'sessions' })
     })

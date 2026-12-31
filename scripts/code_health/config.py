@@ -201,7 +201,8 @@ RULES: tuple[Rule, ...] = (
          " `# health: allow HX013 -- <why>`", "ast", include=TESTS, exclude=()),
     # Tests that pass for the wrong reason.
     Rule("B017", "`pytest.raises(Exception)`", "name the exception, or pass `match=`: any bug in the"
-         " block, a typo included, satisfies this", "ruff", include=TESTS, exclude=()),
+         " block, a typo included, satisfies this", "ruff", include=TESTS, exclude=(),
+         blocking=WARN_UNTIL_REPLAYED),
     Rule("PT015", "assertion that always fails", "`pytest.fail(...)`, or `pytest.raises(...)` around the"
          " call that should raise: `assert False` inside a `try` is caught by a broad except", "ruff",
          include=TESTS, exclude=(), blocking=WARN_UNTIL_REPLAYED),

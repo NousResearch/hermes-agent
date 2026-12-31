@@ -107,12 +107,23 @@ export function $toolDisclosureOpen(id: string): ReadableAtom<boolean | undefine
  * Computed rather than reading the whole map so a toggle anywhere in the
  * transcript only re-renders the runs whose own answer changed.
  */
-export function $anyToolDisclosureOpen(ids: readonly string[]): ReadableAtom<boolean> {
-  const key = ids.join('|')
+export function $anyToolDisclosureOpen(
+  ids: readonly string[],
+  defaultOpenIds: readonly string[] = []
+): ReadableAtom<boolean> {
+  const key = defaultOpenIds.length ? `${ids.join('|')}::${defaultOpenIds.join('|')}` : ids.join('|')
   let cached = anyDisclosureOpenCache.get(key)
 
   if (!cached) {
-    cached = computed($toolDisclosureStates, states => ids.some(id => Boolean(states[id])))
+    const defaults = defaultOpenIds.length ? new Set(defaultOpenIds) : null
+
+    cached = computed($toolDisclosureStates, states =>
+      ids.some(id => {
+        const stored = states[id]
+
+        return stored === undefined ? Boolean(defaults?.has(id)) : stored
+      })
+    )
     onStop(cached, () => {
       if (anyDisclosureOpenCache.get(key) === cached) {
         anyDisclosureOpenCache.delete(key)

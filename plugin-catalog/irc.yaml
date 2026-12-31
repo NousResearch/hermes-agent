@@ -1,0 +1,19 @@
+name: irc
+repo: https://github.com/NousResearch/hermes-labs-plugins
+sha: e75b009e65847416ea631251eceb900690ebce9b
+subdir: irc
+description: "IRC gateway platform: channels (when addressed by nick) and private messages on any IRC server, over TLS, with NickServ or SASL login, a nick allowlist or pairing, and cron delivery. No extra packages. Formerly built into Hermes core; existing users are migrated automatically. A Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome. Disclosure — message text and nicks travel through the IRC server at IRC_SERVER, which its operator and everyone in the channel can read; a nick proves who someone is only on a network that enforces nick registration. Libera.Chat does not permit AI clients."
+maintainer: NousResearch
+tier: community
+version: "2.0.0"
+category: platform
+docs_url: https://github.com/NousResearch/hermes-labs-plugins/tree/main/irc
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - IRC_SERVER
+    - IRC_CHANNEL
+    - IRC_NICKNAME

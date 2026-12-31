@@ -36,6 +36,9 @@ Stand-ins, each at a boundary:
   on the agent's first ``compression_locks`` insert, so the holder lookup finds nobody and the re-claim wins
   (the unconfirmed-holder ``True`` signal).
 * ``TERMINAL_ENV`` selects the terminal backend (process environment, restored after each example).
+* ``agent.compaction.turn.deferral._MAX_WAITS`` is 0 for the lock-contended overflow property, so the turn returns the
+  pass's own deferral instead of waiting the rival out (it holds a 300 s lease the test never releases) and
+  retrying; that wait is pinned in ``tests/agent/compaction/test_prepared_and_fence_state_machine_properties.py``.
 * ``agent.max_compression_attempts`` / ``prepared_compaction`` / ``last_prompt_tokens`` are set on one real
   instance (the config values those attributes hold).
 """
@@ -63,6 +66,7 @@ from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.context_engine import ContextEngine
+from hermes_logging import release_profile_log_handlers
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
 from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
@@ -119,6 +123,7 @@ def _fresh_home(llm: FakeLLMServer, backend: str = "local") -> Iterator[Path]:
         try:
             yield home
         finally:
+            release_profile_log_handlers(home)  # queued log lines land before the directory is removed
             for key, value in saved.items():
                 if value is None:
                     os.environ.pop(key, None)
@@ -621,7 +626,11 @@ def _lock_world(llm: FakeLLMServer, threshold: int) -> Iterator[tuple[_LockWorld
         try:
             yield _LockWorld(store, agent, engine), log
         finally:
+            from agent.title_generator import wait_for_title_upgrades
+
             logger.removeHandler(log)
+            # The auto-title thread holds the store open past our close and would write here while it is removed.
+            wait_for_title_upgrades()
             agent.close()
             store.close()
 
@@ -641,7 +650,8 @@ def _prefills(draw: st.DrawFn) -> list[Row]:
 @_SLOW
 @given(prefill=_prefills(), ask=st.sampled_from(["hello", "continue the review", "and the next file?"]))
 def test_a_lock_contended_overflow_pass_defers_the_turn_and_never_exhausts(llm, contention, prefill, ask):
-    with _lock_world(llm, threshold=10**9) as (w, log):
+    with pytest.MonkeyPatch.context() as mp, _lock_world(llm, threshold=10**9) as (w, log):
+        mp.setattr("agent.compaction.turn.deferral._MAX_WAITS", 0)  # the pass's verdict, not the wait after it
         if contention == "rival-holds":
             w.hold_rival()
         else:

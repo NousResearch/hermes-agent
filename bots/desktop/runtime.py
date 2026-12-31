@@ -28,7 +28,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import IO, Any, Callable, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
@@ -495,10 +495,9 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
     idle = idle_seconds()
     if idle is None or idle < limit:
         return None
-    from bots.desktop import lease as _bd_lease
     abandoned_after = max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
     # A bound profile's lease belongs to the provider's screen: it does not keep core's leftover one running.
-    if not _provider_bound() and _bd_lease.get().holder == _bd_lease.HUMAN and idle < abandoned_after:
+    if not _provider_bound() and lease.get().holder == lease.HUMAN and idle < abandoned_after:
         return None
     return idle
 
@@ -525,25 +524,24 @@ def stop_if_idle(launcher: Optional[tuple[int, float]] = None) -> bool:
     idle = _idle_due(launcher)
     if idle is None:
         return False
-    from bots.desktop import lease as _bd_lease
-    held: Optional[_bd_lease.Lease] = None  # the lease the final decision saw
+    held: Optional[lease.Lease] = None  # the lease the final decision saw
 
     def still_due() -> bool:
         nonlocal held
         # Read before _idle_due reads it: a takeover landing between the two reads then carries a newer
         # epoch than the one released below, so it is kept instead of being handed back.
-        held = None if _provider_bound() else _bd_lease.get()
+        held = None if _provider_bound() else lease.get()
         return _idle_due(launcher) is not None
 
     logger.info("Bot Desktop for profile %s idle for %.0f min; stopping", _profile_name(), idle / 60)
     if not stop(still_due=still_due):
         return False
-    if held is not None and held.holder == _bd_lease.HUMAN:
+    if held is not None and held.holder == lease.HUMAN:
         # An abandoned human lease stopped the screen. Left in place it would fence the agent out of the next
         # screen ("a human has control"); only the lease generation judged abandoned goes, so any takeover
         # since (another viewer, or the same one handing back and taking over again) is kept.
         try:
-            _bd_lease.release(held.viewer_id, epoch=held.epoch)
+            lease.release(held.viewer_id, epoch=held.epoch)
         except OSError as exc:  # the screen is already stopped: a full or read-only home must not undo that
             logger.warning("Bot Desktop for profile %s stopped, but its abandoned lease was not released: %s",
                            _profile_name(), exc)
@@ -640,6 +638,35 @@ def screen_available() -> bool:
             logger.warning("Bot Screen provider '%s' failed status(): %s", screen[0].name, exc, exc_info=True)
             return False
     return rfb_socket_path() is not None or sandbox_screen_running()
+
+
+def screen_instance() -> Optional[str]:
+    """Names the running screen for the control lease (:mod:`bots.desktop.screen_lock`), or the sandbox it is in.
+    None when no screen is up or that cannot be told; a takeover never waits on or fails for this."""
+    if _provider_bound():
+        return lease.PROVIDER_SCREEN  # the person is on the provider's screen, whatever core runs beside it
+    # health: allow PLC0415 -- lazy like every use in this module: a host-only screen never loads the terminal backends
+    from bots.desktop import sandbox_host
+    try:
+        if marker := sandbox_host._read_marker():
+            return sandbox_host.screen_name(marker)  # without asking the sandbox, which can take seconds
+        if not is_running():
+            return None
+        # health: allow PLC0415 -- Linux only (fcntl)
+        from bots.desktop import screen_lock
+        identity = _launcher_identity()
+        return screen_lock.name(identity) if identity else None
+    except Exception:
+        logger.warning("Bot Desktop: could not tell which screen a takeover is on", exc_info=True)
+        return None
+
+
+def _hand_new_screen_to_agent(gone: Optional[str], booted: Optional[float] = None) -> None:
+    try:
+        lease.screen_replaced(gone, booted=booted)
+    except OSError as exc:  # a full or read-only home: the old lease stays, and the person can still hand back
+        logger.warning("Bot Desktop for profile %s: the previous screen's lease was not renewed: %s",
+                       _profile_name(), exc)
 
 
 def open_rfb_stream() -> subprocess.Popen:
@@ -1035,20 +1062,33 @@ def start(*, wait_seconds: float = 15.0, for_tool: bool = False) -> DesktopStatu
                 "Bot Desktop starting with %d MB available; a browser with a few pages open can use most "
                 "of that.", mem.available_mb)
         _leave_unregistered_owner()
-        if _launcher_pid() is None:
-            _reap_orphaned_server(sd)
-        _ALLOC_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # A server that outlived its launcher may have had its person attached until this start killed it: their
+        # lease stays, for them to hand back.
+        survived = _reap_orphaned_server(sd) if _launcher_pid() is None else _stop_locked(sd)
+        # health: allow PLC0415 -- Linux only (fcntl)
+        from bots.desktop import screen_lock
+        lock, gone = screen_lock.claim(sd)  # before anything of a screen running elsewhere is replaced
         try:
-            return _spawn_and_wait(sd, wait_seconds)
+            if not survived:
+                # health: allow PLC0415 -- lazy like every use in this module
+                from bots.desktop import sandbox_host
+                on_host = not sandbox_host._read_marker()  # else the last screen was in a sandbox
+                _hand_new_screen_to_agent(gone, screen_lock.booted_at(sd) if on_host else None)
+            _ALLOC_LOCK.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return _spawn_and_wait(sd, wait_seconds, lock)
         except RuntimeError:
             # _pick_display reuses the recorded number first: left in place after a failed launch (e.g. Xvnc
             # 'server already running' on it), every retry would pick the same number and the profile wedges.
             (sd / "display").unlink(missing_ok=True)
             raise
+        finally:
+            if lock is not None:
+                lock.close()  # the X server has its own copy
 
 
-def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
-    """Caller holds ``start.lock``. Takes ``_ALLOC_LOCK`` itself, from picking the number to Xvnc's claim."""
+def _spawn_and_wait(sd: Path, wait_seconds: float, lock: Optional[IO[str]] = None) -> DesktopStatus:
+    """Caller holds ``start.lock``; ``lock`` is ``screen.lock``, for the X server to hold. Takes ``_ALLOC_LOCK``
+    itself, from picking the number to Xvnc's claim."""
     with contextlib.ExitStack() as alloc:
         alloc.enter_context(_flocked(_ALLOC_LOCK))
         num = _pick_display()
@@ -1090,6 +1130,8 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             # The bare executable (the launcher checks it exists) and the ready-made, spec-quoted Exec= line.
             child_env["HERMES_BD_BROWSER_EXEC"] = browser[0]
             child_env["HERMES_BD_BROWSER_EXEC_LINE"] = dock_exec_line(*browser)
+        if lock is not None:
+            child_env["HERMES_BD_LOCK_FD"] = str(lock.fileno())
         # A new file per start: the log is a diagnostic for THIS launch, and nothing rotates it otherwise. Not
         # truncated in place: the old screen's idle check (in a session of its own) may still hold the old file
         # open, and its late write would land in this one behind a run of NUL bytes.
@@ -1099,10 +1141,17 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
         # (pid, create_time) so any later process reports/stops it, and the idle stop (idle_stop_minutes) ends it.
         proc = subprocess.Popen(  # windows-footgun: ok — Linux-only runtime (is_supported_host)
             ["bash", str(_LAUNCHER)], env=child_env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            pass_fds=() if lock is None else (lock.fileno(),),
             start_new_session=True, close_fds=True)  # detached-spawn: ok — per-profile screen, outlives its starter
         log.close()
         born = _create_time(proc.pid)
         (sd / "launcher.pid").write_text(f"{proc.pid} {born if born is not None else 0}", encoding="utf-8")
+        if lock is not None:
+            # health: allow PLC0415 -- Linux only (fcntl)
+            from bots.desktop import screen_lock
+            lock.truncate(0)
+            lock.write(screen_lock.name((proc.pid, born or 0.0)))
+            lock.flush()
 
         deadline = time.monotonic() + wait_seconds
         while time.monotonic() < deadline:
@@ -1153,7 +1202,8 @@ def _start_in_sandbox(wait_seconds: float, *, keep_binding: bool = False) -> Des
         exe = sandbox_host.chromium_executable(env)
         browser = (exe, dock_exec_line(exe, sandbox_host.browser_profile_dir(env), sandbox_bypass=True)) if exe else (None, None)
         published = sandbox_host.start(env, _profile_name(), geometry=geometry(), wait_seconds=max(wait_seconds, 20.0),
-                                       browser_exec=browser[0], browser_exec_line=browser[1])
+                                       browser_exec=browser[0], browser_exec_line=browser[1],
+                                       on_new_screen=_hand_new_screen_to_agent)
     (sd / "env").write_text("".join(f"{k}={v}\n" for k, v in published.items()), encoding="utf-8")
     touch_activity()
     return status()
@@ -1183,6 +1233,8 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
         # whatever the placement setting says now. A marker whose sandbox is gone is simply dropped.
         env = _owned_sandbox_env()
         stopped = sandbox_host.stop(env, _profile_name()) if env is not None else False
+        if stopped is None:  # no answer from the sandbox: its screen may still be up
+            return False
         sandbox_host._marker().unlink(missing_ok=True)
         for name in ("env", "activity"):
             (state_dir() / name).unlink(missing_ok=True)

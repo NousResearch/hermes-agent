@@ -3,7 +3,9 @@ import type { NavigateFunction } from 'react-router'
 import { type ArtifactRecord, openArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { translateNow } from '@/i18n'
-import type { FileOrigin } from '@/lib/local-file'
+import { resolveAgentHostPath } from '@/lib/agent-path'
+import { DesktopFileMissingError, type DesktopFsSessionScope } from '@/lib/desktop-fs'
+import { type FileOrigin, userDevicePath } from '@/lib/local-file'
 import { downloadGatewayFileWithFeedback, isArtifactFilePath } from '@/lib/media'
 import { $activeConnectionId } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
@@ -68,7 +70,7 @@ export async function downloadItem(item: ArtifactRecord, chat: IndexedChat | und
   try {
     await window.hermesDesktop?.saveImageFromUrl?.(item.href)
   } catch (error) {
-    notifyError(error, translateNow('fileMenu.downloadFailed'))
+    notifyError(error, translateNow('fileMenu.downloadFailed'), { durationMs: 0 })
   }
 }
 
@@ -82,3 +84,26 @@ export const itemOrigin = (item: ArtifactRecord, chat: IndexedChat | undefined):
   onUserDevice: Boolean(item.onUserDevice),
   sessionId: item.sessionId
 })
+
+/** Where this computer has the item's file when an agent on another machine made it here, else null. */
+export const filePathHere = async (path: string, origin: FileOrigin) =>
+  origin.onUserDevice ? userDevicePath(path, origin) : null
+
+/** An agent in Docker names a path only its sandbox has; this computer reads it at its host path. */
+export async function readItemFile<T>(
+  path: string,
+  scope: DesktopFsSessionScope,
+  read: (path: string, scope: DesktopFsSessionScope) => Promise<T>
+): Promise<T> {
+  try {
+    return await read(path, scope)
+  } catch (error) {
+    const hostPath = error instanceof DesktopFileMissingError ? await resolveAgentHostPath(path, scope) : null
+
+    if (!hostPath) {
+      throw error
+    }
+
+    return read(hostPath, scope)
+  }
+}

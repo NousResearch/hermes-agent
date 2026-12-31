@@ -67,7 +67,7 @@ export function isAllProfilesSessionListRequest(method: string | undefined, path
  *  edit reads `/mutation-snapshot` before its PATCH; both must reach the backend that
  *  owns the row, or the revision fence compares against the wrong store (#138905). */
 export function isRemoteSessionRequestPath(pathname: string): boolean {
-  return /^\/api\/sessions\/[^/]+(?:\/(?:messages|messages\/around|messages\/\d+|mutation-snapshot|timeline))?$/.test(
+  return /^\/api\/sessions\/[^/]+(?:\/(?:library-items|messages|messages\/around|messages\/\d+|mutation-snapshot|timeline))?$/.test(
     pathname
   )
 }
@@ -334,6 +334,12 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
 
   if (messagingExclude) {
     messaging.set('exclude_sources', messagingExclude)
+  }
+
+  const messagingSources = searchParams.get('messaging_sources')
+
+  if (messagingSources) {
+    messaging.set('sources', messagingSources)
   }
 
   return {
@@ -1173,13 +1179,9 @@ export function ownerSessionScope(
   pinnedConnectionId: null | string | undefined,
   primaryConnectionId: null | string | undefined,
   registryTotals?: RegistrySessionTotals
-): { ownerConnectionId: null | string; profileTotals: Record<string, number> } {
+): { agentTotals: AgentTotals; ownerConnectionId: null | string; profileTotals: Record<string, number> } {
   const pinned = String(pinnedConnectionId ?? '').trim()
   const primary = String(primaryConnectionId ?? '').trim() || null
-
-  if (pinned && pinned !== primary) {
-    return { ownerConnectionId: pinned, profileTotals: { ...(registryTotals?.get(pinned) ?? {}) } }
-  }
 
   const aliases = new Map(outcomes.flatMap(({ profile, list }) => (list ? [[profile, remoteOwnerProfileKey(profile, rowsOf(list))]] : [])))
   // Accumulate totals by final row profile key so an SSH alias sharing a local profile name never overwrites it.
@@ -1188,8 +1190,18 @@ export function ownerSessionScope(
     const key = aliases.get(profile) ?? profile
     counts.set(key, (counts.get(key) ?? 0) + total)
   }
-  return { ownerConnectionId: primary, profileTotals: Object.fromEntries(counts) }
+  const own = Object.fromEntries(counts)
+  // The primary's rows go under `''` when no saved connection names it.
+  const agentTotals = { ...Object.fromEntries(registryTotals ?? []), [primary ?? '']: own }
+
+  return pinned && pinned !== primary
+    ? { agentTotals, ownerConnectionId: pinned, profileTotals: { ...(registryTotals?.get(pinned) ?? {}) } }
+    : { agentTotals, ownerConnectionId: primary, profileTotals: own }
 }
+
+/** How many chats each connection holds per profile. `profile_totals` counts a name two machines share
+ *  as one agent, so it cannot say whether either agent's list is complete. */
+export type AgentTotals = Record<string, Record<string, number>>
 
 /** Compose the unified aggregate's response (#75712): failures ride the
  *  payload, not the void — base scan errors and each dead remote's named
@@ -1215,6 +1227,8 @@ export function composeUnifiedSessionResponse(
     ownerProfileTotals?: Record<string, number>
     ownerConnectionId?: null | string
     requireOwnerTag?: boolean
+    /** Every connection's own per-profile totals, by the id its rows are tagged with. */
+    agentTotals?: AgentTotals
   } = {}
 ) {
   const baseErrors = Array.isArray((base as { errors?: unknown })?.errors)
@@ -1239,6 +1253,7 @@ export function composeUnifiedSessionResponse(
     limit,
     offset,
     ...(options.ownerProfileTotals === undefined ? {} : { profiles_truncated: truncated }),
+    ...(options.agentTotals ? { agent_totals: options.agentTotals } : {}),
     ...(scanErrors.length ? { errors: scanErrors } : {})
   }
 }
@@ -1453,6 +1468,7 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
   const rows: Record<(typeof SIDEBAR_SLICES)[number], unknown[]> = { recents: [], cron: [], messaging: [] }
   const truncated: Record<string, boolean> = {}
   const usage: Record<string, unknown> = {}
+  const messagingTotals: Record<string, unknown> = {}
   const errors: SessionScanError[] = []
   const storage: Record<string, unknown> = {}
   const failed: SessionScanError[] = []
@@ -1489,6 +1505,7 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
     contributed ||= SIDEBAR_SLICES.some(key => rowsOf(data?.[key]).length > 0)
     Object.assign(truncated, data?.recents?.profiles_truncated)
     Object.assign(usage, data?.recents?.profiles_usage)
+    Object.assign(messagingTotals, data?.messaging?.profile_totals)
     messagingTotal += Number(data?.messaging?.total) || rowsOf(data?.messaging).length
   }
 
@@ -1513,7 +1530,11 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
       profiles_usage: usage
     },
     cron: { sessions: sortedWindow(rows.cron, recencyOf, 0, caps.cron) },
-    messaging: { sessions: sortedWindow(rows.messaging, recencyOf, 0, caps.messaging), total: messagingTotal },
+    messaging: {
+      sessions: sortedWindow(rows.messaging, recencyOf, 0, caps.messaging),
+      total: messagingTotal,
+      profile_totals: messagingTotals
+    },
     errors,
     storage
   }
@@ -1686,13 +1707,21 @@ function mergeProfilePullRequests(reads: ProfileRead[]) {
 
 // The gateway's own cross-profile list (`_list_cron_jobs_sync`): a job copied into a second
 // profile is listed once, the default profile's copy winning, and a job without an id is never
-// folded. A profile that cannot be read is left out, as the gateway logs and skips it.
-function mergeProfileCronJobs(reads: ProfileRead[]) {
+// folded. With `include_errors`, as in the gateway's own list, a profile that cannot be read is named
+// and each profile's copy is its own row.
+function mergeProfileCronJobs(reads: ProfileRead[], includeErrors: boolean) {
   const byId = new Map<string, any>()
   const unkeyed: unknown[] = []
+  const errors: SessionScanError[] = []
 
   for (const read of reads) {
-    if ('error' in read || !Array.isArray(read.data)) {
+    if ('error' in read) {
+      errors.push({ profile: read.profile, error: read.error })
+
+      continue
+    }
+
+    if (!Array.isArray(read.data)) {
       continue
     }
 
@@ -1709,15 +1738,18 @@ function mergeProfileCronJobs(reads: ProfileRead[]) {
         continue
       }
 
-      const existing = byId.get(id)
+      const key = includeErrors ? `${read.profile}\0${id}` : id
+      const existing = byId.get(key)
 
       if (!existing || (job.is_default_profile && !existing.is_default_profile)) {
-        byId.set(id, job)
+        byId.set(key, job)
       }
     }
   }
 
-  return [...byId.values(), ...unkeyed]
+  const jobs = [...byId.values(), ...unkeyed]
+
+  return includeErrors ? { jobs, errors } : jobs
 }
 
 /** The all-profiles project tree, PR scan or cron list, assembled from one read per profile.
@@ -1735,6 +1767,7 @@ export async function fetchAllProfilesAggregatePerProfile(
   const reads = await readEachProfile(profiles, profile => {
     const params = new URLSearchParams(url.searchParams)
     params.set('profile', profile)
+    params.delete('include_errors')
 
     return fetchProfile(profile, `${url.pathname}?${params}`)
   })
@@ -1750,7 +1783,7 @@ export async function fetchAllProfilesAggregatePerProfile(
   }
 
   if (pathname === '/api/cron/jobs') {
-    return mergeProfileCronJobs(reads)
+    return mergeProfileCronJobs(reads, url.searchParams.get('include_errors') === 'true')
   }
 
   return mergeProfilePullRequests(reads)

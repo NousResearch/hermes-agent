@@ -193,6 +193,9 @@ export const zhHantChat = {
     attach: '附加',
     queued: count => `${count} 個排隊中`,
     queuedPaused: count => `${count} 個排隊中 — 已暫停`,
+    queuedOffline: count => `${count} 個排隊中 — 等待重新連線`,
+    queueUnconfirmedNote: '可能已經執行。再次傳送前請先查看對話。',
+    queueNotSentNote: '無法傳送，請再次傳送。',
     queuedAutomatic: count => `${count} 個自動`,
     queueAutomaticNote: '自動加入，並非由你傳送',
     attachmentOnly: '僅附件回合',
@@ -380,6 +383,8 @@ export const zhHantChat = {
       continuationQueued: '目標已恢復 — 延續內容已排隊，將在目前回合結束後送出',
       continuationBusy: '目標已恢復 — 會話忙碌中，請先停止目前回覆（Stop 按鈕或 Esc）以繼續',
       controlUnavailable: msg => `會話控制無法使用: ${msg}`,
+      mustUsePlatform: platform => `這是 ${platform} 對話。請在 ${platform} 中執行此操作。`,
+      cannotControl: '無法從這裡控制此對話。',
       dismissError: '關閉錯誤',
       add: '新增'
     },

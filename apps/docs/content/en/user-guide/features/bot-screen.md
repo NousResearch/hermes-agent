@@ -171,7 +171,10 @@ Every agent's computer is one click away in three places of Hermes Desktop:
    hold control, you keep it — the agent stays locked out of a screen you may be
    mid-login on — until you reconnect and hand back. If you come back after a
    reload and the pane still says a human holds control, a **Hand back (force)**
-   button appears to clear it.
+   button appears to clear it. Control ends with the screen it was taken on: after
+   the machine reboots or the screen is stopped, the next screen starts with the
+   agent in control. When Hermes cannot tell that the old screen is gone, the
+   person keeps control.
 
 While you hold control, the agent's `computer_use` and browser tools are refused
 with `human_has_control`, captures included. This is a tool-level fence, not an
@@ -220,7 +223,8 @@ ends that screen for every profile using it, so providers should detach a
 profile instead of stopping a machine that other profiles still need. Core's
 idle cleanup never stops a provider screen or hands back its takeover. A
 provider-screen takeover left behind after a dropped connection or crash has no
-idle expiry. To recover, choose **Take over** and then **Hand back** from any
+idle expiry, and a reboot of the Hermes machine or a new core screen does not
+end it either. To recover, choose **Take over** and then **Hand back** from any
 profile sharing the screen.
 
 If Hermes crashed while moving a private takeover to a shared screen, reopen
@@ -452,6 +456,8 @@ Xauthority, launcher log, per-agent xfconf).
 - **"Screen packages missing"** — click **Install on host** in the pane, or run
   the printed install line on the agent's machine (not on the computer running
   Hermes Desktop). The pane refuses a second install while one is running.
+- **"The screen did not connect in time"** — the pane gives up after 30 seconds.
+  Click **Reconnect**; if it repeats, reload the window or the browser tab.
 - **Screen starts then stops** — read `<HERMES_HOME>/bot-desktop/launcher.log`.
 - **Typing produces wrong characters during a takeover** — the screen runs a
   US keymap so RFB keysyms and cua-driver agree, and noVNC sends raw keycodes

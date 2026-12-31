@@ -209,7 +209,8 @@ Two more limits apply to a provider that serves a desktop core did not start:
   on other screens keep working. A single shared lease serializes control across Hermes processes too.
 - **An abandoned takeover is not timed out.** A clean hand-back returns control, but a dropped connection
   keeps the human's lease in case they are mid-login. Core's idle stop never stops a provider screen or
-  releases its lease. On a provider's screen the agent stays paused until someone hands control back.
+  releases its lease. Core ends a takeover of its own screen when that screen is gone; it cannot tell that
+  about yours. On a provider's screen the agent stays paused until someone hands control back.
 
 ### Stop, upgrades, and recovery
 

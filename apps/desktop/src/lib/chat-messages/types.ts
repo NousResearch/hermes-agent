@@ -32,6 +32,8 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Logical assistant row retained when compaction reissues the physical row. */
+  sourceMessageUid?: string
   /** The source row is compaction-archived: shown from display history, but no longer in the
    *  active transcript, so nothing can be branched through it. */
   sourceRowArchived?: true
@@ -88,6 +90,8 @@ export type ChatMessage = {
   asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
+  /** One live line drawn like a finished process, but no turn's prompt: a `/bg` task that ended silently. */
+  processNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number
@@ -350,6 +354,8 @@ export type GatewayEventPayload = {
   // message.complete — an interrupted turn its interrupter continues by itself (store/paused-replies.ts).
   paused?: MessageCompletePayload['paused']
   persisted_turn?: PersistedTurn | null
+  // message.complete — the new chat a reply typed into a scheduled job's chat runs in.
+  continued_session_id?: MessageCompletePayload['continued_session_id']
   // message.complete — history-commit note the gateway surfaced instead of dropping.
   warning?: string
   // message.complete with status "error" — `text` is streamed partial output

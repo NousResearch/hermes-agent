@@ -532,7 +532,7 @@ def _core_start_passes_its_checks(monkeypatch):
     monkeypatch.setattr(runtime, "_reap_orphaned_server", lambda sd: False)
     monkeypatch.setattr(resources, "memory_info", lambda: resources.MemoryInfo(None, None))
     monkeypatch.setattr(resources, "memory_blocker", lambda *a, **k: None)
-    monkeypatch.setattr(runtime, "_spawn_and_wait", lambda sd, wait: spawned.append(wait) or "started")
+    monkeypatch.setattr(runtime, "_spawn_and_wait", lambda sd, wait, lock: spawned.append(wait) or "started")
     monkeypatch.setattr(runtime, "_ALLOC_LOCK", Path(os.environ["HERMES_HOME"]) / "alloc" / "lock")
     return spawned
 
@@ -551,6 +551,36 @@ def test_core_start_refuses_to_take_over_a_screen_a_human_holds(home, monkeypatc
     with pytest.raises(RuntimeError, match="hand control back"):
         runtime.start()
     assert not spawned and lease.binding().screen == "uninstalled:vm1"
+
+
+def test_core_start_keeps_a_takeover_that_moved_to_an_unregistered_owners_screen(home, monkeypatch):
+    """Taken on core's screen, then the profile moved to a provider's. Neither the end of core's old screen nor a
+    reboot of this machine says that the person left the provider's."""
+    from bots.desktop import screen_lock
+
+    old = "this-boot 7 1.0"
+    monkeypatch.setattr(screen_lock, "claim", lambda sd: (None, old))
+    monkeypatch.setattr(screen_lock, "booted_at", lambda sd: time.time() + 60)
+    spawned = _core_start_passes_its_checks(monkeypatch)
+    lease.acquire("human", screen=old)
+    lease.bind_screen("uninstalled", None)
+    runtime.start()
+    assert spawned and lease.binding() is None and lease.human_holds()
+
+    lease.release("human")
+    lease.acquire("human", screen=old)
+    runtime.start()
+    assert not lease.human_holds(), "a takeover of core's own screen still ends with that screen"
+
+
+def test_a_takeover_beside_cores_sandbox_screen_is_recorded_as_the_providers(home, monkeypatch):
+    from bots.desktop import sandbox_host
+
+    monkeypatch.setattr(sandbox_host, "_read_marker", lambda: {"container": "one"})
+    assert runtime.screen_instance() == "sandbox:one"
+    with registered(FakeScreen(serves=(home,))):
+        runtime.screen_provider()
+        assert runtime.screen_instance() == lease.PROVIDER_SCREEN
 
 
 # -- the unreadable binding file --------------------------------------------------------------------
@@ -1066,6 +1096,34 @@ def test_a_tool_start_keeps_the_binding_of_a_screen_a_human_holds(home, monkeypa
         assert started == ["sandbox"]
         assert lease.binding().screen == "fake-screen:vm1" and lease.human_holds()
         lease.release("human")
+
+
+@pytest.mark.parametrize("sid", [None, "vm1"])
+def test_a_tools_new_sandbox_screen_keeps_a_takeover_of_the_providers_screen(home, monkeypatch, sid):
+    """The person took over core's sandbox screen and still held it when the profile moved to the provider's.
+    That the old sandbox screen is gone says nothing about where they are now."""
+    from bots.desktop import sandbox_host
+
+    _cold_sandbox(monkeypatch)
+    told = []
+
+    def start(*_args, on_new_screen, **_kwargs):
+        on_new_screen("sandbox:one")
+        told.append("sandbox:one")
+        return {"DISPLAY": ":20"}
+
+    monkeypatch.setattr(sandbox_host, "start", start)
+    lease.acquire("human", screen="sandbox:one")
+    with registered(AttachOnlyScreen(serves=(home,), sid=sid)):
+        runtime.ensure_started_for_tool()
+        assert told and lease.human_holds()
+        lease.release("human")
+
+
+def test_a_new_screen_keeps_a_takeover_while_the_binding_cannot_be_read(home):
+    lease.acquire("human", screen="sandbox:one")
+    _corrupt_binding(home)
+    assert lease.screen_replaced("sandbox:one").holder == lease.HUMAN
 
 
 def test_the_idle_stop_ends_a_tools_sandbox_screen_beside_a_provider(home, monkeypatch):

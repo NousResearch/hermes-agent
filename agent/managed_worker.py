@@ -34,7 +34,7 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens',
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
-                 'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
+                 'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message', 'compression_deferred',
                  'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped',
                  'prompt_cache_miss_v1')
 # The chat's content-free prompt-cache miss ledger (``agent.prompt_cache_lifecycle.miss.CARRY_FIELD``): sent
@@ -150,6 +150,23 @@ def validate_bootstrap(frame):
     return frame
 
 
+def worker_request(frame):
+    """The hydrated ``request_json`` every worker-side frame reader consults, decoded once per read.
+    A corrupt owner record (invalid JSON, a non-string value, or JSON that is not an object) is the
+    same controlled bootstrap failure as a wrong shape, never a raw ``JSONDecodeError``/``AttributeError``."""
+    policy = frame.get('policy') if isinstance(frame, dict) else None
+    if not isinstance(policy, dict):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    raw = policy.get('request_json')
+    try:
+        request = json.loads('{}' if raw is None or raw == '' else raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError('invalid_managed_worker_bootstrap') from exc
+    if not isinstance(request, dict):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    return request
+
+
 def bind_worker_policy(frame):
     """Freeze the owner's assignment process-wide before any config/provider/agent import.
 
@@ -189,7 +206,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff', 'shell_masked'})
+                                   'optional', 'file_diff', 'shell_masked', 'title'})
 
 
 def activity_interval(wedge_timeout):
@@ -215,7 +232,7 @@ def forward_activity(agent, channel, done, interval=ACTIVITY_FRAME_SECONDS):
 def activity_frame_interval(frame):
     """Seconds between ``ACTIVITY_FRAME``s the owner asked for in the hydrated request, or None: an
     older owner rejects unknown frames, so it never asks and never receives one."""
-    asked = json.loads(frame['policy'].get('request_json') or '{}').get('activity_frames_v1')
+    asked = worker_request(frame).get('activity_frames_v1')
     if isinstance(asked, dict) and isinstance(asked.get('interval'), (int, float)) and asked['interval'] > 0:
         return float(asked['interval'])
     return None
@@ -224,7 +241,7 @@ def activity_frame_interval(frame):
 def schedule_outcome_callback(frame, channel):
     """The agent's ``status_callback``: forwards only what a turn-end job card saved or left out, and only
     to an owner that asked (an older one rejects unknown frames). Every other status stays in the worker."""
-    if json.loads(frame['policy'].get('request_json') or '{}').get('schedule_outcome_v1') is not True:
+    if worker_request(frame).get('schedule_outcome_v1') is not True:
         return None
     from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- after the policy is frozen
     return lambda kind, text=None: channel.send('schedule_outcome', text=str(text)) if kind == OUTCOME_STATUS_KIND and text else None
@@ -285,6 +302,8 @@ def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
 class WorkerControls:
     # Set when the owner reads ``shell_masked``: *command* is a shell command, and whether it is masked already.
     tags_shell = False
+    # Set when the owner reads ``title``. An owner still running the version before an update refuses the frame.
+    takes_title = False
 
     def __init__(self, channel, route, stream=None):
         self.channel, self.route = channel, route
@@ -386,6 +405,8 @@ class WorkerControls:
         prompt_id = data['request_id']
         from approval.schedule_card import is_optional_card
         frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
+        if not getattr(self, 'takes_title', False):
+            frame.pop('title', None)
         if getattr(self, 'tags_shell', False) and isinstance(data.get('command'), ShellCommand):
             # Neither the tag nor its ``source`` survives the frame, and every owner surface asks for ``force``.
             frame['command'] = redact_approval_display(data['command'], force=True)
@@ -459,10 +480,8 @@ def discover_profile_mcp(policy):
     """The owner's MCP registry never crosses into this fresh interpreter; connect the profile's
     configured servers here, filtered to the frozen toolset selection, before tool discovery snapshots
     agent.tools. Safe mode keeps its deliberate no-MCP policy (discover_mcp_tools returns [])."""
-    from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.manager import discover_mcp_tools
-    with suppress_interactive_oauth():
-        discover_mcp_tools(allowed_mcp_names=list(policy.toolsets))
+    from hermes_cli.mcp_startup import connect_for_one_turn_process
+    connect_for_one_turn_process(list(policy.toolsets), logger=logger)
 
 
 def retire_agent(agent):
@@ -570,7 +589,9 @@ def execute(frame, channel, controls_in=None):
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
     if controls is None:
         controls = WorkerControls(channel, frame['route'], controls_in)
-    controls.tags_shell = json.loads(frame['policy'].get('request_json') or '{}').get('approval_shell_v1') is True
+    request = worker_request(frame)
+    controls.tags_shell = request.get('approval_shell_v1') is True
+    controls.takes_title = request.get('approval_title_v1') is True
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
@@ -578,7 +599,7 @@ def execute(frame, channel, controls_in=None):
         with policy_scope(policy, home=frame['home']):
             # The owner holds this chat's miss ledger between workers; asked, this turn continues it.
             from agent.prompt_cache_lifecycle.miss import export_state as export_cache_miss, restore_state
-            carried_miss = json.loads(frame['policy'].get('request_json') or '{}').get(CACHE_MISS_FIELD)
+            carried_miss = request.get(CACHE_MISS_FIELD)
             if isinstance(carried_miss, dict):
                 restore_state(scope['session_id'], carried_miss)
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,

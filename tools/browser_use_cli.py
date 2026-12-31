@@ -354,9 +354,9 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
     """Build a multimodal tool result attaching path for vision models"""
     try:
         from tools.vision_tools import (_EMBED_MAX_DIMENSION,
-                                        _resize_image_for_vision, _should_use_native_vision_fast_path)
+                                        _native_vision_for_this_call, _resize_image_for_vision)
         from tools.vision_tools_history_budget import resolve_embed_target_bytes
-        if not _should_use_native_vision_fast_path():
+        if not _native_vision_for_this_call():
             return None
         # History-reuse cap: this data URL bakes into the tool result and is re-sent every later turn —
         # same policy as the vision_analyze native embed.

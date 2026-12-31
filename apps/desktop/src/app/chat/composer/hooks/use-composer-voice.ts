@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { $apiRequestScope, type OwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import type { GatewayRequester } from '@/app/contrib/types'
+import { engineKeySettings } from '@/app/settings/provider-settings-route'
 import { useI18n } from '@/i18n'
 import { chatMessageText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -12,7 +13,6 @@ import { adoptSpokenReplySession } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
 import {
-  engineKeyRoute,
   isLiveEngineMode,
   LIVE_ENGINE_SIGN_IN,
   LIVE_ENGINE_VENDOR,
@@ -53,7 +53,7 @@ import {
 } from '@/store/voice-live-owners'
 import { $voiceOwner, claimVoice, conversationElsewhere, mintVoiceToken, releaseVoice } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
-import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
+import { answerVoicePrompt, pendingVoicePrompt, readCardAnswer, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -322,12 +322,18 @@ export function useComposerVoice({
   /** Clarify questions and approvals this chat's turn blocks on, asked and answered by voice. */
   const voicePrompts: VoicePrompts = {
     answer: answerVoicePrompt,
+    readAnswer: readCardAnswer,
     pending: () => pendingVoicePrompt(sessionId),
-    speech: prompt =>
-      voicePromptSpeech(prompt, {
-        approval: t.notifications.voice.promptApproval,
-        choices: t.notifications.voice.promptChoices
-      })
+    speech: (prompt, again) =>
+      voicePromptSpeech(
+        prompt,
+        {
+          approval: t.notifications.voice.promptApproval,
+          choices: t.notifications.voice.promptChoices,
+          notChosen: t.notifications.voice.promptNotChosen
+        },
+        again
+      )
   }
 
   /** How far the running turn has got, for the live voice's status notes. */
@@ -523,7 +529,7 @@ export function useComposerVoice({
           label: t.notifications.actions.openKeys,
           onClick: retainVoiceAction(
             voiceActionHost,
-            () => requestRoute(engineKeyRoute(refused)),
+            () => requestRoute(engineKeySettings(refused, owner)),
             voiceLiveOwnerKeysEditable,
             pin
           )
@@ -585,7 +591,7 @@ export function useComposerVoice({
             label: t.notifications.actions.openKeys,
             onClick: retainVoiceAction(
               voiceActionHost,
-              () => requestRoute(engineKeyRoute(refused)),
+              () => requestRoute(engineKeySettings(refused, owner)),
               voiceLiveOwnerKeysEditable,
               pin
             )

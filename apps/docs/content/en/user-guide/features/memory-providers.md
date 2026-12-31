@@ -775,6 +775,10 @@ package command. Restart Hermes after successful dependency preparation.
 
 ### OpenLoft
 
+:::info[Plugin catalog]
+OpenLoft is a community plugin maintained by blok-hamster and installed from the [plugin catalog](./plugins.md) rather than bundled with Hermes. Source: [blok-hamster/hermes-plugin-openloft-memory](https://github.com/blok-hamster/hermes-plugin-openloft-memory).
+:::
+
 Long-term memory backed by the hosted OpenLoft service or a self-hosted backend. Relevant memory is injected before every turn and completed turns are ingested in the background; extraction runs server-side, and facts decay over time while consolidation folds duplicates.
 
 | | |
@@ -783,6 +787,8 @@ Long-term memory backed by the hosted OpenLoft service or a self-hosted backend.
 | **Requires** | `hermes plugins install openloft-memory` + OpenLoft API key (`OPENLOFT_MEMORY_API_KEY`) |
 | **Data storage** | OpenLoft Cloud or self-hosted |
 | **Cost** | Free/Paid |
+
+**Data flow:** While OpenLoft is the active provider, each turn's user message, assistant reply and redacted transcript slice (including tool outputs) are sent to the configured backend for storage and fact extraction. Each user message is also sent as a recall query. By default the backend is the hosted OpenLoft service; set `base_url` to use your own.
 
 **Tools:** `loft_recall` (on-demand retrieval), `loft_remember` (store a fact explicitly), `loft_forget` (stop a fact being retrieved; not erasure), `loft_stats` (store counts), `loft_search` (scored vector search)
 

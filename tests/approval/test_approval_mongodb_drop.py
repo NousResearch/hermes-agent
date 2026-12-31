@@ -23,6 +23,11 @@ from approval.gate import check_all_command_guards, detect_dangerous_command
     "python3 -c \"import pymongo; pymongo.MongoClient().drop_database('shop')\"",
     "python3 -c \"import pymongo; pymongo.MongoClient().shop.drop_collection('users')\"",
     "python3 <<'EOF'\nfrom pymongo import MongoClient\nMongoClient().shop.users.delete_many({})\nEOF",
+    "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.drop(session=None)\"",
+    "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.drop( comment = 'old')\"",
+    "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.drop(encrypted_fields=None)\"",
+    "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.delete_many(filter={})\"",
+    "python3 -c \"from pymongo import MongoClient; MongoClient().shop.users.delete_many(session=None, filter = { })\"",
 ])
 def test_the_prompt_names_the_mongodb_drop(command):
     assert detect_dangerous_command(command) == (True, MONGODB_DROP_DESCRIPTION, MONGODB_DROP_DESCRIPTION)
@@ -40,6 +45,17 @@ def test_reads_targeted_deletes_and_other_drop_methods_stay_quiet(command):
     assert detect_dangerous_command(command) == (False, None, None)
 
 
+@pytest.mark.parametrize("call", [
+    "pd.DataFrame(MongoClient().shop.users.find()).drop(columns=['_id'])",
+    "pd.DataFrame(MongoClient().shop.users.find()).drop('_id', axis=1)",
+    "MongoClient().shop.users.delete_many(filter={'status': 'old'})",
+    "MongoClient().shop.users.delete_many({'status': 'old'}, comment='filter')",
+])
+def test_pymongo_code_without_a_full_delete_keeps_the_script_prompt(call):
+    dangerous, _, description = detect_dangerous_command(f'python3 -c "from pymongo import MongoClient; {call}"')
+    assert dangerous and description == "script execution via -e/-c flag"
+
+
 def test_a_single_query_run_refuses_the_drop(monkeypatch):
     monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
     verdict = check_all_command_guards("mongosh shop --eval 'db.dropDatabase()'", "local")
@@ -48,6 +64,8 @@ def test_a_single_query_run_refuses_the_drop(monkeypatch):
 
 def test_repeated_words_are_scanned_in_linear_time():
     start = time.process_time()
-    for text in ("mongo .drop( x " * 20000, "." * 100000 + "mongo", "mongo.drop(" + " " * 100000 + "x"):
+    for text in ("mongo .drop( x " * 20000, "." * 100000 + "mongo", "mongo.drop(" + " " * 100000 + "x",
+                 "mongo.delete_many(" + " " * 100000 + "x", "mongo.delete_many(" + "filter = " * 20000,
+                 "mongo" + ".delete_many(filter" * 20000):
         assert re.search(MONGODB_DROP_PATTERN, text, re.IGNORECASE) is None
     assert time.process_time() - start < 5

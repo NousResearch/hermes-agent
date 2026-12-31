@@ -6,13 +6,14 @@ the model.
 """
 
 import difflib
+import hashlib
 import os
 import posixpath
 import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
+from typing import Any, BinaryIO, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -674,6 +675,78 @@ def page_chunks(fh, size: int, tail: int | None, sample: bytes):
             prefix -= len(chunk)
             if not prefix and not chunk.endswith(b"\n"):
                 raise EOFError("tail boundary moved during read")
+
+
+@dataclass(frozen=True)
+class _ScannedPage:
+    data: bytes
+    offset: int
+    end_line: int
+    newline_count: int
+    ends_with_newline: bool
+    digest: bytes
+
+
+def scan_page(fh: BinaryIO, file_size: int, tail: int | None, sample: bytes,
+              offset: int, limit: int, clamp: int, *, normalize_crlf: bool) -> _ScannedPage:
+    """Count LF records and hash raw bytes while retaining only the requested page."""
+    end_line = offset + limit - 1
+
+    page: list[bytes] = []
+    total_lines = 0
+    lineno = 1              # the line currently being scanned
+    kept = bytearray()      # first ``clamp`` bytes of that line
+    have_partial = False    # that line has bytes but no newline yet
+    clipped = False         # prior chunk dropped bytes from this line
+    last_byte = b""
+    digest = hashlib.sha256()
+    for prefix, chunk in page_chunks(fh, file_size, tail, sample):
+        digest.update(chunk)
+        last_byte = chunk[-1:]
+        if prefix:
+            total_lines += chunk.count(b"\n")
+            lineno = total_lines + 1
+            offset, end_line = lineno, lineno + limit - 1
+            continue
+        pos, n = 0, len(chunk)
+        if cnt := skip_dense_prefix(chunk, offset - lineno):
+            total_lines += cnt
+            lineno += cnt
+            have_partial = not chunk.endswith(b"\n")
+            continue
+        while pos < n:
+            if lineno > end_line:
+                # Count the unread suffix in bulk, including the chunk
+                # where the page ends. The digest still covers every byte.
+                total_lines += chunk.count(b"\n", pos)
+                break
+            nl = chunk.find(b"\n", pos)
+            in_page = offset <= lineno
+            if nl < 0:
+                if in_page:
+                    keep_end = min(n, pos + clamp - len(kept))
+                    kept += chunk[pos:keep_end]
+                    clipped |= keep_end != n
+                have_partial = True
+                break
+            if in_page:
+                # LF is the record boundary. Remove only a CR at a physical
+                # CRLF, including when the pair straddles the chunk boundary.
+                end = nl - 1 if normalize_crlf and nl > pos and chunk[nl - 1] == 13 else nl
+                kept += chunk[pos:min(end, pos + clamp - len(kept))]
+                if normalize_crlf and nl == pos and not clipped and kept.endswith(b"\r"):
+                    kept.pop()
+                page.append(bytes(kept) + b"\n")
+            kept = bytearray()
+            have_partial = clipped = False
+            total_lines += 1
+            lineno += 1
+            pos = nl + 1
+    if have_partial and offset <= lineno <= end_line:
+        # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
+        page.append(bytes(kept) + b"\n")
+
+    return _ScannedPage(b"".join(page), offset, end_line, total_lines, last_byte == b"\n", digest.digest())
 
 
 def tail_start_byte(fh, size: int, lines: int) -> int:

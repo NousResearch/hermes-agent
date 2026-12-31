@@ -34,13 +34,13 @@ from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult, past_eof_note,
     _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
-    page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
+    scan_page, settle_tail, similar_names, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.masks import shown_diff
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
-from tools.builtin.files import native as _native_io
+from tools.builtin.files import native as _native_io, windows_read
 
 logger = logging.getLogger(__name__)
 
@@ -286,14 +286,15 @@ class Shell:
         )
 
     def native_read_enabled(self) -> bool:
-        """Whether ``read_file`` and ``search_files`` may bypass the shell: only POSIX + a backend whose
-        files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
-        Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
-        ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
+        """Existing POSIX native gate shared by read, edit and search operations.
+
+        Only text-page reads have a separate, path-checked Windows route.
+        """
+        return sys.platform != "win32" and self._native_read_allowed()
+
+    def _native_read_allowed(self) -> bool:
         flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
-        if flag in ("0", "false", "no", "off"):
-            return False
-        return sys.platform != "win32" and self.host_fs
+        return flag not in ("0", "false", "no", "off") and self.host_fs
 
     def native_path(self, path: str) -> str:
         """``path`` resolved the way the shell resolves it: against the live backend cwd."""
@@ -1074,13 +1075,16 @@ class ShellFileOperations(FileOperations):
         binary sample, page, line count, trailing newline; see ``_read_probe_cmd``).
         An unparseable reply falls back to ``_read_file_sequential`` (one probe per
         question), so an exotic shell can never do worse than before. On a local
-        POSIX environment the read never touches the shell (``_read_file_native``).
+        POSIX environment or an eligible local Windows drive file, read in process.
         """
         path = self._expand_path(path)  # before shell escaping: ~ doesn't expand in quotes
         offset, limit = normalize_read_pagination(offset, limit)
 
         if self._native_read_enabled():
             return self._read_file_native(path, offset, limit)
+        if sys.platform == "win32" and self.shell._native_read_allowed():
+            if target := windows_read.local_page_target(self.env, self.shell.cwd, path):
+                return self._read_file_native(path, offset, limit, windows_target=target)
 
         # Images / known-binary extensions never inline content; the sequential
         # path stops at the probes for them, so don't stream their bytes.
@@ -1184,30 +1188,27 @@ class ShellFileOperations(FileOperations):
         offset = tail_offset(self, path, lines, 1)
         return settle_tail(self, path, lines, offset, limit, self.read_file(path, offset, limit))
 
-    def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None) -> ReadResult:
-        """``read_file`` without a shell — same contract as the shell path, byte for
-        byte. ``os.stat`` is the ``[ -f ]`` guard (a stat, never an open, so FIFOs and
-        devices are refused before anything touches them); the first 1000 bytes drive
-        the byte-layer binary check; the page is produced exactly as
-        ``sed -n 'a,bp' | cut -b1-N`` prints it (each line clamped to N bytes and
-        newline-terminated) then decoded with errors="replace" like the transport.
-        One chunked pass counts lines and collects the page, so neither the file nor
-        a pathological line is ever held whole. ``path`` is already expanded; any
-        unexpected OSError hands over to the shell path. ``tail`` replaces ``offset`` with
-        the last N lines of the bytes present at open; a result without ``_tail_offset``
-        means that tail could not be read here."""
+    def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None,
+                          *, windows_target: tuple[str, os.stat_result] | None = None) -> ReadResult:
+        """Check the opened file and assemble a bounded, LF-counted page in process.
+
+        ``tail`` selects the last N lines present at open; an unset ``_tail_offset``
+        means the counted path should retry that tail as before.
+        """
         import stat as _stat
 
-        full = path if os.path.isabs(path) else os.path.join(
-            self.shell.cwd, path)
-        try:
-            st = os.stat(full)
-        except (FileNotFoundError, NotADirectoryError):
-            if os.path.islink(full):  # dangling: an entry, not an absent path (``_probe_regular_file``)
-                return self._not_regular_error(path)
-            return self._read_file_missing(path, offset, limit)
-        except OSError:
-            return self._read_file_sequential(path, offset, limit)
+        if windows_target is not None:
+            full, st = windows_target
+        else:
+            full = self._native_path(path)
+            try:
+                st = os.stat(full)
+            except (FileNotFoundError, NotADirectoryError):
+                if os.path.islink(full):  # dangling: an entry, not an absent path (``_probe_regular_file``)
+                    return self._not_regular_error(path)
+                return self._read_file_missing(path, offset, limit)
+            except OSError:
+                return self._read_file_sequential(path, offset, limit)
         if not _stat.S_ISREG(st.st_mode):
             return self._not_regular_error(path)
         file_size = st.st_size
@@ -1216,76 +1217,38 @@ class ShellFileOperations(FileOperations):
 
         from tools.results import get_max_line_length
         clamp = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
-        end_line = offset + limit - 1
-
-        page: list[bytes] = []
-        total_lines = 0
-        lineno = 1              # the line currently being scanned
-        kept = bytearray()      # first ``clamp`` bytes of that line
-        have_partial = False    # that line has bytes but no newline yet
-        last_byte = b""
-        digest = hashlib.sha256()
         try:
-            with open(full, "rb") as fh:
+            with (windows_read.open_page(full) if windows_target is not None else open(full, "rb")) as fh:
+                handle = os.fstat(fh.fileno()) if windows_target is not None else None
+                if handle is not None and not windows_read.same_open_file(st, handle):
+                    return ReadResult(error=f"File changed while reading: {path}")
                 sample = fh.read(1000)
                 st = self._page_stat(fh, st, tail)
                 file_size = st.st_size
                 binary = self._native_binary_page(path, sample, offset, limit, file_size, tail)
                 if binary is not None:
                     return binary
-                for prefix, chunk in page_chunks(fh, file_size, tail, sample):
-                    digest.update(chunk)
-                    last_byte = chunk[-1:]
-                    if prefix:
-                        total_lines += chunk.count(b"\n")
-                        lineno = total_lines + 1
-                        offset, end_line = lineno, lineno + limit - 1
-                        continue
-                    pos, n = 0, len(chunk)
-                    if cnt := skip_dense_prefix(chunk, offset - lineno):
-                        total_lines += cnt
-                        lineno += cnt
-                        have_partial = not chunk.endswith(b"\n")
-                        continue
-                    while pos < n:
-                        if lineno > end_line:
-                            # Count the unread suffix in bulk, including the chunk
-                            # where the page ends. The digest still covers every byte.
-                            total_lines += chunk.count(b"\n", pos)
-                            break
-                        nl = chunk.find(b"\n", pos)
-                        in_page = offset <= lineno
-                        if nl < 0:
-                            if in_page and len(kept) < clamp:
-                                kept += chunk[pos:pos + (clamp - len(kept))]
-                            have_partial = True
-                            break
-                        if in_page:
-                            if len(kept) < clamp:
-                                kept += chunk[pos:min(nl, pos + (clamp - len(kept)))]
-                            page.append(bytes(kept) + b"\n")
-                        kept = bytearray()
-                        have_partial = False
-                        total_lines += 1
-                        lineno += 1
-                        pos = nl + 1
-        except OSError:
+                page = scan_page(fh, file_size, tail, sample, offset, limit, clamp,
+                                 normalize_crlf=windows_target is not None)
+                if handle is not None and not windows_read.page_is_stable(
+                    full, st, handle, os.fstat(fh.fileno())
+                ):
+                    return ReadResult(error=f"File changed while reading: {path}")
+        except OSError as exc:
+            if windows_target is not None:
+                return ReadResult(error=f"Failed to read file: {path}: {exc.strerror or exc}")
             return self._read_file_sequential(path, offset, limit)
         except EOFError:  # truncated under the read; fall back to the counted path
             return ReadResult()
-        if have_partial and offset <= lineno <= end_line:
-            # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
-            page.append(bytes(kept) + b"\n")
-
-        read_output = _strip_terminal_fence_leaks(b"".join(page).decode("utf-8", errors="replace"))
+        read_output = _strip_terminal_fence_leaks(page.data.decode("utf-8", errors="replace"))
         result = self._assemble_read_result(
-            read_output, offset=offset, end_line=end_line, total_lines=total_lines,
+            read_output, offset=page.offset, end_line=page.end_line, total_lines=page.newline_count,
             file_size=file_size,
-            file_ends_with_newline=(last_byte == b"\n") if file_size else None)
-        if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
+            file_ends_with_newline=page.ends_with_newline if file_size else None)
+        if tail is not None and tail_start(result.total_lines, tail, 1) != page.offset:
             return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
-        result._tail_offset = offset if tail is not None else None
-        result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
+        result._tail_offset = page.offset if tail is not None else None
+        result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, page.digest)
         return result
 
     @staticmethod

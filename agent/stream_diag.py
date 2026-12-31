@@ -19,6 +19,10 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
+from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_head
+from agent.redaction.sent_key import hide_sent_keys
+
 logger = logging.getLogger(__name__)
 
 # Lowercased upstream headers captured per attempt for post-hoc analysis.
@@ -320,7 +324,7 @@ def note_first_output(agent: Any, kind: str) -> None:
     logger.info("Turn timing: %s", trace.line())
 
 
-def flatten_exception_chain(error: BaseException) -> str:
+def flatten_exception_chain(error: BaseException, api_key: Any = None) -> str:
     """Compact ``Outer(msg) <- Inner(msg) <- ...`` rendering, walking ``__cause__`` then ``__context__``
     (deduped, max 4 deep): the OpenAI SDK wraps httpx errors so only the wrapper class is visible at
     the catch site; the inner RemoteProtocolError/ConnectError/ReadError says WHY the stream died."""
@@ -333,9 +337,11 @@ def flatten_exception_chain(error: BaseException) -> str:
             break
         link = nxt
 
+    hide = hide_sent_keys(redact_sensitive_text, error, api_key)
+
     def render(e: BaseException) -> str:
         msg = str(e).strip().replace("\n", " ")
-        msg = msg[:140] + "…" if len(msg) > 140 else msg
+        msg = hidden_head(msg, 140, hide) + ("…" if len(msg) > 140 else "")
         return f"{type(e).__name__}({msg})" if msg else type(e).__name__
 
     return " <- ".join(render(e) for e in seen) if seen else type(error).__name__
@@ -390,7 +396,7 @@ def log_stream_retry(
         if _summary and len(_summary) > 240:
             _summary = _summary[:240] + "…"
         try:
-            _chain = flatten_exception_chain(error)
+            _chain = flatten_exception_chain(error, getattr(agent, "api_key", None))
         except Exception:
             _chain = type(error).__name__
 

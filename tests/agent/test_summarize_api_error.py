@@ -19,6 +19,7 @@ import httpx
 import openai
 import pytest
 
+from agent.api_error_summary import ApiErrorSummaryMixin
 from agent.error_classifier import classify_api_error
 from run_agent import AIAgent
 
@@ -214,3 +215,73 @@ def test_openrouter_error_names_the_upstream_and_its_reason_on_every_path(monkey
     for pad in range(200, 300, 7):
         for summary in summaries("p" * pad + f" key {key} suspended", name="n" * 50 + f" {key} " + "n" * 500):
             assert "AIzaSy" not in summary.replace(key[:6] + "...", "") and len(summary) < 400
+
+
+CUSTOM_KEY = "custom-token-" + "8a3f9cQ2" * 2
+
+
+def _refusal(message: str, headers: dict[str, str], *, body: bool = True) -> openai.AuthenticationError:
+    """A 401 as the SDK raises it, for a request sent with *headers*."""
+    request = httpx.Request("POST", "https://llm.example/v1/chat/completions", headers=headers)
+    response = httpx.Response(401, json={"error": {"message": message}}, request=request)
+    return openai.AuthenticationError(message, response=response, body={"message": message} if body else None)
+
+
+@pytest.mark.parametrize("body", [True, False], ids=["parsed-body", "response-text"])
+@pytest.mark.parametrize("spelling", [
+    CUSTOM_KEY, CUSTOM_KEY.replace("-", "%2D"), CUSTOM_KEY.replace("-", "%2d"), CUSTOM_KEY.replace("-", "\\u002d"),
+    "".join(f"%{ord(c):02X}" for c in CUSTOM_KEY),
+], ids=["plain", "percent", "percent-lower", "json-escape", "all-percent"])
+@pytest.mark.parametrize("header", ["Authorization", "x-api-key"])
+def test_the_key_a_request_was_sent_with_is_masked_in_the_refusal(monkeypatch, header, spelling, body):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    value = f"Bearer {CUSTOM_KEY}" if header == "Authorization" else CUSTOM_KEY
+    error = _refusal(f"rejected (form: {spelling}), renew it in the console", {header: value}, body=body)
+    summary = AIAgent._summarize_api_error(error)
+    assert summary == "HTTP 401: rejected (form: ***), renew it in the console"
+
+
+def test_the_agents_own_key_is_masked_when_the_error_has_no_request():
+    agent = SimpleNamespace(provider="custom", api_key=CUSTOM_KEY)
+    summarize = AIAgent.__dict__.get("_summarize_api_error") or ApiErrorSummaryMixin.__dict__["_summarize_api_error"]
+    error = httpx.HTTPError(f"no route for {CUSTOM_KEY}")  # its ``request`` property raises
+    assert summarize.__get__(agent)(error) == "no route for ***"
+
+
+@pytest.mark.parametrize("key, shown", [
+    ("8a3f/9cQ2/Zx7w", "8a3f\\/9cQ2\\/Zx7w"), ("qWeRtYuIoPaS", "qWeRtYuIoPaS"), ("8a3f+9cQ2=Zx7w", "8a3f+9cQ2=Zx7w"),
+], ids=["escaped-slash", "letters-only", "regex-characters"])
+def test_other_key_shapes_are_masked_too(key, shown):
+    error = _refusal(f"rejected (form: {shown})", {"Authorization": f"Bearer {key}"})
+    assert AIAgent._summarize_api_error(error) == "HTTP 401: rejected (form: ***)"
+
+
+def test_an_error_whose_request_cannot_be_read_still_gets_a_summary():
+    class Broken(Exception):
+        @property
+        def request(self):
+            raise ValueError("closed")
+
+    assert AIAgent._summarize_api_error(Broken("no route")) == "no route"
+
+
+def test_a_key_of_a_known_format_keeps_its_short_form():
+    key = "sk-proj-" + "Zx9Yw8Vu" * 5
+    summary = AIAgent._summarize_api_error(_refusal(f"Incorrect API key provided: {key}.", {"Authorization": f"Bearer {key}"}))
+    assert key not in summary
+    assert "sk-pro...w8Vu" in summary
+
+
+@pytest.mark.parametrize("word", ["ollama", "not-needed", "lm-studio", "Not-Needed", "DUMMY-KEY"])
+def test_a_placeholder_key_does_not_remove_words_from_the_message(word):
+    message = f"model {word} is not loaded"
+    assert AIAgent._summarize_api_error(_refusal(message, {"Authorization": f"Bearer {word}"})) == f"HTTP 401: {message}"
+
+
+@pytest.mark.parametrize("wrapped", [True, False], ids=["error-object", "bare-object"])
+def test_the_sent_key_is_masked_in_the_upstream_reason_openrouter_passes_on(wrapped):
+    error = _refusal("refused", {"Authorization": f"Bearer {CUSTOM_KEY}"})
+    inner = {"message": "Provider returned error",
+             "metadata": {"provider_name": f"Azure {CUSTOM_KEY}", "raw": f"key {CUSTOM_KEY} is not valid"}}
+    error.body = {"error": inner} if wrapped else inner
+    assert AIAgent._summarize_api_error(error) == "HTTP 401: Provider returned error: Azure ***: key *** is not valid"

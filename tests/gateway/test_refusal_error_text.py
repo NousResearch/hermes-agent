@@ -105,6 +105,9 @@ async def test_local_turn_error(exc, name):
         def _hmwa_add_failed_turn_notice(self, text, _notice):
             return text
 
+        def _session_state(self, _session_key):
+            return SimpleNamespace(turn=SimpleNamespace(agent=None))
+
     source = SimpleNamespace(platform=Platform.LOCAL, chat_id="c1")
     prepared = SimpleNamespace(history=[], message_text=None)
     captured = {}

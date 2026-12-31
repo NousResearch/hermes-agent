@@ -15,13 +15,14 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from agent.acp_client import _ACP_PROBE_CACHE, ACPClient, _acp_supported, _model_selection_request
-from agent.api_error_summary import ApiErrorSummaryMixin
+from agent.api_error_summary import ApiErrorSummaryMixin, ReportedCauseError
 from agent.error_classifier import classify_api_error
 from tests.waiting import wait_until
 
@@ -351,6 +352,22 @@ def test_agent_error_data_does_not_steer_recovery(tmp_path, data):
     plain, detailed = _agent_error(tmp_path, None), _agent_error(tmp_path, data)
     want, got = (classify_api_error(e, provider="acme-acp", model="acp") for e in (plain, detailed))
     assert (got.reason, got.retryable, got.should_compress) == (want.reason, want.retryable, want.should_compress)
+
+
+def test_a_refused_model_choice_is_logged_without_the_clients_key(tmp_path, caplog, monkeypatch):
+    key = "custom-token-" + "8a3f9cQ2" * 2
+
+    @contextmanager
+    def session(self, timeout_seconds):
+        def request(method, params, **kwargs):
+            if method != "session/prompt":
+                raise ReportedCauseError("refused", display_text=f"refused: bad key {key}")
+        yield {"sessionId": "s"}, request
+
+    monkeypatch.setattr(_AcmeClient, "_session", session)
+    monkeypatch.setattr("agent.acp_client._model_selection_request", lambda *a, **kw: ("session/set_model", {}))
+    _AcmeClient(api_key=key, acp_cwd=str(tmp_path))._run_prompt("hi", timeout_seconds=1, model="other")
+    assert "refused: bad key ***" in caplog.text and key not in caplog.text
 
 
 @pytest.mark.parametrize("pad", [0, 970], ids=["whole", "across-the-cut"])

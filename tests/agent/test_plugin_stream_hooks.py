@@ -351,8 +351,8 @@ def test_finish_chat_stream_recovers_inline_reasoning_content():
     from agent import chat_completion_helpers as cch
 
     call = cch._StreamingCall.__new__(cch._StreamingCall)
-    call.agent = _agent()
+    call.agent, call._attempt_stream_response = _agent(), None
     deltas = ["<think>", "Let me", " check config", "</think>", "The answer is 42."]
-    resp = call._finish_chat_stream(None, "assistant", deltas, [], {}, "stop", "MiniMax-M3", None,
+    resp = call._finish_chat_stream("assistant", deltas, [], {}, "stop", "MiniMax-M3", None,
                                     flush_pending=lambda: None)
     assert resp.choices[0].message.reasoning_content == "Let me check config"

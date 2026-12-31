@@ -7,6 +7,7 @@ from typing import Any, Iterable, Optional
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.redact import redact_sensitive_text
+from agent.redaction.sent_key import spelled
 from agent.retry_utils import reset_delay_from_message
 
 # Kinds of a cooldown, recorded beside it (``extra["cooldown_kind"]`` for a credential-wide bench,
@@ -45,7 +46,7 @@ def redact_error_text(text: str, known_secrets: Iterable[Optional[str]] = ()) ->
     """
     secrets = {s.strip() for s in known_secrets if isinstance(s, str) and len(s.strip()) >= _MIN_KNOWN_SECRET_LEN}
     for secret in sorted(secrets, key=len, reverse=True):
-        text = text.replace(secret, "***")
+        text = spelled(secret).sub("***", text)
     return redact_sensitive_text(text, force=True)
 
 

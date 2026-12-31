@@ -1516,3 +1516,10 @@ def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_rep
     assert [(e.kind, e.text, e.relabel) for e in painted] == [("start", "DESK ASK", False),
                                                             ("reply", "DESK REPLY", False)]
     assert painted[0].client["kind"] == "desktop"
+
+
+def test_an_error_summary_shows_no_part_of_a_key_at_its_length_limit():
+    key = "sk-proj-" + "Zx9Yw8Vu" * 5
+    summary = GatewayAgent._summarize_api_error(None, RuntimeError("a " * 145 + f"{key} refused"))
+    assert summary.startswith("a a ")
+    assert "sk-proj" not in summary

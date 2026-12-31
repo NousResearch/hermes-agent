@@ -15,7 +15,7 @@ import ssl
 import time
 from typing import Any, Dict, Optional
 
-from agent.api_error_summary import is_provider_stream_parse_error
+from agent.api_error_summary import is_provider_stream_parse_error, without_sent_key
 from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
 )
@@ -201,7 +201,7 @@ def handle_api_error(
             agent, _retry, messages=messages, conversation_history=conversation_history,
             api_call_count=api_call_count,
             abort_message="Interrupt detected during error handling, aborting retries.",
-            interrupt_text=f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
+            interrupt_text=f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(without_sent_key(agent, str(api_error), api_error))}).",
         )
         return _verdict("break") if stopped is None else _verdict("return", stopped)
 

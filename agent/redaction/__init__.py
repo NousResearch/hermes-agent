@@ -11,6 +11,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 - ``exact_stream``: masks registered exact secret values (vault, secret sources, the sudo
   password) in output as it streams, before any output cap can cut a value in two.
 - ``prefix_matcher``: compiles the key-prefix patterns.
+- ``sent_key``: masks the key a failed request was sent with in the error it came back with.
 - ``gates``: the exact pre-gates that skip a pattern which cannot match a text.
 - ``tool_results``: masks known key formats in the result of an MCP, web, browser or plugin tool,
   string by string when the result is JSON.

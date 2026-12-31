@@ -203,6 +203,7 @@ class _StreamErrorEvent(Exception):
                  status_code: Optional[int] = None) -> None:
         super().__init__(message)
         self.message, self.code, self.param, self.status_code = message, code, param, status_code
+        self.request: Any = None
         # OpenAI SDK-shaped body so _extract_api_error_context / _summarize_api_error / classify_api_error pick it up.
         self.body: dict[str, Any] = {"error": {"message": message, "code": code, "param": param, "type": "error"}}
 

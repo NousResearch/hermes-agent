@@ -16,12 +16,14 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Protocol, runtime_checkable
 
 from agent import turn_tool_tally
+from agent.api_error_summary import without_sent_key
 from agent.codex_headers import is_official_codex_base_url
 from agent.display import redact_tool_args_for_display
 from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
+from agent.redaction.sent_key import request_of
 from agent.review_signals import restart_skill_review_count
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.turn_failure_copy import CODEX_RECONNECTING_NOTICE
@@ -1036,9 +1038,10 @@ def _codex_wire_output_kind(event: Any) -> str | None:
     return None
 
 
-def _raise_stream_error(event: Any) -> None:
+def _raise_stream_error(event: Any, response: Any = None) -> None:
     """Raise ``_StreamErrorEvent`` from a ``type=error`` SSE frame. The spec puts code/message/param at the
-    top level, but the SDK and several proxies nest them under ``error``; read top-level first, then the envelope."""
+    top level, but the SDK and several proxies nest them under ``error``; read top-level first, then the envelope.
+    It carries the request of *response*, the stream's: masking finds the key there when the text repeats it."""
     from run_agent import _StreamErrorEvent
     nested = _event_field(event, "error")
 
@@ -1053,6 +1056,7 @@ def _raise_stream_error(event: Any) -> None:
     exc = _StreamErrorEvent(message, code=code, param=_error_field("param"))
     exc.body.update(responses_reset_fields(event))
     exc.body["error"].update(responses_reset_fields(nested))
+    exc.request = request_of(response)
     raise exc
 
 
@@ -1092,6 +1096,7 @@ class _CodexResponseAssembler:
     saw_answer_item_added = False
     # Live consumption only: Relay's finalizer replays the same frames and must not raise again.
     abort_degenerate_args = False
+    stream_response: Callable[[], Any]  # the HTTP response being read; its request goes along with a failure
     on_reasoning_started: Callable | None = None
 
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
@@ -1314,7 +1319,7 @@ class _CodexResponseAssembler:
     # Exact-type handlers first, then substring-matched ones in priority order. ``error`` frames
     # carry the provider's real failure reason; raise so the credential pool + classifier see the body.
     _EXACT_HANDLERS = {
-        "error": lambda self, event, event_type: _raise_stream_error(event),
+        "error": lambda self, event, event_type: _raise_stream_error(event, self.stream_response()),
         "response.output_item.added": _on_item_added, "response.output_item.done": _on_item_done,
         "response.completed": _on_terminal, "response.incomplete": _on_terminal, "response.failed": _on_terminal,
         "response.refusal.delta": _on_refusal_delta, "response.output_text.done": _on_text_done,
@@ -1386,13 +1391,14 @@ class _CodexResponseAssembler:
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
             error=self.terminal_error, service_tier=self.terminal_service_tier,
-            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal)
+            cut_answer=cut_answer, cut_text=cut_text, saw_terminal=self.saw_terminal,
+            request=request_of(self.stream_response()) if self.terminal_error else None)
 
 
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
     on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
-    ended_by_us: Callable[[], bool] | None = None,
+    ended_by_us: Callable[[], bool] | None = None, response: Callable[[], Any] | None = None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1405,11 +1411,13 @@ def _consume_codex_event_stream(
     tool item; ``on_first_delta`` one-shot; ``on_event`` every event before any processing; ``interrupt_check()``
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
     must not become a partial final response; ``ended_by_us()``: a watchdog closed the silent connection, which
-    most servers' framing reports as a receive error, not as the end of the stream. Answer text is kept either way."""
+    most servers' framing reports as a receive error, not as the end of the stream. Answer text is kept either way.
+    ``response()``: the HTTP response being read, when *event_iter* wraps the SDK stream that has it."""
     assembler = _CodexResponseAssembler(model=model, on_text_delta=on_text_delta, on_reasoning_delta=on_reasoning_delta,
                                         on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
     assembler.abort_degenerate_args = abort_degenerate_args
     assembler.on_reasoning_started = on_reasoning_started
+    assembler.stream_response = response or (lambda: getattr(event_iter, "response", None))
     try:
         for event in event_iter:
             if on_event is not None:
@@ -1718,7 +1726,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
                     abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
-                    ended_by_us=_killed,
+                    ended_by_us=_killed, response=lambda: getattr(writer_token["raw_stream"], "response", None),
                 )
                 _settle_unended_answer(agent, final, str(getattr(active_client, "base_url", "") or ""), killed=_killed())
             except transport_errors as exc:
@@ -1765,7 +1773,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             if final.status in {"incomplete", "failed"}:
                 logger.warning("Codex Responses stream terminal status=%s "
                                "(incomplete_details=%s, error=%s, streamed_chars=%d). %s",
-                               final.status, final.incomplete_details, final.error,
+                               final.status, final.incomplete_details, without_sent_key(agent, str(final.error)),
                                sum(len(p) for p in agent._codex_streamed_text_parts), agent._client_log_context())
             return final
         finally:

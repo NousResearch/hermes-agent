@@ -22,6 +22,7 @@ import hermes_time
 from hermes_scope import carry as _context_thread_target
 import uuid
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
@@ -54,6 +55,8 @@ from agent.message_sanitization import (
     _sanitize_surrogates, _repair_tool_call_arguments, repair_would_run_a_cut_call,
     PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
+from agent.redact import redact_sensitive_text
+from agent.redaction.sent_key import hide_sent_keys, request_of
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
@@ -102,11 +105,12 @@ def _join_worker_for_relay_teardown(worker, *, label: str) -> None:
 class ProviderStreamError(Exception):
     """Provider encoded an API error as streaming content instead of an SDK error."""
 
-    def __init__(self, *, status_code: Optional[int], body: dict, raw_text: str, headers: Any = None):
+    def __init__(self, *, status_code: Optional[int], body: dict, raw_text: str, response: Any = None):
         self.status_code = status_code
         self.body = body
         self.raw_text = raw_text
-        self.response = SimpleNamespace(headers=headers or {})
+        # The request goes along: masking finds the key there when the provider's text repeats it.
+        self.response = SimpleNamespace(headers=getattr(response, "headers", None) or {}, request=request_of(response))
         super().__init__(self._format_message())
 
     def _format_message(self) -> str:
@@ -237,9 +241,7 @@ def _provider_stream_error_from_json_decode_error(error: json.JSONDecodeError, *
     answers EVERY streaming request with such frames, so this is not the provider's
     malformed payload and must not be reported as one: it gets its own code and
     the stream helper recovers by retrying without streaming."""
-    from agent.redact import redact_sensitive_text
     raw_text = str(getattr(error, "doc", "") or "").strip()
-    headers = getattr(response, "headers", None) if response is not None else None
     if not raw_text:
         return ProviderStreamError(
             status_code=None,
@@ -248,11 +250,10 @@ def _provider_stream_error_from_json_decode_error(error: json.JSONDecodeError, *
                     "message": "Provider stream returned an empty SSE data frame (keepalive with no payload)."},
                 None,
             ),
-            raw_text="",
-            headers=headers,
+            raw_text="", response=response,
         )
-    safe_text = redact_sensitive_text(_sanitize_surrogates(raw_text), force=True)
-    safe_text = safe_text[:_PROVIDER_STREAM_ERROR_TEXT_LIMIT]
+    hide = hide_sent_keys(partial(redact_sensitive_text, force=True), response)
+    safe_text = hide(_sanitize_surrogates(raw_text))[:_PROVIDER_STREAM_ERROR_TEXT_LIMIT]
     return ProviderStreamError(
         status_code=None,
         body=_provider_error_body(
@@ -260,8 +261,7 @@ def _provider_stream_error_from_json_decode_error(error: json.JSONDecodeError, *
                 "message": safe_text or "Provider stream returned non-JSON SSE data."},
             None,
         ),
-        raw_text=safe_text,
-        headers=headers,
+        raw_text=safe_text, response=response,
     )
 
 
@@ -333,11 +333,9 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     if reason not in PROVIDER_ERROR_FINISH_REASONS:
         return None
 
-    headers = getattr(response, "headers", None) if response is not None else None
-
     def _error(payload: dict, status_code: Optional[int]) -> ProviderStreamError:
         return ProviderStreamError(status_code=status_code, body=_provider_error_body(payload, status_code),
-            raw_text=text, headers=headers)
+            raw_text=text, response=response)
 
     if not (text or "").strip():
         # The finish reason alone says the reply failed: retry it, never keep a partial or empty one.
@@ -2802,7 +2800,8 @@ class _StreamingCall(StreamingWaitMonitor):
             _status = _status_code_from_payload({"code": _err_type, "message": _err_msg}) or _status_code_from_value(_err_type)
             body = _provider_error_body(
                 {"code": _err_type or "provider_in_stream_error", "message": str(_err_msg or chunk)}, _status)
-            raise ProviderStreamError(status_code=_status, body=body, raw_text=f"{_err_type}: {_err_msg}")
+            raise ProviderStreamError(status_code=_status, body=body, raw_text=f"{_err_type}: {_err_msg}",
+                                      response=self._attempt_stream_response)
         # Nous Portal usage frames (choices=[] + lastOne=true, no [DONE]) are a
         # clean terminal, not a drop; relabelled upstreams send 1 / "true".
         # See #90848.
@@ -3093,7 +3092,7 @@ class _StreamingCall(StreamingWaitMonitor):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
             return self._adopt_final_response(stream.final_response)
-        response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
+        response = self._finish_chat_stream(role, content_parts, reasoning_parts, tool_calls_acc,
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
@@ -3189,7 +3188,7 @@ class _StreamingCall(StreamingWaitMonitor):
                                          thought_signature=tc.get("thought_signature"))))
         return mock_tool_calls or None, has_truncated_tool_args
 
-    def _finish_chat_stream(self, stream, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
+    def _finish_chat_stream(self, role, content_parts, reasoning_parts, tool_calls_acc, finish_reason,
         model_name, usage_obj, *, flush_pending, response_id=None, upstream_provider=None, reasoning_details=None,
         refusal_parts=None):
         """Assemble the non-streaming-shaped response after the chunk loop. No finish_reason is a drop, not a
@@ -3230,7 +3229,7 @@ class _StreamingCall(StreamingWaitMonitor):
         capped = has_truncated_tool_args and finish_reason not in {"content_filter", *PROVIDER_ERROR_FINISH_REASONS}
         effective_finish_reason = "length" if capped else (finish_reason or "stop")
         provider_stream_error = _provider_stream_error_from_text(
-            full_content or "", effective_finish_reason, response=getattr(stream, "response", None))
+            full_content or "", effective_finish_reason, response=self._attempt_stream_response)
         if provider_stream_error is not None:
             raise provider_stream_error
         message = SimpleNamespace(role=role, content=full_content, tool_calls=mock_tool_calls, reasoning_content=full_reasoning,

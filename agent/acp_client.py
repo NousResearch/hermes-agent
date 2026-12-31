@@ -37,7 +37,7 @@ from agent.acp_openai_bridge import (
     extract_tool_calls_from_text as _extract_tool_calls_from_text,
     render_tool_bridge_sections as _render_tool_bridge_sections,
 )
-from agent.api_error_summary import ReportedCauseError
+from agent.api_error_summary import ReportedCauseError, without_sent_key
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
 from agent.redact import redact_for_egress, redact_sensitive_text
@@ -570,7 +570,7 @@ class ACPClient:
                 except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
                     logger.warning("%s model selection for %r failed; continuing with the session default: %s",
                                    self.label, requested_model,
-                                   exc.display_text if isinstance(exc, ReportedCauseError) else exc)
+                                   without_sent_key(self, exc.display_text if isinstance(exc, ReportedCauseError) else str(exc), exc))
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}

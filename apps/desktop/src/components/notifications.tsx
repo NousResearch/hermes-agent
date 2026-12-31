@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 
+import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { CardStack, type CardStackAction } from '@/components/ui/card-stack'
@@ -30,6 +31,8 @@ import {
   type NotificationKind
 } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
+
+import { useNotificationClock } from './notification-clock'
 
 export interface ToastAskButtonProps {
   disabled: boolean
@@ -216,6 +219,9 @@ function BottomRightStack({
   return createPortal(
     <div
       aria-label={copy.region}
+      // An open dialog hides the page from screen readers except what is marked live. Without this the empty
+      // region is hidden with it, and an error that comes up then is never announced. The cards speak, not it.
+      aria-live={anchored ? 'off' : undefined}
       className={cn(
         REGION_BASE,
         anchored ? 'hermes-toast-region' : 'right-4 bottom-4',
@@ -262,7 +268,7 @@ export function NotificationDeck({
       surfaceClassName={cn(STACK_SURFACE, 'rounded-lg')}
       swipeDirections={['left', 'right']}
     >
-      {(notification, action) => <NotificationItem notification={notification} stack={action} />}
+      {(notification, action) => <NotificationItem expanded={expanded} notification={notification} stack={action} />}
     </CardStack>
   )
 }
@@ -316,12 +322,41 @@ function AskSlot({ notification, stack }: { notification: AppNotification; stack
   ) : null
 }
 
-function NotificationItem({ notification, stack }: { notification: AppNotification; stack: CardStackAction }) {
+function NotificationLines({ notification }: { notification: AppNotification }) {
+  const { accentColor, count, message, meta } = notification
+  const { locale } = useI18n()
+
+  return (
+    <>
+      <p className="m-0 wrap-break-word">{renderMessage(message, accentColor)}</p>
+      {meta && <p className="m-0 text-xs text-muted-foreground tabular-nums">{meta}</p>}
+      {count && (
+        <p className="m-0 text-xs text-muted-foreground tabular-nums" data-slot="toast-count">
+          {closedErrorCopy(locale).happened(count)}
+        </p>
+      )}
+    </>
+  )
+}
+
+function NotificationItem({
+  expanded,
+  notification,
+  stack
+}: {
+  expanded: boolean
+  notification: AppNotification
+  stack: CardStackAction
+}) {
   const styles = tone[notification.kind]
   const Icon = styles.icon
   const hasDetail = Boolean(notification.detail && notification.detail !== notification.message)
   const { t } = useI18n()
   const copy = t.notifications
+  const card = useRef<HTMLDivElement>(null)
+
+  // Not while the whole list is open: the person is reading it, and it would move under them.
+  useNotificationClock(notification, stack.active && !stack.busy && !expanded, card)
 
   // Nudge the icon down to sit on the first text line, in `ch` so it tracks the
   // toast's font size instead of a fixed rem. `accentColor` (when set) tints the
@@ -341,15 +376,14 @@ function NotificationItem({ notification, stack }: { notification: AppNotificati
       ) : (
         <Icon className={styles.iconClass} style={iconStyle} />
       )}
-      <div className="col-start-2 min-w-0">
+      <div className="col-start-2 min-w-0" ref={card}>
         {notification.title && (
           <AlertTitle className={toastTitleClassName()} title={notification.title}>
             {notification.title}
           </AlertTitle>
         )}
         <AlertDescription className="col-start-auto">
-          <p className="m-0 wrap-break-word">{renderMessage(notification.message, accent)}</p>
-          {notification.meta && <p className="m-0 text-xs text-muted-foreground tabular-nums">{notification.meta}</p>}
+          <NotificationLines notification={notification} />
           {hasDetail && <NotificationDetail detail={notification.detail || ''} open={notification.detailOpen} />}
           {(notification.action || notification.secondaryAction) && (
             <div className="mt-1.5 flex flex-wrap gap-1.5">

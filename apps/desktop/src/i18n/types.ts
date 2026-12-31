@@ -898,6 +898,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       hideThreadTimelineDesc: string
       reasoningCollapsedTitle: string
       reasoningCollapsedDesc: string
+      turnWorkFoldTitle: string
+      turnWorkFoldDesc: string
       chatTextScaleTitle: string
       chatTextScaleDesc: string
       uiScaleTitle: string
@@ -4246,15 +4248,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       siteSignInSubmit: string
       siteSignInPopup: string
       leaveTitle: string
+      commentsAdded: (count: number, chat: string) => string
       leaveAsk: {
         back: string
+        chat: string
         close: string
         forward: string
+        move: string
         open: (address: string) => string
         reload: string
       }
       leaveConfirm: string
       leaveGone: string
+      printPart: string
+      printFailed: string
       leaveStay: string
       permissionAsk: Record<'both' | 'camera' | 'microphone', string>
       permissionAllow: string
@@ -4289,6 +4296,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       resetZoom: (percent: number) => string
       goBack: string
       goForward: string
+      expand: string
+      restoreSize: string
       reload: string
       address: string
       addressPlaceholder: string
@@ -4456,6 +4465,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     page: {
       copyPageUrl: string
+      print: string
+      saveAs: string
       inspectElement: string
     }
   }

@@ -182,7 +182,7 @@ async def test_post_turn_auto_tts_repairs_vorbis_in_ogg_for_telegram(tmp_path, m
     def first_ogg_page(codec_id: bytes) -> bytes:
         return b"OggS" + bytes(22) + bytes((1, len(codec_id))) + codec_id
 
-    def write_vorbis(_provider, _text, file_path, _config, _instructions):
+    def write_vorbis(_provider, _text, file_path, *_rest):
         Path(file_path).write_bytes(first_ogg_page(b"\x01vorbis"))
 
     conversions = []

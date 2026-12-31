@@ -785,7 +785,7 @@ export async function downloadGatewayFileWithFeedback(path: string, origin?: Gat
       notify({ durationMs: 1500, kind: 'info', message: translateNow('fileMenu.downloadSaved') })
     }
   } catch (error) {
-    notifyError(error, translateNow('fileMenu.downloadFailed'))
+    notifyError(error, translateNow('fileMenu.downloadFailed'), { durationMs: 0 })
   }
 }
 

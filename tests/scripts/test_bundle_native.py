@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pm.uv_cache_archive import verify_archive
 from scripts.bundles import native
 from scripts.bundles.native_prepared import _check_links
 from tests.scripts.test_baked_bytecode import _make_payload, _staged_python
@@ -654,8 +655,11 @@ def test_linked_payload_cache_seeds_an_offline_rebuild_without_the_payload(tmp_p
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("target", ["darwin-arm64", "linux-x64", "win32-arm64"])
-def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target):
+@pytest.mark.parametrize("target, reader", [
+    ("darwin-arm64", True), ("linux-x64", True), ("win32-arm64", True),
+    ("win32-arm64", False),  # a --ref build of a revision that cannot read borrowed files
+])
+def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target, reader):
     from tests.pm._fixtures import _wheel
 
     payload = _make_payload(tmp_path / "payload")
@@ -664,12 +668,27 @@ def test_seal_limits_packing_to_audited_packages_for_the_target(tmp_path, target
         with zipfile.ZipFile(_wheel(tmp_path, name)) as wheel:
             for member in wheel.namelist():
                 wheel.extract(member, site)
+    with (site / "lark_oapi" / "__init__.py").open("a", encoding="utf-8") as module:
+        module.write("ONLY_IN_LARK = True\n")
+    if reader:
+        (payload / "hermes-agent" / "pm").mkdir(parents=True, exist_ok=True)
+        (payload / "hermes-agent" / "pm" / "uv_cache_archive.py").touch()
+    cached = payload / "uv-cache" / "archive-v0" / "lark" / "lark_oapi" / "__init__.py"
+    cached.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(site / "lark_oapi" / "__init__.py", cached)
     native._seal_prepared_site(out=payload, site=site, payload_cache=payload / "uv-cache",
                                python_bin=_staged_python(payload), target=target)
     assert (site / "lark_oapi.hpkg").exists() == target.startswith(("darwin-", "win32-"))
     assert (site / "openpyxl.hpkg").exists() == target.startswith("darwin-")
     assert (site / "botocore" / "__init__.py").is_file()
     assert (site / "googleapiclient" / "__init__.py").is_file()
+    archive = payload / "uv-cache.hpkg"
+    assert archive.exists() == target.startswith("win32-") != (payload / "uv-cache").exists()
+    if archive.exists():  # packed after the site, so it can point into lark_oapi.hpkg
+        with zipfile.ZipFile(archive) as packed:
+            assert ("archive-v0/lark/lark_oapi/__init__.py" in packed.namelist()) is not reader
+            assert (".venv-files.json" in packed.namelist()) is reader
+        assert verify_archive(archive) > 0
 
 
 SELF_BUILD_BACKEND = '''import os, zipfile

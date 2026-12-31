@@ -1183,7 +1183,7 @@ def typed_address_provider(requested: str, base_url: str) -> str:
 
 
 def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
-                                  explicit_base_url: str) -> dict[str, Any]:
+                                  explicit_base_url: str, target_model: Optional[str] = None) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""
     rp = _rp()
     base_url = explicit_base_url.strip().rstrip("/")
@@ -1192,7 +1192,24 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
     # launch key still wins over the pool (R2-M1).
     explicit_key = (explicit_api_key or "").strip()
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
+    model_cfg = rp._get_model_config()
+    own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
+    # ``model.api_mode`` describes the block's own endpoint AND its configured model: take the plain
+    # custom route's own verdict there (it drops a stale ``codex_responses`` on a chat-only relay and
+    # keeps a host-mandated transport), but never carry it onto another URL or another model sharing
+    # this one (a direct alias, or a secondary model pointed at the same gateway). #180500
+    configured_model = _clean(model_cfg.get("default") or model_cfg.get("model"))
+    same_model = not _clean(target_model) or _model_id_matches(configured_model, _clean(target_model).lower())
+    if own_block and same_model:
+        # A host-mandated wire protocol outranks the persisted mode, as it did when this route passed
+        # no mode at all; detection also covers a ``/anthropic`` gateway path. Otherwise take the plain
+        # custom route's verdict (it drops a stale ``codex_responses`` on a chat-only relay). #180500
+        configured_api_mode = (rp._detect_api_mode_for_url(base_url)
+                               or rp._resolve_plain_custom_api_mode(model_cfg, base_url))
+    else:
+        configured_api_mode = None
+    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
+        base_url, "custom", configured_api_mode)
     if pool_result:
         pool_result.update(source="direct-alias", requested_provider=requested_provider)
         return pool_result
@@ -1203,14 +1220,13 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # A ``providers:`` entry that owns the URL and declares a credential supplies it instead of
     # the host-gated env keys (on the entry's built-in's host those are another account's).
     declared, entry_key = _owning_entry_credential(rp, base_url)
-    model_cfg = rp._get_model_config()
-    own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
     model_literal = _clean(model_cfg.get("api_key") or model_cfg.get("api")) if own_block else ""
     candidates = [(explicit_api_key or "").strip(), "" if "${" in model_literal else model_literal,
                   _model_cfg_key_env_for(model_cfg, base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
-    return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
+    return _custom_runtime(rp, base_url, api_key, configured_api_mode, source="direct-alias",
+                           requested_provider=requested_provider)
 
 
 def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optional[str]:
@@ -1268,7 +1284,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
     if requested_norm == "custom" and explicit_base_url:
-        return _resolve_direct_alias_runtime(requested_provider, explicit_api_key, explicit_base_url)
+        return _resolve_direct_alias_runtime(requested_provider, explicit_api_key, explicit_base_url, target_model)
     if custom_provider is None:
         custom_provider = (rp._get_named_custom_provider(requested_provider) if config is None
                            else _get_named_custom_provider(requested_provider, config=config))

@@ -76,7 +76,7 @@ export function openTabFromPage(openerId: string | undefined, url: string): bool
     return false
   }
 
-  const { connectionId, id: opener, openedInRoom, pinned, room, sessionId } = tabs[at]
+  const { connectionId, id: opener, openedInRoom, pinned, room, sessionId, target: { machine } } = tabs[at]
   const id = mintBrowserTabId()
   const offscreen = !pageIsInFront(opener)
 
@@ -88,7 +88,7 @@ export function openTabFromPage(openerId: string | undefined, url: string): bool
     id,
     pinned,
     sessionId,
-    target: { kind: 'url', label: hostPathLabel(url), source: url, url }
+    target: { kind: 'url', label: hostPathLabel(url), ...(machine && { machine }), source: url, url }
   }
 
   pageTabOpener.set(id, opener)

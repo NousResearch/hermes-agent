@@ -1554,7 +1554,10 @@ body[data-scroll-locked] .portal-nav-header,
 body[data-scroll-locked] .portal-session-tab-cluster,
 body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
 body[data-scroll-locked] .portal-overview[data-top-drag]::before,
-body[data-scroll-locked] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
+body[data-scroll-locked]
+  [data-overlay-surface][data-page-surface]:not([data-in-tile])
+  > div
+  > [data-glass-raised]::before,
 body[data-scroll-locked] [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
 body[data-scroll-locked] [data-contrib-shell]::before,
 body[data-scroll-locked] .portal-global-nav::before {
@@ -2983,6 +2986,55 @@ button[data-slot='aui_msg-reactions'] svg {
 
 @media (prefers-reduced-motion: reduce) {
   .tool-ticker__reel {
+    transition: none;
+  }
+}
+
+/* 2-row faded trail for a live chat tool run: previous settled call softly
+   faded at the top via alpha mask (zero blur) + crisp active call below.
+   One shared row-height variable (>= 20px) ensures UserDeviceBadge (18px) and
+   target hints never clip at 90%–175% text scales and keeps scroll aligned. */
+.tool-trail {
+  --tool-trail-row-height: max(var(--conversation-line-height), 1.25rem);
+  height: calc(var(--tool-trail-row-height) * 2 + var(--tool-row-gap));
+  overflow: hidden;
+  overflow: clip;
+  isolation: isolate;
+}
+
+.tool-trail[data-tool-trail-faded] {
+  -webkit-mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
+  mask-image: linear-gradient(to bottom, rgb(0 0 0 / 0.52) 0%, #000 54%, #000 100%);
+}
+
+.tool-trail__reel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--tool-row-gap);
+  transform: translateY(calc(var(--tool-trail-offset, 0) * (var(--tool-trail-row-height) + var(--tool-row-gap)) * -1));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tool-trail__row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--tool-trail-row-height);
+  overflow: hidden;
+}
+
+.tool-trail__row > * {
+  width: 100%;
+  min-width: 0;
+}
+
+.tool-trail[data-tool-trail-instant] .tool-trail__reel,
+:root[data-renderer-animations-paused] .tool-trail__reel {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-trail__reel {
     transition: none;
   }
 }

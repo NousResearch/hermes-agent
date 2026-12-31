@@ -78,7 +78,7 @@ interface VoiceConversationOptions {
   beginSpokenLine?: () => null | ((text: string) => void)
   /** A clarify question or approval the turn is blocked on: asked aloud, the next words answer it. */
   voicePrompts?: VoicePrompts
-  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
+  onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner, handsFree?: boolean) => Promise<string>
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
   /** Surface a transcript that cannot be delivered as a turn (live busy never
@@ -554,8 +554,13 @@ export function useVoiceConversation({
   /** The take's transcript: the live-STT final when it streamed, else the
    *  recorded clip through batch STT. null = the conversation ended meanwhile. */
   const transcribeTake = useCallback(
-    (audio: Blob, take: ListenTake | null, conversation: Conversation, live: () => boolean, heard?: string) =>
-      transcribeListenTake({ audio, conversation, heard, listener, live, onTranscribeAudio, take, timing }),
+    (
+      audio: Blob,
+      take: ListenTake | null,
+      conversation: Conversation,
+      live: () => boolean,
+      { heard, sent }: { heard?: string; sent?: boolean } = {}
+    ) => transcribeListenTake({ audio, conversation, heard, listener, live, onTranscribeAudio, sent, take, timing }),
     [listener, onTranscribeAudio, timing]
   )
 
@@ -608,7 +613,7 @@ export function useVoiceConversation({
       }
 
       meterFailuresRef.current = 0
-      notifyError(new Error(voiceCopy.recordingFailed), voiceCopy.microphoneFailed)
+      notifyError(new Error(voiceCopy.recordingFailed), voiceCopy.microphoneFailed, { durationMs: 0 })
       pendingStartRef.current = false
       setStatus('idle')
       onFatalError?.()
@@ -619,7 +624,7 @@ export function useVoiceConversation({
   )
 
   const handleTurn = useCallback(
-    async (forceTranscribe = false) => {
+    async (forceTranscribe = false, sent = forceTranscribe) => {
       if (turnClosingRef.current) {
         return
       }
@@ -670,7 +675,7 @@ export function useVoiceConversation({
         }
 
         try {
-          const heard = await transcribeTake(result.audio, take, conversation, live)
+          const heard = await transcribeTake(result.audio, take, conversation, live, { sent })
 
           if (heard === null) {
             return
@@ -731,7 +736,7 @@ export function useVoiceConversation({
             quietRef.current.since = null
           }
 
-          notifyError(error, voiceCopy.transcriptionFailed)
+          notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
 
           // Also when a typed turn is running: the listen waits for that work to be done.
           if (enabledRef.current && !mutedRef.current) {
@@ -838,7 +843,7 @@ export function useVoiceConversation({
         onSpeechStart: take.speechStarted,
         onPcm: take.pushPcm,
         onError: error => {
-          notifyError(error, voiceCopy.microphoneFailed)
+          notifyError(error, voiceCopy.microphoneFailed, { durationMs: 0 })
           pendingStartRef.current = false
           onFatalError?.()
         },
@@ -1029,7 +1034,7 @@ export function useVoiceConversation({
         // Same readiness barrier as handleTurn (inside transcribeTake): the
         // barge capture transcribes with the warm-up issued when this
         // conversation last started listening.
-        const captured = await transcribeTake(audio, take, conversation, live, heard)
+        const captured = await transcribeTake(audio, take, conversation, live, { heard, sent: mutedRef.current })
 
         if (captured === null) {
           return
@@ -1123,7 +1128,7 @@ export function useVoiceConversation({
         }
       } catch (error) {
         if (live()) {
-          notifyError(error, voiceCopy.transcriptionFailed)
+          notifyError(error, voiceCopy.transcriptionFailed, { durationMs: 0 })
           resumeListening()
         }
       } finally {
@@ -1283,7 +1288,7 @@ export function useVoiceConversation({
 
       const mine: SaidWords = { reply, text: null }
       saidRef.current.push(mine)
-      const heard = await onTranscribeAudio(audio, conversation.owner).catch(() => '')
+      const heard = await onTranscribeAudio(audio, conversation.owner, !mutedRef.current).catch(() => '')
       const at = saidRef.current.indexOf(mine)
 
       if (at < 0) {
@@ -1781,7 +1786,7 @@ export function useVoiceConversation({
     } else if (takeRef.current) {
       // Also one opened a moment ago, before the status says so.
       listener.setMicEnabled(false)
-      void handleTurn()
+      void handleTurn(false, true)
     } else if (turnClosingRef.current) {
       // The take is closing already; cancelling the recorder here would lose the question.
       listener.releaseMic()

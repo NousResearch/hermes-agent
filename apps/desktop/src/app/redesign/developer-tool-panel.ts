@@ -574,9 +574,59 @@ export function hiddenByPanelToggle(paneId: string): boolean {
   return $portalShell.get() && Boolean(hidden?.tools.includes(paneId))
 }
 
+// Chats whose side panel was shut when a Browser page opened it: closing the page shuts it again.
+// Memory-only. The user opening the panel makes it theirs, and it stays.
+const openedByPage = new Set<null | string>()
+
+/** Call before a Browser page opens. */
+export function noteSideBeforePage(): void {
+  if (panelDocked() && !$developerToolShown.get()) {
+    openedByPage.add($focusedStoredSessionId.get())
+  }
+}
+
+export const sideOpenedByPage = (): boolean => $portalShell.get() && openedByPage.has($focusedStoredSessionId.get())
+
+/** The last page left the panel: shut the side it opened, unless another tool was opened there since.
+ *  `wasInFront` false = the user was on another tab, which stays. */
+export function shutSideOpenedByPage(wasInFront: boolean): void {
+  if (!sideOpenedByPage()) {
+    return
+  }
+
+  openedByPage.delete($focusedStoredSessionId.get())
+  const tree = $layoutTree.get()
+  const panel = tree && findGroupOfPane(tree, OVERVIEW_PANE_ID)
+  const hidden = $hiddenTreePanes.get()
+
+  if (!wasInFront || !panel?.panes.every(id => id === OVERVIEW_PANE_ID || !isTool(id) || hidden.has(id))) {
+    return
+  }
+
+  const staying = panel.panes.find(id => !isTool(id) && !hidden.has(id))
+
+  if (!staying) {
+    hideDeveloperToolPanel(OVERVIEW_PANE_ID)
+
+    return
+  }
+
+  // Another pane (a plugin's) was there before the page: only Overview, which came with the page,
+  // goes. Hiding the whole panel folds the side.
+  if (isTool(panel.active ?? '')) {
+    activateTreePane(panel.id, staying)
+  }
+
+  hideTool(OVERVIEW_PANE_ID)
+}
+
 /** A chat's stored id changed (a new chat's first send, or a compression rotation): what the toggle
  *  hid there goes with it, and the old key no longer holds it. */
 export function moveHiddenPanel(from: null | string, to: string): void {
+  if (openedByPage.delete(from)) {
+    openedByPage.add(to)
+  }
+
   const panel = hiddenByToggle.get(from)
 
   if (!panel) {
@@ -590,12 +640,16 @@ export function moveHiddenPanel(from: null | string, to: string): void {
 $developerToolShown.listen(shown => {
   if (shown) {
     hiddenByToggle.delete($focusedStoredSessionId.get())
+  } else {
+    // Hidden since the page opened it: whatever shows it next is the user's.
+    openedByPage.delete($focusedStoredSessionId.get())
   }
 })
 
 // Show: what the toggle hid in this chat comes back with the same tab in front; with nothing recorded,
 // Overview (or an open Browser tab in Engineer mode).
 function showSidePanel(): void {
+  openedByPage.delete($focusedStoredSessionId.get())
   // A tool the toggle hid may have left the tree since (its Browser tab closed).
   const current = $layoutTree.get()
   const inTree = new Set(current ? allPaneIds(current) : [])
@@ -763,6 +817,7 @@ export function toggleOverviewPane(targetPaneId?: string): boolean {
     return true
   }
 
+  openedByPage.delete($focusedStoredSessionId.get())
   openOverviewPane()
   setTreeSideCollapsed('right', false)
   prepareDeveloperToolPanel(OVERVIEW_PANE_ID)

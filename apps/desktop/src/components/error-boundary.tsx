@@ -3,7 +3,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { WindowControls } from '@/app/shell/window-controls'
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
-import { useI18n } from '@/i18n'
+import { runtimeTranslations } from '@/i18n'
 import { isChunkLoadError } from '@/lib/chunk-load-error'
 import { isTransparentWindow } from '@/lib/transparent-windows'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
@@ -189,7 +189,8 @@ export function RootErrorBoundary({ children }: { children: ReactNode }) {
 }
 
 function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
-  const { t } = useI18n()
+  // A root crash can unmount the locale provider before this fallback renders.
+  const t = runtimeTranslations()
   const portalShell =
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
 

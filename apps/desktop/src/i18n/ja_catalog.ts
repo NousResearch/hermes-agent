@@ -1,6 +1,7 @@
 import type { TranslationOverrides } from './define-locale'
 
 export const jaCatalog = {
+  sourceLabels: { builtIn: '組み込み', local: 'ローカル', optional: 'オプション' },
   add: '追加',
   added: '追加済み',
   discover: '見つける',

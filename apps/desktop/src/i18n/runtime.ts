@@ -3,9 +3,10 @@ import { atom } from 'nanostores'
 
 import { DEFAULT_LOCALE } from './languages'
 import { resolveTranslations } from './registry'
+import { startupLocale } from './startup-locale'
 import type { Locale, Translations } from './types'
 
-const $runtimeLocale = atom<Locale>(DEFAULT_LOCALE)
+const $runtimeLocale = atom<Locale | undefined>(undefined)
 
 /** The language `display.language` asked for, normalized but NOT yet checked
  *  against what the app can render. A pack-only language (`pl`) lands here
@@ -60,9 +61,6 @@ export function translateFrom(
 export function setRuntimeI18nLocale(locale: Locale) {
   $runtimeLocale.set(locale)
 }
-export function currentRuntimeLocale(): Locale {
-  return $runtimeLocale.get()
-}
 
 /** Observe changes to the locale used by non-React plugin contributions. */
 export const subscribeRuntimeI18nLocale = $runtimeLocale.listen
@@ -70,16 +68,18 @@ export const subscribeRuntimeI18nLocale = $runtimeLocale.listen
 /** The locale module-level translators resolve against (the app's active
  *  `display.language`). Plugin `ctx.i18n.t` reads this too. */
 export function getRuntimeI18nLocale(): Locale {
-  return $runtimeLocale.get()
+  return $runtimeLocale.get() ?? startupLocale()
 }
+
+export { getRuntimeI18nLocale as currentRuntimeLocale }
 
 /** The merged catalog for the active runtime locale (bundled + registered
  *  packs) — for module-level code that reads whole copy blocks rather than
  *  one key. React should keep using `useI18n().t`. */
 export function runtimeTranslations(): Translations {
-  return resolveTranslations($runtimeLocale.get())
+  return resolveTranslations(getRuntimeI18nLocale())
 }
 
 export function translateNow(key: string, ...args: unknown[]): string {
-  return translateFrom(resolveTranslations, $runtimeLocale.get(), key, args)
+  return translateFrom(resolveTranslations, getRuntimeI18nLocale(), key, args)
 }

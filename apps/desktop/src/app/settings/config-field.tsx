@@ -372,7 +372,8 @@ function EnumControl({
 
   const label = (option: string) =>
     option
-      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
+      ? (optionLabels?.[option] ??
+          (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : t.settings.optionLabels[schemaKey]?.[option] ?? prettyName(option)))
       : emptyLabel()
 
   return (

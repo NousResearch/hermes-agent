@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { EN_CATALOG } from '@/i18n/catalog'
 import type { ChatMessage, ChatMessagePart } from '@/lib/chat-messages'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
@@ -12,6 +13,7 @@ import {
   createToolMergeCache,
   isSlashCommandText,
   messageCreatedAt,
+  newSessionTitle,
   optimisticAttachmentRef,
   personalityNamesFromConfig,
   sessionTitle,
@@ -176,6 +178,15 @@ describe('messageCreatedAt', () => {
 })
 
 describe('toRuntimeMessage timeline metadata', () => {
+  it('keeps localization hints and process output on system messages', () => {
+    const row = { id: 'notice', role: 'system' as const, parts: [] }
+    const process = { noticeKind: 'process_complete', asyncResultKind: 'process', asyncResult: 'ok' } as const
+    expect(toRuntimeMessage({ ...row, ...process }).metadata?.custom).toMatchObject(process)
+    const report = { noticeKind: 'async_delegation_complete', scheduledReport: { title: 'Daily', body: 'ok' } } as const
+    expect(toRuntimeMessage({ ...row, ...report }).metadata?.custom).toMatchObject(report)
+    expect(toRuntimeMessage({ ...row, failedTurn: true }).metadata?.custom).toMatchObject({ failedTurn: true })
+  })
+
   it('does not expose a fabricated visible timestamp for timestamp-less history', () => {
     const runtime = toRuntimeMessage({
       id: 'old-message',
@@ -328,5 +339,18 @@ describe('sessionTitle', () => {
     ['what does @file:/srv/a/plan.pdf say', 'what does @file:/srv/a/plan.pdf say']
   ])('labels an untitled chat opened with %s', (preview, label) => {
     expect(sessionTitle({ preview, title: null } as SessionInfo)).toBe(label)
+  })
+})
+
+// The tab-title helpers must resolve against the live catalog — a wrong key
+// path makes translateNow return the raw key string, which then renders on
+// every tab surface in every locale (caught in #138962 review).
+describe('session title localization', () => {
+  it('newSessionTitle resolves the command palette newChat title, not a key path', () => {
+    expect(newSessionTitle()).toBe(EN_CATALOG.commandCenter.nav.newChat.title)
+  })
+
+  it('sessionTitle falls back to the sidebar row placeholder for unnamed sessions', () => {
+    expect(sessionTitle({ title: '  ', preview: '' } as never)).toBe(EN_CATALOG.sidebar.row.untitledPlaceholder)
   })
 })

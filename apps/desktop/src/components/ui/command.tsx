@@ -135,9 +135,10 @@ function CommandInput({ className, right, ...props }: CommandInputProps) {
   )
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
-  const { t } = useI18n()
+function CommandList({ className, label, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
   const variant = React.useContext(CommandVariantContext)
+  // cmdk names every list "Suggestions" unless told otherwise.
+  const suggestions = useI18n().t.common.suggestions
   // cmdk selects on pointer-enter, so a list that opens under a parked cursor —
   // or re-flows under one as the query narrows — hands the selection to
   // whatever row slid beneath the mouse, and Enter commits THAT. Inert until
@@ -153,7 +154,7 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
         className
       )}
       data-slot="command-list"
-      label={t.common.suggestions}
+      label={label ?? suggestions}
       {...props}
     />
   )

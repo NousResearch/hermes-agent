@@ -1,5 +1,4 @@
 import { useI18n } from '@/i18n'
-import { NEW_SESSION_TITLE } from '@/lib/chat-runtime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $draftTitles, draftTitleIn } from '@/store/composer'
 import { usePortalShell } from '@/store/shell-variant'
@@ -27,8 +26,5 @@ export function SessionDraftTitle({ scope }: SessionDraftTitleProps) {
   const portal = usePortalShell()
   const draft = useStoreSelector($draftTitles, titles => draftTitleIn(titles, scope))
 
-  // Classic keeps main's fixed English placeholder. The redesign calls the
-  // not-yet-named chat "Untitled chat" in every locale, matching its sidebar row
-  // (HADESK-587).
-  return draft || (portal ? t.sidebar.row.untitledPlaceholder : NEW_SESSION_TITLE)
+  return draft || (portal ? t.sidebar.row.untitledPlaceholder : t.commandCenter.nav.newChat.title)
 }

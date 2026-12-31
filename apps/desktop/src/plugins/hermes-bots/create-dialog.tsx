@@ -81,7 +81,7 @@ import {
   liveGroupChatNames
 } from './group-membership'
 import { useBots } from './i18n'
-import { botProfileIdentity, displayName } from './labels'
+import { botProfileIdentity, connectionDisplayLabel, displayName } from './labels'
 import { ModelPicker } from './model-picker'
 import type { CapabilityEntry, ProfileConfigurePayload, ProfileDescribeResponse } from './profile-config'
 import { CapabilitiesView, CheckList } from './profile-config'
@@ -1653,7 +1653,8 @@ function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId
   for (const bot of selectableRoster) {
     const id = machineId(bot)
     const existing = machines.get(id)
-    machines.set(id, { label: bot.connectionLabel || existing?.label || fallback(bot), count: (existing?.count ?? 0) + 1 })
+    const label = connectionDisplayLabel(bot.connectionId || bot.route?.connectionId, bot.connectionLabel || existing?.label, thisDevice)
+    machines.set(id, { label: label || fallback(bot), count: (existing?.count ?? 0) + 1 })
   }
   const machineName = (bot: RosterRow) => machines.get(machineId(bot))?.label ?? fallback(bot)
   const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
@@ -1714,8 +1715,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const engine = plan.engine
   const hostId = plan.host?.connectionId ?? connectionId
 
-  const owner = connectionName(roster.find(bot => (bot.connectionId ?? connectionId) === hostId && bot.connectionLabel)) ||
-    (hostId === 'local' ? b.bot.thisDevice : hostId || b.bot.thisDevice)
+  const ownerLabel = roster.find(bot => (bot.connectionId ?? connectionId) === hostId && bot.connectionLabel)?.connectionLabel
+  const owner = connectionDisplayLabel(hostId ?? undefined, ownerLabel, b.bot.thisDevice) || hostId || b.bot.thisDevice
 
   const { machines, machineName, scope, inScope } = groupMachineFilter(selectableRoster, connectionId, machine, b.bot.thisDevice)
   const candidates = selectableRoster.filter(inScope)

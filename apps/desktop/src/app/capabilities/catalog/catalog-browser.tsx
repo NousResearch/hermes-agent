@@ -246,13 +246,14 @@ const catalogResults = memoArgs(
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
     sort: CatalogSort,
-    sources: Record<string, string> | undefined
+    sources: Record<string, string> | undefined,
+    categories: Parameters<typeof filterCatalog>[5]
   ) => {
     // Searching always ranks by name first (exact, prefix, contains, then metadata and prose); the
     // chosen order (Relevance = most starred) only orders rows inside each tier. A registered
     // source's rows still lead a Relevance search, as they lead the unsearched feed, so a team skill
     // is never paged behind the public feed. An explicit sort keeps its own order.
-    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind, categories), sort, kind)
 
     if (!query) { return ordered }
 
@@ -1516,7 +1517,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const { entries, available, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
   const { installedCount, visible, visibleById } = catalogListing(available, hideFromBrowse, facets.updatesOnly, isInstalled)
-  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
+  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources, c.pluginCategories)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
@@ -1534,7 +1535,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const selectedAfter = (value: string) =>
     (!value && selectedId ? visibleById.get(selectedId) : undefined) ??
-    catalogResults(visible, facets, value, isInstalled, kind, resolveCatalogSort(sortChoice, kind, value), sources)[0]
+    catalogResults(visible, facets, value, isInstalled, kind, resolveCatalogSort(sortChoice, kind, value), sources, c.pluginCategories)[0]
 
   const setQuery = useCatalogQueryHandler(onQueryChange, query, sortChoice, setSortQuiet)
   const editing = !inDialog && selected !== undefined && Boolean(renderDetailPane?.(selected))
@@ -1642,6 +1643,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         action={entryAction(entry, variant === 'hero')}
         entry={entry}
         key={entry.id}
+        kind={kind}
         onCategory={drill}
         onOpen={openEntry}
         onSearch={searchFor}
@@ -1650,7 +1652,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         variant={variant}
       />
     ),
-    [drill, entryAction, openEntry, searchFor, toggleTag]
+    [drill, entryAction, kind, openEntry, searchFor, toggleTag]
   )
   const ends = { changeOpen: handleDetailOpenChange, drill, open: openEntry, select: setSelectedId, toggleTag }
   const leave = useLeaveControls(onDetailLeave, inDialog, ends)

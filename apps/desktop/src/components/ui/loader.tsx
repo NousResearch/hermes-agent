@@ -1,6 +1,7 @@
 import { type ComponentProps, useEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { useI18n } from '@/i18n'
 import { createBudgetedLoop } from '@/lib/budgeted-loop'
 import { cn } from '@/lib/utils'
 
@@ -321,13 +322,14 @@ const LOADER_CURVES: Record<LoaderType, LoaderCurve> = {
 
 export function Loader({
   className,
-  label = 'Loading',
+  label,
   pathSteps = 240,
   role = 'status',
   strokeScale = 1,
   type = 'rose-curve',
   ...props
 }: LoaderProps) {
+  const loadingStatus = useI18n().t.common.loadingStatus
   const config = LOADER_CURVES[type]
   const groupRef = useRef<SVGGElement | null>(null)
   const particleRefs = useRef<Array<SVGCircleElement | null>>([])
@@ -376,7 +378,7 @@ export function Loader({
   return (
     <div
       {...props}
-      aria-label={props['aria-label'] ?? label}
+      aria-label={props['aria-label'] ?? label ?? loadingStatus}
       className={cn('inline-grid size-10 place-items-center text-primary', className)}
       role={role}
     >

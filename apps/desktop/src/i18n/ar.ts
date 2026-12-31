@@ -52,6 +52,7 @@ export const arOverrides = {
   },
 
   catalog: {
+    sourceLabels: { builtIn: 'مدمج', local: 'محلي', optional: 'اختياري' },
     searchCategories: 'البحث في الفئات',
     noCategoryMatches: (query: string) => `لا توجد فئات تطابق «${query}».`,
     clearSearch: 'مسح البحث',

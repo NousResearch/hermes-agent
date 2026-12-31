@@ -4,6 +4,7 @@ import { type CSSProperties, useEffect, useRef } from 'react'
 import spinners, { type BrailleSpinnerName as SpinnerName } from 'unicode-animations'
 
 import { usePaneVisible, useSplitVisible } from '@/components/pane-shell/pane-visibility'
+import { useI18n } from '@/i18n'
 import { type CompositorStepAnimationHandle, createCompositorStepAnimation } from '@/lib/shared-activity-clock'
 import { cn } from '@/lib/utils'
 
@@ -73,12 +74,8 @@ interface GlyphSpinnerProps {
  * clipping viewport is centred inside it by the same `items-center` that used
  * to centre the single glyph.
  */
-export function GlyphSpinner({
-  ariaLabel = 'Loading',
-  className,
-  paused = false,
-  spinner = 'braille'
-}: GlyphSpinnerProps) {
+export function GlyphSpinner({ ariaLabel, className, paused = false, spinner = 'braille' }: GlyphSpinnerProps) {
+  const loadingStatus = useI18n().t.common.loadingStatus
   const spin = FRAMES_BY_NAME[spinner] ?? FRAMES_BY_NAME.braille!
   const paneVisible = usePaneVisible()
   const splitVisible = useSplitVisible()
@@ -132,7 +129,7 @@ export function GlyphSpinner({
 
   return (
     <span
-      aria-label={ariaLabel}
+      aria-label={ariaLabel ?? loadingStatus}
       className={cn('inline-flex items-center justify-center font-mono leading-none tabular-nums', className)}
       role="status"
     >

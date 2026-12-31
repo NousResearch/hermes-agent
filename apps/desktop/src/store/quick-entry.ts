@@ -248,14 +248,14 @@ export function quickEntryResultEvent(result: QuickEntrySubmitResult, submitId: 
   if (isQuickEntryUnconfirmed(result)) {
     return {
       correlationId: result.correlationId,
-      message: result.message || 'Hermes has not confirmed the prompt yet — it may still be delivered.',
+      message: result.message || translateNow('quickEntry.notConfirmed'),
       submitId,
       type: 'submit-unknown'
     }
   }
 
   return {
-    message: result.message || 'Quick Entry could not deliver the prompt.',
+    message: result.message || translateNow('quickEntry.quickEntryFailed'),
     submitId,
     type: 'submit-error'
   }

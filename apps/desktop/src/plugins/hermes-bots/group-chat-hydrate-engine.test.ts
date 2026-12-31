@@ -128,7 +128,7 @@ const stored = await (async () => {
 function registerWithRooms(rooms: unknown) {
   $groupChats.set({})
   plugin.register({
-    i18n: { register: () => () => undefined },
+    i18n: { onLocaleChange: () => () => undefined, register: () => () => undefined, t: (key: string) => key },
     onDispose: () => undefined,
     register: () => () => undefined,
     storage: { get: async (key: string) => (key === 'group-chats' ? rooms : undefined), set: async () => undefined }

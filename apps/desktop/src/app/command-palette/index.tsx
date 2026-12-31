@@ -256,7 +256,7 @@ function commandPaletteGroup(
         id: item.key,
         keepOpen: item.keepOpen,
         keywords: item.keywords,
-        label: item.label,
+        label: t.keybinds.actions[item.id] ?? item.label,
         run: item.run
       }))
     ]
@@ -742,6 +742,20 @@ function usePaletteInputs() {
   }
 }
 
+function useArchivedPaletteSessions() {
+  const archivedQuery = useQuery({
+    queryKey: ['command-palette', 'archived'],
+    queryFn: () => listAllProfileSessions(200, 0, 'only'),
+    staleTime: 0
+  })
+
+  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
+  return useMemo(
+    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
+    [archivedQuery.data]
+  )
+}
+
 /** The nested page on screen (`null` = the root list). Esc steps back through pages the user
  *  entered, and closes from the page a deep link opened on, until Back leaves that page. */
 function usePalettePage(pendingPage: string | null) {
@@ -836,11 +850,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     staleTime: 0
   })
 
-  const archivedQuery = useQuery({
-    queryKey: ['command-palette', 'archived'],
-    queryFn: () => listAllProfileSessions(200, 0, 'only'),
-    staleTime: 0
-  })
+  const archivedSessions = useArchivedPaletteSessions()
 
   const liveSessions = useStore($sessions)
   const liveCronSessions = useStore($cronSessions)
@@ -880,12 +890,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
-
-  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
-  const archivedSessions = useMemo(
-    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
-    [archivedQuery.data]
-  )
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
@@ -981,16 +985,21 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           label: cc.openFolder,
           run: () => void openFolderAsProject()
         },
-        ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
+        ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => {
+          // The no-project bucket is named by the catalog, as in the sidebar.
+          const label = project.isNoProject ? t.sidebar.projects.home : project.label
+
+          return {
           comboHint: 'mod+enter',
           icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
           id: `project-${project.id}`,
-          keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
-          label: project.label,
-          modLabel: cc.newSessionInProject(project.label),
+          keywords: ['project', 'workspace', 'go to', label, project.label, ...(project.path ? [project.path] : [])],
+          label,
+          modLabel: cc.newSessionInProject(label),
           runWithEvent: (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) =>
             runProjectRow(portal, project, event)
-        }))
+          }
+        })
       ]
     }
 

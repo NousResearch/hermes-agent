@@ -50,8 +50,8 @@ import { discoverBundledPlugins } from '@/contrib/plugins'
 import { Slot } from '@/contrib/react/slot'
 import { registry } from '@/contrib/registry'
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
-import { LocalizedTabTitle, translateNow } from '@/i18n'
-import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
+import { LocalizedTabTitle, subscribeRuntimeI18nLocale, translateNow } from '@/i18n'
+import { newSessionTitle, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import {
   Download,
   FileText,
@@ -248,7 +248,7 @@ registry.registerMany([
     id: 'workspace',
     area: 'panes',
     // Live-retitled to the loaded session by syncWorkspaceTitle below.
-    title: NEW_SESSION_TITLE,
+    title: newSessionTitle(),
     data: {
       placement: 'main',
       minWidth: '22vw',
@@ -585,7 +585,7 @@ const syncWorkspaceTitle = () => {
   // Every loaded slice, not just recents: a telegram/discord/cron conversation
   // is listed ONLY in $messagingSessions / $cronSessions (recents excludes
   // those sources), so a recents-only scan missed the row and fell through to
-  // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
+  // the localized new-session placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   // The open copy's own row first: a profile copied to a second machine lists the same id twice.
   const stored = selected
@@ -604,7 +604,7 @@ const syncWorkspaceTitle = () => {
     // A bot chat reads as its BOT: every canonical Bot Chat is stored under
     // the same name, which told two open bots apart by nothing (#99152).
     title: workspaceOwnerTitle(
-      stored ? storedSessionTitle(stored) : NEW_SESSION_TITLE,
+      stored ? storedSessionTitle(stored) : newSessionTitle(),
       selected ? $botChatScopes.get()[selected] : undefined,
       selected
     ),
@@ -622,7 +622,7 @@ const syncWorkspaceTitle = () => {
                 title={
                   stored
                     ? storedSessionTitle(stored)
-                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
+                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? newSessionTitle())
                 }
               />
             )
@@ -679,6 +679,9 @@ $workspaceOwnerLabels.listen(syncWorkspaceTitle)
 $workspaceOwnerChats.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
+// The fallback title is a finished string registered before display.language loads:
+// re-resolve it when the language loads or changes.
+subscribeRuntimeI18nLocale(syncWorkspaceTitle)
 
 // Layout reset collapses every session tile into main as a tab (after the
 // workspace) instead of re-scattering them — pre-placed before adoption.
@@ -865,7 +868,10 @@ registry.register(
         continue
       }
 
-      const title = String(pane.title ?? pane.id)
+      // `tabTitleText` is the pane's live title in the active language; `title`
+      // is a string frozen when the pane registered.
+      const tabTitleText = (pane.data as { tabTitleText?: () => string } | undefined)?.tabTitleText
+      const title = tabTitleText?.() || String(pane.title ?? pane.id)
 
       stripTabToggles.set(
         pane.id,
@@ -874,7 +880,7 @@ registry.register(
             id: `strip-tab.${pane.id}`,
             label: translateNow('zones.toggleStripTab', title),
             icon: LayoutDashboard,
-            keywords: [title.toLowerCase(), 'tab', 'pane', 'sidebar', 'show', 'hide'],
+            keywords: [title.toLowerCase(), pane.id, 'tab', 'pane', 'sidebar', 'show', 'hide'],
             // On-screen truth, same contract as the logs toggle above.
             get: () => isPaneVisible(pane.id),
             set: visible => {
@@ -892,6 +898,16 @@ registry.register(
 
   syncStripTabToggles()
   registry.subscribeArea('panes', syncStripTabToggles)
+
+  // Rows register a finished label; rebuild them once the language loads or changes.
+  subscribeRuntimeI18nLocale(() => {
+    for (const dispose of stripTabToggles.values()) {
+      dispose()
+    }
+
+    stripTabToggles.clear()
+    syncStripTabToggles()
+  })
 }
 
 // YOLO (dangerous-command approval bypass) is a status-bar zap and a /yolo

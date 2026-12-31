@@ -193,8 +193,9 @@ function VersionDetailsList({
   // version rows instead of under local build provenance.
   const backendChannel = target === 'backend'
 
-  const source =
-    version.source === 'ci' ? 'CI' : version.source ? version.source[0].toUpperCase() + version.source.slice(1) : null
+  const source = version.source
+    ? (u.versionDetailsSource[version.source] ?? version.source[0].toUpperCase() + version.source.slice(1))
+    : null
   const distribution = formatDistributionLabel(version, u)
   const runtime = formatRuntimeLabel(version, u)
 

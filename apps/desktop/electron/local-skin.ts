@@ -158,21 +158,29 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
   }
 }
 
-/**
- * Return the configured local skin as a small renderer-safe payload. The
- * renderer never gets arbitrary file paths or config contents, and a broken
- * local config simply leaves the normal desktop theme in place.
- */
 /** A profile home's `config.yaml` as a record; null when missing, too large or not a mapping. */
 export function readLocalConfigRecord(home: string): UnknownRecord | null {
   return parseRecord(readText(path.join(home, 'config.yaml'), MAX_CONFIG_BYTES))
 }
 
+function readLocalDisplay(home: string) {
+  const config = readLocalConfigRecord(home)
+
+  return config && isRecord(config.display) ? config.display : null
+}
+
+export function readLocalDisplayLanguage(hermesHome: string, profile: null | string): string | null {
+  return text(readLocalDisplay(localSkinHome(hermesHome, profile))?.language)
+}
+
+/**
+ * Return the configured local skin as a small renderer-safe payload. The
+ * renderer never gets arbitrary file paths or config contents, and a broken
+ * local config simply leaves the normal desktop theme in place.
+ */
 export function readLocalDisplaySkin(hermesHome: string, profile: null | string): HermesSkin | null {
   const home = localSkinHome(hermesHome, profile)
-  const config = readLocalConfigRecord(home)
-  const display = config && isRecord(config.display) ? config.display : null
-  const configuredName = text(display?.skin)
+  const configuredName = text(readLocalDisplay(home)?.skin)
 
   if (!configuredName || !SKIN_FILE_NAME_RE.test(configuredName)) {
     return null

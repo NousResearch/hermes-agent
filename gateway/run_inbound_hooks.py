@@ -94,6 +94,8 @@ def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
     attr = "_telegram_replied_voice_typed_text"  # read by _prepare_clarify_reply_text
     if (typed := getattr(event, attr, None)) is not None:
         setattr(rewritten, attr, typed if new_text == event.text else new_text.strip())
+    if event.typed_text is not None and new_text != event.text:
+        rewritten.typed_text = new_text.strip()
 
 
 class GatewayInboundHooksMixin:

@@ -17,7 +17,7 @@ import time
 
 from agent.managed_worker import (
     ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, CACHE_MISS_FIELD, UNWATCHED_WITHDRAW, accept_result, activity_interval,
-    encode_frame, read_frame,
+    encode_frame, read_frame, worker_request,
 )
 from agent.redact_approval_display import ShellCommand
 from approval import preapproved
@@ -88,8 +88,10 @@ def _automation_kind(row):
 
 def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.session_ingress import row_turn_author
-    from gateway.session_policy import profile_read_scope, route_launch_key
+    from gateway.session_authorities import owner_scope
+    from gateway.session_policy import later_backups, profile_read_scope, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
+    from hermes_cli.fallback_config import get_fallback_chain
     terminal = json.loads(policy.terminal_json)
     if policy.config_secret_ref:
         for path, value in recover_config_secrets(authority, policy).items():
@@ -112,7 +114,7 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
-    from gateway.session_worker_construct import construct_inputs
+    from gateway.session_worker_construct import construct_inputs, with_backup_entries
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
@@ -129,6 +131,10 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     with profile_read_scope(policy, authority, for_turn=True):
         request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
         config, model = _worker_config(authority, policy), policy.current_model(authority)
+        with owner_scope(authority):
+            if backups := later_backups(authority, policy):
+                config = with_backup_entries(config, backups)
+                request['construct_v1']['fallback_model'] = get_fallback_chain(backups)  # the read its entries came from
     hydrated = replace(policy, model=model, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
                        credential_ref=None, config_secret_ref=None)
@@ -145,17 +151,20 @@ def _worker_config(authority, policy):
     """The frozen session config the child binds as its only config (``bind_worker_policy``).
     ``command_allowlist`` is approval state rather than launch policy: an ``always`` grant an
     earlier worker of an ordinary session persisted, or one the operator removed by hand, comes
-    from the live profile file, as it did before the child's config was frozen. Bypass sessions
-    never read the profile."""
+    from the live profile file, as it did before the child's config was frozen. So does
+    ``openrouter.min_coding_score``, a request option. Bypass sessions never read the profile."""
     config = policy.config(authority)
     home = Path(str(authority.profile_id))
     if policy.ignore_user_config or not home.is_absolute():
         return config
     from gateway.run import _load_gateway_config
+    from hermes_cli.config import cfg_get
     live = _load_gateway_config(home / 'config.yaml')
     config.pop('command_allowlist', None)
     if live.get('command_allowlist') is not None:
         config['command_allowlist'] = live['command_allowlist']
+    config['openrouter'] = {**(config.get('openrouter') or {}),
+                            'min_coding_score': cfg_get(live, 'openrouter', 'min_coding_score')}
     return config
 
 
@@ -179,7 +188,7 @@ def worker_turn_scope(frame):
     from gateway.session_finite import finite_turn_scope
     from gateway.session_display import display_turn_scope, restore_display
     from gateway.session_surface import restore_surface, surface_turn_scope
-    turn = json.loads(frame['policy'].get('request_json') or '{}').get('turn_v1')
+    turn = worker_request(frame).get('turn_v1')
     if turn is None:
         yield
         return

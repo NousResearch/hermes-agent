@@ -22,6 +22,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { CachedLinkTitlesOnly } from '@/lib/external-link'
 import { normalize } from '@/lib/text'
+import type { SavedSearch } from '@/store/library-keep'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -35,13 +36,16 @@ import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-
 import { attachLibraryItemToDraft } from './library-attach'
 import {
   activeFilters,
+  browseChatsFor,
   browseItems,
   browseScope,
   bulkBrowse,
+  chatsWithoutHidden,
   initialBrowse,
   LibraryBrowse,
   type LibraryView,
-  reconcileBrowse
+  reconcileBrowse,
+  scopedChats
 } from './library-browse'
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
@@ -49,11 +53,13 @@ import { filePreviewKind } from './library-file-kind'
 import { LibraryHistory } from './library-history'
 import { forgetImageReads } from './library-image-reads'
 import { ItemPreview, usePreviewedItem } from './library-item-preview'
+import { CollectionDialog, KeepEmptyState, KeepViewBar, SavedMenu } from './library-keep'
 import { useLibraryPreviewCopy } from './library-preview-copy'
 import { usePreviewBeside } from './library-preview-parts'
 import { LibrarySelectionScope, useLibrarySelection } from './library-selection'
 import { LibraryTextResults, textHitKey } from './library-text-results'
 import { useItemIndex } from './use-item-index'
+import { LibraryKeepContext, useLibraryKeep } from './use-library-keep'
 import { useLibraryTextSearch } from './use-library-text-search'
 
 const IMAGE_PAGE = 24
@@ -213,18 +219,35 @@ interface LibraryStateProps {
   filtered: boolean
   body: ReactNode
   error: unknown
+  /** The shown kind's items the index holds, hidden ones included. */
+  indexed: number
+  /** The shown kind's items the view's list names, hidden ones included. */
+  listed: number
   loading: boolean
   /** The search that found nothing ('' when none is typed). */
   noMatches: string
   /** Search inside files found some, so "no matches" would be wrong. */
   foundInside: boolean
   shown: number
+  tab: ArtifactFilter
   onRetry: () => void
 }
 
 /** What the stage shows under its header: the error (over whatever was found before), the first
  *  load's skeleton, an empty or no-match state, or the items. */
-function LibraryState({ body, error, filtered, foundInside, loading, noMatches, onRetry, shown }: LibraryStateProps) {
+function LibraryState({
+  body,
+  error,
+  filtered,
+  foundInside,
+  indexed,
+  listed,
+  loading,
+  noMatches,
+  onRetry,
+  shown,
+  tab
+}: LibraryStateProps) {
   const { t } = useI18n()
   const copy = useLibraryCopy()
 
@@ -255,10 +278,29 @@ function LibraryState({ body, error, filtered, foundInside, loading, noMatches, 
         ) : noMatches ? (
           <EmptyState description={copy.noMatchesDescription(noMatches)} title={copy.noMatchesTitle} />
         ) : (
-          <EmptyState description={copy.emptyDescription} title={copy.emptyTitle} />
+          <KeepEmptyState
+            fallback={<EmptyState description={copy.emptyDescription} title={copy.emptyTitle} />}
+            indexed={indexed}
+            listed={listed}
+            tab={tab}
+          />
         ))
       )}
     </>
+  )
+}
+
+/** Whether the open preview still names an item the view lists or a chat still holds. */
+function previewStillListed(
+  preview: null | string,
+  items: readonly ArtifactRecord[],
+  chats: Record<string, IndexedChat>,
+  keyOf: (item: ArtifactRecord) => string
+) {
+  return (
+    preview === null ||
+    items.some(item => keyOf(item) === preview) ||
+    Object.values(chats).some(chat => chat.items.some(item => keyOf(item) === preview))
   )
 }
 
@@ -287,12 +329,20 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const searchRef = useRef<HTMLInputElement>(null)
   // Where the list was when the preview opened: it returns there when the preview closes.
   const returnTo = useRef<{ id: string; top: number } | null>(null)
-  const { chats, items, refresh: checkIndex } = index
+  const { chats, context: keep, items, kinds, missing } = useLibraryKeep(index, searchRef)
+  const { noteOpened, setView } = keep
   const [browse, setBrowse] = useState(initialBrowse)
+  // A source filter must not rebuild the list from the chats' own items: that would drop the saved
+  // list's rules. Scope each chat to the view's items, including older saved ones it no longer lists.
+  const viewChats = useMemo(() => scopedChats(items, chats), [chats, items])
+  // Everything keeps every source's own mention; a saved list scopes the chats to its own items.
+  const allChats = useMemo(() => chatsWithoutHidden(chats, keep.keep.hidden), [chats, keep.keep.hidden])
+  const browseChats = browseChatsFor(keep.view, allChats, viewChats)
   // A refresh can drop the agent, machine, or chat a filter named; set it aside then.
-  const filters = reconcileBrowse(chats, browse)
-  const ordered = useMemo(() => browseItems(items, chats, filters), [items, chats, filters])
+  const filters = reconcileBrowse(browseChats, browse)
+  const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
   const selection = useLibrarySelection(items, chats)
+  const checkIndex = index.refresh
 
   // The browse filters decide which files a search may read; its sort is only a display order, so
   // the newest files are still the ones the 200-file cap keeps.
@@ -340,6 +390,16 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const pageCount = Math.max(1, Math.ceil(results.length / pageSize(filters.view, tab)))
 
+  const indexed = useMemo(() => {
+    const perKind: Record<ArtifactFilter, number> = { all: index.items.length, image: 0, file: 0, link: 0 }
+
+    for (const item of index.items) {
+      perKind[item.kind]++
+    }
+
+    return perKind
+  }, [index.items])
+
   const page = Math.min(pages[tab], pageCount)
 
   // A file found by its text need not match the search by name, so it can be missing from `rows`.
@@ -385,15 +445,24 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     (item: ArtifactRecord, returnId = item.id) => {
       returnTo.current = { id: returnId, top: scrollNode?.scrollTop ?? 0 }
       setPreview(itemKey(item))
+      noteOpened(item)
     },
-    [itemKey, scrollNode]
+    [itemKey, noteOpened, scrollNode]
+  )
+
+  // Stepping through the preview remembers each opened item too.
+  const stepPreview = useCallback(
+    (item: ArtifactRecord) => {
+      setPreview(itemKey(item))
+      noteOpened(item)
+    },
+    [itemKey, noteOpened]
   )
 
   // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
   // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
   // newest mention of a repeated file, while a filtered source lists its own older mention.
-  const stillIndexed =
-    preview === null || Object.values(chats).some(chat => chat.items.some(item => itemKey(item) === preview))
+  const stillIndexed = previewStillListed(preview, items, chats, itemKey)
 
   if (!stillIndexed) {
     closePreview()
@@ -447,6 +516,18 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     }
   }, [beside, preview, scrollNode])
 
+  const openSearch = useCallback(
+    ({ browse: saved, query: text, tab, view }: SavedSearch) => {
+      closePreview()
+      setView(view)
+      setBrowse(saved)
+      setTab(tab)
+      setSearchText(text)
+      setPages({ all: 1, image: 1, file: 1, link: 1 })
+    },
+    [setTab, closePreview, setView]
+  )
+
   const openChat = useCallback(
     (item: ArtifactRecord) => openItemChat(item, chatOfItem(chats, item), navigate),
     [chats, navigate]
@@ -471,9 +552,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         return
       }
 
+      noteOpened(item)
       void openFileItem(item, chatOfItem(chats, item))
     },
-    [chats, openPreview]
+    [chats, noteOpened, openPreview]
   )
 
   // An item picked in another's details: list its own kind unfiltered, so its preview has a place.
@@ -572,12 +654,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       onDownload={download}
       onOpenChat={openChat}
       onOpenExternal={openFileExternal}
-      onPreview={item => setPreview(itemKey(item))}
+      onPreview={stepPreview}
       previewed={previewed}
     />
   )
 
-  return (
+  const surface = (
     <section
       {...props}
       aria-label={t.simplifiedAgents.library}
@@ -609,11 +691,12 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             title={t.simplifiedAgents.library}
           >
             {search}
+            <SavedMenu onSearch={openSearch} search={{ browse, query: searchText, tab }} />
             {refresh}
           </PageStickyBar>
           {(items.length > 0 || browse !== initialBrowse) && (
             <LibraryBrowse
-              chats={chats}
+              chats={browseChats}
               filters={filters}
               onChange={next => {
                 setPreview(null)
@@ -628,15 +711,19 @@ export function LibraryPage(props: ComponentProps<'section'>) {
             search={inside}
             tab={tab}
           />
+          <KeepViewBar missing={missing} />
           <LibraryState
             body={body}
             error={index.error}
             filtered={activeFilters(filters) > 0}
             foundInside={Boolean(INSIDE_TABS[tab] && inside.scan?.hits.length)}
+            indexed={indexed[tab]}
+            listed={kinds[tab]}
             loading={loading}
             noMatches={query ? searchText : ''}
             onRetry={() => void refreshItems()}
             shown={images.length + rows.length}
+            tab={tab}
           />
           <LibraryHistory
             checkedAt={index.checkedAt}
@@ -649,8 +736,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
       {/* One element in both places: moving the preview would reload its document and restart its clip. */}
       {previewView && <div {...previewContainer(beside, previewCopy.pane)}>{previewView}</div>}
-
       <ItemSourceDialog chats={chats} onOpen={openRelated} />
+      <CollectionDialog />
     </section>
   )
+  return <LibraryKeepContext value={keep}>{surface}</LibraryKeepContext>
 }

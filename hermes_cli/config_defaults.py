@@ -503,10 +503,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # up by the between-turns refresh (agent/turn_context.py), so keep it small — a dead server adds
     # this much to first-response latency.
     "mcp_discovery_timeout": 1.5,
-    # Same bound for single-query mode (``hermes -q/-z``). With only ONE turn there is no
-    # between-turns refresh, so a server that misses the window is invisible for the whole session;
-    # the larger bound lets slow cold-start servers (npx, uvx, remote HTTP) land. Reachable servers
-    # still only wait their real handshake time.
+    # Single-query mode (``hermes -q/-z``) has no later turn, so there a tool call waits this long for
+    # its server's first connection, counted from when discovery began. The start does not wait.
     "mcp_single_query_discovery_timeout": 15.0,
     "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
         # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
@@ -1103,9 +1101,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled": True,
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
-        # No seeded "provider" (stored = explicit pick; unset = Nous if signed in, else local): local | groq |
+        # No seeded "provider" (stored = explicit pick; unset = local): local | groq |
         # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
-        # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
+        # overrides it; "en" because Whisper misreads short clips (TinyASR detects anyway); "" = auto; "es", ...
         "language": "en",
         "streaming": False,  # live partial text while speaking (openai/xai/elevenlabs); failure = file path
         # Pre-upload ffmpeg silence trim (local whisper uses VAD); failure = raw upload.
@@ -1113,10 +1111,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cloud_trim_threshold_db": -40,  # quieter than this counts as silence
         "cloud_trim_keep_ms": 300,  # how much of each pause survives (natural pacing)
         "local": {
-            "model": "base",  # tiny, base, small, medium, large-v3, turbo
-            "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
-            "initial_prompt": "",
-            # Anti-hallucination (faster-whisper decodes junk from silence). vad: Silero filter
+            "model": "tinyasr",  # or a Whisper size: tiny, base, small, medium, large-v3, turbo
+            "language": "",  # blank = detect (Whisper: inherit stt.language); set "en", "es", ... to force
+            "initial_prompt": "",  # names and terms to expect
+            # Whisper only, as is everything below. Anti-hallucination (it decodes junk from silence). vad: Silero filter
             # (false = raw audio, for music/ambient). A segment is dropped only if no_speech_prob
             # ABOVE no_speech_prob_threshold AND avg_logprob BELOW logprob_threshold.
             "vad": True,
@@ -2619,7 +2617,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080 and 9931).
         "detect_ports": [],
     },
-    "_config_version": 66,  # Config schema version - bump this when adding new required fields
+    "_config_version": 67,  # Config schema version - bump this when adding new required fields
 }
 
 

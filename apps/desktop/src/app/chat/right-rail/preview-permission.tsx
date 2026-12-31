@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useId, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useId } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -11,9 +11,7 @@ import type { PreviewCapture, PreviewPermissionEvent } from '../../../../electro
 import { captureIcon } from './preview-capture-button'
 import type { OffscreenGuest } from './preview-guest-offscreen'
 import { type GuestPromptBridge, useGuestPrompt } from './preview-guest-prompt'
-
-/** A page picks the moment it asks, so it could time the prompt under a click meant for the page. */
-const SETTLE_MS = 500
+import { useSettled } from './preview-page-question'
 
 const bridge: GuestPromptBridge<PreviewPermissionEvent> = {
   refuse: (webContentsId, id) => void window.hermesDesktop?.answerPreviewPermission?.(webContentsId, id, null),
@@ -72,11 +70,11 @@ function PermissionCard({
   const { t } = useI18n()
   const copy = t.preview.web
   const id = useId()
-  const [shownAt] = useState(() => performance.now())
+  const isSettled = useSettled()
   const use = captureUse(request.wants) ?? 'both'
 
   const allow = () => {
-    if (performance.now() - shownAt >= SETTLE_MS) {
+    if (isSettled()) {
       answer(true)
     }
   }

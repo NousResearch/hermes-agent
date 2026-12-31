@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { profileScopeKey } from '@/api/client'
 import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
 import {
   FEATURED_ID,
@@ -48,7 +49,14 @@ import { SettingsCategoryHeading, useEnvCredentials } from './env-credentials'
 import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
-import { SettingsProfileScope, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import {
+  SettingsProfileScope,
+  settingsScopeProfile,
+  SettingsTargetNote,
+  useCredentialScope,
+  useSettingsOwner,
+  useSettingsRequestScope
+} from './profile-scope'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -896,7 +904,21 @@ function ProvidersSkeleton({ view }: { view: ProviderView }) {
   )
 }
 
-export function ProvidersSettings({
+/** Pinned to one agent without an agent page around it (classic): say which, where the selector would be. */
+function PinnedOwnerNote() {
+  const owner = useSettingsOwner()
+
+  return owner ? (
+    <SettingsTargetNote className="mb-5" connectionId={owner.connectionId} profile={owner.profile} />
+  ) : null
+}
+
+/** One mount per (machine, agent): typed keys, open rows and the accounts list never carry over to another one. */
+export function ProvidersSettings(props: ProvidersSettingsProps) {
+  return <ScopedProvidersSettings key={profileScopeKey(useCredentialScope(useStore($settingsRequestProfile)))} {...props} />
+}
+
+function ScopedProvidersSettings({
   embedded = false,
   onClose,
   onConfigSaved,
@@ -908,7 +930,7 @@ export function ProvidersSettings({
   const { t } = useI18n()
   const redesign = usePortalShell()
   const scopeProfile = useStore($settingsRequestProfile)
-  const requestScope = useSettingsRequestScope(scopeProfile)
+  const requestScope = useCredentialScope(scopeProfile)
   const settingsMachine = useSettingsMachine()
   // The onboarding overlay owns the OAuth flow. Watch its `manual` flag so we
   // re-read connection state when the user finishes (or dismisses) a sign-in
@@ -1094,7 +1116,7 @@ export function ProvidersSettings({
   const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
   const keyGroups = buildProviderKeyGroups(vars)
-  const viewTabs =
+  const viewSwitcher =
     redesign && showViewSwitcher ? (
       <SettingsSubviewTabs
         label={t.settings.nav.providers}
@@ -1108,6 +1130,13 @@ export function ProvidersSettings({
         value={view}
       />
     ) : null
+
+  const viewTabs = (
+    <>
+      {viewSwitcher}
+      {!embedded && <PinnedOwnerNote />}
+    </>
+  )
 
   if (showApiKeys && redesign) {
     return (
@@ -1191,7 +1220,7 @@ export function ProvidersSettings({
     // Strict --local gate: without the launch flag the pane doesn't render
     // even when local models are configured — a stale ?pview=local deep link
     // (or an old shortcut) lands on the accounts view instead.
-    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
+    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewSwitcher} /> : null
   }
 
   return (

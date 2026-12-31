@@ -15,6 +15,18 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   siteSignInPassword: 'Passwort',
   siteSignInRetry: 'Die Website hat Benutzername und Passwort nicht akzeptiert. Versuche es erneut.',
   siteSignInSubmit: 'Anmelden',
+  siteSignInPopup: 'Die Anfrage kommt aus dem Fenster, das diese Seite geöffnet hat.',
+  leaveTitle: 'Diese Seite verlassen?',
+  leaveAsk: {
+    back: 'Wenn du zurückgehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    close: 'Wenn du diesen Tab schließt, können deine Eingaben auf dieser Seite verloren gehen.',
+    forward: 'Wenn du vorwärts gehst, können deine Eingaben auf dieser Seite verloren gehen.',
+    open: address => `Wenn du ${address} öffnest, können deine Eingaben auf dieser Seite verloren gehen.`,
+    reload: 'Wenn du neu lädst, können deine Eingaben auf dieser Seite verloren gehen.'
+  },
+  leaveConfirm: 'Verlassen',
+  leaveGone: 'Die Seite, zu der du wolltest, ist nicht mehr im Verlauf dieses Tabs. Du bist noch auf derselben Seite.',
+  leaveStay: 'Bleiben',
   permissionAsk: {
     camera: 'Diese Website möchte deine Kamera verwenden.',
     microphone: 'Diese Website möchte dein Mikrofon verwenden.',
@@ -65,6 +77,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   resetZoom: (percent: number) => `Zoom zurücksetzen (${percent} %)`,
   goBack: 'Zurück',
   goForward: 'Vor',
+  expand: 'Arbeitsbereich ausfüllen',
+  restoreSize: 'Größe wiederherstellen',
   reload: 'Seite neu laden',
   address: 'Adresse',
   addressPlaceholder: 'Suchen oder Adresse eingeben',
@@ -97,6 +111,8 @@ export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> =
   annotateOn: 'Annotation beenden',
   annotateNeedPage: 'Öffnen Sie zuerst eine Seite im In-App-Browser.',
   annotateFailed: 'Annotationsmodus konnte nicht gestartet werden',
+  annotateLost:
+    'Die Seite hat nicht verraten, wo das liegt, daher wurde kein Kommentar erstellt. Versuchen Sie es mit etwas daneben.',
   commenting: 'Kommentieren',
   addComments: count => (count === 1 ? '1 Kommentar hinzufügen' : `${count} Kommentare hinzufügen`),
   commentPlaceholder: 'Kommentar hinzufügen …',

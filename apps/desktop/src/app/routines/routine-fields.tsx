@@ -5,15 +5,15 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { getOwnerCronDeliveryTargets } from '@/hermes'
+import { type CronOwnerScope, getOwnerCronDeliveryTargets } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 
+import { automaticScope } from './routine-machines'
 import { agentChatTarget, deliveryTargets, toggleDelivery } from './routine-model'
 import { useAgentLabel } from './routine-parts'
 import { defaultPick, describePick, FREQUENCIES, type Frequency, type SchedulePick } from './routine-schedule'
-import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 
 interface AgentSelectProps {
@@ -170,22 +170,22 @@ function ScheduleDetail({ pick, set }: { pick: SchedulePick; set: (patch: Partia
 
 interface DeliveryFieldProps {
   profile: string
-  source: RoutineSource
+  /** The agent on its machine whose channels are offered. */
+  scope: CronOwnerScope
   value: string
   onChange: (deliver: string) => void
 }
 
 /** Send results to: the agent's own chat and the messaging channels its machine has connected,
  *  as checkboxes. Nothing checked keeps today's save-only behaviour: every run is kept in Runs. */
-export function DeliveryField({ onChange, profile, source, value }: DeliveryFieldProps) {
+export function DeliveryField({ onChange, profile, scope, value }: DeliveryFieldProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
-  const scope = source.createScope(profile)
 
   const targets = useQuery({
-    queryKey: ['cron-delivery-targets', source.connectionId ?? '', profile],
-    queryFn: () => getOwnerCronDeliveryTargets(scope)
+    queryKey: ['cron-delivery-targets', scope.connectionId ?? '', profile],
+    queryFn: () => getOwnerCronDeliveryTargets(automaticScope(scope))
   })
 
   const selected = deliveryTargets(value)
@@ -208,7 +208,7 @@ export function DeliveryField({ onChange, profile, source, value }: DeliveryFiel
   const label = (id: string, name: string) => {
     const chat = agentChatTarget(id)
 
-    return chat === null ? (t.cron.deliveryLabels[id] ?? name) : copy.agentChat(agentLabel(chat || profile))
+    return chat === null ? (t.cron.deliveryLabels[id] ?? name) : copy.agentChat(agentLabel(chat || profile, scope.connectionId))
   }
 
   return (

@@ -89,6 +89,7 @@ import {
   setResumeExhaustedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { $userRequest } from '@/store/session-card-wait'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
@@ -1127,15 +1128,14 @@ export const host = {
     }
   },
 
-  /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile — the same
-   *  surface a session tile or a preview occupies: a closeable tab docked
-   *  beside the main workspace, taking over the chat area when active. This is
-   *  the generic main-view door for plugins whose surface is not a stored
-   *  session (`openSession` stays the door for those). Re-opening the same
-   *  `id` refreshes `render`/`title` in place and fronts the existing tab
-   *  instead of stacking a duplicate. Returns a disposer that closes the tab;
-   *  the tab's own Close (⌘W / strip ✕) routes through the same teardown and
-   *  fires `onClose`. Feature-detect on older desktops
+  /** A card in this pane now waits for the user: a page expanded over it gives the layout back. */
+  paneNeedsUser: (paneId: string): void => $userRequest.set({ paneId }),
+
+  /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile: a closeable tab docked beside the
+   *  main workspace, as a session tile is. The main-view door for plugins whose surface is not a
+   *  stored session (`openSession` is the door for those). Re-opening the same `id` refreshes
+   *  `render`/`title` in place and fronts the existing tab. Returns a disposer that closes the tab;
+   *  the tab's own Close (⌘W / strip ✕) does the same and fires `onClose`. Feature-detect on older desktops
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),

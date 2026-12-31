@@ -504,7 +504,7 @@ def _read_claude_code_credentials_from_file() -> Optional[dict[str, Any]]:
     return _claude_oauth_record(data, "claude_code_credentials_file") if data is not None else None
 
 
-_claude_code_token_fingerprints: set[str] = set()  # of every login token read below, by this process
+_claude_code_token_fingerprints: set[str] = set()  # of every login token read or renewed by this process
 
 
 def claude_code_token_disconnected(token: Any) -> bool:
@@ -774,6 +774,8 @@ def _write_claude_code_credentials(
         _record_of_spent_login(existing.get("claudeAiOauth"), spent_refresh_token),
         access_token, refresh_token, expires_at_ms, scopes=scopes)
     _commit_private_json(cred_path, existing, "credentials")
+    if fingerprint := fingerprint_secret_value(access_token):  # sent from here on, maybe before the next read
+        _claude_code_token_fingerprints.add(fingerprint)
     _mirror_claude_code_credentials_to_keychain(
         access_token, refresh_token, expires_at_ms, scopes=scopes, spent_refresh_token=spent_refresh_token)
 

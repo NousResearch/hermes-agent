@@ -1240,8 +1240,11 @@ class ClientLifecycleMixin:
 
     def _leave_disconnected_login(self, pool) -> bool:
         """The user disconnected the Claude Code login this chat runs on: move to another account of the pool, as
-        a new chat would, else refuse the request. Asked per request, so connecting again resumes the chat."""
-        old_token, entry = str(self._anthropic_api_key or ""), pool.select() if pool is not None else None
+        a new chat would, else refuse the request. Asked per request, so connecting again resumes the chat.
+        An account on another server is not one to move to: the chat would be sent there (#68237)."""
+        old_token = str(self._anthropic_api_key or "")
+        model = self.model  # ty: ignore[missing-attribute] -- supplied by AIAgent
+        entry = pool.select(model=model, endpoint_url=self.base_url) if pool is not None else None
         if entry is None or not self._swap_credential(entry):
             # ValueError: not worth a retry on this route, while a configured fallback still takes over.
             raise ValueError("Claude Code's login is disconnected in Hermes. Connect it again under Accounts, "

@@ -234,6 +234,36 @@ def test_an_open_chat_stops_sending_a_disconnected_claude_code_login(pool, wire,
         assert wire[-1].headers["Authorization"] == f"Bearer {CLI}"
 
 
+def test_a_disconnected_chat_never_moves_to_another_server(pool, wire, no_refresh_post):
+    """The pool can hold a key for a proxy; the chat's messages must not go there (#68237)."""
+    unsuppress_credential_source("anthropic", "claude_code")
+    proxied = _entry("proxy", OTHER, 0, base_url="https://proxy.example.com")
+    write_credential_pool("anthropic", [proxied.to_dict()], removed_ids=["first", "second"])
+    live = load_pool("anthropic")
+    agent = _agent(live, next(e.id for e in live.entries() if e.source == "claude_code"))
+    suppress_credential_source("anthropic", "claude_code")
+    with pytest.raises(ValueError, match="disconnected in Hermes"):
+        _send(agent)
+    assert wire == [] and agent.base_url == "https://api.anthropic.com"
+
+
+def test_a_login_hermes_just_renewed_is_disconnected_too(pool, wire, monkeypatch):
+    """The renewed token was never read from the file, only written there."""
+    unsuppress_credential_source("anthropic", "claude_code")
+    borrowed = _entry("cli", CLI, 0, source="claude_code", expires_at_ms=int(time.time() * 1000) - 1)
+    path = anthropic_credentials.claude_code_credentials_path()
+    path.write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": CLI, "refreshToken": borrowed.refresh_token, "expiresAt": borrowed.expires_at_ms}}), encoding="utf-8")
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", lambda *_a, **_kw: {
+        "access_token": RENEWED, "refresh_token": "fake-refresh-next", "expires_at_ms": int((time.time() + 3600) * 1000)})
+    agent = _agent(CredentialPool("anthropic", [borrowed]), "cli")
+    _send(agent)
+    suppress_credential_source("anthropic", "claude_code")
+    with pytest.raises(ValueError, match="disconnected in Hermes"):
+        _send(agent)
+    assert [request.headers["Authorization"] for request in wire] == [f"Bearer {RENEWED}"]
+
+
 @pytest.mark.parametrize("change", ["remove", "bench", "undated", "relogin", "disable", "peer_login_dead",
                                     "peer_login_bench_then_relogin"])
 def test_bound_claude_code_respects_peer_changes(tmp_path, monkeypatch, no_refresh_post, change):

@@ -14,7 +14,7 @@ import tempfile
 import unicodedata
 
 from agent.file_safety import SHELL_RC_FILES
-from approval.detection import parser_budget as _parser_budget
+from approval.detection import env_split as _env_split, parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
@@ -288,7 +288,7 @@ _PIPE_SHELL_TOKEN_RE = (
 # (`> out.txt`, `2>&1`, `&>> log`) leave stdin alone; an input redirect replaces it and stays out.
 _PIPE_OUTPUT_REDIRECT_RE = r"\s*+(?:[0-9]*+>>?|&>>?)\s*+(?:&[0-9-]|[^\s;&|<>()`]++)"
 _PIPE_INTERPRETER_TOKEN_RE = (
-    rf"{_PIPE_PATH_PREFIX_RE}(?:python[0-9.]*|node|perl|ruby|php)(?:\.exe)?(?:\s++-)?"
+    rf"{_PIPE_PATH_PREFIX_RE}(?:(?:python|perl|ruby|php)[0-9.]*|node)(?:\.exe)?(?:\s++-)?"
     rf"(?:{_PIPE_OUTPUT_REDIRECT_RE})*+(?=\s*+(?:[;&|)`}}]|$))"
 )
 # Lookup/list modes name a shell without running it (`command -v bash`, `sudo -l bash`). The `l`
@@ -1036,8 +1036,10 @@ _PARAM_DEFAULT_RE = re.compile(r"\$\{[^}:}\s]+:-(?P<default>[^}]*)\}")
 _SIMPLE_SHELL_LITERAL_RE = re.compile(r"^[A-Za-z0-9_./:@%+=,-]+$")
 _ENV_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*")
 _COMMAND_WRAPPER_WORDS = {"sudo", "env", "exec", "nohup", "setsid", "time", "command", "builtin",
-                          "nice", "timeout", "stdbuf", "ionice", "chrt", "taskset", "chroot"}
-_SUDO_OPTIONS_WITH_ARG = {"-c", "--close-from", "-g", "--group", "-h", "--host", "-p", "--prompt", "-u", "--user"}
+                          "nice", "timeout", "stdbuf", "ionice", "chrt", "taskset", "chroot", "doas", "unshare"}
+_SUDO_OPTIONS_WITH_ARG = {"-C", "-c", "--close-from", "-g", "--group", "-h", "--host", "-p", "--prompt", "-u", "--user",
+                          "-D", "--chdir", "-R", "--chroot", "-r", "--role", "-t", "--type", "-T", "--command-timeout",
+                          "-U", "--other-user"}
 # Adapted from embwl0x's command-position work in #76063. Option operands are
 # data, not executable positions; option spelling remains case-sensitive.
 _COMMAND_WRAPPER_OPTIONS_WITH_ARG = {
@@ -1049,6 +1051,11 @@ _COMMAND_WRAPPER_OPTIONS_WITH_ARG = {
     "timeout": {"-k", "--kill-after", "-s", "--signal"},
     "stdbuf": {"-e", "--error", "-i", "--input", "-o", "--output"},
     "ionice": {"-c", "--class", "-n", "--classdata"},
+    "doas": {"-C", "-u"},
+    # `-r` is --map-root-user and takes no value; `--kill-child` and the namespace options bind theirs with `=`.
+    "unshare": {"-G", "--setgid", "-R", "--root", "-S", "--setuid", "-w", "--wd", "--map-group", "--map-groups",
+                "--map-user", "--map-users", "--propagation", "--setgroups", "--boottime", "--monotonic",
+                "-l", "--load-interp", "--owner"},
 }
 _COMMAND_WRAPPER_NON_EXECUTING_OPTIONS = {
     "command": {"-v", "-V"}, "chrt": {"-p", "--pid"},
@@ -1063,7 +1070,7 @@ _SHELL_REDIRECTION_RE = re.compile(r"(?:[0-9]+)?(?:>>|<<|<>|>&|<&|>\||[<>])")
 
 _INTERPRETER_NAME_RES = tuple((family, re.compile(pattern)) for family, pattern in (
     ("python", r"py(?:\.exe)?|python[23]?(?:\.\d+)*(?:\.exe)?"), ("node", r"node(?:js)?(?:\.exe)?"),
-    ("perl", r"perl[0-9]*(?:\.\d+)*(?:\.exe)?"), ("ruby", r"ruby[0-9.]*(?:\.exe)?"), ("php", r"php(?:\.exe)?"),
+    ("perl", r"perl[0-9]*(?:\.\d+)*(?:\.exe)?"), ("ruby", r"ruby[0-9.]*(?:\.exe)?"), ("php", r"php[0-9]*(?:\.\d+)*(?:\.exe)?"),
     ("powershell", r"powershell(?:\.exe)?|pwsh(?:\.exe)?"),
     ("bun", r"bun(?:\.exe)?"), ("deno", r"deno(?:\.exe)?"),
 ))
@@ -1341,6 +1348,8 @@ def _execution_flag_findings(command: str):
                 continue
             if not tokens:
                 continue
+            if executable_name == "env" and (split := _env_split._env_split_payload(tokens)):
+                yield from _execution_flag_findings(split)  # `env -S 'python3 -c ...'` runs the split words
             args = tokens[1:]
             if family and _interpreter_exec_flag(family, args):
                 yield ("script execution via -e/-c flag",

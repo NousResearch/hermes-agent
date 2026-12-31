@@ -21,7 +21,7 @@ _TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _TERMINATOR = r"(?=[\s;&|)`'\"]|$)"
-_SCRIPT_INTERPRETERS_RE = r"python[0-9.]*+|perl|ruby|node|php|pwsh|powershell|cmd"
+_SCRIPT_INTERPRETERS_RE = r"python[0-9.]*+|(?:perl|ruby|php)(?:\d[0-9.]*+)?+|node|pwsh|powershell|cmd"
 
 
 def _launcher_wrappers_re(ws: str) -> str:

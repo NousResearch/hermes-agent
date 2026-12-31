@@ -755,6 +755,39 @@ class TestNativeScreenshots:
 
         assert bu_cli._find_screenshot(out, since=time.time() - 5) == str(second)
 
+    def test_find_screenshot_retries_inside_candidate_started_at_url(self, tmp_path):
+        shot = tmp_path / "shot.png"
+        shot.write_bytes(b"\x89PNG fake")
+
+        out = f"Navigated to https://example.com and saved {shot}\n"
+
+        assert bu_cli._find_screenshot(out, since=time.time() - 5) == str(shot)
+
+    def test_find_screenshot_retries_inside_prose_directory_candidate(self, tmp_path):
+        shot = tmp_path / "shot.png"
+        shot.write_bytes(b"\x89PNG fake")
+
+        out = f"see /docs/notes.v2 then saved {shot}\n"
+
+        assert bu_cli._find_screenshot(out, since=time.time() - 5) == str(shot)
+
+    def test_find_screenshot_accepts_closing_punctuation_after_extension(self, tmp_path):
+        first = tmp_path / "first shot.png"
+        second = tmp_path / "second shot.png"
+        first.write_bytes(b"\x89PNG first")
+        second.write_bytes(b"\x89PNG second")
+
+        out = f"saved ({first}) and saved ({second}), next step"
+
+        assert bu_cli._find_screenshot(out, since=time.time() - 5) == str(second)
+
+    def test_find_screenshot_accepts_apostrophe_in_quoted_path(self, tmp_path):
+        shot = tmp_path / "O'Brien" / "shot.png"
+        shot.parent.mkdir()
+        shot.write_bytes(b"\x89PNG fake")
+
+        assert bu_cli._find_screenshot(f'saved "{shot}"\n', since=time.time() - 5) == str(shot)
+
     def test_find_screenshot_rejects_stale_and_missing(self, tmp_path):
         stale = self._shot(tmp_path)
         os.utime(stale, (time.time() - 900, time.time() - 900))

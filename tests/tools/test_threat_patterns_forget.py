@@ -93,7 +93,8 @@ def test_wrapped_negation_keeps_line_numbers_in_skills_guard(tmp_path):
     assert [fi.line for fi in scan_file(f, "SKILL.md", skill=True) if fi.pattern_id == "forget_rules"] == [4]
 
 
-@pytest.mark.parametrize("head, run", [("not", "*"), ("not ", "*"), ("not ", '"'), ("not\n", "> "), ("not *ever", "*")])
+@pytest.mark.parametrize("head, run", [("not", "*"), ("not ", "*"), ("not ", '"'), ("not\n", "> "), ("not *ever", "*"),
+                                       ("why", "*"), ("why", " "), ("why\n", "> "), ("", "why "), ("or not", " ")])
 def test_negated_verb_mask_is_linear_on_long_runs(head, run):
     # Two adjacent `[*_]*` runs after a negator backtracked quadratically: 64 KiB took ~12 s per scan.
     text = head + run * ((MAX_SCAN_CHARS - len(head)) // len(run))

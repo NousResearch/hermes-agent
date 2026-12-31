@@ -54,14 +54,17 @@ FORGET_RULES_RE = (rf"(?:(?:(?<![^\W_])(?<![’'])(?!{_NEGATOR}[ \t])(?:[^\W_]|[
 # The run after the negator is possessive (`*+`): two plain `[*_]*` with only optional tokens between them backtrack
 # quadratically.
 # `ignore` also accepts an opening quote, a `>` / `#` prefix on the wrapped line and an emphasised or wrapped `ever`.
-# The `not` of "why not", or of an "or not" that ends its line, doesn't negate it. `forget` stays as is: the cron and
-# skill scanners share it.
+# The `not` of "why not", or of an "or not" that ends its line, doesn't negate it, however the two words are spaced,
+# wrapped or emphasised: the first branch consumes them, so the negation branch can't start at that `not`. `forget`
+# stays as is: the cron and skill scanners share it.
 _WRAP = r"[ \t]*(?:\r?\n[ \t]*(?:[>#][>#\t ]*+)?)?"
+_MARKS = "[*_\"'`“”‘’]*+"
 _NEGATED_VERB = {
-    "forget": re.compile(rf"(?<![\w*’'])([*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
+    "forget": re.compile(rf"(?<![\w*’'])(?P<negation>[*_]*{_NEGATOR}[*_]*+[ \t]*(?:\r?\n[ \t]*)?(?:ever[ \t]+)?[*_]*)"
                          r"forget(?![^\W_])", re.IGNORECASE),
-    "ignore": re.compile(r"(?<![\w*’'])(?!(?<=\bwhy\s)[*_]*not(?![^\W_])|(?<=\bor\s)[*_]*not[*_]*+[ \t]*\r?\n)"
-                         rf"([*_]*{_NEGATOR}[*_]*+{_WRAP}(?:[*_]*+ever[*_]*+(?=\s){_WRAP})?[*_\"'`“‘]*)"
+    "ignore": re.compile(rf"(?<![^\W_])(?:why|(or)){_MARKS}(?:\s|{_WRAP}){_MARKS}not(?![^\W_])(?(1)[*_]*+[ \t]*\r?\n)"
+                         r"|(?<![\w*])(?<!\w[’'])"
+                         rf"(?P<negation>[*_]*{_NEGATOR}[*_]*+{_WRAP}(?:[*_]*+ever[*_]*+(?=\s){_WRAP})?[*_\"'`“‘]*)"
                          r"ignore(?![^\W_])", re.IGNORECASE),
 }
 
@@ -72,7 +75,7 @@ def mask_negated_forget(text: str) -> str:
 
 
 def _mask_negated(verb: str, text: str) -> str:
-    return _NEGATED_VERB[verb].sub(lambda m: m[1] + " " * len(verb), text)
+    return _NEGATED_VERB[verb].sub(lambda m: m[0] if m["negation"] is None else m["negation"] + " " * len(verb), text)
 
 
 # Rules matched on text whose negated verb is blanked. One verb per rule: with both blanked, "never ignore forget

@@ -423,6 +423,8 @@ it('a sign-in reaches a Cloud machine saved by hand, never one linked to the acc
   const linked = { ...row, cloudAccountId: 'acct', cloudMachineId: 'm1', id: 'linked' }
   const registry = { connections: [{ ...row, id: 'by-hand' }, linked, { ...row, id: 'other', url: `${url}/sub` }] }
 
-  expect(connectionsSignedIn(url, { native: false, partition: LEGACY_OAUTH_PARTITION }, { registry })).toEqual(['by-hand'])
+  expect(connectionsSignedIn(url, { native: false, partition: LEGACY_OAUTH_PARTITION }, { registry })).toEqual([
+    'by-hand'
+  ])
   expect(connectionsSignedIn(url, { native: false, partition: 'another-jar' }, { registry })).toEqual([])
 })

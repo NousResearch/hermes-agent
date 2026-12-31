@@ -15,8 +15,24 @@ import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
-import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
-import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
+import {
+  ROSTER_POLL_VISIBLE_MS,
+  ROSTER_STALE_MS,
+  type RosterQueryOptions,
+  rosterRefetchInterval
+} from './roster-poll-config'
+import {
+  aliasIdentityFor,
+  beginAliasRouteIndex,
+  botConnectionRoute,
+  botRosterMeta,
+  botRouteKey,
+  botWorkspaceOwnerKey,
+  indexAliasRoutes,
+  requestForBot,
+  resolveBotConnectionRoute,
+  setBotsWorkspaceOwner
+} from './routing'
 import { rpcMethodMissing } from './rpc-errors'
 import { getPluginCtx, ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
@@ -30,7 +46,17 @@ import type {
   SessionPreview
 } from './types'
 
-export { ROSTER_ERROR_BACKOFF_MAX_MS, ROSTER_FOCUS_MIN_GAP_MS, ROSTER_POLL_BACKSTOP_MS, ROSTER_POLL_VISIBLE_MS, ROSTER_SESSION_CHANGE_DEBOUNCE_MS, ROSTER_SESSION_CHANGE_GAP_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterWindowIsViewed } from './roster-poll-config'
+export {
+  ROSTER_ERROR_BACKOFF_MAX_MS,
+  ROSTER_FOCUS_MIN_GAP_MS,
+  ROSTER_POLL_BACKSTOP_MS,
+  ROSTER_POLL_VISIBLE_MS,
+  ROSTER_SESSION_CHANGE_DEBOUNCE_MS,
+  ROSTER_SESSION_CHANGE_GAP_MS,
+  ROSTER_STALE_MS,
+  type RosterQueryOptions,
+  rosterWindowIsViewed
+} from './roster-poll-config'
 export const ROSTER_KEY = [ID, 'roster']
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
 // first success, so a stalled profiles.list (live state.db write lock, SSH
@@ -429,7 +455,9 @@ async function settleServerOutcome(
       return 'persisted'
     }
 
-    return result && typeof result === 'object' && result.applied && typeof result.applied === 'object' ? 'failed' : 'unsupported'
+    return result && typeof result === 'object' && result.applied && typeof result.applied === 'object'
+      ? 'failed'
+      : 'unsupported'
   } catch (error) {
     // The pooled local backend keeps the documented fallback: its local copy is the save.
     if (!routed || rpcMethodMissing(error)) {
@@ -626,7 +654,9 @@ export async function saveBotMeta(
   //                   unchanged ui_meta wins again on reconnect.
   // A routed row that answered the read but whose write then failed for any
   // reason other than a missing method is 'failed', never 'unsupported'.
-  const serverOutcome = serverRequest ? await settleServerOutcome(serverRequest, Boolean(route), progress) : 'unsupported'
+  const serverOutcome = serverRequest
+    ? await settleServerOutcome(serverRequest, Boolean(route), progress)
+    : 'unsupported'
 
   if (serverRequest) {
     // Re-stamp now that the server write settled: a roster snapshot fetched

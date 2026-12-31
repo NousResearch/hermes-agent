@@ -24,7 +24,9 @@ export function captureOnboardingScope(scope?: ProfileScope): OnboardingScope {
 /** Where setup for one chat saves; undefined (the window's agent) when nobody is known to own the chat. A bare
  *  name is the legacy per-profile route, which has no machine of its own. */
 export function chatOnboardingScope(owner: SessionOwnerScope): OnboardingScope | undefined {
-  return owner ? captureOnboardingScope(typeof owner === 'string' ? { connectionId: null, profile: owner } : owner) : undefined
+  return owner
+    ? captureOnboardingScope(typeof owner === 'string' ? { connectionId: null, profile: owner } : owner)
+    : undefined
 }
 
 /** Desktop profile keys can be SSH aliases. Only shared descriptors interpret

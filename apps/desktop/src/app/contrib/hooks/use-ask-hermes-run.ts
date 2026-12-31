@@ -37,7 +37,11 @@ const copyDraft = (text: string) =>
 
 /** Opens the chat as its own tab and leaves the text in its message box. The chat's composer may be mounted
  *  already or not yet: saved first, the text is what either one shows. */
-async function runUnsent({ owner, text }: HermesQuestion, open: OpenNewSessionTile, copy: AskHermesCopy): Promise<void> {
+async function runUnsent(
+  { owner, text }: HermesQuestion,
+  open: OpenNewSessionTile,
+  copy: AskHermesCopy
+): Promise<void> {
   setWorkspaceScope('sessions')
 
   const chat = await open('center', { listed: false, ...newSessionSplitTarget(owner) })
@@ -143,8 +147,7 @@ export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChat
   useEffect(() => {
     // An unsent one is offered only while connected, and must not open a chat on its own later.
     const waits = ({ owner, unsent }: HermesQuestion) =>
-      !unsent &&
-      !connected && (owner.connectionId === null || agentMachine(owner.connectionId) === windowMachine)
+      !unsent && !connected && (owner.connectionId === null || agentMachine(owner.connectionId) === windowMachine)
 
     const waiting = questions.filter(waits)
     const ready = questions.filter(question => !waits(question))

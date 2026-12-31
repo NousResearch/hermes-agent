@@ -316,7 +316,10 @@ it('keeps the legacy door on a legacy local secondary window instead of the remo
   // A local pooled profile socket has no registry connectionId. Pinning the
   // remote registry primary there would move that profile's chat to 'homelab'.
   Object.assign(window.hermesDesktop!, {
-    getConnection: vi.fn(async (profile?: string) => ({ ...descriptor('local', profile ?? 'default'), connectionId: undefined }))
+    getConnection: vi.fn(async (profile?: string) => ({
+      ...descriptor('local', profile ?? 'default'),
+      connectionId: undefined
+    }))
   })
   getConnectionFor.mockImplementation(async ({ connectionId, profile }) =>
     connectionId

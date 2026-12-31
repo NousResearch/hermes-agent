@@ -15,7 +15,8 @@ const FASTEST_SPEECH = 35
 const SHORTEST_JUDGED = 10
 
 /** The words as they would have to be said: "www.example.com" is much longer aloud than written. */
-const saidAloud = (text: string) => text.replace(/\bwww\./gi, 'dub dub dub dot ').replace(/(\p{L})\.(\p{L})/gu, '$1 dot $2')
+const saidAloud = (text: string) =>
+  text.replace(/\bwww\./gi, 'dub dub dub dot ').replace(/(\p{L})\.(\p{L})/gu, '$1 dot $2')
 
 /** True when `transcript` holds more words than `soundMs` of sound can carry. Unknown sound
  *  (undefined: the meter failed) judges nothing. */

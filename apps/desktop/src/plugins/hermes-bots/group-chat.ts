@@ -14,7 +14,9 @@ import { atom, host, randomUuid } from '@hermes/plugin-sdk'
 import { $botMeta, $lastRoster, botRosterKey } from './data'
 import { durableGroupChatRoom } from './group-chat-record'
 import type { GatewayHosting } from './group-chat-scope'
-import { gatewayHosting, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts } from './group-chat-scope'
+import {
+  earlierGroupNames, gatewayHosting, groupChatRoomKey, groupChatSyncEntryKey, isForeignMirroredRoom, ownsMembership, roomHostedOn, stampMemberHosts, withheldRooms
+} from './group-chat-scope'
 import type { GroupEngine } from './group-engine'
 import { gatewayGroupEngine, gatewayGroupIdentityConflicts, stickyGroupEngine } from './group-engine'
 import { groupMemberReferencesConnection, markOrphanedGroupMemberDescriptor } from './hygiene'
@@ -87,8 +89,12 @@ interface GroupChatSyncSnapshot {
   version: number
 }
 
+export { groupChatRoomKey }
+
 /** A queued publish for one gateway, coalesced while the debounce runs. */
 interface GroupChatSyncJob {
+  /** New name -> the name it had, for rooms renamed in this job. */
+  renamedRooms?: Record<string, string>
   allowEmpty?: boolean
   changedRooms?: string[]
   connectionId: string
@@ -224,16 +230,6 @@ export function groupChatGatewayJsonSize(value: unknown) {
   }
 
   return bytes
-}
-
-/** Durable room identity for the sync projection. Rooms minted on current
- *  builds carry an immutable roomId; the projection keys rooms by
- *  `id:<roomId>` so rename is a display-name edit, not a distributed
- *  delete+create, and disband tombstones follow the room itself. Legacy
- *  rooms (no roomId) fall back to `name:<name>` keys with the older
- *  revision-gated tombstone semantics. */
-export function groupChatRoomKey(name: string, room: GroupChat) {
-  return typeof room?.roomId === 'string' && room.roomId ? `id:${room.roomId}` : `name:${String(name)}`
 }
 
 /** Lift any historical projection shape (v1 wall-clock, v2 name-keyed) to
@@ -443,28 +439,6 @@ export function groupChatSyncSnapshot(
   }
 
   return envelope
-}
-
-function groupChatSyncEntryKey(entry: GroupMessage) {
-  if (entry?.id) {
-    return `id:${String(entry.id)}`
-  }
-
-  return JSON.stringify([
-    Number(entry?.at || 0),
-    String(entry?.from?.kind || ''),
-    String(entry?.from?.name || ''),
-    String(entry?.from?.source || ''),
-    // Threadless entries (pre-thread rooms, older Desktop builds) get
-    // SYNTHETIC `legacy-N` ids from assignLegacyThreads. Those ids are
-    // position-derived — not stable across a gateway round-trip (the
-    // projection copy may be threadless or numbered differently). Collapse
-    // the whole synthetic family to one bucket, or the merge duplicates
-    // every id-less entry — shifting watermarks and manufacturing phantom
-    // member turns that re-submit into busy sessions.
-    String(entry?.thread || 'legacy').replace(/^legacy-\d+$/, 'legacy'),
-    String(entry?.text || '')
-  ])
 }
 
 /** Members dedupe on durable identity — the same (connectionId, name) pair
@@ -1072,10 +1046,13 @@ function scopeGroupChatSnapshot(snapshot: GroupChatSyncSnapshot | null, hosting:
   return Object.keys(rooms).length < Object.keys(norm.rooms).length ? { ...norm, rooms } : snapshot
 }
 
+const withheldGroupChats = (raw: GroupChatSyncSnapshot | null, hosting: GatewayHosting, renamed?: Record<string, string>) =>
+  withheldRooms($groupChats.get(), normalizeGroupChatSyncSnapshot(raw), hosting, renamed)
+
 /** This Desktop's rooms that belong on `hosting`, as its mirror carries them. */
-function groupChatRoomsFor(hosting: GatewayHosting) {
+function groupChatRoomsFor(hosting: GatewayHosting, withheld: ReadonlySet<string>) {
   return Object.fromEntries(Object.entries($groupChats.get())
-    .filter(([, room]) => roomHostedOn(room, hosting))
+    .filter(([name, room]) => roomHostedOn(room, hosting) && !withheld.has(name))
     .map(([name, room]) => [name, stampMemberHosts(room, hosting)]))
 }
 
@@ -1107,7 +1084,7 @@ async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId
 /** Pull the shared room projection into this Desktop before it publishes any
  *  local state. This is the receive half of the client-only sync contract. */
 export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
-  const { snapshot: remote, readStarted } = await groupChatRemoteSnapshot({
+  const { snapshot: remote, raw, hosting, readStarted } = await groupChatRemoteSnapshot({
     connectionId
   })
 
@@ -1118,7 +1095,7 @@ export async function pullGroupChatServerState(connectionId: string = groupChatS
   const pending = groupChatSyncPendingByConnection.get(String(connectionId || ''))
 
   const merged = mergeRemoteGroupChatSnapshotIntoRooms(remote, $groupChats.get(), {
-    preserveRooms: pending?.changedRooms || [],
+    preserveRooms: [...(pending?.changedRooms || []), ...withheldGroupChats(raw, hosting, pending?.renamedRooms)],
     deletedRooms: pending?.deletedRooms || [],
     tombstones: groupChatTombstones,
     readStarted
@@ -1191,7 +1168,8 @@ function mergeGroupChatSyncJobs(existing: GroupChatSyncJob | undefined, incoming
     connectionId: incoming.connectionId,
     allowEmpty: Boolean(existing.allowEmpty || incoming.allowEmpty),
     changedRooms: [...new Set([...(existing.changedRooms || []), ...(incoming.changedRooms || [])])],
-    deletedRooms: [...new Set([...(existing.deletedRooms || []), ...(incoming.deletedRooms || [])])]
+    deletedRooms: [...new Set([...(existing.deletedRooms || []), ...(incoming.deletedRooms || [])])],
+    renamedRooms: { ...existing.renamedRooms, ...incoming.renamedRooms }
   }
 }
 
@@ -1272,12 +1250,17 @@ async function flushGroupChatServerSync(connectionId?: string) {
     const remoteState = await groupChatRemoteSnapshot(job)
     // The local snapshot carries the durable disband memory, so every publish
     // re-tombstones a mirror whose original tombstone push was lost.
-    const local = groupChatSyncSnapshot(groupChatRoomsFor(remoteState.hosting), groupChatTombstones)
+    const withheld = withheldGroupChats(remoteState.raw, remoteState.hosting, job.renamedRooms)
+    const withheldOldNames = new Set([...withheld].flatMap(name => earlierGroupNames(name, job.renamedRooms || {})))
+    // Their names must not touch another room of that name in the mirror either.
+    const changedRooms = (job.changedRooms || []).filter(name => !withheld.has(name))
+    const deletedRooms = (job.deletedRooms || []).filter(name => !withheldOldNames.has(name))
+    const local = groupChatSyncSnapshot(groupChatRoomsFor(remoteState.hosting, withheld), groupChatTombstones)
     const writeRevision = remoteState.revision + 1
 
     const snapshot = mergeGroupChatSyncSnapshots(fenceGroupChatRead(remoteState.snapshot, remoteState.readStarted), local, {
-      changedRooms: job.changedRooms,
-      deletedRooms: job.deletedRooms,
+      changedRooms,
+      deletedRooms,
       writeRevision
     })
 
@@ -1285,15 +1268,15 @@ async function flushGroupChatServerSync(connectionId?: string) {
     // already holds the exact merged projection. Avoid advancing a revision
     // merely because a view reopened.
     if (
-      !(job.changedRooms || []).length &&
-      !(job.deletedRooms || []).length &&
+      !changedRooms.length &&
+      !deletedRooms.length &&
       groupChatSyncPayloadEqual(snapshot, remoteState.raw)
     ) {
       if (remoteState.snapshot) {
         const pending = groupChatSyncPendingByConnection.get(id)
 
         const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(remoteState.snapshot, $groupChats.get(), {
-          preserveRooms: pending?.changedRooms || [],
+          preserveRooms: [...(pending?.changedRooms || []), ...withheldGroupChats(remoteState.raw, remoteState.hosting, pending?.renamedRooms)],
           deletedRooms: pending?.deletedRooms || [],
           tombstones: groupChatTombstones,
           readStarted: remoteState.readStarted
@@ -1350,7 +1333,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       const pending = groupChatSyncPendingByConnection.get(id)
 
       const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(confirmedState.snapshot, $groupChats.get(), {
-        preserveRooms: pending?.changedRooms || [],
+        preserveRooms: [...(pending?.changedRooms || []), ...withheldGroupChats(confirmedState.raw, confirmedState.hosting, pending?.renamedRooms)],
         deletedRooms: pending?.deletedRooms || [],
         tombstones: groupChatTombstones,
         readStarted: confirmedState.readStarted
@@ -1466,7 +1449,12 @@ export function scheduleGroupChatServerSync(
         connectionId: id,
         allowEmpty: Boolean(allowEmpty || coalesced?.allowEmpty),
         changedRooms: [...new Set([...(coalesced?.changedRooms || []), ...changedRooms])],
-        deletedRooms: [...new Set([...(coalesced?.deletedRooms || []), ...deletedRooms])]
+        deletedRooms: [...new Set([...(coalesced?.deletedRooms || []), ...deletedRooms])],
+        // One new and one old name in one call is a rename (`renameGroupChat`).
+        renamedRooms: {
+          ...coalesced?.renamedRooms,
+          ...(changedRooms.length === 1 && deletedRooms.length === 1 ? { [changedRooms[0]]: deletedRooms[0] } : {})
+        }
       })
     )
   }

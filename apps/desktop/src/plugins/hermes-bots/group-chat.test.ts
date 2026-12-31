@@ -1180,7 +1180,7 @@ describe('sync worker', () => {
       log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'l1', text: 'private numbers' }] }
     const teamRoom = { name: 'Support', roomId: 'team-room', revision: 1, members: [{ name: 'support' }, { name: 'default' }],
       log: [{ at: 2, from: { kind: 'user', name: 'You' }, id: 't1', text: 'ticket' }] }
-    const gateways: Record<string, { installId: string; profiles: string[]; meta: Record<string, unknown>; revision: number }> = {
+    const gateways: Record<string, { installId: string; past?: Record<string, string[]>; profiles: string[]; meta: Record<string, unknown>; revision: number }> = {
       mine: { installId: 'i-mine', profiles: ['default', 'raul-finance', 'raul-ops'], meta: {}, revision: 0 },
       team: { installId: 'i-team', profiles: ['default', 'support'], revision: 1,
         meta: { version: 3, rooms: { 'id:leak': leak, 'id:team-room': teamRoom } } }
@@ -1191,7 +1191,7 @@ describe('sync worker', () => {
       if (method === 'profiles.list') {
         return { install_id: gateway.installId, profiles: gateway.profiles.map(name => name === 'default'
           ? { name, ui_meta: { 'hermes-bots-groups': gateway.meta }, ui_meta_revisions: { 'hermes-bots-groups': gateway.revision } }
-          : { name }) }
+          : { name, previous_names: gateway.past?.[name] }) }
       }
       if (method === 'profiles.configure') {
         gateway.meta = params.ui_meta['hermes-bots-groups']
@@ -1264,6 +1264,85 @@ describe('sync worker', () => {
     expect((gateways.mine.meta as any).rooms['id:solo'].members[0].installId).toBe('i-mine')
     // Reading the team mirror adopted its own room, never the leaked one.
     expect(Object.keys(room.chat.$groupChats.get()).sort()).toEqual(['Imported', 'Mixed', 'Private', 'Solo', 'Support'])
+  })
+
+  describe("a gateway one of whose profiles was renamed", () => {
+    const line = (id: string, at = 3) => ({ at, from: { kind: 'user', name: 'You' }, id, text: id })
+    const texts = (rooms: any, key: string) => rooms?.[key]?.log.map((entry: { text: string }) => entry.text)
+
+    /** `team` renamed raul-finance to support; the room here has this Desktop's own raul-finance, saved without an install id. */
+    async function renamedTeam(rooms: Record<string, object>, local: object, deleted = {}) {
+      const room = await loadRoom()
+      const gateways = scopedGateways()
+      gateways.team.past = { support: ['raul-finance'] }
+      gateways.team.meta = { version: 3, rooms, deleted }
+      gateways.team.revision = 12
+      host.state = { ...host.state as object, connectionId: { get: () => 'team', listen: () => () => undefined } }
+      host.profileRoutes = async () => [{ connectionId: 'team', profile: 'default' }]
+      const put = (name: string, value: object) => room.chat.$groupChats.set({ [name]: value } as unknown as Record<string, GroupChat>)
+      put('Budget', local)
+
+      return {
+        room,
+        put,
+        stored: () => (gateways.team.meta as any).rooms,
+        sync: async (job: { changedRooms?: string[]; deletedRooms?: string[] }) => {
+          room.chat.scheduleGroupChatServerSync(room.chat.$groupChats.get(), job)
+          await drain(() => true, 40)
+        }
+      }
+    }
+
+    const mine = { members: [{ name: 'raul-finance', connectionId: 'mine', remoteSource: true }], log: [line('first')], sessions: {}, syncRevision: 1, watermarks: { m: 1 } }
+    const adopted = { members: [{ name: 'raul-finance', mirrored: true }], log: [line('first')], sessions: {}, syncRevision: 1, watermarks: {} }
+
+    it.each([['id', { roomId: 'x' }], ['name', {}]])('gets no room it does not hold, renamed or not (%s-keyed)', async (_, id) => {
+      const team = await renamedTeam({}, { ...mine, ...id }, { 'name:Budget': 2 })
+      await team.sync({ changedRooms: ['Budget'] })
+      expect(team.stored()).toEqual({})
+      // An old name tombstone there is not about this room.
+      expect(texts(durable(team.room), 'Budget')).toEqual(['first'])
+
+      team.put('Planning', { ...mine, ...id })
+      await team.sync({ changedRooms: ['Planning'], deletedRooms: ['Budget'] })
+      expect(team.stored()).toEqual({})
+      expect(texts(durable(team.room), 'Planning')).toEqual(['first'])
+    })
+
+    it('keeps a room it holds through a rename of the room, also with a newer copy there', async () => {
+      const copy = { name: 'Budget', roomId: 'x', revision: 8, members: [{ name: 'raul-finance' }], log: [line('first'), line('elsewhere', 4)] }
+      const team = await renamedTeam({ 'id:x': copy }, { ...mine, roomId: 'x' })
+      team.put('Planning', { ...mine, roomId: 'x' })
+      await team.sync({ changedRooms: ['Planning'], deletedRooms: ['Budget'] })
+      expect(texts(team.stored(), 'id:x')).toEqual(['first', 'elsewhere'])
+      expect(texts(durable(team.room), 'Planning')).toEqual(['first', 'elsewhere'])
+    })
+
+    it('moves the copy of a room without an id to its new name, over several renames', async () => {
+      const copy = { name: 'Budget', revision: 1, members: [{ name: 'raul-finance' }], log: [line('first')] }
+      const team = await renamedTeam({ 'name:Budget': copy }, adopted)
+      team.put('Planning', adopted)
+      team.room.chat.scheduleGroupChatServerSync(team.room.chat.$groupChats.get(), { changedRooms: ['Planning'], deletedRooms: ['Budget'] })
+      team.put('Plans', adopted)
+      await team.sync({ changedRooms: ['Plans'], deletedRooms: ['Planning'] })
+      expect(roomKeys({ rooms: team.stored() })).toEqual(['name:Plans'])
+      expect(texts(team.stored(), 'name:Plans')).toEqual(['first'])
+    })
+
+    it.each([['id', { roomId: 'x' }, { roomId: 'y' }, 'id:y'], ['name', {}, {}, 'name:Budget']])(
+      'keeps its own room of the same name (%s-keyed)', async (_, id, otherId, key) => {
+        const own = { name: 'Budget', ...otherId, revision: 1, members: [{ name: 'support' }], log: [line('other')] }
+        const team = await renamedTeam({ [key]: own }, { ...mine, ...id })
+        await team.sync({ changedRooms: ['Budget'] })
+        expect(texts(team.stored(), key)).toContain('other')
+
+        const renamed = await renamedTeam({ [key]: own }, { ...mine, ...id })
+        renamed.put('Planning', { ...mine, ...id })
+        await renamed.sync({ changedRooms: ['Planning'], deletedRooms: ['Budget'] })
+        expect(roomKeys({ rooms: renamed.stored() })).toEqual([key])
+        expect(texts(renamed.stored(), key)).toEqual(['other'])
+        expect(texts(durable(renamed.room), 'Planning')).toEqual(['first'])
+      })
   })
 
   it('stops holding a leaked room it adopted, only with every gateway answering', async () => {

@@ -29,7 +29,15 @@ interface ZoneFrameAttrsInput {
 }
 
 /** The zone root's data attributes: what shell chrome and panes read about this zone. */
-export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, portal, shown }: ZoneFrameAttrsInput) {
+export function zoneFrameAttrs({
+  active,
+  activeId,
+  edges,
+  headerVisible,
+  isEmpty,
+  portal,
+  shown
+}: ZoneFrameAttrsInput) {
   const shared = {
     'data-window-top': edges.top || undefined,
     // Advertises the visible tab strip so panes can drop their own
@@ -105,6 +113,10 @@ export function zoneFrameStyle({
 }
 
 /** `zoneFrameStyle` for a mounted zone, which may be the one filling the work area. */
-export function useZoneFrameStyle({ activeId, minimized, ...input }: ZoneFrameStyleInput & Pick<ZoneFrameAttrsInput, 'activeId' | 'minimized'>) {
+export function useZoneFrameStyle({
+  activeId,
+  minimized,
+  ...input
+}: ZoneFrameStyleInput & Pick<ZoneFrameAttrsInput, 'activeId' | 'minimized'>) {
   return { ...zoneFrameStyle(input), ...useZoneExpansion(activeId, minimized).style }
 }

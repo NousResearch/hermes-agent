@@ -50,10 +50,15 @@ const QUESTION = 'Send the invoice to Dana?'
 const answered = () => answers.mock.calls.map(call => JSON.stringify(call)).join('\n')
 const cardOpen = () => pendingVoicePrompt('s1') !== null
 /** How often the voice was told to read the card. */
-const readings = (question = QUESTION) => socket().sent.filter(data => data.includes(JSON.stringify(question).slice(1, -1))).length
+const readings = (question = QUESTION) =>
+  socket().sent.filter(data => data.includes(JSON.stringify(question).slice(1, -1))).length
 
 const askCard = (choices: null | string[], question = QUESTION) =>
-  setClarifyRequest({ questions: [{ choices, multiSelect: false, qid: 'q0', question }], requestId: 'r1', sessionId: 's1' })
+  setClarifyRequest({
+    questions: [{ choices, multiSelect: false, qid: 'q0', question }],
+    requestId: 'r1',
+    sessionId: 's1'
+  })
 
 /** A call whose task is running, with its card (if any) read aloud. */
 async function runningTask(raiseCard?: () => void) {
@@ -114,7 +119,13 @@ async function runningTask(raiseCard?: () => void) {
 
     return receive(
       { response: { id }, type: 'response.created' },
-      { arguments: JSON.stringify(args), call_id: `c${id}`, name, response_id: id, type: 'response.function_call_arguments.done' },
+      {
+        arguments: JSON.stringify(args),
+        call_id: `c${id}`,
+        name,
+        response_id: id,
+        type: 'response.function_call_arguments.done'
+      },
       { response: { id, status: 'completed' }, type: 'response.done' }
     )
   }
@@ -142,7 +153,12 @@ beforeEach(() => {
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: {
-      api: vi.fn(async () => ({ ok: true, session_update: { session: {}, type: 'session.update' }, token: 't', url: 'wss://x' }))
+      api: vi.fn(async () => ({
+        ok: true,
+        session_update: { session: {}, type: 'session.update' },
+        token: 't',
+        url: 'wss://x'
+      }))
     }
   })
   Object.defineProperty(window.navigator, 'mediaDevices', {
@@ -165,17 +181,20 @@ afterEach(() => {
 })
 
 describe('Cancel / Send', () => {
-  it.each(["Don't send it.", 'Please skip the second option.'])('%j picks nothing: the card is read once more', async said => {
-    const { onStopWord, say } = await runningTask(() => askCard(['Cancel', 'Send']))
-    expect(readings()).toBe(1)
-    await say(said)
-    await tick(30_000)
+  it.each(["Don't send it.", 'Please skip the second option.'])(
+    '%j picks nothing: the card is read once more',
+    async said => {
+      const { onStopWord, say } = await runningTask(() => askCard(['Cancel', 'Send']))
+      expect(readings()).toBe(1)
+      await say(said)
+      await tick(30_000)
 
-    expect(answered()).toBe('')
-    expect(cardOpen()).toBe(true)
-    expect(readings()).toBe(2)
-    expect(onStopWord).not.toHaveBeenCalled()
-  })
+      expect(answered()).toBe('')
+      expect(cardOpen()).toBe(true)
+      expect(readings()).toBe(2)
+      expect(onStopWord).not.toHaveBeenCalled()
+    }
+  )
 
   it.each([
     ['The second one, please.', 'Send'],
@@ -246,7 +265,9 @@ describe('A stop phrase that names no option ends the call', () => {
 
   const CASES = LANGUAGES.flatMap(([language, cancel, send, bye]) =>
     [null, ['Paris', 'Rome'], [cancel, send]].flatMap(choices =>
-      ['Stop.', 'Goodbye.', `${bye}.`].map(said => [language, choices?.join(' / ') ?? 'no options', said, choices, bye] as const)
+      ['Stop.', 'Goodbye.', `${bye}.`].map(
+        said => [language, choices?.join(' / ') ?? 'no options', said, choices, bye] as const
+      )
     )
   )
 
@@ -261,15 +282,18 @@ describe('A stop phrase that names no option ends the call', () => {
     expect(readings()).toBe(1)
   })
 
-  it.each(LANGUAGES)('%s: %s of a card that offers it is its answer, also as a stop phrase', async (_language, cancel, send) => {
-    $voiceStopPhraseConfig.set({ mode: 'custom', phrases: ['stop', cancel] })
-    const { onStopWord, say } = await runningTask(() => askCard([cancel, send]))
-    await say(`${cancel}.`)
-    await tick(10_000)
+  it.each(LANGUAGES)(
+    '%s: %s of a card that offers it is its answer, also as a stop phrase',
+    async (_language, cancel, send) => {
+      $voiceStopPhraseConfig.set({ mode: 'custom', phrases: ['stop', cancel] })
+      const { onStopWord, say } = await runningTask(() => askCard([cancel, send]))
+      await say(`${cancel}.`)
+      await tick(10_000)
 
-    expect(onStopWord).not.toHaveBeenCalled()
-    expect(answered()).toContain(`"${cancel}"`)
-  })
+      expect(onStopWord).not.toHaveBeenCalled()
+      expect(answered()).toContain(`"${cancel}"`)
+    }
+  )
 
   it('also when the voice hands "Stop." over as a request', async () => {
     const { call, onStopWord, onSubmit, say } = await runningTask(() => askCard(null, 'Which hotel?'))
@@ -294,7 +318,12 @@ describe('A stop phrase that names no option ends the call', () => {
 
   it('an approval keeps its handling: "Stop." denies it and ends the call', async () => {
     const { onStopWord, say } = await runningTask(() =>
-      setApprovalRequest({ command: 'rm -rf build', description: 'delete the build folder', requestId: 'a1', sessionId: 's1' })
+      setApprovalRequest({
+        command: 'rm -rf build',
+        description: 'delete the build folder',
+        requestId: 'a1',
+        sessionId: 's1'
+      })
     )
 
     await say('Stop.')
@@ -305,7 +334,7 @@ describe('A stop phrase that names no option ends the call', () => {
   })
 })
 
-describe('cancel_hermes that is not the card\'s', () => {
+describe("cancel_hermes that is not the card's", () => {
   it.each([
     ['without a card', undefined, 'Cancel that.'],
     ['on a card without that option', ['Paris', 'Rome'], 'Cancel that.']
@@ -357,7 +386,7 @@ describe('A card that hears itself', () => {
     expect(answered()).toContain('"Cancel"')
   })
 
-  it('the same words long after the reading are the user\'s', async () => {
+  it("the same words long after the reading are the user's", async () => {
     const { say } = await runningTask(() => askCard(['Cancel', 'Send']))
     await tick(30_000)
     await say('Send the invoice to Dana.')

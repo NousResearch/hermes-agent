@@ -41,11 +41,7 @@ export function useTurnStartBackfill({
   const triedRef = useRef<{ expandWindow: unknown; pages: number; sessionKey?: null | string; structure: string }>(null)
 
   const midTurn =
-    paneVisible &&
-    !isHistorical &&
-    olderAvailable &&
-    groups.length > 0 &&
-    !groups.some(group => group.kind === 'turn')
+    paneVisible && !isHistorical && olderAvailable && groups.length > 0 && !groups.some(group => group.kind === 'turn')
 
   // oxlint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records what was tried, mirrors nothing
   useEffect(() => {

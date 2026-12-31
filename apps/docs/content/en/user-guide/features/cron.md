@@ -763,7 +763,7 @@ hermes cron doctor
 
 Checks per active job:
 
-- last run failed (`last_status` not ok, with the recorded error),
+- last run failed (`last_status` not ok, with the recorded error). A run the pre-run check blocked for a missing provider login or API key is checked again: if the credential works now, doctor says it is fixed, when the job runs next, and that `hermes cron run <id>` runs it now (skill, delivery and MCP blocks keep the recorded error),
 - last delivery failed (the output was produced but never reached you),
 - last dispatch was late or caught up after a missed schedule (`last_dispatch`); this warning clears at the next on-time fire,
 - a scheduled fire could not reach the runner (`last_fire_error`), with the recorded timestamp and a shortened reason; this warning clears after a successful run,
@@ -1367,6 +1367,11 @@ A failed agent run records a concise `last_error`, visible in job listings and `
 with credential patterns and URL credentials redacted (including previously stored errors).
 This is separate from `last_fire_error` (scheduler handoff) and `last_delivery_error` (delivery).
 Those fields can correctly be empty when the agent itself failed.
+
+For a failed script or monitor source, `last_error` is the script's own captured output. The CLI,
+Desktop and the API show it as stored. The agent's `cronjob_manage` tool and the result of a
+manual run it started show only a short line such as `Script exited with code 1` plus a pointer
+to `hermes cron runs <job_id>`, because what the agent reads can end up in a chat reply.
 
 For a connection failure, inspect the run document under `cron/output/<job_id>/` in the active
 Hermes home. Its `## Error` section includes the chained traceback, with credential patterns

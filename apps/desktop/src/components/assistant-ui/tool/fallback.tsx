@@ -38,6 +38,7 @@ import {
 import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { type ConnectorLogoSubject, ToolServiceLogo } from '@/components/ui/connector-logo'
 import { CopyButton } from '@/components/ui/copy-button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { FadeText } from '@/components/ui/fade-text'
@@ -50,6 +51,7 @@ import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } f
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { toolResultRecord } from '@/lib/tool-result-metadata'
+import { toolInputEntries, type ToolInputEntry, toolPrimaryTarget, toolServiceSubject } from '@/lib/tool-service-logo'
 import { type EnterAnimationRef, useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { recordPreviewArtifact } from '@/store/preview-status'
@@ -68,7 +70,13 @@ import {
 } from '@/store/tool-view'
 
 import { isApprovalActivity, isCurrentTurnMessage } from './approval-activity'
-import { DrawerSummary, TOOL_DRAWER_HEIGHT_EASE, TOOL_DRAWER_HEIGHT_MS, ToolDrawerBody, useDrawerMotionInstant } from './drawer'
+import {
+  DrawerSummary,
+  TOOL_DRAWER_HEIGHT_EASE,
+  TOOL_DRAWER_HEIGHT_MS,
+  ToolDrawerBody,
+  useDrawerMotionInstant
+} from './drawer'
 import {
   buildToolView,
   clampForDisplay,
@@ -92,6 +100,7 @@ import {
   type ToolTitleAction,
   type ToolView
 } from './fallback-model'
+import { MAX_TOOL_RENDER_CHARS } from './fallback-model/format'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 import {
   ToolOutputPreviewBar,
@@ -99,6 +108,7 @@ import {
   type ToolOutputPreviewState,
   useToolOutputPreview
 } from './tool-output-preview'
+import { useTranscriptMcpServerLogos } from './use-transcript-mcp-logos'
 import { ranOnUserDevice, UserDeviceBadge, UserDeviceMark } from './user-device-badge'
 
 // `true` when a ToolEntry is rendered inside an embedding wrapper that owns
@@ -127,7 +137,8 @@ const TOOL_HEADER_GLYPH_WRAP_CLASS = cn(SCAFFOLD_GLYPH_CLASS, 'self-center')
 // Glass-style section label that sits above any pre/JSON/output block.
 // Lowercase tracking + tiny size so it reads as a quiet field label rather
 // than a chrome heading. Used for "stdout", "stderr", "Search results", etc.
-const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
+const TOOL_SECTION_LABEL_CLASS =
+  'mb-1 text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
 
 // Inset scroll surface for any detail body. The expanded tool row owns the
 // border; the payload itself is just clipped raw text.
@@ -136,10 +147,16 @@ const TOOL_SECTION_SURFACE_CLASS =
 
 const TOOL_EXPANDED_SHELL_CLASS = 'rounded-[0.3125rem] border border-(--ui-stroke-tertiary)'
 
-const TOOL_SECTION_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed')
+const TOOL_SECTION_PRE_CLASS = cn(
+  TOOL_SECTION_SURFACE_CLASS,
+  'font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed'
+)
 
 // Raw args/result dump — reference material, so a notch smaller than a body.
-const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-relaxed')
+const TOOL_PAYLOAD_PRE_CLASS = cn(
+  TOOL_SECTION_SURFACE_CLASS,
+  'font-mono text-[length:calc(0.65rem*var(--conversation-meta-scale,1))] leading-relaxed'
+)
 
 /**
  * Technical-mode raw payload, behind a chevron disclosure.
@@ -149,15 +166,7 @@ const TOOL_PAYLOAD_PRE_CLASS = cn(TOOL_SECTION_SURFACE_CLASS, 'font-mono text-[l
  * a native `<details>`, whose marker is a browser-drawn triangle matching
  * nothing else here.
  */
-function ToolPayloadDisclosure({
-  args,
-  maxChars,
-  result
-}: {
-  args: unknown
-  maxChars?: number
-  result: unknown
-}) {
+function ToolPayloadDisclosure({ args, maxChars, result }: { args: unknown; maxChars?: number; result: unknown }) {
   const [open, setOpen] = useState(false)
 
   return (
@@ -185,7 +194,12 @@ function ToolPayloadDisclosure({
 }
 
 interface ToolStatusCopy extends ToolOutputPreviewCopy {
+  copyInput: string
+  inputLabel: string
+  inputTruncated: (shown: number, total: number) => string
+  noOutput: string
   outputAlt: string
+  outputLabel: string
   statusDone: string
   statusError: string
   statusRecovered: string
@@ -243,17 +257,10 @@ function statusGlyph(status: ToolStatus, copy: ToolStatusCopy, label?: string): 
   }
 
   if (status === 'warning') {
-    return (
-      <AlertCircle aria-label={label ?? copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
-    )
+    return <AlertCircle aria-label={label ?? copy.statusRecovered} className="size-3.5 shrink-0 text-ds-warning" />
   }
 
-  return (
-    <CheckCircle2
-      aria-label={copy.statusDone}
-      className="size-3.5 shrink-0 text-ds-success"
-    />
-  )
+  return <CheckCircle2 aria-label={copy.statusDone} className="size-3.5 shrink-0 text-ds-success" />
 }
 
 // Leading glyph for any tool-row header. Status (running/error/warning)
@@ -265,6 +272,7 @@ function ToolGlyph({
   icon,
   label,
   legendary,
+  serviceSubject,
   status
 }: {
   copy: ToolStatusCopy
@@ -274,22 +282,33 @@ function ToolGlyph({
   label?: string
   /** Landed memory write — keep the brain glyph, tint it gold→purple. */
   legendary?: boolean
+  serviceSubject?: ConnectorLogoSubject | null
   status?: ToolStatus
 }) {
+  const defaultIcon =
+    icon || serviceSubject ? (
+      <ToolIcon
+        className={legendary ? 'text-(--tool-memory-legendary-icon)' : 'text-(--ui-text-tertiary)'}
+        name={icon ?? 'tools'}
+        size="0.875rem"
+      />
+    ) : null
+
   const node = status ? (
     statusGlyph(status, copy, label)
   ) : filePath ? (
     <FileTypeIcon className="text-(--ui-text-tertiary)" path={filePath} size="0.875rem" />
-  ) : icon ? (
-    <ToolIcon
-      className={legendary ? 'text-(--tool-memory-legendary-icon)' : 'text-(--ui-text-tertiary)'}
-      name={icon}
-      size="0.875rem"
-    />
-  ) : null
+  ) : serviceSubject ? (
+    <ToolServiceLogo fallback={defaultIcon} size="0.875rem" subject={serviceSubject} />
+  ) : (
+    defaultIcon
+  )
 
   return node ? (
-    <span className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')} data-slot="tool-glyph">
+    <span
+      className={cn(TOOL_HEADER_GLYPH_WRAP_CLASS, legendary && 'tool-memory-legendary-glyph')}
+      data-slot="tool-glyph"
+    >
       {node}
     </span>
   ) : null
@@ -379,6 +398,81 @@ function ToolTitle({
   )
 }
 
+function ToolTargetHint({ target, title }: { target: null | string; title: string }) {
+  if (!target || title.toLowerCase().includes(target.toLowerCase())) {
+    return null
+  }
+
+  return (
+    <span
+      className="min-w-0 max-w-44 shrink truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] text-(--ui-text-secondary)"
+      data-slot="tool-target"
+      title={target}
+    >
+      {target}
+    </span>
+  )
+}
+
+function ToolDismissButton({ disclosureId, label, open }: { disclosureId: string; label: string; open: boolean }) {
+  return (
+    <Button
+      aria-label={label}
+      className={cn(
+        'size-5 rounded-md text-(--ui-text-tertiary) transition-opacity hover:text-(--ui-text-primary) hover:opacity-100',
+        open
+          ? 'opacity-80'
+          : 'opacity-0 group-hover/disclosure-row:opacity-80 group-focus-within/disclosure-row:opacity-80'
+      )}
+      onClick={event => {
+        event.stopPropagation()
+        dismissToolRow(disclosureId)
+      }}
+      size="icon-xs"
+      type="button"
+      variant="ghost"
+    >
+      <Codicon name="close" size="0.75rem" />
+    </Button>
+  )
+}
+
+function splitDetailSections(detail: string | undefined, status: ToolStatus): { body: string; summary: string } {
+  if (!detail) {
+    return { body: '', summary: '' }
+  }
+
+  if (status !== 'error') {
+    return { body: detail, summary: '' }
+  }
+
+  const chunks = detail
+    .split(/\n\s*\n+/)
+    .map(chunk => chunk.trim())
+    .filter(Boolean)
+  const [summary = '', ...rest] = chunks
+
+  return { body: rest.join('\n\n').trim(), summary }
+}
+
+function useServiceInputInfo(
+  serviceSubject: ConnectorLogoSubject | null,
+  showPayload: boolean,
+  isFileEdit: boolean,
+  args: unknown
+) {
+  const inputEntries = useMemo(
+    () => (serviceSubject && !showPayload ? toolInputEntries(args) : []),
+    [args, serviceSubject, showPayload]
+  )
+  const primaryTarget = useMemo(
+    () => (serviceSubject && !isFileEdit ? toolPrimaryTarget(args) : null),
+    [args, isFileEdit, serviceSubject]
+  )
+
+  return { hasInputSection: inputEntries.length > 0, inputEntries, primaryTarget }
+}
+
 /** Where a failed app call stopped ("Not sent", "Outcome unknown"), beside the row's title once it settles. */
 function ToolOutcomeLabel({ isPending, label }: { isPending: boolean; label?: string }) {
   if (isPending || !label) {
@@ -421,6 +515,7 @@ function ToolRunningMeta({ seconds, toolCallId = '' }: { seconds: number; toolCa
 }
 
 function hasExpandableToolContent(options: {
+  hasInputSection: boolean
   hasSearchHits: boolean
   isTruncatedPreview: boolean
   showDetail: boolean
@@ -429,7 +524,16 @@ function hasExpandableToolContent(options: {
   summaryOnly: boolean
   view: ToolView
 }): boolean {
-  const { hasSearchHits, isTruncatedPreview, showDetail, showInlineDiff, showPayload, summaryOnly, view } = options
+  const {
+    hasInputSection,
+    hasSearchHits,
+    isTruncatedPreview,
+    showDetail,
+    showInlineDiff,
+    showPayload,
+    summaryOnly,
+    view
+  } = options
 
   return (
     !summaryOnly &&
@@ -437,6 +541,7 @@ function hasExpandableToolContent(options: {
       view.imageUrl ||
       showInlineDiff ||
       showDetail ||
+      hasInputSection ||
       hasSearchHits ||
       view.stdout ||
       view.stderr ||
@@ -587,7 +692,12 @@ function ToolEntry({ part }: ToolEntryProps) {
   )
 
   const isPending = messageRunning && effectiveResult === undefined && completedAt === undefined
-  const inlineDiff = inlineDiffFromResult(toolResultRecord(stablePart))
+  const mcpServerLogos = useTranscriptMcpServerLogos()
+  const serviceSubject = useMemo(
+    () => toolServiceSubject(toolName, innerToolName, mcpServerLogos),
+    [innerToolName, mcpServerLogos, toolName]
+  )
+  const inlineDiff = useMemo(() => inlineDiffFromResult(toolResultRecord(stablePart)), [stablePart])
   const isFileEdit = useIsDrawnFileEdit(toolName)
   // A file edit showing its inline diff is the deliverable, not activity: it
   // keeps its own disclosure namespace so the next step never retracts it and a
@@ -648,25 +758,7 @@ function ToolEntry({ part }: ToolEntryProps) {
     }
   }, [$sessionCwd, $sessionRuntimeId, $sessionStoredId, $sessionMessages, messageId, previewTarget, view.status])
 
-  const detailSections = useMemo(() => {
-    if (!view.detail) {
-      return { body: '', summary: '' }
-    }
-
-    if (view.status !== 'error') {
-      return { body: view.detail, summary: '' }
-    }
-
-    const chunks = view.detail
-      .split(/\n\s*\n+/)
-      .map(chunk => chunk.trim())
-      .filter(Boolean)
-
-    // The subtitle is not rendered in the header; keep its explanation here.
-    const [summary = '', ...rest] = chunks
-
-    return { body: rest.join('\n\n').trim(), summary }
-  }, [view.detail, view.status])
+  const detailSections = useMemo(() => splitDetailSections(view.detail, view.status), [view.detail, view.status])
 
   // `looksRedundant` normalizes the FULL (uncapped) detail payload — a
   // read_file / terminal result can be huge. Memoize on the view fields so it
@@ -690,8 +782,15 @@ function ToolEntry({ part }: ToolEntryProps) {
 
   const hasSearchHits = Boolean(view.searchHits?.length)
   const searchResultsLabel = part.toolName === 'web_search' ? 'Search results' : view.detailLabel
+  const { hasInputSection, inputEntries, primaryTarget } = useServiceInputInfo(
+    serviceSubject,
+    showPayload,
+    isFileEdit,
+    stablePart.args
+  )
 
   const hasExpandableContent = hasExpandableToolContent({
+    hasInputSection,
     hasSearchHits,
     isTruncatedPreview,
     showDetail,
@@ -705,10 +804,10 @@ function ToolEntry({ part }: ToolEntryProps) {
   // what's painted, so the row's Copy button still yields the full output.
   // When the row still holds a server-truncated preview, Copy fetches the full
   // row on demand so the user never copies a clipped snippet.
-  const copyAction = useMemo(() => toolCopyPayload(stablePart, view), [stablePart, view])
+  const copyAction = useMemo(() => (open ? toolCopyPayload(stablePart, view) : { label: '', text: '' }), [open, stablePart, view])
   const copyText = useMemo(
-    () => preview.resolveCopyText(stablePart, copyAction.text),
-    [copyAction.text, preview, stablePart]
+    () => (open ? preview.resolveCopyText(stablePart, copyAction.text) : () => Promise.resolve('')),
+    [copyAction.text, open, preview, stablePart]
   )
 
   const diffStats = useMemo(
@@ -740,24 +839,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   // the disclosure caret's hit-target — see the comment above `trailing`.
   const hidesUndrawnEdit = useHidesUndrawnEdit(isFileEdit && !isPending, view)
   const dismissAction = canDismiss ? (
-    <Button
-      aria-label={statusCopy.dismiss}
-      className={cn(
-        'size-5 rounded-md text-(--ui-text-tertiary) transition-opacity hover:text-(--ui-text-primary) hover:opacity-100',
-        open
-          ? 'opacity-80'
-          : 'opacity-0 group-hover/disclosure-row:opacity-80 group-focus-within/disclosure-row:opacity-80'
-      )}
-      onClick={event => {
-        event.stopPropagation()
-        dismissToolRow(disclosureId)
-      }}
-      size="icon-xs"
-      type="button"
-      variant="ghost"
-    >
-      <Codicon name="close" size="0.75rem" />
-    </Button>
+    <ToolDismissButton disclosureId={disclosureId} label={statusCopy.dismiss} open={open} />
   ) : undefined
 
   if (dismissed || hidesUndrawnEdit) {
@@ -809,6 +891,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               icon={view.icon}
               label={view.outcomeLabel}
               legendary={memoryLegendary}
+              serviceSubject={serviceSubject}
               status={leadingStatus(isPending, view.status)}
             />
             <ToolTitle
@@ -818,16 +901,29 @@ function ToolEntry({ part }: ToolEntryProps) {
               title={view.title}
               titleAction={view.titleAction}
             />
+            <ToolTargetHint target={primaryTarget} title={view.title} />
             <ToolOutcomeLabel isPending={isPending} label={view.outcomeLabel} />
-            {!isPending && view.countLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">{view.countLabel}</span>}
+            {!isPending && view.countLabel && (
+              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-meta">
+                {view.countLabel}
+              </span>
+            )}
             {/* Diff line counts keep the diff palette; they are not success / danger statuses. */}
             {showDiffStats && diffStats && (
               <span className="flex shrink-0 items-center gap-1 font-mono text-[length:calc(0.625rem*var(--conversation-meta-scale,1))] tabular-nums">
-                {diffStats.added > 0 && <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>}
-                {diffStats.removed > 0 && <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>}
+                {diffStats.added > 0 && (
+                  <span className="text-emerald-600 dark:text-emerald-400">+{diffStats.added}</span>
+                )}
+                {diffStats.removed > 0 && (
+                  <span className="text-rose-600 dark:text-rose-400">−{diffStats.removed}</span>
+                )}
               </span>
             )}
-            {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
+            {!isFileEdit && !isPending && view.durationLabel && (
+              <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">
+                {view.durationLabel}
+              </span>
+            )}
             <UserDeviceBadge args={stablePart.args} innerToolName={innerToolName} toolName={toolName} />
           </span>
         </DisclosureRow>
@@ -838,7 +934,9 @@ function ToolEntry({ part }: ToolEntryProps) {
           copyAction={{ label: copyAction.label, text: copyText }}
           detailSections={detailSections}
           hasSearchHits={hasSearchHits}
+          inputEntries={inputEntries}
           isFileEdit={isFileEdit}
+          isPending={isPending}
           isTruncatedPreview={isTruncatedPreview}
           maxRenderChars={maxRenderChars}
           onShowAll={preview.onShowAll}
@@ -874,84 +972,75 @@ interface ToolDetailBodyProps {
 function ToolDetailBody({ detailSections, fullHeight, maxRenderChars, renderDetailAsCode, view }: ToolDetailBodyProps) {
   const fullHeightClass = fullHeight ? 'max-h-none' : undefined
 
-  return (
-    view.status === 'error' ? (
-      detailSections.summary || detailSections.body ? (
-        <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-destructive">
-          {detailSections.summary && (
-            <LinkifiedText className="block font-medium" text={detailSections.summary} />
-          )}
-          {detailSections.body && (
-            <pre
-              className={cn(
-                'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.55] text-(--ui-text-secondary)',
-                fullHeightClass,
-                detailSections.summary && 'mt-1.5'
-              )}
-            >
-              {clampForDisplay(detailSections.body, maxRenderChars)}
-            </pre>
-          )}
-        </div>
-      ) : null
-    ) : view.stdout || view.stderr ? (
-      // Stdout + stderr split: render both as labeled blocks. stderr
-      // is intentionally NOT painted destructive — many CLIs log
-      // informational output there.
-      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
-        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-        {view.stdout && (
-          <div className="space-y-0.5">
-            {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
-            <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
-              {view.rendersAnsi ? (
-                <AnsiText text={clampForDisplay(view.stdout, maxRenderChars)} />
-              ) : (
-                clampForDisplay(view.stdout, maxRenderChars)
-              )}
-            </pre>
-          </div>
-        )}
-        {view.stderr && (
-          <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
-            <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
-            <pre
-              className={cn(
-                TOOL_SECTION_PRE_CLASS,
-                'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)'
-              )}
-            >
-              {view.rendersAnsi ? (
-                <AnsiText text={clampForDisplay(view.stderr, maxRenderChars)} />
-              ) : (
-                clampForDisplay(view.stderr, maxRenderChars)
-              )}
-            </pre>
-          </div>
+  return view.status === 'error' ? (
+    detailSections.summary || detailSections.body ? (
+      <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-destructive">
+        {detailSections.summary && <LinkifiedText className="block font-medium" text={detailSections.summary} />}
+        {detailSections.body && (
+          <pre
+            className={cn(
+              'max-h-56 overflow-auto whitespace-pre-wrap wrap-anywhere font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.55] text-(--ui-text-secondary)',
+              fullHeightClass,
+              detailSections.summary && 'mt-1.5'
+            )}
+          >
+            {clampForDisplay(detailSections.body, maxRenderChars)}
+          </pre>
         )}
       </div>
-    ) : (
-      <div
-        className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)"
-        data-slot="tool-detail"
-      >
-        {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
-        {renderDetailAsCode ? (
-          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere', fullHeightClass)}>
+    ) : null
+  ) : view.stdout || view.stderr ? (
+    // Stdout + stderr split: render both as labeled blocks. stderr
+    // is intentionally NOT painted destructive — many CLIs log
+    // informational output there.
+    <div className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)">
+      {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+      {view.stdout && (
+        <div className="space-y-0.5">
+          {view.stderr && <p className={TOOL_SECTION_LABEL_CLASS}>stdout</p>}
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere')}>
             {view.rendersAnsi ? (
-              <AnsiText text={clampForDisplay(view.detail, maxRenderChars)} />
+              <AnsiText text={clampForDisplay(view.stdout, maxRenderChars)} />
             ) : (
-              clampForDisplay(view.detail, maxRenderChars)
+              clampForDisplay(view.stdout, maxRenderChars)
             )}
           </pre>
-        ) : (
-          <CompactMarkdown
-            className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere', fullHeightClass)}
-            text={clampForDisplay(view.detail, maxRenderChars)}
-          />
-        )}
-      </div>
-    )
+        </div>
+      )}
+      {view.stderr && (
+        <div className={cn('space-y-0.5', view.stdout && 'mt-1.5')}>
+          <p className={TOOL_SECTION_LABEL_CLASS}>stderr</p>
+          <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere text-(--ui-text-tertiary)')}>
+            {view.rendersAnsi ? (
+              <AnsiText text={clampForDisplay(view.stderr, maxRenderChars)} />
+            ) : (
+              clampForDisplay(view.stderr, maxRenderChars)
+            )}
+          </pre>
+        </div>
+      )}
+    </div>
+  ) : (
+    <div
+      className="max-w-full text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)"
+      data-slot="tool-detail"
+    >
+      {view.detailLabel && <p className={TOOL_SECTION_LABEL_CLASS}>{view.detailLabel}</p>}
+      {renderDetailAsCode ? (
+        <pre className={cn(TOOL_SECTION_PRE_CLASS, 'whitespace-pre-wrap wrap-anywhere', fullHeightClass)}>
+          {view.rendersAnsi ? (
+            <AnsiText text={clampForDisplay(view.detail, maxRenderChars)} />
+          ) : (
+            clampForDisplay(view.detail, maxRenderChars)
+          )}
+        </pre>
+      ) : (
+        <CompactMarkdown
+          className={cn(TOOL_SECTION_SURFACE_CLASS, 'wrap-anywhere', fullHeightClass)}
+          text={clampForDisplay(view.detail, maxRenderChars)}
+        />
+      )}
+    </div>
   )
 }
 
@@ -960,7 +1049,9 @@ interface ToolEntryBodyProps {
   copyAction: { label: string; text: string | (() => Promise<string>) }
   detailSections: { body: string; summary: string }
   hasSearchHits: boolean
+  inputEntries: readonly ToolInputEntry[]
   isFileEdit: boolean
+  isPending: boolean
   isTruncatedPreview: boolean
   maxRenderChars?: number
   onShowAll?: () => void
@@ -977,13 +1068,137 @@ interface ToolEntryBodyProps {
   view: ToolView
 }
 
+/** Format an input value for display without promising the output Copy button when clipped. */
+function clampInputDisplay(value: string, copy: ToolStatusCopy, max = MAX_TOOL_RENDER_CHARS): string {
+  if (value.length <= max) {
+    return value
+  }
+
+  return `${value.slice(0, max)}\n\n${copy.inputTruncated(max, value.length)}`
+}
+
+/** Compact monospace input key/value block so clicking a service tool shows what was queried or sent. */
+function ToolInputSection({
+  copy,
+  entries,
+  maxRenderChars
+}: {
+  copy: ToolStatusCopy
+  entries: readonly ToolInputEntry[]
+  maxRenderChars?: number
+}) {
+  if (entries.length === 0) {
+    return null
+  }
+
+  const limit = maxRenderChars ?? MAX_TOOL_RENDER_CHARS
+  const hasClippedInput = entries.some(entry => entry.value.length > limit)
+  const fullInputText = entries.map(entry => `${entry.key}: ${entry.value}`).join('\n')
+
+  return (
+    <div
+      className="max-w-full rounded-[0.25rem] border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-2 py-1.5"
+      data-slot="tool-input-section"
+    >
+      <div className="mb-1 flex items-center justify-between gap-2">
+        <p className={cn(TOOL_SECTION_LABEL_CLASS, 'mb-0')}>{copy.inputLabel}</p>
+        {hasClippedInput && (
+          <CopyButton
+            appearance="inline"
+            className="h-5 gap-1 rounded-md px-1 text-[length:calc(0.65rem*var(--conversation-meta-scale,1))]"
+            iconClassName="size-3"
+            label={copy.copyInput}
+            showLabel
+            side="left"
+            stopPropagation
+            text={fullInputText}
+          />
+        )}
+      </div>
+      <dl className="m-0 grid grid-cols-1 gap-1 font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-[1.45]">
+        {entries.map(entry => (
+          <div className={cn('min-w-0', entry.multiline ? 'space-y-0.5' : 'flex items-baseline gap-2')} key={entry.key}>
+            <dt className="shrink-0 text-(--ui-text-tertiary)">{entry.key}</dt>
+            <dd className="m-0 min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere text-(--ui-text-secondary)">
+              {clampInputDisplay(entry.value, copy, limit)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+function ToolOutputSection({
+  copy,
+  detailSections,
+  fullHeight,
+  hasInlineDiff,
+  hasInputSection,
+  hasResult,
+  hasSearchHits,
+  isPending,
+  maxRenderChars,
+  renderDetailAsCode,
+  showDetail,
+  showPayload,
+  view
+}: {
+  copy: ToolStatusCopy
+  detailSections: { body: string; summary: string }
+  fullHeight: boolean
+  hasInlineDiff: boolean
+  hasInputSection: boolean
+  hasResult: boolean
+  hasSearchHits: boolean
+  isPending: boolean
+  maxRenderChars?: number
+  renderDetailAsCode: boolean
+  showDetail: boolean
+  showPayload: boolean
+  view: ToolView
+}) {
+  if (showPayload) {
+    return null
+  }
+
+  if (showDetail) {
+    const showHeading = hasInputSection && hasResult && view.status !== 'error' && !view.detailLabel
+
+    return (
+      <div className="min-w-0">
+        {showHeading && <p className={TOOL_SECTION_LABEL_CLASS}>{copy.outputLabel}</p>}
+        <ToolDetailBody
+          detailSections={detailSections}
+          fullHeight={fullHeight}
+          maxRenderChars={maxRenderChars}
+          renderDetailAsCode={renderDetailAsCode}
+          view={view}
+        />
+      </div>
+    )
+  }
+
+  if (hasInputSection && hasResult && !isPending && !hasInlineDiff && !hasSearchHits && !view.imageUrl) {
+    return (
+      <p className="m-0 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] italic text-(--ui-text-tertiary)">
+        {copy.noOutput}
+      </p>
+    )
+  }
+
+  return null
+}
+
 /** The expanded body of one tool row: preview, diff, search hits, stdout/stderr, raw payload. */
 function ToolEntryBody({
   copy,
   copyAction,
   detailSections,
   hasSearchHits,
+  inputEntries,
   isFileEdit,
+  isPending,
   isTruncatedPreview,
   maxRenderChars,
   onShowAll,
@@ -1000,6 +1215,7 @@ function ToolEntryBody({
   view
 }: ToolEntryBodyProps) {
   const hasCopyableOutput = typeof copyAction.text === 'function' || Boolean(copyAction.text)
+  const hasInputSection = inputEntries.length > 0 && !showPayload
 
   return (
     <div
@@ -1021,6 +1237,7 @@ function ToolEntryBody({
       {part.toolName === 'terminal' && toolViewMode !== 'technical' && (
         <TerminalTranscript command={view.terminalCommand} exitCode={view.terminalExitCode} />
       )}
+      {hasInputSection && <ToolInputSection copy={copy} entries={inputEntries} maxRenderChars={maxRenderChars} />}
       {view.imageUrl && (
         <div className="max-w-72 overflow-hidden rounded-[0.25rem] border border-(--ui-stroke-tertiary)">
           <MarkdownImage alt={copy.outputAlt} src={view.imageUrl} />
@@ -1041,15 +1258,21 @@ function ToolEntryBody({
       {showInlineDiff && (
         <FileDiffPanel className="-mt-1.5" diff={view.inlineDiff} path={isFileEdit ? view.subtitle : undefined} />
       )}
-      {showDetail && !showPayload && (
-        <ToolDetailBody
-          detailSections={detailSections}
-          fullHeight={part.toolName === 'cronjob'}
-          maxRenderChars={maxRenderChars}
-          renderDetailAsCode={renderDetailAsCode}
-          view={view}
-        />
-      )}
+      <ToolOutputSection
+        copy={copy}
+        detailSections={detailSections}
+        fullHeight={part.toolName === 'cronjob'}
+        hasInlineDiff={showInlineDiff}
+        hasInputSection={hasInputSection}
+        hasResult={part.result !== undefined}
+        hasSearchHits={hasSearchHits}
+        isPending={isPending}
+        maxRenderChars={maxRenderChars}
+        renderDetailAsCode={renderDetailAsCode}
+        showDetail={showDetail}
+        showPayload={showPayload}
+        view={view}
+      />
       {showPayload && <ToolPayloadDisclosure args={part.args} maxChars={maxRenderChars} result={part.result} />}
       {isTruncatedPreview && (
         <ToolOutputPreviewBar
@@ -1494,13 +1717,18 @@ function ToolRunFrame({
 // not the receipt text, in the selector key.
 const KEEP_KEY_SUFFIX = '\u0001keep'
 
-function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: ToolCallMessagePartProps['result']; toolName: string }): string {
+function toolGroupKey(part: {
+  args: ToolCallMessagePartProps['args']
+  result?: ToolCallMessagePartProps['result']
+  toolName: string
+}): string {
   const { args, result, toolName } = part
-  const card = connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
-    ? CONNECTION_CARD_KEY
-    : setThemeCall(toolName, args)
-      ? SET_THEME_TOOL
-      : toolName
+  const card =
+    connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
+      ? CONNECTION_CARD_KEY
+      : setThemeCall(toolName, args)
+        ? SET_THEME_TOOL
+        : toolName
 
   return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
 }
@@ -1566,7 +1794,9 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
         // asked for or decided on (an image, a consent card) stays out of it.
         const drawn = rows
           .slice(start, end + 1)
-          .filter((_, index) => partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index))
+          .filter(
+            (_, index) => partKeys[start + index]?.keep || !partFolded(fold, messageId, startIndex + start + index)
+          )
 
         return (
           <Fragment key={`${item.kind}:${start}`}>

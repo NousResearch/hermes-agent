@@ -72,6 +72,58 @@ describe('AppInstallerStrategy.apply', () => {
     expect(progress.some(message => message.includes('Reopen Hermes'))).toBe(true)
   })
 
+  it('marks the pinned download before it starts and the install only once Hermes has stopped', async () => {
+    const { deps, calls } = makeDeps({
+      feedBaseUrl: 'https://updates.example',
+      appVersion: '0.0.1.0',
+      emitUpdateProgress: event => {
+        calls.push(`ui:${event.stage}`)
+      },
+      feed: {
+        url: 'https://updates.example/releases/channel-builds/abc/win32/update.appinstaller',
+        version: '0.0.2.0',
+        verifyPrepared: async () => {
+          calls.push('verify')
+        }
+      }
+    })
+
+    await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
+
+    const order = ['step:fetch', 'prepare', 'verify', 'ui:restart', 'teardown', 'step:install', 'open']
+    expect(calls.filter(call => order.includes(call))).toEqual(order)
+  })
+
+  it.each([
+    [true, 'relaunch-marker'],
+    [false, 'teardown']
+  ])('a staged package is marked for install once its waiter is armed (automatic: %s)', async (automatic, before) => {
+    const { deps, calls } = makeDeps({
+      stagePackage: async () => ({ stagedFullName: 'Hermes_2_x64__p', version: '2' }),
+      registerPendingRelaunch: async () => {
+        calls.push('relaunch-marker')
+
+        return { automatic, cancel: async () => {} }
+      }
+    })
+
+    await new AppInstallerStrategy(deps).apply({ onStep: step => calls.push(`step:${step}`) })
+    expect(calls[calls.indexOf('step:install') - 1]).toBe(before)
+  })
+
+  it('counts everything before the hand-off as the download step, from reading the registered feed on', async () => {
+    const checked = Promise.withResolvers<{ available: boolean; sourceUri: string }>()
+    const { deps, calls } = makeDeps({ feedBaseUrl: '', checkPackage: () => checked.promise })
+    const steps: string[] = []
+
+    const applied = new AppInstallerStrategy(deps).apply({ onStep: step => steps.push(step) })
+    expect(steps).toEqual(['fetch'])
+    expect(calls).not.toContain('prepare')
+    checked.resolve({ available: true, sourceUri: 'https://registered.example/channel.appinstaller' })
+    await applied
+    expect(steps).toEqual(['fetch', 'install'])
+  })
+
   it('uses the package registered source when no feed override is configured', async () => {
     const prepared: string[] = []
 

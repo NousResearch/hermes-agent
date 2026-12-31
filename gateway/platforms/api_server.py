@@ -484,7 +484,7 @@ def _reap_disconnected_agent_processes(
     from gateway.run import _reap_gateway_turn_processes
     threading.Thread(
         target=copy_context().run, args=(_reap_gateway_turn_processes, process_task_id, process_baseline),
-        kwargs={"source": source, "is_still_current": is_still_current},
+        kwargs={"source": source, "is_still_current": is_still_current, "home": getattr(agent, "_process_owner_home", "")},
         name=f"api-turn-reaper-{process_task_id[:12]}", daemon=True).start()
 
 
@@ -498,11 +498,12 @@ _TURN_PROCESS_EPOCH_COUNTER = itertools.count(1)
 def _publish_turn_process_ownership(agent: Any, task_id: str) -> None:
     """Snapshot the process baseline and claim the task_id's epoch — the single place every
     API-server agent lifecycle records turn ownership (marker names cannot drift)."""
+    from terminal_backends.process_owner import conversation_home
     from terminal_backends.process_registry import process_registry
     with _TURN_PROCESS_EPOCH_LOCK:
         epoch = next(_TURN_PROCESS_EPOCH_COUNTER)
         _TURN_PROCESS_EPOCHS[task_id] = epoch
-    agent._gateway_turn_process_task_id = task_id
+    agent._process_owner_home, agent._gateway_turn_process_task_id = conversation_home(), task_id
     agent._gateway_turn_process_baseline = process_registry.snapshot_running_ids(task_id)
     agent._gateway_turn_process_epoch = epoch
 
@@ -518,8 +519,7 @@ def _clear_turn_process_ownership(agent: Any) -> None:
             # newer concurrent run owns the entry otherwise.
             if _TURN_PROCESS_EPOCHS.get(task_id) == epoch:
                 del _TURN_PROCESS_EPOCHS[task_id]
-    agent._gateway_turn_process_task_id = ""
-    agent._gateway_turn_process_baseline = frozenset()
+    agent._gateway_turn_process_task_id, agent._gateway_turn_process_baseline = "", frozenset()
     agent._gateway_turn_process_epoch = None
 
 
@@ -831,18 +831,18 @@ def _names_launch_profile(profile: str) -> bool:
 
 
 def _derive_chat_session_id(system_prompt: Optional[str], first_user_message: str,
-                            profile: Optional[str] = None) -> str:
+                            profile: Optional[str] = None, session_key: Optional[str] = None) -> str:
     """Stable session id from the system prompt + first user message (constant across all
     turns of an Open WebUI-style conversation), so one Hermes session/sandbox is reused.
     A routed ``/p/<profile>/`` prefix namespaces the seed: the id keys process-wide state
     (session store, per-session sandbox), so two profiles opening with identical text must not
-    collide (#123989). Default/standalone ids are unchanged so live conversations survive, and
+    collide (#123989). Default/standalone ids without a key are unchanged so live chats survive, and
     the launch profile addressed through its own ``/p/<launch>/`` prefix keeps the un-prefixed id."""
     seed = f"{system_prompt or ''}\n{first_user_message}"
     if profile and profile != "default" and not _names_launch_profile(profile):
         seed = f"{profile}\0{seed}"
-    digest = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
-    return f"api-{digest}"
+    prefix = f"key\0{session_key}\0".encode("utf-8", "surrogateescape") if session_key else b""  # raw header bytes
+    return f"api-{hashlib.sha256(prefix + seed.encode('utf-8')).hexdigest()[:16]}"
 
 
 _CRON_AVAILABLE = False

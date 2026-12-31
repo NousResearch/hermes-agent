@@ -24,7 +24,7 @@ import pytest
 
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
-import agent.memory_manager as _mm_module
+import agent.memory_manager.manager as _mm_module
 from gateway.run import GatewayRunner
 
 

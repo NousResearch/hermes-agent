@@ -47,6 +47,8 @@ export const frApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `Laisser ${agent} sur ${machine} utiliser cet ordinateur ?`,
     askBody:
       'Il pourra exécuter des commandes, modifier des fichiers et utiliser des apps ici, avec vos approbations de commandes habituelles. « Ne pas autoriser » le désactive pour cet agent ; vous pourrez le réactiver depuis sa page.',
+    askBodyUnsaved:
+      'Il pourra exécuter des commandes, modifier des fichiers et utiliser des apps ici, avec vos approbations de commandes habituelles. Votre réponse n’est pas enregistrée : « Autoriser » vaut pour ce chat, « Ne pas autoriser » pour cette demande seulement.',
     allow: 'Autoriser',
     deny: 'Ne pas autoriser',
     askFailed: 'Impossible d’enregistrer votre réponse'
@@ -54,6 +56,11 @@ export const frApproval: Partial<ApprovalCopy> = {
   fileEdit: {
     title: 'Autoriser cette modification du fichier ?',
     partial: 'Cette modification est trop longue pour être affichée en entier : la partie centrale est omise.'
+  },
+  spend: {
+    title: 'Lancer cette vidéo payante ?',
+    timedOutSystemLine:
+      'Approbation expirée — la vidéo n’a pas été lancée et rien n’a été facturé. Demande à Hermes de réessayer si tu la veux toujours.'
   },
   schedule: {
     title: 'Planifier cette tâche ?',

@@ -69,8 +69,6 @@ export const LibraryKeepContext = createContext<LibraryKeepView | null>(null)
 
 export const useLibraryKeepContext = () => useContext(LibraryKeepContext)
 
-const chatOf = (profile: string | undefined, sessionId: string) => `${profile || 'default'}\u0000${sessionId}`
-
 /** What the user keeps for the active connection, and the index narrowed to the view they picked. */
 export function useLibraryKeep(
   index: Pick<ItemIndexView, 'chats' | 'items'>,
@@ -86,10 +84,28 @@ export function useLibraryKeep(
 
   useEffect(() => loadLibraryKeep(owner), [owner])
 
-  const connections = useMemo(
-    () => new Map(Object.values(index.chats).map(chat => [chatOf(chat.profile, chat.sessionId), chat.connectionId])),
-    [index.chats]
-  )
+  // A chat's id repeats on another machine: ownership rides on the item itself, never on its id.
+  const itemOwners = useMemo(() => {
+    const owners = new WeakMap<ArtifactRecord, string>()
+
+    for (const chat of Object.values(index.chats)) {
+      for (const item of chat.items) {
+        owners.set(item, chat.connectionId)
+      }
+    }
+
+    return owners
+  }, [index.chats])
+
+  const recordOwners = useMemo(() => {
+    const owners = new WeakMap<ArtifactRecord, string>()
+
+    for (const record of Object.values(keep.records)) {
+      owners.set(record.item, record.connectionId)
+    }
+
+    return owners
+  }, [keep.records])
 
   // An item the index no longer follows carries its connection in its stored record.
   const storedConnections = useMemo(
@@ -99,24 +115,28 @@ export function useLibraryKeep(
 
   const connectionOf = useCallback(
     (item: ArtifactRecord) =>
-      connections.get(chatOf(item.profile, item.sessionId)) ?? storedConnections.get(item.id) ?? owner,
-    [connections, owner, storedConnections]
+      itemOwners.get(item) ?? recordOwners.get(item) ?? storedConnections.get(item.id) ?? owner,
+    [itemOwners, owner, recordOwners, storedConnections]
   )
 
-  const keys = useMemo(
-    () =>
-      new Map(
-        index.items.map(item => [
-          item.id,
-          keepKey(connections.get(chatOf(item.profile, item.sessionId)) ?? owner, item)
-        ])
-      ),
-    [connections, index.items, owner]
+  const itemKeys = useMemo(() => {
+    const keys = new WeakMap<ArtifactRecord, string>()
+
+    for (const item of index.items) {
+      keys.set(item, keepKey(connectionOf(item), item))
+    }
+
+    return keys
+  }, [connectionOf, index.items])
+
+  const keyOf = useCallback(
+    (item: ArtifactRecord) => itemKeys.get(item) ?? keepKey(connectionOf(item), item),
+    [connectionOf, itemKeys]
   )
 
   const shown = useMemo(
-    () => itemsInView(keep, view, { chats: index.chats, items: index.items, keys }),
-    [index.chats, index.items, keep, keys, view]
+    () => itemsInView(keep, view, { chats: index.chats, items: index.items, keyOf }),
+    [index.chats, index.items, keep, keyOf, view]
   )
 
   const apply = useCallback(
@@ -187,7 +207,7 @@ export function useLibraryKeep(
       focusFallback: () => fallbackFocus.current?.focus(),
       hide,
       keep,
-      keyOf: item => keys.get(item.id) ?? keepKey(connectionOf(item), item),
+      keyOf,
       // Opening is not a save the user asked for, so a full storage stays quiet here.
       noteOpened: item => void updateLibraryKeep(owner, addRecent(connectionOf(item), item)),
       setDraft,
@@ -198,7 +218,7 @@ export function useLibraryKeep(
       undoDelete,
       view
     }),
-    [apply, connectionOf, deleteCollection, deleted, draft, fallbackFocus, hide, keep, keys, owner, undoDelete, view]
+    [apply, connectionOf, deleteCollection, deleted, draft, fallbackFocus, hide, keep, keyOf, owner, undoDelete, view]
   )
 
   return { ...shown, context }

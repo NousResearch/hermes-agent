@@ -9,6 +9,7 @@ import {
   $libraryKeep,
   _resetLibraryKeepForTests,
   DEFAULT_SAVED_BROWSE,
+  keepKey,
   setListed,
   updateLibraryKeep
 } from '@/store/library-keep'
@@ -273,6 +274,44 @@ it('remembers each item stepped through in the preview', async () => {
   fireEvent.keyDown(await screen.findByRole('heading', { name: 'notes.txt' }), { key: 'ArrowRight' })
 
   await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(2))
+})
+
+const sharedChat = (connectionId: string, file: string): IndexedChat => ({
+  connectionId,
+  items: [
+    {
+      href: file,
+      id: `shared:${file}`,
+      kind: 'file',
+      label: file.split('/').pop()!,
+      profile: 'design',
+      sessionId: 'shared',
+      sessionTitle: `Shared ${connectionId}`,
+      timestamp: 1000,
+      value: file
+    }
+  ],
+  key: chatKey(connectionId, 'design', 'shared'),
+  lastActive: 1000,
+  marker: '1:1',
+  profile: 'design',
+  sessionId: 'shared',
+  title: `Shared ${connectionId}`,
+  updatedAt: 1000
+})
+
+it('saves an item under the machine whose chat listed it, not a same-id twin', async () => {
+  const mine = sharedChat('studio', '/out/a.txt')
+  const twin = sharedChat('laptop', '/out/b.txt')
+  storeIndex(mine, twin)
+  mount()
+
+  await itemMenu('a.txt')
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Add to favorites' }))
+
+  const favorites = $libraryKeep.get().local.favorites
+  expect(keepKey('studio', mine.items[0]!) in favorites).toBe(true)
+  expect(keepKey('laptop', mine.items[0]!) in favorites).toBe(false)
 })
 
 it('never brings a hidden item back with an All items source filter', async () => {

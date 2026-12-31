@@ -798,10 +798,15 @@ export function viewList(keep: LibraryKeep, view: LibraryView): KeepList | null 
 export function itemsInView(
   keep: LibraryKeep,
   view: LibraryView,
-  index: { chats: Record<string, IndexedChat>; items: readonly ArtifactRecord[]; keys: ReadonlyMap<string, string> }
+  index: {
+    chats: Record<string, IndexedChat>
+    items: readonly ArtifactRecord[]
+    keys?: ReadonlyMap<string, string>
+    keyOf?: (item: ArtifactRecord) => string
+  }
 ): KeptItems {
   const list = viewList(keep, view)
-  const keyOf = (item: ArtifactRecord) => index.keys.get(item.id) ?? ''
+  const keyOf = index.keyOf ?? ((item: ArtifactRecord) => index.keys?.get(item.id) ?? '')
   const kinds: Record<ArtifactFilter, number> = { all: 0, file: 0, image: 0, link: 0 }
 
   if (!list) {
@@ -844,8 +849,11 @@ export function itemsInView(
     }
 
     if (record && !live.has(key)) {
-      const chat = recordChat(record)
-      chats[chat.key] ??= chat
+      const chat = (chats[chatKey(record.connectionId, record.item.profile || 'default', record.item.sessionId)] ??=
+        recordChat(record))
+      // The rebuilt chat lists the saved files itself, so a text search inside an older file keeps
+      // its hit on the machine that owns it.
+      chat.items.push(item)
     }
 
     items.push(item)

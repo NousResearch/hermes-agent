@@ -276,6 +276,17 @@ it('a saved search remembers its browse filters, and older ones read the default
   expect($libraryKeep.get().studio.searches[0].browse).toEqual(DEFAULT_SAVED_BROWSE)
 })
 
+it('lists an older saved file in its rebuilt chat, so a text hit inside it survives', () => {
+  const brief = record('/out/brief.md')
+
+  updateLibraryKeep('studio', setListed('favorites', 'studio', brief, true))
+
+  const shown = itemsInView($libraryKeep.get().studio, 'favorites', NOTHING_INDEXED)
+  const rebuilt = Object.values(shown.chats).find(chat => chat.sessionId === 'chat')
+
+  expect(rebuilt?.items.map(item => item.value)).toEqual(['/out/brief.md'])
+})
+
 it('counts hidden kept items in the All kind so a filtered list can say everything is hidden', () => {
   const brief = record('/out/brief.md')
 

@@ -4,7 +4,7 @@ import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $focusedForeignMachine } from '@/store/focused-agent'
+import { $focusedMachineOutOfReach } from '@/store/focused-agent'
 import {
   $petInfo,
   hasPetSpriteForMeta,
@@ -311,7 +311,7 @@ function patchGallery(fn: (gallery: PetGallery) => PetGallery): void {
 /** Why no pet may be changed now, or null. Pet RPCs go out on the window's own connection, so with a chat of
  *  another machine in front a write would change the window agent's pet behind the user's back. */
 export function petChangeRefusal(): null | string {
-  const machine = $focusedForeignMachine.get()
+  const machine = $focusedMachineOutOfReach.get()
 
   if (!machine) {
     return null

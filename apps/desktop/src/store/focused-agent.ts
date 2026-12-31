@@ -17,6 +17,7 @@ import { computed } from 'nanostores'
 import { $apiRequestScope } from '@/api/client'
 import { setPluginRequestOwner } from '@/api/plugins'
 
+import { $connectionsRegistry } from './connection-registry-state'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -230,6 +231,26 @@ export const $focusedForeignMachine = computed([$focusedAgentOwner, $connection]
 
   return windowConnection && ownerConnection !== windowConnection ? ownerConnection : ''
 })
+
+const sameAddress = (a?: string, b?: string) => Boolean(a && b) && a!.replace(/\/+$/, '') === b!.replace(/\/+$/, '')
+
+/** `$focusedForeignMachine` for a write that only reaches the window's own machine. It also answers under a remote
+ *  primary without a registry id (`HERMES_DESKTOP_REMOTE_URL`), where any machine the chat names is another one,
+ *  this computer included, unless it is saved under the same address. A draft counts there only when its route was
+ *  picked: the default one is the saved startup machine, which such a window does not use. */
+export const $focusedMachineOutOfReach = computed(
+  [$focusedForeignMachine, $focusedAgentOwner, $focusedStoredSessionId, $newChatRoute, $connection, $connectionsRegistry],
+  (foreign, owner, chat, route, connection, registry): string => {
+    if (foreign || connection?.mode !== 'remote' || windowConnectionId(connection) || !(chat || route)) {
+      return foreign
+    }
+
+    const machine = (owner?.connectionId ?? '').trim()
+    const saved = registry?.connections.find(row => row.id === machine)
+
+    return sameAddress(saved?.url, connection.baseUrl) ? '' : machine
+  }
+)
 
 // A chat on another gateway must not select a namesake profile for this window's theme or pet.
 export const $focusedWindowProfile = computed(

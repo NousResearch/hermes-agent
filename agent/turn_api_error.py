@@ -15,19 +15,14 @@ import ssl
 import time
 from typing import Any, Dict, Optional
 
-from agent.anthropic_credentials import is_native_anthropic_host
 from agent.api_error_summary import is_provider_stream_parse_error
+from agent.claude_plan_wait import plan_limit_ends_turn
 from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
 )
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.post_fallback_transition import FallbackResume, activate_fallback_transition
 from agent.route_verdicts import count_failed_route_attempt, route_visit
-from agent.anthropic_credentials import is_native_anthropic_host
-from agent.fallback_cooldown import switch_deferred_by_reset
-from agent.provider_error_resets import body_reset
-from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
-from agent.session_source import is_attended
 from agent.stream_single_writer import carry_shown_text
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
@@ -331,27 +326,6 @@ def _rebuild_primary_once(agent: Any, api_error: Any, _retry: Any, retry_count: 
     return True
 
 
-def _cooldown_ends_turn(
-    agent: Any, api_error: Exception, base_url: Any, context: Optional[dict], reason: FailoverReason,
-) -> bool:
-    """After pool recovery, let a person switch models rather than park on a spent plan.
-
-    Claude subscriptions can send only Retry-After (#147070). The same 429 text also
-    appears on an open account (#131360), so never infer exhaustion from the prose.
-    """
-    if free_tier_cooldown_ends_turn(agent, api_error, base_url):
-        return True
-    if reason != FailoverReason.rate_limit or not context or context.get("account_window_open"):
-        return False
-    if getattr(agent, "api_mode", None) != "anthropic_messages" or not is_native_anthropic_host(base_url):
-        return False
-    if not is_attended(agent) or not (context.get("subscription_window") or getattr(agent, "_is_anthropic_oauth", False)):
-        return False
-    reset = body_reset(context)
-    return (reset is not None and reset[1] > LIVE_RETRY_WAIT_CAP_S
-            and not switch_deferred_by_reset(agent, reason, reset[0]))
-
-
 @dataclass
 class UnrecoveredErrorVerdict:
     """``action``: ``"continue"`` (retry), ``"break"`` (fallback armed / redirect pending) or
@@ -475,10 +449,12 @@ def settle_unrecovered_error(
             base_url=_base, model=_model, delivered=_delivered, current_turn_user_idx=current_turn_user_idx,
         ), _delivered))
 
-    # End a long interactive cooldown through the usual fallback / terminal path. Count real attempts.
+    # A person does not sit through a long cooldown of the free model or of a Claude plan: end the attempt
+    # cycle now (fallback, else the reset time and the ways forward); the copy counts attempts made.
     attempts_made = min(retry_count, max_retries)
-    if is_rate_limited and retry_count < max_retries and _cooldown_ends_turn(
-            agent, api_error, _base, error_context, classified.reason):
+    if is_rate_limited and retry_count < max_retries and (
+            free_tier_cooldown_ends_turn(agent, api_error, _base)
+            or plan_limit_ends_turn(agent, classified.reason, error_context, _base)):
         logger.info("%sCooldown outlasts the attended wait — ending retries after attempt %s",
                     agent.log_prefix, retry_count)
         retry_count = max_retries

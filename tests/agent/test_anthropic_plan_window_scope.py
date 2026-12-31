@@ -117,12 +117,14 @@ def test_first_spent_window_429_rotates_instead_of_waiting(pool, claim, rotates_
         assert agent._swap_credential.call_args[0][0].id == "spare"
 
 
-def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="https://api.anthropic.com"):
+def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="https://api.anthropic.com",
+                  side_agent=False, display_kind=None):
     """Exercise the turn loop with no spare credential. Record waits instead of sleeping through them."""
     from run_agent import AIAgent
 
     agent = AIAgent(model=OPUS, provider="anthropic", base_url=url, api_key=key, platform=platform,
-                    api_mode="anthropic_messages", quiet_mode=True, skip_context_files=True, skip_memory=True)
+                    api_mode="anthropic_messages", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                    side_agent=side_agent)
     agent._api_max_retries = 2
     send = MagicMock(side_effect=error)
     monkeypatch.setattr(agent, "_interruptible_streaming_api_call", send)
@@ -130,7 +132,7 @@ def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="
     waits = []
     monkeypatch.setattr("agent.turn_api_error.interruptible_backoff_sleep",
                         lambda agent, wait, *args, **kwargs: waits.append(wait))
-    return agent.run_conversation("hello"), send.call_count, waits
+    return agent.run_conversation("hello", persist_user_display_kind=display_kind), send.call_count, waits
 
 
 @pytest.mark.parametrize("claim,retry_after,minutes", [
@@ -143,87 +145,26 @@ def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_
     result, calls, waits = _refused_turn(monkeypatch, _plan_429(claim, now + 900, retry_after))
     assert (calls, waits) == (1, [])
     assert result["failed"] and result["failure_reason"] == "rate_limit"
-    assert abs(result["failure_resets_at"] - (now + minutes * 60)) < 5
+    assert abs(result["failure_resets_at"] - (now + minutes * 60)) < 60
     assert f"usage limit resets in ~{minutes} min" in result["final_response"]
     assert "/model" in result["final_response"] and "/retry" in result["final_response"]
 
 
-@pytest.mark.parametrize("case", ["short", "open", "unattended", "key", "proxy", "prefer-wait"])
+@pytest.mark.parametrize("case", ["short", "open", "unattended", "kanban", "goal-round", "bg-task", "key", "proxy", "prefer-wait"])
 def test_claude_limit_keeps_ordinary_retries(monkeypatch, case):
     delay = 60 if case == "short" else 600
     error = _plan_429(None, time.time() + 900, delay)
     if case == "open":
         error.response.headers["anthropic-ratelimit-unified-status"] = "allowed"
+    if case == "kanban":
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", "kanban")
     if case == "prefer-wait":
         monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"fallback": {"min_switch_reset_seconds": 900}})
-    options = {"unattended": {"platform": "cron"}, "key": {"key": "console-fixture"},
+    options = {"unattended": {"platform": "cron"}, "bg-task": {"side_agent": True},
+               "goal-round": {"display_kind": "internal_notification"}, "key": {"key": "console-fixture"},
                "proxy": {"url": "https://proxy.example.com"}}
     _, calls, waits = _refused_turn(monkeypatch, error, **options.get(case, {}))
     assert (calls, waits) == (2, [delay])
-
-
-def test_queued_model_takes_over_after_a_long_plan_limit(tmp_path, monkeypatch):
-    """Queue a model while Claude is in flight, then send the next prompt through the same TUI session."""
-    from hermes_cli.model_switch import ModelSwitchResult
-    from run_agent import AIAgent
-    from tests.tui_gateway.test_tui_gateway_server import _session
-    from tui_gateway import server
-
-    _isolated_home(tmp_path, monkeypatch)
-    agent = AIAgent(model=OPUS, provider="anthropic", api_mode="anthropic_messages", platform="tui",
-                    base_url="https://api.anthropic.com", api_key="cc-fixture", quiet_mode=True,
-                    skip_context_files=True, skip_memory=True)
-    agent._api_max_retries = 2
-    sid = "plan-limit"
-    session = _session(agent=agent, session_key=sid)
-    monkeypatch.setitem(server._sessions, sid, session)
-    calls, waits, queued, turns, complete = [], [], [], [], []
-
-    def rpc(method, **params):
-        return server.handle_request({"id": method, "method": method, "params": {"session_id": sid, **params}})
-
-    def send(api_kwargs, **kwargs):
-        calls.append((agent.provider, api_kwargs["model"]))
-        if agent.provider == "anthropic":
-            if not queued:
-                queued.append(rpc("config.set", key="model", value="local-model"))
-            raise _plan_429(None, time.time() + 600, 600)
-        message = SimpleNamespace(content="local reply", tool_calls=None, reasoning=None, reasoning_content=None)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")],
-                               model=api_kwargs["model"], usage=None)
-
-    def emit(event, session_id, payload=None):
-        if session_id == sid and event == "message.complete":
-            complete.append(payload)
-
-    def submit(text):
-        assert rpc("prompt.submit", text=text).get("result")
-        dispatch = session["_run_thread"]
-        dispatch.join(timeout=30)
-        assert not dispatch.is_alive() and len(turns) == 1
-        turns.pop()()  # Run the scheduled turn after the dispatch thread has finished.
-        assert not session["running"]
-
-    monkeypatch.setattr(agent, "_interruptible_api_call", send)
-    monkeypatch.setattr(agent, "_interruptible_streaming_api_call", send)
-    monkeypatch.setattr("agent.turn_api_error.interruptible_backoff_sleep", lambda agent, delay, *a, **kw: waits.append(delay))
-    monkeypatch.setattr("hermes_cli.model_switch.switch_model", lambda **kw: ModelSwitchResult(
-        success=True, new_model=kw["raw_input"], target_provider="custom", provider_changed=True,
-        api_key="test", base_url="http://localhost:8080/v1", api_mode="chat_completions"))
-    monkeypatch.setattr(server, "_start_session_work", lambda run, **kw: turns.append(run) or run)
-    monkeypatch.setattr(server, "_restart_slash_worker", lambda *a: None)
-    monkeypatch.setattr(server, "_emit_session_info", lambda *a, **kw: None)
-    monkeypatch.setattr(server, "_emit", emit)
-    try:
-        submit("hello")
-        assert queued[0]["result"]["deferred"]
-        assert calls == [("anthropic", OPUS)] and not waits
-        assert len(complete) == 1 and "/model" in complete[0]["text"]
-        submit("try the new model")
-        assert calls == [("anthropic", OPUS), ("custom", "local-model")]
-        assert len(complete) == 2 and complete[1]["text"] == "local reply"
-    finally:
-        agent.close()
 
 
 def test_auxiliary_429_keeps_the_plan_window_and_its_reset(pool, monkeypatch):

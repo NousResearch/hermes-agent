@@ -6,7 +6,7 @@ import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { isTopEscapeLayer } from '@/lib/escape-layers'
-import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
+import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 import { readOwnerSttGate } from '@/lib/stt-gate'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { fetchVoiceClientConfigFor } from '@/lib/voice-client-direct'
@@ -562,7 +562,7 @@ export function useVoiceRecorder({
         return
       }
 
-      if (composerFocusBlockedBySurface() || !isTopEscapeLayer(0)) {
+      if (document.querySelector(OVERLAY_SURFACE) || !isTopEscapeLayer(0)) {
         return
       }
 

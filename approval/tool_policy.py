@@ -41,6 +41,7 @@ from typing import Any
 
 from agent.redact import (REDACT_WALK_DEPTH_MARKER, REDACT_WALK_MAX_DEPTH, is_secret_field_name,
                           redact_approval_display)
+from agent.redaction.header_names import is_secret_header_name
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -316,8 +317,9 @@ def _holds_secret(name: Any, held: Any) -> bool:
     if not isinstance(name, str) or held is None or isinstance(held, bool) or (
             isinstance(held, (str, list, tuple, dict)) and not held):
         return False
+    header = is_secret_header_name(name)  # on the hyphens: ``x-acme-key`` is a header, ``x_key`` a chart's column
     name = name.replace("-", "_")  # ``key-material`` is ``key_material``
-    if _is_credential_name(name):
+    if header or _is_credential_name(name):
         return True
     return (name.endswith(("s", "S")) and not isinstance(held, (int, float)) and _is_credential_name(name[:-1])
             and not _TEXT_TOKENS.fullmatch(name))

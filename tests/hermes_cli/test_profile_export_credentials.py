@@ -508,6 +508,7 @@ def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, mon
     (f"run: {{args: ['--token', '{_OPAQUE}'], api_key: [short12]}}",
      {"run": {"args": ["--token", "***"], "api_key": ["***"]}}),
     (f"tokens: {{alice: {_OPAQUE}}}", {"tokens": {"alice": "***"}}),
+    ("headers: {x-acme-key: [short12], x-cache-key: [v12]}", {"headers": {"x-acme-key": ["***"], "x-cache-key": ["v12"]}}),
     (f"api_key: {{primary: {_OPAQUE}, source: env, id: MY_OTHER_PROVIDER_API_KEY}}",
      {"api_key": {"primary": "***", "source": "env", "id": "MY_OTHER_PROVIDER_API_KEY"}}),
     ("secret: {value: short12, enabled: true, endpoint: https://e.example.test/a}",

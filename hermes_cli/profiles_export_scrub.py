@@ -119,7 +119,7 @@ def _credential_role(key: object, value: object, parent: str) -> str:
     from agent.redact import is_secret_field_name
     name = str(key).replace("-", "_")
     group = isinstance(value, (dict, list))
-    if is_secret_field_name(name.removesuffix("_hash")) or (parent == _NAMED and name == "value"):
+    if is_secret_field_name(str(key)) or is_secret_field_name(name.removesuffix("_hash")) or (parent == _NAMED and name == "value"):
         return _NAMED
     if group and is_secret_field_name(name.removesuffix("s")):
         # A list of ``api_keys`` holds nothing else; ``stop_tokens: ["</s>"]`` are no credentials.

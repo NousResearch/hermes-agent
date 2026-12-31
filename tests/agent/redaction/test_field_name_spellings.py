@@ -35,6 +35,17 @@ def test_field_about_a_credential_is_not_one(key):
         assert redact_sensitive_text(text, force=True) == text
 
 
+@pytest.mark.parametrize("name", ["x-acme-key", "X-Functions-Key", "x-api-key"])
+def test_a_key_header_field_in_a_subagent_result_is_masked(name):
+    from agent.subagents.redaction import redact_child_value
+
+    assert is_secret_field_name(name)
+    result = {"headers": {name: VALUE, "x-cache-key": VALUE}, "x_key": VALUE}
+    assert redact_child_value(result) == {"headers": {name: redact_child_value(result)["headers"][name], "x-cache-key": VALUE},
+                                          "x_key": VALUE}
+    assert VALUE not in redact_child_value(result)["headers"][name]
+
+
 def test_html_accesskey_attribute_name_is_not_a_credential_field():
     assert not is_secret_field_name("accesskey")
     assert not is_secret_field_name("button_accesskey")

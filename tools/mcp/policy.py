@@ -15,7 +15,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 
-from agent.redaction.header_names import is_secret_header_name
 from approval import preapproved
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
@@ -97,7 +96,7 @@ def _trust_granted(server_name: str, tool_name: str) -> bool:
 def _is_secret_argument_name(key: Any) -> bool:
     from agent.redact import is_secret_field_name
 
-    return is_secret_field_name(key) or is_secret_header_name(key)
+    return is_secret_field_name(key)
 
 
 def _mask_secret_fields(value: Any) -> Any:

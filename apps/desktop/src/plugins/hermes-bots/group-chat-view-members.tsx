@@ -82,7 +82,11 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
   const seatKey = (seat: GroupMember) => botRosterKey(resolveLegacyMemberDescriptor(seat, roster))
   const staying = groupChatMemberBots(group, roster, $botMeta.get()).filter(member => !changed.has(botRosterKey(member)))
 
-  const gone = new Set(removed.flatMap(member => [
+  // Confirmed where it was not certain: another machine or agent now has this seat. It starts clean, or it would
+  // miss what the former one had read.
+  const replaced = previous.filter(member => member.unproven && changes.some(({ bot, enabled }) => enabled && seatedIn([bot], member)))
+
+  const gone = new Set([...removed, ...replaced].flatMap(member => [
     groupMemberKey(member),
     botRosterKey(member),
     ...((member.connectionId || 'local') !== 'local' && staying.some(other => other.name === member.name) ? [] : [member.name])
@@ -108,7 +112,7 @@ async function commitGroupChatRoster(group: string, previous: RosterRow[], chang
     return [
       ...kept,
       ...durableGroupChatMembers(staying.filter(member => !keys.has(botRosterKey(member)))),
-      ...durableGroupChatMembers(added).map(member => ({ ...member, placed: true }))
+      ...added.flatMap(bot => durableGroupChatMembers([bot]).map(member => (bot.unproven ? member : { ...member, placed: true })))
     ]
   }
 
@@ -279,27 +283,30 @@ export function setGroupChatMembers(group: string, selected: RosterRow[]) {
     return Promise.reject(new Error(botsText().group.memberSizeError(GROUP_CHAT_MAX_MEMBERS)))
   }
 
-  const before = groupChatMemberBots(group, $lastRoster.get(), $botMeta.get())
+  return queueMembershipEdit([...$lastRoster.get(), ...selected], () => saveGroupChatMembers(group, selected))
+}
+
+async function saveGroupChatMembers(group: string, selected: RosterRow[]) {
+  const meta = $botMeta.get()
+  // Read here, not when Save was pressed: an earlier save may have changed the members since.
+  const previous = groupChatMemberBots(group, $lastRoster.get(), meta)
+
+  // Nothing to confirm: a certain member, one left alone, or one whose machine changed after Save was pressed.
+  const settled = (bot: RosterRow) => previous.filter(member => !member.unproven || bot.unproven ||
+    Boolean(bot.installId && member.installId && bot.installId !== member.installId))
 
   // Source-qualified: a remote and a local Bot may share a profile name.
   const changes = [
-    ...before.filter(member => !seatedIn(selected, member)).map(bot => ({ bot, enabled: false })),
-    ...selected.filter(bot => !bot.unproven && !seatedIn(before.filter(member => !member.unproven), bot)).map(bot => ({ bot, enabled: true }))
+    ...previous.filter(member => !seatedIn(selected, member)).map(bot => ({ bot, enabled: false })),
+    ...selected.filter(bot => !seatedIn(settled(bot), bot)).map(bot => ({ bot, enabled: true }))
   ]
-
-  return queueMembershipEdit([...$lastRoster.get(), ...selected], () => saveGroupChatMembers(group, changes))
-}
-
-async function saveGroupChatMembers(group: string, changes: MembershipWrite[]) {
-  const meta = $botMeta.get()
-  const previous = groupChatMemberBots(group, $lastRoster.get(), meta)
 
   // Remote rows included: member resolution seats any bot whose groups[] names
   // the room, so a remote member whose list still names it would take its seat
   // back. An agent that was never proven to be the member may belong to
   // somebody else's group chat of that name, so its own list is left alone.
   const writes = changes.filter(({ bot, enabled }) =>
-    seatedIn($lastRoster.get(), bot) && (enabled || !bot.unproven) && botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled)
+    seatedIn($lastRoster.get(), bot) && !bot.unproven && botGroups(botRosterMeta(bot, meta)).includes(group) !== enabled)
 
   const connectionId = host.state.connectionId.get()
   const stranded = writes.find(write => !write.enabled && memberMachineOffline(write.bot, connectionId))

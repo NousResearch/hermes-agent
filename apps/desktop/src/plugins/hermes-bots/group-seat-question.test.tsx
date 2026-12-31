@@ -8,7 +8,7 @@ import type { BotMeta, GroupChat, GroupMember, RosterRow } from './types'
 
 interface Machine { agents?: Record<string, object>; broken?: number; installId?: string; meta: Record<string, unknown>; revision: number; writes?: number }
 
-const { host, machines, onTurn, turns } = vi.hoisted(() => ({ host: {} as Record<string, unknown>, machines: new Map<string, Machine>(), onTurn: { current: undefined as (() => void) | undefined }, turns: [] as string[] }))
+const { host, machines, onTurn, prompts, turns } = vi.hoisted(() => ({ prompts: new Map<string, string>(), host: {} as Record<string, unknown>, machines: new Map<string, Machine>(), onTurn: { current: undefined as (() => void) | undefined }, turns: [] as string[] }))
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => ({
   ...await importOriginal<object>(),
@@ -19,7 +19,8 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => ({
 // Every agent passes, so a run ends at once.
 vi.mock('./group-turns', async importOriginal => ({
   ...await importOriginal<object>(),
-  runGroupChatMemberTurn: async (_group: string, member: GroupMember) => {
+  runGroupChatMemberTurn: async (_group: string, member: GroupMember, prompt: string) => {
+    prompts.set(member.connectionId!, prompt)
     turns.push(`${member.connectionId}/${member.targetProfile || member.name}`)
     onTurn.current?.()
 
@@ -86,6 +87,7 @@ beforeEach(() => {
   cleanup()
   turns.length = 0
   onTurn.current = undefined
+  prompts.clear()
   Element.prototype.scrollIntoView = vi.fn()
   const state = (value: unknown) => ({ get: () => value, listen: () => () => undefined, subscribe: (fn: (v: unknown) => void) => { fn(value); return () => undefined } })
 
@@ -330,6 +332,33 @@ describe('a member the person did not touch', () => {
   })
 })
 
+describe('two saves in a row', () => {
+  const members = () => groupChatMemberBots('Budget', $lastRoster.get(), $botMeta.get())
+  const save = (rows: RosterRow[]) => setGroupChatMembers('Budget', rows)
+
+  it.each<[string, RosterRow, string[]]>([
+    ['certain', MINE, []],
+    ['not certain and left alone the second time', THEIRS, ['support']]
+  ])('end with the later choice for a member that is %s', async (_case, live, unsure) => {
+    setUp([HOME, MINE, LEGAL], [HOME, live, LEGAL], {}, Object.fromEntries(['home::finance', 'work::support', 'office::legal'].map(key => [key, named])))
+    const all = members()
+    await Promise.all([save(all.filter(bot => bot.name !== 'support')), save(all)])
+    expect([seats().sort(), uncertain()]).toEqual([['finance@home i-home', 'legal@office i-office', 'support@work i-mine'], unsure])
+    await Promise.all([save(all), save(all.filter(bot => bot.name !== 'support'))])
+    expect(seats().sort()).toEqual(['finance@home i-home', 'legal@office i-office'])
+  })
+
+  it('do not confirm a machine that took the place of the one shown', async () => {
+    setUp([HOME, MINE], [HOME, MINE, LEGAL], { sessions: { 'thread:t0::work::support': 'sid' } })
+    const all = members()
+    const before = stateFor('work', 'support')
+    const saves = [save([...all, LEGAL]), save(all)]
+    $lastRoster.set([HOME, THEIRS, LEGAL])
+    await Promise.all(saves)
+    expect([stateFor('work', 'support'), uncertain()]).toEqual([before, ['support']])
+  })
+})
+
 describe('proof belongs to this very agent', () => {
   const billing = { connectionId: 'work', connectionLabel: 'Work', name: 'billing' } as GroupMember
   const support = { ...billing, name: 'support' }
@@ -380,6 +409,34 @@ describe('a reply in a thread', () => {
     await press('Send without Support')
     await settle()
     expect([sent().length, got()]).toEqual([2, ['home/finance']])
+  })
+
+  const PINNED = row('default', 'work', 'i-mine', { targetProfile: 'budget' })
+  const answered = { log: [{ at: 2, from: { gateway: 'i-mine', kind: 'member' as const, name: 'support', source: 'work' }, id: 'm1', text: 'ok', thread: 't0' }] }
+
+  it.each<[string, RosterRow, RosterRow, boolean, Partial<GroupChat>?]>([
+    ['another machine starts clean', MINE, THEIRS, true],
+    ['another agent of the same machine starts clean', PINNED, row('default', 'work', 'i-mine', { targetProfile: 'sales' }), true],
+    ['another machine than the last reply came from starts clean', noId(MINE), THEIRS, true, answered],
+    ['the same machine goes on', MINE, MINE, false],
+    ['the same machine that does not give its id goes on', MINE, noId(MINE), false],
+    ['a machine without a saved id, with a session there, goes on', noId(MINE), MINE, false]
+  ])('after it was ticked in Manage members, %s', async (_case, member, live, clean, room) => {
+    const key = `work::${member.name}`
+    setUp([HOME, member], [HOME, live], {
+      holds: { [key]: { at: 1 } }, log: [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'm0', text: 'old numbers', thread: 't0' }, ...(room?.log ?? [])],
+      sessionOwners: {}, sessions: { [`thread:t0::${key}`]: 'sid' }, watermarks: { 't0::home::finance': 1, [`t0::${key}`]: 1 }
+    })
+    await setGroupChatMembers('Budget', [HOME, live])
+    const { holds, sessions, watermarks } = $groupChats.get().Budget
+    expect([holds, sessions, watermarks]).toEqual(clean ? [{}, {}, { 't0::home::finance': 1 }]
+      : [{ [key]: { at: 1 } }, { [`thread:t0::${key}`]: 'sid' }, { 't0::home::finance': 1, [`t0::${key}`]: 1 }])
+
+    // What the agent there is told: a new one gets the thread from its start.
+    updateGroupChat('Budget', now => ({ ...now, holds: {} }))
+    machines.get('work')!.installId = live.installId ?? member.installId
+    await replyInThread('more')
+    expect([/old numbers/.test(prompts.get('work') ?? ''), /more/.test(prompts.get('work') ?? '')]).toEqual([clean, true])
   })
 
   it.each([['nobody was asked there', asked('nobody'), THEIRS], ['that agent was told to stop', { ...asked('support'), holds: { 'work::support': { at: 1 } } }, THEIRS], ['that agent is certain', asked('support'), MINE]])(

@@ -373,7 +373,7 @@ def _tool_search_scoped_names(agent) -> frozenset:
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
-        ) or [])
+        ) or [], getattr(agent, "valid_tool_names", None))
     except Exception:
         return frozenset()
 
@@ -402,7 +402,8 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
-        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
+        underlying, underlying_args, err = _ts.resolve_underlying_call(
+            function_args, getattr(agent, "valid_tool_names", None))
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
         if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None

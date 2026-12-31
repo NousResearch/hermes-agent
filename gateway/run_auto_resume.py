@@ -163,7 +163,9 @@ def _profile_pass(runner: Any, home: Path, resumed: list[str]) -> bool:
     from gateway.run import _profile_runtime_scope
     from persistence_assembly import profile_scope, store_exists
     from agent.subagents.auto_resume import nothing_to_do, tick
-    if not store_exists(profile_scope(home=home)):
+    from gateway.run_idle_gates import profile_may_resume_subagents
+    # Existence first, so that this pass creates no store: the gate reads through a writable handle.
+    if not store_exists(profile_scope(home=home)) or not profile_may_resume_subagents(home):
         return False
     with _profile_runtime_scope(home, None):
         if nothing_to_do():

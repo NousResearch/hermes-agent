@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router'
 
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { installTitlebarBandProperty } from '@/app/shell/use-touch-titlebar'
-import { group } from '@/components/pane-shell/tree/model'
+import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { $layoutTree, $newSessionTabAction } from '@/components/pane-shell/tree/store'
@@ -22,7 +22,8 @@ import { ThemeProvider } from '@/themes/context'
 
 // The real tab strip, conversation header and stylesheet around made-up tabs. The address picks the row:
 // `chats` (how many), `front` (a pane id), `extra` (tool tabs after the chats), `side` (pixels taken by
-// sidebars), `mode`, and `marks` (every chat shows a status mark).
+// sidebars), `mode`, `marks` (every chat shows a status mark), and `beside` (another zone with a chat and a
+// file tab, at the `start` or the `end` of the row's zone).
 const query = new URLSearchParams(window.location.search)
 
 const CHATS = [
@@ -57,8 +58,14 @@ const chats = CHATS.slice(0, Number(query.get('chats') ?? 3)).map((title, index)
 
 const extras = (query.get('extra') ?? '').split(',').filter(Boolean).map(name => ({ ...EXTRAS[name]!, tabLead: undefined }))
 const tabs = [...chats, ...extras]
+const others = query.has('beside')
+  ? [
+      { id: 'session-tile:beside', tabLead: undefined, title: 'Tea' },
+      { id: 'preview-tile:beside', tabLead: undefined, title: 'notes.md' }
+    ]
+  : []
 
-for (const { id, tabLead, title } of tabs) {
+for (const { id, tabLead, title } of [...tabs, ...others]) {
   registry.register({
     area: 'panes',
     data: { placement: 'main', tabLead },
@@ -75,7 +82,11 @@ setInterfaceMode(query.get('mode') === 'simple' ? 'simple' : 'advanced')
 setTabStripDefault('always')
 $shellChoice.set(true)
 $newSessionTabAction.set(() => undefined)
-$layoutTree.set(group(tabs.map(tab => tab.id), { active: query.get('front') ?? 'workspace', id: 'main-zone' }))
+const row = group(tabs.map(tab => tab.id), { active: query.get('front') ?? 'workspace', id: 'main-zone' })
+const beside = group(['session-tile:beside', 'preview-tile:beside'], { active: 'session-tile:beside', id: 'side-zone' })
+const place = query.get('beside')
+
+$layoutTree.set(place ? split('row', place === 'start' ? [beside, row] : [row, beside]) : row)
 
 createRoot(document.getElementById('root')!).render(
   <I18nProvider>

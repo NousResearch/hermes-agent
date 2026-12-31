@@ -8,12 +8,13 @@ import {
   isOutsideChatRow,
   type LayoutNode
 } from '@/components/pane-shell/tree/model'
-import { resolveDisplayedGroupPanes } from '@/components/pane-shell/tree/renderer/strip-visibility'
+import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
+  isCollapsePane,
   isSessionStripPane
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
@@ -21,6 +22,7 @@ import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/compone
 import { $registryVersion, contributionById, registry } from '@/contrib/registry'
 import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 import { $portalShell } from '@/store/shell-variant'
+import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import { isSidePanelZone } from './developer-tool-panel'
 
@@ -93,6 +95,8 @@ export function isPortalZoneStripless(node: GroupNode, opts: PortalZoneClassific
  */
 export interface PortalConversationZones {
   count: number
+  /** Draws the compact navigation button. The one role a tool tab in front of the main chat's row keeps:
+   *  that row stands at its edge either way. */
   leadingId: null | string
   trailingId: null | string
 }
@@ -103,46 +107,67 @@ const NO_CONVERSATION_ZONES: PortalConversationZones = Object.freeze({
   trailingId: null
 })
 
-/** Visible conversation zones in the tree, classified exactly like `classifyConversation`:
- *  minimized zones, side panels, pages and header-veto panes are not conversations. */
-export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
-  if (!tree) {
-    return []
-  }
-
+/** Every zone on screen that is no side panel, as TreeGroup resolves it: the pane in front and the tabs. */
+function visibleMainZones(tree: LayoutNode) {
   const panes = registry.getArea('panes')
   const paneFor = (id: string) => contributionById(panes, id)
   const hiddenPanes = $hiddenTreePanes.get()
   const narrow = $narrowViewport.get()
   const routeCollapsed = $routeCollapsedPanes.get()
-  const workspaceIsPage = $workspaceIsPage.get()
   const memoryKey = workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get())
 
-  return collectGroups(tree).filter(node => {
-    if (node.minimized || isPortalSidePanelZone(node, tree)) {
-      return false
-    }
-
-    // Same resolver TreeGroup renders from, so the count cannot disagree with a zone's chrome.
-    const { activeId } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, routeCollapsed })
-
-    if (!activeId || activeId === 'sessions' || paneChrome(paneFor(activeId)).headerVeto) {
-      return false
-    }
-
-    return !(activeId === 'workspace' && workspaceIsPage) && isConversationPane(activeId)
-  })
+  return collectGroups(tree)
+    .filter(node => !node.minimized && !isPortalSidePanelZone(node, tree))
+    .map(node => ({
+      node,
+      paneFor,
+      // Same resolver TreeGroup renders from, so the count cannot disagree with a zone's chrome.
+      ...resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, routeCollapsed })
+    }))
+    .filter(
+      ({ activeId }) => activeId && activeId !== 'sessions' && !paneChrome(paneFor(activeId)).headerVeto
+    )
 }
 
-function conversationZoneSummary(tree: LayoutNode, groups: GroupNode[]): PortalConversationZones {
+type MainZone = ReturnType<typeof visibleMainZones>[number]
+
+const isConversationZone = ({ activeId }: MainZone) =>
+  !(activeId === 'workspace' && $workspaceIsPage.get()) && isConversationPane(activeId)
+
+/** The main chat's row with a tool or plugin tab in front: it keeps the chat bar (`usePortalZoneHeader`). */
+const isToolInChatRow = ({ activeId, node, paneFor, shown }: MainZone) =>
+  !isConversationPane(activeId) &&
+  shown.includes('workspace') &&
+  tabStripVisibleForZone({ active: activeId, isCollapsePane, mode: node.tabStrip, paneFor, shown })
+
+/** Visible conversation zones in the tree, classified exactly like `classifyConversation`:
+ *  minimized zones, side panels, pages and header-veto panes are not conversations. */
+export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
+  return tree
+    ? visibleMainZones(tree)
+        .filter(isConversationZone)
+        .map(zone => zone.node)
+    : []
+}
+
+function conversationZoneSummary(tree: LayoutNode): PortalConversationZones {
+  const zones = visibleMainZones(tree)
+  const chats = zones.filter(isConversationZone).map(zone => zone.node)
+  const rows = zones.filter(zone => isConversationZone(zone) || isToolInChatRow(zone)).map(zone => zone.node)
+
+  return {
+    count: chats.length,
+    leadingId: edgeGroupIds(tree, group => rows.includes(group))?.leadingId ?? null,
+    trailingId: edgeGroupIds(tree, group => chats.includes(group))?.trailingId ?? null
+  }
+}
+
+/** The roles as they are with a chat in front of `node`, the main chat's row with a tool tab in front. */
+export function conversationZonesWithChatIn(tree: LayoutNode, node: GroupNode): PortalConversationZones {
+  const groups = [...visibleConversationGroups(tree), node]
   const edges = edgeGroupIds(tree, group => groups.includes(group))
 
   return { count: groups.length, leadingId: edges?.leadingId ?? null, trailingId: edges?.trailingId ?? null }
-}
-
-/** The conversation zones as they are with a chat in front of `node`, whatever is in front now. */
-export function conversationZonesWithChatIn(tree: LayoutNode, node: GroupNode): PortalConversationZones {
-  return conversationZoneSummary(tree, [...visibleConversationGroups(tree).filter(group => group.id !== node.id), node])
 }
 
 /**
@@ -169,7 +194,8 @@ export const $portalConversationZones = computed(
     $workspaceMode,
     $workspaceOwnerKey,
     $portalShell,
-    $registryVersion
+    $registryVersion,
+    $tabStripDefault
   ],
   (tree, _hidden, _narrow, _routeCollapsed, _workspaceIsPage, _mode, _owner, portal) => {
     if (!portal || !tree) {
@@ -180,7 +206,7 @@ export const $portalConversationZones = computed(
       return cachedConversationZones
     }
 
-    const next = conversationZoneSummary(tree, visibleConversationGroups(tree))
+    const next = conversationZoneSummary(tree)
 
     if (
       next.count !== cachedConversationZones.count ||

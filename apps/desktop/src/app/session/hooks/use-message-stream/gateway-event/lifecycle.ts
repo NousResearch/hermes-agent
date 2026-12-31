@@ -19,6 +19,7 @@ import {
   notifyPairingChanged,
   notifyPetChanged,
   notifyPlatformsChanged,
+  notifyPluginsChanged,
   notifyProjectsChanged,
   notifySessionsChanged,
   notifySetupReady,
@@ -186,6 +187,8 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 }
 
 const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  // The app has one copy of a plugin's page for all agents, so any of them may say it changed.
+  'plugins.changed': () => notifyPluginsChanged(),
   'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
   'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
 }

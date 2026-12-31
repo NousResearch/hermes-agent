@@ -156,6 +156,7 @@ import sys
 from gateway.authz_mixin import _coerce_allow_set
 from agent.i18n import get_language, t
 from gateway.config import Platform, PlatformConfig
+from speech.audio_container import may_be_ogg_opus
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice, approval_expired_text, approval_kind_scope, ea_t,
     cache_image_from_bytes_async, cache_audio_from_bytes_async, cache_video_from_bytes_async, resolve_proxy_url, safe_proxy_url_for_log, describe_proxy_error, SUPPORTED_VIDEO_TYPES,
@@ -201,14 +202,14 @@ from plugins.platforms.telegram.telegram_polling_probe import TelegramPendingPro
 from plugins.platforms.telegram.telegram_intake import effective_update_message
 from plugins.platforms.telegram.telegram_live_gates import authorization_ready, env_allowlist_decision, refresh_telegram_gates
 from plugins.platforms.telegram.telegram_media_group import (
-    add_item_note, flush_media_group_event, inline_item_text, queue_media_group_event)
+    add_item_note, append_note, flush_media_group_event, inline_item_text, queue_media_group_event)
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
     wait_text_flush)
-from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin, flood_wait_seconds
+from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
-from plugins.platforms.telegram import telegram_flood_window as _flood_window
+from plugins.platforms.telegram import telegram_flood_window as _flood_window, telegram_rich_media as _rich_media
 from plugins.platforms.telegram.telegram_media_fetch import (
     cache_replied_media, fetch_telegram_file, local_root, merged_typed_text, record_typed_text)
 from plugins.platforms.telegram.telegram_ids import normalize_telegram_chat_id, parse_send_target, parse_telegram_message_id
@@ -225,7 +226,7 @@ from plugins.platforms.telegram.telegram_network import (
 from plugins.platforms.telegram.telegram_outbound import is_visually_empty, resolve_notifications_mode
 from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendPathRecoveryMixin, mark_send_path_recovered
 from plugins.platforms.telegram.telegram_flood_cooldown import TelegramFloodCooldownMixin, land_persisted_state
-from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
+from plugins.platforms.telegram.telegram_send_errors import LOST, classify_send_exception, continuation_failure, explain_username_chat_not_found, is_entity_parse_error, maybe_delivered_result as _maybe_delivered_result, send_error_kind, FLOOD, UNSENT, rich_failure_result
 from plugins.platforms.telegram.telegram_split import (
     REPLY_FILE_MAX_BYTES, reply_message_count, send_reply_document, split_reply_anchor)
 from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typing_may_fire
@@ -311,7 +312,7 @@ def check_telegram_requirements() -> bool:
 
 
 from plugins.platforms.telegram.telegram_markdown import (
-    degrade_unrenderable_links, escape_rich_currency_dollars, normalize_rich_latex, to_markdown_v2)
+    degrade_unrenderable_links, escape_rich_currency_dollars, fit_table_frame, normalize_rich_latex, to_markdown_v2)
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
@@ -2409,38 +2410,38 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Save a newly created thread_id back into config.yaml so it survives restarts."""
         try:
             from hermes_constants import get_hermes_home
-            from hermes_cli.config import atomic_config_write, config_exists, read_user_config_raw
+            from hermes_cli.config import atomic_config_write, config_exists, user_config_edit
             config_path = get_hermes_home() / "config.yaml"
             if not config_exists(config_path):
                 logger.warning("[%s] Config file not found at %s, cannot persist thread_id", self.name, config_path)
                 return
-            config = read_user_config_raw(config_path)
-            # platforms.telegram.extra.dm_topics — create the path for topics not predeclared in config.yaml.
-            dm_topics = config.setdefault("platforms", {}).setdefault("telegram", {}).setdefault("extra", {}).setdefault("dm_topics", [])
-            changed = False
-            matching_chat_entry = None
-            for chat_entry in dm_topics:
-                try:
-                    if int(chat_entry.get("chat_id", 0)) != int(chat_id):
+            with user_config_edit(config_path) as config:
+                # platforms.telegram.extra.dm_topics — create the path for topics not predeclared in config.yaml.
+                dm_topics = config.setdefault("platforms", {}).setdefault("telegram", {}).setdefault("extra", {}).setdefault("dm_topics", [])
+                changed = False
+                matching_chat_entry = None
+                for chat_entry in dm_topics:
+                    try:
+                        if int(chat_entry.get("chat_id", 0)) != int(chat_id):
+                            continue
+                    except (TypeError, ValueError):
                         continue
-                except (TypeError, ValueError):
-                    continue
-                matching_chat_entry = chat_entry
-                topics = chat_entry.setdefault("topics", [])
-                t = next((t for t in topics if t.get("name") == topic_name), None)
-                if t is None:
-                    topics.append({"name": topic_name, "thread_id": thread_id})
+                    matching_chat_entry = chat_entry
+                    topics = chat_entry.setdefault("topics", [])
+                    t = next((t for t in topics if t.get("name") == topic_name), None)
+                    if t is None:
+                        topics.append({"name": topic_name, "thread_id": thread_id})
+                        changed = True
+                    elif (replace_existing or not t.get("thread_id")) and t.get("thread_id") != thread_id:
+                        t["thread_id"] = thread_id
+                        changed = True
+                    break
+                if matching_chat_entry is None:
+                    dm_topics.append({"chat_id": chat_id, "topics": [{"name": topic_name, "thread_id": thread_id}]})
                     changed = True
-                elif (replace_existing or not t.get("thread_id")) and t.get("thread_id") != thread_id:
-                    t["thread_id"] = thread_id
-                    changed = True
-                break
-            if matching_chat_entry is None:
-                dm_topics.append({"chat_id": chat_id, "topics": [{"name": topic_name, "thread_id": thread_id}]})
-                changed = True
-            if changed:
-                atomic_config_write(config_path, config)
-                logger.info("[%s] Persisted thread_id=%s for topic '%s' in config.yaml", self.name, thread_id, topic_name)
+                if changed:
+                    atomic_config_write(config_path, config)
+                    logger.info("[%s] Persisted thread_id=%s for topic '%s' in config.yaml", self.name, thread_id, topic_name)
         except Exception as e:
             logger.warning("[%s] Failed to persist thread_id to config: %s", self.name, e, exc_info=True)
 
@@ -3604,7 +3605,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._last_overflow_preview.pop(_preview_key, None)
         # Previews edit in the final's parse mode (#49536): a plain -> MarkdownV2 flip on the same message makes
         # clients draw the old layout over the new text. A rejected preview retries as raw text (nothing lost).
-        formatted = self.format_message(content)
+        formatted = fit_table_frame(content, self.format_message(content), self.MAX_MESSAGE_LENGTH)
         plain = (_strip_mdv2(content) if content else content) if finalize else content
         warn = "[%s] MarkdownV2 edit failed, falling back to plain text: %s"
         try:
@@ -3682,7 +3683,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self, chat_id: str, chunk: str, reply_to_id: Optional[int], thread_kwargs: dict[str, Any],
         thread_id: Optional[str], metadata: Optional[dict[str, Any]], finalize: bool):
         """Send a continuation, recovering a lost anchor or private topic one constraint at a time.
-        Returns the sent message, a flood-cap result, or None."""
+        Returns the sent message, the ``continuation_failure`` result that ends the attempts, or None."""
         base = {**self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
         for use_markdown in (True, False) if finalize else (False,):
             try:
@@ -3708,12 +3709,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             {"chat_id": normalize_telegram_chat_id(chat_id), "text": _strip_mdv2(chunk) if finalize else chunk,
                              **retry_thread_kwargs, **base}, metadata, "overflow", deadline=_TEXT_SEND_DEADLINE, same_thread_retried=bool(gone))
                     except Exception as _retry_err:
-                        if getattr(_retry_err, "retry_after", None) is not None or "retry after" in str(_retry_err).lower():
-                            return _flood_cap_result(flood_wait_seconds(_retry_err) or 30.0)
+                        if failure := continuation_failure(_retry_err):
+                            return failure
                         logger.warning("[%s] Overflow continuation retry failed: %s", self.name, _redact_telegram_error_text(_retry_err))
                         return None
-                if getattr(send_err, "retry_after", None) is not None or "retry after" in str(send_err).lower():
-                    return _flood_cap_result(flood_wait_seconds(send_err) or 30.0)  # no plain retry into the penalty (#76494)
+                if failure := continuation_failure(send_err):
+                    return failure
                 if use_markdown:
                     continue  # try plain text on next loop iteration
                 logger.warning("[%s] Overflow continuation send failed: %s", self.name, _redact_telegram_error_text(send_err))
@@ -4509,7 +4510,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             await answer_callback(query, _toast("platform.telegram.prompt.type_answer"))
             await self._edit_html_quiet(
                 query,
-                f"❓ {query.message.text or ''}\n\n"
+                f"❓ {_html.escape(query.message.text or '')}\n\n"
                 f"<i>{_html.escape(t('platform.telegram.prompt.awaiting_typed', user=user_display))}</i>")
             return
         # Numeric choice → resolve immediately with the chosen text
@@ -4842,11 +4843,12 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return SendResult(success=False, error=self._missing_media_path_error("Audio", audio_path))
             # sendVoice only accepts Ogg/Opus: an explicit voice-bubble request (is_voice) transcodes via
             # ffmpeg; otherwise route by extension (.mp3/.m4a → sendAudio, others → document).
-            if kwargs.get("is_voice") and os.path.splitext(audio_path)[1].lower() not in (".ogg", ".opus"):
+            playable = await asyncio.to_thread(may_be_ogg_opus, audio_path)  # an .ogg can hold Vorbis or FLAC
+            if kwargs.get("is_voice") and not playable:
                 from gateway.platforms.base import transcode_to_ogg_opus
                 _transcoded_voice_path = await asyncio.to_thread(transcode_to_ogg_opus, audio_path)
                 if _transcoded_voice_path:
-                    audio_path = _transcoded_voice_path
+                    audio_path, playable = _transcoded_voice_path, True
                 else:
                     logger.warning(
                         "[%s] voice transcode unavailable for %s — sending original format (install ffmpeg for voice bubbles)",
@@ -4855,7 +4857,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             _duration_secs = await asyncio.to_thread(_probe_voice_duration_seconds, audio_path)
             with open(audio_path, "rb") as audio_file:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
                 ext = os.path.splitext(audio_path)[1].lower()
-                if ext in {".ogg", ".opus"}:  # round playable voice bubble
+                if playable:  # round playable voice bubble
                     msg = await self._send_voice_bubble(audio_file, chat_id, reply_to, metadata, caption, _duration_secs)
                 elif ext in {".mp3", ".m4a"}:  # Bot API sendAudio only accepts MP3 / M4A
                     player = await asyncio.to_thread(audio_player_fields, audio_path)
@@ -5005,10 +5007,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send a URL image as a Telegram photo: URL send (<5MB) → download+upload (≤10MB) → base text."""
-        if not self._bot:
+        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+        safe = self._bot and await asyncio.to_thread(is_safe_url, image_url)
+        if not self._bot:  # also when a disconnect landed during the check
             return SendResult(success=False, error="Not connected")
-        from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not safe:
             logger.warning("[%s] Blocked unsafe image URL (SSRF protection)", self.name)
             return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
         photo_caption = self._caption_1024(caption)
@@ -5025,7 +5028,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 "[%s] URL-based send_photo failed, trying file upload: %s", self.name, _redact_telegram_error_text(e), exc_info=True)
             try:
                 from gateway.platforms.base import read_httpx_body_with_limit, ssrf_redirect_guard
-                from utils.url_safety import create_ssrf_safe_async_client
                 async with create_ssrf_safe_async_client(timeout=30.0, event_hooks={"response": [ssrf_redirect_guard]}) as client, \
                         client.stream("GET", image_url) as resp:
                     resp.raise_for_status()
@@ -5189,7 +5191,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Convert standard markdown to Telegram MarkdownV2 (``telegram_markdown.to_markdown_v2``).
         A split's trailing ``(N/M)`` marker leaves the closing fence's line first: a fence sharing its
         line does not close, and the whole code block would be escaped into literal backticks."""
-        return to_markdown_v2(_CHUNK_END_ON_FENCE_RE.sub("```\n", content))
+        return to_markdown_v2(_CHUNK_END_ON_FENCE_RE.sub(r"\1\n", content))
 
 
     # ── Group mention gating ──────────────────────────────────────────────
@@ -5708,16 +5710,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return msg.voice, "voice.ogg", "audio/ogg", "audio"
         if msg.audio:
             return msg.audio, getattr(msg.audio, "file_name", "") or "", "", "audio"
-        if msg.document:
-            doc = msg.document
+        if doc := msg.document:
             return doc, doc.file_name or "", (doc.mime_type or "").lower(), None
-        return None, "", "", None
+        return _rich_media.rich_observed_source(self, msg)  # a replied-to/observed rich photo (#155902), else Nones
 
     @staticmethod
     def _append_observed_note(existing: Optional[str], note: str) -> str:
-        if not note:
-            return existing or ""
-        return f"{existing}\n\n{note}" if existing else note
+        return append_note(existing, note)
 
     async def _surface_media_cache_failure(
         self, msg: Message, event: MessageEvent, kind: str, exc: Exception, display_name: Optional[str] = None) -> None:
@@ -5884,13 +5883,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     async def _handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming text (or text-less ``rich_message`` blocks); buffers client-split chunks into one event."""
         msg = self._effective_update_message(update)
-        if not msg or not (msg.text or rich_message_text(msg)):
+        if not msg or not (msg.text or rich_message_text(msg) or _rich_media.rich_media_items(msg)):
             return
         # Auth check first: blocked users must not reach batching, the observed transcript, or the agent.
         if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
             return
-        if await self.consume_vault_code_reply(msg):  # a one-time code: deleted, handed over, never a turn
+        # A one-time code: deleted, handed over, never a turn. A photo/file inside rich blocks: the media path (#155902).
+        if await self.consume_vault_code_reply(msg) or await _rich_media.handle_rich_media_message(self, msg, update):
             return
         if not self._gate_or_observe(msg, update, MessageType.TEXT):
             return
@@ -5989,9 +5989,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 log_fn(event)
             await self.handle_message(event)
             event = None
+            self._schedule_held_inbound_redispatch()  # hand-off works again: replay what an earlier failure left held
         except asyncio.CancelledError:
-            if event is not None:
+            if event is not None and getattr(event, "_gateway_accepted", None) is not True:
                 self._hold_inbound_event(event, where=f"{where}-flush-cancelled")
+            raise
+        except Exception:
+            if event is not None and getattr(event, "_gateway_accepted", None) is not True:
+                self._hold_inbound_event(event, where=f"{where}-flush-failed")
             raise
         finally:
             if committed.get((where, key)) is current_task:
@@ -6394,8 +6399,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         reply_to_id = str(message.reply_to_message.message_id)
         quote = getattr(message, "quote", None)
         quote_text = expand_quote_link_entities(quote, message.reply_to_message) if quote is not None else None
-        if quote_text:
-            return reply_to_id, quote_text
+        if quote_text is not None:  # "" is a rich selection without text: never the whole message
+            return reply_to_id, quote_text or None
         reply_to_text = expand_link_entities(message.reply_to_message) or None
         if not reply_to_text:
             reply_to_text = rich_message_text(message.reply_to_message) or None

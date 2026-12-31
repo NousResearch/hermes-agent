@@ -45,6 +45,8 @@ export const jaApproval: Partial<ApprovalCopy> = {
     askTitle: (agent, machine) => `${machine} の ${agent} にこのコンピューターの使用を許可しますか？`,
     askBody:
       'このエージェントは、通常のコマンド承認を経て、ここでコマンドの実行、ファイルの編集、アプリの操作ができます。「許可しない」を選ぶとこのエージェントではオフになります。エージェントのページから再びオンにできます。',
+    askBodyUnsaved:
+      'このエージェントは、通常のコマンド承認を経て、ここでコマンドの実行、ファイルの編集、アプリの操作ができます。回答は保存されません。「許可」はこのチャットの間、「許可しない」は今回のリクエストにのみ適用されます。',
     allow: '許可',
     deny: '許可しない',
     askFailed: '回答を保存できませんでした'
@@ -52,6 +54,11 @@ export const jaApproval: Partial<ApprovalCopy> = {
   fileEdit: {
     title: 'このファイル変更を許可しますか？',
     partial: 'この変更は長すぎるため全体を表示できません。中間部分は省略されています。'
+  },
+  spend: {
+    title: 'この有料動画を開始しますか？',
+    timedOutSystemLine:
+      '承認がタイムアウトしました — 動画は開始されず、料金も発生していません。まだ必要なら Hermes にもう一度依頼してください。'
   },
   schedule: {
     title: 'このジョブをスケジュールしますか？',

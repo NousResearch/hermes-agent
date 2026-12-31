@@ -38,6 +38,7 @@ def _drive_route(engine, route):
     agent = SimpleNamespace(
         context_compressor=engine, compression_enabled=True, compression_checkpoint_required=False,
         session_id="s1", tools=[], _compression_feasibility_checked=True,
+        _compression_feasibility_route=None, _last_compression_timed_out=None,
     )
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "read them"}]
     for i in range(20):

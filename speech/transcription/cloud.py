@@ -22,6 +22,7 @@ from hermes_cli.version_info import hermes_user_agent
 from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
+from speech.transcription.languages import agreed_language
 from speech.transcription.settings import (
     DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL,
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
@@ -214,7 +215,10 @@ def _transcribe_openai(
         transcript_text = _extract_transcript_text(transcription)
         logger.info("Transcribed %s via %s (%s, %d chars)",
                     Path(file_path).name, provider_label, model_name, len(transcript_text))
-        return _ok_result(transcript_text, provider_label)
+        # gpt-transcribe lists the languages it heard as {code}; a compatible server may list bare codes.
+        heard = getattr(transcription, "languages", None)
+        language_heard = agreed_language(getattr(item, "code", item) for item in heard) if isinstance(heard, list) else None
+        return _ok_result(transcript_text, provider_label, language=language_heard)
     return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
 
 
@@ -257,11 +261,12 @@ def _post_audio_multipart(url: str, headers: dict[str, str], file_path: str, dat
 
 def _rest_provider(
     file_path: str, provider: str, label: str, post: Callable[[], Any], extract_detail,
-    extract_text, log: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
+    extract_text, log: Callable[[str, dict[str, Any]], None],
+    heard: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     """Shared multipart REST flow: ``post()`` -> ``log(text, body)`` -> ok envelope. Non-200 ->
     ``"<label> STT error (HTTP n): detail"`` (JSON detail via *extract_detail*, else the first 300
     body chars); empty text -> the ``no_speech`` envelope (silence is non-fatal); exceptions ->
-    ``_cloud_failure``."""
+    ``_cloud_failure``. ``heard(body)`` picks the language keywords of :func:`_ok_result`."""
     try:
         response = post()
         if response.status_code != 200:
@@ -275,7 +280,7 @@ def _rest_provider(
         if not transcript_text:
             return _error_result(f"{label} returned empty transcript", no_speech=True)
         log(transcript_text, body)
-        return _ok_result(transcript_text, provider)
+        return _ok_result(transcript_text, provider, **heard(body))
     except Exception as e:
         return _cloud_failure(e, file_path, f"{label} transcription")
 
@@ -351,7 +356,8 @@ def _transcribe_xai(
                     result.get("language", language), result.get("duration", 0), len(transcript_text))
 
     return _rest_provider(file_path, "xai", stt_provider_label("xai"), _post, lambda body: body.get("error", {}).get("message", ""),
-                          lambda body: body.get("text", "").strip(), _log)
+                          lambda body: body.get("text", "").strip(), _log,
+                          lambda body: {"language": body.get("language")})
 
 
 def _transcribe_elevenlabs(
@@ -385,8 +391,13 @@ def _transcribe_elevenlabs(
         logger.info("Transcribed %s via ElevenLabs Scribe (%s, %d chars)",
                     Path(file_path).name, model_name, len(transcript_text))
 
+    def _heard(body: dict[str, Any]) -> dict[str, Any]:
+        # The probability is about detection; with language_code sent there was none.
+        probability = None if language_code else body.get("language_probability")
+        return {"language": body.get("language_code"), "language_probability": probability}
+
     return _rest_provider(file_path, "elevenlabs", stt_provider_label("elevenlabs"), _post, elevenlabs_error_detail,
-                          _extract_transcript_text, _log)
+                          _extract_transcript_text, _log, _heard)
 
 
 def _transcribe_deepinfra(
@@ -420,6 +431,14 @@ def _gemini_transcript_text(body: dict[str, Any]) -> str:
     """Join the ``model_output`` text parts of an Interactions API response."""
     return "".join(part.get("text") or "" for step in body.get("steps") or [] if step.get("type") == "model_output"
                    for part in step.get("content") or [] if part.get("type") == "text").strip()
+
+
+def _gemini_language(body: dict[str, Any]) -> Optional[str]:
+    """The language of the ``word_info`` annotations (one per segment in verbatim mode) when they all agree."""
+    return agreed_language(
+        note.get("language_code") for step in body.get("steps") or [] if step.get("type") == "model_output"
+        for part in step.get("content") or [] for note in part.get("annotations") or []
+        if note.get("type") == "word_info")
 
 
 def _transcribe_gemini(
@@ -458,7 +477,7 @@ def _transcribe_gemini(
         logger.info("Transcribed %s via Gemini (%s, %d chars)", Path(file_path).name, model_name, len(transcript_text))
 
     return _rest_provider(file_path, "gemini", "Gemini STT", _post, lambda body: (body.get("error") or {}).get("message", ""),
-                          _gemini_transcript_text, _log)
+                          _gemini_transcript_text, _log, lambda body: {"language": _gemini_language(body)})
 
 
 # ---- OpenAI audio credential resolution -----------------------------------

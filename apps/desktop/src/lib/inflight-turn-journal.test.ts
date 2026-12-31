@@ -654,6 +654,26 @@ describe('recoverInFlightTurnJournal', () => {
     expect(readInFlightTurnJournal('stored-1')).not.toBeNull()
   })
 
+  it('keeps prose written after a tool behind it when the backend text is newer (#175671)', () => {
+    const tool = assistantWithTool('a', 'x').parts[0]
+    const parts: ChatMessage['parts'] = [{ type: 'text', text: 'Before. ' }, tool, { type: 'text', text: 'After. ' }]
+
+    journalEntry([user('u1', 'do the thing'), { ...assistant('assistant-stream-old', '', { pending: true }), parts }])
+
+    const base = [
+      user('db-u1', 'do the thing'),
+      assistant('assistant-stream-rt9', 'Before. After. Final.', { pending: true })
+    ]
+
+    const merged = recoverInFlightTurnJournal('stored-1', base, { keepPending: true }).messages.at(-1)!
+
+    expect(merged.parts.map(part => (part.type === 'text' ? part.text : part.type))).toEqual([
+      'Before. ',
+      'tool-call',
+      'After. Final.'
+    ])
+  })
+
   it('keeps journal answer text when a longer flat dump is not a strict extension (#76444)', () => {
     journalEntry([user('u1', 'do the thing'), assistantWithTool('assistant-stream-old', 'partial', { pending: true })])
 

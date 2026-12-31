@@ -30,6 +30,7 @@ import {
   useLinkTitle
 } from '@/lib/external-link'
 import { FileImage, FileText, FolderOpen, Link2 } from '@/lib/icons'
+import { libraryExcludedSessionSourceIds } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { fmtDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -124,7 +125,11 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     setFilePage(1)
 
     try {
-      const sessions = (await listAllProfileSessions(30, 1)).sessions
+      const sessions = (
+        await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', {
+          excludeSources: libraryExcludedSessionSourceIds()
+        })
+      ).sessions
 
       const publish = (records: ArtifactRecord[]) =>
         setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))
@@ -448,7 +453,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
     let active = true
 
     setSrc('')
-    void artifactImageSrc(artifact.value)
+    void artifactImageSrc(artifact.value, artifact.profile, artifact.sessionId)
       .then(nextSrc => {
         if (active) {
           setSrc(nextSrc)
@@ -463,7 +468,7 @@ function ArtifactImageCard({ artifact, failedImage, onImageError, onOpenChat }: 
     return () => {
       active = false
     }
-  }, [artifact.href, artifact.id, artifact.value, onImageError])
+  }, [artifact.href, artifact.id, artifact.profile, artifact.sessionId, artifact.value, onImageError])
 
   return (
     <article
@@ -583,18 +588,26 @@ const LocationCell = memo(function LocationCell({ artifact }: { artifact: Artifa
   const isLink = artifact.kind === 'link'
   const value = isLink ? hostPathLabel(artifact.value) : artifact.value
   const copyLabel = isLink ? t.artifacts.copyUrl : t.artifacts.copyPath
+  const valueClass =
+    'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
 
   return (
     <div className="group/location flex min-w-0 items-center gap-1.5">
       <Tip label={artifact.value}>
-        <div
-          className={cn(
-            'min-w-0 flex-1 truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)',
-            isLink ? 'font-normal' : 'font-mono'
-          )}
-        >
-          {value}
-        </div>
+        {isLink ? (
+          <ExternalLink
+            className={cn(
+              valueClass,
+              'font-normal no-underline underline-offset-4 decoration-current/20 hover:text-foreground hover:underline'
+            )}
+            href={artifact.href}
+            showExternalIcon={false}
+          >
+            {value}
+          </ExternalLink>
+        ) : (
+          <div className={cn(valueClass, 'font-mono')}>{value}</div>
+        )}
       </Tip>
       <CopyButton
         appearance="icon"

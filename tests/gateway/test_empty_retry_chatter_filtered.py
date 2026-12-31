@@ -15,7 +15,7 @@ from gateway.run import _prepare_gateway_status_message
 
 @pytest.mark.parametrize("message", [
     "⚠️ Empty response from model — retrying (1/3) in 8s",
-    "⚠️ Empty response from model — retrying (1/1) in 6s — high-cost request, reduced retry budget",
+    "⚠️ Empty response from model — retrying (1/1) in 6s — large request, reduced retry budget",
     "⏳ Retrying in 4.2s (attempt 1/3)...",
 ])
 def test_counted_retry_chatter_stays_out_of_chats_but_not_the_cli(message):
@@ -26,7 +26,7 @@ def test_counted_retry_chatter_stays_out_of_chats_but_not_the_cli(message):
 @pytest.mark.parametrize("reasoning", [None, "thought about it"])
 def test_terminal_empty_status_is_left_to_the_final_reply(reasoning):
     agent = MagicMock()
-    agent._empty_streak_cost_usd = None  # no cost estimate: the streak-cost line is skipped
+    agent._empty_streak_input_tokens = 0  # no usage reported: the streak-tokens line is skipped
     agent._extract_reasoning.return_value = reasoning
     agent._build_assistant_message.return_value = {"role": "assistant"}
     agent._fallback_chain = []
@@ -58,7 +58,7 @@ def test_failed_fallback_ends_on_the_plain_explanation(deterministic):
                  "_flush_status_buffer", "_emit_diagnostic_status"):
         setattr(agent, name, getattr(StatusOutputMixin, name).__get__(agent))
     agent._retry_status_buffer = []
-    agent._empty_streak_cost_usd = None
+    agent._empty_streak_input_tokens = 0
     agent._current_streamed_assistant_text = ""
     agent._has_content_after_think_block.return_value = False
     agent._strip_think_blocks.side_effect = lambda t: t or ""

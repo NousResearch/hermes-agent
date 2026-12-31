@@ -20,6 +20,7 @@ import { useWingInk } from '@/lib/wing-breeze/portal-ink'
 import { WingBreeze } from '@/lib/wing-breeze/wing-breeze'
 import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { $windowMachineUpdating } from '@/store/machine-updating'
 import { $notifications } from '@/store/notifications'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
 import { $onboardingDecided, onboardingWasNotDue } from '@/store/onboarding-presence'
@@ -172,7 +173,9 @@ function SlowRemoteActions() {
 
 function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle, waitingForRemote }: ConnectingOverlayViewProps) {
   const leaving = phase !== 'live'
-  const waking = wakingMessage(useStore($notifications))
+  const { t } = useI18n()
+  const updating = useStore($windowMachineUpdating)
+  const waking = wakingMessage(useStore($notifications)) ?? (updating && t.boot.errors.machineUpdating(updating.machine))
   const headlineRef = useRef<HTMLHeadingElement | null>(null)
   const ink = useWingInk(headlineRef)
   const settings = useMemo(() => ({ ...WING_SETTINGS, ink }), [ink])

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { createBackendConnectionState } from './backend-connection-state'
 import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, retireFailedDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
 import { backendScopeKey } from './connection-registry'
+import { sendProfileApiRequest } from './profile-api-redial'
 import { registryLocalDescriptorKeys } from './registry-local-backend'
 import { resolveSharedSshProfileBackend } from './ssh-shared-profile-backend'
 
@@ -169,4 +170,48 @@ describe('retiring a failed This device descriptor by identity', () => {
     await expect(retireFailedDescriptor(new Map(), keys, failed, stale)).resolves.toBe('primary')
     expect(stale.getPromise()).toBeNull()
   })
+})
+
+// #170866: several panels ask a gateway that just went away. The first failure starts its replacement; the
+// others must wait for that start, not cancel it and run the whole start once each.
+it('requests that find the same gateway gone share one replacement start', async () => {
+  const state = createBackendConnectionState<never, { gatewayEndpoint: { instance_id: string } }>()
+  let starts = 0
+
+  const ensure = () => {
+    const running = state.getPromise()
+
+    if (running) { return running }
+    const instance_id = `owner-${++starts}`
+    const attempt = state.startAttempt()
+
+    const started = new Promise<{ gatewayEndpoint: { instance_id: string } }>(resolve => {
+      setTimeout(() => resolve({ gatewayEndpoint: { instance_id } }), 20)
+    })
+
+    state.setPromise(attempt, started)
+
+    return started
+  }
+
+  await ensure()
+
+  const request = (failsAfter: number) => sendProfileApiRequest({
+    ensure,
+    fetch: async ({ gatewayEndpoint: { instance_id } }) => {
+      await new Promise(resolve => { setTimeout(resolve, failsAfter) })
+
+      if (instance_id === 'owner-1') { throw new Error('Gateway ticket bootstrap failed') }
+
+      return instance_id
+    },
+    forget: (_profile, _request, failed) => retireFailedDescriptor(new Map(), [], failed, state).then(() => undefined),
+    requestPath: '/api/profiles',
+    routeProfile: 'default',
+    timeoutMs: 1_000
+  }).then(sent => sent.response)
+
+  // The last one fails after the replacement is already up.
+  await expect(Promise.all([request(0), request(0), request(5), request(60)])).resolves.toEqual(Array(4).fill('owner-2'))
+  expect(starts).toBe(2)
 })

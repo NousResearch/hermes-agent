@@ -42,6 +42,7 @@ export interface ActiveGroupOverview {
   key: string
   /** Main-tab workspace pane id when mounted as a main tab, omitted for in-panel fallback. */
   paneId?: string
+  workspace?: sdk.OverviewContribution['workspace']
   binding: CanonicalGroupBinding
   room: CanonicalRoom
   context?: CanonicalRoomContext | null
@@ -71,6 +72,7 @@ export function publishGroupOverview(entry: ActiveGroupOverview): void {
     sdk.publishOverviewContribution({
       key: entry.key,
       paneId: entry.paneId,
+      workspace: entry.workspace,
       render: () => <CanonicalGroupOverview group={entry} />
     })
   }
@@ -351,7 +353,7 @@ function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabe
 
             void fetchCanonicalGroupAttachment(group.binding, eventId, attachmentId).then(
               result => downloadCanonicalAttachment(result.bytes, result.name, result.mime),
-              error => host.notifyError(error, labels.download)
+              error => host.notifyError(error, labels.download, { durationMs: 0 })
             )
           },
           title: attachment.name

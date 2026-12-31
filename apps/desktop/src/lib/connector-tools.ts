@@ -97,7 +97,7 @@ export function connectorTitle(slug: string): string {
     slug
       .replace(/[_-]+/g, ' ')
       .replace(/\b\w/g, letter => letter.toUpperCase())
-      .replace(/\bMcp\b/g, 'MCP')
+      .trim()
   )
 }
 

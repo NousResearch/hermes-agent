@@ -21,6 +21,27 @@ FOLLOW_THROUGH_GUIDANCE = (
     "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
 )
 
+# GPT takes the default persona's length and no-narration rules as "say little, and nothing until the end": 0 progress notes in 52
+# runs, 52 in 52 with this. It is not in the persona because Claude answered no better with it, and slower.
+GPT_REPLY_GUIDANCE = (
+    "# Answers and updates\n"
+    "Answer the question first, then give what the user needs to act on it: the default that applies, the setting or command that changes it, "
+    "the exception likely to catch them, and how to check. Look at the real code, config or data in reach before you answer from general "
+    "knowledge. A one-line factual question gets a one-line answer; otherwise be as short as a complete answer allows. Write for someone who "
+    "has not seen your work: no shorthand from your notes, and explain a term the first time.\n"
+    "When a request needs tools, first say in a sentence what you are going to check. On longer work, send a short update when you learn "
+    "something that matters, about once a minute. That is not narrating tool calls; skip play-by-play of single calls. The final answer must "
+    "stand on its own, because earlier updates are collapsed."
+)
+
+# Continues the block above when execute_code is there. GPT writes N files as N write_file calls; Codex passes rows to a saved
+# helper. Without the last sentence it also templated the text meant for people: 88 customers got 7 to 29 different replies.
+GPT_BATCH_GUIDANCE = (
+    "When many files or records need the same treatment, define a helper once in execute_code (it stays loaded between calls) and pass it "
+    "short rows, several per call. The helper does the arithmetic, format and saving. Read and judge each item yourself, and write any text "
+    "meant for a person for that person, as you would for a single item: pass it in the row, never build it from a template."
+)
+
 # Where no person asked (``side_question_lease.no_person_asked``) nobody can stop a repair, so a saved "check nginx" stays a check.
 UNATTENDED_FOLLOW_THROUGH_GUIDANCE = (
     "# Following through\n"

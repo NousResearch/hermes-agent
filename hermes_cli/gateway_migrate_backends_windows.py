@@ -907,7 +907,14 @@ def task_writable(name: str) -> Optional[bool]:
     from terminal_backends.local import build_subprocess_env
     env = build_subprocess_env(extra={"HERMES_MIGRATE_TASK": name})  # PowerShell reads no credential
     try:
-        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _TASK_SD], env=env,
+        try:
+            from hermes_platform.resolver.windows_system import system_tool
+            # The subfolder is spelled out: a process started before an update may hold a resolver that only joins names.
+            powershell = system_tool(r"WindowsPowerShell\v1.0\powershell.exe")
+        except ImportError:  # partly updated install without the resolver: run it by name
+            powershell = None
+        res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _TASK_SD], executable=powershell,
+                             env=env,
                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
                              creationflags=windows_hide_flags(), check=False)
     except (OSError, subprocess.SubprocessError):

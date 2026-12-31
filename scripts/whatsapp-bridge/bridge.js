@@ -51,10 +51,12 @@ import {
   createBoundedMessageStore,
   createQuotedMediaCache,
   deliveryStatusEvent,
+  duplicateMediaParentId,
   extractBridgeEvent,
   getMessageContent,
   inboundReadReceiptKeys,
   inferMediaType,
+  isOggOpus,
   mediaPayloadForFile,
   normalizeWhatsAppId,
   parseWaVersionOverride,
@@ -121,10 +123,10 @@ const AUDIO_CACHE_DIR = process.env.HERMES_AUDIO_CACHE_DIR
 // keeps serving the old behavior forever).
 let SCRIPT_HASH = '';
 try {
-  // bridge_auth.js is in the hash: an adapter must never adopt a bridge whose auth code is stale.
+  // The helpers are in the hash: an adapter must never adopt a bridge whose auth or message code is stale.
   const entryPath = fileURLToPath(import.meta.url);
   const digest = createHash('sha256');
-  for (const sourcePath of [entryPath, path.join(path.dirname(entryPath), 'bridge_auth.js')]) {
+  for (const sourcePath of [entryPath, ...['bridge_auth.js', 'bridge_helpers.js'].map((name) => path.join(path.dirname(entryPath), name))]) {
     digest.update(path.basename(sourcePath));
     digest.update('\0');
     digest.update(readFileSync(sourcePath));
@@ -310,6 +312,9 @@ const messageStore = createBoundedMessageStore(512);
 // uncaptioned photo/video/document/voice note can still surface the original
 // file — see createQuotedMediaCache's doc comment in bridge_helpers.js.
 const quotedMediaCache = createQuotedMediaCache(512);
+// Inbound extractions, stored before their download finishes: the HD copy of a
+// photo can arrive while the normal copy is still downloading.
+const inboundExtractions = createBoundedMessageStore(512); // by chat and message id
 
 function normalizePollUpdateOptions(aggregation, pollUpdateMessage, meId) {
   const selected = [];
@@ -871,7 +876,15 @@ async function startSocket() {
         continue;
       }
 
-      const event = await extractBridgeEvent({
+      // One photo, one turn: skip the HD copy when the normal copy was delivered.
+      // Await only then: yielding here would let the copy overtake its own parent's registration below.
+      const normalCopy = inboundExtractions.get(`${chatId}:${duplicateMediaParentId(msg)}`);
+      if (normalCopy && (await normalCopy.extraction).mediaUrls.length) {
+        emitDebugEvent({ stage: 'ignored', reason: 'hd_copy_of_delivered_media', chatId: redactWhatsAppId(chatId) });
+        continue;
+      }
+
+      const extraction = extractBridgeEvent({
         msg,
         chatId,
         senderId: resolvedSenderId,
@@ -886,6 +899,8 @@ async function startSocket() {
         },
         lookupQuotedMedia: (quotedChatId, quotedMessageId) => quotedMediaCache.get(quotedChatId, quotedMessageId),
       });
+      inboundExtractions.remember({ key: { id: `${chatId}:${msg.key.id}` }, extraction });
+      const event = await extraction;
       event.fromOwner = fromOwner;
 
       // Ignore Hermes' own reply messages in self-chat mode to avoid loops.
@@ -943,6 +958,7 @@ async function startSocket() {
 
 // HTTP server
 const app = express();
+app.disable('x-powered-by');
 
 // Host-header validation — defends against DNS rebinding.
 // The bridge binds loopback-only (127.0.0.1) but a victim browser on
@@ -1131,11 +1147,12 @@ app.post('/send-media', async (req, res) => {
         break;
       case 'audio': {
         // WhatsApp only renders a native voice bubble (ptt) when the file is ogg/opus.
-        // If the caller passes mp3, wav, m4a etc. (e.g. from Edge TTS / NeuTTS),
-        // silently convert to ogg/opus via ffmpeg so ptt is always honoured.
+        // Anything else — mp3, wav, m4a (Edge TTS / NeuTTS) and Ogg/Vorbis or Ogg/FLAC
+        // behind a .ogg name — is converted to ogg/opus via ffmpeg so ptt is honoured.
         let audioBuffer = buffer;
         let audioExt = ext;
-        const needsConversion = !['ogg', 'opus'].includes(ext);
+        let isOpus = isOggOpus(buffer);
+        const needsConversion = !isOpus;
         let tmpPath = null;
         if (needsConversion) {
           tmpPath = path.join(tmpdir(), `hermes_voice_${randomBytes(6).toString('hex')}.ogg`);
@@ -1147,6 +1164,7 @@ app.post('/send-media', async (req, res) => {
             );
             audioBuffer = readFileSync(tmpPath);
             audioExt = 'ogg';
+            isOpus = true;
           } catch (convErr) {
             // ffmpeg not available or conversion failed — fall back to original format
             console.warn('[bridge] ffmpeg conversion failed, sending as file attachment:', convErr.message);
@@ -1154,8 +1172,8 @@ app.post('/send-media', async (req, res) => {
             try { if (tmpPath && existsSync(tmpPath)) unlinkSync(tmpPath); } catch (_) {}
           }
         }
-        const audioMime = (audioExt === 'ogg' || audioExt === 'opus') ? 'audio/ogg; codecs=opus' : 'audio/mpeg';
-        msgPayload = { audio: audioBuffer, mimetype: audioMime, ptt: audioExt === 'ogg' || audioExt === 'opus' };
+        const audioMime = isOpus ? 'audio/ogg; codecs=opus' : (['ogg', 'opus'].includes(audioExt) ? 'audio/ogg' : 'audio/mpeg');
+        msgPayload = { audio: audioBuffer, mimetype: audioMime, ptt: isOpus };
         break;
       }
       case 'document':

@@ -32,6 +32,7 @@ import {
   setGoalEditDraft
 } from '@/store/goal-editor-drafts'
 import { useMachineLinkOpen } from '@/store/machine-status'
+import { gatewayFailureText } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessions, idsShareLineage, resolveComposerSessionKey } from '@/store/session'
 import {
@@ -525,7 +526,7 @@ function useSubmit(ctrl: Ctrl, onSave: (text: string) => Promise<unknown>) {
     try {
       await onSave(text)
     } catch (err) {
-      setError(ctrl.actionFailed(err instanceof Error ? err.message : String(err)))
+      setError(gatewayFailureText(err) ?? ctrl.actionFailed(err instanceof Error ? err.message : String(err)))
     } finally {
       setSaving(false)
     }

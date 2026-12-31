@@ -3,10 +3,9 @@ import { atom, computed } from 'nanostores'
 import { $apiRequestScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
-import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
+import type { HermesReviewFile, HermesReviewList, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
-import { isExcludedPath } from '@/lib/excluded-paths'
 import { hostHas } from '@/lib/host-capabilities'
 import { requestOneShot } from '@/lib/oneshot'
 import { isUnderPath } from '@/lib/path-compare'
@@ -34,8 +33,9 @@ import {
   type TurnRepoDiscovery
 } from './review-helpers'
 import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { sessionWorkspaceCwd } from './session-cwd'
 import { $focusedStoredSessionId } from './session-focus'
-import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, knownOwnerForSession, ownerConnectionMode, storedSessionCwd } from './session-states'
+import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, knownOwnerForSession, ownerConnectionMode } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 export type { ReviewScopeSource, ReviewTurnFile, ReviewTurnOpenOptions } from './review-helpers'
@@ -165,6 +165,11 @@ function recordTurnBase(cwd: string, sha: string): void {
 }
 
 export const $reviewFiles = atom<HermesReviewFile[]>([])
+// Every change behind the list, including rows past the backend's cap: what Stage all, Revert all
+// and Commit act on. Read it only next to a non-empty $reviewFiles.
+export const $reviewTotal = atom(0)
+// How many of those are wholly new folders, which a revert deletes with everything inside.
+export const $reviewNewFolders = atom(0)
 export const $reviewLoading = atom(false)
 // False when the targeted cwd isn't a git repo (detached/fresh chat, non-repo
 // home dir, remote non-repo). Lets the pane hide empty git tabs unless showing
@@ -507,14 +512,22 @@ function handleMissingReviewCtx(): void {
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
+// The list and its counts always come from the same read, whichever path opened the pane.
+function setListedChanges(result: HermesReviewList): void {
+  $reviewTotal.set(result.total ?? result.files.length)
+  $reviewNewFolders.set(result.newFolders ?? result.files.filter(file => file.path.endsWith('/')).length)
+  $reviewFiles.set(result.files)
+}
+
 // A focus refresh must not evict the selected capture just because an unrelated
 // file changed. Switch back to Git when it can supply this file again.
 function applyRefreshedFiles(
   cwd: string,
   scope: HermesReviewScope,
-  files: HermesReviewFile[],
+  result: HermesReviewList,
   selectionSeq: number
 ): void {
+  const { files } = result
   const selected = $reviewSelectedPath.get()
 
   if ($reviewFallbackMode.get() && selected && !files.some(file => file.path === selected)) {
@@ -532,7 +545,7 @@ function applyRefreshedFiles(
   // replaced by the live diff, not left as "No diff".
   const dropped = leaveFallbackMode()
 
-  $reviewFiles.set(files)
+  setListedChanges(result)
   reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
 }
 
@@ -602,12 +615,10 @@ export async function refreshReview(): Promise<boolean> {
 
     $reviewIsRepo.set(true)
 
-    applyRefreshedFiles(
-      cwd,
-      scope,
-      result.files.filter(file => !isExcludedPath(file.path)),
-      selectionSeq
-    )
+    // Every change git reports, with no name filter: Revert all, Stage all and
+    // Commit act on the whole tree, so a change left out here is lost or
+    // committed without the user ever seeing it.
+    applyRefreshedFiles(cwd, scope, result, selectionSeq)
 
     return true
   } catch {
@@ -759,11 +770,10 @@ function refreshShipInfoIfStale(): void {
   }
 }
 
-function revealPaneSurface(wasOpen: boolean): void {
+function revealPaneSurface(): void {
   if (isNarrowViewport()) {
-    if (!wasOpen) {
-      togglePaneReveal(REVIEW_PANE_ID)
-    }
+    // Open is where Review stands in the wide layout; here only the overlay puts it on screen.
+    togglePaneReveal(REVIEW_PANE_ID, 'open')
 
     return
   }
@@ -806,8 +816,9 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
   leaveFallbackMode()
   setScopeCwdSilently(isTilePin ? trimmed : null)
   setReviewOwner(target)
+  // Picking the Review tab runs this again while it is open: still a use, not another opening.
+  recordFeatureUse('review_pane', Date.now(), !$reviewOpen.get())
   setReviewOpenSilently(true)
-  recordFeatureUse('review_pane')
   void refreshReview()
   void refreshShipInfo()
 }
@@ -872,13 +883,6 @@ function reviewOriginForTarget(target: string): { cwd: null | string; target: st
   const cwd = tile ? sessionWorkspaceCwd(tile) : ''
 
   return cwd ? { cwd, target } : { cwd: null, target: 'main' }
-}
-
-/** A chat's folder for Review: its open tile's live runtime cwd, else its loaded row's. */
-function sessionWorkspaceCwd(storedSessionId: string): string {
-  const runtimeId = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
-
-  return storedSessionCwd(storedSessionId, runtimeId ? $sessionStates.get()[runtimeId]?.cwd : undefined)
 }
 
 /** ⌘G: toggle Review for the chat the user is working in. */
@@ -974,18 +978,16 @@ function findMatchedFile(
   return files[0]
 }
 
-// One scope's changed files, or null when the read failed: a failed read moves
+// One scope's changes, or null when the read failed: a failed read moves
 // on to the next scope and then to the captured turn diff instead of ending
 // the open on an empty list.
 async function listScopeFiles(
   review: ReviewBridge,
   cwd: string,
   candidate: ScopeCandidate
-): Promise<HermesReviewFile[] | null> {
+): Promise<HermesReviewList | null> {
   try {
-    const result = await review.list(cwd, candidate.scope, candidate.baseRef)
-
-    return result.files.filter(file => !isExcludedPath(file.path))
+    return await review.list(cwd, candidate.scope, candidate.baseRef)
   } catch {
     return null
   }
@@ -1018,34 +1020,34 @@ async function resolveAndOpenRepoScope(params: {
   leaveFallbackMode()
   $reviewLoading.set(true)
 
-  let uncommittedFiles: HermesReviewFile[] = []
+  let uncommitted: HermesReviewList = { base: null, files: [] }
 
   for (const candidate of buildScopeCandidates(cwd)) {
-    const files = await listScopeFiles(ctx.review, cwd, candidate)
+    const listed = await listScopeFiles(ctx.review, cwd, candidate)
 
     if (!ownsList()) {
       return false
     }
 
-    if (!files) {
+    if (!listed) {
       continue
     }
 
     if (candidate.scope === 'uncommitted') {
-      uncommittedFiles = files
+      uncommitted = listed
     }
 
-    const matched = findMatchedFile(files, selectPath, targetPaths, cwd)
+    const matched = findMatchedFile(listed.files, selectPath, targetPaths, cwd)
 
     if (matched) {
       setAutoScope(candidate.scope)
-      $reviewFiles.set(files)
+      setListedChanges(listed)
       $reviewLoading.set(false)
 
       if (selectPath) {
         await selectReviewFile(matched)
       } else {
-        reconcileSelection(files, reviewSelectionSeq)
+        reconcileSelection(listed.files, reviewSelectionSeq)
       }
 
       return true
@@ -1066,7 +1068,7 @@ async function resolveAndOpenRepoScope(params: {
   }
 
   setAutoScope('uncommitted')
-  $reviewFiles.set(uncommittedFiles)
+  setListedChanges(uncommitted)
   $reviewLoading.set(false)
 
   return true
@@ -1208,7 +1210,7 @@ async function runTurnOpen(params: TurnOpenParams, openSeq: number): Promise<voi
   }
 
   $reviewLoading.set(true)
-  revealPaneSurface(wasOpen)
+  revealPaneSurface()
 
   const baseCwd = options?.baseCwd?.trim() || scopeCwd?.trim() || $currentCwd.get()?.trim() || null
   // Resolve relative tool paths once, so discovery, matching and fallback rows
@@ -1308,7 +1310,7 @@ export function revealReview(
     void refreshReview()
   }
 
-  revealPaneSurface(wasOpen)
+  revealPaneSurface()
 }
 
 /**
@@ -1341,7 +1343,7 @@ export async function openReviewForPath(
       void refreshShipInfo()
     }
 
-    revealPaneSurface(wasOpen)
+    revealPaneSurface()
 
     await resolveAndOpenRepoScope({
       cwd: trimmedScope,

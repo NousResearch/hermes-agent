@@ -157,6 +157,59 @@ def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monk
     assert "1 active agent run(s)" in capsys.readouterr().out
 
 
+def _busy_restartable_gateway(monkeypatch, recorded, code_version, work=_WORK):
+    from gateway import control_socket
+    from hermes_cli import gateway_supervised_restart as supervised, service_manager
+    _live_gateway(monkeypatch, work)
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda home, **kw: {
+        "pid": 4242, "launch_supervisor": "manual", "code_version": code_version})
+    monkeypatch.setattr(service_manager, "detect_service_manager", lambda: "none")
+    monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda force=False: None)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda *a, **k: "alive")
+    monkeypatch.setattr(gw, "_capture_gateway_argv", lambda pid: ["hermes", "gateway", "run"])
+    monkeypatch.setattr(gw, "_prepare_profile_gateway_update_restart",
+                        lambda profile, pid: recorded.append(("relaunch armed", profile, pid)) or "detached")
+    monkeypatch.setattr(supervised.os, "kill", lambda pid, sig: recorded.append(("signal", pid, sig)))
+    return SimpleNamespace(all=False, system=False, force=False, interrupt=False, detach=True, when_idle=True)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("code_version", ["0.23.0", "0.23.1", "unknown", None])
+def test_restart_when_idle_never_signals_a_gateway_that_would_cut_its_work_off(
+        monkeypatch, recorded, capsys, code_version):
+    """Before v0.23.2 SIGUSR1 interrupts a background delegation at once, so a gateway of such a release
+    (or one that names none) keeps the refusal: no watcher armed, no signal sent."""
+    work = {"active_agents": 0, "active_work": [_WORK["active_work"][1]]}
+    args = _busy_restartable_gateway(monkeypatch, recorded, code_version, work)
+
+    with pytest.raises(SystemExit) as exc:
+        gw._cmd_restart(args)
+
+    assert exc.value.code == 1 and recorded == []
+    assert "background delegation deleg_ab12cd34" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_restart_when_idle_hands_a_busy_gateway_the_restart_instead_of_refusing(monkeypatch, recorded, capsys):
+    """#171355: with live work and no terminal the restart was refused, so an old gateway outlived every
+    update. The busy gateway gets the graceful request once its relaunch is armed; nothing is stopped."""
+    import signal
+    args = _busy_restartable_gateway(monkeypatch, recorded, "0.23.2")
+
+    with pytest.raises(SystemExit) as exc:
+        gw._cmd_restart(args)
+
+    assert exc.value.code == 0, capsys.readouterr().out
+    assert recorded == [("relaunch armed", "default", 4242), ("signal", 4242, signal.SIGUSR1)]  # windows-footgun: ok — posix-only test
+
+    # Nothing would start it again: the running gateway is left alone and the restart is refused.
+    recorded.clear()
+    monkeypatch.setattr(gw, "_prepare_profile_gateway_update_restart", lambda profile, pid: None)
+    with pytest.raises(SystemExit) as exc:
+        gw._cmd_restart(args)
+    assert exc.value.code == 1 and recorded == []
+
+
 def test_stop_all_leaves_another_homes_gateway_process_alone(monkeypatch, recorded, tmp_path):
     """``kill_gateway_processes(all_profiles=True)`` scans every gateway of this account; a scratch-home
     ``stop --all`` must not SIGTERM a gateway running on another Hermes home."""

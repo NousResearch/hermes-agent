@@ -177,6 +177,30 @@ test.each([
   expect(ozone(launch(session, undefined, { ...scope, ...env }))).toBe(platform)
 })
 
+// Root and CLI choice stay on X11 or Wayland as given; `work` holds the setting under test.
+test.each([
+  // [case, root hint, work's hint, saved desktop profile, CLI's choice, arguments, environment, platform]
+  ['--profile', 'auto', 'x11', undefined, undefined, ['--profile', 'work'], {}, 'x11'],
+  ['--profile over the saved one', 'x11', 'auto', 'default', undefined, ['--profile=work'], {}, 'wayland'],
+  ['the saved desktop profile', 'auto', 'x11', 'work', undefined, [], {}, 'x11'],
+  ["the saved desktop profile over the CLI's choice", 'x11', 'auto', 'default', 'work', [], {}, 'x11'],
+  ["the CLI's choice while Desktop saved none", 'auto', 'x11', undefined, 'work', [], {}, 'x11'],
+  ['default when the saved profile is gone', 'x11', 'auto', 'gone', undefined, [], {}, 'x11'],
+  ["the saved desktop profile over the hint `hermes desktop` read", 'auto', 'x11', 'work', undefined, [], fromCli('auto'), 'x11']
+])('the hint comes from %s', (_case, user, work, saved, cli, args, env, platform) => {
+  const home = mkdtempSync(join(root, 'launch-home-'))
+  const userData = join(home, 'user-data')
+  mkdirSync(join(home, 'profiles', 'work'), { recursive: true })
+  mkdirSync(userData)
+  writeFileSync(join(home, 'config.yaml'), hintConfig(user))
+  writeFileSync(join(home, 'profiles', 'work', 'config.yaml'), hintConfig(work))
+  if (saved) writeFileSync(join(userData, 'active-profile.json'), JSON.stringify({ profile: saved }))
+  if (cli) writeFileSync(join(home, 'active_profile'), cli)
+
+  const scope = { HERMES_DESKTOP_USER_DATA_DIR: userData, HERMES_HOME: home, HERMES_MANAGED_DIR: join(home, 'managed') }
+  expect(ozone(launch(session, undefined, { ...scope, ...env }, ['.', ...args]))).toBe(platform)
+})
+
 // Restart Hermes, an update and a swapped bundle all start the app again with the arguments of the running one.
 test.each([
   ['x11', 'auto', 'wayland'],

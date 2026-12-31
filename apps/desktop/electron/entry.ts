@@ -5,11 +5,14 @@ import path from 'node:path'
 import { app } from 'electron'
 
 import { resolveDesktopHermesHome } from './data-paths'
+import { desktopLaunchProfile } from './launch-profile'
+import { localProfileIsLive } from './local-profile-liveness'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
+import { desktopUserDataPath, PRODUCT_IDENTITY } from './product-identity'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { restoreUserProxyEnv } from './updater/system-proxy-env'
 import { hasNvidiaProprietaryDriver, ozoneLaunchArgs } from './wslg-launch'
-import { spawnWslgLaunch, takeWslgLaunched } from './wslg-launch-process'
+import { dropConfigHint, spawnWslgLaunch, takeWslgLaunched } from './wslg-launch-process'
 
 // Resolve minified dev stack traces back to TypeScript source locations.
 // Packaged builds rely on keepNames without shipping 2+ MB of .map files.
@@ -42,11 +45,17 @@ const readText = (...file: string[]) => {
 
 const readConfig = (dir: string) => readDesktopLaunchConfig(readText(dir, 'config.yaml'))
 
-/** The hint `hermes desktop` would resolve: the administrator's, else that of the profile this launch runs as. */
+/** The administrator's hint, else that of the profile Desktop is about to open. */
 function configuredOzoneHint(root: string, env: NodeJS.ProcessEnv) {
-  const named = env.HERMES_HOME && path.resolve(env.HERMES_HOME) !== root ? path.basename(env.HERMES_HOME) : ''
-  const profile = named || readText(root, 'active_profile').trim()
-  const home = profile && profile !== 'default' ? path.join(root, 'profiles', path.basename(profile)) : root
+  const configPath = path.join(desktopUserDataPath(app, PRODUCT_IDENTITY, env), 'active-profile.json')
+  const profile = desktopLaunchProfile(process.argv, configPath, root, env)
+  // main starts as default when the remembered profile is gone.
+  const home = profile !== 'default' && localProfileIsLive(root, profile) ? path.join(root, 'profiles', profile) : root
+
+  // `hermes desktop` read its own profile's setting, which need not be the one Desktop opens.
+  if (path.resolve(env.HERMES_HOME || root) !== path.resolve(home)) {
+    dropConfigHint(env)
+  }
 
   return readConfig(env.HERMES_MANAGED_DIR?.trim() || '/etc/hermes').ozonePlatformHint ?? readConfig(home).ozonePlatformHint
 }

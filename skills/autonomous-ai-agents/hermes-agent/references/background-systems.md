@@ -8,7 +8,7 @@ here; full developer notes live in `AGENTS.md`, user-facing docs under
 
 Spawn a subagent with an isolated context + terminal session.
 
-- **Single:** `delegate_task(goal, context)`.
+- **Single:** `delegate_task(tasks=[{"goal": ..., "context": ...}])`.
 - **Batch:** `delegate_task(tasks=[{goal, ...}, ...])` runs children in
   parallel, capped by `delegation.max_concurrent_children` (default 10).
 - **Background:** top-level calls run in the background wherever the

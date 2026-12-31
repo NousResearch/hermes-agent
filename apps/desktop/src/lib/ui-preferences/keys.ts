@@ -103,8 +103,8 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // visible-models is a diff against known-models: they only make sense together.
   'hermes.desktop.known-models',
   'hermes.desktop.model-presets',
-  'hermes.desktop.visible-models',
-  'hermes.desktop.modelPicker.filters.v1'
+  'hermes.desktop.modelPicker.sort.v1',
+  'hermes.desktop.visible-models'
 ])
 
 /** Families whose scope rides in the key suffix (gateway aliases/order/collapsed). */

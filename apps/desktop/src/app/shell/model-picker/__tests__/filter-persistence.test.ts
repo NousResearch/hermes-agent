@@ -1,36 +1,22 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, expect, it } from 'vitest'
 
-import {
-  DEFAULT_MODEL_PICKER_FILTER_STATE,
-  readModelPickerFilterState,
-  writeModelPickerFilterState
-} from '../filter-state'
+import { DEFAULT_MODEL_PICKER_FILTER_STATE, initialModelPickerFilterState, rememberModelPickerSort } from '../filter-state'
 
 beforeEach(() => {
   localStorage.clear()
 })
 
-describe('model picker filter persistence', () => {
-  it('reads the defaults when nothing was stored', () => {
-    expect(readModelPickerFilterState()).toEqual(DEFAULT_MODEL_PICKER_FILTER_STATE)
-  })
+it('starts at the defaults, then at the sort the user chose last', () => {
+  expect(initialModelPickerFilterState()).toEqual(DEFAULT_MODEL_PICKER_FILTER_STATE)
 
-  it('round-trips the chosen sort, provider and favorites filter', () => {
-    writeModelPickerFilterState({ favoritesOnly: true, providerId: 'openrouter', sort: 'coding' })
+  rememberModelPickerSort('coding')
 
-    expect(readModelPickerFilterState()).toEqual({
-      favoritesOnly: true,
-      providerId: 'openrouter',
-      sort: 'coding'
-    })
-  })
+  expect(initialModelPickerFilterState()).toEqual({ ...DEFAULT_MODEL_PICKER_FILTER_STATE, sort: 'coding' })
+})
 
-  it('falls back per field on unreadable or unknown values', () => {
-    localStorage.setItem(
-      'hermes.desktop.modelPicker.filters.v1',
-      JSON.stringify({ favoritesOnly: 'yes', providerId: 7, sort: 'nonsense' })
-    )
-    expect(readModelPickerFilterState()).toEqual(DEFAULT_MODEL_PICKER_FILTER_STATE)
-  })
+it('falls back to the default on a stored value it does not know', () => {
+  localStorage.setItem('hermes.desktop.modelPicker.sort.v1', 'nonsense')
+
+  expect(initialModelPickerFilterState()).toEqual(DEFAULT_MODEL_PICKER_FILTER_STATE)
 })

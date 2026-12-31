@@ -267,4 +267,17 @@ describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
 
     expect($petGallery.get()).toBeNull()
   })
+
+  it('sends no selection while the focused chat belongs to another connection', async () => {
+    setConnection({ mode: 'local' } as never)
+    $newChatRoute.set({ connectionId: 'homelab', profile: 'default' })
+    $petGallery.set(localGallery())
+    const request = vi.fn(async () => ({ ok: true }))
+
+    await expect(adoptPet(request as unknown as GatewayRequest, 'boba', 'failed')).resolves.toBe(false)
+
+    expect(request).not.toHaveBeenCalled()
+    $newChatRoute.set(null)
+    setConnection(null)
+  })
 })

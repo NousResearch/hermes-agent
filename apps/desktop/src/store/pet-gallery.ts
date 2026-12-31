@@ -1,7 +1,9 @@
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
+import { $focusedAgentOwner } from '@/store/focused-agent'
 import {
   $petInfo,
   hasPetSpriteForMeta,
@@ -11,6 +13,7 @@ import {
   petProfile,
   setPetInfo
 } from '@/store/pet'
+import { $connection } from '@/store/session'
 
 /**
  * Feature store for the petdex gallery picker (Cmd+K "Pets…" + Settings).
@@ -302,6 +305,27 @@ function patchGallery(fn: (gallery: PetGallery) => PetGallery): void {
   }
 }
 
+/** The focused chat belongs to another connection. Pet RPCs go out on the window's own connection,
+ *  so a write now would change the window's agent behind the user's back. */
+export function petOwnerIsForeign(): boolean {
+  const connection = $connection.get()
+  const windowConnection = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
+  const ownerConnection = ($focusedAgentOwner.get()?.connectionId ?? '').trim()
+
+  return Boolean(ownerConnection && windowConnection && ownerConnection !== windowConnection)
+}
+
+/** Refuses a pet write while another connection's chat is focused, and says why. */
+function refuseForeignOwner(): boolean {
+  if (!petOwnerIsForeign()) {
+    return false
+  }
+
+  $petGalleryError.set(translateNow('commandCenter.pets.otherConnection'))
+
+  return true
+}
+
 /** Shared mutation wrapper: spin, fire, patch on success, surface failures. */
 async function mutate(
   busyKey: string,
@@ -309,6 +333,10 @@ async function mutate(
   request: GatewayRequest,
   run: () => Promise<void>
 ): Promise<boolean> {
+  if (refuseForeignOwner()) {
+    return false
+  }
+
   $petBusy.set(busyKey)
   $petGalleryError.set(null)
 
@@ -473,7 +501,7 @@ export async function exportPet(request: GatewayRequest, slug: string, fallback:
 export function renamePet(request: GatewayRequest, slug: string, name: string, fallback: string): Promise<boolean> {
   const trimmed = name.trim()
 
-  if (!trimmed) {
+  if (!trimmed || refuseForeignOwner()) {
     return Promise.resolve(false)
   }
 

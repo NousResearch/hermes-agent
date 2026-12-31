@@ -2361,6 +2361,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       adoptFailed: string
       toggleFailed: (enabled: boolean) => string
       noneAvailable: string
+      otherConnection: string
     }
     generatePet: {
       title: string

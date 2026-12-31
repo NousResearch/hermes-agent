@@ -38,7 +38,8 @@ export const arCommandCenter = {
       generatedTag: 'مُولّد',
       adoptFailed: 'تعذّر تبنّي ذلك الحيوان الأليف.',
       toggleFailed: enabled => `تعذّر ${enabled ? 'تشغيل' : 'إيقاف'} الحيوان الأليف.`,
-      noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.'
+      noneAvailable: 'لا توجد حيوانات أليفة متاحة — اختر واحدا أدناه لتثبيته.',
+      otherConnection: 'تعمل هذه المحادثة على اتصال آخر. انتقل إلى ذلك الاتصال لتغيير حيوانها الأليف.'
     },
     generatePet: {
       title: 'توليد حيوان أليف',

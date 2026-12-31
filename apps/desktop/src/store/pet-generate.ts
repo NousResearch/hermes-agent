@@ -1,6 +1,7 @@
 import { randomUuid } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
 import { capitalize } from '@/lib/text'
@@ -8,7 +9,7 @@ import { $gateway } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { type PetInfo } from '@/store/pet'
-import { applyAdoptedPet, type GatewayRequest } from '@/store/pet-gallery'
+import { applyAdoptedPet, type GatewayRequest, petOwnerIsForeign } from '@/store/pet-gallery'
 /**
  * Feature store for the "generate a pet" flow (Cmd-K → Pets → Generate).
  *
@@ -583,6 +584,13 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
   const preview = $petGenPreview.get()
 
   if (!preview?.slug) {
+    return { ok: false }
+  }
+
+  // Same rule as the gallery: this write lands on the window's agent, not the focused peer's.
+  if (petOwnerIsForeign()) {
+    $petGenError.set(translateNow('commandCenter.pets.otherConnection'))
+
     return { ok: false }
   }
 

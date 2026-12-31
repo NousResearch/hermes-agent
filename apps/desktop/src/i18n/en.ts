@@ -2594,7 +2594,8 @@ export const en: Translations = {
       generatedTag: 'Generated',
       adoptFailed: 'Could not adopt that pet.',
       toggleFailed: enabled => `Could not turn the pet ${enabled ? 'on' : 'off'}.`,
-      noneAvailable: 'No pets available — pick one below to install.'
+      noneAvailable: 'No pets available — pick one below to install.',
+      otherConnection: 'This chat runs on another connection. Switch to that connection to change its pet.'
     },
     generatePet: {
       title: 'Generate a pet',

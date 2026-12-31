@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { $tourActive } from '@/lib/tour/tour-active'
+import { $isAppQuestionOpen } from '@/store/confirm'
 
 import type { AppQuestionEvent, AppQuestionReply } from '../../electron/app-question'
 
@@ -28,11 +29,6 @@ export function AppQuestionHost() {
           return
         }
 
-        // A tour covers everything and takes every click.
-        if ($tourActive.get()) {
-          void import('@/lib/tour/run-tour').then(({ stopTour }) => stopTour('app'))
-        }
-
         setQuestion({ id, isOpen: true, prompt })
       }),
     []
@@ -43,9 +39,21 @@ export function AppQuestionHost() {
       return
     }
 
+    $isAppQuestionOpen.set(true)
     reply(openId, 'shown')
 
-    return () => reply(openId, 'gone')
+    // A tour covers everything and takes every click, whenever it starts.
+    const stopWatching = $tourActive.subscribe(isActive => {
+      if (isActive) {
+        void import('@/lib/tour/run-tour').then(({ stopTour }) => stopTour('app'))
+      }
+    })
+
+    return () => {
+      stopWatching()
+      $isAppQuestionOpen.set(false)
+      reply(openId, 'gone')
+    }
   }, [openId])
 
   if (!question) {

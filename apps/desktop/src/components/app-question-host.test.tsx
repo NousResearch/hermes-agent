@@ -79,9 +79,36 @@ it('is taken back by its own id only, and leaves another question alone', async 
   expect($confirmRequest.get()?.title).toBe('Delete it?')
 })
 
-it('ends a tour, which would cover the question', async () => {
-  await act(() => startTour([{ text: 'Look here' }]))
-  expect(isTourActive()).toBe(true)
+it('keeps a confirm that comes later waiting, and its keys with the question', async () => {
   ask({ id: 1, prompt: PROMPT })
+  let isAllowed: boolean | undefined
+  act(() => void confirm({ title: 'Allow the plugin?' }).then(ok => (isAllowed = ok)))
+  expect(screen.queryByText('Allow the plugin?')).toBeNull()
+  const cancel = screen.getByRole('button', { name: 'Cancel' })
+  await waitFor(() => expect(window.document.activeElement).toBe(cancel))
+
+  fireEvent.click(cancel)
+  const later = await screen.findByText('Allow the plugin?')
+  expect(isAllowed).toBeUndefined()
+  fireEvent.keyDown(later, { key: 'Enter' })
+  await waitFor(() => expect(isAllowed).toBe(true))
+})
+
+it.each(['before', 'after'])('ends a tour that starts %s it, which would cover the question', async when => {
+  const start = async () => {
+    await act(() => startTour([{ text: 'Look here' }]))
+    expect(when === 'after' || isTourActive()).toBe(true)
+  }
+
+  if (when === 'before') {
+    await start()
+  }
+
+  ask({ id: 1, prompt: PROMPT })
+
+  if (when === 'after') {
+    await start()
+  }
+
   await waitFor(() => expect(isTourActive()).toBe(false))
 })

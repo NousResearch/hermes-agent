@@ -52,7 +52,9 @@ function app(state: WindowState, page: PageKind, running: ActiveWork = NO_ACTIVE
   } as unknown as WebContents
 
   let reply!: (response: number) => void
-  const showMessageBox = vi.fn((..._args: unknown[]) => new Promise(resolve => (reply = response => resolve({ response }))))
+  const showMessageBox = vi.fn(
+    (..._args: unknown[]) => new Promise(resolve => (reply = response => resolve({ response })))
+  )
   const showMainWindow = vi.fn()
   const seen = { mustGo: false, ownsBackend: true, quit: false, work: running }
 
@@ -102,6 +104,7 @@ function app(state: WindowState, page: PageKind, running: ActiveWork = NO_ACTIVE
     from,
     hasQuit: () => seen.quit,
     hold,
+    putAway: () => void (on.minimized = true),
     isShown: () => windows.length > 0 && !on.hidden && !on.minimized,
     reply: async (response: number) => {
       reply(response)
@@ -274,6 +277,16 @@ it.each<[PageKind, number]>([
   await settled()
   expect(one.showMessageBox).toHaveBeenCalledTimes(questions)
   expect(one.hasQuit()).toBe(questions === 0)
+})
+
+it('leaves a window that the user put away during the question where it is', async () => {
+  const one = app('front', 'always asks to stay')
+  one.from.menu()
+  await settled()
+  one.putAway()
+  await one.reply(0)
+  expect(one.hasQuit()).toBe(false)
+  expect(one.showMainWindow).not.toHaveBeenCalled()
 })
 
 it('still asks about a chat that starts while a quit nobody was asked about waits', async () => {

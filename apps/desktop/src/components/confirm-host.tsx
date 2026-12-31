@@ -2,21 +2,22 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { $confirmRequest, type PendingConfirm, runConfirm, settleConfirm } from '@/store/confirm'
+import { $confirmRequest, $isAppQuestionOpen, type PendingConfirm, runConfirm, settleConfirm } from '@/store/confirm'
 
 // The one mount point for `confirm()` from @/store/confirm. Mounted once at the
 // shell, the way NotificationStack backs notify().
 export function ConfirmHost() {
   const request = useStore($confirmRequest)
+  const mustWait = useStore($isAppQuestionOpen)
   // The atom clears the moment the question is answered, but Radix still has a
   // close animation to play — hold the copy so the dialog doesn't blank mid-fade.
-  const [shown, setShown] = useState<null | PendingConfirm>(request)
+  const [shown, setShown] = useState<null | PendingConfirm>(mustWait ? null : request)
 
   useEffect(() => {
-    if (request) {
+    if (request && !mustWait) {
       setShown(request)
     }
-  }, [request])
+  }, [mustWait, request])
 
   if (!shown) {
     return null
@@ -34,7 +35,7 @@ export function ConfirmHost() {
       key={shown.id}
       onClose={() => settleConfirm(shown.phase === 'done', shown)}
       onConfirm={() => runConfirm(shown)}
-      open={request !== null}
+      open={request !== null && request.id === shown.id}
       secondaryAction={shown.secondaryAction}
       title={shown.title}
     >

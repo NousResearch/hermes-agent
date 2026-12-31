@@ -2056,13 +2056,14 @@ so glass and message-bubble transparency do not reveal scrolling text.
   that wants the answer inline instead of a mounted dialog calls `confirm()`
   from `src/store/confirm.ts`, which renders this same primitive through the
   single `ConfirmHost` at the shell — the way `notify()` backs notifications.
-- **Leaving the app:** quitting, closing a window or restarting to update asks only
-  when it would lose something: unsaved file edits, unsaved text in a Browser page,
-  or a running chat on a server that stops with the app (some SSH connections). A
+- **Leaving the app:** quitting or closing a window asks when it would lose
+  something: unsaved file edits, unsaved text in a Browser page, or, when the app
+  owns a server that stops with it (some SSH connections), a running chat. A
   chat that keeps running on its gateway is not a reason to ask. The question is
   the same `ConfirmDialog`, opened on the safe answer (`electron/app-question.ts`).
-  The native box stays for a window that cannot show it, for a reload, and for
-  prompts raised before any window exists.
+  Restarting to update asks about file edits the same way. The native box stays for
+  a window that cannot show it, for a reload, and for prompts raised before any
+  window exists.
 
 ## Chat typography
 

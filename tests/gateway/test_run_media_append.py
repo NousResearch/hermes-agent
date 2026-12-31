@@ -77,12 +77,12 @@ def test_echoed_prompt_path_is_neither_delivered_nor_counted_as_delivered():
 
 
 @pytest.mark.parametrize("restated", ["MEDIA:{v}", "MEDIA: {v}", 'MEDIA:"{v}"'])
-def test_restated_tts_media_tag_keeps_the_voice_bubble_directive(restated):
+@pytest.mark.parametrize("voice", ["/home/u/.hermes/audio_cache/reply.ogg", "/home/Field Notes/audio_cache/my reply.ogg"])
+def test_restated_tts_media_tag_keeps_the_voice_bubble_directive(restated, voice):
     """A model that writes the TTS file's MEDIA: tag itself (any form extract_media accepts) still gets
     a voice bubble, sent once."""
     from gateway.platforms.base import BasePlatformAdapter
 
-    voice = "/home/u/.hermes/audio_cache/reply.ogg"
     turn = [
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "t1", "type": "function", "function": {"name": "text_to_speech", "arguments": "{}"}}]},

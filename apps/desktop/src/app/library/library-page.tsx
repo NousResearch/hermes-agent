@@ -36,13 +36,15 @@ import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-
 import { attachLibraryItemToDraft } from './library-attach'
 import {
   activeFilters,
+  browseChatsFor,
   browseItems,
   browseScope,
   bulkBrowse,
   initialBrowse,
   LibraryBrowse,
   type LibraryView,
-  reconcileBrowse
+  reconcileBrowse,
+  scopedChats
 } from './library-browse'
 import { ImageGrid, ItemGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
@@ -315,9 +317,14 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const { chats, context: keep, items, kinds, missing } = useLibraryKeep(index, searchRef)
   const { noteOpened, setView } = keep
   const [browse, setBrowse] = useState(initialBrowse)
+  // A source filter must not rebuild the list from the chats' own items: that would drop the saved
+  // list's rules. Scope each chat to the view's items, including older saved ones it no longer lists.
+  const viewChats = useMemo(() => scopedChats(items, chats), [chats, items])
+  // Everything keeps every source's own mention; a saved list scopes the chats to its own items.
+  const browseChats = browseChatsFor(keep.view, chats, viewChats)
   // A refresh can drop the agent, machine, or chat a filter named; set it aside then.
-  const filters = reconcileBrowse(chats, browse)
-  const ordered = useMemo(() => browseItems(items, chats, filters), [items, chats, filters])
+  const filters = reconcileBrowse(browseChats, browse)
+  const ordered = useMemo(() => browseItems(items, browseChats, filters), [browseChats, filters, items])
   const selection = useLibrarySelection(items, chats)
   const checkIndex = index.refresh
 
@@ -427,11 +434,27 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     [itemKey, noteOpened, scrollNode]
   )
 
+  // Stepping through the preview remembers each opened item too.
+  const stepPreview = useCallback(
+    (id: string) => {
+      const item = [...images, ...rows].find(entry => entry.id === id)
+
+      setPreview(item ? itemKey(item) : id)
+
+      if (item) {
+        noteOpened(item)
+      }
+    },
+    [images, itemKey, noteOpened, rows]
+  )
+
   // The previewed item left the Library (a refresh dropped its chat): close it here, so neither view
   // reopens by itself should the item come back. Ask the chats, not `items`: that list keeps only the
   // newest mention of a repeated file, while a filtered source lists its own older mention.
   const stillIndexed =
-    preview === null || Object.values(chats).some(chat => chat.items.some(item => itemKey(item) === preview))
+    preview === null ||
+    items.some(item => itemKey(item) === preview) ||
+    Object.values(chats).some(chat => chat.items.some(item => itemKey(item) === preview))
 
   if (!stillIndexed) {
     closePreview()
@@ -623,7 +646,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
       onDownload={download}
       onOpenChat={openChat}
       onOpenExternal={openFileExternal}
-      onPreview={item => setPreview(itemKey(item))}
+      onPreview={stepPreview}
       previewed={previewed}
     />
   )
@@ -665,7 +688,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           </PageStickyBar>
           {(items.length > 0 || browse !== initialBrowse) && (
             <LibraryBrowse
-              chats={chats}
+              chats={browseChats}
               filters={filters}
               onChange={next => {
                 setPreview(null)

@@ -6,6 +6,7 @@ import { ownerKeyOf } from '@/store/item-index'
 import {
   $libraryKeep,
   addRecent,
+  currentKeepKey,
   EMPTY_LIBRARY_KEEP,
   itemsInView,
   keepKey,
@@ -15,6 +16,7 @@ import {
   removeCollection,
   restoreCollection,
   setListed,
+  setListedKey,
   updateLibraryKeep,
   viewList
 } from '@/store/library-keep'
@@ -136,7 +138,10 @@ export function useLibraryKeep(
 
       if (apply(setListed('hidden', connectionId, item, true))) {
         notify({
-          action: { label: copy.undo, onClick: () => void apply(setListed('hidden', connectionId, item, false)) },
+          action: {
+            label: copy.undo,
+            onClick: () => void apply(setListedKey('hidden', currentKeepKey(keepKey(connectionId, item)), false))
+          },
           durationMs: UNDO_MS,
           // One slot: the notice on screen is always the latest hide, never one queued behind another.
           id: 'library-hidden',

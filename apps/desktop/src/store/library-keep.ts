@@ -240,7 +240,7 @@ export function decodeLibraryKeep(text: null | string): LibraryKeep {
     recent: decodeList(raw.recent),
     records: decodeRecords(raw.records),
     searches: decodeArray(raw.searches, entry =>
-      isText(entry.id) && isText(entry.query) && isText(entry.view) && ARTIFACT_FILTERS.includes(entry.tab as never)
+      isText(entry.id) && typeof entry.query === 'string' && isText(entry.view) && ARTIFACT_FILTERS.includes(entry.tab as never)
         ? {
             browse: decodeBrowse(entry.browse),
             id: entry.id,
@@ -445,6 +445,11 @@ function changedKey(key: string, { connectionId, from, to }: AgentChange): null 
   return to === null ? null : chatKey(connection, to, rest.join('\u0000'))
 }
 
+/** A hidden item's key after every agent rename this window has seen, for its Undo. */
+export function currentKeepKey(key: string): string {
+  return agentChanges.reduce((current, change) => changedKey(current, change) ?? '', key)
+}
+
 function applyAgentChange(keep: LibraryKeep, change: AgentChange): LibraryKeep {
   const moved = (list: KeepList): KeepList => {
     const next: KeepList = {}
@@ -487,7 +492,28 @@ function applyAgentChange(keep: LibraryKeep, change: AgentChange): LibraryKeep {
     favorites: moved(keep.favorites),
     hidden: moved(keep.hidden),
     recent: moved(keep.recent),
-    records
+    records,
+    searches: keep.searches.map(entry => ({ ...entry, browse: renamedBrowse(entry.browse, change) }))
+  }
+}
+
+/** A saved search's source filters after an agent rename: the agent and a chat key that names it. */
+function renamedBrowse(browse: SavedBrowse, change: AgentChange): SavedBrowse {
+  const chat = browse.chat.split('\u0000')
+  const chatRenamed =
+    chat.length >= 3 && chat[0] === change.connectionId && normalizeProfileKey(chat[1]) === change.from
+  const profileRenamed = Boolean(browse.profile) && normalizeProfileKey(browse.profile) === change.from
+
+  if (!chatRenamed && !profileRenamed) {
+    return browse
+  }
+
+  return {
+    ...browse,
+    ...(profileRenamed ? { profile: change.to ?? '' } : {}),
+    ...(chatRenamed
+      ? { chat: change.to === null ? '' : chatKey(change.connectionId, change.to, chat.slice(2).join('\u0000')) }
+      : {})
   }
 }
 
@@ -497,9 +523,11 @@ onAgentChange(change => {
   agentChanges.push(change)
 
   for (const owner of storedOwners()) {
-    const lists = listsOf(decodeLibraryKeep(readKey(storageKey(owner))))
+    const stored = decodeLibraryKeep(readKey(storageKey(owner)))
+    const listsRenamed = listsOf(stored).some(list => Object.keys(list).some(key => changedKey(key, change) !== key))
+    const searchesRenamed = stored.searches.some(entry => renamedBrowse(entry.browse, change) !== entry.browse)
 
-    if (lists.some(list => Object.keys(list).some(key => changedKey(key, change) !== key))) {
+    if (listsRenamed || searchesRenamed) {
       updateLibraryKeep(owner, keep => applyAgentChange(keep, change))
     }
   }
@@ -615,6 +643,14 @@ function withRecord(keep: LibraryKeep, connectionId: string, item: ArtifactRecor
   const key = keepKey(connectionId, item)
 
   return { ...keep, records: { ...keep.records, [key]: storedRecord(connectionId, item) } }
+}
+
+/** Put or take out a key as it is now (an Undo names the key after any agent rename). */
+export function setListedKey(list: 'favorites' | 'hidden', key: string, listed: boolean, now = Date.now()) {
+  return (keep: LibraryKeep): LibraryKeep => ({
+    ...keep,
+    [list]: listed ? { ...keep[list], [key]: now } : without(keep[list], key)
+  })
 }
 
 /** Put an item in a built-in list, or take it out. */
@@ -769,6 +805,7 @@ export function itemsInView(
     const shown = index.items.filter(item => !(keyOf(item) in keep.hidden))
 
     for (const item of shown) {
+      kinds.all++
       kinds[item.kind]++
     }
 
@@ -796,6 +833,7 @@ export function itemsInView(
       continue
     }
 
+    kinds.all++
     kinds[item.kind]++
 
     if (hidden) {

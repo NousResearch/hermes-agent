@@ -169,7 +169,12 @@ export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
       {items.map(item => {
         const chat = chatOfItem(chats, item)
         if (item.kind === 'image') {
-          return <ImageCard chat={chat} item={item} key={item.id} onOpen={onOpen} />
+          return (
+            <div className="library-card-frame" key={item.id}>
+              <ImageCard chat={chat} item={item} onOpen={onOpen} />
+              <KeepItemMenu item={item} />
+            </div>
+          )
         }
         const card = (
           <>
@@ -185,20 +190,19 @@ export function ItemGrid({ items, chats, onOpen }: ImageGridProps) {
             </span>
           </>
         )
-        return item.kind === 'link' ? (
-          <ExternalLink className="library-card" href={item.href} key={item.id} title={item.value}>
-            {card}
-          </ExternalLink>
-        ) : (
-          <button
-            className="library-card"
-            data-library-id={item.id}
-            key={item.id}
-            onClick={() => onOpen(item)}
-            type="button"
-          >
-            {card}
-          </button>
+        return (
+          <div className="library-card-frame" key={item.id}>
+            {item.kind === 'link' ? (
+              <ExternalLink className="library-card" href={item.href} title={item.value}>
+                {card}
+              </ExternalLink>
+            ) : (
+              <button className="library-card" data-library-id={item.id} onClick={() => onOpen(item)} type="button">
+                {card}
+              </button>
+            )}
+            <KeepItemMenu item={item} />
+          </div>
         )
       })}
     </div>

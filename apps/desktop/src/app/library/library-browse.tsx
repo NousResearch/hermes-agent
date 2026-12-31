@@ -11,6 +11,7 @@ import { ownerItems } from '@/store/item-index'
 import type { ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
 
+import { chatOfItem } from './library-actions'
 import { useLibraryCopy } from './library-copy'
 
 export type LibraryView = 'grouped' | 'list' | 'grid'
@@ -76,6 +77,31 @@ function sourceChats(chats: Record<string, IndexedChat>, { profile, connection, 
     )
   )
 }
+
+/** Every chat's items narrowed to a saved view's list: a source filter then lists only those. */
+export function scopedChats(items: readonly ArtifactRecord[], chats: Record<string, IndexedChat>) {
+  const scoped: Record<string, IndexedChat> = Object.fromEntries(
+    Object.entries(chats).map(([key, chat]) => [key, { ...chat, items: [] as ArtifactRecord[] }])
+  )
+
+  for (const item of items) {
+    const chat = chatOfItem(chats, item)
+    const slot = chat ? scoped[chat.key] : undefined
+
+    if (slot) {
+      slot.items.push(item)
+    }
+  }
+
+  return scoped
+}
+
+/** Everything every chat names; a saved list only the chat's saved items. */
+export const browseChatsFor = (
+  view: string,
+  chats: Record<string, IndexedChat>,
+  scoped: Record<string, IndexedChat>
+) => (view === 'all' ? chats : scoped)
 
 export function browseItems(items: ArtifactRecord[], chats: Record<string, IndexedChat>, filters: Browse) {
   if (filters === initialBrowse) {

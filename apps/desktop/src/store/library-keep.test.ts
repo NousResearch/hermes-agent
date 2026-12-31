@@ -11,6 +11,7 @@ import {
   _resetLibraryKeepForTests,
   addCollection,
   addRecent,
+  currentKeepKey,
   decodeLibraryKeep,
   DEFAULT_SAVED_BROWSE,
   EMPTY_LIBRARY_KEEP,
@@ -273,4 +274,62 @@ it('a saved search remembers its browse filters, and older ones read the default
   loadLibraryKeep('studio')
 
   expect($libraryKeep.get().studio.searches[0].browse).toEqual(DEFAULT_SAVED_BROWSE)
+})
+
+it('counts hidden kept items in the All kind so a filtered list can say everything is hidden', () => {
+  const brief = record('/out/brief.md')
+
+  updateLibraryKeep('studio', setListed('favorites', 'studio', brief, true))
+  updateLibraryKeep('studio', setListed('hidden', 'studio', brief, true))
+
+  const shown = itemsInView($libraryKeep.get().studio, 'favorites', NOTHING_INDEXED)
+
+  expect(shown.items).toHaveLength(0)
+  expect(shown.kinds.all).toBe(1)
+})
+
+it('keeps a filter-only saved search after a reload', () => {
+  const browse = { ...DEFAULT_SAVED_BROWSE, days: '7' }
+
+  window.localStorage.setItem(
+    KEY,
+    JSON.stringify({ searches: [{ browse, id: 's', query: '', tab: 'file', view: 'favorites' }] })
+  )
+  _resetLibraryKeepForTests()
+  loadLibraryKeep('studio')
+
+  expect($libraryKeep.get().studio.searches).toMatchObject([{ browse, id: 's', query: '' }])
+})
+
+it('renames a saved search agent and chat filters with the agent', () => {
+  const chat = chatKey('studio', 'design', 'session-1')
+
+  updateLibraryKeep('studio', keep => ({
+    ...keep,
+    searches: [
+      {
+        browse: { ...DEFAULT_SAVED_BROWSE, chat, profile: 'design' },
+        id: 's',
+        query: 'brief',
+        tab: 'file',
+        view: 'all'
+      }
+    ]
+  }))
+  announceAgentChange('studio', 'design', 'writer')
+
+  expect($libraryKeep.get().studio.searches[0].browse).toEqual({
+    ...DEFAULT_SAVED_BROWSE,
+    chat: chatKey('studio', 'writer', 'session-1'),
+    profile: 'writer'
+  })
+})
+
+it('names the current key of a hidden item after an agent rename', () => {
+  const item = record('/out/brief.md')
+  const before = keepKey('studio', item)
+
+  announceAgentChange('studio', 'design', 'writer')
+
+  expect(currentKeepKey(before)).toBe(keepKey('studio', { ...item, profile: 'writer' }))
 })

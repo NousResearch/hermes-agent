@@ -205,6 +205,80 @@ it('makes a collection from an item and shows only what is in it', async () => {
   expect(Object.values($libraryKeep.get().local.records).map(record => record.item.profile)).toEqual(['studio'])
 })
 
+const oldSaved = {
+  href: '/out/old.txt',
+  id: 'gone:/out/old.txt',
+  kind: 'file' as const,
+  label: 'old.txt',
+  profile: 'default',
+  sessionId: 'gone',
+  sessionTitle: 'Old chat',
+  timestamp: 900,
+  value: '/out/old.txt'
+}
+
+const briefSaved = {
+  href: '/out/brief.txt',
+  id: 'Moodboard:/out/brief.txt',
+  kind: 'file' as const,
+  label: 'brief.txt',
+  profile: 'default',
+  sessionId: 'Moodboard',
+  sessionTitle: 'Moodboard',
+  timestamp: 1000,
+  value: '/out/brief.txt'
+}
+
+it('keeps the saved list rules under a source filter', async () => {
+  updateLibraryKeep('local', setListed('favorites', 'local', briefSaved, true))
+  updateLibraryKeep('local', setListed('favorites', 'local', oldSaved, true))
+  mount()
+  await pickSaved('menuitemradio', /^Favorites/)
+
+  expect(file('brief.txt')).toBeTruthy()
+  expect(file('old.txt')).toBeTruthy()
+  expect(file('notes.txt')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+  fireEvent.click(screen.getByRole('combobox', { name: 'All chats' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Moodboard' }))
+
+  // Another file of the same chat is not a favorite, and must not come back with the chat filter.
+  expect(file('brief.txt')).toBeTruthy()
+  expect(file('notes.txt')).toBeNull()
+
+  fireEvent.click(screen.getByRole('combobox', { name: 'All chats' }))
+  fireEvent.click(await screen.findByRole('option', { name: 'Old chat' }))
+
+  expect(file('old.txt')).toBeTruthy()
+  expect(file('brief.txt')).toBeNull()
+})
+
+it('keeps an older saved item previewable when its chat left the index', async () => {
+  updateLibraryKeep('local', setListed('favorites', 'local', oldSaved, true));
+  mount()
+  await pickSaved('menuitemradio', /^Favorites/)
+  fireEvent.click(file('old.txt')!)
+
+  expect(await screen.findByRole('heading', { name: 'old.txt' })).toBeTruthy()
+  await waitFor(() => expect(screen.getByRole('heading', { name: 'old.txt' })).toBeTruthy())
+})
+
+it('remembers each item stepped through in the preview', async () => {
+  mount()
+  fireEvent.click(file('notes.txt')!)
+  fireEvent.keyDown(await screen.findByRole('heading', { name: 'notes.txt' }), { key: 'ArrowRight' })
+
+  await waitFor(() => expect(Object.keys($libraryKeep.get().local.recent)).toHaveLength(2))
+})
+
+it('offers Organize on grid cards too', async () => {
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'Grid' }))
+
+  expect((await screen.findAllByRole('button', { name: 'Organize' })).length).toBeGreaterThan(0)
+})
+
 it('names a saved search by the browse filters it holds', async () => {
   updateLibraryKeep('local', keep => ({
     ...keep,

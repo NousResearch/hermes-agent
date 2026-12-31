@@ -17,7 +17,6 @@ from hermes_cli.plugins import get_plugin_manager
 from hermes_cli.plugins_cmd_catalog import login_backend_provenance_error
 from hermes_constants import get_hermes_home
 from terminal_backends.credential_files import get_credential_file_mounts, get_skills_directory_mount
-from terminal_backends.plugin import PrefixedShell, SandboxedShell
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +43,7 @@ class SkillCopies:
         if env is None:
             shutil.rmtree(self._root, ignore_errors=True)
             return
+        from terminal_backends.plugin import PrefixedShell, SandboxedShell  # health: allow PLC0415 -- only copies need it
         closing = env._closing if isinstance(env, (SandboxedShell, PrefixedShell)) else None
         try:
             # Runs at interpreter exit too, for an environment nobody cleaned up.

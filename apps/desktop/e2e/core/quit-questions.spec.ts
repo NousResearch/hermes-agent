@@ -166,6 +166,8 @@ test('an unsaved edit holds up a quit and a close in the app itself, until the u
     for (const leave of [quit, closeWindow]) {
       await leave(app, page)
       await expect(question).toContainText('notes.md')
+      // Nothing opens behind the question, where it would take Enter.
+      await page.keyboard.press('Control+k')
       await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
       await page.keyboard.press('Enter')
       await expect(question).toHaveCount(0)

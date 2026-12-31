@@ -96,14 +96,14 @@ Entries can optionally include:
 
 ## Dangerous Commands
 
-Nobody watches a batch run, so nobody can answer an approval prompt. On the `local` and `ssh` terminal backends a [flagged command](../security.md#dangerous-command-approval) or an `execute_code` script is refused, and the refusal is part of the trajectory. Either give the prompts a container backend, where these checks are skipped (see [Per-Prompt Container Images](#per-prompt-container-images)), or let batch runs use such commands on your machine:
+Nobody watches a batch run, so nobody can answer an approval prompt. On the `local` and `ssh` terminal backends a [flagged command](../security.md#dangerous-command-approval), an `execute_code` script or a `browser_exec` call is refused, and the refusal is part of the trajectory. Either give the prompts a container backend without host folders mounted, where these checks are skipped (see [Per-Prompt Container Images](#per-prompt-container-images)), or let batch runs do all of this on your machine:
 
 ```yaml
 approvals:
   batch_mode: approve   # default: deny
 ```
 
-The hardline blocklist and your `approvals.deny` rules apply either way.
+`approve` also covers the other actions Hermes asks about, such as plugin approvals, desktop control and writes to your SSH config. The hardline blocklist and your `approvals.deny` rules still apply.
 
 ## Toolset Distributions
 

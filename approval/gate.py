@@ -62,6 +62,7 @@ from approval.unattended import (
     _BATCH_CTX, _CRON_CTX, _HERMES_LAUNCHED_SINGLE_QUERY_CTX, _SINGLE_QUERY_CTX, _Unattended,
 )
 from gateway.session_finite import hermes_launched_turn, unattended_turn
+from terminal_backends.terminal_scope import terminal_env
 
 logger = logging.getLogger(__name__)
 
@@ -1911,8 +1912,11 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     # whose ask bridge _presence kept is not consulted: a client on this session (/v1/runs)
     # can answer the card, so it is asked, as the terminal guards do, instead of deciding
     # from unattended_mode.
+    # batch_mode is about runs whose commands reach this host: a container-backed batch run keeps its browser.
+    batch_browser = in_batch_run() and tool == "browser_exec" and _should_skip_container_guards(terminal_env("TERMINAL_ENV", "local"))
     contexts, denial = _unattended_scan(
-        [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
+        [ctx for ctx in _unattended_contexts()
+         if not (ctx.name == "unattended" and is_ask) and not (ctx is _BATCH_CTX and batch_browser)])
     if denial is not None:
         return _denied(
             **policy_denial(f"BLOCKED: {tool} runs arbitrary local Python (including "

@@ -79,13 +79,26 @@ def test_ordinary_commands_and_isolated_backends_are_unchanged(monkeypatch):
     assert _in_batch(monkeypatch, lambda: gate.check_all_command_guards(FLAGGED, "docker"))["approved"] is True
 
 
+@pytest.mark.parametrize(("backend", "cron", "runs"), [
+    ("local", "", False), ("ssh", "", False), ("docker", "", True), ("docker", "1", False)])
+def test_a_container_run_keeps_its_browser(monkeypatch, backend, cron, runs):
+    """browser_exec runs on this host whatever the backend; batch_mode is about runs whose commands do too."""
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    tokens = set_session_vars(cron_session=cron)
+    try:
+        result = _in_batch(monkeypatch, lambda: gate.check_execute_code_guard("page_info()", "local", tool="browser_exec"))
+    finally:
+        clear_session_vars(tokens)
+    assert result["approved"] is runs
+
+
 def test_plugin_and_file_refusals_name_the_batch_run(monkeypatch):
     plugin = _in_batch(monkeypatch, lambda: gate.request_tool_approval("memory", "write a note"))
     assert plugin["approved"] is False
     # A plugin's refusal names the context, never the switch the agent could flip (#132507).
     assert "batch runs" in plugin["message"] and "batch_mode" not in plugin["message"]
     write = _in_batch(monkeypatch, lambda: _check_approval_required_write([os.path.expanduser("~/.ssh/config")]))
-    assert "this batch run denies it" in (write or "")
+    assert "approvals.batch_mode" in str(write)
 
 
 def test_an_approving_batch_mode_does_not_waive_the_cron_job_that_started_it(monkeypatch):

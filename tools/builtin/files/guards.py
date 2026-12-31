@@ -593,7 +593,8 @@ def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
             display_target=f"<write to {display_targets}>",
             preview=partial(_write_approval_display, preview),
             cron_deny_message=blocked.format(why="requires approval but this cron session denies it."),
-            batch_deny_message=blocked.format(why="requires approval but this batch run denies it."),
+            batch_deny_message=blocked.format(
+                why="requires approval but this batch run denies it (approvals.batch_mode in config.yaml)."),
             single_query_deny_message=blocked.format(
                 why="requires approval but single-query (-q) sessions run "
                     "without a user present to approve it. To allow flagged "

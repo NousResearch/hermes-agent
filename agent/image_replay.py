@@ -415,7 +415,8 @@ def _turn_replay_window(agent: Any) -> tuple[int, bool]:
 
     cfg = load_config_readonly()
     keep = resolve_replay_recent_images(cfg)
-    if keep > 0 and decide_image_input_mode(provider, model, cfg) != "native":
+    if keep > 0 and decide_image_input_mode(
+            provider, model, cfg, base_url=(getattr(agent, "base_url", "") or "").strip() or None) != "native":
         keep = 0
     window = (keep, keep > 0 and _accepts_tool_result_images(provider, model, cfg))
     agent._image_replay_window = (key, window)

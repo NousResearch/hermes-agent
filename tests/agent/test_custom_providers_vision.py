@@ -270,6 +270,72 @@ class TestBaseUrlRouteFallback:
         }
         assert _supports_vision_override(cfg, "custom", "vision-model") is True
 
+    def test_saved_builtin_provider_does_not_hijack_live_custom_endpoint(self):
+        """A live ``custom`` turn at VISION_URL keeps its own route even though saved config
+        names ``openai``."""
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        cfg = _bare_route_cfg(VISION_URL)
+        cfg["model"] = {"provider": "openai"}
+        assert _supports_vision_override(cfg, "custom", "vision-model", base_url=VISION_URL) is True
+        assert decide_image_input_mode("custom", "vision-model", cfg, base_url=VISION_URL) == "native"
+
+    def test_auto_runtime_provider_does_not_borrow_a_stale_saved_route(self):
+        """``provider="auto"`` is unnamed, but a saved ``model.provider: openai`` still describes
+        its own saved endpoint; the entry there must not answer for it."""
+        from agent.image_routing import _supports_vision_override
+
+        cfg = _bare_route_cfg(VISION_URL)
+        cfg["model"]["provider"] = "openai"
+        assert _supports_vision_override(cfg, "auto", "vision-model") is None
+
+    def test_media_input_uses_the_active_base_url(self):
+        """Audio and video routing follow the same endpoint as images."""
+        from agent.media_input import decide_media_input_mode
+
+        cfg = {
+            "model": {"provider": "custom"},
+            "custom_providers": [
+                {
+                    "name": "vision-gateway",
+                    "base_url": VISION_URL,
+                    "models": {"vision-model": {"supports_vision": True, "supports_audio": True}},
+                }
+            ],
+        }
+        for kind in ("audio", "video"):
+            assert decide_media_input_mode(
+                kind, "custom", "vision-model", cfg,
+                api_mode="chat_completions", base_url=VISION_URL) == "native"
+            assert decide_media_input_mode(
+                kind, "custom", "vision-model", cfg,
+                api_mode="chat_completions", base_url=OTHER_URL) == "text"
+
+    def test_legacy_display_name_with_space_matches_the_route_slug(self):
+        """A legacy ``custom_providers`` entry named ``"Vision Gateway"`` answers to
+        ``custom:vision-gateway`` through the shared alias set."""
+        from agent.image_routing import _supports_vision_override
+
+        cfg = {
+            "model": {"provider": "vision-gateway", "base_url": VISION_URL},
+            "custom_providers": [
+                {
+                    "name": "Vision Gateway",
+                    "base_url": VISION_URL,
+                    "models": {"vision-model": {"supports_vision": True}},
+                }
+            ],
+        }
+        assert _supports_vision_override(cfg, "custom", "vision-model") is True
+
+    def test_explicit_empty_base_url_suppresses_the_saved_endpoint(self):
+        """An explicit ``base_url=""`` means "no endpoint", not "use saved model.base_url"."""
+        from agent.image_routing import _supports_vision_override, decide_image_input_mode
+
+        cfg = _bare_route_cfg(VISION_URL)
+        assert _supports_vision_override(cfg, "custom", "vision-model", base_url="") is None
+        assert decide_image_input_mode("custom", "vision-model", cfg, base_url="") == "text"
+
     def test_other_named_custom_provider_ignores_stale_base_url_entry(self):
         """``custom:other`` owns another endpoint; a stale URL match must not lend it vision."""
         from agent.image_routing import _supports_vision_override

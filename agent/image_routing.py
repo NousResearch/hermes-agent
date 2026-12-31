@@ -182,18 +182,20 @@ def _route_declares_capability(
 
     A ``custom`` (or unnamed/``auto``) route has no name to match, so its URL is the only
     identity: the entry the endpoint resolves to speaks for it. A named route only accepts
-    an entry carrying that route's own name or ``provider_key``, because the endpoint can
-    belong to another provider entirely.
+    an entry sharing its identity — ``name`` or ``provider_key`` compared through
+    :func:`custom_provider_aliases`, so a legacy ``"Vision Gateway"`` name still answers
+    to ``custom:vision-gateway``.
     """
     if not base_url:
         return None
     from hermes_cli.config_providers import _entries_for_route
+    from hermes_cli.providers import custom_provider_aliases
 
     named_route = route not in ("", "custom", "auto")
-    wanted = {route, route.removeprefix("custom:")} - {""}
+    wanted = custom_provider_aliases(route.replace(" ", "-"))
     for entry in _entries_for_route(base_url, None, cfg):
         if named_route:
-            names = {_clean_str(entry.get("name")).lower(), _clean_str(entry.get("provider_key")).lower()} - {""}
+            names = custom_provider_aliases(_clean_str(entry.get("name")), _clean_str(entry.get("provider_key")))
             if not names & wanted:
                 continue
         override = _model_supports_vision_override(entry.get("models"), model, keys)
@@ -249,18 +251,22 @@ def _supports_vision_override(
     override = next((v for v in (_model_supports_vision_override(m, model, keys) for m in model_maps) if v is not None), None)
     if override is not None:
         return override
-    # A concrete runtime provider is the live route and outranks config: a saved
-    # ``model.provider: custom`` must not turn ``provider="openai"`` into a URL match.
-    # ``auto`` and the runtime's canonical ``custom`` defer to the declared identity.
+    # The live route outranks saved config: a saved ``model.provider: openai`` must not
+    # describe a turn running on another endpoint. The saved name speaks only for its own
+    # endpoint — when the active URL is missing or equals saved ``model.base_url``.
+    from hermes_cli.route_identity import normalize_route_base_url
+
     runtime_provider = _clean_str(provider)
-    live_route = (
-        runtime_provider if runtime_provider.lower() not in ("", "custom")
-        else _clean_str(model_cfg.get("provider")) or runtime_provider
-    )
+    active_base_url = _vision_route_base_url(cfg, provider, model, base_url)
+    saved_route = normalize_route_base_url(_clean_str(model_cfg.get("base_url")))
+    live_route = runtime_provider
+    if runtime_provider.lower() in ("", "custom", "auto") and (
+        not active_base_url or normalize_route_base_url(active_base_url) == saved_route
+    ):
+        live_route = _clean_str(model_cfg.get("provider")) or runtime_provider
     requested = _clean_str(requested_provider)
-    route = requested if requested.lower() not in ("", "auto") else live_route
-    return _route_declares_capability(
-        cfg, model, route.lower(), keys, _vision_route_base_url(cfg, provider, model, base_url))
+    route = live_route if requested.lower() in ("", "auto", "custom") else requested
+    return _route_declares_capability(cfg, model, route.lower(), keys, active_base_url)
 
 
 def _resolve_inference_value(
@@ -607,7 +613,7 @@ def decide_image_input_mode(
         return "text"
     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
     extra = {"requested_provider": requested_provider} if requested_provider else {}
-    if base_url:
+    if base_url is not None:  # explicit "" suppresses the saved model.base_url fallback
         extra["base_url"] = base_url
     return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
 

@@ -96,3 +96,36 @@ def test_turn_probe_counts_in_flight_cron_execution():
     finally:
         with scheduler._running_lock:
             scheduler._running_job_ids.discard("idle-exit-probe-job")
+
+
+def test_background_process_keeps_disconnected_backend_alive(monkeypatch):
+    from hermes_cli.web_server_idle_proof import idle_proof
+    from terminal_backends.process_registry import process_registry
+
+    now = 0.0
+    tracker = IdleClientTracker(now=lambda: now)
+    tracker.on_open()
+    tracker.on_close()
+    now = 901.0
+    running = True
+    monkeypatch.setattr(process_registry, "has_any_active", lambda: running)
+
+    assert not should_exit_idle(tracker, 900)
+    assert idle_proof()["detail"] == "process"
+
+    running = False
+    assert should_exit_idle(tracker, 900)
+    assert idle_proof()["idle"] is True
+
+
+def test_unreadable_process_registry_prevents_idle_exit(monkeypatch):
+    from terminal_backends.process_registry import process_registry
+
+    def unavailable():
+        raise RuntimeError("registry unavailable")
+
+    monkeypatch.setattr(process_registry, "has_any_active", unavailable)
+    now = 0.0
+    tracker = IdleClientTracker(now=lambda: now)
+    now = 901.0
+    assert not should_exit_idle(tracker, 900)

@@ -116,6 +116,10 @@ _DOTENV_PUBLISHED: dict[str, tuple[str | None, str, int]] = {}
 # /reload is a separate publisher. Keep only receipts, not a second secret
 # store; do not change dotenv interpolation, launch ownership or reload policy.
 _RELOAD_RECEIPTS: dict[str, bytes] = {}
+# Values a gap-filling file (the project ``.env``) also holds but did not publish, the name being set already:
+# usually by a parent Hermes that loaded the same file. Digests, and apart from ``_DOTENV_PUBLISHED``: this
+# process owns no such value, so ``${VAR}`` resolution, reload and ``is_dotenv_publication`` must not see it.
+_FALLBACK_RECEIPTS: dict[str, bytes] = {}
 _DOTENV_PASSES = itertools.count()
 _DOTENV_LOCK = threading.RLock()
 # The environment this process was launched with, copied by the first ``load_hermes_dotenv()`` (every entry
@@ -594,6 +598,12 @@ def is_dotenv_publication(name: str, value: str) -> bool:
     return policy is not None and policy._launch_env_dotenv_publication(name, value)
 
 
+def in_fallback_dotenv(name: str, value: str) -> bool:
+    """Whether a gap-filling ``.env`` this process loaded holds *value* for *name*, which was set already."""
+    with _DOTENV_LOCK:
+        return _FALLBACK_RECEIPTS.get(name) == hashlib.sha256(os.fsencode(value)).digest()
+
+
 def publish_env_changes(before: dict[str, str], staged: dict[str, str], dotenv_names: set[str]) -> int:
     """Make ``os.environ`` go from *before* to *staged* and return how many names changed. New values are
     set before any name is removed, so a concurrent reader never sees a name missing that *staged* keeps.
@@ -776,6 +786,9 @@ def _load_dotenv_with_fallback(
         if load_pass is None:
             load_pass = next(_DOTENV_PASSES)
         resolved = _resolve_dotenv_assignments(assignments, _dotenv_lookup_env(load_pass), override=override)
+        if not override:
+            _FALLBACK_RECEIPTS.update((name, hashlib.sha256(os.fsencode(value)).digest())
+                                      for name, value in resolved.items() if value and os.environ.get(name) == value)
         for name, value in resolved.items():
             if value is None or (not override and name in os.environ):
                 continue

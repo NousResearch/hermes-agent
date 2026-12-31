@@ -76,9 +76,9 @@ def found_in_environment(name: str) -> bool:
     """Whether the variable *name* only came with the process environment: not from a ``.env`` file Hermes loaded
     (its own, an administrator's, a project's) or a secret manager configured for it."""
     from hermes_cli.config import load_env
-    from hermes_cli.env_loader import get_secret_source, is_dotenv_publication
+    from hermes_cli.env_loader import get_secret_source, in_fallback_dotenv, is_dotenv_publication
     value = os.environ.get(name)
-    return (bool(value) and not is_dotenv_publication(name, value)
+    return (bool(value) and not is_dotenv_publication(name, value) and not in_fallback_dotenv(name, value)
             and not load_env().get(name) and not get_secret_source(name))
 
 

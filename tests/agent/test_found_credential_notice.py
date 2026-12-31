@@ -165,6 +165,29 @@ def test_a_key_from_an_administrators_or_a_projects_env_file_is_not_reported(hom
     assert "Ingested DEEPSEEK_API_KEY" not in caplog.text
 
 
+def test_a_project_env_key_a_child_process_inherited_is_not_reported(home, monkeypatch, caplog):
+    """The parent published it, so the child finds it already set and its own load skips the line."""
+    from agent.credential_pool import load_pool, seeding
+    from agent.credential_sources import found_credential_notice
+    from hermes_cli import env_loader
+    monkeypatch.setattr(seeding, "_ENV_INGESTION_WARNED", set())
+    (home / ".env").write_text("OTHER=1\n", encoding="utf-8")  # with a home file the project file only fills gaps
+    project = home.parent / "project.env"
+    project.write_text(f"DEEPSEEK_API_KEY={KEY}\n", encoding="utf-8")
+
+    def noticed(exported):
+        monkeypatch.setenv("DEEPSEEK_API_KEY", exported)
+        env_loader.load_hermes_dotenv(hermes_home=home, project_env=project)
+        pool = load_pool("deepseek")
+        assert [e.runtime_api_key for e in pool.entries()] == [exported]  # Hermes does use it
+        return bool(found_credential_notice(SimpleNamespace(provider="deepseek", api_key=exported, _credential_pool=pool)))
+
+    assert not noticed(KEY)
+    assert "Ingested DEEPSEEK_API_KEY" not in caplog.text
+    assert noticed("sk-another-key-from-the-shell")  # the shell's own key wins over the project file
+    assert "Ingested DEEPSEEK_API_KEY" in caplog.text
+
+
 def _stored(store, session_id, source, surface="", prompt=""):
     """A session row as its surface writes it; the gateway relabels its own chats ``local`` and keeps the *surface*."""
     from persistence.conversation.messages import NewMessage

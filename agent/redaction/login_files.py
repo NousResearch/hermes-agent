@@ -1,6 +1,7 @@
 """The files in a Hermes home that hold credentials: which they are, and fields in them without an end.
 
 ``agent.redact`` masks values in these files by field name, so a token with no known prefix is hidden too.
+``store_values`` masks those whose secrets have no telling field name.
 """
 
 import os
@@ -8,6 +9,7 @@ import re
 from collections.abc import Callable
 
 from agent.file_safety import _CREDENTIAL_FILE_NAMES
+from agent.redact_hermes_home import in_store_dir
 
 # The stores the file tools refuse to read (the terminal can print them), and the shared Nous login.
 _STORE_PARTS = tuple(tuple(name.replace(os.sep, "/").lower().split("/"))
@@ -23,9 +25,10 @@ _UNFINISHED_FIELD_RE = re.compile(
     r'("([A-Za-z0-9_.\-]{1,128}+)"\s*+:\s*+")((?:[^"\\\r\n]|\\.)++\\?+)(?=(?:\r?\n[^"]*+|\r)?\Z)')
 
 
-def is_home_secret_file(parts: list[str]) -> bool:
-    """Whether a path, as lower-case parts, names one of these files, if it is in a Hermes home at all."""
-    return (_CONFIG_FILE_RE.fullmatch(parts[-1]) is not None or "mcp-tokens" in parts
+def is_home_secret_file(path: str) -> bool:
+    """Whether *path* names one of these files, if it is in a Hermes home at all."""
+    parts = [part for part in path.lower().split("/") if part]
+    return (_CONFIG_FILE_RE.fullmatch(parts[-1]) is not None or "mcp-tokens" in parts or in_store_dir(path)
             or parts[-1] in _STORE_BASENAMES and any(tuple(parts[-len(store):]) == store for store in _STORE_PARTS))
 
 

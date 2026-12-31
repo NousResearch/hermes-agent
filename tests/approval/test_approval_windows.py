@@ -284,7 +284,7 @@ class TestDriveLetterRoots:
     @pytest.mark.parametrize("cmd, rule", [
         # Quoted root-collapse segments glued after a quoted root still name the root.
         ("rm -rf \"$HOME\"'/'", "recursive delete of home directory"),
-        ("rm -rf '/root'\"/\"", "recursive delete of system directory"),
+        ("rm -rf '/root'\"/\"", "recursive delete of home directory"),
         ("rm -rf \"C:\"'/'", "recursive delete of drive root"),
         ("rm -rf \"C:/\"'./'\"..\"", "recursive delete of drive root"),
         ("rm -rf \"/\"'/'", "recursive delete of root filesystem"),

@@ -322,9 +322,9 @@ def _carried_payloads(command: str):
                 yield payload
 
 
-def carried_command_variants(command: str, capped: list[str] | None = None):
+def carried_command_variants(command: str, capped: list[str] | None = None, **scan):
     """Detection variants for literal carried command strings, recursing a bounded depth; each is
-    wrapper-peeled and command-start marked like the top-level command."""
+    wrapper-peeled and command-start marked like the top-level command. *scan* goes to each variant pass."""
     from approval.detection.patterns import _command_detection_variants
 
     seen, frontier = {command}, [command]
@@ -335,12 +335,12 @@ def carried_command_variants(command: str, capped: list[str] | None = None):
                 if payload in seen:
                     continue
                 seen.add(payload)
-                yield from _command_detection_variants(payload, capped=capped, floors=True)
+                yield from _command_detection_variants(payload, capped=capped, floors=True, **scan)
                 # A literal heredoc body inside the payload is text here too, as at the top level.
                 payload = _blank_literal_heredoc_bodies(payload)
                 nested.append(payload)
                 peeled = strip_wrapper_prefixes(payload)
-                yield from _command_detection_variants(peeled, capped=capped, floors=True)
+                yield from _command_detection_variants(peeled, capped=capped, floors=True, **scan)
                 # The peeled form can expose a carrier the raw walk stops before (`xargs su -c ...`).
                 if peeled not in seen:
                     seen.add(peeled)
@@ -348,12 +348,13 @@ def carried_command_variants(command: str, capped: list[str] | None = None):
         frontier = nested
 
 
-def hardline_detection_variants(command: str, capped: list[str] | None = None):
+def hardline_detection_variants(command: str, capped: list[str] | None = None, **scan):
     """The shared detection variants plus the hardline-only command-position projections:
     exec wrappers (nice, timeout, command, doas ...) peeled using the original quote state so the
     verb lands on the _CMDPOS anchor, and literal command strings carried by env -S / su -c /
     runuser -c / sh -c scanned as commands of their own. Kept out of the dangerous layer, whose
-    unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as `| bash`."""
+    unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as `| bash`.
+    *scan* (``normalize=``) goes to every variant pass."""
     from approval.detection.patterns import _command_detection_variants
     from approval.detection.quoted_newlines import _mask_quoted_newlines
 
@@ -365,10 +366,10 @@ def hardline_detection_variants(command: str, capped: list[str] | None = None):
     # wrapper (`nice "reboot"`) needs the same dequoting the bare `"reboot"` gets.
     # Its carried payloads too: `xargs sh -c 'nice reboot'` only exposes `sh -c` once peeled.
     peeled = itertools.chain(
-        _command_detection_variants(stripped, capped=capped, floors=True),
-        carried_command_variants(stripped, capped)) if stripped != masked else ()
-    carried = carried_command_variants(_blank_literal_heredoc_bodies(command), capped)
-    for variant in itertools.chain(_command_detection_variants(command, capped=capped, floors=True), peeled, carried):
+        _command_detection_variants(stripped, capped=capped, floors=True, **scan),
+        carried_command_variants(stripped, capped, **scan)) if stripped != masked else ()
+    carried = carried_command_variants(_blank_literal_heredoc_bodies(command), capped, **scan)
+    for variant in itertools.chain(_command_detection_variants(command, capped=capped, floors=True, **scan), peeled, carried):
         for candidate in (variant, dequote_rm_operands(variant) if "rm" in variant.lower() else variant):
             if candidate not in seen:
                 seen.add(candidate)

@@ -3184,6 +3184,8 @@ export const jaOverrides = {
       continuationBusy:
         'ゴールを再開しました — セッションが実行中です。続行するには、まず現在の応答を停止してください（Stop ボタンまたは Esc）',
       controlUnavailable: msg => `セッション制御を利用できません: ${msg}`,
+      mustUsePlatform: platform => `これは ${platform} のチャットです。この操作は ${platform} で行ってください。`,
+      cannotControl: 'ここからこのチャットを操作することはできません。',
       dismissError: 'エラーを閉じる',
       add: '追加'
     },
@@ -3774,6 +3776,7 @@ export const jaOverrides = {
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
     terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
     terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
+    terminalPasteRefused: 'ブラウザーが貼り付けをブロックしました。Shift+Insert を押すか、ブラウザーの設定で貼り付けを許可してからもう一度お試しください。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
     terminalExitedBody: (code: null | number, signal: null | string) =>

@@ -63,7 +63,8 @@ The ONLY import surface is `@hermes/plugin-sdk` (plus `react` /
   session atoms: `focusedSessionId` (runtime id — key for `session.*` RPC),
   `focusedStoredSessionId` (durable id — navigation / list matching),
   `focusedSessionProfile` (owner profile of the focused chat — the same value
-  as `profile`, which names the agent the plugin is used for and follows focus;
+  as `profile`, which names the agent the plugin is used for, the one
+  `ctx.rest`/`ctx.socket` reach, and follows focus;
   `gatewayProfile` is the gateway socket's home, which does not), and
   `focusedUsage` (live streamed `UsageStats` of the focused session, no RPC
   needed). `busy` is true while the focused chat is working after a send

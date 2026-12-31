@@ -1151,7 +1151,8 @@ async def _pump(authority, ref, row, worker, process, scope):
             await _finalize_managed_refusal(authority, scope['session_id'], accepted)
             from gateway.reply_delivery import settle_managed_reply
             response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, _automation_kind(row),
-                                               session_id=authority.physical_target(ref))
+                                               session_id=authority.physical_target(ref), work_succeeded=(
+                                                   row['payload'].get('local_automation_v1') or {}).get('work_succeeded') is True)
             # Like in-process execution, settlement belongs to the drain's stream lock.
             settled = await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])
             miss = await asyncio.to_thread(_hold_cache_miss, authority, scope, carried_miss)

@@ -4600,6 +4600,8 @@ export const frOverrides = {
       continuationBusy:
         "Objectif repris — session occupée, arrêtez d'abord la réponse en cours (bouton Stop ou Échap) pour poursuivre",
       controlUnavailable: msg => `Commandes de session indisponibles : ${msg}`,
+      mustUsePlatform: platform => `C'est une discussion ${platform}. Faites-le dans ${platform}.`,
+      cannotControl: 'Cette discussion ne peut pas être contrôlée depuis ici.',
       dismissError: "Masquer l'erreur",
       add: 'Ajouter'
     },
@@ -5326,6 +5328,8 @@ export const frOverrides = {
       'Cette passerelle n’offre pas d’accès shell ; ce terminal ne peut pas être rouvert. Fermez cet onglet.',
     terminalGatewayTooOldBody: 'Le Hermes de cette gateway est trop ancien pour les terminaux distants. Mettez Hermes à jour là-bas, puis ouvrez un nouveau terminal.',
     terminalGatewayUnresolvedBody: 'Desktop n’a pas pu charger ses gateways enregistrées ; ce terminal ne peut pas encore s’ouvrir. Il s’ouvrira dès leur chargement.',
+    terminalPasteRefused:
+      'Votre navigateur a bloqué le collage. Appuyez sur Maj+Inser, ou autorisez le collage dans les réglages du navigateur et réessayez.',
     terminalDisconnectedBody:
       'Terminal déconnecté. Appuyez sur Entrée pour démarrer un nouveau shell ; l’historique est conservé.',
     terminalExitedBody: (code: null | number, signal: null | string) =>

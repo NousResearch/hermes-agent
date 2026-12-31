@@ -1592,9 +1592,6 @@ platform:
   email:
     image_line: "Immagine: {url}"
     standalone_subject: "Hermes Agent"
-  irc:
-    quit_message: "Hermes Agent in arresto"
-    standalone_quit: "consegnato"
   relay:
     confirm_approve_once: "Approva una volta"
     confirm_always_approve: "Approva sempre"

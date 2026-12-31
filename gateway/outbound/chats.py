@@ -7,17 +7,20 @@ chat's transcript. A live delivery is not copied. The caller checks who may use 
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from gateway.config import GatewayConfig, HomeChannel, Platform, load_gateway_config
 from gateway.dead_targets import refused_for_good
 from gateway.delivery import DeliveryTransport, resolve_delivery_transport
@@ -230,6 +233,16 @@ def _stage(folder: Path, attachments: Sequence[Sequence[Any]]) -> str:
     return text
 
 
+def _sweep_taken_over(cache: Path) -> None:
+    """Delete folders kept for a transport once they are as old as the media caches allow: the caches' own prune
+    does not enter folders."""
+    cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
+    for folder in cache.glob("outbound-send-*"):
+        with contextlib.suppress(OSError):
+            if folder.stat().st_mtime < cutoff:
+                shutil.rmtree(folder, ignore_errors=True)
+
+
 def send_from_command(target: str, text: str, attachments: Sequence[Sequence[Any]]) -> dict[str, Any]:
     """``hermes send`` for the bound profile. Only its gateway writes the transcript copy."""
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
@@ -237,17 +250,20 @@ def send_from_command(target: str, text: str, attachments: Sequence[Sequence[Any
     if refusal := run_elsewhere_refusal():
         return {"ok": False, "error": refusal}
     folder: Path | None = None
+    taken_over = False
     try:
         message = text
         if attachments:
-            cache = get_hermes_home() / "cache"
+            cache = get_hermes_home() / "cache" / "documents"  # a root ``gateway.strict`` delivers from
             cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _sweep_taken_over(cache)
             folder = Path(tempfile.mkdtemp(prefix="outbound-send-", dir=cache))
             message = "\n\n".join(part for part in (_stage(folder, attachments), text) if part)
         answer = json.loads(outbound_send._handle_send(
             {"target": target, "message": message}, mirror=mirror_through_gateway))
+        taken_over = answer.get("final") is False  # the transport still reads the files after this returns
     finally:
-        if folder is not None:
+        if folder is not None and not taken_over:
             shutil.rmtree(folder, ignore_errors=True)
     error = answer.get("note") or answer.get("reason") if answer.get("skipped") else answer.get("error")
     message_id = answer.get("message_id")

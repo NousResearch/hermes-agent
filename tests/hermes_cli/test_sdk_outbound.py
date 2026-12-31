@@ -4,6 +4,7 @@ the user runs. Every plugin test loads a real plugin in both isolation modes and
 import argparse
 import asyncio
 import json
+import os
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from gateway.config import GatewayConfig, HomeChannel, Platform, PlatformConfig,
 from gateway.outbound.mirror_verb import MAX_TEXT_BYTES, mirror_delivery, mirror_through_gateway
 from gateway.outbound.send import send_message_tool
 from gateway.platform_registry import platform_registry
+from gateway.platforms import base as platforms_base
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.profile_routing import parse_profile_routes
 from gateway.run import GatewayRunner, _profile_runtime_scope
@@ -81,7 +83,9 @@ async def deliver(services, message):
     media = message.payload
     note(message.chat_id, message.thread_id, message.text, media and [media.filename or Path(media.source).name,
                                                                       Path(media.source).read_text()])
-    return Receipt(True, message_id="p1")
+    if message.text == "refuse":
+        return Receipt(False, error="refused")
+    return Receipt(True, message_id="p1", final=message.text != "queue")
 
 
 plugin.platform(Platform(name="alarm", label="Alarm", available=lambda services: True, create=Alarm))
@@ -101,9 +105,10 @@ def page(ctx, args):
             elif args["mode"] == "badname":
                 ctx.outbound.send("pager:c1", "x", attachments=[("../x.txt", b"x")])
             else:
-                files = [("report.txt", b"all good")] if args["mode"] == "file" else []
+                files = [("report.txt", b"all good")] if args["mode"] in ("file", "queue", "refuse") else []
+                text = args["mode"] if args["mode"] in ("queue", "refuse") else "hello"
                 target = {"home": "pager", "nowhere": "nosuch:1"}.get(args["mode"], "pager:c1")
-                sent = ctx.outbound.send(target, "hello", attachments=files)
+                sent = ctx.outbound.send(target, text, attachments=files)
                 note(sent.ok, sent.message_id, sent.error, sent.mirrored)
         except (PermissionError, ValueError) as error:
             note(type(error).__name__, str(error))
@@ -432,7 +437,7 @@ def test_without_a_gateway_a_command_sends_and_writes_no_transcript(load, monkey
     assert _out(home)[1] == [True, "p1", None, False]
     _run("page", "file")
     assert _out(home) == [["c1", None, "hello", ["report.txt", "all good"]], [True, "p1", None, False]]
-    assert not list((home / "cache").glob("outbound-send-*"))
+    assert not list((home / "cache").rglob("outbound-send-*"))
     _run("page", "badname")
     assert _out(home)[0][0] == "ValueError"
     _run("page", "nowhere")
@@ -442,6 +447,36 @@ def test_without_a_gateway_a_command_sends_and_writes_no_transcript(load, monkey
 
     assert json.loads(send_message_tool({"target": "pager:c1", "message": "hi"}))["mirrored"]  # `hermes send` still does
     assert len(mirrored) == 1
+
+
+def test_strict_media_delivery_accepts_a_commands_attachment(load, monkeypatch):
+    home = load()
+    # Read once at import, from the home the process was started with.
+    monkeypatch.setattr(platforms_base, "MEDIA_DELIVERY_SAFE_ROOTS", tuple(
+        home / "cache" / name for name in platforms_base._MEDIA_DELIVERY_CACHE_SUBDIRS))
+    path = home / "config.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()),
+                                    "gateway": {"strict": True, "trust_recent_files": False}}))
+    _run("page", "file")
+    assert _out(home) == [["c1", None, "hello", ["report.txt", "all good"]], [True, "p1", None, False]]
+
+
+def test_an_attachment_outlives_the_command_only_when_the_transport_took_it_over(load):
+    home = load()
+
+    def staged():
+        return [path.read_text() for path in (home / "cache").rglob("report.txt")]
+
+    _run("page", "refuse")
+    assert not _out(home)[1][0] and not staged()
+    _run("page", "queue")
+    assert _out(home)[1][0] and staged() == ["all good"]
+    _run("page", "file")
+    assert staged() == ["all good"]  # still being delivered
+    (folder,) = (home / "cache").rglob("outbound-send-*")
+    os.utime(folder, (0, 0))
+    _run("page", "file")
+    assert not staged() and not folder.exists()
 
 
 def _seed(home):

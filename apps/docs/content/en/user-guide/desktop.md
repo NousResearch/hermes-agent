@@ -414,6 +414,8 @@ Provider and model changes remain a local draft until you click **Apply**. **Can
 
 **Inherit from main agent** uses the parent's model and credentials. **Custom model (use parent credentials)** overrides only the model. Existing direct endpoints are shown as **Direct endpoint override**. Applying a different route clears the superseded delegation endpoint, its stored key and its wire protocol together, without removing other request settings. If the catalog is unavailable, use **Custom provider...** and **Custom model…** to enter a route manually, or click **Retry** without losing your draft.
 
+In the **Model routes** routing mode, the route dialog has the same **Fallback models** section as **Settings → Model**: add, reorder and remove the provider and model pairs tried when the route's model fails. Choose both in every row before saving; the route list then shows the chain, for example `gpt-6.3-astra → gpt-6.2-sol → qwen4-35b-a3b`.
+
 ### File browser
 
 Explore and preview the working directory without leaving the app — useful for following along as the agent reads, writes, and edits files. Set the initial project directory with `hermes desktop --cwd <path>` (or the `HERMES_DESKTOP_CWD` environment variable).

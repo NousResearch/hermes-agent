@@ -73,6 +73,28 @@ function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
   return editor.contains(range.startContainer) ? range.startContainer : null
 }
 
+/** Whether the editor holds nothing the person put there. An emptied editor keeps
+ *  one break so the caret has a line to sit on: a `<br>`, or the newline text node
+ *  Chromium leaves after select-all and delete. A typed break always comes with that
+ *  break as well, so two of them are a line the person made. */
+export function isEditorEmpty(editor: HTMLElement): boolean {
+  let scaffold = false
+
+  for (let node = editor.firstChild; node; node = node.nextSibling) {
+    if (isEmptyTextNode(node)) {
+      continue
+    }
+
+    if (scaffold || (node.nodeName !== 'BR' && node.nodeValue !== '\n')) {
+      return false
+    }
+
+    scaffold = true
+  }
+
+  return true
+}
+
 /** Keep the `data-empty` marker the placeholder paints on in step with the
  *  editor root's contents.
  *
@@ -87,7 +109,7 @@ function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
  *  whenever an edit lands next to a `contenteditable=false` chip, and counting
  *  them left an editor the user had emptied looking occupied. */
 export function markEditorEmptiness(editor: HTMLElement) {
-  if (Array.from(editor.childNodes).every(isEmptyTextNode)) {
+  if (isEditorEmpty(editor)) {
     editor.dataset.empty = ''
   } else {
     delete editor.dataset.empty
@@ -659,12 +681,10 @@ export function composerPlainText(node: Node): string {
     return el.dataset.refText
   }
 
-  // An editor holding nothing but the placeholder <br> is EMPTY. That <br> is
-  // scaffolding normalizeComposerEditorDom adds so the contenteditable keeps
-  // its height — not a line the user typed. Reading it as "\n" is how a
-  // just-cleared composer stayed non-empty: the newline got stashed as the
-  // session's draft and painted back on return.
-  if (el.dataset.slot === RICH_INPUT_SLOT && el.childNodes.length === 1 && el.firstChild?.nodeName === 'BR') {
+  // Reading the break an emptied editor keeps as "\n" is how a just-cleared
+  // composer stayed non-empty: the newline got stashed as the session's draft
+  // and painted back on return.
+  if (el.dataset.slot === RICH_INPUT_SLOT && isEditorEmpty(el)) {
     return ''
   }
 
@@ -1076,13 +1096,14 @@ export function normalizeComposerEditorDom(editor: HTMLElement) {
   // Unwrap a lone block wrapper back to inline content.
   unwrapLoneBlockWrapper(editor)
 
-  // A trailing <br> right after a chip / only whitespace is a phantom line.
+  // A trailing <br> after a chip or horizontal whitespace is a phantom line.
+  // Chromium can insert a newline text node before the caret's <br> on Shift+Enter.
   const last = editor.lastChild
 
   if (last?.nodeName === 'BR') {
     let prev: ChildNode | null = last.previousSibling
 
-    while (prev?.nodeType === Node.TEXT_NODE && !(prev.textContent || '').trim()) {
+    while (prev?.nodeType === Node.TEXT_NODE && !/\S|[\r\n]/.test(prev.textContent ?? '')) {
       prev = prev.previousSibling
     }
 

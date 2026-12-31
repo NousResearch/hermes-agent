@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Optional
 
 from bots.desktop import runtime
+from browser import launcher
+from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS
 
 DISK_CACHE_BYTES = 256 * 1024 * 1024
 
@@ -85,15 +87,21 @@ def dock_launch() -> Optional[tuple[str, str]]:
 SHARED_PROFILE_ARGS = ("--test-type", f"--disk-cache-size={DISK_CACHE_BYTES}")
 
 
+def _sandbox_bypass_for(exe: str) -> bool:
+    # A gateway imports browser.launcher at boot and this module on first use: after an in-place update, until it
+    # restarts, the launcher in memory may be one that only knows the host-wide answer.
+    per_binary = getattr(launcher, "sandbox_bypass_for", None)
+    return per_binary(exe) if per_binary is not None else launcher.needs_chromium_sandbox_bypass()
+
+
 def dock_argv(exe: str, user_data_dir: str, *, sandbox_bypass: Optional[bool] = None) -> list[str]:
     """Command the dock's Browser icon runs. ``--remote-debugging-port=0`` makes a human-started
     instance attachable (Chromium writes the chosen port to ``<user-data-dir>/DevToolsActivePort``);
     first-run / default-browser dialogs would sit between the human and the bot's tabs. The sandbox policy
-    is the launcher's (root, Docker, AppArmor userns): the human's Browser is the bot's browser."""
-    from browser.launcher import CHROMIUM_SANDBOX_BYPASS_ARGS, needs_chromium_sandbox_bypass
+    is the launcher's for this binary (root, Docker, AppArmor userns): the human's Browser is the bot's browser."""
     return [exe, f"--user-data-dir={user_data_dir}", "--remote-debugging-port=0", "--no-first-run",
             "--no-default-browser-check", *SHARED_PROFILE_ARGS,
-            *(CHROMIUM_SANDBOX_BYPASS_ARGS if (needs_chromium_sandbox_bypass() if sandbox_bypass is None
+            *(CHROMIUM_SANDBOX_BYPASS_ARGS if (_sandbox_bypass_for(exe) if sandbox_bypass is None
                                               else sandbox_bypass) else ())]
 
 

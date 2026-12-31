@@ -62,6 +62,14 @@ _MIN_FIRST_LAUNCH_TIMEOUT_S = 120
 _UNRESPONSIVE_WAIT_S = 10  # how long a live browser whose endpoint went silent (paused, swapped out) is waited for
 _POLL_INTERVAL_S = 0.1
 _STDERR_TAIL_CHARS = 1500
+# Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
+# root, root, namespaces a container's policy refuses, or that AppArmor does (credentials.cc with errno 1 or 13).
+# Another errno in the last two, such as a process limit, is not the sandbox's. Its logs mention the sandbox in
+# harmless lines too.
+_SANDBOX_REFUSED = re.compile(r"No usable sandbox|SUID sandbox helper|without --no-sandbox"
+                              r"|Failed to move to new namespace[^\n]*(?:Operation not permitted|Permission denied)"
+                              r"|FATAL:[^\]\s]*credentials\.cc[^\n]*\((?:1|13)\)")
+_NO_ENDPOINT_IN_TIME = "Chromium did not expose a DevTools endpoint in time."
 
 
 @dataclass
@@ -167,16 +175,77 @@ def _max_user_namespaces() -> str:
         return ""
 
 
+def _host_forces_sandbox_bypass() -> bool:
+    """Root or Docker: Chromium's own sandbox cannot start there, whatever the binary."""
+    return (hasattr(os, "geteuid") and os.geteuid() == 0) or running_in_docker()
+
+
 def needs_chromium_sandbox_bypass() -> bool:
-    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
-    whose kernel refuses the sandbox's namespaces)."""
+    """True when Chromium may need --no-sandbox on this host (root, Docker, AppArmor userns, or a host whose
+    kernel refuses the sandbox's namespaces); :func:`sandbox_bypass_for` answers it for one binary."""
     if chromium_sandbox_required():  # the operator would rather have no browser than one without its sandbox
         return False
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
+    return _host_forces_sandbox_bypass() or apparmor_restricts_unprivileged_userns() or userns_sandbox_blocked()
+
+
+_SANDBOX_PROBE_TIMEOUT_S = 30
+# Per process, keyed by the path as given: a snap's realpath is /usr/bin/snap, shared by every snap app. The
+# probe lock is held across the probe: launches on two keys must not probe one binary in one dir at once.
+_sandbox_verdicts: dict[str, bool] = {}
+_sandbox_probe_lock = threading.Lock()
+
+
+def sandbox_bypass_for(executable: str, env: Optional[dict] = None) -> bool:
+    """Whether ``executable`` gets ``CHROMIUM_SANDBOX_BYPASS_ARGS`` on this host: always as root, in Docker or
+    where the kernel refuses every binary the namespaces. Under the AppArmor userns restriction only a binary
+    without a ``userns`` grant (the PM/Playwright build) cannot sandbox; one with a grant (the chromium snap, Google
+    Chrome under Ubuntu's ``/etc/apparmor.d/chrome``) keeps its sandbox, so that arm asks the binary
+    (:func:`chromium_sandbox_works`)."""
+    if not needs_chromium_sandbox_bypass():
+        return False
+    if _host_forces_sandbox_bypass() or not apparmor_restricts_unprivileged_userns():
         return True
-    if running_in_docker():
+    if any(_is_no_sandbox_switch(arg, windows=False) for arg in _configured_chromium_args()):
+        # the operator already decided: nothing to ask the binary
         return True
-    return apparmor_restricts_unprivileged_userns() or userns_sandbox_blocked()
+    return not chromium_sandbox_works(executable, env)
+
+
+def chromium_sandbox_works(executable: str, env: Optional[dict] = None) -> bool:
+    """Whether ``executable`` starts with its sandbox on this host: one short headless run per binary per
+    process. Chromium sets the sandbox up before loading anything, so a binary the restriction blocks aborts at
+    once with ``No usable sandbox!``. That answer is kept, and so is a run that does not finish in time (each
+    launch would wait for it again). A run that failed for another reason (a full disk, a process limit) says
+    nothing about the sandbox: this launch gets the bypass every binary got before, the next one asks again."""
+    key = os.path.abspath(executable)
+    with _sandbox_probe_lock:
+        if key not in _sandbox_verdicts:
+            verdict = _probe_sandbox(executable, env)
+            if verdict is None:
+                return False
+            _sandbox_verdicts[key] = verdict
+        return _sandbox_verdicts[key]
+
+
+def _probe_sandbox(executable: str, env: Optional[dict]) -> Optional[bool]:
+    """Whether ``executable`` starts sandboxed; None when the run failed without answering that."""
+    if not os.access(executable, os.X_OK):
+        return None
+    from hermes_constants import hermes_home_key
+    # Started the way a real launch is (a DevTools endpoint means it is up), on a throwaway profile, one per binary.
+    # Not ``--dump-dom``: some builds never exit from it, sandboxed or not.
+    key, home_key = f"sandbox-probe:{os.path.abspath(executable)}", hermes_home_key()
+    started, err = _launch_owned(key, executable, _default_user_data_dir(key, home_key), ephemeral=True, packaged=True,
+                                 headed=False, extra_args=(), env=env, timeout=_SANDBOX_PROBE_TIMEOUT_S,
+                                 home_key=home_key, sandbox_bypass=False)
+    if started is not None:
+        stop_browser(key)
+        logger.info("browser: %s starts with its sandbox on this host", executable)
+        return True
+    logger.info("browser: %s did not start with its sandbox on this host; starting it with %s", executable,
+                " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
+    logger.debug("browser: that sandboxed start said: %s", err)
+    return False if err == _NO_ENDPOINT_IN_TIME or _SANDBOX_REFUSED.search(err or "") else None
 
 
 def _chromium_missing_hint() -> str:
@@ -312,12 +381,13 @@ def _configured_chromium_args() -> list[str]:
 
 
 def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, headed: bool,
-                        sandbox_bypass: bool, extra_args=()) -> list[str]:
-    """The launch argv (pure in its inputs + host sandbox facts + ``browser.chromium_args``).
+                        sandbox_bypass: bool, extra_args=(), env: Optional[dict] = None) -> list[str]:
+    """The launch argv (its inputs + host sandbox facts + ``browser.chromium_args``).
 
-    ``sandbox_bypass`` lets the host policy (root, Docker, AppArmor userns) add
-    ``CHROMIUM_SANDBOX_BYPASS_ARGS``; it is False for the user's own browser binary, which is never
-    started without its sandbox."""
+    ``sandbox_bypass`` lets the host policy (:func:`sandbox_bypass_for`: root, Docker, or a binary the AppArmor
+    userns restriction blocks) add ``CHROMIUM_SANDBOX_BYPASS_ARGS``; it is False for the user's own browser
+    binary, which is never started without its sandbox. ``env`` is the launch's environment, for the one
+    sandbox probe a binary may need."""
     argv = [executable, "--remote-debugging-port=0", f"--user-data-dir={user_data_dir}", *_BASE_FLAGS]
     if packaged:
         argv += _PACKAGED_ONLY_FLAGS
@@ -326,7 +396,7 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
     if not headed:
         argv.append("--headless=new")
     configured = _configured_chromium_args()
-    if sandbox_bypass and needs_chromium_sandbox_bypass():
+    if sandbox_bypass and sandbox_bypass_for(executable, env):
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]
     argv += [str(a) for a in extra_args]
     argv += configured
@@ -368,32 +438,21 @@ def _read_devtools_file(user_data_dir: str) -> Optional[tuple[int, str]]:
 
 def _log_tail(user_data_dir: str) -> str:
     try:
-        raw = Path(user_data_dir, _LAUNCH_LOG).read_bytes()[-_STDERR_TAIL_CHARS:]
+        log = Path(user_data_dir, _LAUNCH_LOG).read_bytes().decode("utf-8", errors="replace").strip()
     except OSError:
         return ""
-    return raw.decode("utf-8", errors="replace").strip()
+    tail = log[-_STDERR_TAIL_CHARS:]
+    # The stack trace Chromium prints after a sandbox refusal is longer than the tail: keep the line that says why.
+    refused = _SANDBOX_REFUSED.search(log)
+    if refused is None:
+        return tail
+    line = log[log.rfind("\n", 0, refused.start()) + 1:].partition("\n")[0]
+    return tail if line in tail else f"{line}\n{tail}"
 
 
 _SANDBOX_REQUIRED_HINT = (" Chromium's sandbox could not start, and browser.chromium_sandbox is 'required', so it was not "
                           "started without one. Run Hermes as a non-root user on a host that allows unprivileged user "
                           "namespaces, or set browser.chromium_sandbox: auto.")
-
-
-# Chromium's own words for a sandbox it will not start without: no user namespaces, a helper that is not setuid
-# root, root, namespaces a container's policy refuses, or that AppArmor does (credentials.cc with errno 1 or 13;
-# other errors there, such as a process limit, are not the sandbox's). Its logs mention the sandbox in harmless
-# lines too.
-_SANDBOX_REFUSED = re.compile(rb"No usable sandbox|SUID sandbox helper|without --no-sandbox|Failed to move to new namespace"
-                              rb"|FATAL:[^\]\s]*credentials\.cc[^\n]*\((?:1|13)\)")
-
-
-def _launch_log_names_sandbox(user_data_dir: str) -> bool:
-    """Whether Chromium's whole startup log says it refused to start for its sandbox: the stack trace it
-    prints after that is longer than the tail an error quotes."""
-    try:
-        return _SANDBOX_REFUSED.search(Path(user_data_dir, _LAUNCH_LOG).read_bytes()) is not None
-    except OSError:
-        return False
 
 
 def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: float) -> tuple[Optional[tuple[int, str]], Optional[str]]:
@@ -404,13 +463,14 @@ def _wait_for_devtools(proc: subprocess.Popen, user_data_dir: str, deadline: flo
         rc = proc.poll()
         if rc is not None:
             tail = _log_tail(user_data_dir)
+            refused = _SANDBOX_REFUSED.search(tail) is not None
             hint = (" Chromium's sandbox could not start; add --no-sandbox to browser.chromium_args."
-                    if "sandbox" in tail.lower() else "")
+                    if refused or "sandbox" in tail.lower() else "")
             if chromium_sandbox_required():
-                hint = _SANDBOX_REQUIRED_HINT if _launch_log_names_sandbox(user_data_dir) else ""
+                hint = _SANDBOX_REQUIRED_HINT if refused else ""
             return None, f"Chromium exited with code {rc} during startup.{hint}" + (f"\n{tail}" if tail else "")
         if time.monotonic() >= deadline:
-            return None, "Chromium did not expose a DevTools endpoint in time."
+            return None, _NO_ENDPOINT_IN_TIME
         time.sleep(_POLL_INTERVAL_S)
 
 
@@ -764,7 +824,7 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
     except OSError as exc:
         return None, f"Could not create the browser profile directory {udd}: {exc}"
     argv = build_chromium_argv(executable, udd, packaged=packaged, headed=_resolve_headed(headed, env),
-                               sandbox_bypass=sandbox_bypass, extra_args=extra_args)
+                               sandbox_bypass=sandbox_bypass, extra_args=extra_args, env=env)
     try:
         proc = _spawn(argv, env, udd)
     except (OSError, subprocess.SubprocessError) as exc:

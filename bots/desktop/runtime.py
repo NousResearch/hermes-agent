@@ -789,6 +789,13 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
 
 def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
     """Caller holds ``start.lock``. Takes ``_ALLOC_LOCK`` itself, from picking the number to Xvnc's claim."""
+    from browser.desktop_profile import dock_exec_line, dock_launch  # health: allow PLC0415 -- desktop_profile imports this module
+    # The bare executable (the launcher checks it exists) and the ready-made, spec-quoted Exec= line. Built before
+    # the host-wide lock: the line may start the browser once to check its sandbox, and a hung one would hold up
+    # every profile's start.
+    browser_env = {}
+    if (browser := dock_launch()) is not None:
+        browser_env = {"HERMES_BD_BROWSER_EXEC": browser[0], "HERMES_BD_BROWSER_EXEC_LINE": dock_exec_line(*browser)}
     with contextlib.ExitStack() as alloc:
         alloc.enter_context(_flocked(_ALLOC_LOCK))
         num = _pick_display()
@@ -824,12 +831,8 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
                 Path(project_root_str()), module=next_check_in.__module__)),
             "HERMES_BD_HOME": str(get_hermes_home()),
             "HERMES_BD_IDLE_FIRST_DELAY": str(next_check_in(idle_stop_seconds(), 0.0)),
+            **browser_env,
         })
-        from browser.desktop_profile import dock_exec_line, dock_launch
-        if (browser := dock_launch()) is not None:
-            # The bare executable (the launcher checks it exists) and the ready-made, spec-quoted Exec= line.
-            child_env["HERMES_BD_BROWSER_EXEC"] = browser[0]
-            child_env["HERMES_BD_BROWSER_EXEC_LINE"] = dock_exec_line(*browser)
         # A new file per start: the log is a diagnostic for THIS launch, and nothing rotates it otherwise. Not
         # truncated in place: the old screen's idle check (in a session of its own) may still hold the old file
         # open, and its late write would land in this one behind a run of NUL bytes.

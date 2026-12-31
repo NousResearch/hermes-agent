@@ -400,15 +400,15 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
     return kernel, reused, state_reset, lost_why
 
 
-def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str, dict[str, Any]]:
-    """Ship one cell request and poll for its result: (cell status, payload)."""
+def _run_remote_cell(kernel: RemoteKernel, code: str, deadline: float) -> tuple[str, dict[str, Any]]:
+    """Ship one cell request and poll for its result until *deadline* (time.monotonic):
+    (cell status, payload)."""
     kernel.cell_seq += 1
     seq = f"{kernel.cell_seq:06d}"
     q_cells, q_res = shlex.quote(f"{kernel.kernel_dir}/cells"), shlex.quote(f"cell_res_{seq}.json")
     # One round-trip: tmp write + rename publishes the request atomically.
     _remote_write(kernel.env, f"{kernel.kernel_dir}/cells/cell_req_{seq}.json",
                   json.dumps({"id": seq, "code": code}, ensure_ascii=False), atomic=True, check=True)
-    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             body = kernel.sh(f"cat {q_cells}/{q_res} 2>/dev/null", timeout=20).strip()
@@ -433,23 +433,54 @@ def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str
     return "timeout", {}
 
 
+def _kernel_info(reused: bool, state_reset: bool, lost_why: str) -> dict[str, Any]:
+    """The ``kernel`` sub-dict every remote-kernel result carries."""
+    info: dict[str, Any] = {"reused": reused, "remote": True}
+    if state_reset:
+        info["state_reset"] = True
+    if lost_why:
+        info.update(state_lost=True, note=(
+            "The previous remote kernel was gone (transport drop, container "
+            "restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
+            if lost_why == "gone" else lost_state_note(lost_why)))
+    return info
+
+
+def _queue_timeout_result(*, reused: bool, state_reset: bool, lost_why: str) -> dict[str, Any]:
+    """Result for a cell that never got its turn within its own timeout because another cell
+    still holds the kernel: a busy kernel is not an unavailable one. Unlike a cell timeout the
+    kernel is kept — not killed, not discarded — so the running cell's state survives; the queued
+    code did not run."""
+    return {
+        "status": "timeout", "stdout": "", "stderr": "", "traceback": "",
+        "tool_calls_made": 0, "kernel": _kernel_info(reused, state_reset, lost_why),
+        "tool_errors": [],
+        "queue_timeout": True,
+    }
+
+
 def execute_in_remote_kernel(
     code: str, *, env, env_type: str, task_env_id: str, sandbox_tools: frozenset,
     timeout: int, max_tool_calls: int, reset: bool, idle_exit: int = 1800,
     session_id: str | None = None, turn_id: str | None = None, conversation_id: str | None = None,
 ) -> Optional[dict[str, Any]]:
     """Run one cell in the owner's remote kernel. Returns the raw cell result dict (caller
-    post-processes output), or ``None`` when no kernel could be spawned or queueing on a busy
-    kernel outlasted this call's own timeout — the caller falls open to per-call either way.
+    post-processes output), or ``None`` only when no kernel could be spawned (the caller falls
+    open to per-call). A cell that cannot get its turn within its own timeout because another cell
+    is still running on the kernel gets an explicit timeout result instead: the busy kernel is
+    kept, not killed, so its state stays available to later calls.
     ``state_lost``/``state_reset``/``reused`` ride in the ``kernel`` sub-dict."""
     from tools.code_kernel import _resolve_owner
     owner = _resolve_owner(task_env_id)
     key = _kernel_key(owner, env_type, task_env_id, sandbox_tools)
+    # One deadline for the whole call: queueing for a busy kernel spends the cell's own budget,
+    # so neither re-acquisition nor the lock wait hands out a fresh full timeout.
+    deadline = time.monotonic() + timeout
     for _attempt in range(2):
         kernel, reused, state_reset, lost_why = _acquire_remote_kernel(
             env, env_type, owner, task_env_id, sandbox_tools, reset=reset, idle_exit=idle_exit)
         if kernel is None:
-            return None  # fail open to per-call
+            return None  # fail open to per-call: no kernel could be spawned
         kernel.last_used = time.monotonic()
         with _REGISTRY.lock:
             evicted = _evict_over_cap_unlocked(keep=key)
@@ -458,11 +489,15 @@ def execute_in_remote_kernel(
         try:
             # One cell at a time per kernel (SessionKernel.lock parity): concurrent
             # cells race cell_seq minting and let one cell's rpc-dir sweep delete a
-            # sibling's in-flight tool-RPC requests. The wait is bounded by this
-            # call's own cell budget — queueing past it and then running a full
-            # cell would double the caller-visible latency.
-            if not kernel.lock.acquire(timeout=timeout):
-                return None  # fail open to per-call
+            # sibling's in-flight tool-RPC requests. The wait is bounded by what is
+            # left of this call's own cell budget.
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not kernel.lock.acquire(timeout=remaining):
+                # Busy kernel, not an unavailable one: report an explicit timeout
+                # and keep the kernel so the running cell's state survives. Failing
+                # open to per-call here would run this code alongside the busy cell,
+                # without the session variables it was queued to use.
+                return _queue_timeout_result(reused=reused, state_reset=state_reset, lost_why=lost_why)
             try:
                 with _REGISTRY.lock:
                     registered = _REMOTE_KERNELS.get(key) is kernel
@@ -480,8 +515,13 @@ def execute_in_remote_kernel(
                         if _REMOTE_KERNELS.get(key) is kernel:
                             _REGISTRY.pop_lost(key, "gone")
                     continue
+                if deadline - time.monotonic() <= 0:
+                    # The lock came free at the deadline: do not ship a cell the
+                    # remaining budget cannot cover (that would time out and kill
+                    # the kernel the busy cell just finished on).
+                    return _queue_timeout_result(reused=reused, state_reset=state_reset, lost_why=lost_why)
                 return _run_attached_cell(kernel, key, code, env=env, task_env_id=task_env_id,
-                                          sandbox_tools=sandbox_tools, timeout=timeout,
+                                          sandbox_tools=sandbox_tools, deadline=deadline,
                                           max_tool_calls=max_tool_calls,
                                           reused=reused, state_reset=state_reset, lost_why=lost_why,
                                           session_id=session_id, turn_id=turn_id,
@@ -504,7 +544,7 @@ def execute_in_remote_kernel(
 
 
 def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task_env_id: str,
-                       sandbox_tools: frozenset, timeout: int, max_tool_calls: int,
+                       sandbox_tools: frozenset, deadline: float, max_tool_calls: int,
                        reused: bool, state_reset: bool, lost_why: str,
                        session_id: str | None = None, turn_id: str | None = None,
                        conversation_id: str | None = None) -> dict[str, Any]:
@@ -528,7 +568,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     rpc_thread.start()
     cell_status, cell_payload = "no-result", {}
     try:
-        cell_status, cell_payload = _run_remote_cell(kernel, code, timeout)
+        cell_status, cell_payload = _run_remote_cell(kernel, code, deadline)
     except Exception:
         # The atomic ship is the only remote call here that can raise (the poll
         # and result cleanup are best-effort), so the request never reached the runner and the
@@ -541,7 +581,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         rpc_thread.join(timeout=5)
-    kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
+    kernel_info = _kernel_info(reused, state_reset, lost_why)
     result: dict[str, Any] = {
         "status": "error", "stdout": captured_stream(cell_payload, "stdout"), "stderr": captured_stream(cell_payload, "stderr"),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
@@ -567,13 +607,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         result["status"] = "success"
     result["stdout_clipped"] = bool(cell_payload.get("stdout_clipped"))
     result["stderr_clipped"] = bool(cell_payload.get("stderr_clipped"))
-    if state_reset:
-        kernel_info["state_reset"] = True
-    if lost_why:
-        kernel_info.update(state_lost=True, note=(
-            "The previous remote kernel was gone (transport drop, container "
-            "restart, or idle self-exit); state from earlier calls was lost and a fresh kernel was started."
-            if lost_why == "gone" else lost_state_note(lost_why)))
     if cell_status == "error" and result["traceback"]:
         result["error"] = result["traceback"].strip().splitlines()[-1]
     stale_warning = stale_modules_warning(cell_payload)

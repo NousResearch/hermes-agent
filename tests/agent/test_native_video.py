@@ -35,7 +35,8 @@ def route(monkeypatch):
     monkeypatch.setattr(native_video, "_LIMITS", (100, 9000))
     monkeypatch.setattr(native_video, "_NOUS_LIMITS", (50, 9000))
     monkeypatch.setattr(native_video, "_shrink", lambda p, cap, *a: b"s" * cap if p.stat().st_size < 1000 else None)
-    return SimpleNamespace(provider="p", model="sees-video", requested_provider="", api_mode="chat_completions")
+    return SimpleNamespace(provider="p", model="sees-video", requested_provider="", api_mode="chat_completions",
+                           base_url="")
 
 
 def test_the_file_replaces_the_frames_only_on_the_wire_and_only_where_the_model_takes_video(route, tmp_path):
@@ -138,3 +139,33 @@ def test_a_video_is_not_priced_by_its_base64():
             {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + "A" * size}}]}])
 
     assert 0 < cost(10) == cost(4_000_000)
+
+
+def test_the_route_entry_at_the_agent_base_url_declares_audio_and_video(monkeypatch):
+    """The endpoint the agent runs on supplies audio/video capability; saved ``model.base_url`` does not."""
+    import copy
+
+    from agent import audio_eviction_policy
+
+    url = "http://fallback.example.test:8000/v1"
+    cfg = {
+        "model": {"provider": "custom", "base_url": "http://saved.example.test:8000/v1"},
+        "custom_providers": [{
+            "name": "fallback", "base_url": url,
+            "models": {"sees-audio": {"supports_audio": True, "supports_video": True}},
+        }],
+    }
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
+    agent = SimpleNamespace(provider="custom", model="sees-audio", base_url=url,
+                            requested_provider="", api_mode="chat_completions")
+    assert native_video.route_takes_video(agent, cfg) is True
+
+    messages = [{"role": "user", "content": [
+        {"type": "text", "text": "listen"},
+        {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "wav"}},
+    ]}]
+    sent = audio_eviction_policy.prepare_audio_for_route(agent, copy.deepcopy(messages))
+    assert any(part.get("type") == "input_audio" for part in sent[0]["content"])
+
+    agent.base_url = "http://text-only.example.test:8000/v1"
+    assert native_video.route_takes_video(agent, cfg) is False

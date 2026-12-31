@@ -46,8 +46,12 @@ UV_CACHE_ARCHIVE_NAME = "uv-cache.hpkg"
 _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
-def _has_signed_download(artifacts: list[dict], target: str, manifest: Path | None) -> bool:
-    return bool(artifacts) and all("source_url" in a for a in resolve_artifacts(artifacts, target, path=manifest))
+def _has_signed_download(artifacts: list[dict], target: str, shipped_manifest: Path | None) -> bool:
+    resolved = resolve_artifacts(artifacts, target)
+    if shipped_manifest is not None and resolve_artifacts(artifacts, target, path=shipped_manifest) != resolved:
+        raise ValueError("selected revision's signed artifacts differ from the builder; "
+                         "use a checkout at that revision")
+    return bool(resolved) and all("source_url" in a for a in resolved)
 
 
 def _bundle_package_names(target: str | None = None, *, signed_manifest: Path | None = None) -> list[str]:

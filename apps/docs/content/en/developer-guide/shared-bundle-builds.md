@@ -268,7 +268,9 @@ The `tools` store ships a user install's pinned PM tools, except:
   archive and PM downloads that copy. A Windows bundle built before
   `pm/signed-artifacts.json` maps the current pin keeps Chromium in the payload,
   where the bundle's signing pass (`batch-sign-binaries.mjs`) signs every `.exe`
-  and `.dll` with the app's certificate.
+  and `.dll` with the app's certificate. Preparation refuses a `--ref` whose
+  mapping for that pin differs from the builder's, as it does for a different
+  `pm/lock.json`.
 
 Docker keeps its existing TUI product at `/opt/hermes/ui-tui` and web output
 at `/opt/hermes/hermes_cli/web_dist`. The assembler also plants its shared TUI

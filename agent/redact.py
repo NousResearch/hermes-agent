@@ -497,7 +497,7 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
         return False
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
     # literal under a secret-named key corrupts the config view the agent copies back (#142574).
-    if value.lower() in _CONFIG_LITERAL_VALUES:
+    if value.lower() in _CONFIG_LITERAL_VALUES or value in ("''", '""'):
         return False
     if check_keyword and not _key_has_secret_keyword(key):
         return False

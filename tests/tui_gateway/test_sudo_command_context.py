@@ -34,10 +34,12 @@ def test_sudo_request_preserves_command_without_leaking_prompt_context(monkeypat
     command = (
         "printf '%s\\n' '" + "full context Ω " * 1000 + "' &&\n"
         "sudo env API_TOKEN=ghp_" + "X" * 36 + " first-command | sort;\n"
-        "sudo second-command --keep-final-argument"
+        "sudo second-command --keep-final-argument;\n"
+        "sudo API_KEY= third-command --flag"
     )
-    expected = _redact_approval_command(command)
+    expected = _redact_approval_command(command, is_command=True)
     assert expected != command
+    assert expected.endswith("sudo API_KEY='' third-command --flag")
     frames, replays = [], []
 
     def refuse(frame):

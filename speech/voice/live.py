@@ -307,8 +307,18 @@ def _chatgpt_call(cred: LiveCredential, sdp_offer: str, history: Optional[list],
         session["audio"]["output"]["voice"] = voice
     else:
         session.pop("audio")
-    if "input" in session:
-        session["initial_items"] = session.pop("input")
+    initial_items = list(session.pop("input", None) or [])
+    # This endpoint does not follow ``session.instructions``; it does follow a developer message.
+    # Send only the user's own instructions: the stock persona sent this way stopped delegation in an
+    # earlier test (0 of 6 calls, see #171201).
+    section = voice_section()
+    own = "\n\n".join(text for text in (
+        voice_instructions(section), str(_live_section(section).get("instructions") or "").strip()) if text)
+    if own:
+        initial_items.insert(0, {"type": "message", "role": "developer",
+                                 "content": [{"type": "input_text", "text": own}]})
+    if initial_items:
+        session["initial_items"] = initial_items
     call_id = str(uuid.uuid4())
     req = urllib.request.Request(
         f"{cred.base_url}/realtime/calls?{_CHATGPT_CALL_QUERY}", method="POST",

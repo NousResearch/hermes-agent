@@ -30,15 +30,19 @@ function ask({ isChat = true, isLeaving = false, isVisible = true } = {}) {
   const prompts = createAppPrompts({
     dialog: { showMessageBox, showMessageBoxSync: vi.fn() } as never,
     ipc: ipc as never,
-    isLeaving: () => isLeaving,
-    showsQuestions: () => isChat
+    isLeaving: () => isLeaving
   })
+
+  if (isChat) {
+    prompts.addWindow(win as unknown as BrowserWindow)
+  }
 
   const answer = confirmQuit(PROMPT, win as unknown as BrowserWindow, prompts, true, noteShown)
   const sent = webContents.send.mock.calls as [string, { id: number; prompt?: unknown }][]
 
   return {
     answer,
+    askAgain: () => confirmQuit(PROMPT, win as unknown as BrowserWindow, prompts, true),
     ipc,
     noteShown,
     reply: (reply: string, from: object = { sender: webContents, senderFrame: mainFrame }, id = sent[0]?.[1].id) =>
@@ -85,6 +89,7 @@ it('takes the question back and uses the native box when the window never shows 
 
 it.each<[string, (one: ReturnType<typeof ask>) => void]>([
   ['hangs', one => one.win.emit('unresponsive')],
+  ['loses its shell', one => void one.reply('gone')],
   ['crashes', one => one.webContents.emit('render-process-gone')],
   ['reloads', one => one.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })]
 ])('uses the native box when the window %s with the question open', async (_name, fail) => {
@@ -113,6 +118,29 @@ it('asks nothing more once the window or the app is going', async () => {
 
   expect(closed.showMessageBox).not.toHaveBeenCalled()
   expect(leaving.showMessageBox).not.toHaveBeenCalled()
+})
+
+it.each(['hide', 'minimize'])('takes %s for staying, and the next request asks again', async event => {
+  const one = ask()
+  one.reply('shown')
+  one.win.emit(event)
+  expect(await one.answer).toBe(false)
+  expect(one.sent.at(-1)).toEqual([APP_QUESTION_CHANNEL, { id: one.sent[0][1].id }])
+
+  void one.askAgain()
+  expect(one.sent.at(-1)?.[1].prompt).toEqual(PROMPT)
+  expect(one.showMessageBox).not.toHaveBeenCalled()
+})
+
+it('answers no to a question that a later one replaces', async () => {
+  const one = ask()
+  one.reply('shown')
+  const later = one.askAgain()
+  expect(await one.answer).toBe(false)
+
+  one.reply('confirm', undefined, one.sent[1][1].id)
+  expect(await later).toBe(true)
+  expect(one.showMessageBox).not.toHaveBeenCalled()
 })
 
 it('ignores a reply from another window, from a frame, or to an earlier question', async () => {

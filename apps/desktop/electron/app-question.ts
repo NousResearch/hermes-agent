@@ -5,10 +5,10 @@
  * the caller then uses the native box: a question nobody can see would leave the app impossible to quit.
  */
 
-import type { BrowserWindow, Dialog, Event, IpcMain, IpcMainEvent } from 'electron'
+import type { BrowserWindow, Dialog, Event, IpcMain, IpcMainEvent, MessageBoxSyncOptions } from 'electron'
 
 import type { QuitPrompt } from './quit-guard'
-import { isOnScreen, type PromptHost } from './unsaved-edits-guard'
+import { isOnScreen } from './unsaved-edits-guard'
 
 export const APP_QUESTION_CHANNEL = 'hermes:app-question'
 export const APP_QUESTION_REPLY_CHANNEL = 'hermes:app-question:reply'
@@ -21,23 +21,25 @@ export interface AppQuestionEvent {
   prompt?: QuitPrompt
 }
 
-export type AppQuestionReply = 'confirm' | 'keep' | 'shown'
+/** `gone`: the dialog went without an answer, as when the shell crashed. */
+export type AppQuestionReply = 'confirm' | 'gone' | 'keep' | 'shown'
 
 interface AppPromptsOptions {
   dialog: Pick<Dialog, 'showMessageBox' | 'showMessageBoxSync'>
   /** The app is going away, so a window that disappears needs no second question. */
   isLeaving: () => boolean
   ipc: Pick<IpcMain, 'off' | 'on'>
-  /** Whether this kind of window has the dialog at all. */
-  showsQuestions: (win: BrowserWindow) => boolean
 }
 
 let lastId = 0
 
-export function createAppPrompts({ dialog, ipc, isLeaving, showsQuestions }: AppPromptsOptions): PromptHost {
+export function createAppPrompts({ dialog, ipc, isLeaving }: AppPromptsOptions) {
+  const hosts = new WeakSet<BrowserWindow>()
+  const pending = new WeakMap<BrowserWindow, () => void>()
+
   /** Null: the window cannot show it. */
   const askInApp = (win: BrowserWindow, prompt: QuitPrompt, onShown: () => void): null | Promise<boolean | null> => {
-    if (!showsQuestions(win) || !isOnScreen(win)) {
+    if (!hosts.has(win) || !isOnScreen(win)) {
       return null
     }
 
@@ -53,18 +55,24 @@ export function createAppPrompts({ dialog, ipc, isLeaving, showsQuestions }: App
       if (reply === 'shown') {
         clearTimeout(timer)
         onShown()
+      } else if (reply === 'gone') {
+        giveUp()
       } else {
         resolve(reply === 'confirm')
       }
     }
 
-    const giveUp = () => {
+    const takeBack = (answer: false | null) => {
       if (!webContents.isDestroyed()) {
         webContents.send(APP_QUESTION_CHANNEL, { id } satisfies AppQuestionEvent)
       }
 
-      resolve(isLeaving() ? false : null)
+      resolve(answer)
     }
+
+    const giveUp = () => takeBack(isLeaving() ? false : null)
+    // Whoever puts the window away stays. The next request asks again, where it is seen.
+    const onPutAway = () => takeBack(false)
 
     const onNavigation = ({
       isMainFrame,
@@ -78,9 +86,15 @@ export function createAppPrompts({ dialog, ipc, isLeaving, showsQuestions }: App
     const onClosed = () => resolve(false)
     const timer = setTimeout(giveUp, SHOWN_MS)
 
+    // The window shows one question: the later one, as when a quit comes while an update asks.
+    pending.get(win)?.()
+    pending.set(win, onClosed)
+
     ipc.on(APP_QUESTION_REPLY_CHANNEL, onReply)
     win.on('unresponsive', giveUp)
     win.on('closed', onClosed)
+    win.on('hide', onPutAway)
+    win.on('minimize', onPutAway)
     webContents.on('render-process-gone', giveUp)
     webContents.on('did-start-navigation', onNavigation)
     win.focus()
@@ -90,9 +104,15 @@ export function createAppPrompts({ dialog, ipc, isLeaving, showsQuestions }: App
       clearTimeout(timer)
       ipc.off(APP_QUESTION_REPLY_CHANNEL, onReply)
 
+      if (pending.get(win) === onClosed) {
+        pending.delete(win)
+      }
+
       if (!win.isDestroyed()) {
         win.off('unresponsive', giveUp)
         win.off('closed', onClosed)
+        win.off('hide', onPutAway)
+        win.off('minimize', onPutAway)
         webContents.off('render-process-gone', giveUp)
         webContents.off('did-start-navigation', onNavigation)
       }
@@ -100,8 +120,11 @@ export function createAppPrompts({ dialog, ipc, isLeaving, showsQuestions }: App
   }
 
   return {
+    /** Windows that mount the dialog. The HUD and other small ones have no room for it. */
+    addWindow: (win: BrowserWindow) => void hosts.add(win),
     askInApp,
     showMessageBox: (...args: unknown[]) => Reflect.apply(dialog.showMessageBox, dialog, args),
-    showMessageBoxSync: (parent, options) => dialog.showMessageBoxSync(parent, options)
+    showMessageBoxSync: (parent: BrowserWindow, options: MessageBoxSyncOptions) =>
+      dialog.showMessageBoxSync(parent, options)
   }
 }

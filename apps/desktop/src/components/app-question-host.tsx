@@ -1,47 +1,78 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 
-import { $confirmRequest, confirm, type PendingConfirm, settleConfirm } from '@/store/confirm'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { $tourActive } from '@/lib/tour/tour-active'
+
+import type { AppQuestionEvent, AppQuestionReply } from '../../electron/app-question'
+
+type Question = Required<AppQuestionEvent> & { isOpen: boolean }
+
+const reply = (id: number, answer: AppQuestionReply) => window.hermesDesktop?.replyToAppQuestion?.(id, answer)
 
 /**
  * Asks what the main process wants to know before a quit, a close or an update loses something
- * (electron/app-question.ts). Mounted beside ConfirmHost, so a shell that is not up never says "shown" and the
- * main process asks in a native box instead.
+ * (electron/app-question.ts). It says "shown" only once the dialog is mounted and "gone" when it is not any
+ * more, so a shell that is still starting or has crashed leaves the question to the native box.
  */
 export function AppQuestionHost() {
-  useEffect(() => {
-    let asked: null | { id: number; pending: null | PendingConfirm } = null
+  // Kept after the answer, so the dialog does not go blank while it fades out.
+  const [question, setQuestion] = useState<null | Question>(null)
+  const openId = question?.isOpen ? question.id : null
 
-    return window.hermesDesktop?.onAppQuestion?.(({ id, prompt }) => {
-      if (!prompt) {
-        if (asked?.id === id && asked.pending) {
-          settleConfirm(false, asked.pending)
+  useEffect(
+    () =>
+      window.hermesDesktop?.onAppQuestion?.(({ id, prompt }) => {
+        if (!prompt) {
+          setQuestion(current => (current?.id === id ? { ...current, isOpen: false } : current))
+
+          return
         }
 
-        return
-      }
+        // A tour covers everything and takes every click.
+        if ($tourActive.get()) {
+          void import('@/lib/tour/run-tour').then(({ stopTour }) => stopTour('app'))
+        }
 
-      // confirm() would answer no without showing anything.
-      if ($confirmRequest.get()?.phase) {
-        return
-      }
+        setQuestion({ id, isOpen: true, prompt })
+      }),
+    []
+  )
 
-      const [cancelLabel, confirmLabel] = prompt.buttons
+  useEffect(() => {
+    if (openId === null) {
+      return
+    }
 
-      const answer = confirm({
-        cancelLabel,
-        confirmLabel,
-        description: prompt.detail,
-        destructive: true,
-        overEverything: true,
-        safeDefault: true,
-        title: prompt.message
-      })
+    reply(openId, 'shown')
 
-      asked = { id, pending: $confirmRequest.get() }
-      window.hermesDesktop?.replyToAppQuestion?.(id, 'shown')
-      void answer.then(leaves => window.hermesDesktop?.replyToAppQuestion?.(id, leaves ? 'confirm' : 'keep'))
-    })
-  }, [])
+    return () => reply(openId, 'gone')
+  }, [openId])
 
-  return null
+  if (!question) {
+    return null
+  }
+
+  const { id, isOpen, prompt } = question
+  const [cancelLabel, confirmLabel] = prompt.buttons
+
+  return (
+    <ConfirmDialog
+      cancelLabel={cancelLabel}
+      confirmLabel={confirmLabel}
+      description={prompt.detail}
+      destructive
+      dismissOnConfirm
+      key={id}
+      onClose={() => {
+        // After a confirm this comes second, and only the first answer counts.
+        reply(id, 'keep')
+        setQuestion({ ...question, isOpen: false })
+      }}
+      onConfirm={() => reply(id, 'confirm')}
+      open={isOpen}
+      overEverything
+      safeDefault
+      title={prompt.message}
+    />
+  )
 }

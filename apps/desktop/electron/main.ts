@@ -11052,6 +11052,7 @@ function spawnBrowserWindow(tabId) {
 
   minimizeToTray.registerWindow(win)
   guardBrowserWindowClose(win, () => quitInProgress || quitHold.isSettled())
+  appPrompts.addWindow(win)
   win.on('closed', () => {
     notifyBrowserPopoutClosed(tabId)
     // Deferred: browserWindows' own self-delete 'closed' listener is attached
@@ -14989,12 +14990,7 @@ const activeWorkCache = createActiveWorkCache()
 // last-window close guard below is installed centrally for all of them.
 const chatWindows = new Set<BrowserWindow>()
 
-const appPrompts = createAppPrompts({
-  dialog,
-  ipc: ipcMain,
-  isLeaving: () => quitInProgress,
-  showsQuestions: window => chatWindows.has(window)
-})
+const appPrompts = createAppPrompts({ dialog, ipc: ipcMain, isLeaving: () => quitInProgress })
 
 function hasOtherChatWindows(window: BrowserWindow): boolean {
   return [...chatWindows].some(candidate => candidate !== window && !candidate.isDestroyed())
@@ -16555,6 +16551,7 @@ const endsWithChatWindow = () => browserWindows.size === 0 && quitHold.hasPages(
 
 function registerChatWindow(window: BrowserWindow) {
   chatWindows.add(window)
+  appPrompts.addWindow(window)
   window.on('close', (event: Electron.Event) => {
     // The tray's close-to-tray handler runs first (registered first) and
     // absorbs the close into a hide — the work keeps running, so there is

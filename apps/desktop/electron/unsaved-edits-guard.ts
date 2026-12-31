@@ -23,7 +23,7 @@ import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAct
 
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 
-export interface PromptHost {
+interface PromptHost {
   /** Hermes's own dialog (app-question.ts). Null, now or later: this window cannot show it. */
   askInApp?: (parent: BrowserWindow, prompt: QuitPrompt, onShown: () => void) => null | Promise<boolean | null>
   showMessageBox: {

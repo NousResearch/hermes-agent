@@ -134,6 +134,7 @@ Call `delegate_task` directly — it is NOT available inside execute_code or scr
 The reviewer gets ONLY the diff and static scan results. No shared context with
 the implementer. Fail-closed: unparseable response = fail.
 
+```python
 delegate_task(
     tasks=[
         {

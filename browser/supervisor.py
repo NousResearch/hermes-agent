@@ -170,6 +170,9 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._documents: dict[str, int] = {}
         # The tab the task's browser_exec daemon last drove (``set_driven_target``); ``focus_page`` prefers it.
         self._driven_target_id: Optional[str] = None
+        # True once browser_exec (or a targeted ``browser_cdp``) recorded the tab this task drives; an
+        # on-demand attach for a dialog/frame probe alone must not count as a page of this task's own.
+        self._has_driven_page = False
         # Dialog auto-dismiss watchdog handles (per dialog id) + id generator.
         self._dialog_watchdogs: dict[str, asyncio.TimerHandle] = {}
         self._dialog_seq = 0
@@ -388,12 +391,20 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             return _fail(f"Input.insertText failed: {response['error']}")
         return {"ok": True}
 
+    @property
+    def has_driven_page(self) -> bool:
+        """Whether this task recorded the tab it drives (``set_driven_target``): a supervisor attached on
+        demand only for a dialog/frame probe never did, so it must not count as the task's own page."""
+        with self._state_lock:
+            return self._has_driven_page
+
     def set_driven_target(self, target_id: Optional[str]) -> None:
-        """Record the CDP target the task's browser_exec session drives (None: unknown) and mark the task
-        active: this is browser_exec COMPLETING, so its idle clock restarts here, not at launch. Only
-        browser_exec calls it (never a janitor/sweep)."""
+        """Record the CDP target the task's browser_exec session drives (None: unknown), mark the task as
+        owning a driven page, and mark it active: this is browser_exec COMPLETING, so its idle clock
+        restarts here, not at launch. Only browser_exec and a targeted browser_cdp call it."""
         with self._state_lock:
             self._driven_target_id = target_id
+            self._has_driven_page = True
         _touch_activity(self.task_id)
 
     def focus_page(self, origin: str | tuple[str, ...], *, accept: Optional[str] = None,

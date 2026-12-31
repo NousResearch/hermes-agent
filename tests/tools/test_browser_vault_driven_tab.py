@@ -171,6 +171,112 @@ def test_idle_time_starts_when_browser_exec_records_its_tab(monkeypatch):
 
 
 @pytest.mark.platforms("linux", "macos")
+def test_a_long_browser_exec_keeps_its_supervisor_until_the_tab_is_recorded(monkeypatch):
+    """A 150 s browser_exec call outlives the idle timeout: the pin around the command and the driven-tab
+    record keeps the supervisor out of the janitor, and idle expiry resumes from the release."""
+    from types import SimpleNamespace
+
+    import tools.browser_use_cli as bu_cli
+    from browser import session as bs
+    from browser import session_lifecycle as lifecycle
+    from browser import supervisor as browser_supervisor
+
+    class _Clock:
+        now = 1_000.0
+
+        def time(self) -> float:
+            return self.now
+
+    clock = _Clock()
+    monkeypatch.setattr(lifecycle, "time", clock)
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 120)
+    monkeypatch.setattr(lifecycle, "_stop_idle_named_daemons", lambda: None)
+    monkeypatch.setattr(bs, "_active_sessions", {})
+    monkeypatch.setattr(bs, "_session_last_activity", {"t": 1_000.0})
+    monkeypatch.setattr(bs, "_session_owner_homes", {})
+    monkeypatch.setattr(bs, "_cleanup_failures", {})
+    monkeypatch.setattr(bs, "_pinned_activity_tasks", {})
+    recorded: list = []
+    stopped: list = []
+    during: dict[str, bool] = {}
+
+    class _Sup:
+        def set_driven_target(self, target_id):
+            recorded.append(target_id)
+
+    class _Registry:
+        def __init__(self):
+            self.sups = {"t": _Sup()}
+
+        def get_or_start(self, task_id, cdp_url, **kw):
+            return self.sups.setdefault(task_id, _Sup())
+
+        def get(self, task_id, **kw):
+            return self.sups.get(task_id)
+
+        def stop(self, task_id):
+            stopped.append(task_id)
+            self.sups.pop(task_id, None)
+
+    registry = _Registry()
+    monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", registry)
+    monkeypatch.setattr(bs, "get_session_info",
+                        lambda key: {"cdp_url": "ws://127.0.0.1:47000/devtools/browser/x", "features": {"local": True}})
+    monkeypatch.setattr(bu_cli, "harness_current_target", lambda env: "T-own")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["/bin/true"])
+
+    def run_cli(cmd, code, env, timeout):
+        clock.now += 150  # the browser-use call outlives the idle timeout
+        lifecycle.cleanup_inactive_sessions()
+        during["alive"] = "t" in registry.sups
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", run_cli)
+
+    result = json.loads(bu_cli.browser_exec("print(1)", task_id="t"))
+    assert result["success"] is True, result
+    assert during["alive"] is True and recorded == ["T-own"]
+    assert bs._session_last_activity["t"] == 1_150.0
+    bs._session_owner_homes.pop("t", None)  # the sweeps must not re-enter a profile scope
+    clock.now += 60
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == [] and "t" in registry.sups
+    clock.now += 61
+    lifecycle.cleanup_inactive_sessions()
+    assert stopped == ["t"]
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_targeted_browser_cdp_call_sets_the_tab_a_later_vault_fill_focuses(supervisor, monkeypatch):
+    """browser_cdp(target_id=...) drove that tab: it is recorded as the task's page, so a vault fill
+    focuses it instead of the first same-origin tab."""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from browser import session_cdp
+    from browser.supervisor import SUPERVISOR_REGISTRY
+    from tools import browser_cdp_tool, browser_vault_tool
+
+    sup, cdp = supervisor
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_by_task", {"t": sup})
+    monkeypatch.setattr(SUPERVISOR_REGISTRY, "_home_by_task", {})
+    monkeypatch.setattr(session_cdp, "get_cdp_override", lambda: cdp.url)
+    monkeypatch.setattr(session_cdp, "ensure_cdp_supervisor", lambda task_id: None)
+
+    out = json.loads(browser_cdp_tool.browser_cdp(method="Runtime.evaluate", params={"expression": "1"},
+                                                  target_id="T-own", task_id="t"))
+    assert out["success"] is True, out
+    assert sup._driven_target_id == "T-own" and sup.has_driven_page is True
+
+    cdp.attached.clear()
+    meta = SimpleNamespace(id="h", kind="login", origin=_ORIGIN, allowed_origins=(_ORIGIN,))
+    with patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup):
+        page = browser_vault_tool._bound_page_origin("t", meta, "login")
+    assert (page.origin, page.session) == (_ORIGIN, "S-T-own")
+    assert cdp.attached == ["T-own"]
+
+
+@pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize(("owners", "expected"), [
     ({"BH_OWNER": "selected", "CLAUDE_CODE_SESSION_ID": "parent"}, "selected"),
     ({"CLAUDE_CODE_SESSION_ID": "parent", "CODEX_THREAD_ID": "thread"}, "parent"),

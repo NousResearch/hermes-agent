@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Optional
 
 from agent.redaction.cdp_path import redact_cdp_url
 from browser import session_cdp as browser_session_cdp
+from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -379,6 +380,18 @@ def _browser_cdp_via_supervisor(task_id: str, frame_id: str, method: str, params
                        "result": _redact_cdp_method_result(method, result_msg.get("result", {}))}, ensure_ascii=False)
 
 
+def _record_driven_target(task_id: str, target_id: str) -> None:
+    """Record the tab a targeted ``browser_cdp`` call drove on the task's supervisor, attaching one on the
+    configured endpoint when the call was the first thing to touch it. A later ``browser_vault`` fill then
+    focuses that tab, and the task is known to drive a real page (Desktop preview stops being its default)."""
+    supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
+    if supervisor is None:  # browser.cdp_url set without browser_exec: attach on demand
+        browser_session_cdp.ensure_cdp_supervisor(task_id)
+        supervisor = SUPERVISOR_REGISTRY.get(task_id, touch=True)
+    if supervisor is not None:
+        supervisor.set_driven_target(target_id)
+
+
 def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id: Optional[str] = None,
                 frame_id: Optional[str] = None, timeout: float = 30.0, task_id: Optional[str] = None) -> str:
     """Send a raw CDP command (see ``CDP_DOCS_URL``). ``target_id`` attaches a fresh stateless connection
@@ -443,6 +456,7 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_method_result(method, result)}
     if target_id:
         payload["target_id"] = target_id
+        _record_driven_target(effective_task_id, target_id)  # the tab this call drove is the task's page
     return json.dumps(payload, ensure_ascii=False)
 
 

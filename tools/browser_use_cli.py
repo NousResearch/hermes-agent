@@ -1251,11 +1251,15 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             release_driven_daemon(daemon)
             harness_lease.release(lease)
 
+    # The command and the driven-tab record live under one pin: a 180 s run outlives the idle timeout, and
+    # the supervisor must not be reaped between the CLI finishing and ``_record_driven_tab`` running.
     if bot_desktop_browser:
         from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
+        with session_lifecycle.pin_session_activity(task_id or "default"):
+            dispatched = run_fenced({"features": {"local": True}}, dispatch)
     else:
-        dispatched = dispatch()
+        with session_lifecycle.pin_session_activity(task_id or "default"):
+            dispatched = dispatch()
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:

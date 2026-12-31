@@ -143,6 +143,9 @@ export const ruOverrides = {
   boot: ruBoot.boot,
   notifications: {
     region: 'Уведомления',
+    providerAuth: {
+      signInExpired: provider => `Срок действия входа в ${provider} истёк. Войдите снова.`
+    },
     hide: 'Скрыть',
     show: 'Показать',
     more: count =>

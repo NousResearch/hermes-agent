@@ -450,6 +450,9 @@ export const deOverrides = {
   boot: deBoot.boot,
   notifications: {
     region: 'Benachrichtigungen',
+    providerAuth: {
+      signInExpired: provider => `${provider}: Anmeldung abgelaufen. Bitte erneut anmelden.`
+    },
     hide: 'Ausblenden',
     show: 'Anzeigen',
     more: count => `${count} weitere ${count === 1 ? 'Benachrichtigung' : 'Benachrichtigungen'}`,

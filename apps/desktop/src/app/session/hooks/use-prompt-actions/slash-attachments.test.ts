@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -533,7 +534,7 @@ describe('a user quick command the gateway may resolve to /review or /refine', (
         return undefined
       }
 
-      return 'attachments' in sent ? new Error('invalid_params: /loop does not take attachments') : { output: '↻ Loop set' }
+      return 'attachments' in sent ? new JsonRpcGatewayError('invalid_params', { data: { detail: '/loop does not take attachments' } }) : { output: '↻ Loop set' }
     })
 
     await old.run('/loop 5m compare with this', { attachments: [IMAGE], onAttachmentsUnconsumed: kept })

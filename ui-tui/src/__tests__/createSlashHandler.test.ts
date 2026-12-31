@@ -58,6 +58,33 @@ describe('createSlashHandler', () => {
     expect(gatewayWork(ctx)).toHaveLength(1)
   })
 
+  it('gives back images /loop did not use, and starts the loop on a gateway that refuses them', async () => {
+    patchUiState({ sid: 'owner' })
+    const ctx = buildCtx()
+    ctx.gateway.gw.isCanonical = true
+    const attachments = [{ mime: 'image/png', path: '/staged/shot.png' }]
+    const restoreImages = vi.fn()
+    const expand = (value: string) => value.replace('[[ Image 1 ]]', '').trim()
+    const sent = () => ctx.gateway.gw.request.mock.calls.filter(([method]) => method === 'slash.exec')
+
+    ctx.gateway.gw.request.mockResolvedValue({ attachments_used: false, output: 'Loop stopped' })
+    createSlashHandler(ctx)('/loop stop [[ Image 1 ]]', { attachments, expand, restoreImages })
+    await vi.waitFor(() => expect(restoreImages).toHaveBeenCalledTimes(1))
+    expect(sent()[0]![1]).toMatchObject({ command: 'loop stop' })
+
+    ctx.gateway.gw.request.mockReset()
+    ctx.gateway.gw.request.mockImplementation((_method: string, params?: Record<string, unknown>) =>
+      params?.attachments
+        ? Promise.reject(
+            Object.assign(new Error('invalid_params'), { code: 4000, data: { detail: '/loop does not take attachments' } })
+          )
+        : Promise.resolve({ output: 'Loop set' })
+    )
+    createSlashHandler(ctx)('/loop 5m compare [[ Image 1 ]]', { attachments, expand, restoreImages })
+    await vi.waitFor(() => expect(restoreImages).toHaveBeenCalledTimes(2))
+    expect(sent().map(([, params]) => 'attachments' in params!)).toEqual([true, false])
+  })
+
   it('sends /loop its attached images with the command', async () => {
     patchUiState({ sid: 'owner' })
     const ctx = buildCtx()

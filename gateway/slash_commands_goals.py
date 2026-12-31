@@ -346,14 +346,16 @@ class GatewayGoalCommandsMixin:
         # within a day, and the loop may run for longer.
         types = getattr(event, "media_types", None) or []
         files: list[tuple[str, str]] = [(url, types[i] if i < len(types) else "")
-                                        for i, url in enumerate(getattr(event, "media_urls", None) or ())]
+                                        for i, url in enumerate(getattr(event, "media_urls", None) or ())
+                                        if event.media_origin.get(url) != "quoted"]  # not the replied-to photo
         in_executor = self._run_in_executor_with_context  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if files and await in_executor(loop_takes_files, args):
             try:
                 kept = await in_executor(mgr.keep_files, files)
                 files = [(item["path"], item["mime"]) for item in kept]
             except (OSError, ValueError):
-                logger.warning("/loop attachments could not be kept for %s", sid, exc_info=True)  # dispatch refuses
+                logger.warning("/loop attachments could not be kept for %s", sid, exc_info=True)
+                return "/loop: the attached files could not be read, so no loop was set. Send them again to retry."
         result = dispatch_loop_command(mgr, args, route=route,
                                        heartbeat=HeartbeatManager(session_id=sid), files=files)
         self._mark_attachments_used(bool(result.get("files_used")))

@@ -309,8 +309,7 @@ const LOOP_CONTROL = /^(?:status|pause|resume|stop|clear|cancel|off|help|--help|
 const mayAliasAttachedFork = (ctx: SlashActionCtx) =>
   Boolean(ctx.attachments?.length && (ctx.userCommand || (ctx.name === 'loop' && !LOOP_CONTROL.test(ctx.arg.trim()))))
 
-// The last two are older backends: one names the unsupported field, one answers its bare code.
-const ATTACHMENTS_REFUSED = /does not take attachments|attachments are not supported|^invalid_params$/i
+const ATTACHMENTS_REFUSED = /does not take attachments/i
 
 function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmentsForSubmit: SlashCommandDeps['syncAttachmentsForSubmit'], copy: SlashCommandDeps['copy']) {
   const invocationAttachments = options?.attachments?.length ? options.attachments : undefined
@@ -629,9 +628,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
           renderSlashOutput(result.output || `/${name}: no output`)
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-
-          if (probe && ATTACHMENTS_REFUSED.test(message)) {
+          // The gateway says so in the refusal's detail. Any other refusal (an upload that is gone) is shown.
+          if (probe && ATTACHMENTS_REFUSED.test(slashErrorText(error))) {
             return false
           }
 

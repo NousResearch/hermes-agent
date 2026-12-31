@@ -48,10 +48,10 @@ class _Runner(GatewayGoalCommandsMixin):
         return "k"
 
 
-def _loop(text, *files):
+def _loop(text, *files, quoted=()):
     event = MessageEvent(text=text, source=SimpleNamespace(platform="telegram", chat_id="1"),
                          message_type=MessageType.DOCUMENT, media_urls=[str(p) for p, _m in files],
-                         media_types=[m for _p, m in files])
+                         media_types=[m for _p, m in files], media_origin={str(p): "quoted" for p in quoted})
 
     async def run():
         with capture() as sink:
@@ -108,3 +108,6 @@ def test_file_references_reach_the_run_and_never_hide_the_arguments(store, tmp_p
     assert not _loop("/loop @file:/work/notes.md\n\nstatus", (shot, "image/png"))[1]
     assert not _loop("/loop 10m /recap", (shot, "image/png"))[1]
     assert LoopManager(SID).state.prompt == "/recap" and LoopManager(SID).state.files == []
+    # Replying to a photo is not attaching it, even one that could not be downloaded.
+    _reply, used = _loop("/loop 5m poll the build", ("https://cdn/x.png", "image/png"), quoted=["https://cdn/x.png"])
+    assert not used and LoopManager(SID).state.prompt == "poll the build" and LoopManager(SID).state.files == []

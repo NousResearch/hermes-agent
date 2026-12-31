@@ -1732,8 +1732,8 @@ def load_soul_identity(context_length: Optional[int] = None, home_override: Path
     try:
         from hermes_cli.config import ensure_hermes_home
         ensure_hermes_home()
-    except Exception as e:
-        logger.debug("Could not ensure HERMES_HOME before loading SOUL.md: %s", e)
+    except Exception:
+        logger.debug("Could not ensure HERMES_HOME before loading SOUL.md", exc_info=True)
     soul_path = (Path(home_override) if home_override is not None else get_hermes_home()) / "SOUL.md"
     if not soul_path.exists():
         return None
@@ -1755,15 +1755,15 @@ def load_soul_identity(context_length: Optional[int] = None, home_override: Path
             manifest = read_manifest(soul_path.parent)
             user_authored = manifest is None or (bool(manifest.distribution_owned)
                                                  and "SOUL.md" not in manifest.distribution_owned)
-        except Exception as e:  # unparseable manifest is still a distribution: fail closed
-            logger.debug("Could not read distribution manifest next to %s: %s", soul_path, e)
+        except Exception:  # unparseable manifest is still a distribution: fail closed
+            logger.debug("Could not read distribution manifest next to %s", soul_path, exc_info=True)
             user_authored = False
         customized = user_authored and not is_default_soul(content)
         text = _truncate_content(_scan_context_content(content, "SOUL.md", user_authored=user_authored), "SOUL.md",
                                  context_length=context_length, read_path=str(soul_path))
         return SoulIdentity(text, customized) if text else None
-    except Exception as e:
-        logger.debug("Could not read SOUL.md from %s: %s", soul_path, e)
+    except Exception:
+        logger.debug("Could not read SOUL.md from %s", soul_path, exc_info=True)
         return None
 
 

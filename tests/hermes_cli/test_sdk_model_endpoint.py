@@ -333,3 +333,27 @@ def test_a_provider_that_resolves_to_its_own_account_needs_nothing_more(home, mo
     _load(home, ["openai", "lab"])
     assert _ask("openai")["headers"]["Authorization"] == f"Bearer {key}"  # Hermes runs it as a custom endpoint
     assert _ask("lab")["url"] == _LAB
+
+
+@pytest.mark.parametrize("mode", ["chat_completions", "codex_responses", "anthropic_messages"])
+def test_the_address_never_carries_query_parameters(home, mode):
+    entry = {"api_key": _KEY, "models": ["m"], "api_mode": mode, "extra_headers": {"X-Gateway": _GATEWAY}}
+    _load(home, ["lab"])
+    for query, expected in (("?tenant=a&v=2", {"tenant": "a", "v": "2"}), ("?", {}), ("", {})):
+        _configure(home, providers={"lab": {**entry, "base_url": f"https://lab.example/api{query}"}})
+        found = _ask("lab")
+        assert (found["url"], found["mode"], found["query"]) == ("https://lab.example/api", mode, expected)
+        assert found["headers"]["X-Gateway"] == _GATEWAY and "tenant" not in found["repr"].replace("example", "")
+
+
+@pytest.mark.parametrize("query, version", [("?api-version=2024-01-01&tenant=a", "2024-01-01"), ("?tenant=a", None)])
+def test_an_azure_messages_address_keeps_the_version_it_names(home, monkeypatch, query, version):
+    from agent.anthropic_adapter import _base_client_kwargs
+
+    url = "https://res.services.ai.azure.com/anthropic"
+    monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", _KEY)
+    _configure(home, model={"provider": "azure-foundry", "base_url": url + query, "api_mode": "anthropic_messages"})
+    _load(home, ["azure-foundry"])
+    found = _ask("azure-foundry", "claude-sonnet-4-6")
+    default = _base_client_kwargs(url, None)[1]["default_query"]["api-version"]
+    assert (found["url"], found["query"]) == (url, {"api-version": version or default, "tenant": "a"})

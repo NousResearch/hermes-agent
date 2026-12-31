@@ -191,6 +191,7 @@ def _headers(runtime: Mapping[str, Any], key: str, base_url: str) -> dict[str, s
 def _endpoint(provider: str, model: str, runtime: Mapping[str, Any]) -> "ModelEndpoint":
     """What the plugin gets of *runtime*, *provider*'s for *model*. The caller checked access."""
     from agent.anthropic_adapter import _base_client_kwargs
+    from agent.auxiliary_client import _extract_url_query_params
     from agent.image_routing import _lookup_supports_vision
     from hermes_cli.auth_constants import LMSTUDIO_NOAUTH_PLACEHOLDER
     from hermes_cli.config import load_config_readonly
@@ -210,10 +211,14 @@ def _endpoint(provider: str, model: str, runtime: Mapping[str, Any]) -> "ModelEn
         raise LookupError(f"Model provider {provider!r} has no API key or sign-in in this profile")
     if key in (NO_KEY_PLACEHOLDER, LMSTUDIO_NOAUTH_PLACEHOLDER):
         key = ""
-    url, options = _base_client_kwargs(base_url, None) if api_mode == "anthropic_messages" else (base_url.rstrip("/"), {})
+    # The plugin appends a path to the address, so what the user wrote after `?` travels in `query`.
+    url, query = base_url.partition("?")[0].rstrip("/"), _extract_url_query_params(base_url)[1] or {}
+    if api_mode == "anthropic_messages":
+        url, options = _base_client_kwargs(url, None)
+        query = {**options.get("default_query", {}), **query}
     return ModelEndpoint(
         base_url=url, api_mode=cast("EndpointApiMode", api_mode), headers=_headers(runtime, key, url),
-        sign_in_kind=_sign_in_kind(runtime, key), query=options.get("default_query", {}),
+        sign_in_kind=_sign_in_kind(runtime, key), query=query,
         accepts_images=_lookup_supports_vision(
             provider, model, load_config_readonly() or {}, requested_provider=provider))
 

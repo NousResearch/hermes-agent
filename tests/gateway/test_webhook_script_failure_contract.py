@@ -1,6 +1,7 @@
 """Opt-in webhook script failures are retryable, explicit vetoes are not."""
 
 import asyncio
+import logging
 import subprocess
 from unittest.mock import patch
 
@@ -54,6 +55,28 @@ def test_nonzero_stdout_cannot_transform_legacy_payload(tmp_path, monkeypatch):
     assert processor.run_route_script("filter.py", {"body": "old"}) == (False, None)
     with pytest.raises(WebhookScriptFailure):
         processor.run_route_script("filter.py", {"body": "old"}, failure_is_error=True)
+
+
+@pytest.mark.parametrize("failure_is_error", [False, True])
+def test_nonzero_stderr_never_reaches_info_or_warning_logs(
+        tmp_path, monkeypatch, caplog, failure_is_error):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    secret = "private-stderr-unique-marker"
+    _script(tmp_path, f"import sys\nprint({secret!r}, file=sys.stderr)\n"
+                      f"print('private-stdout-unique-marker')\nraise SystemExit(7)\n")
+    # Even explicitly disabled redaction must not change the logging contract.
+    monkeypatch.setattr("agent.redact.redact_sensitive_text", lambda value: value)
+    processor = WebhookRouteProcessor()
+    with caplog.at_level(logging.INFO, logger="gateway.platforms.webhook_filters"):
+        if failure_is_error:
+            with pytest.raises(WebhookScriptFailure):
+                processor.run_route_script("filter.py", {}, failure_is_error=True)
+        else:
+            assert processor.run_route_script("filter.py", {}) == (False, None)
+    messages = [record.getMessage() for record in caplog.records if record.levelno >= logging.INFO]
+    assert any("exit code 7" in message for message in messages)
+    assert all(secret not in message and "private-stdout-unique-marker" not in message
+               for message in messages)
 
 
 @pytest.mark.parametrize("value", ["missing.py", "../outside.py", "", None, 42])

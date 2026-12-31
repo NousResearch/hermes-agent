@@ -233,20 +233,20 @@ class WebhookRouteProcessor:
         except Exception as exc:
             return fail(f"script execution failed: {exc}")
         stdout, stderr = (result.stdout or "").strip(), (result.stderr or "").strip()
-        try:
-            from agent.redact import redact_sensitive_text
-            stdout, stderr = redact_sensitive_text(stdout), redact_sensitive_text(stderr)
-        except Exception as exc:
-            logger.warning("[webhook] Failed to redact script output: %s", exc)
-            stdout = stderr = "[REDACTED - redaction failed]"
         if result.returncode != 0:
-            # A veto normally says why; rc!=0 with NO output at all is the "interpreter never
-            # started" signature (WSL stub, missing shebang target) and must reach errors.log.
+            # Keep the no-output warning (a likely interpreter launch failure), but never
+            # log script stderr or stdout: redaction can be disabled or miss private data.
             level = logging.WARNING if not stdout and not stderr else logging.INFO
-            logger.log(level, "[webhook] script ignored webhook path=%s code=%s stderr=%s", path.name, result.returncode, stderr[:200])
+            logger.log(level, "[webhook] script ignored webhook (exit code %s)", result.returncode)
             if failure_is_error:
                 raise WebhookScriptFailure(f"script exited with code {result.returncode}")
             return False, None
+        try:
+            from agent.redact import redact_sensitive_text
+            stdout = redact_sensitive_text(stdout)
+        except Exception:  # health: allow BLE001 -- redaction may fail arbitrarily; fail closed without logging sensitive exception text
+            logger.warning("[webhook] Failed to redact script output")
+            stdout = "[REDACTED - redaction failed]"
         if not stdout:
             if failure_is_error:
                 raise WebhookScriptFailure("script produced empty stdout")

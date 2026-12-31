@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.redaction.cut import clean_cut
+from agent.redaction.stored_text import hide_for_record
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 from terminal_backends.local import build_subprocess_env
@@ -89,7 +91,14 @@ class VerifyResult:
 
 
 def _tail(text: str, limit: int = _TAIL_CHARS) -> str:
-    return text[-limit:] if len(text) > limit else text
+    if len(text) <= limit:
+        return text
+    # Not through a credential: the ledger masks the tail, and there a value without its name looks like any word.
+    at = len(text) - limit
+    if clean_cut(text, at, hide_for_record, keep="tail") != at:
+        # The next safe cut can be behind the message that explains the failure.
+        return hide_for_record(text)[-limit:]
+    return text[at:]
 
 
 def _phase_env() -> dict[str, str]:

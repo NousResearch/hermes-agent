@@ -733,6 +733,52 @@ async def test_status_names_a_secondary_profiles_own_custom_entry(tmp_path, monk
     assert "**Model:** `wolverine-30b` (custom:wolverine)" in result
 
 
+@pytest.mark.asyncio
+async def test_status_route_lookup_uses_the_source_profiles_custom_entries(tmp_path, monkeypatch):
+    """``_status_model_route_scoped`` names the entry from the SOURCE profile's config, while the
+    route it returns keeps the raw ``custom`` the context-window lookup compares against config."""
+    from gateway import run
+    home = tmp_path / ".hermes"
+    secondary = home / "profiles" / "secondary"
+    secondary.mkdir(parents=True)
+    (home / "config.yaml").write_text(json.dumps({"providers": {"other": {"api": _CUSTOM_RELAY}}}))
+    (secondary / "config.yaml").write_text(json.dumps(_CUSTOM_CONFIG))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(run, "_hermes_home", home)
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner.config.multiplex_profiles = True
+    runner._profile_scope_for_source = lambda _source: run._profile_runtime_scope(secondary)
+    agent = SimpleNamespace(model="wolverine-30b", provider="custom", base_url=_CUSTOM_RELAY)
+    model, provider, _used, _total, route = runner._status_model_route_scoped(
+        _make_source(), agent, {}, {}, {}, session_entry, None)
+    assert (model, provider) == ("wolverine-30b", "custom:wolverine")
+    assert route["provider"] == "custom"
+
+
+_SHARED_RELAY = "http://127.0.0.1:9/shared/v1"
+_SHARED_CONFIG = {"providers": {
+    "glm": {"api": _SHARED_RELAY, "default_model": "glm-5.3"},
+    "deepseek": {"api": _SHARED_RELAY, "default_model": "deepseek-v4.1-flash"},
+}}
+
+
+@pytest.mark.asyncio
+async def test_status_names_the_entry_serving_the_model_on_a_shared_relay_url():
+    """Two named entries can share one relay URL: the model names the one that serves it."""
+    session_entry = _custom_session_entry()
+    runner = _make_runner(session_entry)
+    runner._running_agents[session_entry.session_key] = SimpleNamespace(
+        model="deepseek-v4.1-flash", provider="custom", base_url=_SHARED_RELAY,
+        context_compressor=_engine(1_000, 32_768), interrupt=MagicMock(),
+    )
+    with patch("hermes_cli.runtime_provider.load_config", return_value=_SHARED_CONFIG), patch(
+        "gateway.run._load_gateway_config", return_value={},
+    ):
+        result = await runner._handle_message(_make_event("/status"))
+    assert "**Model:** `deepseek-v4.1-flash` (custom:deepseek)" in result
+
+
 # ── /context command tests ────────────────────────────────────────────────
 
 

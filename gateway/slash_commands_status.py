@@ -159,10 +159,14 @@ def _route_identity(provider, requested, base_url, model: str) -> str:
     if name.lower() != "custom":
         return name
     from hermes_cli.config_backend import ConfigBackendUnavailable
-    from hermes_cli.runtime_provider_custom import session_provider_identity
+    from hermes_cli.runtime_provider_custom import routed_custom_identity, session_provider_identity
     try:
-        return session_provider_identity(name, requested, base_url, model) or name
-    except ConfigBackendUnavailable:  # a SystemExit: a config backend outage must not abort /status
+        identity = session_provider_identity(name, requested, base_url, model) or name
+        if _clean_str(base_url) and model and identity != _clean_str(requested):
+            # Several named entries can share one relay URL: the model names the one serving it.
+            return routed_custom_identity(base_url, model) or identity
+        return identity
+    except ConfigBackendUnavailable:  # a SystemExit: a config backend outage must not stop /status
         return name
     except Exception:  # health: allow BLE001 -- /status is fail-open; the raw provider stays
         return name
@@ -179,7 +183,9 @@ def _status_model_route(
     lookup queries the endpoint that serves the displayed model (never a losing route's endpoint);
     a winner without a ``base_url`` leaves the lookup on the default runtime route. The context
     figures come from *snapshot* (the agent's ``ContextSnapshot``), else the SessionStore entry.
-    The displayed provider is the route's identity (``custom:<name>``), resolved once for the winner.
+    The displayed provider is the route's identity (``custom:<name>``), resolved once for the winner;
+    ``route`` keeps the raw provider the runtime reported, which the context-window lookup compares
+    against config.
     """
     from gateway.run import _AGENT_PENDING_SENTINEL, _load_gateway_config, _resolve_gateway_model
     routes: list[tuple[str, str, dict, tuple[str, str, str]]] = []
@@ -204,8 +210,8 @@ def _status_model_route(
     row_route = (row_model, _clean_str(session_row.get("billing_provider")), {},
                  ("", _clean_str(session_row.get("billing_base_url")), row_model))
     # First fully-resolved (model AND provider) route wins; the SessionDB row is used even if partial.
-    model_name, provider_name, route, identity = next((r for r in routes if r[0] and r[1]), row_route)
-    provider_name = _route_identity(provider_name, *identity)
+    model_name, raw_provider, route, identity = next((r for r in routes if r[0] and r[1]), row_route)
+    provider_name = _route_identity(raw_provider, *identity)
     context_used = _snapshot_used(snapshot, session_entry)
     user_config: dict[str, Any] = {}
     if not model_name or not provider_name:
@@ -213,11 +219,12 @@ def _status_model_route(
     model_cfg = user_config.get("model", {}) if isinstance(user_config, dict) else {}
     model_cfg = model_cfg if isinstance(model_cfg, dict) else {}
     model_name = model_name or _resolve_gateway_model(user_config)
-    provider_name = provider_name or _route_identity(
-        model_cfg.get("provider"), "", model_cfg.get("base_url"), model_name)
+    if not provider_name:
+        raw_provider = _clean_str(model_cfg.get("provider"))
+        provider_name = _route_identity(raw_provider, "", model_cfg.get("base_url"), model_name)
     # No raw ``model.context_length`` pin here: the resolver applies it only while the displayed
     # route still matches the configured one (a session /model switch must not inherit it).
-    return model_name, provider_name, context_used, context_total, {"provider": provider_name, **route}
+    return model_name, provider_name, context_used, context_total, {"provider": raw_provider, **route}
 
 
 def _routes_for_default(default_route: tuple[str, str, str], persisted_route: dict, session_row: dict):

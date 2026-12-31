@@ -52,6 +52,7 @@ from agent.credential_pool_plugin import (
 )
 from agent.credential_pool_selection import (
     CredentialPoolSelectionMixin,
+    _RefreshRetry,
     _endpoint_scope,
     _serving,
     active_exhaustion,
@@ -898,7 +899,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ---- refresh -----------------------------------------------------------
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
-                       allow_post: bool = True,
+                       allow_post: bool = True, preserve_cooldown: bool = False,
                        recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry) or (
                 entry.id in self._lent_ids and self._lending_ended()):
@@ -921,7 +922,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                if not allow_post:
+                    return None
+                return self._refresh_entry_impl(synced, force=force, preserve_cooldown=preserve_cooldown)
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
@@ -949,7 +952,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # Claude Code can renew just the bearer before the locked sync. The
                 # synced row then holds the replacement, not the key that failed.
                 previous_key = (failed_key or entry.access_token) if claude_code else None
-                return self._refresh_entry_impl(synced, force=force, failed_key=previous_key)
+                return self._refresh_entry_impl(synced, force=force, failed_key=previous_key,
+                                                preserve_cooldown=preserve_cooldown)
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
         """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
@@ -1103,7 +1107,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         self._commit_anthropic_rotation(entry, refreshed)
         return updated
 
-    def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
+    def _post_tokens_refresh(self, entry: PooledCredential, *, clear_status: bool) -> PooledCredential:
         """Codex / xAI: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
 
@@ -1111,11 +1115,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
             return replace(entry, access_token=refreshed["access_token"], refresh_token=refreshed["refresh_token"],
                            last_refresh=refreshed.get("last_refresh"))
-        return self._post_outside_pool_lock(entry, post)
+        return self._post_outside_pool_lock(entry, post, clear_status=clear_status)
 
-    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
+                            preserve_cooldown: bool = False):
         if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
             return None
+        clear_status = True
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:
@@ -1123,7 +1129,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 updated = self._refresh_anthropic(entry, failed_key=failed_key)
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
-                updated = self._post_tokens_refresh(entry)
+                # A peer may have benched the row since selection queued it. Renewing its token
+                # proves nothing about quota. Keep that verdict on both the early and final save.
+                if preserve_cooldown:
+                    clear_status = entry.last_status != STATUS_DEAD and not active_exhaustion(
+                        entry, now=time.time(), sole=self._is_sole_credential())
+                updated = self._post_tokens_refresh(entry, clear_status=clear_status)
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
                 rotated = plugin_refresh(entry)
                 if not rotated:
@@ -1151,7 +1162,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             logger.debug("Credential refresh failed for %s/%s: %s", self.provider, entry.id, exc)
             return self._recover_failed_refresh(entry, exc, failed_key=failed_key)
 
-        return self._commit_rotation(entry, updated)
+        return self._commit_rotation(entry, updated, clear_status=clear_status)
 
     def _commit_rotation(self, entry: PooledCredential, updated: PooledCredential, *,
                          clear_status: bool = True) -> PooledCredential:
@@ -1353,7 +1364,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     # ---- selection ---------------------------------------------------------
 
-    def _refresh_pending_entries(self, pending: list[PooledCredential]) -> None:
+    def _refresh_pending_entries(self, pending: list[PooledCredential], *, preserve_cooldown: bool = False) -> None:
         """Refresh deferred single-use-token entries OUTSIDE the pool lock.
 
         Each refresh takes the cross-process ``_auth_store_lock`` (20+ s
@@ -1376,7 +1387,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if entry.last_status == STATUS_EXHAUSTED:  # only the quota probe defers a cooling row
                 self._refresh_cooling_codex_grant(entry)
             else:
-                self._refresh_entry(entry, force=False)
+                self._refresh_entry(entry, force=False, preserve_cooldown=preserve_cooldown)
 
     def _reset_cleared_after(self, entry: PooledCredential) -> Optional[dict[str, Any]]:
         """The health a ``hermes auth reset`` persisted by another process AFTER *entry*'s status left (its marker
@@ -1650,30 +1661,36 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         every credential is at the soft cap, still return the least-leased
         one instead of blocking.
         """
-        chosen_id, pending_refresh = self._acquire_lease_under_lock(credential_id)
+        chosen_id, pending_refresh, retry = self._acquire_lease_under_lock(credential_id)
         if pending_refresh:
-            self._refresh_pending_entries(pending_refresh)
-            # Mirror select(): a pool whose entries all needed a deferred
-            # refresh must retry once they are back in rotation, or the caller
-            # sees "no credentials available" after a successful refresh.
-            if chosen_id is None:
-                chosen_id, _ = self._acquire_lease_under_lock(credential_id)
+            self._refresh_pending_entries(pending_refresh, preserve_cooldown=retry == "mixed")
+            if retry:
+                chosen_id, _, _ = self._acquire_lease_under_lock(credential_id, retry=retry)
         return chosen_id
 
     def _acquire_lease_under_lock(
-        self, credential_id: Optional[str],
-    ) -> tuple[Optional[str], list[PooledCredential]]:
+        self, credential_id: Optional[str], *, retry: Optional[_RefreshRetry] = None,
+    ) -> tuple[Optional[str], list[PooledCredential], Optional[_RefreshRetry]]:
+        # A peer may have removed, benched or reordered a candidate during the sweep. Leases
+        # are local, so read the store without holding either lock and skip a superseded snapshot.
+        seen = self._store_seen
+        rows = auth_mod._entry_ids(read_credential_pool(self.provider)) if retry == "mixed" and seen is not None else None
         with self._lock:
             if credential_id:
                 if credential_id in self._lent_ids and self._lending_ended():
                     return None, []
                 self._active_leases[credential_id] = self._active_leases.get(credential_id, 0) + 1
                 self._current_id = credential_id
-                return credential_id, []
+                return credential_id, [], None
 
-            available, pending_refresh = self._available_entries(clear_expired=True, refresh=True, new_selection=True)
+            if rows is not None and self._store_seen is seen:
+                self._adopt_store_rows(rows, counters=True)
+            available, pending_refresh = self._available_entries(
+                clear_expired=retry != "mixed", refresh=True, new_selection=True)
             if not available:
-                return None, pending_refresh
+                return None, pending_refresh, "empty"
+            if not retry and self._defer_pick(pending_refresh):
+                return None, pending_refresh, "mixed"
 
             below_cap = [e for e in available if self._active_leases.get(e.id, 0) < self._max_concurrent]
             chosen = min(
@@ -1682,7 +1699,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             )
             self._active_leases[chosen.id] = self._active_leases.get(chosen.id, 0) + 1
             self._current_id = chosen.id
-            return chosen.id, pending_refresh
+            return chosen.id, pending_refresh, None
 
     def release_lease(self, credential_id: str) -> None:
         with self._lock:

@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
+from typing import Any, Callable, Iterator, Literal, Optional, TYPE_CHECKING, TypeVar
 
 from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home
@@ -31,6 +31,9 @@ probe_atomic_write = getattr(
 
 if TYPE_CHECKING:
     from agent.credential_pool import PooledCredential
+
+# Only an empty first pass needs another quota probe after the deferred refresh.
+_RefreshRetry = Literal["empty", "mixed"]
 
 # The pool's own logger: rotation lines read as one subsystem in the log.
 logger = logging.getLogger("agent.credential_pool")
@@ -113,6 +116,8 @@ def borrowed_pool_root(provider: str) -> Optional[Path]:
 
 
 class CredentialPoolSelectionMixin:
+    _strategy: str
+
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
@@ -490,34 +495,39 @@ class CredentialPoolSelectionMixin:
             self._persist(  # ty: ignore[missing-attribute]
                 removed_ids=removed_ids, preserve_disk_order=not reordered and self._store_seen is None)
 
+    def _defer_pick(self, pending: list[PooledCredential]) -> bool:
+        """Let routine renewals compete with ready rows before counting a pick or taking a lease."""
+        from agent.credential_pool import STATUS_EXHAUSTED, STRATEGY_FILL_FIRST
+        return bool(pending) and self._strategy == STRATEGY_FILL_FIRST and any(
+            e.last_status != STATUS_EXHAUSTED for e in pending)
+
     def select(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[PooledCredential]:
-        entry, pending_refresh = self._select_under_lock(model=model, endpoint_url=endpoint_url)
+        entry, pending_refresh, retry = self._select_under_lock(model=model, endpoint_url=endpoint_url)
         if pending_refresh:
-            self._refresh_pending_entries(pending_refresh)
-            # Re-select now that the refreshed entries are back in the pool.
-            if entry is None:
-                entry, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url)
+            self._refresh_pending_entries(pending_refresh, preserve_cooldown=retry == "mixed")
+            if retry:
+                entry, _, _ = self._select_under_lock(model=model, endpoint_url=endpoint_url, retry=retry)
         if entry is not None:
             self._unmatched_rotation_streak = 0
         return entry
 
     def _select_under_lock(
         self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None,
-    ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
+        retry: Optional[_RefreshRetry] = None,
+    ) -> tuple[Optional[PooledCredential], list[PooledCredential], Optional[_RefreshRetry]]:
         with self._lock:
-            if self._store_seen is None:
-                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
-            # Refresh due tokens first (network, outside the store lock), then pick and record the pick
-            # in one store transaction, so runtimes resolving at once each see the others' uses.
-            self._available_entries(clear_expired=True, refresh=True, model=model, new_selection=True)
+            if self._store_seen is not None and retry != "mixed":
+                # Refresh due tokens before the store transaction that records the pick.
+                self._available_entries(clear_expired=True, refresh=True, model=model, new_selection=True)
             with self._store_synced(counters=True):
-                return self._select_unlocked(model=model, endpoint_url=endpoint_url)
+                return self._select_unlocked(model=model, endpoint_url=endpoint_url, retry=retry)
 
     def _select_unlocked(
         self, *, refresh: bool = True, count: bool = True, model: Optional[str] = None,
         endpoint_url: Optional[str] = None,
-    ) -> tuple[Optional[PooledCredential], list[PooledCredential]]:
-        """Select the best available entry; returns ``(entry, pending_refresh)``.
+        retry: Optional[_RefreshRetry] = None,
+    ) -> tuple[Optional[PooledCredential], list[PooledCredential], Optional[_RefreshRetry]]:
+        """Select the best available entry; returns ``(entry, pending_refresh, retry)``.
 
         ``count=False`` skips the ``request_count`` bump for selections that are
         not going to serve a request (a forced-refresh target lookup).
@@ -525,17 +535,19 @@ class CredentialPoolSelectionMixin:
         # Only a fresh pick can take a different Claude Code login, never a bound lookup
         # (refresh=False), a reclaim, or the pre-pass before store reconciliation.
         available, pending_refresh = self._available_entries(
-            clear_expired=True, refresh=refresh, model=model, new_selection=refresh)
+            clear_expired=retry != "mixed", refresh=refresh, model=model, new_selection=refresh)
         available = _serving(available, endpoint_url)
         if not available:
             self._current_id = None
             self._log_no_available_entries()
-            return None, pending_refresh
+            return None, pending_refresh, "empty"
+        if refresh and not retry and self._defer_pick(pending_refresh):
+            return None, pending_refresh, "mixed"
 
         # The pool recovered; re-arm the throttle so a later re-exhaustion
         # logs immediately.
         self._last_no_entries_log_at = None
-        return self._record_pick(self._strategy_pick(available), available, count=count), pending_refresh
+        return self._record_pick(self._strategy_pick(available), available, count=count), pending_refresh, None
 
     def _rotate_to(
         self, exclude_ids: frozenset = frozenset(), model: Optional[str] = None,

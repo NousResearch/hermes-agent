@@ -112,10 +112,11 @@ class EventInbox:
                     continue
                 if kind not in _READERS:
                     _note_unknown_kind(kind[:64])
-                item_id = raw.get("id") if isinstance(raw.get("id"), str) else None
-                row_id = item_id or f"{incarnation}:{raw.get('seq', f'{through}.{index}')}"
+                item_id, seq = raw.get("id"), raw.get("seq")
+                if not isinstance(item_id, str) or not item_id:
+                    item_id = f"{incarnation}:{seq if type(seq) is int else f'{through}.{index}'}"
                 for profile in _profiles_of(db, kind, raw) or [own_profile]:
-                    _insert(db, row_id, profile, agent_id, kind, raw, now)
+                    _insert(db, item_id, profile, agent_id, kind, raw, now)
             gaps = [gap for gap in map(_gap, expired) if gap is not None]
             if gaps:
                 count = sum(last - first + 1 for first, last in gaps)

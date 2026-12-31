@@ -65,6 +65,9 @@ class Service:
             self.items += items
             self.changed.notify_all()
 
+    async def drop(self):
+        await self.socket.close(1012)
+
     def answer(self, connection, request):
         if request.path == "/v1/events/triggers":
             self.asks.append((time.monotonic(), request.headers["Authorization"], request.headers["x-hermes-profile"]))
@@ -89,7 +92,7 @@ class Service:
             self.acked = max(self.acked, hello["savedThrough"])
         await socket.send(json.dumps({**MESSAGES["ready"], "incarnation": self.incarnation, "savedThrough": self.acked,
                                       "lastSeq": self.last_seq}))
-        self.open += 1
+        self.open, self.socket = self.open + 1, socket
         sender = asyncio.create_task(self._send(socket, self.acked))
         try:
             async for message in socket:
@@ -520,6 +523,38 @@ async def test_another_403_deletes_nothing_and_dials_again(machine, monkeypatch)
         service.dial_refusal = None
         await async_wait_until(machine.taken, what="the event")
     assert machine.inbox._db.execute("SELECT body FROM event_inbox WHERE id = 'dlv_1'").fetchone()[0]
+
+
+@pytest.mark.asyncio
+async def test_a_login_that_names_no_agent_is_not_tried_again_before_it_changes(machine, monkeypatch):
+    machine.sign_in(machine.profile("work"), sub="work")  # two logins of one agent
+    service = Service(event(1))
+    service.dial_refusal = (403, {"error": "not_an_agent"}, {})
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(lambda: machine.runner.__dict__.get("_app_triggers_wanted") is False, what="the end")
+        await _several_ticks()
+        assert len(service.asks) == 1
+        service.dial_refusal = None
+        machine.sign_in(jti="new")
+        await async_wait_until(machine.taken, what="the event after the sign-in")
+
+
+@pytest.mark.asyncio
+async def test_an_event_counts_when_the_line_drops_between_saving_and_confirming(machine, monkeypatch):
+    monkeypatch.setattr(events_client, "_TICK_SECONDS", 60)
+    service, save = Service(event(1)), EventInbox.save
+
+    def save_and_lose_the_line(*args):
+        new = save(*args)
+        asyncio.run_coroutine_threadsafe(service.drop(), loop).result(10)
+        return new
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(EventInbox, "save", save_and_lose_the_line)
+    async with machine.receiving(service, monkeypatch):
+        await async_wait_until(machine.taken, what="the event")
+        assert machine.runner._last_inbound_at > 0
+    assert service.acks == []
 
 
 @pytest.mark.asyncio

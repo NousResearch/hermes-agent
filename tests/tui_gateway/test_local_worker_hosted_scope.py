@@ -186,13 +186,33 @@ def test_a_hosted_cli_exec_starts_nothing(touched, argv):
     assert touched == []
 
 
+@pytest.mark.parametrize("scope", [nullcontext, _local, _hosted], ids=["unscoped", "local", "hosted"])
+def test_a_malformed_request_keeps_its_own_error(touched, scope):
+    with scope():
+        for argv in ("--version", None, ["memory", 1]):
+            assert _rpc("cli.exec", argv=argv)["error"]["code"] == 4003
+        for command in (None, 7, ["/memory"], {"name": "memory"}):
+            assert _rpc("slash.exec", session_id="gone", command=command)["error"]["code"] == 4001
+    assert touched == []
+
+
+@pytest.mark.parametrize("scope", [nullcontext, _local], ids=["unscoped", "local"])
+def test_a_local_command_is_not_resolved_before_the_session_lookup(monkeypatch, scope):
+    resolved = []
+    monkeypatch.setattr(server, "_resolve_name", lambda name: resolved.append(name) or name)
+    with scope():
+        assert _rpc("slash.exec", session_id="gone", command="/memory pending")["error"]["code"] == 4001
+    assert resolved == []
+
+
 @pytest.mark.parametrize("scope", [nullcontext, _local], ids=["unscoped", "local"])
 def test_a_local_cli_exec_still_runs(record, scope, monkeypatch):
     monkeypatch.setenv("PYTHONPATH", project_root_str())  # the test interpreter has no hermes installed
     with scope():
-        result = _rpc("cli.exec", argv=["--version"])["result"]
+        result = _rpc("cli.exec", argv=["config", "path"])["result"]
         assert _rpc("cli.exec", argv=["setup"])["result"]["hint"] == server._cli_exec_blocked(["setup"])
-    assert result["blocked"] is False and result["code"] == 0 and "Hermes" in result["output"], result
+    assert result["blocked"] is False and result["code"] == 0, result
+    assert result["output"] == str(get_hermes_home() / "config.yaml")
 
 
 @pytest.mark.parametrize("scope", [nullcontext, _local], ids=["unscoped", "local"])

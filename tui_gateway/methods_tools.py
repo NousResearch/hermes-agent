@@ -459,11 +459,11 @@ def _(rid, params: dict) -> dict:
 @method("cli.exec")
 def _(rid, params: dict) -> dict:
     """Run `python -m hermes_cli.main` with argv; capture stdout/stderr (non-interactive only)."""
-    if refusal := _tools_mod("tools.context").host_feature_refusal("local_worker", "cli.exec"):
-        return _ok(rid, {"blocked": True, "hint": refusal, "code": -1, "output": ""})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     argv = params.get("argv", [])
     if not isinstance(argv, list) or not all(isinstance(x, str) for x in argv):
         return _err(rid, 4003, "argv must be list[str]")
+    if refusal := _tools_mod("tools.context").host_feature_refusal("local_worker", "cli.exec"):
+        return _ok(rid, {"blocked": True, "hint": refusal, "code": -1, "output": ""})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     hint = _cli_exec_blocked(argv)
     if hint:
         return _ok(rid, {"blocked": True, "hint": hint, "code": -1, "output": ""})
@@ -1034,8 +1034,7 @@ def _(rid, params: dict) -> dict:
 
 def _slash_worker_for(rid, sid: str, session: dict):
     """(worker, None) — the session's slash worker, spawned on first use — or (None, reply): a 5030
-    error, or a hosted caller's refusal. The worker is another process, told nothing of the caller's scope,
-    so to it every command is local: a hosted caller may neither start one nor reuse one a local command did."""
+    error, or a hosted caller's refusal: the worker is told no scope and serves all as local, so none starts or reuses it."""
     if refusal := _tools_mod("tools.context").host_feature_refusal("local_worker", "This slash command"):
         return None, _ok(rid, {"output": refusal})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     if worker := session.get("slash_worker"):
@@ -1064,10 +1063,12 @@ def _cmd_exec_session(params, rid):
     # Only the shared owner runs a command's agent with explicit files.
     if params.get("attachments") is not None:
         return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
-    name = (params.get("command", "").strip().lstrip("/").split(maxsplit=1) or [""])[0]
-    if _resolve_name(name) == "memory" and (  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    command = params.get("command")
+    if isinstance(command, str) and (
             refusal := _tools_mod("tools.context").host_feature_refusal("builtin_memory", "/memory")):
-        return None, _ok(rid, {"output": refusal})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+        name = (command.strip().lstrip("/").split(maxsplit=1) or [""])[0]
+        if _resolve_name(name) == "memory":  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+            return None, _ok(rid, {"output": refusal})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
 
 

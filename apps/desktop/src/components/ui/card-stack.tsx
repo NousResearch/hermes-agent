@@ -19,6 +19,8 @@ interface CardStackProps<T> {
   /** Surface only. All placements share the geometry and gesture controller. */
   surfaceClassName: string
   expanded?: boolean
+  /** Explicit navigation may bring an existing item to the front without settling another. */
+  activeKey?: string
   swipeDirections?: readonly CardStackDirection[]
   onSwipe?: (item: T, direction: CardStackDirection, action: CardStackAction) => void
 }
@@ -39,6 +41,7 @@ export function CardStack<T>({
   children,
   surfaceClassName,
   expanded = false,
+  activeKey,
   swipeDirections = NO_SWIPES,
   onSwipe
 }: CardStackProps<T>) {
@@ -46,7 +49,8 @@ export function CardStack<T>({
   const [frontKey, setFrontKey] = useState<string | undefined>(() => items[0] && getKey(items[0]))
   // Keep the item being read when newer items arrive. Cursor's live projection
   // keeps its previous entry id until that entry leaves the pending list.
-  const front = items.find(item => getKey(item) === frontKey) ?? items[0]
+  const front =
+    items.find(item => getKey(item) === activeKey) ?? items.find(item => getKey(item) === frontKey) ?? items[0]
   const currentKey = front && getKey(front)
   useLayoutEffect(() => {
     setFrontKey(currentKey)

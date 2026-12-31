@@ -164,14 +164,13 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
 
 # Zhipu (bigmodel) writes quota-window resets as a Beijing-time (UTC+8) wall clock inside the
 # message — "[1310][...您的限额将在 2026-10-14 21:16:13 重置。]" — with no Retry-After header and
-# no seconds field. Parsed against UTC+8 by provider convention; a past timestamp yields a
-# negative delta, which callers treat as already-reset.
+# no seconds field.
 _ZH_ABSOLUTE_RESET_RE = re.compile(r"将在\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})\s*重置")
 
 
 def _zh_absolute_reset_seconds(m: re.Match[str]) -> float:
     dt = datetime(*(int(g) for g in m.groups()), tzinfo=timezone(timedelta(hours=8)))
-    return (dt - datetime.now(UTC)).total_seconds()
+    return max(0.0, (dt - datetime.now(UTC)).total_seconds())
 
 
 # An explicit "retry after N s" wins over "resets in ..." (the credential pool's precedence):

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.error_classifier import classify_api_error
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.interrupt_control import TurnEndSettlement
 from agent.provider_outage_budget import route_for
 from agent.turn_api_error import settle_unrecovered_error
@@ -146,8 +146,6 @@ def test_ladder_schedule_honours_retry_after_and_platform_stop_hint(monkeypatch)
         calls.append((attempt, base_delay, max_delay))
         return min(base_delay * 2 ** (attempt - 1), max_delay)
     monkeypatch.setattr(retry_utils, "jittered_backoff", _recording_backoff)
-
-    from agent.error_classifier import FailoverReason
 
     plain = _Err(503, "down")
     assert [ladder_wait_seconds(c, plain, reason=FailoverReason.server_error) for c in (1, 2, 3, 4, 5)] == [15, 30, 60, 60, 60]
@@ -845,49 +843,39 @@ def test_a_large_reconnect_burst_spreads_over_the_window_and_hops_stay_separate(
     assert ar.reconnect_delay(("other.example.test", 443)) == 0
 
 
-def test_transient_rate_limit_enters_ladder_on_the_busier_curve():
-    """A plain 429 throttle (no usage-window reset) parks on the ladder with the 30/60/120 curve."""
-    from agent.error_classifier import ClassifiedError, FailoverReason
-    from agent.turn_recovery_autorecover import ladder_eligible
+def test_a_short_rate_limit_waits_on_the_ladder_and_leaves_the_outage_budget_alone(boot):
+    """A plain 429 parks per call on the 30/60/120 s curve; five spent cycles still leave a later 503 its full ladder."""
+    agent = boot()
+    retry = TurnRetryState(primary_recovery_attempted=True)
+    throttled = _Err(429, "Too Many Requests")
+    for cycle in range(1, 6):
+        verdict, _ = _settle(agent, throttled, retry=retry)
+        assert verdict.action == "continue"
+        assert "Rate limited" in agent.statuses[-1] and f"(cycle {cycle}/5)" in agent.statuses[-1]
+    verdict, _ = _settle(agent, throttled, retry=retry)
+    assert verdict.action == "return" and "still rate limited" in agent.statuses[-1]
+    verdict, _ = _settle(agent, _Err(503, "down"))
+    assert verdict.action == "continue" and _record(agent)["remaining_attempts"] == 4
 
-    agent = _Agent()
-    throttled = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429)
-    assert ladder_eligible(agent, throttled) is True
-    verdict, retry = _settle(agent, _Err(429, "Too Many Requests"))
-    assert (verdict.action, retry.auto_recovery_cycles_used) == ("continue", 1)
-    assert "(cycle 1/5)" in agent.statuses[0]
-
-    calls = []
-    with patch("agent.retry_utils.jittered_backoff",
-               lambda attempt, *, base_delay, max_delay, jitter_ratio: calls.append((base_delay, max_delay)) or 0):
-        assert [ladder_wait_seconds(c, _Err(429, "429"), reason=FailoverReason.rate_limit) for c in (1, 2, 3, 4, 5)] == [0, 0, 0, 0, 0]
-    assert calls[0] == (30.0, 120.0) and calls[-1] == (30.0, 120.0)
+    with patch("agent.retry_utils.jittered_backoff", lambda n, *, base_delay, max_delay, **_: min(base_delay * 2 ** (n - 1), max_delay)):
+        assert [ladder_wait_seconds(c, throttled, reason=FailoverReason.rate_limit) for c in range(1, 6)] == [30, 60, 120, 120, 120]
 
 
-def test_usage_window_rate_limit_past_ladder_reach_stays_out():
-    """A usage-window 429 whose reset lands ~2h out cannot be waited out: no ladder, turn ends."""
-    import time as _time
-    from agent.error_classifier import ClassifiedError, FailoverReason
-    from agent.turn_recovery_autorecover import ladder_eligible
+@pytest.mark.parametrize("cycles,headers,message,waits", [
+    (5, {"Retry-After": "90"}, "Too Many Requests", True),
+    (5, {"Retry-After": "550"}, "Too Many Requests", False),  # past 30+60+120+120+120 = 450 s
+    (10, {"Retry-After": "700"}, "Too Many Requests", True),
+    (5, {}, "Rate limit reached, resets in 2 hours", False),
+])
+def test_a_limit_resetting_past_the_ladders_reach_ends_the_turn_now(cycles, headers, message, waits):
+    agent = _Agent(cycles=cycles)
+    verdict, retry = _settle(agent, _Err(429, message, headers))
+    assert (verdict.action, retry.auto_recovery_cycles_used) == (("continue", 1) if waits else ("return", 0))
 
-    agent = _Agent()
-    window = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
-                             error_context={"reset_at": _time.time() + 7200})
-    assert ladder_eligible(agent, window) is False
-    verdict, retry = _settle(agent, _Err(429, "usage limit reached"))
-    assert verdict.action == "return" and retry.auto_recovery_cycles_used == 0
 
-    # A reset inside the ladder's reach still parks.
-    soon = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
-                           error_context={"reset_at": _time.time() + 90})
-    assert ladder_eligible(agent, soon) is True
-
-    # Cutoff tracks the configured cycle count's un-jittered reach:
-    # default 5 cycles = 450 s -> 550 s reset stays out; 10 cycles = 1050 s -> 700 s reset parks.
-    mid = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
-                          error_context={"reset_at": _time.time() + 550})
-    assert ladder_eligible(agent, mid) is False
-    long_ladder = _Agent(cycles=10)
-    longer = ClassifiedError(reason=FailoverReason.rate_limit, status_code=429,
-                             error_context={"reset_at": _time.time() + 700})
-    assert ladder_eligible(long_ladder, longer) is True
+def test_an_attended_free_model_cooldown_still_ends_the_turn(monkeypatch):
+    """#134049: a person on the free model is told the reset time instead of sitting through it."""
+    monkeypatch.setattr("hermes_cli.anon_auth.on_free_model", lambda agent, base_url: True)
+    monkeypatch.setattr("agent.session_source.is_attended", lambda agent: True)
+    verdict, retry = _settle(_Agent(), _Err(429, "Too Many Requests", {"Retry-After": "300"}))
+    assert (verdict.action, retry.auto_recovery_cycles_used) == ("return", 0)

@@ -85,8 +85,7 @@ class TestResetDelayOneTable:
 
         past = (datetime.now(UTC) - timedelta(hours=1)).astimezone(timezone(timedelta(hours=8)))
         past_msg = f"[1310][您的限额将在 {past:%Y-%m-%d %H:%M:%S} 重置。]"
-        past_delay = reset_delay_from_message(past_msg)
-        assert past_delay is not None and past_delay < 0
+        assert reset_delay_from_message(past_msg) == 0
 
 
 @pytest.mark.parametrize("host_zone", ["UTC", "Asia/Tokyo"])

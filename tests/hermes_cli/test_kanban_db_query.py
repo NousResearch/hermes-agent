@@ -1278,3 +1278,57 @@ def test_malformed_priority_is_tolerated(kb_env):
     by_id = {node["id"]: node for node in resp["nodes"]}
     assert by_id["t_000000b1"]["priority"] == 0, by_id
     assert by_id["t_000000a1"]["priority"] == 1, by_id
+
+
+def test_partial_schema_detail_failure_is_isolated_per_board(kb_env):
+    """N1: a missing task_comments table drops only that board from the page."""
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("gamma", ["t_000000c1"])
+    with _connect("gamma") as conn:
+        conn.execute("DROP TABLE task_comments")
+    resp = kq.query_kanban({"boards": ["alpha", "gamma"], "fields": ["comment_count"]})
+    assert resp["ok"] is True, resp
+    assert [node["id"] for node in resp["nodes"]] == ["t_000000a1"], resp["nodes"]
+    assert resp["boards"] == {"alpha": 1}, resp["boards"]
+    assert resp["counts"]["total"] == 1, resp["counts"]
+    assert resp["errors"] == [{"board": "gamma", "error": "board read failed"}], resp["errors"]
+    title = kq.query_kanban({"boards": ["alpha", "gamma"], "fields": ["title"]})
+    assert title["ok"] is True, title
+    assert {node["id"] for node in title["nodes"]} == {"t_000000a1", "t_000000c1"}, title["nodes"]
+    alone = kq.query_kanban({"boards": "gamma", "fields": ["comment_count"]})
+    assert alone == {"ok": False, "error": "no readable boards",
+                     "errors": [{"board": "gamma", "error": "board read failed"}]}, alone
+
+
+def test_missing_links_table_detail_failure_is_isolated_per_board(kb_env):
+    """N1: an edge-read failure drops only that board from the page."""
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    _only_board("gamma", ["t_000000c1"])
+    with _connect("gamma") as conn:
+        conn.execute("DROP TABLE task_links")
+    with_edges = kq.query_kanban({"boards": ["alpha", "gamma"], "fields": ["title"]})
+    assert with_edges["ok"] is True, with_edges
+    assert [node["id"] for node in with_edges["nodes"]] == ["t_000000a1"], with_edges["nodes"]
+    assert with_edges["boards"] == {"alpha": 1}, with_edges["boards"]
+    assert with_edges["errors"] == [{"board": "gamma", "error": "board read failed"}], \
+        with_edges["errors"]
+    no_edges = kq.query_kanban(
+        {"boards": ["alpha", "gamma"], "fields": ["title"], "include_edges": False})
+    assert no_edges["ok"] is True, no_edges
+    assert {node["id"] for node in no_edges["nodes"]} == {"t_000000a1", "t_000000c1"}, \
+        no_edges["nodes"]
+
+
+def test_graph_details_failure_names_the_board(kb_env):
+    """N1: a graph detail read failure is reported as a board error."""
+    from hermes_cli import kanban_db_query as kq
+    _only_board("alpha", ["t_000000a1"])
+    with _connect("alpha") as conn:
+        conn.execute("DROP TABLE task_comments")
+    resp = kq.query_kanban({"boards": "alpha", "seed": "t_000000a1",
+                            "fields": ["comment_count"]})
+    assert resp == {"ok": False,
+                    "error": "graph query requires every selected board readable",
+                    "errors": [{"board": "alpha", "error": "board read failed"}]}, resp

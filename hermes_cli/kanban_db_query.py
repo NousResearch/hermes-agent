@@ -438,14 +438,6 @@ def _board_edges(conn: sqlite3.Connection, slug: str, ids: list[str]) -> list[di
     ]
 
 
-def _build_edges(conns: dict[str, sqlite3.Connection], page_ids: dict[str, list[str]]) -> list[dict[str, str]]:
-    edges: list[dict[str, str]] = []
-    for slug, ids in page_ids.items():
-        edges.extend(_board_edges(conns[slug], slug, ids))
-    edges.sort(key=lambda edge: (edge["board"], edge["parent"], edge["child"]))
-    return edges
-
-
 # --- Cap ---------------------------------------------------------------------
 
 def _finalize(resp: dict[str, Any], offset: int) -> dict[str, Any]:
@@ -546,16 +538,36 @@ def _search(params: dict[str, Any], slugs: list[str], errors: list[dict[str, Any
 
         merged.sort()
         offset, limit = params["offset"], params["limit"]
-        page = merged[offset:offset + limit]
-        page_ids: dict[str, list[str]] = {}
-        for _, _, slug, tid in page:
-            page_ids.setdefault(slug, []).append(tid)
-        node_map: dict[tuple[str, str], dict[str, Any]] = {}
-        for slug, ids in page_ids.items():
-            for node in _board_nodes(conns[slug], slug, ids, params["fields"]):
-                node_map[(slug, node["id"])] = node
+        while True:
+            page = merged[offset:offset + limit]
+            page_ids: dict[str, list[str]] = {}
+            for _, _, slug, tid in page:
+                page_ids.setdefault(slug, []).append(tid)
+            node_map: dict[tuple[str, str], dict[str, Any]] = {}
+            edges: list[dict[str, str]] = []
+            failed: set[str] = set()
+            for slug, ids in page_ids.items():
+                try:
+                    board_nodes = _board_nodes(conns[slug], slug, ids, params["fields"])
+                    board_edges = _board_edges(conns[slug], slug, ids) if params["include_edges"] else []
+                except Exception:
+                    logger.debug("kanban_query: board %s details read failed", slug, exc_info=True)
+                    failed.add(slug)
+                    continue
+                for node in board_nodes:
+                    node_map[(slug, node["id"])] = node
+                edges.extend(board_edges)
+            if not failed:
+                break
+            for slug in failed:
+                conns.pop(slug).close()
+                board_counts.pop(slug, None)
+                errors.append({"board": slug, "error": "board read failed"})
+            merged = [entry for entry in merged if entry[2] not in failed]
+            if not board_counts:
+                return _fail("no readable boards", errors)
+        edges.sort(key=lambda edge: (edge["board"], edge["parent"], edge["child"]))
         nodes = [node_map[(slug, tid)] for _, _, slug, tid in page if (slug, tid) in node_map]
-        edges = _build_edges(conns, page_ids) if params["include_edges"] else []
         resp = {
             "ok": True,
             "pattern": "search",
@@ -618,24 +630,29 @@ def _graph(params: dict[str, Any], slugs: list[str], errors: list[dict[str, Any]
 
         board = hits[0]
         conn = conns[board]
-        visited = {seed}
-        frontier = {seed}
-        for _ in range(params["depth"]):
-            if not frontier:
-                break
-            found: set[str] = set()
-            if params["direction"] in ("parents", "both"):
-                found |= _neighbours(conn, "parent_id", "child_id", frontier)
-            if params["direction"] in ("children", "both"):
-                found |= _neighbours(conn, "child_id", "parent_id", frontier)
-            frontier = found - visited
-            visited |= frontier
+        try:
+            visited = {seed}
+            frontier = {seed}
+            for _ in range(params["depth"]):
+                if not frontier:
+                    break
+                found: set[str] = set()
+                if params["direction"] in ("parents", "both"):
+                    found |= _neighbours(conn, "parent_id", "child_id", frontier)
+                if params["direction"] in ("children", "both"):
+                    found |= _neighbours(conn, "child_id", "parent_id", frontier)
+                frontier = found - visited
+                visited |= frontier
 
-        order = [seed] + sorted(visited - {seed})
-        offset, limit = params["offset"], params["limit"]
-        page = order[offset:offset + limit]
-        nodes = _board_nodes(conn, board, page, params["fields"])
-        edges = _board_edges(conn, board, page) if params["include_edges"] else []
+            order = [seed] + sorted(visited - {seed})
+            offset, limit = params["offset"], params["limit"]
+            page = order[offset:offset + limit]
+            nodes = _board_nodes(conn, board, page, params["fields"])
+            edges = _board_edges(conn, board, page) if params["include_edges"] else []
+        except Exception:
+            logger.debug("kanban_query: board %s details read failed", board, exc_info=True)
+            errors.append({"board": board, "error": "board read failed"})
+            return _fail("graph query requires every selected board readable", errors)
         resp = {
             "ok": True,
             "pattern": "graph",

@@ -71,6 +71,29 @@ ipcRenderer.on('hermes:remote-logout', (_event, id) => {
   logoutListeners.forEach(listener => listener(id))
 })
 
+// Main replays the cached quick-entry state on `did-finish-load`, which lands
+// before the quick renderer registers `quickEntry.onState` — so that one
+// delivery used to be dropped and a freshly opened window sat on "Not
+// connected" until the next chat change. Buffer the latest payload from
+// preload start and replay it to late subscribers. `hasQuickEntryState` is a
+// separate flag because a null payload is still a state (HADESK-1348).
+let quickEntryState: unknown
+let hasQuickEntryState = false
+const quickEntryStateListeners = new Set<(payload: unknown) => void>()
+ipcRenderer.on('hermes:quick-entry:state', (_event, payload) => {
+  quickEntryState = payload
+  hasQuickEntryState = true
+
+  // Snapshot + membership check: a listener that subscribes during delivery
+  // already got the replay and must not be called twice, and one that
+  // unsubscribes mid-fan-out must not hear this update.
+  for (const listener of [...quickEntryStateListeners]) {
+    if (quickEntryStateListeners.has(listener)) {
+      listener(payload)
+    }
+  }
+})
+
 contextBridge.exposeInMainWorld('hermesDesktop', {
   onRemoteLogout: callback => {
     endedLogins.forEach(id => callback(id))
@@ -327,12 +350,16 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.
     pushState: payload => ipcRenderer.send('hermes:quick-entry:state', payload),
-    // Quick window subscribes to those pushes.
+    // Quick window subscribes to those pushes. A push that already arrived
+    // (main's did-finish-load replay) is delivered synchronously here.
     onState: callback => {
-      const listener = (_event, payload) => callback(payload)
-      ipcRenderer.on('hermes:quick-entry:state', listener)
+      quickEntryStateListeners.add(callback)
 
-      return () => ipcRenderer.removeListener('hermes:quick-entry:state', listener)
+      if (hasQuickEntryState) {
+        callback(quickEntryState)
+      }
+
+      return () => quickEntryStateListeners.delete(callback)
     },
     // Main → primary renderer: a submit captured by the quick window.
     onSubmit: callback => {

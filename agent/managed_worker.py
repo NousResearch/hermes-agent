@@ -206,7 +206,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
                                    'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
-                                   'optional', 'file_diff', 'shell_masked'})
+                                   'optional', 'file_diff', 'shell_masked', 'allow_yolo'})
 
 
 def activity_interval(wedge_timeout):

@@ -26,6 +26,7 @@ SPELLINGS = {
     "dcs": "{a}\x1bP1$r0m\x1b\\{b}", "dcs-8bit": "{a}\x901$r0m\x9c{b}",
     "double-esc": "{a}\x1b\x1b[31m{b}", "osc-in-dcs": "{a}\x1bPfoo\x1b]bar\x1b\\{b}",
     "csi-in-osc": "{a}\x1b]0;foo\x1b[31mbar\x1b\\{b}",
+    "short": "{a}\x1b7{b}", "osc-8bit-accent": "{a}\x9d0;caf\u00e9\x9c{b}", "8bit-pair": "{a}\x9d0;t\x9c\x9b0m{b}",
 }
 
 pytestmark = pytest.mark.platforms("linux", "macos")  # the stand-in CLI is a shebang script

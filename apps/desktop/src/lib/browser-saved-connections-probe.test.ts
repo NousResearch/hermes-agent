@@ -21,14 +21,20 @@ it.each(['ssh', 'remote'] as const)('gives a %s Test its dial budget without cha
     if (url.pathname.endsWith('/test')) {
       signal = init?.signal
 
-      return new Promise<Response>(resolve => { finish = resolve })
+      return new Promise<Response>(resolve => {
+        finish = resolve
+      })
     }
 
-    return Promise.resolve(new Response(JSON.stringify({
-      connections: [{ id: 'fixture', kind, label: 'Fixture' }],
-      lastUsed: 'local',
-      primary: 'local'
-    })))
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          connections: [{ id: 'fixture', kind, label: 'Fixture' }],
+          lastUsed: 'local',
+          primary: 'local'
+        })
+      )
+    )
   })
 
   vi.stubGlobal('fetch', fetchMock)
@@ -48,9 +54,17 @@ it('does not announce removal when a pre-save list arrives after the save', asyn
   const row = { id: 'web', kind: 'remote', label: 'Web', url: 'https://web.example' } as const
   const registry = { connections: [row], primary: 'local', lastUsed: 'local' }
   let finish!: (response: Response) => void
-  vi.stubGlobal('fetch', vi.fn()
-    .mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve }))
-    .mockResolvedValueOnce(Response.json({ connection: row, registry })))
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise<Response>(resolve => {
+          finish = resolve
+        })
+      )
+      .mockResolvedValueOnce(Response.json({ connection: row, registry }))
+  )
   const { connections } = createBrowserSavedConnections({ api: request => browserApi(bootstrap, request), bootstrap })
   const changed = vi.fn()
   connections.onChanged?.(changed)

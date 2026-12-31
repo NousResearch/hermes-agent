@@ -17,10 +17,16 @@ it('refuses only an automatic dial of a Cloud machine the listing does not confi
   const asleep = vi.fn(async (row: { id: string }) => row.id === 'owl')
 
   // The store's redial after the local gateway restarted: no probe or ws-ticket reaches the machine.
-  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl', wake: false }, rows, asleep)).rejects.toThrow(/asleep/)
+  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl', wake: false }, rows, asleep)).rejects.toThrow(
+    /asleep/
+  )
   // The user's open, an awake row, and callers that name no intent dial as before.
-  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl', wake: true }, rows, asleep)).resolves.toBeUndefined()
-  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'box', wake: false }, rows, asleep)).resolves.toBeUndefined()
+  await expect(
+    refuseAutomaticDialWhileAsleep({ connectionId: 'owl', wake: true }, rows, asleep)
+  ).resolves.toBeUndefined()
+  await expect(
+    refuseAutomaticDialWhileAsleep({ connectionId: 'box', wake: false }, rows, asleep)
+  ).resolves.toBeUndefined()
   await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl' }, rows, asleep)).resolves.toBeUndefined()
 })
 

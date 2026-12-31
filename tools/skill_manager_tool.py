@@ -756,13 +756,16 @@ def _find_orphan_skill_dir(name: str) -> tuple[Optional[Path], Optional[str]]:
         for candidate in candidates:
             target = candidate / "SKILL.md"
             if (candidate.is_dir() and not _is_path_redirect(candidate)
-                    and not _is_path_redirect(candidate.parent)
+                    and (candidate.parent == root or not (  # a category: a real folder that is no skill itself
+                        _is_path_redirect(candidate.parent) or (candidate.parent / "SKILL.md").exists()
+                        or candidate.name in ALLOWED_SUBDIRS))
                     and not _is_path_redirect(target) and not target.exists()
                     and not is_excluded_skill_path(target) and candidate not in matches
-                    and not any(candidate.rglob("SKILL.md"))  # live skills = category
-                    # Top level with folders no skill has: a category whose skills all lost their SKILL.md.
+                    and not any(iter_skill_index_files(candidate, "SKILL.md"))  # live skills = category
+                    # Top level, described or with folders no skill has: a category, its skills all orphans.
                     and not (candidate.parent == root and any(
-                        child.is_dir() and child.name not in ALLOWED_SUBDIRS for child in candidate.iterdir()))):
+                        child.name == "DESCRIPTION.md" or child.is_dir() and child.name not in ALLOWED_SUBDIRS
+                        for child in candidate.iterdir()))):
                 matches.append(candidate)
     if len(matches) > 1:
         return None, f"Multiple orphan directories match '{name}'; use '<category>/<name>'."

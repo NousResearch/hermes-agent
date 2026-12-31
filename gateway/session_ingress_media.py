@@ -554,6 +554,20 @@ def capture_native_media(paths):
     return references
 
 
+def retain_files(files):
+    """``[(path, mime)]`` of any kind -> ``[{"path", "mime"}]`` of retained copies, for a consumer that is not
+    an admission (a ``/loop``, whose stored state then holds them). Already retained paths stay as they are.
+    The caller stores them within ``MEDIA_CACHE_MAX_AGE_HOURS``."""
+    root = native_inputs_root()
+    fresh = [path for path, _mime in files if Path(path).parent.parent != root]
+    with capture_lease():
+        copies = iter([reference['path'] for reference in capture_native_media(fresh)] if fresh else ())
+        kept = [{'path': str(path) if Path(path).parent.parent == root else next(copies), 'mime': str(mime or '')}
+                for path, mime in files]
+        hold_unadmitted_media(item['path'] for item in kept)
+    return kept
+
+
 def _capture_file(path, limit, total, references, staged):
     from gateway.platforms.base import validate_inbound_media_size
     try:

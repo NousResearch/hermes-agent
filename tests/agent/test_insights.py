@@ -572,6 +572,48 @@ class TestSkillUsageAccuracy:
             _skill_turn(db, "real", _skill_call(call_id, tool, **args), result)
         assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 2)}
 
+    def test_real_operations_batches_count_each_applied_op(self, db, tmp_path, monkeypatch):
+        """The advertised ``operations`` shape, run through the real tools: each applied op counts under the folder
+        its batch row reports, a rolled-back batch counts nothing and a sole delete answers in the flat shape."""
+        from tools import skills_tool
+        from tools.skill_manager_tool import skill_manage
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        monkeypatch.setattr(skills_tool, "SKILLS_DIR", tmp_path / "hermes" / "skills")
+        body = "---\nname: {n}\ndescription: Use when training. Train.\n---\n\n# {n}\n\nUse tray 2.\n"
+        runs = (
+            ("c1", "skill_manage", [  # categorized create + edit, and a second skill, in one call
+                {"action": "create", "name": "axolotl", "category": "mlops", "content": body.format(n="axolotl")},
+                {"action": "patch", "name": "axolotl", "old_string": "tray 2", "new_string": "tray 3"},
+                {"action": "create", "name": "lora", "category": "research", "content": body.format(n="lora")}], True),
+            ("c2", "skill_manage", [{"action": "patch", "name": "axolotl", "content": body.format(n="axolotl")}], True),
+            ("c3", "skill_view", None, True),
+            ("c4", "skill_manage", [  # rolled back: the patch matches nothing
+                {"action": "create", "name": "ghost", "content": body.format(n="ghost")},
+                {"action": "patch", "name": "ghost", "old_string": "absent text", "new_string": "x"}], False),
+            ("c5", "skill_manage", [{"action": "delete", "name": "lora"}], True),
+        )
+        seed_session(db, session_id="ops", source="cli", model="m")
+        for call_id, tool, ops, succeeds in runs:
+            args = {"name": "axolotl"} if tool == "skill_view" else {"operations": ops}
+            result = skills_tool.skill_view(**args) if tool == "skill_view" else skill_manage(action="", name="", operations=ops)
+            assert json.loads(result)["success"] is succeeds, result
+            _skill_turn(db, "ops", _skill_call(call_id, tool, **args), result)
+        assert _by_skill(_skills(db)) == {"mlops/axolotl": (1, 3), "research/lora": (0, 2)}
+
+    def test_unverifiable_or_staged_operations_batches(self, db):
+        """A batch with no result row keeps each op's own name (a missing op name takes the call's); a batch staged
+        for approval applied nothing yet; a success without a row for the op is not counted."""
+        seed_session(db, session_id="batch", source="cli", model="m")
+        _skill_turn(db, "batch", _skill_call("c1", "skill_manage", name="axolotl", operations=[
+            {"action": "patch", "old_string": "a", "new_string": "b"}, {"action": "patch", "name": "lora", "content": "---"}]), None)
+        _skill_turn(db, "batch", _skill_call("c2", "skill_manage", operations=[{"action": "patch", "name": "staged", "content": "---"}]),
+                    {"success": True, "staged": True, "pending_id": "p1", "gist": "batch(1 ops: patch) on staged"})
+        _skill_turn(db, "batch", _skill_call("c3", "skill_manage", operations=[
+            {"action": "patch", "name": "kept", "content": "---"}, {"action": "patch", "name": "rowless", "content": "---"}]),
+                    {"success": True, "operations_applied": 1, "results": [{"name": "kept", "action": "patch", "success": True}]})
+        assert _by_skill(_skills(db)) == {"axolotl": (0, 1), "lora": (0, 1), "kept": (0, 1)}
+
     @pytest.mark.parametrize("call_id", ["call_貓", 'call_"q"', "call_back\\slash"])
     def test_ids_the_stored_json_escapes_still_pair_with_their_results(self, db, call_id):
         seed_session(db, session_id="esc", source="cli", model="m")

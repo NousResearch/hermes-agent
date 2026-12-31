@@ -459,6 +459,17 @@ class TestSkillManageBatch(unittest.TestCase):
         content = open(skill_md).read()
         self.assertIn("Step ONE.", content)
 
+    def test_each_op_row_names_the_folder_it_acted_on(self):
+        r = json.loads(self.smt.skill_manage(action="", name="", operations=[
+            {"action": "create", "name": "probe", "category": "lab", "content": SK.format(n="probe")},
+            {"action": "patch", "name": "probe", "old_string": "Step 1.", "new_string": "Step 2."},
+            {"action": "write_file", "name": "probe", "file_path": "references/a.md", "file_content": "a"},
+        ]))
+        self.assertTrue(r["success"], r)
+        self.assertEqual([row["relative_skill_dir"] for row in r["results"]], ["lab/probe"] * 3)
+        self.assertEqual(r["results"][1], {"name": "probe", "action": "patch", "file_path": None, "success": True,
+                                           "relative_skill_dir": "lab/probe"})
+
     def test_single_op_path_unchanged(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])
         raw = self.smt.skill_manage(

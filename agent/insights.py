@@ -70,6 +70,17 @@ class _SkillCall(NamedTuple):
     tool_name: str
     call_id: Any
     args: dict
+    op_index: Optional[int] = None  # the op of a skill_manage ``operations`` batch, None for a flat call
+
+
+def _named_ops(tool: str, args: dict):
+    """``(args, op_index)`` per skill the call names: each op of a skill_manage ``operations`` batch (its name, else the
+    call's, as the batch resolves it), else the flat call itself."""
+    ops = args.get("operations") if tool == "skill_manage" else None
+    entries = ([(args, None)] if ops is None
+               else [({**op, "name": op.get("name") or args.get("name")}, i) for i, op in enumerate(ops if isinstance(ops, list) else [])
+                     if isinstance(op, dict)])
+    return [(entry, i) for entry, i in entries if isinstance(name := entry.get("name"), str) and name.strip()]
 
 
 def _skill_calls(rows: list[dict]) -> list[_SkillCall]:
@@ -79,30 +90,33 @@ def _skill_calls(rows: list[dict]) -> list[_SkillCall]:
             func = call.get("function") if isinstance(call, dict) else None
             if not isinstance(func, dict) or func.get("name") not in _SKILL_TOOLS:
                 continue
-            args = _parse_json(func.get("arguments"), dict) or {}
-            if isinstance(args.get("name"), str) and args["name"].strip():
-                calls.append(_SkillCall(row["session_id"], row["message_id"], row["timestamp"], func["name"], call.get("id"), args))
+            for args, op_index in _named_ops(func["name"], _parse_json(func.get("arguments"), dict) or {}):
+                calls.append(_SkillCall(row["session_id"], row["message_id"], row["timestamp"], func["name"], call.get("id"), args, op_index))
     return calls
 
 
 def _pair_results(calls: list[_SkillCall], results: list[dict]) -> dict[int, Any]:
-    """Call index → the content of its result: the first result row of the same session and id after the call and
-    before that id's next call there. Ids alone are not unique: some providers number calls per turn."""
-    events: dict[tuple, list[tuple[int, int, int]]] = defaultdict(list)
+    """Call index → the content of its result: the first result row of the same session and id after the tool call
+    and before that id's next tool call there, given to every op of that one tool call. Ids alone are not unique:
+    some providers number calls per turn."""
+    occurrences: dict[tuple, list[int]] = defaultdict(list)  # one tool call: (session, id, its row) → its ops
     for index, call in enumerate(calls):
         if isinstance(call.call_id, str) and call.call_id:
-            events[(call.session_id, call.call_id)].append((call.message_id, 0, index))
+            occurrences[(call.session_id, call.call_id, call.message_id)].append(index)
+    events: dict[tuple, list[tuple[int, int, Any]]] = defaultdict(list)
+    for (session_id, call_id, message_id), indexes in occurrences.items():
+        events[(session_id, call_id)].append((message_id, 0, indexes))
     for index, row in enumerate(results):
         if (key := (row["session_id"], row["tool_call_id"])) in events:
             events[key].append((row["message_id"], 1, index))
     paired: dict[int, Any] = {}
     for sequence in events.values():
         pending = None
-        for _, kind, index in sorted(sequence):
+        for _, kind, value in sorted(sequence, key=lambda event: event[:2]):
             if kind == 0:
-                pending = index
+                pending = value
             elif pending is not None:
-                paired[pending] = results[index]["content"]
+                paired.update(dict.fromkeys(pending, results[value]["content"]))
                 pending = None
     return paired
 
@@ -147,6 +161,8 @@ def _skill_identity(call: _SkillCall, result: Any) -> Optional[str]:
         return None
     if success is not True:
         return call.args["name"]
+    if call.op_index is not None:
+        return _batch_op_identity(call, payload)
     if call.tool_name == "skill_manage":
         return (_relative_skill(payload.get("relative_skill_dir"))
                 or (call.args.get("action") == "create" and _relative_skill(payload.get("path"))) or call.args["name"])
@@ -155,6 +171,20 @@ def _skill_identity(call: _SkillCall, result: Any) -> Optional[str]:
         return None
     name = payload.get("name")
     return _relative_skill(payload.get("path")) or (name if isinstance(name, str) and name.strip() else call.args["name"])
+
+
+def _batch_op_identity(call: _SkillCall, payload: dict) -> Optional[str]:
+    """One op of a successful ``operations`` result: None while staged for approval, or when its row is missing or
+    not a success; else its row's ``relative_skill_dir``, then the op's name. A sole delete answers in the flat shape."""
+    if payload.get("staged") is True:
+        return None
+    rows, index = payload.get("results"), call.op_index or 0
+    if not isinstance(rows, list):
+        return _relative_skill(payload.get("relative_skill_dir")) or call.args["name"]
+    row = rows[index] if index < len(rows) else None
+    if not isinstance(row, dict) or row.get("success") is not True:
+        return None
+    return _relative_skill(row.get("relative_skill_dir")) or call.args["name"]
 
 
 def _hour12(hr: int) -> str:

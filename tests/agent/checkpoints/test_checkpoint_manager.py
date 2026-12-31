@@ -1095,6 +1095,31 @@ class TestWarmTakeReusesProvenFacts:
         assert (work_dir / "main.py").read_text() == "print('hello')\n"
 
 
+VANISHED_DURING_ADD = (
+    "fatal: unable to stat 'claude-directsdk-roldywqs/inert_mcp.py':"
+    " No such file or directory")
+
+
+def _scripted_adds(monkeypatch, failures, before_first=None):
+    """Fail the take's first ``len(failures)`` ``git add`` calls; later ones run real git."""
+    import agent.checkpoints.manager as cm
+
+    real = cm._run_git
+    attempts = [0]
+
+    def spy(args, *a, **kw):
+        if args and args[0] == "add":
+            attempts[0] += 1
+            if attempts[0] == 1 and before_first is not None:
+                before_first()
+            if attempts[0] <= len(failures):
+                return False, "", failures[attempts[0] - 1]
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(cm, "_run_git", spy)
+    return attempts
+
+
 class TestProviderScratchDirAndVanishingFiles:
     """The provider's own temp dirs are never snapshotted, and losing one mid-``add`` is retried."""
 
@@ -1108,43 +1133,44 @@ class TestProviderScratchDirAndVanishingFiles:
         assert not any(p.startswith("claude-directsdk-") for p in tree)
 
     def test_a_file_deleted_during_add_is_retried_once(self, mgr, work_dir, monkeypatch):
-        import agent.checkpoints.manager as cm
-
         (work_dir / "main.py").write_text("print('two')\n")
-        real = cm._run_git
-        adds = [0]
-
-        def vanish_once(args, *a, **kw):
-            if args and args[0] == "add":
-                adds[0] += 1
-                if adds[0] == 1:
-                    return False, "", (
-                        "fatal: unable to stat 'claude-directsdk-roldywqs/inert_mcp.py':"
-                        " No such file or directory")
-            return real(args, *a, **kw)
-
-        monkeypatch.setattr(cm, "_run_git", vanish_once)
+        attempts = _scripted_adds(monkeypatch, [VANISHED_DURING_ADD])
         assert mgr.ensure_checkpoint(str(work_dir), "vanished during add") is True
-        assert adds[0] == 2
+        assert attempts[0] == 2
         assert len(mgr.list_checkpoints(str(work_dir))) == 1
         assert "main.py" in _tree(work_dir)
 
-    def test_an_unrelated_add_failure_is_not_retried(self, mgr, work_dir, monkeypatch):
-        import agent.checkpoints.manager as cm
-
+    def test_the_retry_rescans_a_file_that_grew_past_the_cap(
+        self, work_dir, checkpoint_base, monkeypatch,
+    ):
+        mgr = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=1)
+        growing = work_dir / "growing.bin"
+        growing.write_bytes(b"\0" * 1024)  # under the cap for the first scan
         (work_dir / "main.py").write_text("print('two')\n")
-        real = cm._run_git
-        adds = [0]
+        attempts = _scripted_adds(
+            monkeypatch, [VANISHED_DURING_ADD],
+            before_first=lambda: growing.write_bytes(b"\0" * (2 * 1024 * 1024)))
+        assert mgr.ensure_checkpoint(str(work_dir), "grew while add failed") is True
+        assert attempts[0] == 2
+        assert "growing.bin" not in _tree(work_dir)
+        assert "main.py" in _tree(work_dir)
 
-        def index_locked(args, *a, **kw):
-            if args and args[0] == "add":
-                adds[0] += 1
-                return False, "", "fatal: Unable to create 'index.lock': File exists."
-            return real(args, *a, **kw)
+    @pytest.mark.parametrize("failure", [
+        "fatal: unable to stat 'secret': Permission denied",
+        "fatal: unable to stat 'long-name': File name too long",
+        "fatal: Unable to create 'index.lock': File exists.",
+    ])
+    def test_a_persistent_add_failure_is_not_retried(self, mgr, work_dir, monkeypatch, failure):
+        (work_dir / "main.py").write_text("print('two')\n")
+        attempts = _scripted_adds(monkeypatch, [failure])
+        assert mgr.ensure_checkpoint(str(work_dir), "add failed") is False
+        assert attempts[0] == 1
 
-        monkeypatch.setattr(cm, "_run_git", index_locked)
-        assert mgr.ensure_checkpoint(str(work_dir), "index locked") is False
-        assert adds[0] == 1
+    def test_repeated_vanishing_failures_stop_after_one_retry(self, mgr, work_dir, monkeypatch):
+        (work_dir / "main.py").write_text("print('two')\n")
+        attempts = _scripted_adds(monkeypatch, [VANISHED_DURING_ADD] * 2)
+        assert mgr.ensure_checkpoint(str(work_dir), "still vanishing") is False
+        assert attempts[0] == 2
 
 
 def _on_add(monkeypatch, effect):

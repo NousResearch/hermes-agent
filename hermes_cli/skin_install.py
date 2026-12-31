@@ -6,13 +6,14 @@ files, checks them, and installs each one atomically, backing up whatever it
 replaces.
 
 Security posture: a skin is data, but it is data that reaches a terminal (branding
-strings) and the desktop GUI (``custom_css`` is injected as a ``<style>`` tag). So
+strings) and the desktop GUI (``customCSS`` is injected as a ``<style>`` tag). So
 nothing here is executed, and every installed value is screened:
 
 - colors must be ``#rrggbb``;
-- no string may contain control characters or ESC, which is how a branding line
+- no string may contain C0 or C1 control characters, which is how a branding line
   would smuggle terminal escapes (OSC 52 clipboard writes, title spoofing);
-- ``custom_css`` may not pull remote resources (``url()``, ``@import``).
+- ``customCSS`` may not pull remote resources (``url()``, ``image-set()``,
+  ``@import``), with CSS escapes decoded first so ``\\75rl()`` is still ``url()``.
 
 A remote tarball is never unpacked to disk. Only candidate ``*.yaml`` members are
 read out of it under a size cap, which removes path traversal and archive bombs as
@@ -33,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from hermes_cli.skin_engine import _BUILTIN_SKINS
 from hermes_constants import display_hermes_home, get_hermes_home
 
 # Caps. A skins repo is a handful of small YAML files; anything past these is not one.
@@ -50,15 +52,19 @@ _URL_RE = re.compile(
     r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?"
     r"(?:/tree/(?P<ref>[^\s/]+))?/?$"
 )
-# CSS that fetches, executes, or binds: none of it belongs in a theme.
-_CSS_DENY = ("@import", "url(", "expression(", "javascript:", "behavior:", "-moz-binding")
-
-# Built-in skin names. A user file with one of these names shadows the built-in,
-# which is fine when asked for and confusing when it happens by accident.
-_BUILTIN_NAMES = frozenset({
-    "default", "ares", "mono", "slate", "poseidon", "sisyphus", "charizard",
-    "daylight", "gruvbox", "nord", "dracula",
-})
+# CSS that fetches, executes, or binds: none of it belongs in a theme. ``image()``,
+# ``image-set()`` and ``src()`` are here because they accept a bare string URL. The
+# lookbehind keeps ``scroll-behavior`` and ``overscroll-behavior`` usable.
+_CSS_DENY_RE = re.compile(
+    r"@import|url\(|src\(|image\(|image-set\(|expression\(|javascript:"
+    r"|(?<![\w-])behavior\s*:|-moz-binding", re.IGNORECASE)
+# A CSS escape: 1-6 hex digits and one optional whitespace, a line continuation, or a
+# literal character.
+_CSS_ESCAPE_RE = re.compile(
+    r"\\(?:(?P<hex>[0-9a-fA-F]{1,6})(?:\r\n|[ \t\r\n\f])?|(?P<newline>\r\n|[\n\r\f])|(?P<char>.))",
+    re.DOTALL)
+# C0 (except tab and newline), DEL, and C1: U+009B is CSI and U+009D is OSC without an ESC.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 class SkinInstallError(Exception):
@@ -174,34 +180,88 @@ def _check_subdir(subdir: str) -> str:
     return cleaned
 
 
-def _scan_strings(value: Any) -> Iterable[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _scan_strings(item)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _scan_strings(item)
+def _scan_strings(data: dict[str, Any], filename: str) -> Iterable[str]:
+    """Every string in ``data``, keys included.
+
+    YAML aliases make this a graph, not a tree: a shared node is visited once, so nested
+    aliases cannot blow the walk up, and a node inside itself is refused.
+    """
+    active: set[int] = set()
+    done: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(data, False)]
+    while stack:
+        node, leaving = stack.pop()
+        if leaving:
+            active.discard(id(node))
+            done.add(id(node))
+        elif isinstance(node, str):
+            yield node
+        elif isinstance(node, (dict, list, tuple, set)) and id(node) not in done:
+            if id(node) in active:
+                raise SkinInstallError(f"{filename}: a YAML alias refers to itself")
+            active.add(id(node))
+            stack.append((node, True))
+            children = [*node.keys(), *node.values()] if isinstance(node, dict) else node
+            stack.extend((child, False) for child in children)
 
 
 def _reject_control_characters(data: dict[str, Any], filename: str) -> None:
     """Terminal escapes in a branding string are an injection, not a style."""
-    for text in _scan_strings(data):
-        for ch in text:
-            code = ord(ch)
-            if ch in "\n\t":
-                continue
-            if code == 0x1B or code < 0x20 or code == 0x7F:
+    for text in _scan_strings(data, filename):
+        match = _CONTROL_RE.search(text)
+        if match:
+            raise SkinInstallError(
+                f"{filename}: contains a control character (U+{ord(match.group()):04X}); skin "
+                "strings may not carry terminal escapes")
+
+
+def _decode_css_escape(match: re.Match[str]) -> str:
+    if match.group("hex"):
+        code = int(match.group("hex"), 16)
+        return chr(code) if 0 < code <= 0x10FFFF else "\ufffd"
+    return match.group("char") or ""
+
+
+def _check_css(css: str, filename: str) -> None:
+    """Refuse CSS that loads remote resources or executes, however it is spelled."""
+    match = _CSS_DENY_RE.search(_CSS_ESCAPE_RE.sub(_decode_css_escape, css))
+    if match:
+        raise SkinInstallError(
+            f"{filename}: customCSS contains {match.group()!r}; a skin may not load remote "
+            "resources or execute CSS")
+
+
+def _check_values(data: dict[str, Any], filename: str) -> None:
+    """Check the shape of every section the skin engine reads."""
+    palettes = ("colors", "light_colors", "dark_colors")
+    for section in (*palettes, "branding", "spinner", "tool_emojis"):
+        if section in data and not isinstance(data[section], dict):
+            raise SkinInstallError(f"{filename}: {section} must be a mapping")
+    for key in ("tool_prefix", "banner_logo", "banner_hero", "customCSS"):
+        if key in data and not isinstance(data[key], str):
+            raise SkinInstallError(f"{filename}: {key} must be a string")
+
+    for section in palettes:
+        for key, value in data.get(section, {}).items():
+            if not isinstance(key, str):
+                raise SkinInstallError(f"{filename}: {section} key {key!r} is not a string")
+            if not isinstance(value, str) or not _HEX_RE.match(value):
                 raise SkinInstallError(
-                    f"{filename}: contains a control character (U+{code:04X}); skin strings may "
-                    "not carry terminal escapes")
+                    f"{filename}: {section}.{key} = {value!r} is not a #rrggbb hex color")
+    for key, value in data.get("branding", {}).items():
+        if not isinstance(value, str):
+            raise SkinInstallError(
+                f"{filename}: branding.{key} = {value!r} is not a string (quote it)")
+
+    _check_css(data.get("customCSS", ""), filename)
 
 
 def _load_candidate(filename: str, raw: bytes) -> Candidate:
     """Parse and screen one skin file. Raises :class:`SkinInstallError`."""
     import hermes_yaml as yaml
 
+    if _CONTROL_RE.search(filename):
+        raise SkinInstallError(f"{filename!r}: file name contains a control character")
     if len(raw) > MAX_SKIN_FILE_BYTES:
         raise SkinInstallError(
             f"{filename}: {len(raw) // 1024} KiB is over the "
@@ -216,6 +276,8 @@ def _load_candidate(filename: str, raw: bytes) -> Candidate:
         raise SkinInstallError(f"{filename}: invalid YAML ({exc})") from exc
     if not isinstance(data, dict):
         raise SkinInstallError(f"{filename}: expected a YAML mapping at the top level")
+    # First, because the checks below quote keys and values from the file in their errors.
+    _reject_control_characters(data, filename)
 
     name = data.get("name")
     if not isinstance(name, str) or not _SLUG_RE.match(name):
@@ -227,35 +289,7 @@ def _load_candidate(filename: str, raw: bytes) -> Candidate:
         raise SkinInstallError(
             f"{filename}: file name must match name: {name!r} (expected {name}.yaml)")
 
-    for section in ("colors", "branding", "spinner", "tool_emojis"):
-        if section in data and not isinstance(data[section], dict):
-            raise SkinInstallError(f"{filename}: {section} must be a mapping")
-    if "tool_prefix" in data and not isinstance(data["tool_prefix"], str):
-        raise SkinInstallError(f"{filename}: tool_prefix must be a string")
-
-    for key, value in (data.get("colors") or {}).items():
-        if not isinstance(key, str):
-            raise SkinInstallError(f"{filename}: color key {key!r} is not a string")
-        if not isinstance(value, str) or not _HEX_RE.match(value):
-            raise SkinInstallError(
-                f"{filename}: colors.{key} = {value!r} is not a #rrggbb hex color")
-
-    for key in ("light_colors", "dark_colors"):
-        for name_key, value in (data.get(key) or {}).items():
-            if not isinstance(value, str) or not _HEX_RE.match(value):
-                raise SkinInstallError(
-                    f"{filename}: {key}.{name_key} = {value!r} is not a #rrggbb hex color")
-
-    css = data.get("custom_css")
-    if isinstance(css, str):
-        lowered = css.lower()
-        for token in _CSS_DENY:
-            if token in lowered:
-                raise SkinInstallError(
-                    f"{filename}: custom_css contains {token!r}; a skin may not load remote "
-                    "resources or execute CSS")
-
-    _reject_control_characters(data, filename)
+    _check_values(data, filename)
     return Candidate(filename=filename, raw=raw, data=data, name=name)
 
 
@@ -314,7 +348,7 @@ def _collect_from_tarball(source: Source, subdir: str) -> list[Candidate]:
             member = by_name[rel]
             if member.size > MAX_SKIN_FILE_BYTES:
                 raise SkinInstallError(
-                    f"{rel}: {member.size // 1024} KiB is over the "
+                    f"{rel!r}: {member.size // 1024} KiB is over the "
                     f"{MAX_SKIN_FILE_BYTES // 1024} KiB skin-file cap")
             handle = archive.extractfile(member)
             raw = handle.read(MAX_SKIN_FILE_BYTES + 1) if handle else b""
@@ -380,7 +414,7 @@ def install(candidates: list[Candidate], *, force: bool = False, dry_run: bool =
             continue
         dest = target_dir / f"{candidate.name}.yaml"
 
-        if candidate.name in _BUILTIN_NAMES and not force:
+        if candidate.name in _BUILTIN_SKINS and not force:
             print(f"  skipped {candidate.name}: shadows the built-in skin of that name "
                   "(pass --force to replace it)", file=sys.stderr)
             continue

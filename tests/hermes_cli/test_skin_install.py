@@ -4,7 +4,7 @@ Two properties matter here and both are cheap to get wrong:
 
 - a skin is data that reaches a terminal and, on the desktop, a ``<style>`` tag,
   so a branding string carrying ESC (OSC 52 clipboard writes, title spoofing) or
-  ``custom_css`` reaching the network must be refused, not installed;
+  ``customCSS`` reaching the network must be refused, not installed;
 - a remote archive is never unpacked, so a member named ``../../evil.yaml`` has
   nothing to escape into.
 """
@@ -15,6 +15,7 @@ import tarfile
 import pytest
 
 from hermes_cli import skin_install as si
+from hermes_cli.skin_engine import _BUILTIN_SKINS, load_skin
 from hermes_constants import get_hermes_home
 
 VALID = """name: {name}
@@ -109,8 +110,8 @@ def test_path_selects_a_subdirectory(tmp_path):
 @pytest.mark.parametrize("text, reason", [
     ('name: bad\ncolors:\n  background: "teal"\n', "hex"),
     ('name: bad\nbranding:\n  response_label: "\\u001b]52;c;ZXZpbA==\\u0007"\n', "escape"),
-    ('name: bad\ncustom_css: "body { background: url(https://x/y.png) }"\n', "css"),
-    ('name: bad\ncustom_css: "@import \'https://x/y.css\';"\n', "css"),
+    ('name: bad\ncustomCSS: "body { background: url(https://x/y.png) }"\n', "css"),
+    ('name: bad\ncustomCSS: "@import \'https://x/y.css\';"\n', "css"),
     ("name: other\ncolors:\n  background: \"#101418\"\n", "match"),
     ("- just\n- a list\n", "mapping"),
 ])
@@ -121,6 +122,62 @@ def test_invalid_skins_are_refused(tmp_path, text, reason):
     with pytest.raises(si.SkinInstallError):
         si.install_source(str(source))
     assert not (_skins() / "bad.yaml").exists()
+
+
+def test_custom_css_is_checked_under_the_key_the_loader_reads(tmp_path):
+    css = ('body { scroll-behavior: smooth; } .md\\:flex::before { content: "\\2014"; }')
+    source = tmp_path / "repo"
+    _write(source / "skins", "good", f"name: good\ncustomCSS: '{css}'\n")
+
+    assert si.install_source(str(source)) == 1
+    assert load_skin("good").custom_css == css
+
+
+@pytest.mark.parametrize("css", [
+    "body { background: url(https://x/y.png) }",
+    "body { background: \\75rl(https://x/y.png) }",
+    "body { background: \\000075 rl(https://x/y.png) }",
+    "body { background: u\\rl(https://x/y.png) }",
+    'body { background: image("https://x/y.png") }',
+    'body { background: -webkit-image-set("https://x/y.png" 1x) }',
+    '@\\69mport "https://x/y.css";',
+    "a { behavior : none }",
+])
+def test_css_that_loads_or_executes_is_refused_however_it_is_spelled(tmp_path, css):
+    source = tmp_path / "repo"
+    _write(source / "skins", "evil", f"name: evil\ncustomCSS: '{css}'\n")
+
+    with pytest.raises(si.SkinInstallError, match="customCSS contains"):
+        si.install_source(str(source))
+    assert not (_skins() / "evil.yaml").exists()
+
+
+@pytest.mark.parametrize("body, reason", [
+    ("light_colors: oops", "light_colors must be a mapping"),
+    ("dark_colors: [1]", "dark_colors must be a mapping"),
+    ("customCSS: ['} a { background: url(//x) }']", "customCSS must be a string"),
+    ("branding:\n  prompt_symbol: [1]", "branding.prompt_symbol"),
+    ("branding: &a {x: *a}", "refers to itself"),
+    ('branding:\n  goodbye: "\\x9b2J"', r"control character \(U\+009B\)"),
+    ('colors:\n  "\\e[2J": teal', r"control character \(U\+001B\)"),
+])
+def test_malformed_values_are_install_errors(tmp_path, body, reason):
+    source = tmp_path / "repo"
+    _write(source / "skins", "bad", f"name: bad\n{body}\n")
+
+    with pytest.raises(si.SkinInstallError, match=reason):
+        si.install_source(str(source))
+
+
+def test_shared_aliases_are_allowed(tmp_path):
+    source = tmp_path / "repo"
+    # 30 levels of doubling: a walk that expands aliases would visit 2**30 nodes.
+    levels = "".join(f"  l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, 31))
+    _write(source / "skins", "dag",
+           'name: dag\ncolors: &c {ui_accent: "#45C8E0"}\ndark_colors: *c\n'
+           f"spinner:\n  l0: &l0 [a]\n{levels}")
+
+    assert si.install_source(str(source)) == 1
 
 
 def test_control_characters_are_refused_in_any_string(tmp_path):
@@ -156,13 +213,14 @@ def test_force_replaces_and_backs_up(tmp_path):
     assert backups and backups[0].read_text(encoding="utf-8") == "name: deja\ncolors: {}\n"
 
 
-def test_builtin_name_is_protected_without_force(tmp_path):
+def test_every_builtin_name_is_protected_without_force(tmp_path):
     source = tmp_path / "repo"
-    _write(source / "skins", "default", VALID.format(name="default"))
+    for name in _BUILTIN_SKINS:
+        _write(source / "skins", name, VALID.format(name=name))
 
     assert si.install_source(str(source)) == 0
-    assert not (_skins() / "default.yaml").exists()
-    assert si.install_source(str(source), force=True) == 1
+    assert not list(_skins().glob("*.yaml"))
+    assert si.install_source(str(source), force=True) == len(_BUILTIN_SKINS)
 
 
 def test_dry_run_writes_nothing(tmp_path):
@@ -204,6 +262,15 @@ def test_archive_members_never_escape_the_skins_dir(tmp_path, monkeypatch):
     assert (_skins() / "deja.yaml").exists()
     assert not (tmp_path / "evil.yaml").exists()
     assert not (_skins() / "evil.yaml").exists()
+
+
+def test_archive_member_name_cannot_carry_an_escape_into_the_error(monkeypatch):
+    payload = _tarball({"repo-main/skins/\x1b[2J.yaml": VALID.format(name="deja").encode()})
+    monkeypatch.setattr(si, "_github_tarball", lambda source: payload)
+
+    with pytest.raises(si.SkinInstallError) as caught:
+        si.install_source("owner/repo")
+    assert "\x1b" not in str(caught.value)
 
 
 def test_archive_without_skins_fails_cleanly(monkeypatch):

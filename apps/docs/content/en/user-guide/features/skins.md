@@ -51,9 +51,11 @@ Each file is validated before it is written:
 
 - the file name must match the skin's `name`;
 - every color must be `#rrggbb`;
+- branding values must be strings;
 - no string may contain control characters or ESC, so a branding line cannot
   carry terminal escapes;
-- `custom_css` may not load remote resources (`url()`, `@import`) or execute CSS.
+- `customCSS` may not load remote resources (`url()`, `image-set()`, `@import`) or
+  execute CSS, and CSS escapes do not get around that.
 
 Files are written atomically. An existing skin is replaced only with `--force`,
 and the current file is backed up to `<name>.yaml.bak-<timestamp>` first. A skin

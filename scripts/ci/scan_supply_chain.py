@@ -41,18 +41,27 @@ class Indicator:
     patterns: tuple[re.Pattern[str], ...]  # every pattern must match the added line
 
 
-# Calls that turn encoded or compressed data back into code. Names only decoders: a plain
-# ``.decode()`` or ``encoding=`` is on ordinary subprocess lines.
-DECODERS = (r"base64\.(?:b64decode|decodebytes|urlsafe_b64decode|standard_b64decode"
-            r"|b85decode|a85decode|z85decode|b32decode|b32hexdecode|b16decode)"
+# Calls that turn encoded or compressed data back into code, beyond the three base64 ones that have
+# their own indicator. Names only decoders: a plain ``.decode()`` or ``encoding=`` is on ordinary
+# subprocess lines.
+DECODERS = (r"base64\.(?:standard_b64decode|b85decode|a85decode|z85decode|b32decode|b32hexdecode|b16decode)"
             r"|(?:bytes|bytearray)\.fromhex|binascii\.(?:unhexlify|a2b_\w+)|codecs\.decode"
             r"|(?:zlib|gzip|bz2|lzma)\.decompress")
 
 # The builtin exec/eval, not the tail of ``literal_eval(`` or a method such as ``model.eval(``.
-# In a script held in a string the name can follow an escape, as in ``"import x\nexec(...)"``.
-EXEC_CALL = r"(?:(?<![\w.])|\\[nrt]|builtins[\W_]{0,4}\.)(?:exec|eval)\("
+# In a script held in a string a name can follow an escape, as in ``"import x\nexec(...)"``.
+# A method call counts when the line names builtins before it, whatever stands in between.
+ESCAPE = r"\\(?:[nrtfv]|[0-7]{1,3}|x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8})"
+EXEC_CALL = rf"(?:(?<![\w.])|{ESCAPE}|(?:(?<!\w)|{ESCAPE})_*builtins.*\.)(?:exec|eval)\("
 
 INDICATORS = (
+    Indicator(
+        "### 🚨 CRITICAL: base64 decode + exec/eval combo",
+        "Base64-decoded strings passed directly to exec/eval — the signature of hidden "
+        "credential-stealing payloads.",
+        (re.compile(r"base64\.(b64decode|decodebytes|urlsafe_b64decode)", re.IGNORECASE),
+         re.compile(r"exec\(|eval\(", re.IGNORECASE)),
+    ),
     Indicator(
         "### 🚨 CRITICAL: encoded or compressed data + exec/eval combo",
         "Decoded or decompressed data passed directly to exec/eval — the signature of hidden "
@@ -63,10 +72,14 @@ INDICATORS = (
     Indicator(
         "### 🚨 CRITICAL: exec/eval looked up by name on builtins",
         "Fetching exec or eval from builtins with a string hides the call from a search for it.",
-        # ``__builtins__`` is a dict in an imported module, so the dict lookups count too.
+        # ``__builtins__`` is a dict in an imported module, so the dict lookups count too. A plain
+        # ``builtins["exec"]`` does not (any table can have that name, as for a shell), nor does
+        # ``getattr(moves.builtins, "exec")``, a line of the ``six`` module that gets vendored.
         (re.compile(
-            r"getattr\(\s*(?:__builtins__|builtins|__import__\(\s*[\"']builtins[\"']\s*\))\s*,\s*[\"'](?:exec|eval)[\"']"
-            r"|(?:__builtins__|builtins\.__dict__)(?:\s*\[\s*|\.get\(\s*)[\"'](?:exec|eval)[\"']"),),
+            r"(?:getattr\([^,]{0,80}(?<![\w.])(?:__builtins__|builtins)[\"'\])\s]*,\s*"
+            r"|(?:__builtins__[\"'\])\s]*(?:\.__dict__\s*)?|builtins[\"'\])\s]*\.__dict__\s*"
+            r"|vars\([^,]{0,80}(?<![\w.])builtins[\"'\])\s]*)"
+            r"(?:\[|\.get\()\s*)[\"'](?:exec|eval)[\"']"),),
     ),
     Indicator(
         "### 🚨 CRITICAL: subprocess with encoded/obfuscated command",

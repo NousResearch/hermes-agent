@@ -202,7 +202,7 @@ def test_supply_chain_scan_flags_payload_lines_but_not_lockfiles(repo, step):
                     _HERMES_PR_HEAD_SHA=head).returncode == 0
     assert step.outputs()["found"] == "true"
     report = (step.runner_temp / "supply-chain-findings.md").read_text(encoding="utf-8")
-    assert "encoded or compressed data + exec/eval combo" in report
+    assert "base64 decode + exec/eval combo" in report
     assert "subprocess with encoded/obfuscated command" in report
 
 
@@ -301,6 +301,33 @@ def _scan_pr(repo: Path, step: Step, base: str, files: dict[str, str]) -> str:
     ("__builtins__.ev~al(base64.b64decode(blob))", "true"),
     ("__import__('builtins').ex~ec(base64.b64decode(blob))", "true"),
     (r"code = 'import base64\nex~ec(base64.b64decode(blob))'", "true"),
+    # Next to the base64 calls any name that ends in the call counts, such as an alias.
+    ("b.ex~ec(base64.b64decode(blob))", "true"),
+    (r"code = 'import base64\x0aex~ec(base64.b64decode(blob))'", "true"),
+    ("__import__('builtins', fromlist=['x']).ex~ec(base64.b64decode(blob))", "true"),
+    # Next to the other decoders: every escape, and builtins named earlier on the line.
+    (r"code = 'import zlib\x0aex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib\012ex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib\u000aex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib\U0000000aex~ec(zlib.decompress(blob))'", "true"),
+    (r"code = 'import zlib;\fex~ec(zlib.decompress(blob))'", "true"),
+    ("import builtins as b; b.ex~ec(zlib.decompress(blob))", "true"),
+    ("__import__('builtins', fromlist=['x']).ex~ec(zlib.decompress(blob))", "true"),
+    ("sys.modules.get('builtins', None).ev~al(zlib.decompress(blob))", "true"),
+    ("__import__('builtins' + '')   .ex~ec(zlib.decompress(blob))", "true"),
+    ("_builtins.ex~ec(zlib.decompress(blob))", "true"),
+    (r"code = 'import zlib\nbuiltins.ex~ec(zlib.decompress(blob))'", "true"),
+    # Each standard way to reach the builtins namespace.
+    ("__builtins__.__dict__~['exec'](blob)", "true"),
+    ("__import__('builtins').__dict__~['exec'](blob)", "true"),
+    ("vars(builtins)~['exec'](blob)", "true"),
+    ("vars(__builtins__)~['eval'](blob)", "true"),
+    ("vars(__import__('builtins'))~.get('exec')(blob)", "true"),
+    ("globals()['__builtins__']~['exec'](blob)", "true"),
+    ("get~attr(globals()['__builtins__'], 'exec')(blob)", "true"),
+    ("get~attr(globals().get('__builtins__'), 'exec')(blob)", "true"),
+    ("get~attr(sys.modules['builtins'], 'exec')(blob)", "true"),
+    ("get~attr(importlib.import_module('builtins'), 'eval')(blob)", "true"),
     # Ordinary code that a wider pattern would report.
     ("config = ast.literal_ev~al(zlib.decompress(blob).decode())", "false"),
     ("state = gzip.decompress(blob); model.ev~al()", "false"),
@@ -309,6 +336,12 @@ def _scan_pr(repo: Path, step: Step, base: str, files: dict[str, str]) -> str:
     ("data = bytearray.fromhex(blob)", "false"),
     ("__builtins__~['len'](items)", "false"),
     ("get~attr(builtins, 'len')(items)", "false"),
+    ("vars(builtins)~['len'](items)", "false"),
+    ("get~attr(sys.modules['builtins'], 'len')(items)", "false"),
+    ("handler = shell_builtins~['exec']", "false"),
+    ("names = ('builtins', 'exec')", "false"),
+    ("shell_builtins = regex.ex~ec(zlib.decompress(blob))", "false"),
+    ("exec_ = get~attr(moves.builtins, 'exec')", "false"),
     ("data = zlib.decompress(blob)", "false"),
     ("subprocess.r~un(cmd, encoding='utf-8').stdout.decode()", "false"),
     ("curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", "false"),

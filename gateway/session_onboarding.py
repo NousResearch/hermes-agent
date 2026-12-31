@@ -95,7 +95,7 @@ async def start(connection, ref, params):
         opening = plan['opening'] if plan['stored'] else await asyncio.to_thread(_opening_for, authority, stored)
         if opening is not None:
             run_id = await asyncio.to_thread(_run_id, authority, stored)
-            await connection.submit(chat, {'session_id': stored, 'text': opening, 'display_kind': 'hidden',
+            await connection.submit(chat, {'session_id': stored, 'text': opening, 'display_kind': 'hidden', 'automatic': True,
                                            'submission_id': f'onboarding-opening:{run_id or stored}'})
         return {'session_id': stored, 'stored_session_id': stored, 'resumed': plan['stored'] is not None,
                 'run_id': await asyncio.to_thread(_run_id, authority, stored)}

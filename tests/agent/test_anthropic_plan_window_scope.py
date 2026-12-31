@@ -118,7 +118,7 @@ def test_first_spent_window_429_rotates_instead_of_waiting(pool, claim, rotates_
 
 
 def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="https://api.anthropic.com",
-                  side_agent=False, display_kind=None, sent_by="host"):
+                  side_agent=False, display_kind=None, sent_by="host", origin=None):
     """Exercise the turn loop with no spare credential. Record waits instead of sleeping through them.
     ``sent_by``: who marked the turn as typed, an in-process host or the gateway's client label (None: nobody)."""
     from gateway.session_surface import surface_turn_scope
@@ -129,6 +129,7 @@ def _refused_turn(monkeypatch, error, *, platform="tui", key="cc-fixture", url="
                     side_agent=side_agent)
     agent._api_max_retries = 2
     agent._typed_turn_pending = sent_by == "host"
+    agent._turn_origin = origin
     surface = {"surface": "cli", **({"client": {"name": "hermes-cli", "kind": "cli"}} if sent_by == "client" else {})}
     send = MagicMock(side_effect=error)
     monkeypatch.setattr(agent, "_interruptible_streaming_api_call", send)
@@ -155,8 +156,8 @@ def test_long_claude_limit_releases_the_attended_turn(monkeypatch, claim, retry_
     assert "/model" in result["final_response"] and "/retry" in result["final_response"]
 
 
-@pytest.mark.parametrize("case", ["short", "open", "unattended", "kanban", "goal-round", "unmarked", "bg-task", "key",
-                                  "proxy", "prefer-wait"])
+@pytest.mark.parametrize("case", ["short", "open", "unattended", "kanban", "goal-round", "unmarked", "bg-task", "review-fork",
+                                  "key", "proxy", "prefer-wait"])
 def test_claude_limit_keeps_ordinary_retries(monkeypatch, case):
     delay = 60 if case == "short" else 600
     error = _plan_429(None, time.time() + 900, delay)
@@ -169,6 +170,7 @@ def test_claude_limit_keeps_ordinary_retries(monkeypatch, case):
     options = {"unattended": {"platform": "cron"}, "bg-task": {"side_agent": True},
                "goal-round": {"display_kind": "internal_notification"}, "key": {"key": "console-fixture"},
                "unmarked": {"platform": "cli", "sent_by": None},  # the classic CLI's own /loop and /goal prompts
+               "review-fork": {"sent_by": "client", "origin": "background_review"},  # in the typed turn's context
                "proxy": {"url": "https://proxy.example.com"}}
     _, calls, waits = _refused_turn(monkeypatch, error, **options.get(case, {}))
     assert (calls, waits) == (2, [delay])

@@ -324,6 +324,7 @@ export class JsonRpcRequestChannel {
   private backendCountsDeclines = false
   private backendReplySurface = false
   private backendHudOrigin = false
+  private backendAutomaticTurns = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
@@ -488,6 +489,7 @@ export class JsonRpcRequestChannel {
     this.backendCountsDeclines = false
     this.backendReplySurface = false
     this.backendHudOrigin = false
+    this.backendAutomaticTurns = false
     this.backendClarifyBatch = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
@@ -548,6 +550,12 @@ export class JsonRpcRequestChannel {
     // An older gateway refuses the unknown key; without it the live-voice turn runs as before.
     if ('hud_origin' in params && !this.backendHudOrigin) {
       const { hud_origin: _unsupported, ...rest } = params
+      params = rest
+    }
+
+    // The same for a prompt the app sent by itself (a bot's group turn): there it counts as typed, as before.
+    if ('automatic' in params && !this.backendAutomaticTurns) {
+      const { automatic: _unsupported, ...rest } = params
       params = rest
     }
 
@@ -935,6 +943,7 @@ export class JsonRpcRequestChannel {
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     this.backendReplySurface = ready.payload?.reply_surface === true
     this.backendHudOrigin = ready.payload?.hud_origin === true
+    this.backendAutomaticTurns = ready.payload?.automatic_turns === true
     this.backendReplayPaging = (ready.payload as { replay_paging?: boolean | null } | undefined)?.replay_paging === true
     const transport = this.transport
     const hello = this.options.helloHandshake

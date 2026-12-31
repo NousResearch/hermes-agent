@@ -296,8 +296,8 @@ describe('session-gone classification', () => {
     const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi there', 't1', [])
 
     expect(reply).toBe('recovered reply')
-    // One failed submit + exactly one retry — never more.
-    expect(room.gateway.rpcFor('prompt.submit')).toHaveLength(2)
+    // One failed submit + exactly one retry — never more. Nobody typed either into the member's session.
+    expect(room.gateway.rpcFor('prompt.submit').map(call => call.params.automatic)).toEqual([true, true])
     // The recovery re-resumed the durable stored id, not the dead runtime id.
     expect(room.chat.$groupChats.get().Room.sessions?.['thread:t1::helper']).toBeTruthy()
   })

@@ -276,10 +276,20 @@ class ProviderProfile:
     # consulted by ``agent.error_classifier.classify_api_error`` for THIS provider's failures only, after
     # the generic ``transform_api_error_classification`` plugin hooks and before the built-in pipeline.
     # Return ``{"reason": <FailoverReason name>, ...hint flags}`` to override, ``None`` to decline.
+    # ``allowance_scope_blocks_model(scope, model, free_exempt) -> bool | None``: provider-owned
+    # membership for named ``allowance:<scope>`` cooldowns; ``None`` defers to core's fail-closed default.
+    # ``legacy_scoped_cooldown_migration(entry) -> str | None``: returns the allowance scope name when a
+    # legacy credential-wide exhausted row should be migrated into ``allowance:<scope>``, else ``None``.
     auth_handler: Callable[[str, Any], Any] | None = None
     refresh_credential: Callable[[Any], Any] | None = None
     recheck_signed_out: Callable[[Any], Any] | None = field(default=None, kw_only=True)
     classify_api_error: Callable[..., Any] | None = None
+    allowance_scope_blocks_model: Callable[[str, str | None, bool], bool | None] | None = field(
+        default=None, kw_only=True
+    )
+    legacy_scoped_cooldown_migration: Callable[[Any], str | None] | None = field(
+        default=None, kw_only=True
+    )
 
     # ── Vision support ────────────────────────────────────────
     # True when the provider's API accepts image content inside

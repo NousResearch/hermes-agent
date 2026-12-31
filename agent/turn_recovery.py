@@ -610,13 +610,20 @@ def _classified_context(classified: Any) -> dict[str, Any]:
 
 
 def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
-    """What the credential pool sees: a plan limit (usage-window 402) benches only the refused model on the
-    credential, until its reset; every other failure passes the error context through unchanged."""
+    """What the credential pool sees: plan and allowance limits carry their validated classifier
+    metadata into pool rotation; every other failure passes error_context through unchanged."""
+    from agent.credential_pool_errors import extract_allowance_scope_context
+
     context = _classified_context(classified)
-    if not context.get("usage_window"):
-        return {**(error_context or {}), **context} if context.get("model_credits") else error_context
-    return {**(error_context if isinstance(error_context, dict) else {}), "usage_window": True,
-            **_usage_window_reset_context(agent)}
+    allowance = extract_allowance_scope_context(context)
+    base = error_context if isinstance(error_context, dict) else {}
+    if context.get("usage_window"):
+        return {**base, "usage_window": True, **allowance, **_usage_window_reset_context(agent)}
+    if context.get("model_credits"):
+        return {**base, **context, **allowance}
+    if allowance:
+        return {**base, **allowance}
+    return error_context
 
 
 def _fallback_on_usage_window() -> bool:

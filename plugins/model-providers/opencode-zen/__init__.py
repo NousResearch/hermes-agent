@@ -43,14 +43,140 @@ def _is_glm_5_2_model(model: str | None) -> bool:
     return any(token in m for token in ("glm-5.2", "glm-5-2", "glm-5p2"))
 
 
-def _classify_go_error(error, *, status_code, message, **_):
-    """Go answers 429 for two different walls. ``GoUsageLimitError`` is the key's plan window
-    (5-hour/weekly/monthly) and must bench the key; the built-in pipeline already does that.
-    "Upstream request failed" is one model's upstream throttle: the key still serves every other
-    model, so benching it for the 429 hour starves the rest of the pool (aux tasks on another
-    model then see "no available entries")."""
+def _is_structurally_free_model(model: str | None) -> bool:
+    """Structural free-route naming convention (not mutable model-name lists)."""
+    if not model:
+        return False
+    m = str(model).strip().lower()
+    return m.endswith(":free") or m.startswith("stealth/") or "/free" in m or m.endswith("-free")
+
+
+def _go_usage_limit_scope(body: Any, message: str) -> str | None:
+    """Return the allowance scope for a Go plan-wall error, or None.
+
+    ``GoUsageLimitError`` is the account's paid subscription allowance (5-hour/weekly/monthly
+    window). It blocks paid Go routes sharing that subscription, while independently eligible
+    free routes on the same credential remain selectable. Unknown scope stays credential-wide.
+    """
+    msg = (message or "").lower()
+    if "gousagelimiterror" in msg or "go usage limit exceeded" in msg:
+        return "go_subscription_paid"
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and "gousagelimit" in str(err.get("type") or "").lower():
+            return "go_subscription_paid"
+        if "gousagelimit" in str(body.get("type") or "").lower():
+            return "go_subscription_paid"
+    return None
+
+
+def _classify_go_error(error, *, status_code, message, body=None, **_):
+    """Go answers 429 for two different walls. ``GoUsageLimitError`` is the key's paid
+    subscription allowance window (5-hour/weekly/monthly): bench paid subscription routes, but
+    keep independently eligible free routes selectable on the same key. "Upstream request failed"
+    is one model's upstream throttle: the key still serves every other model."""
     if status_code == 429 and "upstream request failed" in message:
         return {"reason": "upstream_rate_limit", "should_fallback": True}
+    scope = _go_usage_limit_scope(body or {}, message)
+    if scope is not None:
+        return {
+            "reason": "billing",
+            "retryable": False,
+            "should_rotate_credential": True,
+            "should_fallback": True,
+            "error_context": {"allowance_scope": scope, "allowance_free_exempt": True},
+        }
+    return None
+
+
+def _go_allowance_scope_blocks_model(scope: str, model: str | None, free_exempt: bool) -> bool | None:
+    """Go paid-subscription allowance blocks non-free routes; free routes stay eligible."""
+    if scope in ("go_subscription_paid", "paid_subscription", "subscription_paid"):
+        return not _is_structurally_free_model(model)
+    return None
+
+
+def _zen_free_usage_limit_scope(status_code: Any, body: Any, message: str) -> str | None:
+    """Return Zen free-allowance scope for a FreeUsageLimitError (429), else None."""
+    if status_code != 429:
+        return None
+    b = body if isinstance(body, dict) else {}
+    raw_err = b.get("error")
+    err = raw_err if isinstance(raw_err, dict) else {}
+    err_type = str(err.get("type") or b.get("type") or "").lower()
+    err_msg = str(err.get("message") or "").lower()
+    text = f"{(message or '').lower()} {err_msg} {err_type}"
+    if "freeusagelimiterror" in text or "free usage limit reached" in text:
+        return "zen_free_usage"
+    return None
+
+
+def _classify_zen_error(error, *, status_code, message, body=None, **_):
+    """Classify Zen allowance failures.
+
+    - ``FreeUsageLimitError`` (429): exhausts Zen free allowance only; PAYG/wallet routes remain eligible.
+    - Wallet/balance exhaustion (402): blocks wallet-backed routes; structural free naming is not
+      authorization evidence, so ``allowance_free_exempt`` is not set.
+    """
+    scope = _zen_free_usage_limit_scope(status_code, body or {}, message)
+    if scope is not None:
+        return {
+            "reason": "billing",
+            "retryable": False,
+            "should_rotate_credential": True,
+            "should_fallback": True,
+            "error_context": {"allowance_scope": scope},
+        }
+    if status_code != 402:
+        return None
+    b = body if isinstance(body, dict) else {}
+    raw_err = b.get("error")
+    err = raw_err if isinstance(raw_err, dict) else {}
+    err_type = str(err.get("type") or b.get("type") or "").lower()
+    err_msg = str(err.get("message") or "").lower()
+    text = f"{(message or '').lower()} {err_msg} {err_type}"
+    wallet_signals = (
+        "creditsexhaustederror" in text
+        or "insufficient balance" in text
+        or "insufficient_balance" in text
+        or "wallet" in err_type
+    )
+    if not wallet_signals:
+        return None
+    return {
+        "reason": "billing",
+        "retryable": False,
+        "should_rotate_credential": True,
+        "should_fallback": True,
+        "error_context": {"allowance_scope": "zen_wallet"},
+    }
+
+
+def _zen_allowance_scope_blocks_model(scope: str, model: str | None, free_exempt: bool) -> bool | None:
+    """Zen allowance membership: free-usage blocks free routes; wallet blocks all unless exempt."""
+    if scope in ("zen_free_usage", "zen_free"):
+        return _is_structurally_free_model(model)
+    if scope in ("zen_wallet", "wallet"):
+        if free_exempt and _is_structurally_free_model(model):
+            return False
+        return True
+    return None
+
+
+def _legacy_zen_free_scope(entry: Any) -> str | None:
+    """Recognize legacy credential-wide Zen FreeUsageLimitError rows for scoped migration.
+
+    ``extract_api_error_context`` persists the nested Zen error type as ``last_error_reason``
+    (``FreeUsageLimitError``), while older/synthetic rows may record ``""`` or ``"billing"``.
+    """
+    if getattr(entry, "last_status", None) != "exhausted" or getattr(entry, "last_error_code", None) != 429:
+        return None
+    reason = str(getattr(entry, "last_error_reason", None) or "").strip().lower()
+    if reason not in ("", "billing", "freeusagelimiterror"):
+        return None
+    text = f"{reason} {str(getattr(entry, 'last_error_message', None) or '').lower()}"
+    if "freeusagelimiterror" in text or "free usage limit reached" in text:
+        return "zen_free_usage"
     return None
 
 
@@ -133,13 +259,16 @@ class OpenCodeZenProfile(ProviderProfile):
 opencode_zen = OpenCodeZenProfile(
     name="opencode-zen", aliases=("opencode", "opencode_zen", "zen"), env_vars=("OPENCODE_ZEN_API_KEY",),
     base_url="https://opencode.ai/zen/v1", default_headers=LazyHeaders(_ATTRIBUTION_HEADERS),
-    default_aux_model="gemini-3-flash",
+    default_aux_model="gemini-3-flash", classify_api_error=_classify_zen_error,
+    allowance_scope_blocks_model=_zen_allowance_scope_blocks_model,
+    legacy_scoped_cooldown_migration=_legacy_zen_free_scope,
 )
 
 opencode_go = OpenCodeGoProfile(
     name="opencode-go", aliases=("opencode_go", "go", "opencode-go-sub"), env_vars=("OPENCODE_GO_API_KEY",),
     base_url="https://opencode.ai/zen/go/v1", default_headers=LazyHeaders(_ATTRIBUTION_HEADERS),
     default_aux_model="glm-5", classify_api_error=_classify_go_error,
+    allowance_scope_blocks_model=_go_allowance_scope_blocks_model,
     # The Go relay's upstream validates tool content as a strict string: list-type tool
     # content (native vision embeds) 422s with ``messages.N.tool.content.str Input should
     # be a valid string`` (Console Go, #104731) or 400s ``text is not set`` (MiMo, #47026),

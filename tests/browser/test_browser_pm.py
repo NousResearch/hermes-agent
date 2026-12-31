@@ -383,9 +383,10 @@ def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_pa
 
 
 def test_bundled_chromium_wins_over_an_earlier_first_use_copy(tmp_path, monkeypatch):
-    """Windows bundles ship a signed Chromium in the read-only payload store. A user updating from a bundle
-    that left Chromium to the first-use install still has that unsigned copy, at the same pin, in the
-    writable store: the launcher must run the bundle's copy and acquire nothing."""
+    """A Windows bundle built before its Chromium pin has a signed download ships one in the read-only
+    payload store. A user updating from a bundle that left Chromium to the first-use install still has
+    that unsigned copy, at the same pin, in the writable store: the launcher must run the bundle's copy
+    and acquire nothing."""
     home = tmp_path / "home"
     home.mkdir()
     payload = tmp_path / "payload"

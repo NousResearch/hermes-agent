@@ -132,7 +132,11 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", "fixture"], cwd=repo, check=True, capture_output=True)
     monkeypatch.setattr("pm.paths.repo_root", lambda: repo)
     (repo / "untracked").write_text("must not ship", encoding="utf-8")
-    monkeypatch.setattr(native, "_bundle_package_names", lambda: ["chromium", "uv"])
+    def bundle_names(*, signed_manifest):
+        assert signed_manifest == output / "hermes-agent/pm/signed-artifacts.json" and signed_manifest.is_file()
+        return ["chromium", "uv"]
+
+    monkeypatch.setattr(native, "_bundle_package_names", bundle_names)
     monkeypatch.setattr(importlib.import_module("pm.install"), "_prepare_artifacts",
                         lambda *args, **kwargs: pytest.fail("prepared tools reached acquisition"))
     monkeypatch.setattr("pm.client.is_runtime", lambda: True)
@@ -490,12 +494,32 @@ def test_macos_and_linux_bundles_leave_chromium_to_the_first_use_install(target)
 
 
 @pytest.mark.parametrize("target", ["win32-x64", "win32-arm64"])
-def test_windows_bundles_ship_chromium_for_the_signing_pass(target):
-    """Smart App Control blocks PM's unsigned Chrome for Testing download, so Windows bundles carry Chromium
-    in the payload store, where the bundle's signing pass signs every .exe and .dll."""
-    bundled = native._bundle_package_names(target)
+def test_windows_bundles_leave_chromium_out_only_when_its_signed_download_exists(target, tmp_path, monkeypatch):
+    """Smart App Control blocks PM's unsigned Chrome for Testing download, so a Windows bundle drops Chromium
+    only while PM would fetch the signed copy; otherwise the bundle's signing pass signs a bundled one."""
+    from pm import artifact_mirror
+    from pm.lock import Lockfile
+    from scripts.ci.sign_pm_inputs import signable_windows_pins
+
+    root = Path(__file__).resolve().parents[2]
+    [pin] = Lockfile(root / "pm/lock.json").artifacts("chromium", target)
+    builder, shipped = tmp_path / "builder.json", tmp_path / "shipped.json"
+    mapped = json.dumps({"schema": 1, "win32": {pin["sha256"]: "b" * 64}})
+    unmapped = json.dumps({"schema": 1, "win32": {"a" * 64: "b" * 64}})
+    monkeypatch.setattr(artifact_mirror, "SIGNED_ARTIFACTS_PATH", builder)
+
+    builder.write_text(mapped, encoding="utf-8")
+    shipped.write_text(unmapped, encoding="utf-8")
+    bundled = native._bundle_package_names(target, signed_manifest=shipped)
     assert "chromium" in bundled
     assert {"python", "uv"} <= set(bundled)
+
+    builder.write_text(unmapped, encoding="utf-8")
+    shipped.write_text(mapped, encoding="utf-8")
+    bundled = native._bundle_package_names(target, signed_manifest=shipped)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
+    assert pin["sha256"] in {signed.sha256 for signed in signable_windows_pins(root)}
 
 
 @pytest.mark.parametrize(

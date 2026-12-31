@@ -1282,6 +1282,8 @@ export interface ProfilesResponse {
   profiles: ProfileInfo[]
   /** Absent on older backends. */
   unfinished_deletes?: UnfinishedProfileDelete[]
+  /** This gateway answers `POST /api/profiles/sessions/locate`. Absent on older backends. */
+  locate_sessions?: boolean
 }
 
 export interface SkillInfo extends Partial<CatalogManagedInstallation> {

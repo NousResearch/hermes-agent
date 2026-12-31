@@ -101,7 +101,7 @@ async def _check_profile_scope(request, profile_id):
                 _own_profile(value, profile_id, current=False)
         elif collection == 'active' and request.method == 'GET':
             return  # Discovery of sticky defaults does not switch this daemon.
-        elif collection in {'active', 'import'}:
+        elif collection in {'active', 'import', 'sessions/locate'}:  # locate reads every profile's store
             raise PermissionError('profile_scope_mismatch')
         else:
             _own_profile(suffix.split('/', 1)[0], profile_id, current=False)
@@ -118,6 +118,7 @@ async def _check_profile_scope(request, profile_id):
 PROFILE_COLLECTION_ROUTES = {
     'active': frozenset({'GET', 'POST'}), 'import': frozenset({'POST'}),
     'projects/tree': frozenset({'GET'}), 'sessions': frozenset({'GET'}),
+    'sessions/locate': frozenset({'POST'}),  # Webapp only: no profile grant covers it, so not in the mirror
     'sessions/pull-requests': frozenset({'POST'}), 'sessions/sidebar': frozenset({'GET'}),
 }
 

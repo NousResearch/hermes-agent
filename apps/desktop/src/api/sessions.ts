@@ -39,6 +39,8 @@ import {
   sessionReadOwnerPin
 } from './client'
 import { requireHistoryReads } from './history-reads'
+import { forgetLocateSupport } from './locate-sessions'
+import { withBooleanFlags } from './session-flags'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
 // The sidebar waits for this read: another machine gets the budget the merged list gives it.
@@ -317,6 +319,7 @@ const sidebarBatchEndpointMissing = new Set<string>()
 // A Settings apply can re-point a connection id at a different backend, so it
 // forgets every remembered capability and re-probes.
 export function resetSidebarBatchCapability() {
+  forgetLocateSupport()
   sidebarBatchEndpointMissing.clear()
 }
 
@@ -745,15 +748,6 @@ export async function getSession(id: string, profile?: ProfileScope): Promise<Se
   })
 
   return withBooleanFlags(row)
-}
-
-/** This route answers its flags as SQLite's 0/1 where the lists answer booleans. Pin sync reads a
- *  `pinned` that is no boolean as "this gateway cannot say" and sent its own stale pin back, so an
- *  unpinned chat was pinned again by opening it (#169317). A flag the gateway left out stays out. */
-function withBooleanFlags(row: SessionInfo): SessionInfo {
-  const flags = (['archived', 'pinned'] as const).filter(flag => typeof row?.[flag] === 'number')
-
-  return flags.length ? { ...row, ...Object.fromEntries(flags.map(flag => [flag, Boolean(row[flag])])) } : row
 }
 
 // Reads another profile's transcript. For a remote profile Electron reroutes

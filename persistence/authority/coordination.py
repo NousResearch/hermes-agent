@@ -640,9 +640,11 @@ class CoordinationRepository(SubagentLedger, Protocol):
         thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
         owner: OwnerStamp, routing_metadata: Optional[str] = None, preserve_existing: bool = False,
         inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        text_receipt_ids: Optional[list[str]] = None,
     ) -> bool:
-        """Atomically record a pending output and transfer its inbound members.
+        """Atomically record an output, transfer its inbound members and settle confirmed text.
 
+        ``text_receipt_ids`` confirms text delivery even if the platform provided no ids (empty list).
         Returns whether a row was written. With ``preserve_existing``, an existing output retains
         its content and delivery state. The retention prune runs within the same write.
         """

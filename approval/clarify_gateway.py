@@ -11,7 +11,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass, field, replace
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -126,12 +126,17 @@ def renew(entry: _ClarifyEntry) -> Optional[float]:
         return entry.wait_window[1]
 
 
-def resolve_gateway_clarify(clarify_id: str, response: str) -> bool:
+def resolve_gateway_clarify(
+    clarify_id: str, response: str, *, before_wake: Callable[[], None] | None = None,
+) -> bool:
     """Unblock the waiter on ``clarify_id``; False if already resolved/expired/unknown."""
     with _lock:
         entry = _entries.get(clarify_id)
         if entry is None or entry.event.is_set():
             return False
+        # Only the winning reply may retire its input, before the waiter can act on it.
+        if before_wake is not None:
+            before_wake()
         entry.response = str(response) if response is not None else ""
         entry.event.set()
         return True
@@ -262,19 +267,18 @@ def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:
     return json.dumps(selected, ensure_ascii=False) if selected else None
 
 
-def attempt_text_response(clarify_id: str, response: str) -> str:
+def attempt_text_response(
+    clarify_id: str, response: str, *, before_wake: Callable[[], None] | None = None,
+) -> str:
     """Try to resolve the entry ``clarify_id`` names from typed text; returns a TEXT_* outcome. A
     reply checked against one question (its requester) never settles another raised meanwhile."""
-    return _attempt_text_response(get_pending(clarify_id), response)
-
-
-def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str) -> str:
+    entry = get_pending(clarify_id)
     if entry is None:
         return TEXT_NO_PENDING
     coerced, reason = _coerce_text_response_detailed(entry, response)
     if coerced is None:
         return TEXT_REJECTED_SELECTION if reason == "invalid_selection" else TEXT_REJECTED_PROSE
-    if resolve_gateway_clarify(entry.clarify_id, coerced):
+    if resolve_gateway_clarify(entry.clarify_id, coerced, before_wake=before_wake):
         return TEXT_RESOLVED
     return TEXT_NO_PENDING  # lost a race with a button/callback resolution — no work left
 

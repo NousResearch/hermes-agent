@@ -43,6 +43,7 @@ from gateway.run_turn_setup_guard import (
     pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.shutdown_flush import acknowledge_durable_inbound_event
 from gateway.slash_access import is_peer_bot, policy_for_runner_source
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
@@ -406,6 +407,8 @@ class GatewayInboundMixin(
         _typed_reply, _raw_clarify_reply, _has_file = await clarify_reply(self, event, source, _pending_clarify)
 
         def _retain(why: str) -> str:
+            # The prompt stays open, but this input has been handled and must not replay.
+            acknowledge_durable_inbound_event(event)
             logger.info(
                 "Gateway retained pending clarify after %s (session=%s, id=%s)",
                 why, _quick_key, _pending_clarify.clarify_id,
@@ -424,7 +427,10 @@ class GatewayInboundMixin(
             return None
         # Settle only the clarify the sender was checked against: transcription awaits, and the
         # session may hold another member's question by now. If ours is gone, this is a message.
-        _text_outcome = _clarify_mod.attempt_text_response(_pending_clarify.clarify_id, _raw_clarify_reply)
+        _text_outcome = _clarify_mod.attempt_text_response(
+            _pending_clarify.clarify_id, _raw_clarify_reply,
+            before_wake=lambda: acknowledge_durable_inbound_event(event),
+        )
         if _text_outcome == _clarify_mod.TEXT_RESOLVED:
             logger.info(
                 "Gateway intercepted clarify text response (session=%s, id=%s)",

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import quote
 
+from gateway.dead_targets import refused_for_good
 from gateway.platforms.docker_media_paths import stage_docker_media
 from gateway.runtime_footer import footer_onto_photo_caption
 
@@ -132,11 +133,12 @@ async def record_final_obligation(
     delivery_adapter: Any, is_ephemeral_response: bool,
     routing_metadata: Optional[dict[str, Any]] = None, *,
     attachments: Optional[list] = None, metadata: Optional[dict] = None,
-    reply_to: Optional[str] = None,
+    reply_to: Optional[str] = None, text_receipt_ids: Optional[list[str]] = None,
 ) -> tuple[Optional[str], bool]:
     """Ledger the final response BEFORE the send so a crash before platform ACK redelivers on
     next boot; best-effort, skips slash-command, private-reply, and ephemeral replies. Returns the
     obligation id and whether an existing outbound owner already transferred a durable inbound turn.
+    When live streaming already confirmed the text, persist its receipt in the initial write.
     A durable inbound identity takes precedence over regenerated response text."""
     event = getattr(event, "terminal_event", None) or event
     if not (text_content or attachments):
@@ -173,6 +175,7 @@ async def record_final_obligation(
             adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
             routing_metadata=send_metadata,
             preserve_existing=bool(inbound_id), inbound_ids=inbound_ids,
+            text_receipt_ids=text_receipt_ids,
             output_payload={"version": 1, "attachments": attachments or [],
                             "text_complete": not bool(text_content),
                             "metadata": send_metadata, "reply_to": reply_to,
@@ -181,7 +184,7 @@ async def record_final_obligation(
             await asyncio.to_thread(acknowledge_durable_inbound_event, event)
             if not created:
                 return obligation_id, True
-        if created:
+        if created and (text_receipt_ids is None or attachments):
             await asyncio.to_thread(mark_attempting, obligation_id)
         return obligation_id, False
     except Exception:
@@ -264,7 +267,7 @@ async def deliver_ledger_attachments(
     Revalidate on recovery: retaining a path is not permission to bypass the
     media policy or upload a replaced symlink. A rejected path stays failed.
     """
-    from gateway.delivery_ledger import mark_failed, output_payload, record_component_receipt
+    from gateway.delivery_ledger import mark_failed, obligation_state, output_payload, record_component_receipt
 
     payload = await asyncio.to_thread(output_payload, obligation_id)
     if payload is None:
@@ -286,7 +289,9 @@ async def deliver_ledger_attachments(
         if not results or not all(getattr(result, "success", False) for result in results):
             error = next((str(getattr(r, "error", "") or "attachment send failed")
                           for r in results if not getattr(r, "success", False)), "attachment send failed")
-            await asyncio.to_thread(mark_failed, obligation_id, error)
+            # A failed file must not re-arm permanently refused text.
+            if await asyncio.to_thread(obligation_state, obligation_id) != "abandoned":
+                await asyncio.to_thread(mark_failed, obligation_id, error)
             logger.error("[%s] response_delivery_dropped: attachment dispatch failed (%s)",
                          adapter.name, error)
             return False
@@ -394,11 +399,11 @@ async def deliver_media_attachments(
 async def deliver_adapter_turn_response(
     adapter: Any, event: Any, session_key: str, response: str, *,
     is_ephemeral_response: bool, ephemeral_ttl: int,
-    thread_metadata: Optional[dict[str, Any]], interrupt_event: asyncio.Event,
+    thread_metadata: Optional[dict[str, Any]], interrupt_event: Optional[asyncio.Event],
     record_delivery: Callable[[Any], None], anything_sent: Callable[[], bool],
     reply_anchor_fn: Callable[[Any], Optional[str]],
     mark_notify_fn: Callable[[Optional[dict[str, Any]]], dict[str, Any]],
-    cleanup: contextlib.ExitStack, voice_only: bool, image_exts: frozenset[str],
+    cleanup: contextlib.ExitStack | contextlib.AsyncExitStack, voice_only: bool, image_exts: frozenset[str],
 ) -> Optional[str]:
     """Extract, ledger, TTS, send final text, and deliver attachments for one adapter turn."""
     extracted = await adapter._extract_response_content(
@@ -417,7 +422,7 @@ async def deliver_adapter_turn_response(
         extracted, prepared_paths = await _stage_response_attachments(adapter, event, extracted, cleanup)
     else:
         prepared_paths = {}
-    wants_tts = adapter._wants_auto_tts(
+    wants_tts = interrupt_event is not None and adapter._wants_auto_tts(
         event, session_key, interrupt_event, extracted.text_content, extracted.media_files)
     delivery_adapter = adapter._final_delivery_adapter(event.source) if manifest or wants_tts else adapter
     captioned = footer_onto_photo_caption(delivery_adapter, extracted, image_exts)
@@ -460,9 +465,11 @@ async def deliver_adapter_turn_response(
         with contextlib.suppress(OSError):
             os.remove(tts_requested_path)
     if text_content and not tts_caption_delivered:
-        await adapter._send_final_text(
+        result = await adapter._send_final_text(
             event, session_key, text_content, final_meta,
             is_ephemeral_response, ephemeral_ttl, record_delivery, obligation_id)
+        if obligation_id and not result.success and not refused_for_good(result):
+            return response  # the ledger now owns every unfinished component
     if obligation_id and has_attachments:
         live = adapter._final_delivery_adapter(event.source)
         await live._deliver_ledger_attachments(
@@ -476,7 +483,7 @@ async def deliver_adapter_turn_response(
 
 
 async def prepare_response_attachments(
-    adapter: Any, event: Any, extracted: Any, cleanup: Optional[contextlib.ExitStack],
+    adapter: Any, event: Any, extracted: Any, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
     image_exts: frozenset[str],
 ) -> Any:
     staged, _ = await _stage_response_attachments(adapter, event, extracted, cleanup)
@@ -484,7 +491,7 @@ async def prepare_response_attachments(
 
 
 async def _stage_response_attachments(
-    adapter: Any, event: Any, extracted: Any, cleanup: Optional[contextlib.ExitStack],
+    adapter: Any, event: Any, extracted: Any, cleanup: contextlib.ExitStack | contextlib.AsyncExitStack | None,
 ) -> tuple[Any, dict[str, str]]:
     dropped: set[str] = set()
     with adapter._media_delivery_scope(event.source):

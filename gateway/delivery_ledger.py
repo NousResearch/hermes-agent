@@ -255,8 +255,9 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
                       thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
                       routing_metadata: Optional[dict] = None,
                       preserve_existing: bool = False, inbound_ids: Optional[list[str]] = None,
-                      output_payload: Optional[dict[str, Any]] = None) -> bool:
-    """Record a pending output and its inbound ownership in one write."""
+                      output_payload: Optional[dict[str, Any]] = None,
+                      text_receipt_ids: Optional[list[str]] = None) -> bool:
+    """Record an output, its inbound ownership and any confirmed text in one write."""
     pid, started = _owner_stamp()
     with _DB_LOCK, _store() as store:
         return store.coordination.record_delivery_obligation(
@@ -264,7 +265,7 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
             thread_id=thread_id, content=content, adapter_profile=adapter_profile,
             owner=OwnerStamp(pid=pid, started_at=started), preserve_existing=preserve_existing,
             routing_metadata=json.dumps(_routing_snapshot(routing_metadata)),
-            inbound_ids=inbound_ids, output_payload=output_payload)
+            inbound_ids=inbound_ids, output_payload=output_payload, text_receipt_ids=text_receipt_ids)
 
 
 def output_payload(obligation_id: str) -> Optional[dict[str, Any]]:

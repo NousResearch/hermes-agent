@@ -1,6 +1,8 @@
 """Tests for gateway/shutdown_flush.py — pending message durability (#72680)."""
 
+from datetime import datetime
 import json
+import os
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -19,6 +21,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from persistence.conversation.messages import NewMessage
+from tests.gateway.durable_crash import run_crashing_child
 
 
 def _make_flush_dir(tmp_path: Path) -> Path:
@@ -229,6 +232,39 @@ def test_recover_skips_failing_payload_and_continues(tmp_path, monkeypatch):
     assert bad.exists()
 
 
+def _spool_before_exit(tmp_path, source, key):
+    for revision in (None, "edit-1"):
+        event = MessageEvent(
+            text="question", source=source, message_id="789", edit_revision=revision,
+            timestamp=datetime(2026, 1, 1),
+        )
+        assert record_durable_inbound_event(key, event)
+    os._exit(73)
+
+
+def test_restart_keeps_edits_and_deduplicates_late_retries(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="123", user_id="456")
+    key = "agent:main:telegram:dm:123"
+    run_crashing_child(tmp_path, _spool_before_exit, source, key)
+    retry = MessageEvent(
+        text="question", source=source, message_id="789", edit_revision="edit-1",
+        timestamp=datetime(2026, 1, 2),
+    )
+    assert record_durable_inbound_event(key, retry)
+    assert [(event.edit_revision, event.timestamp) for event in recover_durable_inbound_events()] == [
+        (None, datetime(2026, 1, 1)), ("edit-1", datetime(2026, 1, 1)),
+    ]
+
+
+def test_idless_inputs_are_distinct_but_writing_one_twice_is_safe(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="123", user_id="456")
+    for _ in range(2):
+        event = MessageEvent(text="same", source=source, timestamp=datetime(2026, 1, 1))
+        assert record_durable_inbound_event("agent:main:telegram:dm:123", event)
+        assert record_durable_inbound_event("agent:main:telegram:dm:123", event)
+    assert len(recover_durable_inbound_events()) == 2
 
 
 def test_durable_queued_inbound_round_trips_once_before_ack(tmp_path, monkeypatch):

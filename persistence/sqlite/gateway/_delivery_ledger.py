@@ -125,6 +125,7 @@ class DeliveryObligationVerbs:
         thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
         owner: OwnerStamp, routing_metadata: Optional[str] = None, preserve_existing: bool = False,
         inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        text_receipt_ids: Optional[list[str]] = None,
     ) -> bool:
         now, (pid, started) = time.time(), (owner.pid, owner.started_at)
         members = tuple(inbound_ids or ())
@@ -152,6 +153,8 @@ class DeliveryObligationVerbs:
                 "INSERT OR IGNORE INTO delivery_input_links (session_key, inbound_id, obligation_id) VALUES (?, ?, ?)",
                 ((session_key, inbound_id, obligation_id) for inbound_id in members),
             )
+            if cursor.rowcount and text_receipt_ids is not None:
+                self._record_component_receipt_unlocked(conn, obligation_id, None, text_receipt_ids)
             _prune_unlocked(conn, now)
             return bool(cursor.rowcount)
 
@@ -186,30 +189,35 @@ class DeliveryObligationVerbs:
     def record_component_receipt(
         self, obligation_id: str, component: Optional[int] = None, message_ids: Optional[list[str]] = None,
     ) -> None:
-        def _do(conn: sqlite3.Connection) -> None:
-            row = conn.execute("SELECT output_payload FROM delivery_obligations WHERE obligation_id=?", (obligation_id,)).fetchone()
-            if not row:
-                return
-            payload = json.loads(row[0]) if row[0] else None
-            complete = True
-            if payload is not None:
-                if component is None:
-                    payload["text_complete"] = True
-                else:
-                    payload["attachments"][component]["complete"] = True
-                complete = payload["text_complete"] and all(item.get("complete", False) for item in payload["attachments"])
-            for message_id in message_ids or []:
-                if isinstance(message_id, (str, int)) and str(message_id):
-                    conn.execute("INSERT OR IGNORE INTO delivery_receipts VALUES (?, ?)", (obligation_id, str(message_id)))
-            conn.execute(
-                """UPDATE delivery_obligations
-                   SET output_payload=?, state=CASE WHEN ? THEN 'delivered' ELSE state END,
-                       last_error=CASE WHEN ? THEN NULL ELSE last_error END, updated_at=?
-                   WHERE obligation_id=?""",
-                (json.dumps(payload) if payload is not None else None, complete, complete, time.time(), obligation_id),
-            )
         with translated():
-            self._obligation_write(_do)
+            self._obligation_write(lambda conn: self._record_component_receipt_unlocked(
+                conn, obligation_id, component, message_ids))
+
+    @staticmethod
+    def _record_component_receipt_unlocked(
+        conn: sqlite3.Connection, obligation_id: str, component: Optional[int], message_ids: Optional[list[str]],
+    ) -> None:
+        row = conn.execute("SELECT output_payload FROM delivery_obligations WHERE obligation_id=?", (obligation_id,)).fetchone()
+        if not row:
+            return
+        payload = json.loads(row[0]) if row[0] else None
+        complete = True
+        if payload is not None:
+            if component is None:
+                payload["text_complete"] = True
+            else:
+                payload["attachments"][component]["complete"] = True
+            complete = payload["text_complete"] and all(item.get("complete", False) for item in payload["attachments"])
+        for message_id in message_ids or []:
+            if isinstance(message_id, (str, int)) and str(message_id):
+                conn.execute("INSERT OR IGNORE INTO delivery_receipts VALUES (?, ?)", (obligation_id, str(message_id)))
+        conn.execute(
+            """UPDATE delivery_obligations
+               SET output_payload=?, state=CASE WHEN ? THEN 'delivered' ELSE state END,
+                   last_error=CASE WHEN ? THEN NULL ELSE last_error END, updated_at=?
+               WHERE obligation_id=?""",
+            (json.dumps(payload) if payload is not None else None, complete, complete, time.time(), obligation_id),
+        )
 
     def resolve_reply_receipt(
         self, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], message_id: str,

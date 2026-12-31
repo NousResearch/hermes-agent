@@ -4,12 +4,14 @@ The child interpreter reopens the spool/SQLite and runs the production recovery
 sender. No parent-process adapter, pending queue, or ledger connection survives.
 """
 import asyncio
+from contextlib import ExitStack
 import json
 import os
 import socket
 from pathlib import Path
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,25 +21,31 @@ from gateway import delivery_ledger as dl, shutdown_flush as spool
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from gateway.config import PlatformConfig
-from gateway.platforms.base import SendResult
+from gateway.platforms.base import _IMAGE_EXTS, SendResult
+from gateway.platforms.base_delivery_ledger import deliver_adapter_turn_response
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from plugins.platforms.telegram.adapter import TelegramAdapter
+from tests.gateway.durable_crash import run_crashing_child
 from tests.gateway.test_durable_batch_transfer import inputs
 
 pytest_plugins = ("tests.gateway.test_durable_batch_transfer",)
 
 
 @pytest.mark.asyncio
-async def test_uncertain_durable_queued_stream_stays_failed(world):
+async def test_uncertain_durable_queued_stream_stays_failed(world, tmp_path):
     adapter, source, key = world
     _, batch = inputs(source, key)
+    attachment = tmp_path / "file.txt"
+    attachment.write_text("deliverable", encoding="utf-8")
+    adapter.send_document = AsyncMock(return_value=SendResult(success=True, message_id="file"))
     runner = runner_for(adapter)
     await runner._deliver_queued_first_response(
-        "unconfirmed final", source, adapter, session_key=key,
+        f"unconfirmed final\nMEDIA:{attachment}", source, adapter, session_key=key,
         inbound_event=batch, text_already_delivered=True, metadata={},
         stream_consumer=SimpleNamespace(message_id="uncertain", delivery_uncertain=True))
     adapter._send_with_retry.assert_not_awaited()
+    adapter.send_document.assert_not_awaited()
     with raw_holder(storage_handle(dl._scope().profile_dir))._read_ctx() as conn:
         rows = conn.execute("SELECT state, last_error FROM delivery_obligations").fetchall()
     assert len(rows) == 1
@@ -59,7 +67,7 @@ def no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect_ex", refuse_network)
 
 
-def recovery_snapshot(home):
+def recovery_snapshot(home, simulate_dead_owner):
     os.environ["HERMES_HOME"] = home
     socket.socket.connect = refuse_network
     socket.socket.connect_ex = refuse_network
@@ -84,7 +92,8 @@ def recovery_snapshot(home):
     runner._arm_flood_timers_for_waiting_rows = AsyncMock()
     # The simulated dead producer is still our live pytest parent. Only its
     # liveness probe is replaced; the real atomic claim and sender are exercised.
-    dl._owner_alive = lambda *args: False
+    if simulate_dead_owner:
+        dl._owner_alive = lambda *args: False
     pending = spool.recover_durable_inbound_events()
     claimed = dl.sweep_recoverable()
     asyncio.run(runner._redeliver_claimed_obligations(claimed))
@@ -95,11 +104,11 @@ def recovery_snapshot(home):
             "sent": sent, "documents": documents, "rows": rows, "links": links}
 
 
-def restart(home):
+def restart(home, *, simulate_dead_owner=True):
     code = ("import json,sys; "
             "from tests.gateway.test_durable_output_recovery import recovery_snapshot; "
-            "print(json.dumps(recovery_snapshot(sys.argv[1])))")
-    result = subprocess.run([sys.executable, "-c", code, str(home)],
+            "print(json.dumps(recovery_snapshot(sys.argv[1], sys.argv[2] == 'True')))")
+    result = subprocess.run([sys.executable, "-c", code, str(home), str(simulate_dead_owner)],
                             capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.splitlines()[-1])
@@ -110,6 +119,112 @@ def runner_for(adapter):
     runner._thread_metadata_for_source = lambda *args: {}
     runner._reply_anchor_for_event = lambda event: event.reply_to_message_id
     return runner
+
+
+def crash_after_stream_obligation_commit(tmp_path, source, key, with_attachment):
+    socket.socket.connect = socket.socket.connect_ex = refuse_network
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fixture", extra={}))
+    _, batch = inputs(source, key)
+    response = "streamed final"
+    if with_attachment:
+        response += f"\nMEDIA:{tmp_path / 'deliverable.txt'}"
+    record = dl.record_obligation
+
+    def commit_then_crash(**kwargs):
+        assert record(**kwargs)
+        os._exit(73)
+
+    dl.record_obligation = commit_then_crash
+    asyncio.run(runner_for(adapter)._deliver_queued_first_response(
+        response, source, adapter, session_key=key, inbound_event=batch,
+        text_already_delivered=True, stream_consumer=SimpleNamespace(message_id="stream-receipt")))
+
+
+@pytest.mark.parametrize("with_attachment", [False, True])
+def test_confirmed_stream_survives_first_obligation_commit(world, tmp_path, with_attachment):
+    _, source, key = world
+    document = tmp_path / "deliverable.txt"
+    if with_attachment:
+        document.write_text("synthetic deliverable", encoding="utf-8")
+    run_crashing_child(tmp_path, crash_after_stream_obligation_commit, source, key, with_attachment)
+
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    assert snapshot["sent"] == [], "the first durable commit must already confirm the streamed text"
+    assert snapshot["pending"] == []
+    assert [item["file_path"] for item in snapshot["documents"]] == ([str(document)] if with_attachment else [])
+    (oid, state), = snapshot["rows"]
+    assert state == "delivered"
+    assert dl.resolve_reply_receipt(key, "telegram", source.chat_id, None, "stream-receipt") == {
+        "obligation_id": oid, "delivery_state": "delivered", "inbound_ids": sorted(dict(snapshot["links"])),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upload_ok", [True, False])
+async def test_permanent_text_refusal_does_not_schedule_or_drop_separate_file(world, tmp_path, upload_ok):
+    from gateway.session_ingress import deliver_response
+
+    adapter, source, key = world
+    _, batch = inputs(source, key)
+    document = tmp_path / "deliverable.txt"
+    document.write_text("deliverable", encoding="utf-8")
+    adapter._send_with_retry.return_value = SendResult(
+        success=False, error="unsupported text", raw_response={"permanent": True},
+    )
+    adapter.send_document = AsyncMock(return_value=SendResult(success=upload_ok, message_id="file"))
+    adapter._notify_media_delivery_failure = AsyncMock()
+    assert await deliver_response(adapter, batch, key, f"answer\nMEDIA:{document}") is upload_ok
+    adapter.send_document.assert_awaited_once()
+    assert dl.inbound_transfer_state(key, spool.durable_inbound_obligation_id(batch)) == "abandoned"
+    assert dl.sweep_recoverable() == []
+
+
+def crash_after_text_failure_handoff(tmp_path, source, key):
+    socket.socket.connect = socket.socket.connect_ex = refuse_network
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="fixture", extra={}))
+    _, batch = inputs(source, key)
+    document = tmp_path / "deliverable.txt"
+
+    def claim_for_redelivery(platform, profile):
+        (row,) = dl.sweep_failed_for_runtime(platform.value, profile=profile, now=time.time() + 31)
+        assert row["content"] == "owed final"
+        (tmp_path / "claimed").write_text(row["obligation_id"], encoding="utf-8")
+
+    async def live_upload(**kwargs):
+        (tmp_path / "live-upload").write_text(kwargs["file_path"], encoding="utf-8")
+        os._exit(73)
+
+    adapter.gateway_runner = SimpleNamespace(_schedule_flood_redelivery=claim_for_redelivery)
+    adapter._send_with_retry = AsyncMock(return_value=SendResult(success=False, error="text rejected"))
+    adapter.send_document = live_upload
+
+    async def deliver():
+        with ExitStack() as cleanup:
+            await deliver_adapter_turn_response(
+                adapter, batch, key, f"owed final\nMEDIA:{document}", is_ephemeral_response=False,
+                ephemeral_ttl=0, thread_metadata={}, interrupt_event=asyncio.Event(),
+                record_delivery=lambda result: None, anything_sent=lambda: False,
+                reply_anchor_fn=lambda event: event.reply_to_message_id, mark_notify_fn=dict,
+                cleanup=cleanup, voice_only=False, image_exts=_IMAGE_EXTS,
+            )
+
+    asyncio.run(deliver())
+    os._exit(73)
+
+
+def test_live_attachments_stop_at_text_failure_handoff(world, tmp_path):
+    _, source, key = world
+    document = tmp_path / "deliverable.txt"
+    document.write_text("synthetic deliverable", encoding="utf-8")
+    run_crashing_child(tmp_path, crash_after_text_failure_handoff, source, key)
+
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    assert (tmp_path / "claimed").read_text(encoding="utf-8") == snapshot["rows"][0][0]
+    assert not (tmp_path / "live-upload").exists(), "live delivery uploaded after recovery claimed the row"
+    assert snapshot["pending"] == []
+    assert len(snapshot["sent"]) == 1 and snapshot["sent"][0]["content"].endswith("owed final")
+    assert [item["file_path"] for item in snapshot["documents"]] == [str(document)]
+    assert len(snapshot["rows"]) == 1 and snapshot["rows"][0][1] == "delivered"
 
 
 @pytest.mark.asyncio

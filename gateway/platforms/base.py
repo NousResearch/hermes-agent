@@ -3967,11 +3967,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
         routing_metadata: Optional[dict[str, Any]] = None, *,
         attachments: Optional[list] = None, metadata: Optional[dict] = None,
-        reply_to: Optional[str] = None) -> tuple[Optional[str], bool]:
+        reply_to: Optional[str] = None, text_receipt_ids: Optional[list[str]] = None) -> tuple[Optional[str], bool]:
         """Ledger a final before its send (``base_delivery_ledger.record_final_obligation``); the per-adapter seam."""
         return await record_final_obligation(
             self, event, session_key, text_content, delivery_adapter, is_ephemeral_response,
-            routing_metadata=routing_metadata, attachments=attachments, metadata=metadata, reply_to=reply_to)
+            routing_metadata=routing_metadata, attachments=attachments, metadata=metadata,
+            reply_to=reply_to, text_receipt_ids=text_receipt_ids)
 
     redeliver_after_peer_wrote = redeliver_after_peer_wrote
 
@@ -4073,14 +4074,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable,
-        obligation_id: Optional[str] = None) -> None:
-        """Normal-lane final: reuse a pre-recorded obligation when supplied, then apply the ledger
-        bracket plus the message-id owner's ephemeral delete."""
+        obligation_id: Optional[str] = None) -> SendResult:
+        """Send final text through the ledger and schedule disposal for an ephemeral reply."""
         send_kwargs = {"obligation_id": obligation_id} if obligation_id is not None else {}
         result, delivery_adapter = await self.send_final_ledgered(
             event, session_key, text_content, metadata,
-            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response,
-            **send_kwargs)
+            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response, **send_kwargs)
         record_delivery(result)
         if obligation_id is None and result.success:
             with contextlib.suppress(Exception):
@@ -4088,6 +4087,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 acknowledge_durable_inbound_event(event)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
+        return result
 
     async def _notify_turn_error(self, event: MessageEvent, e: BaseException) -> Optional[dict]:
         """Tell the user a turn failed rather than leaving radio silence (last resort:

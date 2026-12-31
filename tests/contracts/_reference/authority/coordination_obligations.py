@@ -70,6 +70,7 @@ class ObligationLedger:
         thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
         owner: OwnerStamp, routing_metadata: Optional[str] = None, preserve_existing: bool = False,
         inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+        text_receipt_ids: Optional[list[str]] = None,
     ) -> bool:
         now = time.time()
         rows = self._obligations()
@@ -87,6 +88,8 @@ class ObligationLedger:
                 "routing_metadata": routing_metadata, "output_payload": deepcopy(output_payload),
             }
         links.update(dict.fromkeys(members, obligation_id))
+        if written and text_receipt_ids is not None:
+            self.record_component_receipt(obligation_id, message_ids=text_receipt_ids)
         self._prune(now)
         return written
 

@@ -93,16 +93,22 @@ def test_batch_transfer_keeps_one_routed_output(backend, scope_a, clock):
     assert coord.inbound_transfer_state("sk-batch", "a") == "attempting"
 
 
-def test_component_receipts_and_transfer_survive_until_retention(backend, scope_a, clock):
+@pytest.mark.parametrize("confirmed_at_insert", [False, True])
+def test_component_receipts_and_transfer_survive_until_retention(backend, scope_a, clock, confirmed_at_insert):
     coord = backend.open(scope_a).coordination
     route = {"session_key": "sk-batch", "platform": "telegram", "chat_id": "42", "thread_id": "7"}
     payload = {"text_complete": False, "attachments": [{"complete": False}]}
     coord.record_delivery_obligation(
         obligation_id="batch", owner=OLD, content="answer", inbound_ids=["b", "a"], output_payload=payload, **route,
+        text_receipt_ids=["text"] if confirmed_at_insert else None,
     )
-    coord.mark_obligation_delivered(obligation_id="batch", message_ids=["text"])
+    if not confirmed_at_insert:
+        coord.mark_obligation_delivered(obligation_id="batch", message_ids=["text"])
     assert coord.output_payload("batch") == {"text_complete": True, "attachments": [{"complete": False}]}
     assert coord.inbound_transfer_state("sk-batch", "a") == "pending"
+    assert coord.resolve_reply_receipt(**route, message_id="text") == {
+        "obligation_id": "batch", "delivery_state": "pending", "inbound_ids": ["a", "b"],
+    }
     coord.record_component_receipt("batch", component=0, message_ids=["photo"])
     assert coord.output_payload("batch") == {"text_complete": True, "attachments": [{"complete": True}]}
     assert coord.resolve_reply_receipt(**route, message_id="photo") == {

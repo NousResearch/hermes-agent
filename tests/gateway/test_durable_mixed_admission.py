@@ -1,11 +1,14 @@
 """Replay filtering must not discard the fresh tail of a partially answered batch."""
+import asyncio
+import contextlib
+import os
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from gateway import delivery_ledger as dl, shutdown_flush as spool
+from gateway import delivery_ledger as dl, session_ingress as ingress, shutdown_flush as spool
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from gateway.config import Platform, PlatformConfig
@@ -14,6 +17,8 @@ from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from plugins.platforms.telegram.adapter import TelegramAdapter
+from tests.gateway.durable_crash import run_crashing_child
+from tests.gateway.test_durable_output_recovery import restart
 
 
 @pytest.fixture
@@ -106,3 +111,52 @@ async def test_durable_inbound_recording_failure_does_not_accept_the_event(world
     handler.assert_not_awaited()
     assert incoming._gateway_accepted is False
     assert adapter._session_tasks == {}
+
+
+def _shared_crash_child(tmp_path, path):
+    os.environ['HERMES_HOME'] = str(tmp_path)
+    dl.ledger_enabled = lambda *a, **k: True
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='synthetic', user_id='owner')
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token='fixture', extra={}))
+
+    async def send(chat_id, content, **kwargs):
+        with (tmp_path / 'sent.txt').open('a', encoding='utf-8') as sent:
+            sent.write(content + '\n')
+        return SendResult(success=True, message_id='receipt')
+
+    adapter._send_with_retry = send
+
+    async def crash(**kwargs):
+        os._exit(73)
+
+    adapter.send_document = crash
+    incoming = event(source, 'shared', 'question')
+    key = 'agent:main:telegram:dm:synthetic'
+    assert spool.record_durable_inbound_event(key, incoming)
+    response = f'answer\nMEDIA:{tmp_path / "out.txt"}'
+
+    async def run():
+        if path == 'busy':
+            adapter._message_handler = AsyncMock(return_value=response)
+            await ingress.dispatch_shared_busy(adapter, incoming, key)
+        else:
+            authority = SimpleNamespace(pending_deliveries={'id': (adapter, incoming, key, response, tmp_path)}, native_waiters=set())
+            ingress._execution_scope = AsyncMock(return_value=contextlib.nullcontext())
+            await ingress.deliver_settled(authority, 'id')
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('path', ['busy', 'recovered'])
+def test_shared_reply_recovers_attachment_after_process_exit(tmp_path, monkeypatch, path):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    (tmp_path / 'out.txt').write_text('artifact', encoding='utf-8')
+    run_crashing_child(tmp_path, _shared_crash_child, path)
+    assert (tmp_path / 'sent.txt').read_text(encoding='utf-8') == 'answer\n'
+    snapshot = restart(tmp_path, simulate_dead_owner=False)
+    assert snapshot['pending'] == []
+    assert snapshot['sent'] == []
+    assert [item['file_path'] for item in snapshot['documents']] == [str(tmp_path / 'out.txt')]
+    assert snapshot['rows'][0][1] == 'delivered'
+    second = restart(tmp_path, simulate_dead_owner=False)
+    assert second['documents'] == []
+    assert second['sent'] == []

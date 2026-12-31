@@ -121,18 +121,19 @@ def _durable_inbound_id(session_key: str, event: Any) -> str:
         if existing:
             return existing
     source = getattr(event, "source", None)
-    identity = "|".join(
-        str(value or "")
-        for value in (
-            session_key,
-            getattr(getattr(source, "platform", None), "value", None),
-            getattr(source, "chat_id", None),
-            getattr(source, "thread_id", None),
-            getattr(event, "message_id", None),
-            getattr(event, "platform_update_id", None),
-            getattr(event, "timestamp", None),
-        )
-    )
+    message_id = getattr(event, "message_id", None)
+    update_id = getattr(event, "platform_update_id", None)
+    if not message_id and update_id is None:
+        message_id = uuid.uuid4().hex
+    identity = json.dumps((
+        session_key,
+        getattr(getattr(source, "platform", None), "value", None),
+        getattr(source, "chat_id", None),
+        getattr(source, "thread_id", None),
+        message_id,
+        update_id,
+        getattr(event, "edit_revision", None),
+    ), default=str)
     value = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     if isinstance(metadata, dict):
         metadata[_DURABLE_INBOUND_ID_KEY] = value

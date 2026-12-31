@@ -123,8 +123,8 @@ async def record_queued_durable_obligation(
     text_already_delivered: bool, stream_consumer: Any, footer_line: str,
     image_exts: frozenset[str],
 ) -> tuple[Optional[str], bool]:
-    """Record a queued/streamed output obligation and finalize text if streaming delivered it."""
-    from gateway.platforms.base import BasePlatformAdapter, SendResult
+    """Record a queued/streamed output obligation with any confirmed stream receipt."""
+    from gateway.platforms.base import BasePlatformAdapter
     from gateway.run import _strip_response_attachments_for_direct_send
 
     if not (session_key and isinstance(adapter, BasePlatformAdapter)):
@@ -136,24 +136,18 @@ async def record_queued_durable_obligation(
         if deliver_media else []
     )
     attach_runtime_footer_to_manifest(adapter, manifest, footer_line, image_exts)
+    text_receipt_ids = None
+    if text_already_delivered and getattr(stream_consumer, "delivery_uncertain", False) is not True:
+        text_receipt_ids = adapter._delivery_receipt_ids(stream_consumer)
     delivery_adapter = adapter._final_delivery_adapter(transfer_event.source)
     recorded = await adapter._record_delivery_obligation(
         transfer_event, session_key,
         _strip_response_attachments_for_direct_send(response, adapter), delivery_adapter, False,
-        attachments=manifest, metadata=metadata, reply_to=event_message_id,
+        attachments=manifest, metadata=metadata, reply_to=event_message_id, text_receipt_ids=text_receipt_ids,
     )
     if recorded is None:  # Local sessions publish through their own transcript.
         return None, False
-    obligation_id, already_owned = recorded
-    if already_owned:
-        return obligation_id, True
-    if text_already_delivered and obligation_id and getattr(stream_consumer, "delivery_uncertain", False) is not True:
-        await adapter._finalize_delivery_obligation(
-            obligation_id,
-            SendResult(success=True, message_id=getattr(stream_consumer, "message_id", None)),
-            transfer_event, delivery_adapter,
-        )
-    return obligation_id, False
+    return recorded
 
 
 async def deliver_queued_first_response(
@@ -185,8 +179,9 @@ async def deliver_queued_first_response(
             await adapter._finalize_delivery_obligation(
                 obligation_id, SendResult(success=False, error="Timed out: the streamed send may not have landed"),
                 transfer_event, adapter)
-        else:
-            await runner._ledger_uncertain_streamed_final(transfer_event, session_key, response, adapter)
+            return True
+        if await runner._ledger_uncertain_streamed_final(transfer_event, session_key, response, adapter):
+            return True
     if not text_already_delivered:
         text_content = _strip_response_attachments_for_direct_send(response, adapter)
         if text_content:
@@ -245,12 +240,15 @@ async def _reconcile_queued_stream_preview(
                                  raw_response={"permanent": True})
             await adapter._finalize_delivery_obligation(obligation_id, refusal, transfer_event, adapter)
         return None
-    if getattr(result, "success", False):
+    success = getattr(result, "success", False)
+    if success:
         logger.info("Queued-lane final reconciled by editing message %s in place (no duplicate send).", sc_msg_id)
     elif not (session_key and may_show_whole(result, text_content)):
         return False
     if obligation_id:
         await adapter._finalize_delivery_obligation(obligation_id, result, transfer_event, adapter)
+        if not success:
+            return None  # the ledger owns the uncertain text and any attachments
     return True
 
 

@@ -1345,6 +1345,20 @@ class TestCronOutputRetention:
         assert kept[2].exists() and kept[1].exists() and not kept[0].exists()
         assert not removed.exists()
 
+    def test_newest_follows_write_time_not_the_hour_label(self, tmp_path):
+        """#168311 write-order contract: a repeated-hour label that sorts ahead of a later write
+        does not win "newest"."""
+        from cron.jobs import _prune_cron_output_residue
+        output = tmp_path / "output"
+        live = output / "job1"
+        live.mkdir(parents=True)
+        early = self._aged(output / "job1_20261101_015900.txt", days=30)
+        later = self._aged(output / "job1_20261101_010100.txt", days=20)
+
+        assert _prune_cron_output_residue(live, keep=1) == 1
+
+        assert later.exists() and not early.exists()
+
 
 # =========================================================================
 # claim_dispatch — pre-run one-shot crash safety (issue #38758)

@@ -3385,36 +3385,42 @@ _FULL_OUTPUT_NAME = re.compile(r"(.+)_\d{8}_\d{6}\.txt")  # DeliveryRouter._save
 def _prune_cron_output_residue(job_output_dir: Path, keep: int = 0) -> int:
     """Remove old atomic-write temps from *job_output_dir* and old full-output copies directly
     under its parent (``cron/output/``); returns count deleted. The newest *keep* full-output files
-    of every job that still has its dir stay (they are named by job id and timestamp, so a reverse
-    sort is newest-first); the rest go once past the age gate. Per-job ``*.md`` run outputs stay
-    with ``_prune_job_output``, subdirectories are never touched, and failures are swallowed so
-    they can never break output saving."""
+    of every job that still has its dir stay; "newest" is write order (mtime, the filename label
+    only breaks ties), the same contract as #168311's output history, so a repeated-hour label
+    cannot outrank a later write. The rest go once past the age gate. Per-job ``*.md`` run
+    outputs stay with ``_prune_job_output``, subdirectories are never touched, and failures are
+    swallowed so they can never break output saving."""
     now = time.time()
     deleted = 0
     for directory, prefix, max_age in (
         (job_output_dir, ".output_", _CRON_OUTPUT_TMP_MAX_AGE_SECONDS),
         (job_output_dir.parent, "", _CRON_OUTPUT_STRAY_MAX_AGE_SECONDS),
     ):
+        entries = []
         try:
-            entries = sorted(directory.iterdir(), reverse=True)
+            for path in directory.iterdir():
+                try:
+                    if path.name.startswith(prefix) and path.is_file():
+                        entries.append((path.stat().st_mtime, path.name, path))
+                except OSError as exc:
+                    logger.debug("Failed to inspect cron output residue %s: %s", path.name, exc)
         except OSError:
             continue
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
         seen: dict[str, int] = {}
-        for path in entries:
+        for mtime, name, path in entries:
             try:
-                if not path.name.startswith(prefix) or not path.is_file():
-                    continue
-                full = _FULL_OUTPUT_NAME.fullmatch(path.name)
+                full = _FULL_OUTPUT_NAME.fullmatch(name)
                 if full and (directory / full[1]).is_dir():
                     seen[full[1]] = seen.get(full[1], 0) + 1
                     if seen[full[1]] <= keep:
                         continue
-                if now - path.stat().st_mtime < max_age:
+                if now - mtime < max_age:
                     continue
                 path.unlink()
                 deleted += 1
             except OSError as exc:
-                logger.debug("Failed to prune cron output residue %s: %s", path.name, exc)
+                logger.debug("Failed to prune cron output residue %s: %s", name, exc)
     return deleted
 
 

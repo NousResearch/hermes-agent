@@ -297,9 +297,6 @@ def test_lock_tolerance_never_outlives_the_committed_row_expiry(tmp_path, monkey
     fake_time = SimpleNamespace(time=clock.time, monotonic=time.monotonic, sleep=time.sleep)
     monkeypatch.setattr(turn_facade_lease, "time", fake_time)
     monkeypatch.setattr(sqlite_coordination, "time", fake_time)
-    # The lease authority runs on the awake clock; bind it to the same moving clock so the
-    # wall-clock expiry stamps and the awake-domain deadline advance together here.
-    monkeypatch.setattr(turn_facade_lease, "awake_seconds", clock.time)
 
     path = tmp_path / "state.db"
     handle = open_persistence(profile_scope(home=tmp_path))

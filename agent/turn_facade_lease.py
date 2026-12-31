@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_init_session import agent_interface
 from agent.quoted_memory_block import relabel_imitated_memory_block
-from agent.sleep_clock import SleepWatch, awake_seconds
+from agent.sleep_clock import awake_seconds
 from persistence.core.errors import STORE_FAILURES
 from process_identity import holder_namespace_token
 
@@ -67,9 +67,6 @@ class DurableTurnLease:
         self._awake_deadline = awake_seconds() + max(0.0, self._authority_deadline - time.time())
         self.stop = threading.Event()
         self.refresh_interval = float(getattr(agent, "_session_turn_lease_refresh_interval", 60.0))
-        # Wall-clock gap detector over the ticks: reports how long this process was stopped
-        # between two ticks, so a suspend shows up in the log instead of passing silently.
-        self._sleep_watch = SleepWatch(self.refresh_interval)
         self._lock = threading.Lock()
         self.turn_active = False
         self.interrupt_message: Optional[str] = None
@@ -240,10 +237,7 @@ class DurableTurnLease:
                 _set_interrupt(False, agent._execution_thread_id)
 
     def _stop_on_exhausted_authority(self) -> bool:
-        """No renewal can land before the authority runs out (state.db stayed locked): stop now.
-
-        With the authority on the awake clock, a host suspend cannot spend it, so reaching here
-        still means real lock contention, not the wake-up path (#144503)."""
+        """State.db stayed locked until no renewal can land before the row expires: stop now."""
         logger.warning("Session turn lease refresh stayed locked through its lifetime: %s", self._current_session_id())
         self._interrupt_turn("Session turn lease could not be refreshed; stopping to protect the transcript.")
         return False
@@ -264,17 +258,16 @@ class DurableTurnLease:
         a loss."""
         if self.stop.is_set():
             return False
-        suspended_s = self._sleep_watch.slept()
-        if suspended_s:
-            logger.info(
-                "Host suspended for ~%.0fs mid-turn; the lease clock excludes sleep: %s",
-                suspended_s, self._current_session_id(),
-            )
-        started, started_wall = awake_seconds(), time.time()
+        started, started_awake = time.time(), awake_seconds()
         # The whole renewal must finish before the authority runs out: a renewal still waiting on the
         # write lock past expiry keeps this turn running while a successor reclaims the row. The
         # margin covers one BEGIN IMMEDIATE that blocks in SQLite's busy handler past the patience.
-        patience = self._awake_deadline - _REFRESH_EXPIRY_MARGIN_S - started
+        patience = self._authority_deadline - _REFRESH_EXPIRY_MARGIN_S - started
+        if patience <= 0 and self._awake_deadline > started_awake + _REFRESH_EXPIRY_MARGIN_S:
+            # The computer slept through the expiry. The row is still ours unless another process took it,
+            # and this one renewal tells: a miss or a locked store stops the turn below, as it would awake.
+            logger.info("The computer slept past the session turn lease; renewing it: %s", self._current_session_id())
+            patience = self._awake_deadline - _REFRESH_EXPIRY_MARGIN_S - started_awake
         if patience <= 0:
             return self._stop_on_exhausted_authority()
         patience_s = min(_REFRESH_WRITE_PATIENCE_S, patience)
@@ -289,8 +282,8 @@ class DurableTurnLease:
                     self._current_session_id(), self.holder, ttl_seconds=LEASE_TTL_SECONDS, patience_s=patience_s,
                 )
             ):
-                self._authority_deadline = started_wall + LEASE_TTL_SECONDS
-                self._awake_deadline = started + LEASE_TTL_SECONDS
+                self._authority_deadline = started + LEASE_TTL_SECONDS
+                self._awake_deadline = started_awake + LEASE_TTL_SECONDS
                 return None
             if self.stop.is_set():
                 return False
@@ -306,7 +299,7 @@ class DurableTurnLease:
             if is_lock_contention(exc):
                 # The scheduler will not try again until one interval from now. If that attempt
                 # could not finish before the row expiry, stop before a successor can claim it.
-                if awake_seconds() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S >= self._awake_deadline:
+                if time.time() + self.refresh_interval + _REFRESH_EXPIRY_MARGIN_S >= self._authority_deadline:
                     return self._stop_on_exhausted_authority()
                 logger.warning(
                     "Session turn lease refresh hit a SQLite lock; will retry: %s",

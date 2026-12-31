@@ -13,6 +13,7 @@ import pytest
 
 from agent import turn_facade_lease
 from agent.turn_facade_lease import LEASE_TTL_SECONDS, DurableTurnLease
+from persistence import StoreContention
 from persistence.sqlite.authority import coordination as sqlite_coordination
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
@@ -75,3 +76,17 @@ def test_first_tick_after_922s_sleep_still_stops_when_a_successor_took_the_row(l
     assert len(interrupts) == 1 and lease.interrupt_message == interrupts[0]
     assert rows.turn_lease_expires_at(session_id="s1", holder="h") is None
     assert rows.turn_lease_expires_at(session_id="s1", holder="h2") is not None
+
+
+def test_a_store_still_locked_after_the_sleep_stops_the_turn(leased, monkeypatch):
+    """The row is past its expiry, so whoever gets the write lock next can take it: the turn gets one
+    renewal after the wake, not a whole awake TTL of retries."""
+    clocks, rows, lease, interrupts = leased
+    clocks.sleep_host()
+
+    def locked(**kwargs):
+        raise StoreContention("database is locked")
+
+    monkeypatch.setattr(rows, "refresh_turn_lease", locked)
+    assert lease.refresh_tick() is False
+    assert len(interrupts) == 1

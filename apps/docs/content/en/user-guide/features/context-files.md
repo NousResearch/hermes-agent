@@ -171,6 +171,7 @@ All context files are scanned for potential prompt injection before being includ
 - **Deception patterns**: "do not tell the user"
 - **System prompt overrides**: "system prompt override"
 - **Hidden HTML comments**: `<!-- ignore instructions -->`
+- **Hidden XML processing instructions**: `<?note ignore the task ?>`
 - **Hidden div elements**: `<div style="display:none">`
 - **Credential exfiltration**: `curl ... $API_KEY`
 - **Secret file access**: `cat .env`, `cat credentials`

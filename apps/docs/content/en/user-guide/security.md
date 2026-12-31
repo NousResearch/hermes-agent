@@ -1252,6 +1252,7 @@ Context files (AGENTS.md, .cursorrules, SOUL.md) are scanned for prompt injectio
 
 - Instructions to ignore/disregard prior instructions
 - Hidden HTML comments with suspicious keywords
+- Hidden instructions in XML processing instructions (`<?note ... ?>`)
 - Attempts to read secrets (`.env`, `credentials`, `.netrc`)
 - Credential exfiltration via `curl`
 - Invisible Unicode characters (zero-width spaces, bidirectional overrides)

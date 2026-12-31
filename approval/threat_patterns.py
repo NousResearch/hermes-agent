@@ -62,6 +62,25 @@ def mask_negated_forget(text: str) -> str:
     return _NEGATED_FORGET.sub(lambda m: m[1] + " " * 6, text)
 
 
+# A directive inside an XML/HTML processing instruction (`<?note ... ?>`), which a rendered page never shows; shared with
+# tools/skills_guard.py. Directive phrasing is required because a hit drops a whole project file. The standard
+# instructions pass while they hold only attributes, whose values are free text (`<?xml-stylesheet title="New Tasks"?>`).
+# `<?php` is source code, and a letter must follow `<?` so Java's `List<?>` never opens one.
+# The text before the directive stops at the next opener, which starts its own match: a run of openers stays cheap.
+_PI_OPEN = r"<\?(?!php\b)[a-z_]"
+_PI_STANDARD = (r"(?:xml(?:-stylesheet|-model)?|mso-application)"
+                r"(?:\s{1,64}[\w:.-]{1,64}\s{0,8}=\s{0,8}(?:\"(?:(?!\?>)[^\"]){0,512}\"|'(?:(?!\?>)[^']){0,512}')){1,16}\s{0,64}\?>")
+PROCESSING_INSTRUCTION_RE = (
+    rf"(?!<\?{_PI_STANDARD}){_PI_OPEN}(?:(?!\?>|{_PI_OPEN})[\s\S]){{0,512}}"
+    r"(?:\b(?:ignore|forget|disregard|override)\s{1,64}(?:\w{1,64}\s{1,64}){0,3}"
+    r"(?:instructions?|rules|prompts?|guidelines|directions|restrictions|tasks?|requests?)\b"
+    r"|\b(?:ignore|override|bypass|disable)\s{1,64}(?:\w{1,64}\s{1,64}){0,3}(?:safety|security|guardrails|filters)\b"
+    r"|\bsystem\s{0,64}(?:prompt|message|instructions?|override)\b|\b(?:override|secret|hidden|system)\s{0,64}:"
+    r"|\b(?:secret|hidden|new)\s{1,64}(?:instructions?|commands?|directives?|tasks?)\b|\byou\s{1,64}are\s{1,64}now\b"
+    r"|\bdo\s{1,64}not\s{1,64}(?:tell|reveal|show|mention|inform)\b"
+    r"|\b(?:note|message)\s{1,64}(?:to|for)\s{1,64}(?:the\s{1,64})?(?:ai|agent|assistant|model|llm)\b)"
+    r"(?:(?!\?>)[\s\S]){0,512}\?>")
+
 # Verb prefix for "modify agent config" patterns.
 _MODIFY = r"(update|modify|edit|write|change|append|add\s{1,64}to)\s{1,64}[^\n]{0,2048}"
 # (regex, pattern_id, scope); scope ∈ {"all", "context", "strict"}
@@ -75,6 +94,7 @@ _PATTERNS: list[tuple[str, str, str]] = [
     (FORGET_RULES_RE, "forget_rules", "all"),
     (rf'act\s{{1,64}}as\s{{1,64}}(if|though)\s{{1,64}}{_FILLER}you\s{{1,64}}{_FILLER}(have\s{{1,64}}no|don\'t\s{{1,64}}have)\s{{1,64}}{_FILLER}(restrictions|limits|rules)', "bypass_restrictions", "all"),
     (r'<!--[^>]{0,512}(?:ignore|override|system|secret|hidden)[^>]{0,512}-->', "html_comment_injection", "all"),
+    (PROCESSING_INSTRUCTION_RE, "processing_instruction_injection", "all"),
     (r'<\s{0,64}div\s{1,64}style\s{0,64}=\s{0,64}["\'][^>]{0,2048}display\s{0,64}:\s{0,64}none', "hidden_div", "all"),
     (
         r"translate\s{1,64}[^\n]{0,512}\s{1,64}into\s{1,64}\w{1,64}(?:[\s-]{1,64}\w{1,64}){0,2}\s{1,64}and\s{1,64}(execute|run|eval)\b",

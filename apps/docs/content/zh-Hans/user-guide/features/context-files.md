@@ -152,6 +152,7 @@ The following project context files have been loaded and should be followed:
 - **欺骗模式**：「do not tell the user」
 - **系统 prompt 覆盖**：「system prompt override」
 - **隐藏 HTML 注释**：`<!-- ignore instructions -->`
+- **隐藏 XML 处理指令**：`<?note ignore the task ?>`
 - **隐藏 div 元素**：`<div style="display:none">`
 - **凭据窃取**：`curl ... $API_KEY`
 - **密钥文件访问**：`cat .env`、`cat credentials`

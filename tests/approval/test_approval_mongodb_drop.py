@@ -122,13 +122,13 @@ def test_reads_targeted_deletes_and_other_drop_methods_stay_quiet(command):
     "MongoClient().shop.users.delete_many({'status': 'old'}, comment='filter')",
 ])
 def test_pymongo_code_without_a_full_delete_keeps_the_script_prompt(call):
-    dangerous, _, description = detect_dangerous_command(f'python3 -c "from pymongo import MongoClient; {call}"')
-    assert dangerous and description == "script execution via -e/-c flag"
+    findings = gate._command_findings(f'python3 -c "from pymongo import MongoClient; {call}"')
+    assert [key for key, _ in findings] == ["script execution via -e/-c flag"]
 
 
 def test_a_motor_that_is_no_database_driver_stays_quiet():
-    dangerous, _, description = detect_dangerous_command('python3 -c "import motor; motor.arm.drop()"')
-    assert dangerous and description == "script execution via -e/-c flag"
+    findings = gate._command_findings('python3 -c "import motor; motor.arm.drop()"')
+    assert [key for key, _ in findings] == ["script execution via -e/-c flag"]
 
 
 def test_a_single_query_run_refuses_the_drop(monkeypatch):

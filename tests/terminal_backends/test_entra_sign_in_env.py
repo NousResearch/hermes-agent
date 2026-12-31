@@ -8,6 +8,7 @@ scripts sign in with the same names. ``terminal.env_passthrough`` allows them ag
 import json
 import os
 import sys
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,8 +17,11 @@ import pytest
 
 from agent import secret_scope
 from agent.terminal_env_provider import HostSandbox, ShellBackend
+from cron import scheduler
 from cron.scheduler_script import _run_job_script
+from gateway import systemd_scope
 from gateway.session_managed_worker import _worker_env
+from hermes_cli import main_tui_launch, web_server_chat, web_server_profiles
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends import env_passthrough, local
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
@@ -178,6 +182,63 @@ def test_served_profile_keeps_its_own_suffixed_secret(served):
             assert observe_terminal(env, names) == {names[0]: None, names[1]: "typed"}
         finally:
             env.cleanup()
+
+
+def _cron_worker(served: Path, monkeypatch) -> dict:
+    class Launched(Exception):
+        pass
+
+    def launch(env):
+        raise Launched(env)
+    monkeypatch.setattr(systemd_scope, "restart_safe_gateway_child_argv",
+                        lambda command, **_: systemd_scope.GatewayChildDispatch("scoped", command))
+    monkeypatch.setattr(scheduler, "mark_execution_handoff_pending", lambda _id: {})
+    monkeypatch.setattr(systemd_scope, "systemd_user_bus_env", launch)
+    with pytest.raises(Launched) as launched:
+        scheduler._launch_external_cron_worker({"id": "job", "execution_id": uuid.uuid4().hex, "prompt": "work"})
+    return launched.value.args[0]
+
+
+def _dashboard_chat(served: Path, monkeypatch) -> dict:
+    monkeypatch.setattr(main_tui_launch, "_make_tui_argv", lambda *_a, **_k: (["node"], str(served)))
+    monkeypatch.setattr(web_server_profiles, "_resolve_profile_dir", lambda _name: served)
+    return web_server_chat._resolve_chat_argv(profile="other")[2]
+
+
+WORKERS = {"turn": lambda served, _: _worker_env(SimpleNamespace(profile_id=str(served))),
+           "slash_or_relay": lambda served, _: local.served_profile_child_env(target_home=served, inherit_credentials=True),
+           "cron": _cron_worker, "dashboard_chat": _dashboard_chat}
+
+
+@pytest.mark.parametrize("worker", WORKERS)
+def test_a_served_profiles_worker_starts_without_the_launch_sign_in(served, monkeypatch, worker):
+    """In the worker the served profile is the launch profile, so its commands inherit what it was given."""
+    assert _pick(WORKERS[worker](served, monkeypatch)) == WITHHELD
+    _config(served, ENTRA)  # it signs in this way itself
+    assert _pick(WORKERS[worker](served, monkeypatch)) == KEPT
+
+
+def test_a_served_profiles_worker_gets_the_profiles_own_values(served, monkeypatch):
+    (served / ".env").write_text("AZURE_CLIENT_SECRET=own\n", encoding="utf-8")
+    monkeypatch.setenv("AZURE_CLIENT_SECRET_OTHER", VALUE)
+    for worker in ("turn", "slash_or_relay"):
+        env = WORKERS[worker](served, monkeypatch)
+        assert _pick(env) == {**WITHHELD, "AZURE_CLIENT_SECRET": "own"} and env["AZURE_CLIENT_SECRET_OTHER"] == VALUE
+
+
+def test_a_served_profiles_worker_starts_without_the_suffixed_launch_secret(home, monkeypatch):
+    launch, served = home / "profiles" / "work", home / "profiles" / "other"
+    _config(launch, ENTRA)
+    _config(served, API_KEY)
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.setenv("AZURE_CLIENT_SECRET_WORK", VALUE)
+    env = local.served_profile_child_env(target_home=served, inherit_credentials=True)
+    assert "AZURE_CLIENT_SECRET_WORK" not in env and _pick(env) == WITHHELD
+
+
+def test_a_gateway_started_for_another_profile_keeps_the_sign_in(served):
+    """It may serve the Entra ID profile too."""
+    assert _pick(local.gateway_child_env(served)) == KEPT
 
 
 class _Box(HostSandbox):

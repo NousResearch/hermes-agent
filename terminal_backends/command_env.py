@@ -13,7 +13,7 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.config_effective import load_user_config_effective
 from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
 from terminal_backends.env_passthrough import is_env_passthrough
-from terminal_backends.local_env_policy import _profile_suffixed
+from terminal_backends.local_env_policy import _profile_alias_lookup, _profile_suffixed
 
 logger = logging.getLogger(__name__)
 
@@ -66,4 +66,15 @@ def drop_withheld_from_commands(env: dict[str, str]) -> dict[str, str]:
     withheld = withheld_from_commands()
     for name in [name for name in env if name.upper() in withheld]:
         del env[name]
+    return env
+
+
+def drop_foreign_sign_in(env: dict[str, str], home: str | Path) -> dict[str, str]:
+    """Drop the launch profile's sign-in from *env* in place, for a Hermes process that acts for the served
+    profile *home*: there it would pass for that profile's own and reach its commands. A profile that uses
+    Entra ID keeps it, to sign in with. Call it before the profile's own secrets are added."""
+    if _launch_sign_in_is_foreign(Path(home)):
+        launch_name = _profile_alias_lookup(get_routing_process_hermes_home())
+        for name in [name for name in env if (launch_name(name) or name.upper()) in _ENTRA_SIGN_IN_ENV]:
+            del env[name]
     return env

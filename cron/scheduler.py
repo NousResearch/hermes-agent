@@ -3453,11 +3453,9 @@ def _launch_external_cron_worker(job: dict) -> bool:
         external_worker_is_restart_safe, external_worker_work_label, job_executes_in_gateway)
     from cron.scheduler_provider import routed_profile_fire
     from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
+    from terminal_backends.command_env import drop_foreign_sign_in
     from gateway.systemd_scope import (
-        restart_safe_gateway_child_argv,
-        scoped_spawn_lost_user_bus,
-        systemd_user_bus_env,
-    )
+        restart_safe_gateway_child_argv, scoped_spawn_lost_user_bus, systemd_user_bus_env)
 
     # A fire routed to another profile is multiplexed at this handoff even when the process flag is
     # off (the desktop ticker is not a multiplexer): the payload says so, and the worker argv and env are
@@ -3510,11 +3508,11 @@ def _launch_external_cron_worker(job: dict) -> bool:
     with _fire_secret_scope():
         # No restore_managed_env here: the worker re-runs load_hermes_dotenv -> _apply_managed_env at
         # import, and strip_launch_profile_env leaves managed keys in place.
-        worker_env = strip_launch_profile_env(build_subprocess_env(
+        worker_env = drop_foreign_sign_in(strip_launch_profile_env(build_subprocess_env(
             scrub_secrets=multiplex_active,
             inherit_profile_home=True,
             extra={"HERMES_HOME": str(profile_home)},
-        ))
+        )), profile_home)
     worker_env = systemd_user_bus_env(worker_env)
     # Unattended worker: the gateway sets HERMES_EXEC_ASK at startup (interactive launches set
     # the other two), and an inherited presence var makes every env-fallback consumer in the

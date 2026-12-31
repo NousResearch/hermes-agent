@@ -538,12 +538,13 @@ def _resolve_chat_argv(
     # another profile is Hermes for that profile and loads its own .env and sources:
     # it gets none of the launch profile's residue or credentials, and HOME and scratch
     # follow that profile's.  Bridged terminal settings are settled below, by the launch config's ownership.
+    from terminal_backends.command_env import drop_foreign_sign_in
     from terminal_backends.local import build_subprocess_env, hermes_subprocess_env, strip_launch_profile_env
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
     foreign = profile_dir is not None and not is_process_home(profile_dir)
     if foreign:
-        env = hermes_subprocess_env(
-            base_env=strip_launch_profile_env(env, profile_dir, routed=True, bridged_terminal=False))
+        env = drop_foreign_sign_in(hermes_subprocess_env(
+            base_env=strip_launch_profile_env(env, profile_dir, routed=True, bridged_terminal=False)), profile_dir)
     if profile_dir is not None:
         env["HERMES_HOME"] = str(profile_dir)
     if foreign:

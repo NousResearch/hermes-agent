@@ -45,7 +45,7 @@ from terminal_backends.local_env_policy import (
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
     strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
-from terminal_backends.command_env import drop_withheld_from_commands, withheld_from_commands
+from terminal_backends.command_env import drop_foreign_sign_in, drop_withheld_from_commands, withheld_from_commands
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -581,7 +581,7 @@ def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:
 
 def _profile_child_env(
     base: Mapping[str, str] | None, target_home: str | Path | None, inherit_credentials: bool,
-    own_profile: bool | None = None, template_env: dict[str, str] | None = None,
+    own_profile: bool | None = None, template_env: dict[str, str] | None = None, *, gateway: bool = False,
 ) -> dict[str, str]:
     from agent.secret_scope import (
         UnscopedSecretError, build_profile_secret_scope, current_secret_scope, is_multiplex_active)
@@ -597,6 +597,8 @@ def _profile_child_env(
         if routed:
             strip_launch_profile_env(env, target, routed=True)
             _scrub_credentials(env, inherit_credentials=False, target_home=target)
+            if not gateway:  # a gateway may serve the launch profile too, which signs in with these
+                drop_foreign_sign_in(env, target)
     if inherit_credentials:
         if target:
             secrets = build_profile_secret_scope(Path(target), process_home=own_profile, template_env=template_env)
@@ -659,7 +661,7 @@ def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = 
     password verifier, which the Tier-1 scrub removes from every other child: either may come only
     from the process env (systemd ``Environment=``) while the rest sits in config.yaml."""
     source = os.environ if base is None else base
-    env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    env = keep_deployment_stamps(_profile_child_env(base, target_home, True, gateway=True), source)
     return keep_launch_login_name(env, target_home, source)
 
 

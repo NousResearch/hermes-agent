@@ -156,8 +156,8 @@ def _fmt_catalog() -> str:
         lines.append(f"  • {r.key} — {r.title}{source}")
         lines.append(f"    {r.description}")
     lines.append(
-        "\nTip: `/blueprint <name>` walks you through it. Power users can "
-        "pass values inline, e.g. `/blueprint morning-brief time=08:00`."
+        "\nUse `/blueprint <name>` for guided setup. An inline command like "
+        "`/blueprint morning-brief time=08:00` schedules the job immediately without confirmation."
     )
     return "\n".join(lines)
 

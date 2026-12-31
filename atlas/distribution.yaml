@@ -1,0 +1,7 @@
+name: atlas
+version: "1.0.0"
+description: General-purpose personal assistant for planning, research, writing and follow-through.
+distribution_owned:
+  - SOUL.md
+  - skills
+  - distribution.yaml

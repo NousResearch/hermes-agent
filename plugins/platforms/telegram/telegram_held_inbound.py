@@ -127,7 +127,7 @@ class TelegramHeldInboundMixin:
         while True:
             tasks = {task for task in (
                 *self._pending_text_batch_tasks.values(), *self._pending_photo_batch_tasks.values(),
-                *self._media_group_tasks.values(), *self._committed_flush_tasks.values(),
+                *self._media_group_tasks.values(), *self._committed_flush_tasks,
                 self._held_inbound_redispatch_task,
             ) if task is not None and not task.done()}
             if not tasks:

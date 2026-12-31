@@ -15,6 +15,7 @@ from gateway.run import GatewayRunner
 from gateway.session_authority import initialize_session_authority
 from gateway.session_envelope import prepare_native, restore_native, snapshot_native
 from gateway.session_ingress_context import native_callback, register_transport_home
+from gateway.session_ingress_media import native_inputs_root
 from gateway.session_results import execution_result
 from persistence.core.errors import AuthorityRefusal
 from tests.waiting import async_wait_until
@@ -207,6 +208,70 @@ async def test_native_reply_context_retry_keeps_legacy_receipt_and_new_identity(
             await admit(replace(fresh, reply_to_context_explicit=not explicit))
         assert error.value.field == 'request_id'
         assert admissions.list(session_id=ref.session_id) == [old, row]
+    finally:
+        runner.session_store.close_all_db_handles()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('explicit', [True, False], ids=['explicit', 'anchor'])
+@pytest.mark.parametrize('recorded', [True, False], ids=['recorded-flag', 'legacy-flag'])
+async def test_pre_provenance_media_retry_uses_committed_bytes(tmp_path, monkeypatch, explicit, recorded):
+    from tests.gateway.test_command_bypass_active_session import _StubAdapter
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', '42')
+    (tmp_path / '.env').write_text('TELEGRAM_ALLOWED_USERS=42\n')
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / 'sessions'))
+    adapter = _StubAdapter(PlatformConfig(enabled=True, token='fixture'), Platform.TELEGRAM)
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    register_transport_home(runner, None, tmp_path)
+    authority = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='media-retry')
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    source = adapter.build_source(chat_id='42', user_id='42')
+
+    original = tmp_path / 'original.txt'
+    original.write_bytes(b'original')
+    redownload = tmp_path / 'redownload.txt'
+    redownload.write_bytes(original.read_bytes())
+    changed = tmp_path / 'changed.txt'
+    changed.write_bytes(b'modified')
+    event = MessageEvent(text='same delivery', source=source, message_id='legacy-media',
+                         reply_to_message_id='target', reply_to_context_explicit=explicit,
+                         media_urls=[str(original)], media_types=['text/plain'])
+
+    async def admit(message):
+        with native_callback(runner, message, tmp_path):
+            return await authority.admit_native(message)
+
+    admissions = authority.persistence.admissions
+    try:
+        ref = authority.register(source)
+        legacy = await prepare_native(runner, event)
+        envelope = legacy['native_text_v1']
+        assert 'provenance' not in envelope
+        if not recorded:
+            del envelope['event']['reply_to_context_explicit']
+        principal = 'messaging:' + json.dumps([source.profile, source.platform.value, source.chat_id,
+                                              source.thread_id, source.user_id], separators=(',', ':'))
+        old, _ = admissions.admit(epoch=authority.epoch, principal_id=principal, session_id=ref.session_id,
+                                   request_id=event.message_id, payload=legacy)
+        retained = Path(envelope['media'][0]['path'])
+
+        retry = replace(event, media_urls=[str(redownload)], timestamp=event.timestamp + timedelta(seconds=30))
+        assert (await admit(retry)).admission_id == old.admission_id
+        assert list(native_inputs_root().glob('*/*.txt')) == [retained]
+
+        with pytest.raises(AuthorityRefusal, match='admission_conflict') as error:
+            await admit(replace(retry, media_urls=[str(changed)]))
+        assert error.value.field == 'request_id'
+        if recorded:
+            with pytest.raises(AuthorityRefusal, match='admission_conflict') as error:
+                await admit(replace(retry, reply_to_context_explicit=not explicit))
+            assert error.value.field == 'request_id'
+        assert list(native_inputs_root().glob('*/*.txt')) == [retained]
+        assert retained.read_bytes() == original.read_bytes()
+        assert admissions.list(session_id=ref.session_id) == [old]
     finally:
         runner.session_store.close_all_db_handles()
         close_stores_under(authority.persistence.scope.profile_dir)

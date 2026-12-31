@@ -800,10 +800,10 @@ class GatewayBusySessionMixin:
             and MessageType.PHOTO in merge_types
             and merge_types <= {MessageType.TEXT, MessageType.PHOTO}
         ):
-            merge_pending_message_event(
-                {session_key: existing} if overflow else adapter._pending_messages, session_key, event,
-                merge_text=event.message_type == MessageType.TEXT,
-            )
+            slot = {session_key: existing} if overflow else adapter._pending_messages
+            merge_pending_message_event(slot, session_key, event, merge_text=event.message_type == MessageType.TEXT)
+            if overflow:
+                overflow[-1] = slot[session_key]
             event._gateway_accepted = True
             return
 

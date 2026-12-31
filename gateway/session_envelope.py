@@ -15,7 +15,8 @@ import os
 
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
-from gateway.session_ingress_media import capture_native_media, reconcile_native_context, restore_native_media
+from gateway.session_ingress_media import (
+    capture_native_media, reconcile_native_context, reconcile_native_media, restore_native_media)
 from gateway.session_private_reply import mark_private
 from persistence.core.errors import AuthorityRefusal
 
@@ -332,7 +333,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
                 candidate = reconcile_native_context(legacy, row.payload)
-                if row.request_id == event.message_id and row.payload == candidate:
+                if row.request_id == event.message_id and row.payload == reconcile_native_media(candidate, row.payload):
+                    # Keep the fresh references so the ordered write can verify the committed media
+                    # and release any unowned capture.
                     return candidate
     return payload
 

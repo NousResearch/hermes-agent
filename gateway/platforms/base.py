@@ -1624,9 +1624,9 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         if incoming_has_media:
             existing.media_text_inlined = pad_inline_flags(existing)
             incoming_inline_flags = pad_inline_flags(event)
-        # A photo burst always absorbs; otherwise merge only when media is involved on either
-        # side. Captions merge in every absorbing case.
-        if both_photo or existing.media_urls or incoming_has_media:
+        # A failed photo download can still carry a caption for the adjacent text.
+        photo_text = {existing_type, event.message_type} == {MessageType.PHOTO, MessageType.TEXT}
+        if both_photo or photo_text or existing.media_urls or incoming_has_media:
             if both_photo or incoming_has_media:
                 existing.extend_media(event)
                 existing.media_text_inlined.extend(incoming_inline_flags)

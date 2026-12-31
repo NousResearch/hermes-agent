@@ -338,3 +338,27 @@ async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter._message_handler.assert_awaited_once_with(answer)
     assert session_key not in adapter._text_debounce
     assert session_key not in adapter._pending_messages
+
+
+@pytest.mark.parametrize("photo_first", [False, True])
+def test_failed_photo_after_overflow_text_preserves_fifo_and_caption(photo_first):
+    from gateway.run import GatewayRunner
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    adapter = _make_adapter()
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    first = _make_event("first")
+    first.message_type = MessageType.LOCATION
+    key = build_session_key(first.source)
+    second = _make_event("second")
+    photo = _make_event("photo caption")
+    photo.message_type = MessageType.PHOTO  # download failed: no media URLs
+    runner._BUSY_QUEUE_MAX_PENDING = 2
+    for event in (first, photo, second) if photo_first else (first, second, photo):
+        runner._queue_or_replace_pending_event(key, event)
+
+    queued = [adapter._pending_messages[key], *runner._overflow_queue(key)]
+    expected = "photo caption\n\nsecond" if photo_first else "second\n\nphoto caption"
+    assert [event.text for event in queued] == ["first", expected]
+    assert queued[-1].message_type == MessageType.PHOTO
+    assert photo._gateway_accepted and second._gateway_accepted

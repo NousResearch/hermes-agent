@@ -336,6 +336,17 @@ def reconcile_native_context(payload, retained):
     return omit_unrecorded_reply_context({**payload, 'native_text_v1': envelope}, retained)
 
 
+def reconcile_native_media(payload, retained):
+    """Use the committed references when the ordered media digests and sizes match."""
+    envelope = payload.get('native_text_v1', {})
+    fresh = envelope.get('media')
+    committed = retained.get('native_text_v1', {}).get('media')
+    if not fresh or not committed or [(r['sha256'], r['size']) for r in committed] != [
+            (r['sha256'], r['size']) for r in fresh]:
+        return payload
+    return {**payload, 'native_text_v1': {**envelope, 'media': committed}}
+
+
 def reconcile_native_retry(store, *, principal_id, session_id, request_id, payload, raw=None):
     """A redelivered native message (lost provider ACK, Relay buffer replay) re-downloads its media
     under a fresh disposable staging name, so its captured path differs from the committed one.
@@ -364,11 +375,9 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     if recorded is not None and recorded == ingress_fingerprint(payload, raw):
         resolved = retained
     else:
-        committed = retained.get('native_text_v1', {}).get('media')
-        if not fresh or not committed or [(r['sha256'], r['size']) for r in committed] != [
-                (r['sha256'], r['size']) for r in fresh]:
+        resolved = reconcile_native_media(payload, retained)
+        if resolved is payload:
             return payload
-        resolved = {**payload, 'native_text_v1': {**payload['native_text_v1'], 'media': committed}}
     committed = resolved['native_text_v1'].get('media', [])
     if committed and row.status != 'terminal':
         # A live row still executes these bytes, so they must verify (a terminal one is digest evidence).

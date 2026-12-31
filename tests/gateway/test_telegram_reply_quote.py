@@ -321,3 +321,53 @@ async def test_short_reply_cannot_overtake_a_near_split_reply():
         adapter._enqueue_text_event(adapter._build_message_event(msg, MessageType.TEXT))
     await asyncio.wait_for(asyncio.gather(*adapter._pending_text_batch_tasks.values()), timeout=2)
     assert [c.args[0].reply_to_message_id for c in adapter.handle_message.await_args_list] == ["43", "44"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["text", "photo", "album"])
+@pytest.mark.parametrize("disconnect", [False, True])
+async def test_reply_dispatch_waits_for_first_topic_lookup(kind, monkeypatch, disconnect):
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.event import MessageType
+    from tests.waiting import async_wait_until
+
+    adapter = _make_adapter()
+    adapter._text_batch_delay_seconds = adapter._media_batch_delay_seconds = 0
+    adapter.config.extra["media_group_wait_seconds"] = 0
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def lookup(source):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+
+    adapter.set_topic_transfer_fn(lookup)
+    delivered = AsyncMock()
+    monkeypatch.setattr(BasePlatformAdapter, "handle_message", delivered)
+    for target in (43, 44):
+        msg = _make_message(reply_to_text="quoted", reply_to_id=target)
+        msg.message_id = 1000 + target
+        if kind == "text":
+            adapter._enqueue_text_event(adapter._build_message_event(msg, MessageType.TEXT))
+        else:
+            msg.media_group_id = "album" if kind == "album" else None
+            event = adapter._build_message_event(msg, MessageType.PHOTO)
+            event.media_urls = [f"{target}.jpg"]
+            await adapter._route_photo_event(msg, event)
+
+    tasks = {"text": adapter._pending_text_batch_tasks, "photo": adapter._pending_photo_batch_tasks,
+             "album": adapter._media_group_tasks}[kind]
+    flushes = list(tasks.values())
+    await asyncio.wait_for(started.wait(), timeout=3)
+    await async_wait_until(lambda: not tasks, what="both replies ready for dispatch")
+    if disconnect:
+        adapter._mark_disconnected()
+        await adapter._cancel_pending_delivery_tasks()
+        release.set()
+        await asyncio.gather(*flushes, return_exceptions=True)
+        delivered.assert_not_awaited()
+        assert [event.reply_to_message_id for event in adapter._held_inbound_events] == ["43", "44"]
+        return
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*flushes), timeout=3)
+    assert [call.args[0].reply_to_message_id for call in delivered.await_args_list] == ["43", "44"]

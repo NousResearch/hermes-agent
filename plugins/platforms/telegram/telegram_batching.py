@@ -1,11 +1,43 @@
 """Telegram inbound album and photo-burst event merging."""
 
+import asyncio
 from typing import Any, Optional
 
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import caption_is_command
+from plugins.platforms.telegram.telegram_held_inbound import _ARRIVAL_ATTR
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, caption_text, item_notes
 from plugins.platforms.telegram.telegram_media_fetch import sender_text
+
+
+def dispatch_lanes(where: str, key, event) -> set[tuple[str, str]]:
+    """Overflow slots share the dispatch queue of the batch they split from.
+    A question absorbed into a burst or album still occupies its text lane too."""
+    if where == "text":
+        return {("text", key[0] if isinstance(key, tuple) else key)}
+    lanes = {(where, key.partition("|")[0])}  # before the route and reply suffixes
+    if lane := getattr(event, "_telegram_text_lane", None):
+        lanes.add(("text", lane))
+    return lanes
+
+
+async def wait_earlier_batches(adapter: Any, event, lanes) -> None:
+    """Wait for older timers in these lanes, including a question whose timer
+    was replaced by its photo's. Recheck after a timer is cancelled or rearmed."""
+    arrival = getattr(event, _ARRIVAL_ATTR, None)
+    if arrival is None:
+        return
+    buffers = (
+        ("text", getattr(adapter, "_pending_text_batches", {}), getattr(adapter, "_pending_text_batch_tasks", {})),
+        ("photo", getattr(adapter, "_pending_photo_batches", {}), getattr(adapter, "_pending_photo_batch_tasks", {})),
+        ("media-group", getattr(adapter, "_media_group_events", {}), getattr(adapter, "_media_group_tasks", {})),
+    )
+    while earlier := {
+        tasks[slot] for kind, pending, tasks in buffers for slot, other in pending.items()
+        if getattr(other, _ARRIVAL_ATTR, arrival) < arrival and slot in tasks
+        and not tasks[slot].done() and lanes.intersection(dispatch_lanes(kind, slot, other))
+    }:
+        await asyncio.wait(earlier)
 
 
 def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
@@ -76,6 +108,8 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     if existing is None:
         pending[slot] = event
         return slot
+    if lane := getattr(event, "_telegram_text_lane", None):
+        existing.__dict__["_telegram_text_lane"] = lane
     existing.absorb_reply_expected(event)
     existing.absorb_reply_context(event)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)

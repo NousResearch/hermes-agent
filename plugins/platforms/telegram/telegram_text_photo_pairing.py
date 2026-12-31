@@ -23,6 +23,7 @@ from typing import Any, Optional
 from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_batching import adopt_routing
+from plugins.platforms.telegram.telegram_held_inbound import _ARRIVAL_ATTR
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, is_forwarded, tracking_album_items
 from plugins.platforms.telegram.telegram_media_fetch import sender_text
 
@@ -103,6 +104,11 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
         return  # flushed, rerouted, or no longer compatible
     adopt_routing(event, routed)
     adapter._pending_text_batches.pop(key, None)
+    # The paired turn keeps the question's place, even if the photo debounces
+    # faster than an earlier reply or slower than the next one.
+    event.__dict__["_telegram_text_lane"] = lane
+    if _ARRIVAL_ATTR in pending.__dict__:
+        event.__dict__[_ARRIVAL_ATTR] = pending.__dict__[_ARRIVAL_ATTR]
     task = adapter._pending_text_batch_tasks.pop(key, None)
     if task is not None and not task.done():
         task.cancel()
@@ -136,7 +142,7 @@ def release_text_claim(adapter: Any, msg: Any) -> None:
 
 async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
     """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
-    await adapter._wait_text_batch(key, delay)
+    await asyncio.sleep(delay)  # _flush_buffered orders all three families after the quiet period
     pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)
     done = getattr(pending, "_photo_claim", None)
     if done is not None:

@@ -192,6 +192,8 @@ _MEDIA_KIND_KEYS = {
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix
 from plugins.platforms.telegram.telegram_audio_meta import (
     _coerce_duration_seconds, _probe_video_geometry, _probe_voice_duration_seconds, _video_thumbnail_jpeg, audio_player_fields)
+from plugins.platforms.telegram.telegram_batching import (
+    dispatch_lanes, merge_batched_event, pad_inline_flags, resolve_routing, wait_earlier_batches)
 from plugins.platforms.telegram.telegram_dm_topic_send import dead_topic_may_reroute, dead_topic_retry_kwargs, private_chat, topic_gone
 from plugins.platforms.telegram.telegram_entities import (
     addressing_sources, addressing_text, expand_link_entities, expand_quote_link_entities, rich_message_filter, rich_message_text)
@@ -536,8 +538,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._pending_photo_batch_tasks: dict[str, asyncio.Task] = {}
         self._media_group_events: dict[str, MessageEvent] = {}
         self._media_group_tasks: dict[str, asyncio.Task] = {}
-        # Flushes past their pop, by (family, key): a newer chunk must not cancel them (teardown still does).
-        self._committed_flush_tasks: dict[tuple[str, TextBatchKey], asyncio.Task] = {}
+        # Track every popped flush for teardown, including one stalled ahead of a newer flush.
+        self._committed_flush_tasks: dict[asyncio.Task, set[tuple[str, str]]] = {}
         # Aggregate client-side splits of long messages into one MessageEvent; bounds are conservative
         # for Telegram's ~1 edit/s flood envelope.
         self._text_batch_delay_seconds = self._env_float_clamped(
@@ -3063,7 +3065,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         pending_tasks = self._collect_live_tasks(
             [
                 *self._media_group_tasks.values(), *self._pending_photo_batch_tasks.values(), *self._pending_text_batch_tasks.values(),
-                *getattr(self, "_committed_flush_tasks", {}).values(),
+                *getattr(self, "_committed_flush_tasks", {}),
                 getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None),
                 # Hold-queue redispatch must be cancellable+awaitable on teardown too.
                 getattr(self, "_held_inbound_redispatch_task", None),
@@ -5693,7 +5695,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _attach_cached(self, event: MessageEvent, cached, note: str, log_fmt: str, *, retype: bool = True) -> None:
         """Append a cached attachment to the event (with ``retype``, the first one's kind sets the message type)."""
-        from plugins.platforms.telegram.telegram_batching import pad_inline_flags
         event.media_text_inlined = pad_inline_flags(event) + [False]
         event.media_urls.append(cached.path)
         event.media_types.append(cached.media_type)
@@ -5969,14 +5970,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         A cancel after the pop but before durable dispatch re-holds the event (never lose it)."""
         current_task = asyncio.current_task()
         committed = self.__dict__.setdefault("_committed_flush_tasks", {})
-        dispatch_key = (where, key[0] if isinstance(key, tuple) and len(key) == 3 else key)
         event = None
         try:
             await (pause or asyncio.sleep)(delay)
-            # Superseded flush (a newer chunk re-armed the timer while our sleep was already done):
-            # CancelledError only lands at the next await, so check synchronously before the pop.
-            owner = tasks.get(key)
-            if owner is not None and owner is not current_task:
+            batch = pending.get(key)
+            lanes = dispatch_lanes(where, key, batch)
+            await wait_earlier_batches(self, batch, lanes)
+            # A superseded timer must not pop its successor's batch.
+            if tasks.get(key, current_task) is not current_task:
                 return
             event = pending.pop(key, None)
             if not event:
@@ -5984,10 +5985,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             # Committed: leave the per-key slot so a newer chunk re-arms without cancelling this
             # dispatch mid-flight (e.g. during a root-DM createForumTopic, whose ID would be lost).
             tasks.pop(key, None)
-            prior = committed.get(dispatch_key)
-            committed[dispatch_key] = current_task
-            if prior is not None and not prior.done():
-                await asyncio.wait({prior})  # dispatch in order, after the earlier batch settles
+            prior = {task for task, active in committed.items() if lanes & active}
+            committed[current_task] = lanes
+            if prior:
+                await asyncio.wait(prior)
             if self._should_drop_delayed_delivery():
                 self._hold_inbound_event(event, where=f"{where}-flush")
                 event = None
@@ -6006,8 +6007,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._hold_inbound_event(event, where=f"{where}-flush-failed")
             raise
         finally:
-            if committed.get(dispatch_key) is current_task:
-                committed.pop(dispatch_key, None)
+            committed.pop(current_task, None)
             if tasks.get(key) is current_task:
                 tasks.pop(key, None)
 
@@ -6049,7 +6049,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     def _merge_into_pending(self, pending: dict, key: str, event: MessageEvent) -> str:
         """Merge ``event`` into ``pending[key]`` (media, caption, reply expectation) or seed it; return the lane used."""
-        from plugins.platforms.telegram.telegram_batching import merge_batched_event, resolve_routing
         resolve_routing(self, event)  # routed BEFORE it may join a batch: one resolved session key per batch
         return merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
                                    route_key=lambda ev: ev.source and self._event_session_key(ev),

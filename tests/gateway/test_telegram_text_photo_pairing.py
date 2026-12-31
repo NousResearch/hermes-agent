@@ -44,12 +44,11 @@ async def test_conflicting_reply_targets_flush_as_separate_turns(conflict_after_
 
 
 @pytest.mark.asyncio
-async def test_photo_pairs_with_matching_overflow_text():
+@pytest.mark.parametrize("follow_up", [False, True])
+async def test_photo_pairs_with_matching_overflow_text(follow_up):
     adapter = _make_adapter()
     adapter.handle_message = AsyncMock()
-    adapter._text_batch_delay_seconds = 0
-    adapter._media_batch_delay_seconds = 0
-    first = _make_message(text="first question", reply_to_text="first", reply_to_id=43)
+    first = _make_message(text="x" * 4000, reply_to_text="first", reply_to_id=43)
     second = _make_message(text="second question", reply_to_text="second", reply_to_id=44)
     photo = _make_message(text="", reply_to_text="second", reply_to_id=44)
     photo.photo = [SimpleNamespace()]
@@ -57,20 +56,22 @@ async def test_photo_pairs_with_matching_overflow_text():
     second_event = adapter._build_message_event(second, MessageType.TEXT)
     photo_event = adapter._build_message_event(photo, MessageType.PHOTO)
     photo_event.media_urls = ["photo.jpg"]
-    first_key = adapter._text_batch_slot(first_event)
-    adapter._pending_text_batches[first_key] = first_event
-    second_key = adapter._text_batch_slot(second_event)
-    assert second_key != first_key
-    adapter._pending_text_batches[second_key] = second_event
-
+    adapter._enqueue_text_event(first_event)
+    adapter._enqueue_text_event(second_event)
     claim_pending_text(adapter, photo, photo_event)
-    absorb_claimed_text(adapter, photo, photo_event)
+    await adapter._route_photo_event(photo, photo_event)
     release_text_claim(adapter, photo)
-    adapter._pending_photo_batches["photo"] = photo_event
-    await asyncio.gather(adapter._flush_text_batch(first_key), adapter._flush_photo_batch("photo"))
-    turns = {call.args[0].reply_to_message_id: call.args[0] for call in adapter.handle_message.await_args_list}
-    assert set(turns) == {"43", "44"}
-    assert turns["43"].text == "first question"
-    assert turns["44"].text == "second question"
-    assert turns["44"].media_urls == ["photo.jpg"]
-    assert second_key not in adapter._pending_text_batches
+    if follow_up:
+        third = _make_message(text="third question", reply_to_text="third", reply_to_id=45)
+        adapter._enqueue_text_event(adapter._build_message_event(third, MessageType.TEXT))
+    await asyncio.wait_for(asyncio.gather(
+        *adapter._pending_text_batch_tasks.values(), *adapter._pending_photo_batch_tasks.values(),
+    ), timeout=5)
+
+    turns = [call.args[0] for call in adapter.handle_message.await_args_list]
+    expected = ["43", "44", "45"] if follow_up else ["43", "44"]
+    assert [turn.reply_to_message_id for turn in turns] == expected
+    assert turns[0].text == first.text
+    assert turns[1].text == second.text
+    assert turns[1].media_urls == ["photo.jpg"]
+    assert not adapter._pending_text_batches

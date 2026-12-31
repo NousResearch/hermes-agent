@@ -31,7 +31,7 @@ import {
   loadAgentPlugins,
   toggleAgentPlugin
 } from '@/store/agent-plugins'
-import { notify } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { profileLabel } from '@/store/profile'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
@@ -430,11 +430,10 @@ function setEnabledInCache<T extends { name: string; enabled: boolean; revoked?:
   )
 }
 
-/** Runs a bulk flip's Undo. A revert that fails is reported the way a failed flip is, with a retry,
- *  rather than left as an unhandled rejection (or swallowed) while the list quietly snaps back. */
-export function undoBulkFlip(revert: () => Promise<void>, copy: { retry: string; saveFailed: string }): void {
+/** Runs a bulk flip's Undo. A failed one is reported with a retry, never swallowed while the list snaps back. */
+function undoBulkFlip(revert: () => Promise<void>, copy: { retry: string; undoFailed: string }): void {
   revert().catch(error => {
-    notifyError(error, copy.saveFailed, {
+    notifyError(error, copy.undoFailed, {
       action: { label: copy.retry, onClick: () => undoBulkFlip(revert, copy) }
     })
   })

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -27,8 +27,7 @@ import {
   type CollectionItem,
   MemoryCollection,
   PluginsCollection,
-  SwitchCollection,
-  undoBulkFlip
+  SwitchCollection
 } from './collection-page'
 import { AgentSettingsEditor } from './settings-editor'
 
@@ -765,36 +764,50 @@ describe('PluginsCollection', () => {
 })
 
 describe('undoing a bulk flip', () => {
-  const copy = { retry: 'Retry', saveFailed: 'Couldn’t save. The switch was put back.' }
-
-  afterEach(() => clearNotifications())
-
-  it('reports a failed revert with a retry instead of failing silently', async () => {
-    const revert = vi.fn(async () => {})
-
-    revert.mockRejectedValueOnce(new Error('gateway down'))
-    undoBulkFlip(revert, copy)
-
-    await waitFor(() => expect($notifications.get()).toHaveLength(1))
-
-    const [toast] = $notifications.get()
-
-    expect(toast?.kind).toBe('error')
-    expect(toast?.title).toBe(copy.saveFailed)
-    expect(toast?.action?.label).toBe('Retry')
-
-    toast?.action?.onClick()
-
-    await waitFor(() => expect(revert).toHaveBeenCalledTimes(2))
-    expect($notifications.get()).toHaveLength(1)
+  afterEach(() => {
+    clearNotifications()
+    sharedQueryClient.clear()
+    toolsetsState.configured = toolsetsState.visible = false
   })
 
-  it('stays quiet when the revert succeeds', async () => {
-    const revert = vi.fn(async () => {})
+  const row = { category: '', description: '', enabled: true, name: 'twin' }
 
-    undoBulkFlip(revert, copy)
+  it.each([
+    ['skills', setSkillEnabled],
+    ['actions', setToolsetEnabled]
+  ] as const)('says when Undo on %s fails, keeps the real switches and offers a retry', async (collection, save) => {
+    let on = true
 
-    await waitFor(() => expect(revert).toHaveBeenCalledTimes(1))
-    expect($notifications.get()).toEqual([])
+    save.mockImplementation(async (...args: unknown[]) => {
+      on = Boolean(args[1])
+
+      return { enabled: on, name: 'twin', ok: true }
+    })
+    getSkills.mockImplementation(async () => [{ ...row, enabled: on }])
+    toolsetsState.configured = toolsetsState.visible = true
+
+    render(
+      <QueryClientProvider client={sharedQueryClient}>
+        <MemoryRouter>
+          <AgentCollectionPage collection={collection} owner={owner} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn all off' }))
+    await waitFor(() => expect($notifications.get()[0]?.action?.label).toBe('Undo'))
+
+    save.mockRejectedValueOnce(new Error('gateway down'))
+    act(() => $notifications.get()[0].action?.onClick())
+
+    await waitFor(() => expect($notifications.get()[0]).toMatchObject({ action: { label: 'Retry' }, kind: 'error' }))
+    expect(on).toBe(false)
+
+    if (collection === 'skills') {
+      await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false'))
+    }
+
+    act(() => $notifications.get()[0].action?.onClick())
+    await waitFor(() => expect(on).toBe(true))
   })
 })

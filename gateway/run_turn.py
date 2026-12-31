@@ -715,7 +715,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "proxy response: url=%s session=%s time=%.1fs response=%d chars",
             safe_proxy_url_for_log(proxy_url), (session_id or "")[:20], _elapsed, len(full_response),
         )
-        return {
+        result = {
             "final_response": full_response or t("gateway.proxy.no_response"),
             "messages": [
                 {"role": "user", "content": message},
@@ -727,6 +727,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             "response_previewed": _stream_consumer is not None and bool(full_response),
             **({"completed": False, "partial": True, "error": cut_off, "answer_kept": True} if cut_off else {}),
         }
+        # Same check as a local turn: a reply the stream already showed is not sent again.
+        await self._run_agent_mark_streamed_delivery(result, TurnContext(
+            source=source, session_key=session_key, stream_consumer_holder=[_stream_consumer]))
+        return result
 
     async def _run_agent(
         self, message: str, context_prompt: str, history: list[dict[str, Any]],

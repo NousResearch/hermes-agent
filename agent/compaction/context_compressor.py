@@ -1420,6 +1420,10 @@ class ContextCompressor(
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
         pruned = self._dedupe_tool_results(result, calls)
+        if oversized := self._demote_oversized_tail_rows(result, prune_boundary, protect_tail_tokens, calls, min_prune_chars, spared):
+            pruned += oversized  # Rows they crowded out rejoin while the tail fits at the pressure pass's own price.
+            prune_boundary = min(prune_boundary, self._walk_tail_budget(
+                result, 0, protect_tail_tokens or 0, 0, cut_at_break=False, price=lambda i: _estimate_msg_budget_tokens(result[i]))[0])
         # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
         # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
         # model still believes its instructions are in context. See #32106.

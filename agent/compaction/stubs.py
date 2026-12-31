@@ -605,6 +605,8 @@ class ProactivePruneMixin:
     if TYPE_CHECKING:
         _prune_old_tool_results: Any
         _protect_head_size: Any
+        _tail_soft_ceiling: Any
+        _demote_tool_result_at: Any
         _session_db: Any
         _session_id: str
         context_length: int
@@ -974,6 +976,24 @@ class ProactivePruneMixin:
             mark_unread_excerpt(result[idx])
             return True
         return cls._demote_tool_result_at(result, idx, calls, min_prune_chars, protected_skills)
+
+    def _demote_oversized_tail_rows(
+        self, result: list[dict[str, Any]], prune_boundary: int, protect_tail_tokens: Optional[int],
+        calls: dict[int, tuple[str, str]], min_prune_chars: int, spared: range,
+    ) -> int:
+        """Demote each protected-tail result that alone exceeds the soft ceiling, before anything smaller: the
+        pressure pass could only end by demoting it, after first stubbing every older result, which never made
+        it fit. Leaves the tails that pass leaves. Returns the number of tool results demoted."""
+        cc = _cc()
+        if not protect_tail_tokens or protect_tail_tokens <= 0 or len(result) - cc._PRESSURE_KEEP_RECENT_MESSAGES <= prune_boundary:
+            return 0
+        ceiling, unread = self._tail_soft_ceiling(protect_tail_tokens), cc._pending_tool_round(result)
+        return sum(
+            (self._demote_unread_at if i in unread else self._demote_tool_result_at)(result, i, calls, min_prune_chars)
+            for i in range(max(0, prune_boundary), len(result))
+            if i not in spared and result[i].get("role") == "tool"
+            and cc._estimate_msg_budget_tokens(result[i]) > ceiling
+        )
 
     def _pressure_demote_tail(
         self, result: list[dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,

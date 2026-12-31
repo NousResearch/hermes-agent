@@ -133,6 +133,8 @@ interface SidebarSessionsSectionProps {
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
   onNewSessionSplit?: NewSessionSplitHandler
   pinned: boolean
+  /** The root's `data-sidebar-section` (where a SectionSash measures) and DOM id (its aria-controls). */
+  rootProps?: { 'data-sidebar-section': string; id: string }
   rootClassName?: string
   contentClassName?: string
   emptyState: React.ReactNode
@@ -213,6 +215,11 @@ interface SidebarSessionsSectionProps {
   card?: boolean
 }
 
+// Declared repos are content even before their first session: each repo header owns the action that starts
+// a session in that folder. Lanes likewise survive filtering and must still render.
+const projectHasContent = (project: SidebarSessionsSectionProps['projectContent']) =>
+  Boolean(project && (project.sessionCount > 0 || project.repos.length > 0))
+
 export function SidebarSessionsSection({
   label,
   open,
@@ -228,6 +235,7 @@ export function SidebarSessionsSection({
   onNewSessionInWorkspace,
   onNewSessionSplit,
   pinned,
+  rootProps,
   rootClassName,
   contentClassName,
   emptyState,
@@ -273,12 +281,7 @@ export function SidebarSessionsSection({
   // A defined project list is itself content (even an empty project should
   // render as a drill-in row so the user can see it exists).
   const hasProjectOverview = Boolean(projectOverview?.length)
-
-  // Declared repos are content even before their first session: each repo header owns the action that starts
-  // a session in that folder. Lanes likewise survive filtering and must still render.
-  const hasProjectContent = Boolean(
-    projectContent && (projectContent.sessionCount > 0 || projectContent.repos.length > 0)
-  )
+  const hasProjectContent = projectHasContent(projectContent)
 
   const showEmptyState =
     forceEmptyState || (!hasGroupedSessions && !hasProjectOverview && !hasProjectContent && sessions.length === 0)
@@ -642,7 +645,7 @@ export function SidebarSessionsSection({
   const resolvedContentClassName = cn(contentClassName, flatVirtualized && 'overflow-visible')
 
   return (
-    <SidebarGroup className={cn(rootClassName, DROP_TARGET_RING)} {...sessionDropTargetProps(pinned)}>
+    <SidebarGroup className={cn(rootClassName, DROP_TARGET_RING)} {...rootProps} {...sessionDropTargetProps(pinned)}>
       <SidebarSectionHeader
         action={headerAction}
         collapsible={collapsible}

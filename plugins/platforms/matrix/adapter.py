@@ -1228,8 +1228,10 @@ class MatrixAdapter(BasePlatformAdapter):
                     connection_failed = attempt.never_sent(exc)
                     if connection_failed or not (self._encryption and getattr(self._client, "crypto", None)):
                         logger.error("Matrix: failed to send to %s: %s", chat_id, exc)
-                        return SendResult(success=False, error=str(exc),
-                                          retryable=last_event_id is None and connection_failed)
+                        nothing_sent = last_event_id is None and connection_failed
+                        # Cron accepts the stable pre-send rejection, not arbitrary retryable errors.
+                        return SendResult(success=False, error="Not connected" if nothing_sent else str(exc),
+                                          retryable=nothing_sent)
                 try:  # E2EE error: retry once after sharing keys
                     await self._client.crypto.share_keys()
                     last_event_id = await self._send_room_message(chat_id, msg_content)

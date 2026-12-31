@@ -20,8 +20,8 @@ _SECRET_FREE_SUFFIXES = (".example", ".sample", ".template", ".dist", ".defaults
 _REPEAT_NUMBER = re.compile(r"(?:_[1-9][0-9]?| \([1-9][0-9]*\))+(\.|$)")
 # Source files and diagrams a project commonly calls ``env``; the gateway's own lists cover the documents.
 _SOURCE_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".tsx", ".go", ".rs", ".rb", ".ipynb", ".php", ".java", ".kt", ".sql", ".drawio")
-# ``envelope.json``, ``environment.py``: ``env`` is only the start of a longer word, unlike in ``env.prod`` or ``envrc``.
-_LONGER_ENV_WORD = re.compile(r"env(?!rc\b)[a-z]")
+# ``envelope.json``, ``environment.py``: ``env`` is only the start of a longer word, unlike in ``env.prod`` or ``envrc_1``.
+_LONGER_ENV_WORD = re.compile(r"env(?!rc(?![a-z]))[a-z]")
 
 
 def without_credential_files(paths: list[str]) -> list[str]:

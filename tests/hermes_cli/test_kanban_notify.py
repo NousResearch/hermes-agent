@@ -907,8 +907,8 @@ async def test_attached_dotfiles_are_judged_by_their_dotted_name(kanban_home, tm
     monkeypatch.setattr(base, "_HERMES_ROOT", kanban_home)
     if pinned:
         monkeypatch.setenv("HERMES_KANBAN_ATTACHMENTS_ROOT", str(tmp_path / "pinned"))
-    secret = (".env", ".ENV.local", ".env.prod", ".env.production.bak", ".env-ci", ".env2", ".envrc", ".netrc", ".npmrc",
-              ".git-credentials", ".anthropic_oauth.json")
+    secret = (".env", ".ENV.local", ".env.prod", ".env.production.bak", ".env-ci", ".env2", ".envrc", ".envrc_local", ".envrc2", "envrc_1",
+              ".netrc", ".npmrc", ".git-credentials", ".anthropic_oauth.json")
     ordinary = (".env.example", ".env.j2", "env.md", "env.py", "env.js", "env_check.php", "env-config.java", "env2.kt", "env_vars.sql",
                 "env-diagram.drawio", "env_report.pdf", "envelope.json", "environment.lock", "envoy", "notes.md")
     with kbc.connect_closing() as conn:

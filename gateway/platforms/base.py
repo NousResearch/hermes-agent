@@ -20,6 +20,7 @@ import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
+from gateway.platforms.docker_media_paths import docker_media_mounts, docker_volume_credential_paths
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import delete_spans, media_link_spans, pad_inline_flags
@@ -849,7 +850,7 @@ def _media_delivery_denied_paths() -> list[Path]:
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
-            *_kanban_board_db_paths()]
+            *docker_volume_credential_paths(), *_kanban_board_db_paths()]
 
 
 def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> Optional[Path]:
@@ -983,7 +984,6 @@ def _translate_docker_container_media_path(
     """
     if not candidate.as_posix().startswith("/"):  # POSIX even on Windows gateways (not is_absolute)
         return None
-    from gateway.platforms.docker_media_paths import docker_media_mounts
 
     mounts = docker_media_mounts(candidate, session_key, workspace_key, workspace_cwd, terminal_task_id)
     if not mounts:

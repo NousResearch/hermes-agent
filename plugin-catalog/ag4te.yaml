@@ -1,27 +1,28 @@
 name: ag4te
 title: AG4TE
 repo: https://github.com/KyaniteLabs/ag4te
-sha: d884f9a5cdd3b6d03e95114e860cc134d5067b84
+sha: e859dc0ee066d66578f5f2e8d5362f00f1fd804d
 subdir: plugins/ag4te-hermes
-version: "0.2.0"
-description: "Git archaeology in Hermes Desktop: dig a local repository's history with DevArch and read it as strata, with commits per day stacked by kind of work, eras, quiet gaps, signals and turning points, weekly rhythm, lines added and removed, practice health, change size, hotspots, releases, and authors merged across spellings and split into people, agents and bots. Adds a Desktop page, /ag4te (list, show, status, dig, stop, resume) and a read-only ag4te_dig tool for agents. Disclosure — runs DevArch as a child process via `uvx --from git+https://github.com/KyaniteLabs/ag4te@<pinned sha> devarch` (uv downloads that pinned DevArch commit and its Python dependencies on first run, which the catalog pin does not cover; needs uv on the gateway host); reads `git log` of the one repository you choose, which must sit under the configured repo_roots (default ~/workspaces); stores digs under <HERMES_HOME>/plugin-data/ag4te; no LLM calls, no API key, no network besides the uv download; one dig at a time, each step time-limited (timeout_seconds); /ag4te dig and resume are off on chat platforms unless allow_dig_on_gateway is set."
+version: "0.4.0"
+description: "Git archaeology in Hermes Desktop: dig a local repository's history with DevArch and read it as strata, with commits per day stacked by kind of work, eras, quiet gaps, signals and turning points, weekly rhythm, lines added and removed, practice health, change size, hotspots, releases, and authors merged across spellings and split into people, agents and bots. Adds delta digs (\"Dig what's new\"), four change-risk readings (temporal change coupling and blast radius excluding bulk sweeps, churn x fix-density x 14d rework risk excluding lockfiles/generated noise, human vs agent quality audit, and 90-day half-life bus-factor radar), interactive era/signal cross-filtering, five dark/light slice color presets plus per-slice overrides stored in browser localStorage (`ag4te.palette.v1`), and AG4TE's bundled icon.png (GET /icon and /icon.json). Adds a Desktop page, /ag4te (list, show, status, dig, stop, resume), and read-only tools ag4te_dig, ag4te_show, and ag4te_blast_radius. Migrated to public hermes_sdk (requires_hermes >=1.1.0; older Hermes homes stay on 0.2.0). Disclosure — runs DevArch as a child process via `uvx --from git+https://github.com/KyaniteLabs/ag4te@b2ac067acefbb752a6af5c93fa857256a2768c11 devarch` constrained by exact `==` pins in `devarch-constraints.txt` (uv downloads that permanent `main` commit and its pinned Python dependencies on first run, which the catalog pin does not cover; needs uv on the gateway host); reads `git log` of the one repository you choose under configured repo_roots (default ~/workspaces); stores digs under <HERMES_HOME>/plugin-data/ag4te; child env is scrubbed (package-manager/proxy/TLS vars only; PYTHONSTARTUP, PYTHONPATH, NODE_OPTIONS never passed); no LLM calls, no API key, no network besides the uv download; one dig at a time, each step time-limited (timeout_seconds); /ag4te dig, resume, and stop are off on chat platforms unless allow_dig_on_gateway is set."
 maintainer: KyaniteLabs
 tier: community
 category: tools
-requires_hermes: ">=0.21.6"
-docs_url: https://github.com/KyaniteLabs/ag4te/tree/d884f9a5cdd3b6d03e95114e860cc134d5067b84/plugins/ag4te-hermes#readme
-image: https://raw.githubusercontent.com/KyaniteLabs/ag4te/d884f9a5cdd3b6d03e95114e860cc134d5067b84/plugins/ag4te-hermes/docs/banner.png
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/KyaniteLabs/ag4te/tree/e859dc0ee066d66578f5f2e8d5362f00f1fd804d/plugins/ag4te-hermes#readme
+image: https://raw.githubusercontent.com/KyaniteLabs/ag4te/e859dc0ee066d66578f5f2e8d5362f00f1fd804d/plugins/ag4te-hermes/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/d884f9a5cdd3b6d03e95114e860cc134d5067b84/plugins/ag4te-hermes/docs/strata-dark.png
-  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/d884f9a5cdd3b6d03e95114e860cc134d5067b84/plugins/ag4te-hermes/docs/rhythm-and-health.png
-  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/d884f9a5cdd3b6d03e95114e860cc134d5067b84/plugins/ag4te-hermes/docs/strata-light.png
+  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/e859dc0ee066d66578f5f2e8d5362f00f1fd804d/plugins/ag4te-hermes/docs/strata-dark.png
+  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/e859dc0ee066d66578f5f2e8d5362f00f1fd804d/plugins/ag4te-hermes/docs/rhythm-and-health.png
+  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/e859dc0ee066d66578f5f2e8d5362f00f1fd804d/plugins/ag4te-hermes/docs/colors-popover.png
+  - https://raw.githubusercontent.com/KyaniteLabs/ag4te/e859dc0ee066d66578f5f2e8d5362f00f1fd804d/plugins/ag4te-hermes/docs/strata-light.png
 readme: true
 platforms: []
 known_issues:
   - "First dig downloads DevArch with uv, so it needs uv installed on the gateway host and takes longer than later digs."
   - "Kinds of work are keyword heuristics from commit messages and paths, not a reading of the code."
 capabilities:
-  provides_tools: [ag4te_dig]
+  provides_tools: [ag4te_dig, ag4te_show, ag4te_blast_radius]
   provides_hooks: []
   provides_middleware: []
   requires_env: []

@@ -654,10 +654,9 @@ def record_response_usage(
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
     # Local Ollama: the model is loaded now, so /api/ps can say whether /v1 honoured the num_ctx we sent.
-    if agent.session_api_calls == 1 and getattr(agent, "_ollama_num_ctx", None):
-        with suppress(Exception):
-            from agent.ollama_served_context import reconcile_served_context_after_response
-            reconcile_served_context_after_response(agent, agent.session_api_calls)
+    with suppress(Exception):
+        from agent.ollama_served_context import check_served_context
+        check_served_context(agent)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
     # accounting; gateway/session-store writes use absolute totals and safely overwrite

@@ -13,6 +13,7 @@ from gateway.platforms.base import BasePlatformAdapter, cache_image_from_url
 from gateway.relay.egress import declined_send
 from gateway.session import SessionSource
 from gateway.session_ingress_media import _IMAGE_EXT, sniff_image_mime
+from hermes_cli.config import cfg_get
 
 logger = logging.getLogger("gateway.run")
 
@@ -151,6 +152,7 @@ class GatewayBackgroundMixin:
                     provider_sort=pr.get("sort"),
                     provider_require_parameters=pr.get("require_parameters", False),
                     provider_data_collection=pr.get("data_collection"),
+                    openrouter_min_coding_score=cfg_get(user_config, "openrouter", "min_coding_score"),
                     session_id=task_id,
                     platform=platform_key, side_agent=True,
                     skip_memory=hide_memory, skip_memory_prompt=hide_memory,

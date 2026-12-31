@@ -42,6 +42,7 @@ import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { MAIN_TAB_PANE, openTabChat, openTabPane } from '@/store/open-tab-chat'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
 import {
@@ -84,7 +85,6 @@ import { sessionRowForOwner } from '@/store/session-row-owner'
 import { $sessionTiles, knownOwnerForSession, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
-import { $archivedSessions } from '@/store/sidebar-archive'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -95,6 +95,7 @@ import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
 import { PortalCreateProjectDialog } from '../chat/sidebar/portal/portal-create-project-dialog'
 import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
+import { runOnTabChat } from '../chat/tab-chat-actions'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -704,6 +705,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   usePublishRestartPreviewServer(restartPreviewServer)
 
   const {
+    archiveOrRestoreSession,
     archiveSession,
     branchCurrentSession,
     branchLoadedSession,
@@ -890,7 +892,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Session-tile delegate (resume/submit/interrupt/slash + the session verbs
   // the tile TAB menu needs, without touching the primary view).
   useSessionTileDelegate({
-    archiveSession,
+    archiveSession: archiveOrRestoreSession,
     branchLoadedSession,
     branchStoredSession,
     executeSlashCommand,
@@ -1104,7 +1106,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // Single global listener for every rebindable hotkey plus the on-screen
   // keybind editor's capture mode (same as DesktopController).
   useKeybinds({
-    ...archiveSessionActions(archiveSession, unarchiveSession),
+    ...archiveSessionActions(
+      id => runOnTabChat(id, openTabChat(id, openTabPane(id)), 'archiveFailed', row => archiveSession(id, row)),
+      unarchiveSession
+    ),
     openNewSessionTab,
     requestGateway,
     startFreshSession: startFreshSessionDraft,
@@ -1149,18 +1154,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const nextActions: WiringActions = {
     onAddContextRef: composer.addContextRefAttachment,
     onAddUrl: url => composer.addContextRefAttachment(`@url:${formatRefValue(url)}`, url),
-    // The row menu reuses this verb on archived rows, so it restores there
-    // (#98813). The clicked row's flag is what the menu showed, so it decides;
-    // the caches are only a fallback for callers that pass no row. The row
-    // also carries the owner, so either verb reaches the machine that owns it.
-    onArchiveSession: (sessionId, row) => {
-      const isArchived = row
-        ? row.archived === true
-        : ownerLookupSessionRows().some(r => r.archived === true && sessionMatchesStoredId(r, sessionId)) ||
-          $archivedSessions.get().some(r => sessionMatchesStoredId(r, sessionId))
-
-      void (isArchived ? unarchiveSession(sessionId, row) : archiveSession(sessionId, row))
-    },
+    onArchiveSession: (sessionId, row) => void archiveOrRestoreSession(sessionId, row),
     onAttachDroppedItems: composer.attachDroppedItems,
     onAttachImageBlob: composer.attachImageBlob,
     onAttachPastedText: composer.attachPastedText,
@@ -1171,7 +1165,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       const id = $selectedStoredSessionId.get()
 
       if (id) {
-        void removeSession(id)
+        void runOnTabChat(id, openTabChat(id, MAIN_TAB_PANE), 'deleteFailed', row => removeSession(id, row))
       }
     },
     onDeleteSession: (sessionId, row) => void removeSession(sessionId, row),

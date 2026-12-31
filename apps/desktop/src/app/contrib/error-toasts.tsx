@@ -9,7 +9,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { errorDraft } from '@/lib/error-draft'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $onlyAgent, type AskOwner, draftForHermes } from '@/store/ask-hermes'
-import { $billingBlock } from '@/store/billing-block'
+import { $billingBlocks } from '@/store/billing-block'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { agentBackendProfile } from '@/store/fleet-roster'
 import { useMachineLinkOpen } from '@/store/machine-status'
@@ -110,19 +110,18 @@ function withBackendProfile(owner: AskOwner): AskOwner {
 
 /** Whether the app already knows `owner` cannot answer: out of credits, or its provider's sign-in has expired. */
 function useAccountBlocked(owner: AskOwner): boolean {
-  const wall = useStore($billingBlock)
+  const walls = useStore($billingBlocks)
   const provider = useStore($currentProvider)
   const { entries } = useStore($providerAuthHealth)
 
-  const expired = Object.values(entries).some(
-    entry =>
-      entry.status === 'stale' &&
-      entry.provider === provider &&
-      agentMachine(entry.connectionId || null) === agentMachine(owner.connectionId) &&
-      (entry.profile || 'default') === (agentBackendProfile(owner) ?? owner.profile)
-  )
+  const isOwner = ({ connectionId, profile }: { connectionId?: null | string; profile?: null | string }) =>
+    agentMachine(connectionId || null) === agentMachine(owner.connectionId) &&
+    (profile || 'default') === (agentBackendProfile(owner) ?? owner.profile)
 
-  return Boolean(wall) || expired
+  return (
+    Object.values(walls).some(isOwner) ||
+    Object.values(entries).some(entry => entry.status === 'stale' && entry.provider === provider && isOwner(entry))
+  )
 }
 
 /**

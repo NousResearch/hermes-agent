@@ -6,8 +6,8 @@ description: "Behavior-changing plugin middleware for LLM and tool calls: contra
 # Hermes Middleware
 
 :::caution[Legacy native API]
-`ctx.register_middleware` is deprecated for new Python plugins. Use `@plugin.middleware(...)` with the [middleware targets](./plugins/sdk/middleware.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
-Existing plugins keep loading, and this page documents their API.
+`ctx.register_middleware` is deprecated for Python plugins. Use `@plugin.middleware(...)` with the [middleware targets](./plugins/sdk/middleware.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](./plugins/sdk-guide.md#migrate-a-native-plugin).
 :::
 
 Hermes middleware is the behavior-changing companion to observer hooks.

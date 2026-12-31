@@ -13,6 +13,7 @@ import { batch } from 'nanostores'
 import { useEffect, useRef, useState } from 'react'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
+import { clearLibraryItemsUnsupported } from '@/api/library-items'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
 import { routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
@@ -44,6 +45,7 @@ import {
   resumeDesktopBootForRetry,
   setDesktopBootStep
 } from '@/store/boot'
+import { clearRecentPagesForConnection } from '@/store/browser-recents'
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
 import { warnIfBackendNeedsAttention } from '@/store/config-issues-warning'
 import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
@@ -85,6 +87,7 @@ import {
   isCurrentGatewaySwitch,
   registerGatewaySwitchLifecycle
 } from '@/store/gateway-switch'
+import { forgetItemHistoryOwner } from '@/store/item-history'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
 import { noteMachineUpdating } from '@/store/machine-updating'
@@ -1498,6 +1501,10 @@ export function useGatewayBoot({
       }
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
+      // A materially edited endpoint keeps its id (#95393), so every list read from the old backend is stale,
+      // including reads still in flight: forgetting bumps the owner's generation and none may publish.
+      forgetItemHistoryOwner(payload.connectionId)
+      clearLibraryItemsUnsupported(payload.connectionId)
 
       if (payload.reason !== 'updated') {
         // Nothing can dial the removed source again: drop the persisted exact
@@ -1505,6 +1512,7 @@ export function useGatewayBoot({
         // to a route that no longer exists.
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
+        clearRecentPagesForConnection(payload.connectionId)
       }
     })
 

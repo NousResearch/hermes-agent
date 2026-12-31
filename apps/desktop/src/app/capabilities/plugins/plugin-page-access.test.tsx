@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { dropPlugin, publishPlugin } from '@/contrib/plugins-store'
 import { $previewScriptGrants, ensurePreviewScriptConsent, grantPreviewScript } from '@/store/plugin-preview-grants'
 
 import { PluginPageAccess } from './plugin-page-access'
@@ -40,6 +41,19 @@ describe('PluginPageAccess', () => {
     void ensurePreviewScriptConsent('page-reader', 'Page Reader', 'https://mail.example.com').then(() => (settled = true))
     await Promise.resolve()
     expect(settled).toBe(false)
+  })
+
+  it('lists the pages of a plugin that has not been loaded, under the id it exports', () => {
+    grantPreviewScript('reader', 'https://mail.example.com')
+    publishPlugin(
+      { id: 'page-reader', kind: 'disk', name: 'Page Reader', status: 'disabled' },
+      { activate: () => undefined, deactivate: () => undefined, grantId: () => 'reader' }
+    )
+    render(<PluginPageAccess plugin={{ id: 'page-reader' }} pluginName="Page Reader" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke access to https://mail.example.com' }))
+    expect($previewScriptGrants.get()).toEqual({})
+    dropPlugin('page-reader')
   })
 
   it('says it will ask when the plugin declared the door but holds no grant', () => {

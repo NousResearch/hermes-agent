@@ -429,7 +429,12 @@ Command-type providers run whatever shell command you configure, with your user'
 
 ### Python plugin providers
 
-For TTS engines that can't be expressed as a single shell command — Python SDKs without a CLI, streaming engines, voice-listing APIs, OAuth-refreshing auth — register a Python plugin via `ctx.register_tts_provider()`. The plugin **coexists with** (does not replace) the [Custom command providers](#custom-command-providers) registry; pick the surface that fits your engine.
+:::caution[Legacy native API]
+`ctx.register_tts_provider` is deprecated for Python plugins. Use `plugin.speech(...)` with [`TTSProvider`](../../developer-guide/plugins/sdk/providers.md#ttsprovider); start with [Bind speech providers to a profile](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+For TTS engines that can't be expressed as a single shell command — Python SDKs without a CLI, streaming engines, voice-listing APIs, OAuth-refreshing auth — write a Python plugin. The plugin **coexists with** (does not replace) the [Custom command providers](#custom-command-providers) registry; pick the surface that fits your engine.
 
 #### When to pick which
 
@@ -698,7 +703,12 @@ The shell command runs under the same user as Hermes with full filesystem access
 
 ### Python plugin providers (STT)
 
-For STT engines that aren't built-in AND can't be expressed as a shell command (need a Python SDK, OAuth-refreshing auth, streaming chunks, etc.), register a Python plugin via `ctx.register_transcription_provider()`. The plugin **coexists with** the 8 built-in providers (`local`, `local_command`, `groq`, `openai`, `mistral`, `xai`, `elevenlabs`, `deepinfra`) and the `stt.providers.<name>: type: command` registry — built-ins keep their native implementations and always win on name collision; command providers win over plugins of the same name (config is more local than plugin install).
+:::caution[Legacy native API]
+`ctx.register_transcription_provider` is deprecated for Python plugins. Use `plugin.speech(...)` with [`TranscriptionProvider`](../../developer-guide/plugins/sdk/providers.md#transcription-provider); start with [Bind speech providers to a profile](../../developer-guide/plugins/sdk-guide.md#bind-speech-providers-to-a-profile).
+Starting January 31, 2027, plugin catalog CI rejects Python plugins that still use it. [Migrate now](../../developer-guide/plugins/sdk-guide.md#migrate-a-native-plugin).
+:::
+
+For STT engines that aren't built-in AND can't be expressed as a shell command (need a Python SDK, OAuth-refreshing auth, streaming chunks, etc.), write a Python plugin. The plugin **coexists with** the 8 built-in providers (`local`, `local_command`, `groq`, `openai`, `mistral`, `xai`, `elevenlabs`, `deepinfra`) and the `stt.providers.<name>: type: command` registry — built-ins keep their native implementations and always win on name collision; command providers win over plugins of the same name (config is more local than plugin install).
 
 #### When to pick which (STT)
 

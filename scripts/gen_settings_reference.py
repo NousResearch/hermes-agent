@@ -252,8 +252,8 @@ def build() -> str:
     for path, value in leaves:
         sections.setdefault(path[0], []).append(row(".".join(path), spelled(path), _default(value)))
     names = sorted(sections)
-    out = [_INTRO, f"## Sections\n\n{len(leaves)} settings in {len(names)} sections, "
-                   f"plus [{len(bare)} without a default](#settings-without-a-default).\n",
+    # No totals: two branches that add one setting each write the same new number, which merges cleanly and is wrong.
+    out = [_INTRO, "## Sections\n\n[Settings without a default](#settings-without-a-default) are listed last.\n",
            " · ".join(f"[{name}](#{name})" for name in names) + "\n"]
     for name in names:
         out.append(f"## {name} [#{name}]\n\n{head}\n" + "\n".join(sections[name]) + "\n")

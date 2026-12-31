@@ -178,6 +178,22 @@ def test_a_hosted_command_answered_in_process_still_answers(session, touched):
     assert touched == [] and session["slash_worker"] is None
 
 
+@pytest.mark.parametrize("scope", [_hosted, _hosted_turn])
+@pytest.mark.parametrize("params", [{}, {"profile": "default"}], ids=["bare", "profile"])
+def test_a_hosted_shell_exec_starts_nothing(record, touched, tmp_path, scope, params):
+    """The profile bind around the handler refuses a hosted caller, before the command is read."""
+    with scope():
+        reply = _rpc("shell.exec", command=f"echo LOCAL > {tmp_path / 'ran'}", **params)
+    assert "inside a hosted scope" in reply["error"]["message"] and touched == [] and not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize("scope", [nullcontext, _local], ids=["unscoped", "local"])
+def test_a_local_shell_exec_still_runs(record, scope):
+    with scope():
+        assert _rpc("shell.exec", command="echo LOCAL-SHELL")["result"] == {"stdout": "LOCAL-SHELL\n", "stderr": "", "code": 0}
+        assert "blocked" in _rpc("shell.exec", command="rm -rf /")["error"]["message"]
+
+
 @pytest.mark.parametrize("argv", [["--version"], ["memory", "pending"], ["setup"], []])
 def test_a_hosted_cli_exec_starts_nothing(touched, argv):
     with _hosted():

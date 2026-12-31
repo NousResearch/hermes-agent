@@ -30,6 +30,9 @@ async def shell_exec(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     from gateway.session_busy_controls import authorize
     authorize(connection, ref, params, 'session:control')
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal('local_worker', 'shell.exec'):  # the command runs on this host
+        raise AuthorityRefusal('permission_denied', detail=refusal)
     authority = connection.authority
     authority._require_admission_open()
     from gateway.session_local import authorize_local_source

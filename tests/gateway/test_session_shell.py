@@ -74,3 +74,48 @@ async def test_shell_exec_refusal_names_a_sandboxed_terminal_backend(tmp_path, m
         terminal['TERMINAL_ENV'] = 'local'
         ran = await call()
         assert ran.get('result', {}).get('stdout', '').strip() == 'ran', ran
+
+
+@pytest.mark.asyncio
+async def test_shell_exec_starts_nothing_for_a_hosted_caller(tmp_path, monkeypatch):
+    """The command would run on this host, which no hosted caller's agent lives on. A local caller's still runs,
+    with and without a bound scope. Monkeypatched: the session's policy lookup and local-source check."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from agent.runtime_scope import bind_state
+    from gateway import session_local, session_policy
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from hermes_constants import get_hermes_home
+    from hermes_scope import LOCAL_OWNER, LOCAL_TENANT, Fence, Principal, Scope
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    monkeypatch.setattr(session_local, 'authorize_local_source', lambda runner, source: True)
+    monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: SimpleNamespace(
+        cwd=str(tmp_path), terminal_json='{}'))
+    ana = Principal('ana')
+    hosted = Scope('acme', 'bot', ana, owner=ana, can_administer=True)
+    local = Scope(LOCAL_TENANT, str(get_hermes_home()), LOCAL_OWNER)
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(tmp_path / 'home'),
+                                     instance_id='current', persistence=storage_handle(db.scope.profile_dir), epoch=epoch)
+        authority.sessions['s'] = LiveSession(None, 'route')
+        connection = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+
+        async def call(scope):
+            with scope:
+                return await connection.dispatch({'id': 1, 'method': 'shell.exec',
+                                                  'params': {'session_id': 's', 'command': 'echo ran | tee ran'}})
+
+        for scope in (hosted, hosted.for_turn('s', 't', Fence(1, 2))):
+            refused = await call(bind_state(scope))
+            assert refused.get('error', {}).get('data', {}).get('reason') == 'permission_denied', refused
+            assert 'not available to a hosted agent' in refused['error']['data']['detail']
+            assert not (tmp_path / 'ran').exists()
+        for scope in (nullcontext(), bind_state(local, hydrate_secrets=False)):
+            ran = await call(scope)
+            assert ran.get('result', {}).get('stdout') == 'ran\n', ran

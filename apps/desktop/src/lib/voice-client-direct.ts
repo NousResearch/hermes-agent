@@ -44,6 +44,8 @@ export interface DirectTtsConfig {
   api_key: string
   model: null | string
   voice: null | string
+  /** The voice ElevenLabs offers in place of an expired Default voice; absent on older backends. */
+  voice_stand_in?: null | string
   speed: null | number
   /** tts.streaming.min_len — shortest first sentence (chars) cut on its own; absent on older backends. */
   min_len?: null | number
@@ -593,6 +595,9 @@ export function directTtsStreamsPcm(tts: DirectTtsConfig): boolean {
 // clients use a fixed 60 s too. Without it a wedged endpoint leaves the reply "speaking" forever.
 const TTS_RESPONSE_TIMEOUT_MS = 60_000
 
+const refusesVoice = ({ message, status }: TtsProviderError) =>
+  [400, 402, 403, 404].includes(status) && /voice/i.test(message) && !/insufficient_credits|quota_exceeded/.test(message)
+
 async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, signal?: AbortSignal) {
   const build = TTS_REQUESTS[tts.wire]
 
@@ -600,6 +605,7 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
     throw new Error(`Unknown TTS wire: ${(tts as { wire?: string }).wire}`)
   }
 
+  const asked = tts.voice
   const request = build(tts, text, format)
   // The deadline covers the wait for the answer only: a streamed PCM body keeps flowing past it.
   const deadline = new AbortController()
@@ -625,7 +631,23 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
 
   if (!response.ok) {
     const provider = tts.wire === 'elevenlabs-tts' ? 'ElevenLabs' : tts.provider
-    throw new TtsProviderError(provider, response.status, await providerErrorText(response))
+    const error = new TtsProviderError(provider, response.status, await providerErrorText(response))
+
+    // An expired ElevenLabs Default voice: say the line in its replacement, as the gateway does
+    // (speech/synthesis/elevenlabs_voices.py). The config object keeps the voice that works.
+    if (refusesVoice(error)) {
+      if (tts.voice === asked && tts.voice_stand_in) {
+        tts.voice = tts.voice_stand_in
+        tts.voice_stand_in = null
+      }
+
+      // Sentences are fetched ahead, so another one may have made the switch while this one waited.
+      if (tts.voice !== asked) {
+        return ttsFetch(tts, text, format, signal)
+      }
+    }
+
+    throw error
   }
 
   return response

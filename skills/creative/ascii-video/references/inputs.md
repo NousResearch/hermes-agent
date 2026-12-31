@@ -332,31 +332,31 @@ Voice settings notes:
 
 ### Voice Pool
 
-ElevenLabs has ~20 built-in voices. Use multiple voices for variety across quotes. Reference pool:
+Use multiple voices for variety across quotes. Reference pool (ElevenLabs Voice Library voices, which need a paid plan; the older built-in ids expired on 2026-12-31):
 
 ```python
 VOICE_POOL = [
-    ("JBFqnCBsd6RMkjVDRZzb", "George"),
-    ("nPczCjzI2devNBz1zQrb", "Brian"),
-    ("pqHfZKP75CvOlQylNhV4", "Bill"),
-    ("CwhRBWXzGAHq8TQ4Fs17", "Roger"),
-    ("cjVigY5qzO86Huf0OWal", "Eric"),
-    ("onwK4e9ZLuTAKqWW03F9", "Daniel"),
-    ("IKne3meq5aSn9XLyUdCD", "Charlie"),
-    ("iP95p4xoKVk53GoZ742B", "Chris"),
-    ("bIHbv24MWmeRgasZH58o", "Will"),
-    ("TX3LPaxmHKxFdv7VOQHJ", "Liam"),
-    ("SAz9YHcvj6GT2YYXdXww", "River"),
-    ("EXAVITQu4vr4xnSDxMaL", "Sarah"),
-    ("Xb7hH8MSUJpSbSDYk0k2", "Alice"),
-    ("pFZP5JQG7iQjIQuC4Bku", "Lily"),
-    ("XrExE9yKIg1WjnnlVkGX", "Matilda"),
-    ("FGY2WhTYpPnrIDTdsKH5", "Laura"),
-    ("SOYHLrjzK2X1ezoPC6cr", "Harry"),
-    ("hpp4J3VqNfWAUOO0d1Us", "Bella"),
-    ("N2lVS1w4EtoT3dr4eOWO", "Callum"),
-    ("cgSgspJ2msm6clMCkdW9", "Jessica"),
-    ("pNInz6obpgDQGcFmaJgB", "Adam"),
+    ("6WwXjDDEMyNmFG95zycZ", "Eldrin"),
+    ("8dEUmyPMdDdK91vboYih", "Sawyer"),
+    ("FrS6cKLB1wg4WYgPa9GW", "Wyatt"),
+    ("gOupLcAkjEnguROwi4oS", "Darian"),
+    ("l7kNoIfnJKPg7779LI2t", "Eddie"),
+    ("fnYMz3F5gMEDGMWcH1ex", "Finley"),
+    ("jSuBIjxMKhqIfb0wCK1F", "Baxter"),
+    ("AaOhDHYJ1XLZk74lXhdE", "Caleb"),
+    ("7QN34D2r3hCNwbOYIeK0", "Warren"),
+    ("ktkP7Nsj67dw2zcplQYt", "Lawrence"),
+    ("dvbL7qkNGZY1IqPGZAjM", "Elowen"),
+    ("OZ0L6eISlOejga3XjDFt", "Talia"),
+    ("BFd5oBc2DDna33pSi4Gf", "Alicia"),
+    ("22N9cF8z0o7y23njdyaY", "Florence"),
+    ("QtY3JBOUKEB5xzrRfOKc", "Maisie"),
+    ("WQP7cQUF5aAS6Axh5yaa", "Elara"),
+    ("10NkTYmU7tSz3Kkl3Lex", "Kaelen"),
+    ("dsigZNN9uZvzbZVKvb6a", "Bella"),
+    ("5OSluWlAJntR1KG2pWaB", "Callum"),
+    ("g7LVvkPWALzPxOQbF6OE", "Jade"),
+    ("eGSd0uV8dNQnZuEEX9lu", "Adam"),
 ]
 ```
 

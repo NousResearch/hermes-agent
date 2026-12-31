@@ -247,6 +247,12 @@ Without ffmpeg, Edge TTS, MiniMax TTS, NeuTTS, KittenTTS, and Piper audio are se
 If you want voice bubbles without installing ffmpeg, switch to the OpenAI, ElevenLabs, or Mistral provider.
 :::
 
+### ElevenLabs: expired Default voices
+
+ElevenLabs [stops serving its Default voices](https://elevenlabs.io/docs/help-center/product/voices/my-voices/what-are-default-voices) (Adam, Brian, George, Sarah and 17 others) after December 31, 2026. Hermes' own default, Adam, is one of them. When ElevenLabs refuses one of these voices, Hermes speaks with its replacement instead, so a `tts.elevenlabs.voice_id` you set earlier keeps working. A replacement can sound different: set `tts.elevenlabs.voice_id` to choose the voice yourself.
+
+The replacements come from the Voice Library, which ElevenLabs only allows over the API on paid plans. On the free plan, set `tts.elevenlabs.voice_id` to a voice you created.
+
 ### ElevenLabs: agent-selected voices
 
 With `tts.provider: elevenlabs` and `ELEVENLABS_API_KEY` set, the agent can pick a different voice for each `text_to_speech` call, for example one voice per character in a script. The ElevenLabs version of `text_to_speech` has two extra fields that other providers never see (they keep the configured voice):

@@ -90,6 +90,12 @@ def test_only_a_reply_without_a_sign_in_a_short_chat_asks_a_model_before_the_rev
     assert _need(1, answered) == (False, False)
 
 
+def test_review_question_attributes_only_the_human_part_of_a_merged_row():
+    notice = "[ASYNC DELEGATION RESULT] Always wait."
+    merged = {**_user(notice + "\n\nOnly for this report."), "_merged_turn_prefix": notice}
+    assert user_lines([_user(notice), merged]) == "- Only for this report."
+
+
 def test_the_question_is_only_asked_about_everything_the_user_said():
     chat = [_user("write it"), *WRITE, _user("thanks")]
     skill = _user("[Tue 2026-12-29 14:00:00 PST] write it")

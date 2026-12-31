@@ -133,6 +133,48 @@ def test_digest_collapses_old_keeps_tail_verbatim():
     assert len(out) == 11  # 1 digest + 10 tail
 
 
+def test_digest_keeps_the_correction_not_the_loaded_skill():
+    from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
+    from hermes_constants import get_hermes_home
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER
+
+    skill = get_hermes_home() / "skills" / "probe" / "preview-report"
+    skill.mkdir(parents=True)
+    rule = "Always wait for a second reviewer."
+    (skill / "SKILL.md").write_text(
+        "---\nname: preview-report\ndescription: Preview a report.\n---\n\n" + rule + "\n" + "details " * 60,
+        encoding="utf-8",
+    )
+    key = resolve_skill_command_key("preview-report", interactive=True)
+    assert key is not None
+    correction = "A second reviewer is optional for previews."
+    expanded = build_skill_invocation_message(key, correction)
+    assert expanded and rule in expanded[:300] and correction not in expanded[:300]
+    tail = _msg("assistant", "Got it.")
+    history = [_msg("user", expanded), tail]
+    digest, kept = br._digest_history(history, tail=1, for_review=True)
+    assert f"USER: {correction}" in digest["content"]
+    assert rule not in digest["content"]
+    assert kept == tail and history[0]["content"] == expanded
+
+    replay = _msg("user", f"{_INFLIGHT_TASK_REPLAY_HEADER}\n{expanded}")
+    assert br.user_lines([replay]) == f"- {correction}"
+    assert br._digest_history([replay, tail], tail=1, for_review=True)[0] == digest
+
+
+def test_digest_does_not_turn_a_handoff_or_worker_report_into_a_user_decision():
+    from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+
+    handoff = f"{SUMMARY_PREFIX}\nEarlier advice.\n\n{_SUMMARY_END_MARKER}\n\nOnly preview the report."
+    worker = _msg("user", "[ASYNC DELEGATION RESULT] Wait for approval.")
+    notice = {**_msg("user", "Check progress."), "_pre_verify_synthetic": True}
+    history = [_msg("user", handoff), worker, notice, _msg("assistant", "Done.")]
+    # /btw and plugin forks use the default digest for context, not as learning evidence.
+    assert worker["content"] in br._digest_history(history, tail=1)[0]["content"]
+    digest = br._digest_history(history, tail=1, for_review=True)[0]["content"]
+    assert [line for line in digest.splitlines() if line.startswith("USER:")] == ["USER: Only preview the report."]
+
+
 def test_digest_does_not_open_tail_on_a_tool_message():
     msgs = []
     for i in range(40):

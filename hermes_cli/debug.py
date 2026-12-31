@@ -13,7 +13,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
+from typing import Callable, Optional
 
 from hermes_constants import get_hermes_home
 from hermes_cli.debug_redaction import redact_debug_support_text
@@ -770,6 +770,8 @@ Options (verbose):
 
 VERBOSE_SECTIONS = {"config", "providers", "tools", "memory", "session"}
 
+_MISSING = object()
+
 
 def run_debug_verbose(args):
     """Print verbose diagnostic report to stdout."""
@@ -779,37 +781,30 @@ def run_debug_verbose(args):
         invalid = [s for s in sections if s not in VERBOSE_SECTIONS]
         if invalid:
             print(f"Unknown sections: {', '.join(invalid)}")
-            print(f"Valid sections: {', '.join(sorted(VERBOSE_SECTIONS))}")
+            print(f"Valid sections: {', '.join(_VERBOSE_SECTION_RENDERERS)}")
             return
     else:
         sections = None
     print(format_verbose(sections=sections))
 
 
-def format_verbose(sections: list[str] = None) -> str:
+def format_verbose(sections: Optional[list[str]] = None) -> str:
     """Generate structured verbose output for specified sections.
 
     Args:
-        sections: List of sections to include (default: all).
+        sections: List of sections to include (default: all, in renderer order).
                   Options: config, providers, tools, memory, session.
 
     Returns:
         Formatted verbose report string.
     """
     if sections is None:
-        sections = list(VERBOSE_SECTIONS)
+        sections = list(_VERBOSE_SECTION_RENDERERS)
     lines = ["=" * 60, "HERMES AGENT VERBOSE REPORT", "=" * 60, ""]
     for section in sections:
-        if section == "config":
-            lines.extend(_verbose_config())
-        elif section == "providers":
-            lines.extend(_verbose_providers())
-        elif section == "tools":
-            lines.extend(_verbose_tools())
-        elif section == "memory":
-            lines.extend(_verbose_memory())
-        elif section == "session":
-            lines.extend(_verbose_session())
+        renderer = _VERBOSE_SECTION_RENDERERS.get(section)
+        if renderer is not None:
+            lines.extend(renderer())
     return "\n".join(lines)
 
 
@@ -823,8 +818,17 @@ def _verbose_config() -> list[str]:
             parts = k.split(".")
             val = cfg
             for p in parts:
-                val = val.get(p, {}) if isinstance(val, dict) else "N/A"
-            lines.append(f"  {k}: {val}" if not isinstance(val, dict) else f"  {k}: (set)")
+                if isinstance(val, dict) and p in val:
+                    val = val[p]
+                else:
+                    val = _MISSING
+                    break
+            if val is _MISSING:
+                lines.append(f"  {k}: (not set)")
+            elif isinstance(val, dict):
+                lines.append(f"  {k}: (mapping)")
+            else:
+                lines.append(f"  {k}: {val}")
     except Exception as e:
         lines.append(f"  (error reading config: {e})")
     lines.append("")
@@ -851,8 +855,8 @@ def _verbose_providers() -> list[str]:
 def _verbose_tools() -> list[str]:
     lines = ["── Tools ──"]
     try:
-        from tools.registry import registry
-        tools = registry.get_all_tool_names() if hasattr(registry, "get_all_tool_names") else []
+        from tools.schemas import get_all_tool_names
+        tools = get_all_tool_names()
         lines.append(f"  Total registered: {len(tools)}")
         if tools:
             names = ', '.join(sorted(tools)[:20])
@@ -868,11 +872,16 @@ def _verbose_tools() -> list[str]:
 def _verbose_memory() -> list[str]:
     lines = ["── Memory ──"]
     try:
-        from hermes_constants import get_hermes_home
-        mem_dir = get_hermes_home() / "memory"
+        from tools.memory_tool import get_memory_dir
+        mem_dir = get_memory_dir()
         if mem_dir.exists():
-            files = list(mem_dir.iterdir())
-            lines.append(f"  Memory files: {len(files)}")
+            docs = sorted(
+                p.name for p in mem_dir.iterdir()
+                if p.is_file() and p.name.lower().endswith(".md")
+            )
+            lines.append(f"  Memory files: {len(docs)}")
+            if docs:
+                lines.append(f"  Documents: {', '.join(docs)}")
         else:
             lines.append("  No memory store found")
     except Exception as e:
@@ -884,11 +893,26 @@ def _verbose_memory() -> list[str]:
 def _verbose_session() -> list[str]:
     lines = ["── Session ──"]
     try:
-        from hermes_state import SessionDB
-        db = SessionDB()
-        total = db.session_count()
-        lines.append(f"  Total sessions: {total}")
+        from hermes_constants import get_hermes_home
+        from persistence_assembly import open_persistence_reader
+        home = get_hermes_home()
+        if not (home / "state.db").exists():
+            lines.append("  Total sessions: 0 (no session store)")
+        else:
+            with open_persistence_reader(home) as store:
+                total = store.sessions.count_sessions()
+            lines.append(f"  Total sessions: {total}")
     except Exception as e:
-        lines.append(f"  (error: {e})")
+        lines.append(f"  (error reading sessions: {e})")
     lines.append("")
     return lines
+
+
+# Ordered renderer mapping: default output and --sections validation follow this order.
+_VERBOSE_SECTION_RENDERERS: dict[str, Callable[[], list[str]]] = {
+    "config": _verbose_config,
+    "providers": _verbose_providers,
+    "tools": _verbose_tools,
+    "memory": _verbose_memory,
+    "session": _verbose_session,
+}

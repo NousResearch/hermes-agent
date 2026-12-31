@@ -53,23 +53,6 @@ class TestFormatVerbose:
         assert "Total sessions:" in joined
 
 
-class TestVerboseSessionIntegration:
-    def test_session_count_returns_int(self, tmp_path):
-        """Seed a temp SessionDB and verify session_count() returns an int."""
-        import os
-        from hermes_constants import get_hermes_home
-
-        # Patch HERMES_HOME so SessionDB uses our temp directory
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        with patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}):
-            from hermes_state import SessionDB
-            db = SessionDB()
-            count = db.session_count()
-            assert isinstance(count, int)
-            assert count >= 0
-
-
 class TestDebugVerboseSubcommand:
     def test_run_debug_verbose_prints_output(self, capsys):
         from hermes_cli.debug import run_debug_verbose

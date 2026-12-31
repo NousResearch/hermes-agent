@@ -150,8 +150,8 @@ def _ranked_slugs(entries: object) -> list[str]:
     return _dedupe(slug for _, slug in sortable)
 
 
-def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) -> list[str]:
-    """Fetch available models from the Codex API. Returns visible models sorted by priority.
+def _fetch_catalog_entries(access_token: str, base_url: Optional[str], *, timeout: float) -> list[object]:
+    """Fetch the raw account catalog before synthesizing picker options.
 
     ``base_url`` is the host the credential is routed to (resolved together with it); the
     catalog is fetched there, never from a host the credential does not belong to (#121486).
@@ -169,12 +169,30 @@ def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) ->
         headers = {"Authorization": f"Bearer {access_token}", **codex_account_headers(access_token)}
         from agent.model_metadata import fetch_codex_catalog_entries
         entries, _status = fetch_codex_catalog_entries(
-            lambda url: httpx.get(url, headers=headers, timeout=10), base_url=catalog_base)
-    except Exception as exc:
-        logger.debug("Failed to fetch Codex models from API: %s", exc)
+            lambda url: httpx.get(url, headers=headers, timeout=timeout), base_url=catalog_base)
+    except Exception:
+        logger.debug("Failed to fetch Codex models from API", exc_info=True)
         return []
 
+    return entries
+
+
+def _fetch_models_from_api(access_token: str, base_url: Optional[str] = None) -> list[str]:
+    entries = _fetch_catalog_entries(access_token, base_url, timeout=10)
     return _finalize_codex_models(_ranked_slugs(entries), _catalog_windows(entries))
+
+
+def codex_login_default(access_token: str) -> str:
+    """Only pin a model the new account lists, never a synthetic picker option."""
+    from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL
+    from hermes_cli.models import pick_silent_default_model
+
+    entries = _fetch_catalog_entries(access_token, DEFAULT_CODEX_BASE_URL, timeout=2)
+    try:
+        return pick_silent_default_model(_ranked_slugs(entries), provider="openai-codex")
+    except (ValueError, OverflowError):
+        # A malformed priority must not prevent saving the new credentials.
+        return ""
 
 
 def _read_default_model(codex_home: Path) -> Optional[str]:

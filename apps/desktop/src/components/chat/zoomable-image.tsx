@@ -20,8 +20,10 @@ import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
 import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from '@/lib/icons'
 import {
+  LIGHTBOX_FILE_ATTR,
   LIGHTBOX_OWNER_ATTR,
   LIGHTBOX_SRC_ATTR,
+  lightboxGallery,
   lightboxNeighbors,
   type LightboxNeighbors,
   lightboxOccurrence,
@@ -87,8 +89,8 @@ const LightboxHostContext = createContext<string | null>(null)
  * Shows the open image of the chat it wraps. A thumbnail in a tool drawer
  * unmounts when the agent moves to its next step, so a viewer mounted beside it
  * would close under the reader (#177595); mounted here it keeps its zoom and pan
- * until it is dismissed or the chat changes. Hosted images have no gallery:
- * those exist only outside chats (a plugin's screenshots).
+ * until it is dismissed or the chat changes. The chat is the gallery: ←/→ step
+ * through its images, including one that arrives while the viewer is open.
  */
 export function TranscriptLightboxHost({ children, sessionId }: { children: ReactNode; sessionId: string | null }) {
   const { t } = useI18n()
@@ -101,8 +103,44 @@ export function TranscriptLightboxHost({ children, sessionId }: { children: Reac
   const src = shownRef.current?.src ?? ''
   const image = shownRef.current?.hosted
   const { download, saving } = useImageDownload(src)
+  const chat = current?.hosted?.chat ?? null
+  const [neighbors, setNeighbors] = useState<LightboxNeighbors>(NO_LIGHTBOX_NEIGHBORS)
 
   useEffect(() => () => closeHostedLightbox(host), [host, sessionId])
+
+  useEffect(() => {
+    if (!chat) {
+      return
+    }
+
+    const read = () =>
+      setNeighbors(shown => {
+        const found = lightboxNeighbors(chat, src)
+
+        return found.next === shown.next && found.previous === shown.previous ? shown : found
+      })
+
+    read()
+    const observer = new MutationObserver(read)
+    observer.observe(chat, { childList: true, subtree: true })
+
+    return () => observer.disconnect()
+  }, [chat, src])
+
+  const onStep = (target: string) => {
+    const thumb = revealLightboxThumbnail(chat, target)
+    const owner = thumb?.getAttribute(LIGHTBOX_OWNER_ATTR)
+
+    if (thumb && owner) {
+      openTranscriptLightbox(target, owner, null, {
+        alt: thumb.querySelector('img')?.alt,
+        chat,
+        filePath: thumb.getAttribute(LIGHTBOX_FILE_ATTR) ?? undefined,
+        host,
+        opener: thumb.querySelector('button')
+      })
+    }
+  }
 
   return (
     <LightboxHostContext.Provider value={host}>
@@ -112,6 +150,7 @@ export function TranscriptLightboxHost({ children, sessionId }: { children: Reac
           alt={image?.alt}
           copy={t.desktop}
           filePath={image?.filePath}
+          gallery={{ ...neighbors, onStep }}
           onClick={download}
           onOpenChange={open => !open && closeHostedLightbox(host)}
           open={current !== null}
@@ -160,7 +199,7 @@ export function ZoomableImage({
   const thumbnailRef = useRef<HTMLButtonElement>(null)
   // Neighbours are read from the DOM when this image's lightbox opens: an
   // image inside a gallery container (a plugin's screenshots) steps through
-  // its siblings; any other image has none.
+  // its siblings; any other image drawn here has none.
   const [neighbors, setNeighbors] = useState<LightboxNeighbors>(NO_LIGHTBOX_NEIGHBORS)
 
   // A remounted copy inherits the open viewer from its occurrence; one whose
@@ -174,12 +213,12 @@ export function ZoomableImage({
   }, [fullSrc, owner])
 
   useEffect(() => {
-    setNeighbors(lightboxOpen ? lightboxNeighbors(anchorRef.current, fullSrc) : NO_LIGHTBOX_NEIGHBORS)
+    setNeighbors(lightboxOpen ? lightboxNeighbors(lightboxGallery(anchorRef.current), fullSrc) : NO_LIGHTBOX_NEIGHBORS)
   }, [lightboxOpen, fullSrc])
 
   const gallery: LightboxGallery = {
     ...neighbors,
-    onStep: target => openThumbnail(target, revealLightboxThumbnail(anchorRef.current, target))
+    onStep: target => openThumbnail(target, revealLightboxThumbnail(lightboxGallery(anchorRef.current), target))
   }
 
   const openImage = () => {
@@ -199,7 +238,7 @@ export function ZoomableImage({
         className={cn('group/image relative inline-block max-w-full align-top', containerClassName)}
         data-slot={slot ?? 'aui_zoomable-image'}
         ref={anchorRef}
-        {...(src ? { [LIGHTBOX_OWNER_ATTR]: owner, [LIGHTBOX_SRC_ATTR]: fullSrc } : {})}
+        {...(src ? { [LIGHTBOX_FILE_ATTR]: filePath, [LIGHTBOX_OWNER_ATTR]: owner, [LIGHTBOX_SRC_ATTR]: fullSrc } : {})}
       >
         <button
           aria-label={canOpen ? copy.openImage : undefined}
@@ -287,12 +326,12 @@ export function ImageLightbox({
     onSwipe: direction => step(direction > 0 ? gallery?.next : gallery?.previous)
   })
 
-  // Reset zoom whenever the lightbox opens.
+  // Reset zoom whenever the lightbox opens or steps to another image.
   useEffect(() => {
     if (open) {
       reset()
     }
-  }, [open, reset])
+  }, [open, reset, src])
 
   // A clean click anywhere on the stage closes: on the image, or on the empty
   // part of its box a zoomed-out image no longer covers.

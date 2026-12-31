@@ -1,6 +1,8 @@
 /** Every `ZoomableImage` stamps the source it opens and the instance that owns it. */
 export const LIGHTBOX_SRC_ATTR = 'data-lightbox-src'
 export const LIGHTBOX_OWNER_ATTR = 'data-lightbox-owner'
+/** The image's file as the transcript names it, for "Show in Explorer" in a viewer the thumbnail does not draw. */
+export const LIGHTBOX_FILE_ATTR = 'data-lightbox-file'
 
 /** Marks a container whose images form one lightbox gallery (a plugin's screenshots). */
 export const LIGHTBOX_GALLERY_ATTR = 'data-lightbox-gallery'
@@ -52,21 +54,23 @@ export function lightboxOccurrence(anchor: HTMLElement, src: string): string | n
   return position < 0 ? null : JSON.stringify([surface, messageId, position])
 }
 
-function galleryThumbnails(anchor: Element | null): HTMLElement[] {
-  const scope = anchor?.closest(`[${LIGHTBOX_GALLERY_ATTR}]`)
+/** The gallery container `anchor` (an image's thumbnail) sits in; a chat is its own gallery. */
+export const lightboxGallery = (anchor: Element | null): Element | null =>
+  anchor?.closest(`[${LIGHTBOX_GALLERY_ATTR}]`) ?? null
 
-  return scope ? [...scope.querySelectorAll<HTMLElement>(`[${LIGHTBOX_SRC_ATTR}]`)] : []
+function galleryThumbnails(gallery: Element | null): HTMLElement[] {
+  return [...(gallery?.querySelectorAll<HTMLElement>(`[${LIGHTBOX_SRC_ATTR}]`) ?? [])]
 }
 
 /**
- * The lightbox sources before and after `currentSrc` among the images in the
- * same gallery container as `anchor` (the open image's thumbnail), in reading
- * order. The DOM is the list, so there is no second copy to keep in sync. An
- * image outside any gallery has no neighbours; a source shown twice counts
- * once, so stepping never bounces between two copies of one image.
+ * The lightbox sources before and after `currentSrc` among the images in
+ * `gallery`, in reading order. The DOM is the list, so there is no second copy
+ * to keep in sync. An image outside any gallery has no neighbours; a source
+ * shown twice counts once, so stepping never bounces between two copies of one
+ * image.
  */
-export function lightboxNeighbors(anchor: Element | null, currentSrc: string): LightboxNeighbors {
-  const sources = [...new Set(galleryThumbnails(anchor).map(el => el.getAttribute(LIGHTBOX_SRC_ATTR) ?? ''))].filter(
+export function lightboxNeighbors(gallery: Element | null, currentSrc: string): LightboxNeighbors {
+  const sources = [...new Set(galleryThumbnails(gallery).map(el => el.getAttribute(LIGHTBOX_SRC_ATTR) ?? ''))].filter(
     Boolean
   )
 
@@ -81,14 +85,12 @@ export function lightboxNeighbors(anchor: Element | null, currentSrc: string): L
 
 /** The button of the thumbnail showing `src` inside `scope`, if one is mounted. */
 export function lightboxThumbnailButton(scope: Element | null, src: string): HTMLElement | null {
-  const thumbs = [...(scope?.querySelectorAll<HTMLElement>(`[${LIGHTBOX_SRC_ATTR}]`) ?? [])]
-
-  return thumbs.find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)?.querySelector('button') ?? null
+  return galleryThumbnails(scope).find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)?.querySelector('button') ?? null
 }
 
 /** Scroll the thumbnail for `src` into view, so closing the lightbox lands where the user stepped to. */
-export function revealLightboxThumbnail(anchor: Element | null, src: string): HTMLElement | undefined {
-  const thumb = galleryThumbnails(anchor).find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)
+export function revealLightboxThumbnail(gallery: Element | null, src: string): HTMLElement | undefined {
+  const thumb = galleryThumbnails(gallery).find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)
 
   if (typeof thumb?.scrollIntoView === 'function') {
     thumb.scrollIntoView({ block: 'nearest', inline: 'nearest' })

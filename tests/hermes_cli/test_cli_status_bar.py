@@ -336,6 +336,22 @@ class TestStatusBarWidthSource:
                 f"({total_text!r})"
             )
 
+    def test_long_title_preserves_model_and_context_in_both_renderers(self):
+        cli_obj = self._make_wide_cli()
+        cli_obj._pending_title = "会話" * 50
+        model = cli_obj._get_status_bar_snapshot()["model_short"]
+
+        for width in (40, 52, 76):
+            with patch.object(cli_obj, "_get_tui_terminal_width", return_value=width):
+                fragments = cli_obj._get_status_bar_fragments()
+            for text in (cli_obj._build_status_bar_text(width), "".join(value for _, value in fragments)):
+                assert model in text
+                if width >= 52:
+                    assert "50%" in text
+                if width == 52:
+                    assert "会" in text and text.endswith("... ")
+                assert cli_obj._status_bar_display_width(text) <= width
+
     def test_fragments_put_session_title_at_far_right(self):
         cli_obj = self._make_wide_cli()
         cli_obj._pending_title = "weekly-digest"

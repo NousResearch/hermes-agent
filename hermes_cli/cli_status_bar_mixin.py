@@ -516,55 +516,41 @@ class CLIStatusBarMixin:
         return "".join(out).rstrip() + "..."
 
     @classmethod
-    def _status_title_badge(cls, title: str, width: int) -> tuple[str, int] | None:
-        """(badge, left_width) for the far-right session-title badge, or None when it
-        doesn't fit (no title / bar narrower than 24 cells)."""
+    def _status_title_badge(cls, title: str, width: int, used: int) -> tuple[str, int] | None:
+        """Fit the badge and its left padding in the cells left by the status fields."""
         title = str(title or "").strip()
         if not title or width < 24:
             return None
-        title_width = max(6, min(30, width // 3))
+        cw = cls._status_bar_display_width
+        available = width - used - cw(" ─")
+        title_width = min(30, width // 3, available)
+        # Allow a short title to fit in full, but don't show just an ellipsis.
+        if title_width < 2 + min(cw(title), cw(title[0] + "...")):
+            return None
         badge = f" {cls._trim_status_bar_text(title, title_width - 2)} "
-        suffix_width = cls._status_bar_display_width(" ─") + cls._status_bar_display_width(badge)
-        return badge, max(0, width - suffix_width)
+        return badge, available - cw(badge)
 
     @classmethod
     def _right_align_status_title(cls, text: str, title: str, width: int) -> str:
         """Pin a bounded session-title badge to the far-right status-bar edge."""
-        placed = cls._status_title_badge(title, width)
+        left = text.rstrip()
+        placed = cls._status_title_badge(title, width, cls._status_bar_display_width(left))
         if placed is None:
             return cls._trim_status_bar_text(text, width)
-        badge, left_width = placed
-        left = cls._trim_status_bar_text(text.rstrip(), left_width)
-        padding = " " * max(0, left_width - cls._status_bar_display_width(left))
-        return f"{left}{padding} ─{badge}"
+        badge, padding = placed
+        return f"{left}{' ' * padding} ─{badge}"
 
     @classmethod
     def _right_align_status_title_fragments(cls, frags, title: str, width: int):
         """Styled counterpart to :meth:`_right_align_status_title`."""
-        placed = cls._status_title_badge(title, width)
-        if placed is None:
+        if not title:
             return frags
-        badge, left_width = placed
-        trimmed = []
-        used = 0
-        for style, value in frags:
-            remaining = left_width - used
-            if remaining <= 0:
-                break
-            value_width = cls._status_bar_display_width(value)
-            if value_width <= remaining:
-                trimmed.append((style, value))
-                used += value_width
-                continue
-            clipped = cls._trim_status_bar_text(value, remaining)
-            if clipped:
-                trimmed.append((style, clipped))
-                used += cls._status_bar_display_width(clipped)
-            break
-        if used < left_width:
-            trimmed.append((_DIM, " " * (left_width - used)))
-        trimmed.extend([(_DIM, " ─"), ("class:status-bar-session-title", badge)])
-        return trimmed
+        used = sum(cls._status_bar_display_width(value) for _, value in frags)
+        placed = cls._status_title_badge(title, width, used)
+        if placed is not None:
+            badge, padding = placed
+            frags.extend([(_DIM, " " * padding + " ─"), ("class:status-bar-session-title", badge)])
+        return frags
 
     @staticmethod
     def _get_tui_terminal_width(default: tuple[int, int] = (80, 24)) -> int:

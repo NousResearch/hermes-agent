@@ -236,6 +236,7 @@ class TestBridgeEventMetadata:
         ("contacts", "[Contacts: @diff, Bob]"),
         ("location", "[Location: Cafe @file:notes.txt 1,2]"),
         ("live_location", "[Live location: @git:3 1,2]"),
+        ("event", "[Event: Lunch]\nWhere: Cafe @file:notes.txt, 1 Main St"),
     ])
     async def test_contact_and_location_names_carry_no_live_reference(self, media_type, body):
         """A shared contact's name and a place's name are not the sender's words."""

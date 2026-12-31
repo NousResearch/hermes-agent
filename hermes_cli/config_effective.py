@@ -21,6 +21,7 @@ managed service), live there only, and a named profile's copy may be stale or an
 from __future__ import annotations
 
 import copy
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -104,11 +105,30 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
     return copy.deepcopy(effective) if want_deepcopy else effective
 
 
-def _effective(raw: dict[str, Any]) -> dict[str, Any]:
+def load_plugin_notice_config(home: Path) -> dict[str, Any]:
+    """Read both layers once for a decision that cannot use recovery or cached defaults."""
+    from hermes_cli.config_backend import get_config_backend, read_policy_layer
+    from hermes_cli.config_store import _bind_scope_if_available
+    from hermes_constants import hermes_home_key
+
+    scope = nullcontext() if hermes_home_key(home) == hermes_home_key() else _bind_scope_if_available(home)
+    with scope:
+        raw = read_policy_layer(get_config_backend(), home)
+        managed = managed_scope.load_managed_config(strict=True, fresh=True)
+        # A blank managed setting must not replace a profile's explicit opt-out.
+        pins = managed.get("plugins")
+        if isinstance(pins, dict) and pins.get("auto_update_notifications") is None:
+            pins.pop("auto_update_notifications", None)
+        return _effective(raw, managed=managed)
+
+
+def _effective(raw: dict[str, Any], *, managed: Optional[dict] = None) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
     expanded = expand_config_refs(raw)
-    merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
+    user = expanded if isinstance(expanded, dict) else {}
+    merged = (managed_scope.apply_managed_overlay(user) if managed is None
+              else managed_scope.merge_managed_config(user, managed))
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
 
 

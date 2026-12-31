@@ -64,24 +64,34 @@ def _queue_notice(home: Path, message: str) -> bool:
 
 
 def _claim_notices(home: Path) -> list[str]:
-    """Take every notice kept for *home*, exactly once across processes: read and removed under the notice
-    lock, so of several agents starting at once only one gets (and delivers) them. A crash before the
-    removal leaves them for the next claimant rather than losing them."""
+    """Claim eligible notices once across processes. A stricter mode can hide already queued
+    plugin updates. Retain those under the same lock for a later eligible turn."""
     import json
-    if not _notice_file(home).exists():  # the common case: no lock taken
+    from hermes_cli.plugins_cadence import auto_update_notifications, withhold_auto_update_notice
+    from utils import atomic_write_text
+
+    if not _notice_file(home).exists():
         return []
+    messages, retained = [], []
     try:
         with _notices_locked(home) as path:
+            mode = auto_update_notifications(home)
             lines = path.read_text(encoding="utf-8-sig").splitlines()
-            path.unlink()
-    except OSError:  # another claimant took them first, or the lock timed out (they stay kept)
+            for line in dict.fromkeys(lines):
+                try:
+                    message = str(json.loads(line))
+                except ValueError:  # a line from outside Hermes: skip it only
+                    continue
+                if withhold_auto_update_notice(message, mode):
+                    retained.append(line)
+                else:
+                    messages.append(message)
+            if not retained:
+                path.unlink()
+            elif messages:
+                atomic_write_text(path, "\n".join(retained) + "\n", preserve_mode=True)
+    except OSError:  # claim failed: nothing delivered, retry on the next turn
         return []
-    messages = []
-    for line in dict.fromkeys(lines):
-        try:
-            messages.append(str(json.loads(line)))
-        except ValueError:  # a line from outside Hermes: skip it only
-            continue
     return messages
 
 

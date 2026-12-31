@@ -1624,9 +1624,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below).
         # auto_apply applies what it finds; `hermes plugins update <name>` applies one now (same scan gate).
         "auto_update_check_hours": 24,
-        # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
-        # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
+        # Skips updates needing consent. Disable via `hermes plugins auto-update off` or Desktop's Plugins tab.
         "auto_apply": True,
+        "auto_update_notifications": "all",  # actionable skips successes, "off" hides all notices
         # Characters all plugin system-prompt sections share. 0 = what a file such as AGENTS.md gets.
         "system_prompt_sections_max_chars": 0,
         # Where third-party Python plugins run. in_process: imported into Hermes (default).

@@ -18,22 +18,28 @@ const RECONCILE_SCRIPT = `(async () => {
     await chrome.declarativeNetRequest.updateEnabledRulesets({ enableRulesetIds: missing })
   }
   const after = await chrome.declarativeNetRequest.getEnabledRulesets()
-  return staticIds.every(id => after.includes(id))
+  return staticIds.every(id => after.includes(id)) ? after : null
 })()`
 
-/** False when the extension does not come up in the window's session. */
+export const PREVIEW_UBLOCK_ENABLED_RULESETS_SCRIPT = 'chrome.declarativeNetRequest.getEnabledRulesets()'
+
+export function parsePreviewUblockRulesetIds(value: unknown): null | string[] {
+  return Array.isArray(value) && value.every(id => typeof id === 'string') ? value : null
+}
+
+/** The enabled ruleset ids, or null when the extension does not come up in the window's session. */
 export async function reconcilePreviewUblockRulesets(
   createWindow: () => PreviewUblockBootstrapWindow,
   extensionUrl: string
-): Promise<boolean> {
+): Promise<null | string[]> {
   const window = createWindow()
 
   try {
     await window.loadURL(`${extensionUrl}/dashboard.html`)
 
-    return (await window.executeJavaScript(RECONCILE_SCRIPT)) === true
+    return parsePreviewUblockRulesetIds(await window.executeJavaScript(RECONCILE_SCRIPT))
   } catch {
-    return false
+    return null
   } finally {
     window.destroy()
   }

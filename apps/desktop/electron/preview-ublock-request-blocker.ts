@@ -48,7 +48,7 @@ interface PreviewUblockRuleIndex {
 
 interface ExtensionManifest {
   declarative_net_request?: {
-    rule_resources?: Array<{ enabled?: boolean; path?: string }>
+    rule_resources?: Array<{ enabled?: boolean; id?: string; path?: string }>
   }
 }
 
@@ -324,14 +324,31 @@ function safeRuleResourcePath(extensionPath: string, resourcePath: string): stri
   return candidate.startsWith(`${root}${path.sep}`) ? candidate : null
 }
 
-export function loadPreviewUblockStaticRules(extensionPath: string): PreviewUblockRuleIndex | null {
+// Every Preview session needs the same index and compiling it is slow. A release directory never
+// changes, so the path and the selection identify the result.
+const compiledIndexes = new Map<string, PreviewUblockRuleIndex>()
+
+/** `selected` are the ruleset ids that are on; without it, the manifest's defaults. */
+export function loadPreviewUblockStaticRules(
+  extensionPath: string,
+  selected?: null | readonly string[]
+): PreviewUblockRuleIndex | null {
+  const cacheKey = JSON.stringify([extensionPath, selected ? [...selected].sort() : null])
+  const cached = compiledIndexes.get(cacheKey)
+
+  if (cached) {
+    return cached
+  }
+
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(extensionPath, 'manifest.json'), 'utf8')) as ExtensionManifest
     const resources = manifest.declarative_net_request?.rule_resources ?? []
     const rules: DnrRule[] = []
 
     for (const resource of resources) {
-      if (resource.enabled !== true || typeof resource.path !== 'string') {
+      const on = selected ? selected.includes(resource.id ?? '') : resource.enabled === true
+
+      if (!on || typeof resource.path !== 'string') {
         continue
       }
 
@@ -350,7 +367,16 @@ export function loadPreviewUblockStaticRules(extensionPath: string): PreviewUblo
       rules.push(...(parsed as DnrRule[]))
     }
 
-    return indexPreviewUblockRules(compilePreviewUblockRules(rules))
+    const index = indexPreviewUblockRules(compilePreviewUblockRules(rules))
+
+    // Only the selections in use matter; drop the rest rather than let them pile up.
+    if (compiledIndexes.size >= 4) {
+      compiledIndexes.clear()
+    }
+
+    compiledIndexes.set(cacheKey, index)
+
+    return index
   } catch {
     return null
   }
@@ -360,19 +386,24 @@ export interface PreviewUblockRequestBlocker {
   dispose(): void
   getBlockedRequestCount(): number
   loadRules(extensionPath: string): boolean
+  /** Rebuild from the same extension after the selected rulesets changed. */
+  reloadRules(): void
   setActive(active: boolean): void
 }
 
 export function createPreviewUblockRequestBlocker({
   onBlocked,
+  selectedRulesets,
   session
 }: {
   onBlocked?: (details: Pick<PreviewUblockRequestDetails, 'id' | 'webContentsId'>) => void
+  selectedRulesets?: () => null | readonly string[]
   session: Session
 }): PreviewUblockRequestBlocker {
   let active = false
   let blockedRequestCount = 0
   let disposed = false
+  let loadedPath: null | string = null
   let rules: PreviewUblockRuleIndex | null = null
 
   // The policy sits on a preview-family session, so every webview request there is Preview's, its
@@ -391,6 +422,20 @@ export function createPreviewUblockRequestBlocker({
   // Off means no policy at all, so a disabled blocker leaves web traffic off the listener.
   const apply = (): void => setPreviewRequestBlockPolicy(session, active && rules ? policy : null)
 
+  const loadRules = (extensionPath: string): boolean => {
+    const nextRules = disposed ? null : loadPreviewUblockStaticRules(extensionPath, selectedRulesets?.())
+
+    if (!nextRules) {
+      return false
+    }
+
+    loadedPath = extensionPath
+    rules = nextRules
+    apply()
+
+    return true
+  }
+
   return {
     dispose() {
       if (disposed) {
@@ -406,17 +451,11 @@ export function createPreviewUblockRequestBlocker({
     getBlockedRequestCount() {
       return blockedRequestCount
     },
-    loadRules(extensionPath) {
-      const nextRules = disposed ? null : loadPreviewUblockStaticRules(extensionPath)
-
-      if (!nextRules) {
-        return false
+    loadRules,
+    reloadRules() {
+      if (loadedPath) {
+        loadRules(loadedPath)
       }
-
-      rules = nextRules
-      apply()
-
-      return true
     },
     setActive(nextActive) {
       if (disposed || active === nextActive) {

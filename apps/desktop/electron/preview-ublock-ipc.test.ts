@@ -19,6 +19,8 @@ function runtime(): PreviewUblockRuntime {
     initialize: vi.fn().mockResolvedValue({}),
     loadRules: vi.fn().mockReturnValue(true),
     openPopup: vi.fn().mockResolvedValue(undefined),
+    readRulesets: vi.fn().mockResolvedValue(undefined),
+    refreshRulesets: vi.fn().mockResolvedValue(undefined),
     recordBlockedRequest: vi.fn(),
     registerGuest: vi.fn().mockReturnValue(true),
     setEnabled: vi.fn().mockResolvedValue({}),

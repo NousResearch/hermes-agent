@@ -20,6 +20,30 @@ export interface PreviewUblockHost {
   start(): Promise<boolean>
 }
 
+// The lists are changed on the extension's own pages, which report nothing: read them while one
+// is up, and once more when it goes.
+function followRulesets(contents: WebContents, getRuntime: () => PreviewUblockRuntime | null): void {
+  const session = contents.session
+  let timer: NodeJS.Timeout | null = null
+
+  const stop = (): void => {
+    if (timer) {
+      clearInterval(timer)
+      timer = null
+      void getRuntime()?.refreshRulesets(session)
+    }
+  }
+
+  contents.on('did-navigate', (_event, url) => {
+    stop()
+
+    if (url.startsWith('chrome-extension://')) {
+      timer = setInterval(() => void getRuntime()?.readRulesets(contents), 500)
+    }
+  })
+  contents.once('destroyed', stop)
+}
+
 export function createPreviewUblockHost({
   log,
   openExternal
@@ -60,6 +84,7 @@ export function createPreviewUblockHost({
     attachGuest(guest, owner) {
       if (isPreviewGuestSession(guest.session)) {
         runtime?.registerGuest(guest.id, owner.id, guest)
+        followRulesets(guest, () => runtime)
       }
     },
     attachSession(previewSession) {
@@ -83,8 +108,8 @@ export function createPreviewUblockHost({
             loadURL: url => window.loadURL(url)
           }
         },
-        createPopupWindow: options =>
-          new BrowserWindow({
+        createPopupWindow: options => {
+          const popup = new BrowserWindow({
             backgroundColor: '#ffffff',
             height: options.height,
             parent: options.parent as unknown as BrowserWindow,
@@ -95,7 +120,12 @@ export function createPreviewUblockHost({
             width: options.width,
             x: options.x,
             y: options.y
-          }),
+          })
+
+          followRulesets(popup.webContents, () => runtime)
+
+          return popup
+        },
         getOwnerWebContents: ownerWebContentsId => electronWebContents.fromId(ownerWebContentsId) ?? null,
         getPopupWorkArea: bounds => screen.getDisplayNearestPoint({ x: bounds.x, y: bounds.y }).workArea,
         getStateWindows: () => BrowserWindow.getAllWindows(),

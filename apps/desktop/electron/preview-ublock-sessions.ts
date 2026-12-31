@@ -10,6 +10,7 @@ import type { PreviewUblockRequestBlocker } from './preview-ublock-request-block
 export interface PreviewUblockSessions {
   attach(session: Session): void
   dispose(): void
+  reloadRules(session: Session): void
   /** Resolves once the session's extension matches the last `sync`. */
   ready(session: Session): Promise<void>
   /** The extension directory to filter with, or null when content blocking is off. */
@@ -82,6 +83,9 @@ export function createPreviewUblockSessions({
       }
 
       mirrors.clear()
+    },
+    reloadRules(session) {
+      mirrors.get(session)?.blocker.reloadRules()
     },
     ready(session) {
       return mirrors.get(session)?.work ?? Promise.resolve()

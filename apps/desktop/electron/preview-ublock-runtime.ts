@@ -24,7 +24,12 @@ import {
   createPreviewUblockRequestBlocker,
   type PreviewUblockRequestBlocker,
 } from './preview-ublock-request-blocker'
-import { type PreviewUblockBootstrapWindow, reconcilePreviewUblockRulesets } from './preview-ublock-rulesets'
+import {
+  parsePreviewUblockRulesetIds,
+  PREVIEW_UBLOCK_ENABLED_RULESETS_SCRIPT,
+  type PreviewUblockBootstrapWindow,
+  reconcilePreviewUblockRulesets
+} from './preview-ublock-rulesets'
 import { createPreviewUblockSessions } from './preview-ublock-sessions'
 import { readPreviewUblockSettings, writePreviewUblockSettings } from './preview-ublock-settings'
 import {
@@ -41,6 +46,11 @@ export interface PreviewUblockRuntimeSession extends PreviewUblockSession {
   webRequest: unknown
 }
 
+export interface PreviewUblockExtensionPage {
+  executeJavaScript(code: string): Promise<unknown>
+  session: Session
+}
+
 export interface PreviewUblockRuntime {
   /** Filter another Preview-family session (a named profile's). Call before its first request. */
   attachSession(session: Session): void
@@ -52,6 +62,10 @@ export interface PreviewUblockRuntime {
   loadRules(extensionPath: string): boolean
   /** `session` is the tab's own; the default Preview session when omitted. */
   openPopup(parent: PreviewUblockPopupParent, session?: Session): Promise<void>
+  /** Re-read the lists from an open extension page, where the user may be changing them. */
+  readRulesets(page: PreviewUblockExtensionPage): Promise<void>
+  /** Re-read a session's lists after its extension page has gone. */
+  refreshRulesets(session: Session): Promise<void>
   registerGuest(webContentsId: number, ownerWebContentsId: number, guest: PreviewUblockGuest): boolean
   recordBlockedRequest(webContentsId: number, requestId?: number): void
   setEnabled(enabled: boolean): Promise<PreviewUblockState>
@@ -104,8 +118,41 @@ export function createPreviewUblockRuntime({
   let disposed = false
   const defaultSession = previewSession as unknown as Session
 
-  const reconcile = (session: Session, extension: PreviewUblockExtension): Promise<boolean> =>
-    reconcilePreviewUblockRulesets(() => createBootstrapWindow(session), extension.url)
+  // A session's partition directory names it across launches.
+  const sessionKey = (session: Session): string => session.storagePath ?? ''
+  const rulesets = new Map(Object.entries(readPreviewUblockSettings(settingsPath).rulesets ?? {}))
+
+  const noteRulesets = (session: Session, ids: string[]): void => {
+    const key = sessionKey(session)
+
+    if (JSON.stringify(rulesets.get(key)) === JSON.stringify(ids)) {
+      return
+    }
+
+    rulesets.set(key, ids)
+
+    if (session === defaultSession) {
+      requestBlocker?.reloadRules()
+    } else {
+      profileSessions.reloadRules(session)
+    }
+
+    try {
+      writePreviewUblockSettings(settingsPath, { rulesets: Object.fromEntries(rulesets) })
+    } catch (error) {
+      log(`[preview] uBlock filter list save failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const reconcile = async (session: Session, extension: PreviewUblockExtension): Promise<boolean> => {
+    const ids = await reconcilePreviewUblockRulesets(() => createBootstrapWindow(session), extension.url)
+
+    if (ids) {
+      noteRulesets(session, ids)
+    }
+
+    return ids !== null
+  }
 
   const createBlocker = (session: Session): PreviewUblockRequestBlocker =>
     createPreviewUblockRequestBlocker({
@@ -114,6 +161,7 @@ export function createPreviewUblockRuntime({
           blockCounter?.recordBlockedRequest(details.webContentsId, details.id)
         }
       },
+      selectedRulesets: () => rulesets.get(sessionKey(session)) ?? null,
       session
     })
 
@@ -255,6 +303,23 @@ export function createPreviewUblockRuntime({
     },
     loadRules(extensionPath) {
       return requestBlocker?.loadRules(extensionPath) ?? false
+    },
+    async readRulesets(page) {
+      const ids = parsePreviewUblockRulesetIds(
+        await page.executeJavaScript(PREVIEW_UBLOCK_ENABLED_RULESETS_SCRIPT).catch(() => null)
+      )
+
+      if (ids && !disposed) {
+        noteRulesets(page.session, ids)
+      }
+    },
+    async refreshRulesets(session) {
+      const extensionId = controller?.getState().extensionId
+      const extension = extensionId ? session.extensions.getExtension(extensionId) : null
+
+      if (extension && !disposed) {
+        await reconcile(session, extension as PreviewUblockExtension)
+      }
     },
     async openPopup(parent, session = defaultSession) {
       await profileSessions.ready(session)

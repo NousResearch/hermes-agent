@@ -783,6 +783,34 @@ package command. Restart Hermes after successful dependency preparation.
 
 ---
 
+### OpenLoft
+
+:::info[Plugin catalog]
+OpenLoft is a community plugin maintained by blok-hamster and installed from the [plugin catalog](./plugins.md) rather than bundled with Hermes. Source: [blok-hamster/hermes-plugin-openloft-memory](https://github.com/blok-hamster/hermes-plugin-openloft-memory).
+:::
+
+Long-term memory backed by the hosted OpenLoft service or a self-hosted backend. Relevant memory is injected before every turn and completed turns are ingested in the background; extraction runs server-side, and facts decay over time while consolidation folds duplicates.
+
+| | |
+|---|---|
+| **Best for** | Long-running agents that need current facts, with older ones invalidated rather than overwritten |
+| **Requires** | `hermes plugins install openloft-memory` + OpenLoft API key (`OPENLOFT_MEMORY_API_KEY`) |
+| **Data storage** | OpenLoft Cloud or self-hosted |
+| **Cost** | Free/Paid |
+
+**Data flow:** While OpenLoft is the active provider, each turn's user message, assistant reply and redacted transcript slice (including tool outputs) are sent to the configured backend for storage and fact extraction. Each user message is also sent as a recall query. By default the backend is the hosted OpenLoft service; set `base_url` to use your own.
+
+**Tools:** `loft_recall` (on-demand retrieval), `loft_remember` (store a fact explicitly), `loft_forget` (stop a fact being retrieved; not erasure), `loft_stats` (store counts), `loft_search` (scored vector search)
+
+**Setup:**
+
+```bash
+hermes plugins install openloft-memory
+hermes memory setup      # select "openloft-memory"
+```
+
+---
+
 ## Provider Comparison
 
 | Provider | Storage | Cost | Tools | Dependencies | Unique Feature |
@@ -796,6 +824,7 @@ package command. Restart Hermes after successful dependency preparation.
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
+| **OpenLoft** (plugin catalog) | Cloud/Self-hosted | Free/Paid | 5 | `hermes plugins install openloft-memory` | Decaying fact store + temporal invalidation |
 
 ## Agent Isolation [#profile-isolation]
 

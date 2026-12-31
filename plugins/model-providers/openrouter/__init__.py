@@ -82,7 +82,12 @@ class OpenRouterProfile(ProviderProfile):
             from hermes_cli.models import clamp_reasoning_effort_to_supported
             from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
 
-            caps = openrouter_model_reasoning_capabilities(model)
+            # The catalog publishes no ladder for some OpenAI models (openai/o3), and nothing at all until it is
+            # cached; upstream 400s on xhigh either way, so their live-verified OpenAI ladder fills both gaps.
+            narrow = openai_narrow_ladder(model) if (model or "").startswith("openai/") else None
+            caps: dict[str, Any] | None = openrouter_model_reasoning_capabilities(model)
+            if caps is None and narrow:
+                caps = {"supports_reasoning": True}
             if not caps or not caps.get("supports_reasoning"):
                 return cfg
             # A reasoning-mandatory route 400s on a disable ("Reasoning is
@@ -93,10 +98,7 @@ class OpenRouterProfile(ProviderProfile):
             if disabled:
                 no_disable = (model or "").startswith("openai/") and "none" not in codex_supported_efforts(model)
                 return None if caps.get("mandatory") or no_disable else cfg
-            # The catalog publishes no ladder for some OpenAI models (openai/o3), which then 400 upstream
-            # on xhigh; their live-verified OpenAI ladder fills the gap.
-            supported = caps.get("supported_efforts") or (
-                openai_narrow_ladder(model) if (model or "").startswith("openai/") else None)
+            supported = caps.get("supported_efforts") or (list(narrow) if narrow else None)
             clamped = clamp_reasoning_effort_to_supported(effort, supported)
         except Exception:
             return cfg

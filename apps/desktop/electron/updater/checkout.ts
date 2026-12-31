@@ -685,12 +685,10 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
     const activeWork = async () => (await deps.activeWork?.(deps.resolveUpdateRoot())) ?? []
 
-    const refusal = await runningWorkRefusal(
-      { mechanism, activeWork, canStopActiveWork: true },
-      opts?.confirmActiveWork === true
-    )
+    const confirmed: boolean = opts?.confirmActiveWork === true
+    const refusal = await runningWorkRefusal({ mechanism, activeWork, canStopActiveWork: true }, confirmed)
 
-    return refusal ?? install(opts?.stopActiveWork === true)
+    return refusal ?? install(confirmed && opts?.stopActiveWork === true)
   }
 
   async function applyPosixHandoff(

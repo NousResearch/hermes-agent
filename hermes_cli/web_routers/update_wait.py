@@ -320,10 +320,10 @@ def _enrich_unit(unit: dict[str, Any], root_home: Path) -> dict[str, Any]:
 
 
 def collect_update_active_work(
-    *, skip_gateway: Callable[[int], bool] = lambda _pid: False,
+    *, only_homes: Optional[set[Path]] = None, skip_gateway: Callable[[int], bool] = lambda _pid: False,
 ) -> list[dict[str, Any]]:
     """Enriched active work units across the served gateway(s) for pre-flight and drain views."""
-    homes = _candidate_gateway_homes()
+    homes = [home for home in _candidate_gateway_homes() if only_homes is None or home in only_homes]
     root_home = homes[0] if homes else get_default_hermes_root(home=get_hermes_home())
     return _enriched_units(_raw_active_work_units(homes, root_home, skip_gateway=skip_gateway), root_home)
 

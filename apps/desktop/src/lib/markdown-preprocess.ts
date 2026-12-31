@@ -107,9 +107,17 @@ const URL_ONLY_LINE_RE = /^\s*https?:\/\/\S+\s*$/i
 // Autolink-shaped spans (bare or angle-bracketed http(s) URLs) that must be
 // skipped by lone-tilde escaping: `~` is legal in URL paths and must survive.
 const URL_LIKE_SPLIT_RE = /(<https?:\/\/[^>\s]+>|https?:\/\/[^\s<>"'`*]+[^\s<>"'`*.,;:!?])/g
-// Link destinations and URLs own their `$`: a path segment like `?$filter=`
-// or `/repo/$dir/a.txt` is data this pass must never escape.
-const LINK_OR_URL_RE = new RegExp(`${MARKDOWN_LINK_SPLIT_RE.source}|${URL_LIKE_SPLIT_RE.source}`, 'gim')
+// URLs and link DESTINATIONS own their `$` — `?$filter=enabled`,
+// `/repo/$____/a.txt`. Link labels are prose and still escape, and an
+// unclosed `[draft: $HOME` owns nothing.
+const LINK_DESTINATION_RE = new RegExp(
+  [
+    URL_LIKE_SPLIT_RE.source,
+    String.raw`\]\((?:[^()\n]|\([^()\n]*\))*\)`,
+    String.raw`^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*\S+`
+  ].join('|'),
+  'gim'
+)
 // A `~` that is neither part of `~~~` fence, part of `~~` strikethrough, nor
 // an already-escaped `\~`. Escaping it with `\~` makes `marked` render a
 // literal tilde, so CJK ranges (`1~10`) and approximation prefixes (`~¥0.089`)
@@ -991,16 +999,14 @@ function insideInlineCode(text: string): (index: number) => boolean {
  * like `$ x^2 $` is untouched.
  *
  * A blank fill-in amount — `**Materials: $________**`, `|$________|` — is
- * currency too. Subscript math spells `$_a$` with a single underscore, so a
- * run of two or more immediately after `$` never opens a formula; unescaped,
- * two such blanks on one line pair and the prose between them renders as an
- * equation.
+ * currency too. A run of FOUR or more underscores after `$` never opens a
+ * formula; unescaped, two such blanks on one line pair and the prose between
+ * them renders as an equation. Two or three underscores are Markdown emphasis
+ * (`__bold__`, `___bold italic___`), never a blank.
  *
  * A blank amount's underscore run has to stand alone (`$________**`,
  * `$________.00`, `$________,`) and must not spell an identifier
- * (`$__interval`, `$__timeFilter`). The `__` that closes an underline-bold
- * formula — `__$|x|$__` — never reaches this test: the escape pass copies
- * balanced `$…$` spans verbatim and steps over their closer.
+ * (`$__interval`, `$__timeFilter`).
  */
 function isCurrencyOpenerAt(text: string, index: number): boolean {
   if (text[index] !== '$' || isEscapedAt(text, index) || text[index - 1] === '$' || text[index + 1] === '$') {
@@ -1015,15 +1021,16 @@ function isCurrencyOpenerAt(text: string, index: number): boolean {
 }
 
 /**
- * True when the `$` at `index` opens a blank fill-in amount: a run of two or
- * more underscores that is not the start of a Grafana-style identifier.
+ * True when the `$` at `index` opens a blank fill-in amount: a run of FOUR or
+ * more underscores (`$____`, `$________`) that is not the start of an
+ * identifier. Two or three underscores are Markdown emphasis, never a blank.
  */
 function isBlankAmountAt(text: string, index: number): boolean {
-  if (text[index + 1] !== '_' || text[index + 2] !== '_') {
+  if (text[index + 1] !== '_' || text[index + 2] !== '_' || text[index + 3] !== '_' || text[index + 4] !== '_') {
     return false
   }
 
-  let end = index + 3
+  let end = index + 5
 
   while (text[end] === '_') {
     end += 1
@@ -1089,92 +1096,8 @@ function opensCompleteInlineMath(text: string, openingIndex: number): boolean {
 
   const body = text.slice(openingIndex + 1, closingIndex)
 
-  return /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
-}
-
-const EMPHASIS_BOUNDARY_RE = /[\s\p{P}]/u
-
-/**
- * Direction of an `_` run between `start` and `end`: `-1` opens emphasis,
- * `1` closes it, `0` is neither (intraword or space-adjacent).
- */
-function emphasisRunRole(text: string, start: number, end: number): number {
-  const before = text[start - 1] || ''
-  const after = text[end] || ''
-  const opens =
-    after !== '' && !/\s/u.test(after) && (!/[\p{P}]/u.test(after) || before === '' || EMPHASIS_BOUNDARY_RE.test(before))
-  const closes =
-    before !== '' && !/\s/u.test(before) && (!/[\p{P}]/u.test(before) || after === '' || EMPHASIS_BOUNDARY_RE.test(after))
-
-  if (opens === closes) {
-    return 0
-  }
-
-  return opens ? -1 : 1
-}
-
-/**
- * True when an unmatched `_` emphasis run of at least `runLength` underscores
- * opens before `limit` on the same line.
- */
-function hasOpenEmphasisRun(text: string, limit: number, runLength: number): boolean {
-  const openers: number[] = []
-  let lineStart = limit
-
-  // Only the current line can open the emphasis span the closer belongs to.
-  while (lineStart > 0 && text[lineStart - 1] !== '\n') {
-    lineStart -= 1
-  }
-
-  for (let cursor = lineStart; cursor < limit; cursor += 1) {
-    if (text[cursor] !== '_' || isEscapedAt(text, cursor)) {
-      continue
-    }
-
-    const start = cursor
-
-    while (text[cursor] === '_') {
-      cursor += 1
-    }
-
-    const length = cursor - start
-
-    if (length <= 3) {
-      const role = emphasisRunRole(text, start, cursor)
-
-      if (role === -1) {
-        openers.push(length)
-      } else if (role === 1) {
-        openers.pop()
-      }
-    }
-
-    cursor -= 1
-  }
-
-  return openers.some(length => length >= runLength)
-}
-
-/**
- * True when `$…$` sits inside an underline emphasis span — `__Value is $x$__`,
- * `___$x$___` — so its closing `$` is that span's closer, not a blank amount.
- * A run of four or more underscores after the closer is always a fill-in
- * blank (`US$________`), never emphasis, so it never qualifies.
- */
-function isBoldFormulaClose(text: string, openingIndex: number, closingIndex: number): boolean {
-  let runEnd = closingIndex + 1
-
-  while (text[runEnd] === '_') {
-    runEnd += 1
-  }
-
-  const runLength = runEnd - closingIndex - 1
-
-  if (runLength < 2 || runLength > 3) {
-    return false
-  }
-
-  return hasOpenEmphasisRun(text, openingIndex, runLength)
+  // `__` starts a bold run, not a formula (`__$5$__ = __$7$__`).
+  return !body.startsWith('__') && /^[\p{L}\p{N}\\{([|+\-=_^]/u.test(body)
 }
 
 /**
@@ -1191,7 +1114,7 @@ function balancedInlineMathClose(text: string, openingIndex: number, closingInde
     /\s/u.test(innerStart) ||
     /\s/u.test(text[closingIndex - 1] || '') ||
     /\d/u.test(text[closingIndex + 1] || '') ||
-    (isCurrencyOpenerAt(text, closingIndex) && !isBoldFormulaClose(text, openingIndex, closingIndex))
+    isCurrencyOpenerAt(text, closingIndex)
   ) {
     return -1
   }
@@ -1205,35 +1128,32 @@ function balancedInlineMathClose(text: string, openingIndex: number, closingInde
  */
 function preservesNumericInlineMath(text: string, openingIndex: number, closingIndex: number): boolean {
   const body = text.slice(openingIndex + 1, closingIndex)
-  // `__$5$__`: a dollar inside an underline-bold span closes the formula,
-  // even when a later `$…$` formula would otherwise make this closer look
-  // like an opener of complete math.
-  const closesBoldFormula = isBoldFormulaClose(text, openingIndex, closingIndex)
 
   return (
     // A second amount on the same line is the NEXT opener, never this span's
     // closer: `R$ 12.345 … R$ 98.765` is two prices, not one equation
     // wrapping the prose between them.
-    (!isCurrencyOpenerAt(text, closingIndex) || closesBoldFormula) &&
-    (!opensCompleteInlineMath(text, closingIndex) || closesBoldFormula) &&
+    !isCurrencyOpenerAt(text, closingIndex) &&
+    !opensCompleteInlineMath(text, closingIndex) &&
     isLikelyNumericInlineMath(body, text[closingIndex + 1] || '')
   )
 }
 
-/** Four spaces or a tab start an indented code block. */
+/**
+ * Four spaces or a tab start an indented code block — unless the line is an
+ * indented list item (`    - $HOME`), which is prose.
+ */
 function isIndentedCodeLine(text: string, lineStart: number): boolean {
-  if (text[lineStart] === '\t') {
-    return true
-  }
+  const head = text.slice(lineStart, lineStart + 8)
 
-  return text[lineStart] === ' ' && text[lineStart + 1] === ' ' && text[lineStart + 2] === ' ' && text[lineStart + 3] === ' '
+  return /^(?: {4}|\t)/u.test(head) && !/^(?: {4}|\t)(?:[-*+]|\d+[.)])\s/u.test(head)
 }
 
-/** Predicate for indices inside a link destination or a URL. */
+/** Predicate for indices inside a URL or a link destination. */
 function linkAtCursor(text: string): (index: number) => boolean {
   const spans: Array<readonly [number, number]> = []
 
-  for (const match of text.matchAll(LINK_OR_URL_RE)) {
+  for (const match of text.matchAll(LINK_DESTINATION_RE)) {
     const start = match.index ?? 0
     spans.push([start, start + match[0].length])
   }
@@ -1263,6 +1183,7 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
   let pendingBareDollars: number[] = []
 
   const inCode = insideInlineCode(text)
+  let lineIsCode = isIndentedCodeLine(text, 0)
   let isInsideLink: ((index: number) => boolean) | null = null
 
   const escapeDollarAt = (index: number) => {
@@ -1270,16 +1191,18 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
     copiedFrom = index + 1
   }
 
-  // A bare `$` is only worth escaping when a currency dollar after it turns
-  // into a closer. Link targets, URLs and indented code own their dollars.
-  const flushPendingBareDollars = (lineIsCode: boolean) => {
-    if (!lineIsCode) {
-      isInsideLink ??= linkAtCursor(text)
+  const inDestination = (index: number) => {
+    isInsideLink ??= linkAtCursor(text)
 
-      for (const bare of pendingBareDollars) {
-        if (!isInsideLink(bare)) {
-          escapeDollarAt(bare)
-        }
+    return isInsideLink(index)
+  }
+
+  // A bare `$` is only worth escaping when a currency dollar after it turns
+  // into a closer. Link destinations and URLs own their dollars.
+  const flushPendingBareDollars = () => {
+    for (const bare of pendingBareDollars) {
+      if (!inDestination(bare)) {
+        escapeDollarAt(bare)
       }
     }
 
@@ -1291,6 +1214,7 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
       // Every cache here is per line: the scan stops at `\n`, a bare dollar
       // cannot pair across lines, and indentation restarts.
       lineStart = cursor + 1
+      lineIsCode = isIndentedCodeLine(text, lineStart)
       noClosingFrom = Number.POSITIVE_INFINITY
       pendingBareDollars = []
 
@@ -1335,10 +1259,22 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
       continue
     }
 
+    // Indented code is copied verbatim; nothing inside it is prose.
+    if (lineIsCode) {
+      pendingBareDollars = []
+
+      continue
+    }
+
+    // A dollar inside a URL or a link destination is data, not prose.
+    if (inDestination(cursor)) {
+      continue
+    }
+
     // A closer-less `$5` cannot close math (a digit follows), so it must not
     // drag an earlier `$env:` into an escape.
     if (closingIndex !== -1 || !/\d/u.test(text[cursor + 1] || '')) {
-      flushPendingBareDollars(isIndentedCodeLine(text, lineStart))
+      flushPendingBareDollars()
     }
 
     escapeDollarAt(cursor)

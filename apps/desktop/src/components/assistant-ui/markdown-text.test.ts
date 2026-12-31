@@ -559,9 +559,8 @@ describe('preprocessMarkdown', () => {
   })
 
   it('keeps formulas inside underline-bold, whatever their last character', () => {
-    // The `__` after a closing `$` ends the bold span, so the whole formula is
-    // copied verbatim — a symbol before the closer cannot turn it into a
-    // blank amount.
+    // Two or three underscores are emphasis, never a blank amount, so every
+    // `$…$` inside `__…__` / `___…___` stays a formula.
     expect(preprocessMarkdown('__$x$__')).toBe('__$x$__')
     expect(preprocessMarkdown('__$5$__')).toBe('__$5$__')
     expect(preprocessMarkdown('__$|x|$__')).toBe('__$|x|$__')
@@ -575,6 +574,8 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('__Value is $x$__')).toBe('__Value is $x$__')
     expect(preprocessMarkdown('__Answer: $5$__')).toBe('__Answer: $5$__')
     expect(preprocessMarkdown('__$a$ and $b$__')).toBe('__$a$ and $b$__')
+    expect(preprocessMarkdown('__$x_{1}$ and $y$__')).toBe('__$x_{1}$ and $y$__')
+    expect(preprocessMarkdown('__The value is\n$x$__')).toBe('__The value is\n$x$__')
     expect(preprocessMarkdown('___$x$___')).toBe('___$x$___')
   })
 
@@ -609,19 +610,26 @@ describe('preprocessMarkdown', () => {
     expect(preprocessMarkdown('See https://graph.example.com/v1.0/users?$filter=enabled (seat costs $5)')).toBe(
       'See <https://graph.example.com/v1.0/users?$filter=enabled> (seat costs \\$5)'
     )
+    expect(preprocessMarkdown('https://example.com/?q=$____&b=1')).toBe('<https://example.com/?q=$____&b=1>')
     expect(preprocessMarkdown('[a](/repo/$dir/a.txt) costs $5')).toBe(
       '[a](#preview/%2Frepo%2F%24dir%2Fa.txt) costs \\$5'
     )
+    expect(preprocessMarkdown('[a](/repo/$____/a.txt)')).toBe('[a](#preview/%2Frepo%2F%24____%2Fa.txt)')
+    expect(preprocessMarkdown('[See $HOME](https://example.com) and US$________')).toBe(
+      '[See \\$HOME](https://example.com) and US\\$________'
+    )
+    // An unclosed label is prose, not a destination.
+    expect(preprocessMarkdown('[draft: $HOME and US$________')).toBe('[draft: \\$HOME and US\\$________')
     expect(preprocessMarkdown('$env:LOCALAPPDATA\\.hermes costs $5')).toBe(
       '$env:LOCALAPPDATA\\\\.hermes costs \\$5'
     )
   })
 
-  it('keeps bare dollars out of indented code lines', () => {
-    const select = preprocessMarkdown('    SELECT $__interval, US$____')
-
-    expect(select).toContain('    SELECT $__interval,')
-    expect(select).not.toContain('\\$__interval')
+  it('copies indented code verbatim but still escapes nested list prose', () => {
+    expect(preprocessMarkdown('    SELECT $__interval, US$____')).toBe('    SELECT $__interval, US$____')
+    expect(preprocessMarkdown('- Outer\n    - $HOME and US$________')).toBe(
+      '- Outer\n    - \\$HOME and US\\$________'
+    )
   })
 
   it('renders a formula before a count as math, not a currency prefix', () => {
@@ -685,6 +693,13 @@ describe('preprocessMarkdown', () => {
     ['__Value is $x$__', ['x']],
     ['__Answer: $5$__', ['5']],
     ['__$a$ and $b$__', ['a', 'b']],
+    ['__$x_{1}$ and $y$__', ['x_{1}', 'y']],
+    ['__The value is\n$x$__', ['x']],
+    ['[See $HOME](https://example.com) and US$________', []],
+    ['[draft: $HOME and US$________', []],
+    ['- Outer\n    - $HOME and US$________', []],
+    ['https://example.com/?q=$____&b=1', []],
+    ['[a](/repo/$____/a.txt)', []],
     ['___$x$___', ['x']],
     ['$HOME and $PATH and R$ 1.000', []],
     ['$HOME and $PATH and US$________', []],

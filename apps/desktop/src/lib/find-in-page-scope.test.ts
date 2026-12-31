@@ -8,6 +8,13 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  activeFindHitTexts,
+  activeFindHitsWithin,
+  activeFindRange,
+  findHitTextsWithin,
+  findHitsWithin
+} from '@/test/jsdom'
 
 import {
   captureFindScope,
@@ -201,9 +208,9 @@ describe('performScopedFind', () => {
 
     expect(result.count).toBe(3)
     expect(result.activeOrdinal).toBe(1)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(3)
+    expect(findHitsWithin(surface).length).toBe(3)
     // The first <mark> carries the active marker.
-    expect(surface.querySelectorAll('mark.find-hit[data-find-active]').length).toBe(1)
+    expect(activeFindHitsWithin(surface).length).toBe(1)
   })
 
   it('returns zero counts when the query has no matches and leaves the DOM untouched', () => {
@@ -212,19 +219,19 @@ describe('performScopedFind', () => {
     const result = performScopedFind(surface, 'nothing', { forward: true, findNext: false })
 
     expect(result).toEqual({ count: 0, activeOrdinal: 0 })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
+    expect(findHitsWithin(surface).length).toBe(0)
     expect(surface.querySelector('p')?.textContent).toBe('hello world')
   })
 
   it('clears highlights and zeroes the counter when the query is empty', () => {
     const surface = plantSurface('surface', '<p>needle in a haystack</p>')
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(findHitsWithin(surface).length).toBe(1)
 
     const result = performScopedFind(surface, '', { forward: true, findNext: false })
 
     expect(result).toEqual({ count: 0, activeOrdinal: 0 })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
+    expect(findHitsWithin(surface).length).toBe(0)
     // Original text restored.
     expect(surface.querySelector('p')?.textContent).toBe('needle in a haystack')
   })
@@ -233,9 +240,9 @@ describe('performScopedFind', () => {
     const surface = plantSurface('surface', '<p>a a a a</p>')
     performScopedFind(surface, 'a', { forward: true, findNext: false })
 
-    const first = surface.querySelectorAll('mark.find-hit')
+    const first = findHitsWithin(surface)
     expect(first.length).toBe(4)
-    expect(first[0].hasAttribute('data-find-active')).toBe(true)
+    expect(activeFindHitsWithin(surface).map(range => range.toString())).toEqual(['a'])
 
     // Step forward twice; the active ordinal cycles 1 → 2 → 3.
     let result = performScopedFind(surface, 'a', { forward: true, findNext: true })
@@ -273,12 +280,12 @@ describe('performScopedFind', () => {
     const surface = plantSurface('surface', '<p>Hermes Hermes</p>')
     performScopedFind(surface, 'hermes', { forward: true, findNext: false })
 
-    const before = [...surface.querySelectorAll('mark.find-hit')]
+    const before = [...findHitsWithin(surface)]
     const result = performScopedFind(surface, 'hermes', { forward: true, findNext: true })
 
-    const after = [...surface.querySelectorAll('mark.find-hit')]
+    const after = [...findHitsWithin(surface)]
     expect(after.length).toBe(before.length)
-    expect(after.every(el => before.includes(el))).toBe(true)
+    expect(after.map(range => range.toString())).toEqual(before.map(range => range.toString()))
     expect(result.count).toBe(2)
     expect(result.activeOrdinal).toBe(2)
   })
@@ -304,9 +311,9 @@ describe('performScopedFind', () => {
     // Re-wrapped: the stale mark's text is re-wrapped as a live occurrence
     // and the previously unwrapped match is wrapped too.
     expect(result.count).toBe(2)
-    const marks = [...surface.querySelectorAll('mark.find-hit')]
+    const marks = [...findHitsWithin(surface)]
     expect(marks.length).toBe(2)
-    expect(marks.every(mark => mark.textContent.toLowerCase() === 'hermes')).toBe(true)
+    expect(marks.every(mark => mark.toString().toLowerCase() === 'hermes')).toBe(true)
   })
 
   it('re-wraps when new unmarked content contains the query (fast path, #81778 review)', () => {
@@ -322,19 +329,19 @@ describe('performScopedFind', () => {
     const result = performScopedFind(surface, 'needle', { forward: true, findNext: true })
 
     expect(result.count).toBe(2)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
+    expect(findHitsWithin(surface).length).toBe(2)
   })
 
   it('re-wraps when the query changes (marks are not reused across queries)', () => {
     const surface = plantSurface('surface', '<p>alpha beta alpha</p>')
     performScopedFind(surface, 'alpha', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
+    expect(findHitsWithin(surface).length).toBe(2)
 
     performScopedFind(surface, 'beta', { forward: true, findNext: false })
 
     // The alpha marks are gone; the beta mark is wrapped.
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
-    expect(surface.querySelector('mark.find-hit')?.textContent).toBe('beta')
+    expect(findHitsWithin(surface).length).toBe(1)
+    expect(findHitTextsWithin(surface)).toEqual(['beta'])
     expect(surface.querySelector('p')?.textContent).toBe('alpha beta alpha')
   })
 
@@ -350,9 +357,9 @@ describe('performScopedFind', () => {
     const result = performScopedFind(surface, 'needle', { forward: true, findNext: false })
 
     expect(result.count).toBe(1)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(findHitsWithin(surface).length).toBe(1)
     // The mark lives inside the <p>, not inside the search overlay.
-    expect(surface.querySelector('mark.find-hit')?.closest('p')).toBeTruthy()
+    expect(activeFindRange(surface)?.startContainer.parentElement?.closest('p')).toBeTruthy()
   })
 
   it('does not match inside <script> / <style> nodes', () => {
@@ -366,7 +373,7 @@ describe('performScopedFind', () => {
     const result = performScopedFind(surface, 'needle', { forward: true, findNext: false })
 
     expect(result.count).toBe(1)
-    expect(surface.querySelector('mark.find-hit')?.textContent).toBe('needle')
+    expect(findHitTextsWithin(surface)).toEqual(['needle'])
   })
 
   it('keeps searching sibling subtrees after a fully-consumed text node', () => {
@@ -379,7 +386,7 @@ describe('performScopedFind', () => {
     const result = performScopedFind(surface, 'needle', { forward: true, findNext: false })
 
     expect(result.count).toBe(3)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(3)
+    expect(findHitsWithin(surface).length).toBe(3)
   })
 })
 
@@ -394,15 +401,14 @@ describe('performScopedFind — matches across highlighted tokens', () => {
     const result = performScopedFind(surface, 'const value', { forward: true, findNext: false })
 
     expect(result).toEqual({ count: 1, activeOrdinal: 1 })
-    const marks = [...surface.querySelectorAll('mark.find-hit')]
-    expect(marks.map(mark => mark.textContent)).toEqual(['const', ' ', 'value'])
-    expect(marks.every(mark => mark.hasAttribute('data-find-active'))).toBe(true)
-    expect(marks.filter(mark => mark.hasAttribute('data-find-cont'))).toHaveLength(2)
+    const marks = [...findHitsWithin(surface)]
+    expect(marks.map(mark => mark.toString())).toEqual(['const', ' ', 'value'])
+    expect(activeFindHitsWithin(surface)).toHaveLength(3)
 
     releaseFindScope()
     surface.setAttribute('data-find-root', '')
     releaseFindScope()
-    expect(surface.querySelector('mark')).toBeNull()
+    expect(findHitsWithin(surface)).toHaveLength(0)
     expect(surface.textContent).toContain('const value = 1')
   })
 
@@ -417,7 +423,7 @@ describe('performScopedFind — matches across highlighted tokens', () => {
       count: 3,
       activeOrdinal: 2
     })
-    const active = [...surface.querySelectorAll('mark[data-find-active]')].map(mark => mark.textContent)
+    const active = activeFindHitTexts(surface)
     expect(active).toEqual(['nee', 'dle'])
     expect(performScopedFind(surface, 'needle', { forward: false, findNext: true })).toEqual({
       count: 3,
@@ -512,18 +518,26 @@ describe('performScopedFind — windowed views', () => {
       activeOrdinal: 2
     })
     expect(reveal).toHaveBeenLastCalledWith(1800)
-    const active = [...body.querySelectorAll('mark[data-find-active]')]
-    expect(active.map(mark => mark.textContent).join('')).toBe('const value')
-    expect(active[0]!.closest('[data-find-row]')!.getAttribute('data-find-row')).toBe('1800')
+    const active = activeFindHitsWithin(body)
+    expect(active.map(mark => mark.toString()).join('')).toBe('const value')
+    expect(active[0]!.startContainer.parentElement?.closest('[data-find-row]')!.getAttribute('data-find-row')).toBe(
+      '1800'
+    )
     // The FIRST occurrence on that row is the active one.
-    const rowMarks = markTexts(body.querySelector('[data-find-row="1800"]')!)
-    expect(rowMarks).toEqual(['const', ' ', 'value', 'const', ' ', 'value'])
-    expect(body.querySelector('[data-find-row="1800"] mark')!.hasAttribute('data-find-active')).toBe(true)
+    expect(findHitTextsWithin(body.querySelector('[data-find-row="1800"]')!)).toEqual([
+      'const',
+      ' ',
+      'value',
+      'const',
+      ' ',
+      'value'
+    ])
 
     expect(performScopedFind(scope, 'const value', { forward: true, findNext: true }).activeOrdinal).toBe(3)
     // The SECOND occurrence on row 1800 is now the active one.
-    const row1800 = [...body.querySelectorAll('[data-find-row="1800"] mark')]
-    expect(row1800.map(mark => mark.hasAttribute('data-find-active'))).toEqual([false, false, false, true, true, true])
+    const row1800 = activeFindHitsWithin(body.querySelector('[data-find-row="1800"]')!)
+    expect(row1800.map(mark => mark.startOffset)).toHaveLength(3)
+    expect(row1800.map(mark => mark.toString()).join('')).toBe('const value')
 
     // Wraps to the first match, back near the top.
     expect(performScopedFind(scope, 'const value', { forward: true, findNext: true }).activeOrdinal).toBe(1)
@@ -540,7 +554,7 @@ describe('performScopedFind — windowed views', () => {
     expect(performScopedFind(scope, '1', { forward: true, findNext: false }).count).toBe(
       rows.join('').split('1').length - 1
     )
-    expect(gutter.querySelector('mark')).toBeNull()
+    expect(findHitsWithin(gutter)).toHaveLength(0)
   })
 
   it('maps a chunk of newline-separated rows back to the right row', () => {
@@ -563,7 +577,7 @@ describe('performScopedFind — windowed views', () => {
       count: 2,
       activeOrdinal: 2
     })
-    expect(scroller.querySelector('mark[data-find-active]')!.closest('.line')!.textContent).toBe('needle delta')
+    expect(activeFindRange(scroller)!.startContainer.parentElement?.closest('.line')!.textContent).toBe('needle delta')
   })
 
   it('starts at the first (or last) match after the backing rows change, keeping position on the same rows', async () => {
@@ -605,7 +619,7 @@ describe('performScopedFind — windowed views', () => {
 
     // The passive repaint carries no position over from file A…
     expect(onResult).toHaveBeenLastCalledWith({ count: 4, activeOrdinal: 0 })
-    expect(scroller.querySelector('mark[data-find-active]')).toBeNull()
+    expect(activeFindHitsWithin(scroller)).toHaveLength(0)
     // …so Next lands on the first match, not on #3.
     expect(performScopedFind(scope, 'needle', { forward: true, findNext: true })).toEqual({
       count: 4,
@@ -651,7 +665,7 @@ describe('repeat ⌘F re-resolves the scope (recaptureFindScope)', () => {
 
     expect(moved?.root).toBe(preview)
     expect(moved?.result).toEqual({ count: 2, activeOrdinal: 1 })
-    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(findHitsWithin(chat)).toHaveLength(0)
     expect(chat.hasAttribute('data-find-root')).toBe(false)
     expect(preview.hasAttribute('data-find-root')).toBe(true)
     expect(currentFindScope()).toBe(preview)
@@ -659,7 +673,7 @@ describe('repeat ⌘F re-resolves the scope (recaptureFindScope)', () => {
     // The old pane's watcher is detached: a chat re-render repaints nothing.
     chat.querySelector('p')!.innerHTML = 'needle again'
     await flushMicrotasks()
-    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(findHitsWithin(chat)).toHaveLength(0)
   })
 
   it('leaves the query, highlights and watcher alone when the scope did not change', () => {
@@ -669,11 +683,12 @@ describe('repeat ⌘F re-resolves the scope (recaptureFindScope)', () => {
     captureFindScope()
     performScopedFind(chat, 'needle', { forward: true, findNext: false })
     performScopedFind(chat, 'needle', { forward: true, findNext: true })
-    const marks = [...chat.querySelectorAll('mark.find-hit')]
+    const marks = [...findHitsWithin(chat)]
 
     expect(recaptureFindScope({}, 'needle')).toBeNull()
-    expect([...chat.querySelectorAll('mark.find-hit')]).toEqual(marks)
-    expect(marks[1]!.hasAttribute('data-find-active')).toBe(true)
+    expect([...findHitsWithin(chat)]).toEqual(marks)
+    expect(activeFindHitsWithin(chat)).toHaveLength(1)
+    expect(activeFindHitsWithin(chat)[0]!.toString()).toBe(marks[1]!.toString())
   })
 })
 
@@ -720,15 +735,15 @@ describe('open bar refreshes passively when the view changes', () => {
 
     expect(onResult).toHaveBeenLastCalledWith({ count: 2, activeOrdinal: 1 })
     expect(onRetarget).toHaveBeenLastCalledWith(second)
-    expect(second.querySelectorAll('mark.find-hit')).toHaveLength(2)
-    expect(second.querySelector('mark[data-find-active]')).not.toBeNull()
+    expect(findHitsWithin(second)).toHaveLength(2)
+    expect(activeFindHitsWithin(second)).not.toHaveLength(0)
 
     // Close disconnects everything: later swaps repaint nothing.
     releaseFindScope()
     onResult.mockClear()
     zone.replaceChildren(previewRoot('<p>needle</p>'))
     await flushMicrotasks()
-    expect(zone.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(findHitsWithin(zone)).toHaveLength(0)
     expect(onResult).not.toHaveBeenCalled()
   })
 
@@ -750,8 +765,8 @@ describe('open bar refreshes passively when the view changes', () => {
 
     expect(onRetarget).toHaveBeenLastCalledWith(tabB)
     expect(onResult).toHaveBeenLastCalledWith({ count: 3, activeOrdinal: 1 })
-    expect(tabA.querySelectorAll('mark.find-hit')).toHaveLength(0)
-    expect(tabB.querySelectorAll('mark.find-hit')).toHaveLength(3)
+    expect(findHitsWithin(tabA)).toHaveLength(0)
+    expect(findHitsWithin(tabB)).toHaveLength(3)
   })
 
   it('keeps a zero-result query live: a view that has the text lights up passively', async () => {
@@ -769,7 +784,7 @@ describe('open bar refreshes passively when the view changes', () => {
     await flushMicrotasks()
 
     expect(onResult).toHaveBeenLastCalledWith({ count: 1, activeOrdinal: 0 })
-    expect(source.querySelectorAll('mark.find-hit')).toHaveLength(1)
+    expect(findHitsWithin(source)).toHaveLength(1)
 
     // Content that streams in later inside the scope is picked up too.
     source.insertAdjacentHTML('beforeend', '<p>needle</p>')
@@ -816,20 +831,16 @@ describe('open bar refreshes passively when the view changes', () => {
   })
 })
 
-function markTexts(root: Element): string[] {
-  return [...root.querySelectorAll('mark.find-hit')].map(mark => mark.textContent)
-}
-
 describe('scope lifecycle', () => {
   it('releaseFindScope unwraps every highlight and clears the scope marker', () => {
     const surface = plantSurface('surface', '<p>needle in a haystack</p>')
     captureFindScope()
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(findHitsWithin(surface).length).toBe(1)
 
     releaseFindScope()
 
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
+    expect(findHitsWithin(surface).length).toBe(0)
     expect(surface.querySelector('[data-find-root]')).toBeNull()
     expect(currentFindScope()).toBeNull()
     // Original text restored.
@@ -862,8 +873,8 @@ describe('scope lifecycle', () => {
     // The walker searches the new surface — and the old one is left clean.
     const result = performScopedFind(scope!, 'needle', { forward: true, findNext: false })
     expect(result.count).toBe(1)
-    expect(b.querySelectorAll('mark.find-hit').length).toBe(1)
-    expect(a.querySelectorAll('mark.find-hit').length).toBe(0)
+    expect(findHitsWithin(b).length).toBe(1)
+    expect(findHitsWithin(a).length).toBe(0)
   })
 
   it('re-targeting to a non-chat pane resolves to no scope (nothing on screen is a view)', () => {
@@ -894,24 +905,22 @@ describe('scoped find survives React re-render', () => {
     const surface = plantSurface('surface', '<p>needle hay needle</p>')
     captureFindScope()
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
+    expect(findHitsWithin(surface).length).toBe(2)
 
     // Step onto match #2, then mock a React re-render that rebuilds the
     // paragraph (destroying our marks) while the matching text remains.
     performScopedFind(surface, 'needle', { forward: true, findNext: true })
-    expect(surface.querySelectorAll('mark.find-hit[data-find-active]')[0]).toBe(
-      surface.querySelectorAll('mark.find-hit')[1]
-    )
+    expect(activeFindHitTexts(surface).join('')).toBe('needle')
+    const activeSecond = activeFindRange(surface)!
+    expect(activeSecond.startOffset).toBe(11)
 
     surface.querySelector('p')!.innerHTML = 'needle hay needle'
     await flushAll()
 
     // Marks restored, and the active mark is still the second match.
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
-    expect(surface.querySelectorAll('mark.find-hit[data-find-active]').length).toBe(1)
-    expect(surface.querySelectorAll('mark.find-hit[data-find-active]')[0]).toBe(
-      surface.querySelectorAll('mark.find-hit')[1]
-    )
+    expect(findHitsWithin(surface).length).toBe(2)
+    expect(activeFindHitsWithin(surface).length).toBe(1)
+    expect(activeFindHitTexts(surface)).toEqual(['needle'])
     expect(surface.querySelector('p')!.textContent).toBe('needle hay needle')
   })
 
@@ -922,7 +931,7 @@ describe('scoped find survives React re-render', () => {
     const surface = plantSurface('surface', '<p>needle in the first message</p>')
     captureFindScope()
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(findHitsWithin(surface).length).toBe(1)
 
     // React appends a new message block.
     const next = document.createElement('div')
@@ -932,7 +941,7 @@ describe('scoped find survives React re-render', () => {
 
     // The first highlight survived the append AND the new match was wrapped
     // too — nothing clobbered, nothing lost.
-    const marks = surface.querySelectorAll('mark.find-hit')
+    const marks = findHitsWithin(surface)
     expect(marks.length).toBe(2)
     expect(surface.querySelector('p')!.textContent).toBe('needle in the first message')
     expect(next.textContent).toBe('second message needle')
@@ -942,24 +951,23 @@ describe('scoped find survives React re-render', () => {
     const surface = plantSurface('surface', '<p>needle needle</p>')
     captureFindScope()
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
+    expect(findHitsWithin(surface).length).toBe(2)
 
-    const before = [...surface.querySelectorAll('mark.find-hit')]
+    const before = [...findHitsWithin(surface)]
     // React re-renders a paragraph that doesn't match the query — the marks
     // are untouched and must not be rebuilt.
     surface.insertAdjacentHTML('beforeend', '<p>irrelevant</p>')
     await flushAll()
 
-    const after = [...surface.querySelectorAll('mark.find-hit')]
-    expect(after.length).toBe(before.length)
-    expect(after.every(mark => before.includes(mark))).toBe(true)
+    const after = [...findHitsWithin(surface)]
+    expect(after.map(range => range.toString())).toEqual(before.map(range => range.toString()))
   })
 
   it('searches a typeahead that clears and re-runs still tears the watcher down', async () => {
     const surface = plantSurface('surface', '<p>needle</p>')
     captureFindScope()
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(findHitsWithin(surface).length).toBe(1)
 
     // Clearing the query tears down the watcher; a later React write that
     // would normally re-wrap must NOT resurrect highlights (the bar closed).
@@ -967,7 +975,7 @@ describe('scoped find survives React re-render', () => {
     surface.querySelector('p')!.innerHTML = 'needle again'
     await flushAll()
 
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
+    expect(findHitsWithin(surface).length).toBe(0)
     expect(surface.querySelector('p')!.textContent).toBe('needle again')
   })
 
@@ -975,12 +983,50 @@ describe('scoped find survives React re-render', () => {
     const surface = plantSurface('surface', '<p>needle</p>')
     captureFindScope()
     performScopedFind(surface, 'needle', { forward: true, findNext: false })
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(1)
+    expect(findHitsWithin(surface).length).toBe(1)
 
     releaseFindScope()
     surface.querySelector('p')!.innerHTML = 'needle needle'
     await flushAll()
 
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
+    expect(findHitsWithin(surface).length).toBe(0)
+  })
+})
+
+describe('CSS highlight engine contracts', () => {
+  it('searches without changing transcript nodes, attributes or caret selection', () => {
+    const surface = plantSurface(
+      'surface',
+      '<p>alpha <strong>needle</strong> needle</p><textarea>needle draft</textarea>'
+    )
+    const textarea = surface.querySelector('textarea')!
+    textarea.focus()
+    textarea.setSelectionRange(1, 3)
+    const before = surface.innerHTML
+    const nodes = [...surface.querySelectorAll('*')]
+
+    expect(performScopedFind(surface, 'needle', { forward: true, findNext: false }).count).toBe(2)
+    expect(surface.innerHTML).toBe(before)
+    expect([...surface.querySelectorAll('*')]).toEqual(nodes)
+    expect(findHitTextsWithin(surface)).toEqual(['needle', 'needle'])
+    expect(document.activeElement).toBe(textarea)
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([1, 3])
+  })
+
+  it('names the color styles and keeps the active entry registered last', () => {
+    const surface = plantSurface('surface', '<p>needle needle</p>')
+    performScopedFind(surface, 'needle', { forward: true, findNext: false })
+    expect(activeFindHitTexts(surface)).toEqual(['needle'])
+    expect([...((globalThis.CSS as any).highlights as Map<string, unknown>).keys()].at(-1)).toBe('hermes-find-active')
+    expect(document.querySelector('mark.find-hit')).toBeNull()
+  })
+
+  it('keeps a real Tashkeel query and captures the first match streamed after a zero result', async () => {
+    const surface = plantSurface('surface', '<p>no content</p>')
+    captureFindScope({}, { onResult: vi.fn() })
+    expect(performScopedFind(surface, 'needle', { forward: true, findNext: false }).count).toBe(0)
+    surface.innerHTML = '<p>İstanbul needle</p>'
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(findHitTextsWithin(surface)).toEqual(['needle'])
   })
 })

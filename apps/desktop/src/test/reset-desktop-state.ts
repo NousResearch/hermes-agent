@@ -3,7 +3,7 @@ import { clearTimeout as nodeClearTimeout, setTimeout as nodeSetTimeout } from '
 import { cleanup } from '@testing-library/react'
 import { vi } from 'vitest'
 
-import { InertResizeObserver } from './jsdom'
+import { InertResizeObserver, installHighlightRegistryStub } from './jsdom'
 import {
   captureDescriptors,
   clearHermesGlobalKeys,
@@ -220,16 +220,13 @@ function installListenerTracking(state: WorkerBaselineState, target: EventTarget
 
   Object.defineProperty(target, 'removeEventListener', {
     configurable: true,
-    value(
-      type: string,
-      listener: EventListenerOrEventListenerObject | null,
-      options?: EventListenerOptions | boolean
-    ) {
+    value(type: string, listener: EventListenerOrEventListenerObject | null, options?: EventListenerOptions | boolean) {
       if (listener) {
         const capture = extractCapture(options)
 
         const idx = state.trackedListeners.findIndex(
-          entry => entry.target === target && entry.type === type && entry.listener === listener && entry.capture === capture
+          entry =>
+            entry.target === target && entry.type === type && entry.listener === listener && entry.capture === capture
         )
 
         if (idx >= 0) {
@@ -526,6 +523,7 @@ export function resetDesktopSharedGlobals(): void {
   globalThis.requestIdleCallback ??= () => 0
   globalThis.cancelIdleCallback ??= () => undefined
   globalThis.CSS ??= { escape: (value: string) => value, supports: () => false } as unknown as typeof CSS
+  installHighlightRegistryStub()
   ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
   cleanup()

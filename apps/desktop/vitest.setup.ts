@@ -3,7 +3,7 @@ import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { configure } from '@testing-library/react'
 import { afterAll, afterEach, vi } from 'vitest'
 
-import { InertResizeObserver } from './src/test/jsdom'
+import { InertResizeObserver, installHighlightRegistryStub } from './src/test/jsdom'
 import {
   captureBaselineDomState,
   hasCapturedBaselineDomState,
@@ -14,6 +14,8 @@ import {
 // Shared tooltips measure their arrow through Radix's useSize hook.
 // Geometry assertions still belong in a real browser, not this inert observer. Assigned,
 // not `vi.stubGlobal`, so a test's `vi.unstubAllGlobals()` cannot strip it.
+installHighlightRegistryStub()
+
 globalThis.ResizeObserver ??= InertResizeObserver as unknown as typeof ResizeObserver
 
 // Node 26 defines its own `localStorage` accessor on the global object, which

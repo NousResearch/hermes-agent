@@ -4670,3 +4670,14 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
   background: none;
   color: var(--err-ink);
 }
+
+/* Renderer find: Range highlights never alter React's text nodes. The active
+   layer is registered last, so it paints over all ordinary matches. */
+::highlight(hermes-find) {
+  background-color: rgba(255, 191, 0, 0.42);
+  color: inherit;
+}
+::highlight(hermes-find-active) {
+  background-color: rgba(255, 130, 0, 0.85);
+  color: #111827;
+}

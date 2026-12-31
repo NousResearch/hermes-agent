@@ -18,7 +18,8 @@ import {
   stopPreviewCapture,
   watchPreviewGuestPermissions
 } from './preview-guest-permissions'
-import { notePreviewPrint, type PreviewPrintNotice, watchPreviewPrintDialogs } from './preview-guest-print'
+import { notePreviewPrint, type PreviewPrintNotice, type PrintAsker, startPreviewPrint, watchPreviewPrintDialogs } from './preview-guest-print'
+import { blockNativePrint } from './preview-guest-print-block'
 import { answerPreviewSignIn, watchPreviewGuestSignIn } from './preview-guest-sign-in'
 import {
   beginPreviewGuestActivity,
@@ -79,6 +80,10 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
     return executePreviewGuestScript(event.sender, token as number, code)
   })
 
+  ipcMain.handle('hermes:preview-print:start', (event, webContentsId: unknown, by: PrintAsker) =>
+    startPreviewPrint(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, by)
+  )
+
   ipcMain.on('hermes:preview-print', (event, webContentsId: unknown, notice: PreviewPrintNotice) =>
     notePreviewPrint(event.sender, webContents.fromId(Number(webContentsId)) ?? undefined, notice)
   )
@@ -87,6 +92,7 @@ export function registerPreviewGuestIpc(holdWindow: (owner: BrowserWindow) => ()
 
   app.on('web-contents-created', (_event, contents) => {
     if (contents.getType() === 'webview' && isPreviewGuestSession(contents.session)) {
+      blockNativePrint(contents)
       watchPreviewGuestSignIn(contents)
       watchPreviewGuestCertificates(contents)
       watchPreviewGuestLeave(contents)

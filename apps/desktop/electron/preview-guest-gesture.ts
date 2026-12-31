@@ -55,8 +55,8 @@ interface PressedFrame {
 export interface PreviewGesture {
   /** Spend the press on a window request. A refusal spends nothing, so an ad cannot use it up. */
   takeForRequest: (request: { referrer?: { url?: string }; url: string }) => boolean
-  /** Spend the press on a print that `frame` asks for. `isForPrint`: ⌘/Ctrl+P, or a `javascript:` link. */
-  takeForPrint: (frame: WebFrameMain) => null | { isForPrint: boolean }
+  /** Spend the press on a print that `frame` asks for. `isPart`: of a blank frame in it, where no press can be placed. `isForPrint`: ⌘/Ctrl+P, or a `javascript:` link. */
+  takeForPrint: (frame: WebFrameMain, isPart: boolean) => null | { isForPrint: boolean }
 }
 
 interface KeyInput {
@@ -209,7 +209,7 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     event.returnValue = Boolean(senderFrame) && take(() => qualifies(senderFrame!))
   })
 
-  const takeForPrint = (frame: WebFrameMain): null | { isForPrint: boolean } => {
+  const takeForPrint = (frame: WebFrameMain, isPart: boolean): null | { isForPrint: boolean } => {
     // The page took ⌘/Ctrl+P for itself.
     if (Date.now() - printKeyAt < PRINT_LIFE_MS) {
       printKeyAt = 0
@@ -220,7 +220,7 @@ export function watchPreviewGesture(contents: WebContents): PreviewGesture {
     const isForPrint = /^javascript:/i.test(pressed?.link ?? '')
 
     const mayPrint = () =>
-      Boolean(pressed && !pressed.isTyping && press?.isPush) &&
+      Boolean((pressed ? !pressed.isTyping : isPart) && press?.isPush) &&
       Date.now() < press!.expires - GESTURE_LIFE_MS + PRINT_LIFE_MS &&
       qualifies(frame)
 

@@ -42,6 +42,8 @@ function fetchIcon({ session }: WebContents, url: string): Promise<null | string
     parseHttp(to) && redirects++ < MAX_REDIRECTS ? request.followRedirect() : finish(null)
   )
   request.on('response', response => {
+    // The site broke off in the middle of the picture.
+    response.on('error', () => finish(null))
     const type = [response.headers['content-type']].flat()[0]?.split(';')[0].trim() ?? ''
     const chunks: Buffer[] = []
     let size = 0

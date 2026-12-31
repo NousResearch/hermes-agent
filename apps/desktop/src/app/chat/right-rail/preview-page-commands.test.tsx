@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { noteAgentTouch, noteUserTouch } from '@/lib/preview-touch'
 import { $browserPageIcons } from '@/store/browser-pages'
 import { resetAllBindings, setBinding } from '@/store/keybinds'
@@ -12,6 +13,7 @@ import { usePreviewPageCommands } from './preview-page-commands'
 
 const download = vi.hoisted(() => vi.fn())
 const notePrint = vi.fn()
+const startPrint = vi.fn(async (_webContentsId: number, _by: string) => true)
 vi.mock('@/lib/download', () => ({ downloadBlob: download }))
 
 const desktopWindow = window as unknown as { hermesDesktop?: unknown }
@@ -57,6 +59,7 @@ function mount() {
 beforeEach(() => {
   desktopWindow.hermesDesktop = {
     notePreviewPrint: notePrint,
+    startPreviewPrint: startPrint,
     onPreviewPageIcon: (callback: typeof sendIcon) => ((sendIcon = callback), () => undefined),
     onPreviewPageKey: (callback: typeof sendKey) => ((sendKey = callback), () => undefined)
   }
@@ -68,6 +71,7 @@ afterEach(() => {
   clearNotifications()
   download.mockClear()
   notePrint.mockClear()
+  startPrint.mockClear()
   desktopWindow.hermesDesktop = initial
 })
 
@@ -88,16 +92,32 @@ it('runs the browser key pressed in its own page, and never one the agent typed'
   expect(page.reloadCached).toHaveBeenCalledTimes(2)
 })
 
-it("follows the user's own shortcuts", () => {
+it("follows the user's own shortcuts, and runs the action they gave a browser key to", () => {
   const page = mount()
+  const run = vi.fn(() => true)
+  const stop = registerBuiltinActionRunner(run)
 
   setBinding('view.closeTab', ['mod+q'])
-  setBinding('view.toggleSidebar', ['mod+r'])
+  setBinding('view.toggleSidebar', ['mod+shift+r'])
   sendKey(chord('KeyQ', 'q'))
-  sendKey(chord('KeyR', 'r'))
-
   expect(page.onClose).toHaveBeenCalledOnce()
-  expect(page.reloadCached).not.toHaveBeenCalled()
+
+  sendKey(chord('KeyR', 'R', { shiftKey: true }))
+  expect(run).toHaveBeenCalledExactlyOnceWith('view.toggleSidebar')
+  expect(page.reload).not.toHaveBeenCalled()
+  // In the address field the app's own dispatcher has the key.
+  expect(page.onAddressKey(chord('KeyR', 'R', { shiftKey: true }))).toBe(false)
+  stop?.()
+})
+
+it('starts no second print of a page whose dialog is still open', async () => {
+  const page = mount()
+
+  startPrint.mockResolvedValueOnce(false)
+  await page.print(false)
+
+  expect(startPrint).toHaveBeenCalledExactlyOnceWith(7, 'self')
+  expect(page.webview.printToPDF).not.toHaveBeenCalled()
 })
 
 it('saves the page as a PDF for its Print button, says so to main, and offers the browser for a part of it', async () => {
@@ -107,7 +127,6 @@ it('saves the page as a PDF for its Print button, says so to main, and offers th
   expect(download).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), 'Trip 1 2.pdf', expect.any(Function))
   download.mock.calls[0][2]('blob:pdf')
   expect(notePrint.mock.calls).toEqual([
-    [7, { by: 'self' }],
     [7, { url: 'blob:pdf' }]
   ])
 

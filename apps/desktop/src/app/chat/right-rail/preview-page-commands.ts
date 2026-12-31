@@ -97,9 +97,13 @@ function offerPrintElsewhere(url: string): void {
 /** Saves the page as a PDF through the app's download dialog. The system's print panel crashes the app
  *  on macOS (#101880), so no platform opens it. */
 async function savePdf(webview: CommandedGuest, by: PrintAsker): Promise<void> {
-  // Main lets the page ask for no other dialog meanwhile (electron/preview-guest-print.ts).
-  const note = (notice: PreviewPrintNotice) => window.hermesDesktop?.notePreviewPrint?.(guestId(webview) ?? -1, notice)
-  note({ by })
+  const id = guestId(webview) ?? -1
+  const note = (notice: PreviewPrintNotice) => window.hermesDesktop?.notePreviewPrint?.(id, notice)
+
+  // One at a time: this page's other dialog is still open (electron/preview-guest-print.ts).
+  if ((await window.hermesDesktop?.startPreviewPrint?.(id, by)) === false) {
+    return
+  }
 
   try {
     const bytes = await webview.printToPDF!({
@@ -132,6 +136,20 @@ const ADDRESS_KEYS: ReadonlySet<string> = new Set(['browser.hardReload', 'browse
 /** A popped-out Browser shows one page: it has no other tab to go to. */
 const NEEDS_TABS: ReadonlySet<string> = new Set(['session.newTab', 'session.next', 'session.prev', 'view.reopenTab'])
 
+/** The app action that the user gave `combo` to, if any. */
+function userActionOn(combo: string): string | undefined {
+  const [action] = $comboIndex.get().get(canonicalizeCombo(combo)) ?? []
+
+  return action && isUserChord(action, combo) ? action : undefined
+}
+
+/** Runs the app action the user gave `combo` to. False when they gave it to none. */
+export function runUserChord(combo: string): boolean {
+  const action = userActionOn(combo)
+
+  return Boolean(action && runBuiltinAction(action))
+}
+
 const comboOf = (key: PageKey) => comboFromEvent(key as unknown as KeyboardEvent)
 
 /** The page command a chord stands for, or undefined to leave the key alone. */
@@ -142,11 +160,6 @@ function commandForKey(key: PageKey): string | undefined {
   if (!combo || (action && APP_ACTIONS.has(action))) {
     // Main closes the tab for plain ⌘/Ctrl+W before the page hears of it.
     return action === 'view.closeTab' && combo === 'mod+w' ? undefined : action
-  }
-
-  // A chord the user gave to something else is not the page's.
-  if (action && isUserChord(action, combo)) {
-    return undefined
   }
 
   return KEYBIND_READONLY.find(
@@ -211,7 +224,12 @@ export function usePreviewPageCommands(options: PageCommandOptions) {
       const command = isOwn(webContentsId) ? commandForKey(key) : undefined
 
       // The agent types through the same input as the user does.
-      if (command && !(tabId && agentTouchedJustNow(tabId))) {
+      if (!command || (tabId && agentTouchedJustNow(tabId))) {
+        return
+      }
+
+      // The user's own shortcut wins over a fixed row.
+      if (APP_ACTIONS.has(command) || !runUserChord(comboOf(key) ?? '')) {
         run(command)
       }
     })
@@ -277,7 +295,8 @@ export function usePreviewPageCommands(options: PageCommandOptions) {
   const onAddressKey = useCallback(
     (key: PageKey) => {
       const command = commandForKey(key)
-      const isForPage = command !== undefined && ADDRESS_KEYS.has(command)
+      // The user's own shortcut on this chord is the window's to run.
+      const isForPage = command !== undefined && ADDRESS_KEYS.has(command) && (APP_ACTIONS.has(command) || !userActionOn(comboOf(key) ?? ''))
 
       if (isForPage) {
         run(command)

@@ -615,6 +615,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:preview-leave', listener)
   },
+  startPreviewPrint: (webContentsId, by) => ipcRenderer.invoke('hermes:preview-print:start', webContentsId, by),
   notePreviewPrint: (webContentsId, notice) => ipcRenderer.send('hermes:preview-print', webContentsId, notice),
   onPreviewPageKey: callback => {
     const listener = (_event: Electron.IpcRendererEvent, payload: PageKeyEvent) => callback(payload)

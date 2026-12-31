@@ -1,10 +1,11 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { noteBrowserPage } from './browser-pages'
+import { $browserPageIcons, noteBrowserPage, noteBrowserPageIcon } from './browser-pages'
 import { dropClosedChat, dropClosedTabs } from './closed-tabs'
 import { $rightRailActiveTabId } from './layout'
 import {
   $previewTabs,
+  closeAgentPreview,
   closeRightRail,
   closeRightRailTab,
   getPreviewScope,
@@ -15,8 +16,9 @@ import {
   setPreviewScope
 } from './preview'
 import type { ClosedPageChat } from './preview-closed-page'
-import { $draftMachine } from './preview-ownership'
-import { $selectedStoredSessionId, $sessions } from './session'
+import { $draftMachine, $rotatedSessionIds } from './preview-ownership'
+import { askPageBeforeClose, type PendingClose } from './preview-page-close'
+import { $selectedStoredSessionId, $sessions, setSessionOwnerHint } from './session'
 import { reopenLastClosedTile } from './session-states'
 
 const urls = () => $previewTabs.get().map(tab => tab.target.url)
@@ -156,4 +158,90 @@ it('keeps a page of a new chat for that chat, and passes it over elsewhere', () 
   reopenLastClosedTile(goTo)
   expect($previewTabs.get()).toEqual([ofDraft, ofA])
   expect(goTo).not.toHaveBeenCalled()
+})
+
+describe('two agents with a chat of the same id', () => {
+  const twins = [
+    { connection_id: 'local', id: 'twin', profile: 'blue' },
+    { connection_id: 'local', id: 'twin', profile: 'red' },
+    { connection_id: 'attic', id: 'twin', profile: 'red' }
+  ]
+
+  it.each([twins, twins.toReversed()])('records, deletes and reopens the page of its own agent and machine', (...rows) => {
+    $sessions.set(rows as never)
+    front('twin', 'red')
+    const page = closedPage('red', { connectionId: 'local' })
+    front('chat-b')
+
+    dropClosedChat(['twin'], { connectionId: 'local', profile: 'blue' })
+    dropClosedChat(['twin'], { connectionId: 'attic', profile: 'red' })
+    reopenLastClosedTile(goTo)
+    expect(goTo.mock.lastCall![0]).toMatchObject({ chat: 'twin', machine: 'local', profile: 'red' })
+    expect(previewTabOwnerProfile(page.id)).toBe('red')
+
+    closeRightRailTab(page.id)
+    dropClosedChat(['twin'], { connectionId: 'local', profile: 'red' })
+    goTo.mockClear()
+    front('chat-b')
+    reopenLastClosedTile(goTo)
+    expect(goTo).not.toHaveBeenCalled()
+  })
+
+  it('does not follow the new id that the other chat got', () => {
+    $sessions.set(twins as never)
+    front('twin', 'red')
+    closedPage('red', { connectionId: 'local' })
+    $rotatedSessionIds.set(new Map([['twin', 'blue-next']]))
+    front('chat-b')
+
+    reopenLastClosedTile(goTo)
+    expect(goTo.mock.lastCall![0]).toMatchObject({ chat: 'twin', profile: 'red' })
+    $rotatedSessionIds.set(new Map())
+  })
+
+  it('knows an agent under its name here and its name on its machine', () => {
+    $sessions.set([{ connection_id: 'attic', id: 'alias-chat', profile: 'ceo' }] as never)
+    setSessionOwnerHint('alias-chat', { connectionId: 'attic', profile: 'work', targetProfile: 'ceo' })
+    front('alias-chat', 'work')
+    closedPage('work')
+    front('chat-b')
+
+    dropClosedChat(['alias-chat'], { connectionId: 'attic', profile: 'other' })
+    reopenLastClosedTile(goTo)
+    expect(goTo.mock.lastCall![0]).toMatchObject({ machine: 'attic', profile: 'work', targetProfile: 'ceo' })
+
+    closeRightRailTab($previewTabs.get().at(-1)!.id)
+    // The backend names the agent as it does itself.
+    dropClosedChat(['alias-chat'], { connectionId: 'attic', profile: 'ceo' })
+    goTo.mockClear()
+    front('chat-b')
+    reopenLastClosedTile(goTo)
+    expect(goTo).not.toHaveBeenCalled()
+  })
+})
+
+it('reopens the page the user closed last, not one an agent closed, at once or after its page answered', async () => {
+  const mine = closedPage('mine')
+  openUrlInNewBrowserTab('https://agent.example/now', 'now')
+  await closeAgentPreview('chat-a', ['https://agent.example/now'])
+  openUrlInNewBrowserTab('https://agent.example/later', 'later')
+
+  let asked!: PendingClose
+  const stop = askPageBeforeClose($previewTabs.get()[0].id, close => ((asked = close), true))
+  const closing = closeAgentPreview('chat-a', ['https://agent.example/later'])
+  stop()
+  asked.settle(true)
+  await closing
+  expect($previewTabs.get()).toEqual([])
+
+  reopenLastClosedTile(goTo)
+  expect($previewTabs.get()).toEqual([mine])
+})
+
+it('lets go of the icon of a page however it closes', async () => {
+  openUrlInNewBrowserTab('https://agent.example/icon', 'icon')
+  noteBrowserPageIcon($previewTabs.get()[0].id, 'data:image/png;base64,AA')
+  await closeAgentPreview('chat-a', ['https://agent.example/icon'])
+
+  expect($browserPageIcons.get()).toEqual({})
 })

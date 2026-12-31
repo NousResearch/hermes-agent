@@ -50,7 +50,7 @@ import { activePreviewNav, type PreviewNavHandle } from './preview-nav'
 import { activePreviewScriptRunner, previewDocumentOf, type PreviewScriptRunner } from './preview-script-runner'
 
 /** Verbs the pane owns; a guest page cannot drive its own history. */
-const NAV_ACTIONS: readonly (keyof PreviewNavHandle)[] = ['back', 'forward', 'reload']
+const NAV_ACTIONS = ['back', 'forward', 'reload'] as const satisfies readonly (keyof PreviewNavHandle)[]
 
 /** How long a click/type is given to land before the page is re-inventoried.
  *  Long enough for a framework re-render, short enough not to stall the turn.

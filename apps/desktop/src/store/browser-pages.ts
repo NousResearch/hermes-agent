@@ -37,7 +37,13 @@ export function noteBrowserPageIcon(tabId: string, icon: null | string) {
   }
 }
 
+/** The tab is gone, whoever closed it. */
 export function forgetBrowserPage(tabId: string) {
+  forgetShownPage(tabId)
+  noteBrowserPageIcon(tabId, null)
+}
+
+function forgetShownPage(tabId: string) {
   const { [tabId]: gone, ...rest } = $browserPages.get()
 
   if (gone) {
@@ -59,6 +65,6 @@ export function addressToSave(url: string): null | string {
 /** `tab` is being sent to `url`: the page it showed is no longer the address to save for it. */
 export function forgetReplacedPage(tab: undefined | { id: string; target: { url: string } }, url: string) {
   if (tab && tab.target.url !== url) {
-    forgetBrowserPage(tab.id)
+    forgetShownPage(tab.id)
   }
 }

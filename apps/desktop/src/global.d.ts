@@ -15,7 +15,7 @@ import type { PresenceSnapshot } from '../electron/presence'
 import type { PageKeyEvent } from '../electron/preview-guest-keys'
 import type { PreviewLeaveEvent, PreviewNavigationNotice } from '../electron/preview-guest-leave-question'
 import type { PreviewPermissionEvent } from '../electron/preview-guest-permissions'
-import type { PreviewPrintNotice } from '../electron/preview-guest-print'
+import type { PreviewPrintNotice, PrintAsker } from '../electron/preview-guest-print'
 import type { PreviewSignInAnswer, PreviewSignInEvent } from '../electron/preview-guest-sign-in'
 import type { PageIconEvent } from '../electron/preview-page-icon'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
@@ -597,7 +597,9 @@ declare global {
       ) => Promise<void>
       /** A page in this window's in-app Browser has unsaved changes and stayed where it was. */
       onPreviewLeave?: (callback: (event: PreviewLeaveEvent) => void) => () => void
-      /** A page of this window's in-app Browser is being saved as a PDF (electron/preview-guest-print.ts). */
+      /** Before a page of this window's in-app Browser is saved as a PDF: false while another save of it is open. */
+      startPreviewPrint?: (webContentsId: number, by: PrintAsker) => Promise<boolean>
+      /** How that save goes on (electron/preview-guest-print.ts). */
       notePreviewPrint?: (webContentsId: number, notice: PreviewPrintNotice) => void
       /** The user pressed a shortcut in a page of this window's in-app Browser, and the page left it alone. */
       onPreviewPageKey?: (callback: (event: PageKeyEvent) => void) => () => void
@@ -863,7 +865,7 @@ declare global {
       onPreviewGuestOpenTab?: (callback: (request: { guestId: number; url: string }) => void) => () => void
       /** A page opened a popup; answering true brings it to the front. */
       onPreviewGuestPopup?: (inFront: (guestId: number) => boolean) => () => void
-      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'reload') => boolean | void) => () => void
+      onPreviewNav?: (callback: (command: 'back' | 'forward' | 'hard-reload' | 'reload') => boolean | void) => () => void
       onOpenFolderRequested?: (callback: () => void) => () => void
       onOpenUpdatesRequested?: (callback: () => void) => () => void
       onDeepLink?: (

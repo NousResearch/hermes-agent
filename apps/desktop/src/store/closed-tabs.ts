@@ -35,11 +35,12 @@ import { $pluginDecisions, setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
 
 import { recordDislike } from './desktop-metrics'
-import type { ClosedPage } from './preview-closed-page'
+import { type ClosedPage, closedPageChatId } from './preview-closed-page'
 import { currentSessionId } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
 import { type AgentRename, renameTileOwner } from './profile-owner-rename'
 import { isSessionOwnerRoute, type SessionOwnerScope } from './session-request-router'
+import { type ClosedOwner, ownsClosed } from './session-row-owner'
 import type { SessionTile } from './session-states'
 import { ownerProfileKey } from './session-tile-identity'
 
@@ -98,23 +99,33 @@ export function changeClosedPages(change: (page: ClosedPage) => ClosedPage | nul
   }
 }
 
+/** A chat tab's owner, to compare as a closed page's. */
+const closedOwner = (owner: SessionOwnerScope): ClosedOwner => {
+  const route = isSessionOwnerRoute(owner) ? owner : undefined
+
+  return { machine: route?.connectionId, profile: ownerProfileKey(owner) ?? '', targetProfile: route?.targetProfile }
+}
+
 /** A deleted chat has nothing to come back to: its closed tab and its closed pages go. `owner` keeps
  *  the chat with the same id that another agent or machine has. */
 export function dropClosedChat(ids: readonly string[], owner?: SessionOwnerScope): void {
-  const gone = new Set(ids.map(id => currentSessionId(id)))
-  const isExact = isSessionOwnerRoute(owner)
-  const differs = (ours?: null | string, theirs?: null | string) => Boolean(ours && theirs && ours !== theirs)
-  const isElsewhere = (machine?: null | string) => isExact && differs(owner.connectionId, machine)
+  const gone = new Set(ids.flatMap(id => [id, currentSessionId(id)]))
+  const route = isSessionOwnerRoute(owner) ? owner : undefined
+  const names = route ? [route.profile, route.targetProfile] : [owner]
+  // A chat tab without an owner of its own belongs to the agent whose history it is in.
+  const scopes = new Set(names.filter(name => typeof name === 'string').map(name => backendScopeKey(route?.connectionId, name)))
 
-  changeClosedPages(page => (gone.has(currentSessionId(page.tab.sessionId)) && !isElsewhere(page.machine) ? null : page))
+  const isOwn = (tile: SessionTile, scope: string) => {
+    const tileOwner = tile.ownerRoute ?? tile.ownerProfile
 
-  for (const [key, stack] of Object.entries(tileStacks)) {
-    tileStacks[key] = stack.filter(
-      entry =>
-        entry.kind !== 'tile' ||
-        !gone.has(currentSessionId(entry.tile.storedSessionId)) ||
-        isElsewhere(entry.tile.ownerRoute?.connectionId) ||
-        differs(ownerProfileKey(owner), ownerProfileKey(entry.tile.ownerRoute ?? entry.tile.ownerProfile))
+    return !owner || (tileOwner ? ownsClosed(owner, closedOwner(tileOwner)) : scopes.has(scope))
+  }
+
+  changeClosedPages(page => (gone.has(closedPageChatId(page)) && ownsClosed(owner, page) ? null : page))
+
+  for (const [scope, stack] of Object.entries(tileStacks)) {
+    tileStacks[scope] = stack.filter(
+      entry => entry.kind !== 'tile' || !gone.has(currentSessionId(entry.tile.storedSessionId)) || !isOwn(entry.tile, scope)
     )
   }
 }
@@ -139,9 +150,16 @@ export function renameClosedTabs(rename: AgentRename): void {
     tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: renameTileOwner(entry.tile, rename) } : entry))
   }
 
-  changeClosedPages(page =>
-    pageScope(page) === from ? { ...page, profile: normalizeProfileKey(rename.to) || 'default' } : page
-  )
+  changeClosedPages(page => {
+    const renamed = normalizeProfileKey(rename.to) || 'default'
+    const isTarget = page.targetProfile && backendScopeKey(page.machine, page.targetProfile) === from
+
+    return {
+      ...page,
+      profile: pageScope(page) === from ? renamed : page.profile,
+      targetProfile: isTarget ? renamed : page.targetProfile
+    }
+  })
 
   if (tileStacks[from]) {
     tileStacks[to] = [...(tileStacks[to] ?? []), ...tileStacks[from]]

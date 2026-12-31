@@ -5675,18 +5675,18 @@ function sendClosePreviewRequested(target: BrowserWindow | null = mainWindow) {
  * pane. `reload` also has an app-level fallback (reload the window); `back` and
  * `forward` mean nothing outside the browser, so the renderer just ignores them.
  */
-function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload') {
+function sendPreviewNavCommand(command: 'back' | 'forward' | 'reload', target = mainWindow) {
   // The user is inside the page itself — main is the only party that can see
   // that, so act here and never round-trip.
   if (commandFocusedGuest(command, electronWebContents.getFocusedWebContents())) {
     return
   }
 
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (!target || target.isDestroyed()) {
     return
   }
 
-  const { webContents } = mainWindow
+  const { webContents } = target
 
   if (!webContents || webContents.isDestroyed()) {
     return
@@ -5882,8 +5882,8 @@ function buildApplicationMenu() {
     submenu: [
       // Not `role: 'reload'`: that hard-reloads the RENDERER (every pane, the
       // whole shell) and a focused in-app browser needs ⌘R to mean "reload
-      // this page", the way it does in every other browser. ⇧⌘R
-      // (`forceReload`) below stays the unconditional escape hatch.
+      // this page", the way it does in every other browser. ⇧⌘R does
+      // too (browser-nav-gestures.ts); the `forceReload` item reloads the app.
       //
       // No accelerator: ⌘R is claimed in `installPreviewShortcut`, which works
       // on every platform (this menu exists only on macOS). Declaring it here
@@ -6029,11 +6029,11 @@ function installPreviewShortcut(window) {
     // ⌘R rides here rather than on the View menu item for the same reason:
     // the application menu only exists on macOS (it is set to null elsewhere,
     // see #77845), so a menu accelerator would leave Windows and Linux with no
-    // way to reload a page at all. ⇧⌘R is left alone — that is `forceReload`,
-    // the unconditional whole-window escape hatch.
+    // way to reload a page at all. ⇧⌘R is claimed in
+    // browser-nav-gestures.ts.
     if (action === 'reload') {
       event.preventDefault()
-      sendPreviewNavCommand('reload')
+      sendPreviewNavCommand('reload', window)
     }
   })
 }

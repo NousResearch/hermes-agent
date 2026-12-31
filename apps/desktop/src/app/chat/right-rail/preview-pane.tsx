@@ -965,8 +965,8 @@ export function PreviewPane({
       return
     }
 
-    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser })
-  }, [goBack, goForward, reloadByUser, tabId, usesWebview])
+    return registerPreviewNav(tabId, { back: goBack, forward: goForward, reload: reloadByUser, reloadCached: leave.reloadCached })
+  }, [goBack, goForward, leave.reloadCached, reloadByUser, tabId, usesWebview])
 
   // Publish the PAGE reader for this tab (the read_preview tool): extract the
   // rendered page's title + visible text from the webview. innerText (not

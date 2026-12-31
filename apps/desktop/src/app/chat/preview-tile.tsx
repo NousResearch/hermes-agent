@@ -46,8 +46,7 @@ import {
   $browserPageIcons,
   $browserPages,
   type BrowserPage,
-  forgetBrowserPage,
-  noteBrowserPageIcon
+  forgetBrowserPage
 } from '@/store/browser-pages'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -617,7 +616,6 @@ function closePreviewTile(tabId: string, close: (tabId: string) => void) {
   }
 
   forgetBrowserPage(tabId)
-  noteBrowserPageIcon(tabId, null)
   forgetPreviewConsole(tabId)
 
   // A page opened into the side panel must leave a usable panel behind:

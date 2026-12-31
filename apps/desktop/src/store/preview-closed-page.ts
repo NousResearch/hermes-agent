@@ -21,9 +21,20 @@ import {
   restorePreviewTab
 } from './preview'
 import { noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
-import { $pendingRuntimeByTab, chatMachine, currentSessionId, setPendingRuntime } from './preview-ownership'
-import { $activeSessionId } from './session'
+import { $draftMachine, $pendingRuntimeByTab, currentSessionId, setPendingRuntime } from './preview-ownership'
+import { normalizeProfileKey } from './profile'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  getSessionOwnerHints,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId,
+  sessionOwnerRouteFromRow
+} from './session'
 import { $focusedStoredSessionId } from './session-focus'
+import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
+import { sessionRowForOwner } from './session-row-owner'
+import { getRuntimeSessionOwner } from './session-runtime-owners'
 
 export interface ClosedPage {
   /** Its place in the agent's list. */
@@ -31,6 +42,8 @@ export interface ClosedPage {
   machine?: string
   /** The agent whose list, and so whose sign-ins, it was in. */
   profile: string
+  /** That agent's name on its own machine, when it has another one there. */
+  targetProfile?: string
   /** Opened by a chat that had no saved id yet. */
   runtimeId?: string
   /** The chat in front when it was closed: where to go for a pinned page that no chat opened. */
@@ -45,9 +58,43 @@ export interface ClosedPageChat {
   inView: boolean
   machine?: string
   profile: string
+  targetProfile?: string
 }
 
-const machineOf = (tab: PreviewTab) => chatMachine(tab.sessionId ?? null) || tab.connectionId?.trim() || undefined
+/** The owner of chat `id` as agent `profile` has it. Copied installs list one id under several agents and
+ *  machines, so the id alone says nothing; of two machines, `machine` decides. */
+function chatOwner(id: string, profile: string, machine?: string): SessionOwnerRoute | undefined {
+  const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, id))
+
+  const owners = [...getSessionOwnerHints(id), ...rows.map(sessionOwnerRouteFromRow)].filter(
+    owner => owner !== undefined && normalizeProfileKey(owner.profile) === profile
+  )
+
+  return owners.find(owner => owner?.connectionId === machine) ?? owners[0]
+}
+
+/** Whose page it is, as far as known when it closes. The chat decides: older versions stamped the
+ *  window's machine on a tab. */
+function ownerOf(tab: PreviewTab, profile: string): Pick<ClosedPage, 'machine' | 'targetProfile'> {
+  const stamped = tab.connectionId?.trim() || undefined
+
+  if (!tab.sessionId) {
+    return { machine: $draftMachine.get() ?? stamped }
+  }
+
+  const owner = chatOwner(currentSessionId(tab.sessionId)!, profile, stamped)
+
+  return { machine: owner?.connectionId ?? stamped, targetProfile: owner?.targetProfile }
+}
+
+/** The page's chat under its present id. Compression gives a chat a new id; one that another agent's chat
+ *  of the same id got is not this chat's. */
+export function closedPageChatId({ machine, profile, tab, targetProfile }: ClosedPage): null | string {
+  const id = tab.sessionId ?? null
+  const isStillListed = id && sessionRowForOwner(id, { connectionId: machine, profile, targetProfile })?.id === id
+
+  return isStillListed ? id : currentSessionId(id)
+}
 
 /** The Browser pages among `closing` join the closed-tab history. Call before they close. */
 export function rememberClosedPages(
@@ -70,7 +117,7 @@ export function rememberClosedPages(
     pushClosedTab({
       index,
       kind: 'page',
-      machine: machineOf(tab),
+      ...ownerOf(tab, profile),
       profile,
       runtimeId: $pendingRuntimeByTab.get().get(tab.id),
       shownIn: currentSessionId($focusedStoredSessionId.get()) ?? undefined,
@@ -88,9 +135,16 @@ export function adoptClosedPages(sessionId: string, isItsOwn: (page: ClosedPage)
 }
 
 /** Whether the page's own chat (for a pin: a chat of its agent on its machine) is in front. */
-function isAtHome({ machine, profile, runtimeId, tab }: ClosedPage): boolean {
-  const focused = currentSessionId($focusedStoredSessionId.get())
-  const here = chatMachine(focused)
+function isAtHome(page: ClosedPage): boolean {
+  const { machine, profile, runtimeId, tab } = page
+  const focused = $focusedStoredSessionId.get()
+  const front = focused === $selectedStoredSessionId.get() ? getRuntimeSessionOwner($activeSessionId.get() ?? '') : undefined
+
+  const here = isSessionOwnerRoute(front)
+    ? front.connectionId
+    : focused
+      ? chatOwner(focused, profile, machine)?.connectionId
+      : $draftMachine.get()
 
   if (getPreviewScope() !== profile || (machine && here && machine !== here)) {
     return false
@@ -98,7 +152,8 @@ function isAtHome({ machine, profile, runtimeId, tab }: ClosedPage): boolean {
 
   return (
     Boolean(tab.pinned) ||
-    (currentSessionId(tab.sessionId) === focused && (!runtimeId || runtimeId === $activeSessionId.get()))
+    ([focused, currentSessionId(focused)].includes(closedPageChatId(page)) &&
+      (!runtimeId || runtimeId === $activeSessionId.get()))
   )
 }
 
@@ -140,16 +195,16 @@ function showOnceVisible(page: ClosedPage): void {
 /** `goTo` brings a chat to the front; false when it cannot. 'later': the page's chat cannot be reached
  *  now (a new chat that is not on screen has no address), so it stays in the history. */
 export function reopenClosedPage(page: ClosedPage, goTo: (chat: ClosedPageChat) => boolean): 'later' | boolean {
-  const { index, machine, profile, runtimeId, tab } = page
+  const { index, machine, profile, runtimeId, tab, targetProfile } = page
 
   if (previewTabInAnyProfile(tab.id)) {
     return false
   }
 
   if (!isAtHome(page)) {
-    const chat = currentSessionId(tab.sessionId ?? (tab.pinned ? page.shownIn : null))
+    const chat = closedPageChatId(page) ?? (tab.pinned ? currentSessionId(page.shownIn) : null)
 
-    if (!chat || !goTo({ chat, inView: getPreviewScope() === profile, machine, profile })) {
+    if (!chat || !goTo({ chat, inView: getPreviewScope() === profile, machine, profile, targetProfile })) {
       return 'later'
     }
 

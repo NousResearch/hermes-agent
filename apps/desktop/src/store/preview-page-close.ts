@@ -52,6 +52,9 @@ export function holdPagesToAsk(requested: ReadonlySet<string>, finish: (tabId: s
   return new Set([...requested].filter(tabId => !isTaken(tabId)))
 }
 
+/** Whether the close under way is an agent's. Ask as it starts: a page that is asked ends it later. */
+export const isAgentClosing = (): boolean => agentCloses !== null
+
 /** Tabs closed by `run` are closed for an agent, not by the user. False when a page asked to stay. */
 export async function closingForAgent(run: () => void): Promise<boolean> {
   const answers: Promise<boolean>[] = []

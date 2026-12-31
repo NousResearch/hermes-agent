@@ -6,6 +6,7 @@ import { domainToUnicode } from 'node:url'
 import type { Session, WebContents } from 'electron'
 
 import { resolveRequestedPathForIpc, sensitiveFileBlockReason, sensitiveHermesHomes } from './hardening'
+import { afterPrintBlock } from './preview-guest-print-block'
 
 /** Where a preview tab's committed `file://` document lives. `file` is null for a directory listing. */
 export interface PreviewFilePin {
@@ -197,11 +198,11 @@ export function installPreviewFileScope(session: Session): Session {
 
     trackPreviewGuest(guest)
     const pin = pins.get(guest.id)
-    callback({
-      cancel:
-        fileUrlHostOutsidePin(details.url, details.resourceType, pin) ||
-        !previewFileVerdict(realLocalPath(details.url), details.resourceType, pin)
-    })
+    const cancel =
+      fileUrlHostOutsidePin(details.url, details.resourceType, pin) ||
+      !previewFileVerdict(realLocalPath(details.url), details.resourceType, pin)
+
+    afterPrintBlock(guest, details.resourceType, () => callback({ cancel }))
   })
   session.webRequest.onHeadersReceived({ urls: ['file://*/*'] }, (details, callback) =>
     callback({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': ["worker-src 'none'"] } })

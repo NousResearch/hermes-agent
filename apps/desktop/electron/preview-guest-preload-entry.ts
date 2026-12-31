@@ -67,7 +67,7 @@ function installInFrame(): void {
 
   installGuestPasswords(window)
   installGuestPrint(contextBridge, (isPart, isHandler) => {
-    const asker = ipcRenderer.sendSync(GUEST_PRINT_PRESS_CHANNEL, isHandler)
+    const asker = ipcRenderer.sendSync(GUEST_PRINT_PRESS_CHANNEL, isHandler, isPart)
 
     if (asker) {
       ipcRenderer.sendToHost(GUEST_PRINT_CHANNEL, isPart, asker)

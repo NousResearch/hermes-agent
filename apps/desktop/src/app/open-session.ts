@@ -36,6 +36,7 @@ import {
   type SessionOwnerScope,
   type SessionProfileRoute
 } from '@/store/session-request-router'
+import { ownsClosed, sessionRowForOwner } from '@/store/session-row-owner'
 import {
   $botChatScopes,
   focusedSessionNeedsRoute,
@@ -200,32 +201,31 @@ export function promoteSessionToMain(
 
 /** ⌘⇧T on a page of a chat that is not in front: that chat comes first, as from the sidebar. Its
  *  agent's pages show only beside the main chat, so an agent out of view takes main. */
-export function openChatOfClosedPage(
-  { chat, inView, machine, profile }: ClosedPageChat,
-  navigate: OpenSessionNavigate
-): boolean {
-  const row = ownerLookupSessionRows().find(
-    entry =>
-      sessionMatchesStoredId(entry, chat) && (!machine || !entry.connection_id || entry.connection_id === machine)
-  )
-
+export function openChatOfClosedPage(page: ClosedPageChat, navigate: OpenSessionNavigate): boolean {
+  const { chat, inView, machine: connectionId, profile, targetProfile = profile } = page
   const known = knownOwnerForSession(chat)
 
+  // Another agent or machine may have a chat with the same id.
   const ownerRoute =
-    sessionOwnerRouteFromRow(row) ??
-    (isSessionOwnerRoute(known) && (!machine || known.connectionId === machine) ? known : undefined) ??
-    (machine ? { connectionId: machine, profile, targetProfile: profile } : undefined)
+    isSessionOwnerRoute(known) && ownsClosed(known, page)
+      ? known
+      : connectionId
+        ? { connectionId, profile, targetProfile }
+        : sessionOwnerRouteFromRow(sessionRowForOwner(chat, { profile, targetProfile }))
 
   if (!canOpenSessionOwner(chat, ownerRoute)) {
     return false
   }
+
+  const botScope = $botChatScopes.get()[chat]
+  const isOwnScope = botScope && (!botScope.ownerRoute || ownsClosed(botScope.ownerRoute, page))
 
   requestSessionResume(chat, ownerRoute)
   openSession(
     chat,
     navigate,
     inView ? 'in-place' : 'main',
-    $botChatScopes.get()[chat] ?? { ownerRoute, workspaceMode: 'sessions' }
+    isOwnScope ? { ...botScope, ownerRoute: botScope.ownerRoute ?? ownerRoute } : { ownerRoute, workspaceMode: 'sessions' }
   )
 
   return true

@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { watchPreviewPageIcon } from './preview-page-icon'
 
 interface Answer {
+  breaksOff?: boolean
   bytes?: number
   to?: string
   type?: string
@@ -20,7 +21,7 @@ vi.mock('electron', async () => {
     const sent = new Emitter()
 
     const ask = (url: string) => {
-      const { bytes = 3, to, type = 'image/png' } = (answers[url] ?? {}) as { bytes?: number; to?: string; type?: string }
+      const { breaksOff, bytes = 3, to, type = 'image/png' } = (answers[url] ?? {}) as Answer
       requested(url)
 
       if (to) {
@@ -33,6 +34,13 @@ vi.mock('electron', async () => {
       const response = Object.assign(new Emitter(), { headers: { 'content-type': type }, statusCode: 200 })
       sent.emit('response', response)
       response.emit('data', Buffer.alloc(bytes))
+
+      if (breaksOff) {
+        response.emit('error', new Error('net::ERR_CONTENT_LENGTH_MISMATCH'))
+
+        return
+      }
+
       response.emit('end')
     }
 
@@ -114,4 +122,12 @@ it('tries an address once per page, and only a few on one page', async () => {
   guest.emit('did-navigate')
   name('https://a.example/same.png')
   await vi.waitFor(() => expect(requested).toHaveBeenCalledTimes(9))
+})
+
+it('goes on to the next icon when a download breaks off', async () => {
+  const { icons, name } = openPage({ 'https://a.example/broken.png': { breaksOff: true } })
+
+  name('https://a.example/broken.png', 'https://a.example/whole.png')
+
+  await vi.waitFor(() => expect(icons()).toEqual([SMALL]))
 })

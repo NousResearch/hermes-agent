@@ -54,7 +54,7 @@ import {
   setPendingRuntime,
   tabsOnSameMachine
 } from './preview-ownership'
-import { closingForAgent, holdPagesToAsk } from './preview-page-close'
+import { closingForAgent, holdPagesToAsk, isAgentClosing } from './preview-page-close'
 import { parseTabList, persistableTabs, savePageAddress, savePoppedTab, TABS_STORAGE_KEY, watchPageAddresses } from './preview-persistence'
 import { normalizeProfileKey } from './profile'
 import {
@@ -1730,11 +1730,11 @@ export function restorePreviewTab(profile: string, tab: PreviewTab, index: numbe
  *  tab with an unsaved spot-editor draft never closes silently, whoever asks
  *  (the tab ✕, ⌘W, Close others/all, an agent's close_preview): it stays open
  *  and joins the discard confirmation queue. */
-function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = false } = {}) {
+function closeRightRailTabs(requested: ReadonlySet<string>, { byAgent = isAgentClosing(), discardDrafts = false } = {}) {
   const current = $previewTabs.get()
   // A page answers later: by then another chat or profile may be in front.
   const silent = silentPreviewTabUpdate
-  const finish = (tabId: string) => updateTabs(silent, () => closeRightRailTabs(new Set([tabId])))
+  const finish = (tabId: string) => updateTabs(silent, () => closeRightRailTabs(new Set([tabId]), { byAgent }))
   const tabIds = discardDrafts ? requested : holdPagesToAsk(holdDraftedTabs(requested), finish)
   tabIds.forEach(closeBackgroundTab)
 
@@ -1742,7 +1742,10 @@ function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = fa
     return
   }
 
-  rememberClosedPages(viewKey, current, tabIds)
+  if (!byAgent) {
+    rememberClosedPages(viewKey, current, tabIds)
+  }
+
   const next = current.filter(tab => !tabIds.has(tab.id))
   // The neighbour comes from the focused drawer: a hidden session's tab
   // must not become the selection.

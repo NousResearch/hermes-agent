@@ -18,7 +18,7 @@ import path from 'node:path'
 
 import { app, ipcMain, type Session, type WebContents, webContents } from 'electron'
 
-import { isLetterKey } from './preview-guest-escape'
+import { isHardReloadChord } from './preview-guest-escape'
 import { findIsUnanswered, GUEST_FIND_CHANNEL, GUEST_FIND_READY_CHANNEL, isFindChord } from './preview-guest-find'
 import { GUEST_KEY_CHANNEL, isPageChord, type PageKey, type PageKeyEvent } from './preview-guest-keys'
 import { isPreviewGuestSession } from './preview-guest-throttle'
@@ -203,6 +203,11 @@ function adoptGuest(guest: WebContents): void {
 
   guest.ipc.on(GUEST_KEY_CHANNEL, (_event, key: PageKey) => sendKey(key))
   guest.on('before-input-event', (event, input) => {
+    if (isMac && input.type === 'keyDown') {
+      // The View menu's item for this key reloads the whole app. The page still gets the key.
+      guest.setIgnoreMenuShortcuts(isHardReloadChord(input))
+    }
+
     if (input.type !== 'keyDown' || input.isAutoRepeat) {
       return
     }
@@ -210,11 +215,7 @@ function adoptGuest(guest: WebContents): void {
     const { alt: altKey, code, control: ctrlKey, key, meta: metaKey, shift: shiftKey } = input
     const pageKey = { altKey, code, ctrlKey, key, metaKey, shiftKey }
 
-    // The View menu's item for this key reloads the whole app, and would hear of it before the page's answer.
-    if (isMac && metaKey && shiftKey && !altKey && !ctrlKey && isLetterKey(input, 'r')) {
-      event.preventDefault()
-      sendKey(pageKey)
-    } else if (findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))) {
+    if (findIsUnanswered(guest.focusedFrame, frame => listening.has(frame.frameToken))) {
       if (isFindChord(input, isMac)) {
         event.preventDefault()
         openFindBar()

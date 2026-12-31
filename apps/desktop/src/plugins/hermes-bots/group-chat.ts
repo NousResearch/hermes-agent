@@ -738,10 +738,11 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
   current: Record<string, GroupChat> = $groupChats.get(),
   {
     preserveRooms = [],
+    withheldRooms = [],
     deletedRooms = [],
     tombstones = {},
     readStarted = disbandVersion
-  }: { deletedRooms?: string[]; preserveRooms?: string[]; tombstones?: Record<string, number>; readStarted?: number } = {}
+  }: { deletedRooms?: string[]; preserveRooms?: string[]; withheldRooms?: string[]; tombstones?: Record<string, number>; readStarted?: number } = {}
 ) {
   const remoteNorm = normalizeGroupChatSyncSnapshot(remote)
 
@@ -758,7 +759,9 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
     ...(current || {})
   }
 
-  const preserved = new Set(preserveRooms)
+  const preserved = new Set([...preserveRooms, ...withheldRooms])
+  // A withheld room with an id is deleted by that id only: a former name of it is marked deleted there.
+  const keptByName = new Set([...preserveRooms, ...withheldRooms.filter(name => rooms[name]?.roomId)])
   // A delayed sync read can predate the pending delete job. Runtime tombstones
   // still prove this exact local room was disbanded; never refill them from that read.
   const locallyDeleted = new Set([...deletedRooms, ...Object.keys(rooms).filter(name => rooms[name]?.tombstone)])
@@ -945,10 +948,8 @@ export function mergeRemoteGroupChatSnapshotIntoRooms(
       // Id tombstones are final — the id is never reused, so there is no
       // legitimate higher-revision recreation to protect.
       delete rooms[targetName]
-    } else if (!preserved.has(targetName)) {
-      const deletedRevision = Math.max(0, Number(deletedAt || 0))
-
-      if (deletedRevision >= Number(rooms[targetName]?.syncRevision || 0)) {
+    } else if (!keptByName.has(targetName)) {
+      if (deletedAt >= Number(rooms[targetName]?.syncRevision || 0)) {
         delete rooms[targetName]
       }
     }
@@ -1108,21 +1109,20 @@ async function groupChatRemoteSnapshot(job: Pick<GroupChatSyncJob, 'connectionId
   }
 }
 
-/** Pull the shared room projection into this Desktop before it publishes any
- *  local state. This is the receive half of the client-only sync contract. */
-export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
-  const { snapshot: remote, readStarted } = await groupChatRemoteSnapshot({
-    connectionId
-  })
-
-  if (!remote) {
+/** Take over what a gateway's mirror holds. A room this Desktop withholds from that gateway keeps its own name,
+ *  members and settings: the copy there is an older one that no edit reaches. Its messages are still added. */
+async function readBackGroupChats(connectionId: string, { hosting, readStarted, snapshot }: Awaited<ReturnType<typeof groupChatRemoteSnapshot>>) {
+  if (!snapshot) {
     return false
   }
 
   const pending = groupChatSyncPendingByConnection.get(String(connectionId || ''))
+  const current = $groupChats.get()
+  const published = groupChatRoomsFor(hosting)
 
-  const merged = mergeRemoteGroupChatSnapshotIntoRooms(remote, $groupChats.get(), {
+  const merged = mergeRemoteGroupChatSnapshotIntoRooms(snapshot, current, {
     preserveRooms: pending?.changedRooms || [],
+    withheldRooms: Object.keys(current).filter(name => !published[name]),
     deletedRooms: pending?.deletedRooms || [],
     tombstones: groupChatTombstones,
     readStarted
@@ -1132,6 +1132,12 @@ export async function pullGroupChatServerState(connectionId: string = groupChatS
   await persistGroupChatRooms(merged)
 
   return true
+}
+
+/** Pull the shared room projection into this Desktop before it publishes any
+ *  local state. This is the receive half of the client-only sync contract. */
+export async function pullGroupChatServerState(connectionId: string = groupChatSyncConnectionId()) {
+  return readBackGroupChats(connectionId, await groupChatRemoteSnapshot({ connectionId }))
 }
 
 /** Drop rooms this Desktop only ever received from a gateway mirror and
@@ -1294,20 +1300,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       !(job.deletedRooms || []).length &&
       groupChatSyncPayloadEqual(snapshot, remoteState.raw)
     ) {
-      if (remoteState.snapshot) {
-        const pending = groupChatSyncPendingByConnection.get(id)
-
-        const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(remoteState.snapshot, $groupChats.get(), {
-          preserveRooms: pending?.changedRooms || [],
-          deletedRooms: pending?.deletedRooms || [],
-          tombstones: groupChatTombstones,
-          readStarted: remoteState.readStarted
-        })
-
-        $groupChats.set(mergedRooms)
-        await persistGroupChatRooms(mergedRooms)
-      }
-
+      await readBackGroupChats(id, remoteState)
       groupChatSyncRetryCounts.delete(id)
 
       return
@@ -1351,20 +1344,7 @@ async function flushGroupChatServerSync(connectionId?: string) {
       throw new Error('Group chat ui_meta revision missing after read-back')
     }
 
-    if (confirmedState.snapshot) {
-      const pending = groupChatSyncPendingByConnection.get(id)
-
-      const mergedRooms = mergeRemoteGroupChatSnapshotIntoRooms(confirmedState.snapshot, $groupChats.get(), {
-        preserveRooms: pending?.changedRooms || [],
-        deletedRooms: pending?.deletedRooms || [],
-        tombstones: groupChatTombstones,
-        readStarted: confirmedState.readStarted
-      })
-
-      $groupChats.set(mergedRooms)
-      await persistGroupChatRooms(mergedRooms)
-    }
-
+    await readBackGroupChats(id, confirmedState)
     groupChatSyncRetryCounts.delete(id)
   } catch {
     if (!groupChatSyncDisposed) {

@@ -211,8 +211,74 @@ it('leaves the copy a machine already has alone when a group chat withheld from 
   scheduleGroupChatServerSync($groupChats.get(), { changedRooms: ['Plan'], deletedRooms: ['Budget'] })
   await settle()
   const mirror = machines.get('work')!.meta['hermes-bots-groups'] as { deleted?: object; rooms: typeof copy }
-  expect([mirror.rooms['id:r1'].name, mirror.rooms['id:r1'].members[0].name, mirror.deleted ?? {}, 'Plan' in $groupChats.get() || 'Budget' in $groupChats.get()])
-    .toEqual(['Budget', 'support', { 'name:Budget': expect.any(Number) }, true])
+  expect([mirror.rooms['id:r1'].name, mirror.rooms['id:r1'].members[0].name, mirror.deleted ?? {}, Object.keys($groupChats.get())])
+    .toEqual(['Budget', 'support', { 'name:Budget': expect.any(Number) }, ['Plan']])
+})
+
+describe('a copy that is withheld from a machine that is not certain', () => {
+  const LEGAL_SEAT = row('legal', 'home', 'i-home')
+  const user = (id: string, text: string, at: number) => ({ at, from: { kind: 'user' as const, name: 'You' }, id, text, thread: 't0' })
+
+  /** The older copy on that machine, with a higher revision and a message that exists only there. */
+  const older = () => ({ 'hermes-bots-groups': { rooms: { 'id:r1': { holdDetection: true, image: 'data:image/png;base64,AA', log: [user('m0', 'old numbers', 1), user('m9', 'only there', 2)],
+    members: [{ connectionId: 'work', name: 'support' }], name: 'Budget', revision: 30, roomId: 'r1' } }, version: 3 } })
+
+  const readBack: [string, (name: string) => Promise<unknown>][] = [
+    ['at start', () => pullGroupChatServerState('work')],
+    ['on reconnect', async () => { scheduleGroupChatServerSync(); await settle() }],
+    ['after a flush', async name => { scheduleGroupChatServerSync($groupChats.get(), { changedRooms: [name] }); await settle() }]
+  ]
+
+  const edits: [string, string, Partial<GroupChat>][] = [
+    ['a rename', 'Plan', {}],
+    ['a member change', 'Budget', { members: [HOME, noId(MINE), LEGAL_SEAT] }],
+    ['a setting', 'Budget', { holdDetection: false, image: 'data:image/png;base64,BB' }],
+    ['a message', 'Budget', { log: [user('m0', 'old numbers', 1), user('m1', 'new here', 3)] }]
+  ]
+
+  it.each(edits.flatMap(([edit, ...rest]) => readBack.map(([when, read]) => [edit, when, read, ...rest] as const)))('does not undo %s when it is read back %s', async (_edit, _when, read, name, change) => {
+    setUp([HOME, noId(MINE)], [HOME, THEIRS], { holdDetection: true, image: 'data:image/png;base64,CC', syncRevision: 5, ...change })
+    const local = $groupChats.get().Budget
+    $groupChats.set({ [name]: local })
+    Object.assign(machines.get('work')!, { meta: older(), revision: 40 })
+    await read(name)
+    const all = $groupChats.get()
+    const picture = (room: GroupChat) => [room.members!.map(member => `${member.name}@${member.connectionId}`), room.holdDetection, room.image]
+    expect(Object.keys(all)).toEqual([name])
+    expect(picture(all[name])).toEqual(picture(local))
+    expect(all[name].log.map(entry => entry.text)).toEqual([...new Set(['old numbers', 'only there', ...local.log.map(entry => entry.text)])])
+    // And that machine still gets nothing of it.
+    expect([copyOn('work').includes('new here'), copyOn('work').includes('Plan')]).toEqual([false, false])
+  })
+
+  it('does not delete the group chat when it is renamed and gets its old name back', async () => {
+    setUp([HOME, noId(MINE)], [HOME, THEIRS], { syncRevision: 5 })
+    Object.assign(machines.get('work')!, { meta: older(), revision: 40 })
+
+    for (const [from, to] of [['Budget', 'Plan'], ['Plan', 'Budget']]) {
+      $groupChats.set({ [to]: $groupChats.get()[from] })
+      scheduleGroupChatServerSync($groupChats.get(), { changedRooms: [to], deletedRooms: [from] })
+      await settle()
+      expect(Object.keys($groupChats.get())).toEqual([to])
+    }
+
+    await pullGroupChatServerState('work')
+    expect(sent()).toContain('old numbers')
+  })
+
+  it.each([['id:r1', 'r1'], ['name:Budget', undefined]])('is still deleted when another Desktop deleted it: %s', async (key, roomId) => {
+    setUp([HOME, noId(MINE)], [HOME, THEIRS], { roomId, syncRevision: 5 })
+    machines.get('work')!.meta = { 'hermes-bots-groups': { deleted: { [key]: 30 }, rooms: {}, version: 3 } }
+    await pullGroupChatServerState('work')
+    expect($groupChats.get()).toEqual({})
+  })
+
+  it('follows the normal rule again once the member is certain', async () => {
+    setUp([HOME, MINE], [HOME, MINE], { syncRevision: 5 })
+    machines.get('work')!.meta = older()
+    await pullGroupChatServerState('work')
+    expect($groupChats.get().Budget.members!.map(member => member.name)).toEqual(['support'])
+  })
 })
 
 /** What the group chat keeps for one member, and how often an edit wrote to its machine. */

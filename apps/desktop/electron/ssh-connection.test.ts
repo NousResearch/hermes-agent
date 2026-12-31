@@ -601,7 +601,7 @@ test('mux forward keeps the ControlPersist master alive until the final forward 
   try {
     const spawnFn = scriptedSpawn({ code: 0 })
 
-    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+    const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: true, controlDir: '/tmp/d' })
 
     await conn.forward(5000, 6000)
     await conn.forward(5001, 6001)
@@ -656,6 +656,7 @@ test('no-mux: open() verifies auth with a one-shot exec, no -M master', async ()
   const spawnFn = scriptedSpawn({ code: 0 })
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
   await conn.open()
+  assert.equal(spawnFn.calls.length, 1)
   assert.ok(!spawnFn.calls.some(args => args.includes('-M')), 'no master should be spawned')
   assert.ok(
     spawnFn.calls.some(args => args[args.length - 1] === 'exit 0'),
@@ -674,10 +675,14 @@ test('SSH probe never creates or closes a ControlMaster', async () => {
   assert.ok(!args.some(value => /Control(?:Master|Path|Persist)/.test(value)))
 })
 
-test('no-mux: open() classifies auth failure', async () => {
-  const spawnFn = scriptedSpawn([{ code: 255, stderr: 'me@box: Permission denied (publickey).' }])
+test('no-mux: open() reports the first auth failure without a second probe', async () => {
+  const spawnFn = scriptedSpawn([
+    { code: 255, stderr: 'me@box: Permission denied (publickey).' },
+    { code: 255, stderr: '' }
+  ])
   const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
   await assert.rejects(conn.open(), (err: any) => err.kind === 'auth-failed')
+  assert.equal(spawnFn.calls.length, 1)
 })
 
 test('open() records what the failed ssh did in the desktop log (#80836)', async () => {
@@ -749,7 +754,10 @@ test('mux open() does not classify a signal-killed master with empty stderr as u
     return { signal: 'SIGHUP', stderr: '' }
   })
 
-  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+  const conn = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn, mux: true, controlDir: path.join(os.tmpdir(), 'hermes-ssh-open-signal') }
+  )
 
   await assert.rejects(
     () => conn.open(),
@@ -769,7 +777,7 @@ test('exec() does not classify a signal death with empty stderr as unreachable',
 
 test('forward() does not classify a signal death with empty stderr as unreachable', async () => {
   const spawnFn = scriptedSpawn([{ signal: 'SIGPIPE', stderr: '' }])
-  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, controlDir: '/tmp/d' })
+  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: true, controlDir: '/tmp/d' })
 
   await assert.rejects(
     () => conn.forward(5000, 6000),
@@ -796,7 +804,8 @@ test('close() does not report a signal-killed -O exit with empty stderr as unrea
     { host: 'box', user: 'me' },
     {
       spawnFn,
-      controlDir: '/tmp/d',
+      mux: true,
+      controlDir: path.join(os.tmpdir(), 'hermes-ssh-close-signal'),
       controlMasterHolders: createControlMasterHolders(),
       rememberLog: line => logs.push(line)
     }

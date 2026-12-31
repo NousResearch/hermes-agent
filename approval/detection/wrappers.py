@@ -20,6 +20,7 @@ import itertools
 import os
 import re
 
+from approval.detection.awk_commands import awk_programs, awk_shell_commands
 from approval.detection.ansi_c import expand_ansi_c_quotes
 from approval.detection.env_split import _env_split_payload
 from approval.detection.parser_budget import _scan_shell
@@ -104,7 +105,7 @@ _SUDO_LONG_FLAGS = frozenset({
 
 # A redirection before (or between) the words of a simple command (`2>/dev/null reboot`, `<<EOF reboot`); not
 # a process substitution. Its target word (a heredoc's delimiter) follows.
-_LEADING_REDIRECT_RE = re.compile(r"[^\S\n]*+(?:\d+|&)?(?:>>|>&|>\||<>|<&|<<<|<<-?|>|<)(?![<(])")
+_LEADING_REDIRECT_RE = re.compile(r"[^\S\n]*+(?:\d+|&|\{\w+\})?(?:>>|>&|>\||<>|<&|<<<|<<-?|>|<)(?![<(])")
 
 # A quoted Windows path to a program (`"C:\Program Files\x\tool.exe"`): its directory may hold spaces, which the
 # rules' unquoted path prefix cannot read. Group 2 is the file name.
@@ -381,7 +382,7 @@ def _command_words(command: str) -> list[tuple[str, int, int]]:
     so a `;` or `)` inside `$(...)` or `$((...))` neither splits a word nor ends the list.
     Redirections (`2>/dev/null`, `> out`) are the shell's, not the program's, and are left out."""
     words, value, begin = [], [], None
-    for kind, i, j, quote in _scan_shell(command, subst="uq", brace=True):
+    for kind, i, j, quote in _scan_shell(command, subst="uqp", brace=True):
         if kind == "esc" and command[i + 1] == "\n":
             continue  # a line continuation is gone before the shell splits words
         if kind == "char" and quote is None and command[i].isspace():
@@ -391,7 +392,7 @@ def _command_words(command: str) -> list[tuple[str, int, int]]:
             continue
         # `\;>/dev/null`: an operator ends the word before it, except its own fd number.
         if (kind == "char" and quote is None and (command[i] in "<>" or command.startswith("&>", i)) and begin is not None
-                and not re.fullmatch(r"(?:\d+|&)?[<>]*", command[begin:i])):
+                and not re.fullmatch(r"(?:\d+|&|\{\w+\})?[<>]*", command[begin:i])):
             words.append(("".join(value), begin, i))
             value, begin = [], None
         if begin is None:
@@ -412,6 +413,14 @@ def _command_words(command: str) -> list[tuple[str, int, int]]:
         else:
             argv.append(word)
     return argv
+
+
+def _argv_readings(command: str):
+    """The words of one bounded *command*: as lexed, with redirections among them, then as the program gets them."""
+    tokens = _shell_segment_tokens(command, 0) or []
+    yield tokens
+    if ("<" in command or ">" in command) and (argv := [word[0] for word in _command_words(command)]) != tokens:
+        yield argv
 
 
 def _owns_next_word(word: str) -> bool:
@@ -486,20 +495,32 @@ def _watch_payloads(command: str):
 
 
 def _env_payloads(command: str):
-    if (tokens := _shell_segment_tokens(command, 0)) and (payload := _env_split_payload(tokens)):
-        yield payload
+    yield from filter(None, map(_env_split_payload, _argv_readings(command)))
 
 
 def _su_payloads(command: str, script: bool = False):
-    if (tokens := _shell_segment_tokens(command, 0)) and (payload := _su_command_payload(tokens[1:], script)):
-        yield payload
+    yield from filter(None, (_su_command_payload(argv[1:], script) for argv in _argv_readings(command)))
+
+
+# A word that starts with `$x`, `$(...)` or a backtick, quoted or not (`$"..."` is a string).
+_LEADING_EXPANSION_RE = re.compile(r"""(?:""|'')*+"?(?:\$(?!")|`)""")
+
+
+def _awk_payloads(command: str):
+    words = _command_words(command)[1:]
+    expansions = {index for index, (_, start, _) in enumerate(words) if _LEADING_EXPANSION_RE.match(command, start)}
+    yield from filter(None, awk_shell_commands(awk_programs([word[0] for word in words], expansions)))
 
 
 # Carrier name -> reader of one bounded command, yielding what that command runs.
 _CARRIER_READERS = {
+    "awk": _awk_payloads,
     "env": _env_payloads,
     "find": _find_action_payloads,
+    "gawk": _awk_payloads,
     "gfind": _find_action_payloads,
+    "mawk": _awk_payloads,
+    "nawk": _awk_payloads,
     "runuser": _su_payloads,
     "script": functools.partial(_su_payloads, script=True),
     "su": _su_payloads,
@@ -508,8 +529,8 @@ _CARRIER_READERS = {
 
 
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c, script -c, watch or a shell -c would run, and the
-    argv of each find action."""
+    """Literal command strings that env -S, su -c, runuser -c, script -c, watch, an awk program or a shell -c would run,
+    and the argv of each find action."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _execution_flag_findings, _iter_shell_command_word_spans,
         _iter_top_level_shell_segments, _shell_command_segment,

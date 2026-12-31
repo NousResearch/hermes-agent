@@ -13,9 +13,9 @@ from approval.detection.fetch_exec import heredoc_scan_sources
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
     _MAX_EVAL_NESTING, _SHELL_NAMES_RE, _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
-    _nested_payloads, _normalize_command_for_detection, _shell_command_segment, _shell_segment_tokens,
+    _nested_payloads, _normalize_command_for_detection, _shell_command_segment,
 )
-from approval.detection.wrappers import _carried_payloads, strip_wrapper_prefixes
+from approval.detection.wrappers import _argv_readings, _carried_payloads, strip_wrapper_prefixes
 
 # Characters of projected payloads (env -S, -c, eval) the deny walk reads, per character of the command:
 # each payload is rescanned whole, so a chain of carriers (`env -S '${A}' ` repeated) is quadratic without it. One
@@ -86,10 +86,9 @@ def _deny_projection_variants(command: str, capped: list[str]):
                 # executable positions; never parse its rewritten quotes again.
                 yield _normalize_command_for_detection(candidate)
             if os.path.basename(executable) == "env":
-                tokens = _shell_segment_tokens(segment, 0)
-                if tokens:
+                for argv in _argv_readings(segment):
                     # An unresolvable ${NAME} still splits into the argv env runs.
-                    payload = _env_split_payload(tokens, unresolved=True, capped=capped)
+                    payload = _env_split_payload(argv, unresolved=True, capped=capped)
                     if payload:
                         pending.append((payload, eval_depth))
         # -c payloads and eval code; eval nesting is bounded as on the floors, and *capped* records a source

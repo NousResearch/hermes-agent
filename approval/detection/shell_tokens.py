@@ -4,6 +4,7 @@ one for quoted-grep-operand handling.
 Moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quoted_grep_pattern_spans` there.
 """
 
+import re
 import shlex
 
 from approval.detection.parser_budget import _scan_shell

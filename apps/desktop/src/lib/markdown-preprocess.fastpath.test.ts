@@ -25,6 +25,26 @@ describe('preprocessMarkdown fast paths and settled prose cache', () => {
     expect(preprocessMarkdown('~~~ts\nconst x = 1\n~~~')).toBe('~~~ts\nconst x = 1\n~~~')
   })
 
+  it('keeps inline-code prices linear instead of rescanning every span per dollar', () => {
+    const median = (line: string) => {
+      const text = line.repeat(8_000)
+      const times: number[] = []
+
+      for (let run = 0; run < 3; run += 1) {
+        const started = performance.now()
+        expect(preprocessMarkdown(`${text}${run}`)).toContain('sku')
+        times.push(performance.now() - started)
+      }
+
+      return times.sort((a, b) => a - b)[1]
+    }
+
+    const plain = median(' sku  $5\n')
+    const mixed = median('`sku` $5\n')
+
+    expect(mixed).toBeLessThan(plain * 20 + 20)
+  })
+
   it('does not reuse cached settled prose without citations once a Sources section lands', () => {
     const prefix = 'Claim one[1].\n\n```ts\nconst a = 1\n```\n\nClaim two[1].\n\n```ts\nconst b = 2\n```\n\n'
 

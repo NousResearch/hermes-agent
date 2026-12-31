@@ -264,9 +264,9 @@ function RepoFlatSection({
           key={group.id}
           // The kanban bucket is read-only: it aggregates many task worktrees, so
           // "new session here" and "remove worktree" have no single target.
+          onHide={() => dismissWorktree(laneKey(group))}
           onNewSession={group.isKanban ? undefined : onNewSession}
           onNewSessionSplit={group.isKanban ? undefined : onNewSessionSplit}
-          onHide={() => dismissWorktree(laneKey(group))}
           onRemove={
             group.isMain ||
             group.isKanban ||

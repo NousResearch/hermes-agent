@@ -357,6 +357,9 @@ export const zhHantSettings = {
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
+      turnWorkFoldTitle: '將結束的回合摺疊為一行',
+      turnWorkFoldDesc:
+        '回合結束後，把它的工具呼叫行與其中的說明摺疊成一行「已工作」。關閉後，工作記錄會保留在對話中。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>
         `縮放整個應用程式的文字與介面。也可使用 Cmd/Ctrl 加 +、- 或 0 調整。目前：${percent}%`,
@@ -892,7 +895,7 @@ export const zhHantSettings = {
       deleteFailed: '刪除失敗',
       title: '自訂端點',
       deleteEndpoint: '刪除端點',
-      emptyDescription: '在下方新增 OpenAI 相容端點。',
+      emptyDescription: '每個智慧體都有自己的自訂端點。在下方新增 OpenAI 相容端點。',
       emptyTitle: '尚無自訂端點',
       namePlaceholder: '我的代理',
       contextPlaceholder: '自動'
@@ -1372,6 +1375,10 @@ export const zhHantSettings = {
       installing: '正在安裝執行環境…',
       installFailed: '執行環境安裝失敗',
       hardwareTitle: '本機配置',
+      hardwareTitleOn: machine => `${machine} 的硬體配置`,
+      installDetailOn: machine => `將 llama.cpp 推理引擎（數百 MB）下載到 ${machine}。下載的模型完全在 ${machine} 上執行，無需帳號。`,
+      quickstartDetailOn: (model, size, machine) => `一鍵在 ${machine} 上完成所有設定：本機引擎、${model}（需下載 ${size}），並設為新工作階段的預設模型。`,
+      quickstartDetailReadyOn: (model, machine) => `一鍵將 ${model} 設為新工作階段的預設模型。所有內容都在 ${machine} 上執行。`,
       hardwareLoading: '正在檢測硬體…',
       vram: label => `${label} 顯示記憶體`,
       ram: label => `${label} 記憶體`,

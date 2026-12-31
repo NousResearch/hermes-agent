@@ -18,7 +18,7 @@ import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { _resetSidebarSnapshotForTests } from '@/store/sidebar-snapshot'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { dropListedSession } from './use-session-actions/utils'
+import { dropListedSession } from './use-session-actions/listed-rows'
 import { useSessionListActions } from './use-session-list-actions'
 
 // A device whose gateway did not answer (not connected, or its read failed) keeps its chats in the

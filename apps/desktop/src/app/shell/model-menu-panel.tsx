@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { Codicon } from '@/components/ui/codicon'
 import { DropdownMenuItem, dropdownMenuRow } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
@@ -26,6 +27,15 @@ interface ModelMenuPanelProps extends ModelMenuHostProps {
   onFollowDefaultModel?: () => void
 }
 
+/** Whose setup this menu opens: a primary chat's own agent, which the window may not be on; a tile's menu is
+ *  already given its owner. */
+function useSetupOwner(ownerConnectionId: string | undefined, profile: string, setupProfile: string | undefined) {
+  const view = useSessionView()
+  const chat = useChatSetupOwner(useStore(view.$storedId), ownerConnectionId, profile)
+
+  return view.kind === 'primary' ? chat : { connectionId: ownerConnectionId, profile: setupProfile ?? profile }
+}
+
 /**
  * The composer's model menu: `ModelCatalogMenu` (the shared renderer) plus the
  * controller that gives a selection its meaning HERE (`useModelMenuController`).
@@ -37,6 +47,7 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
   const [refreshing, setRefreshing] = useState(false)
   const queryClient = useQueryClient()
   const view = useSessionView()
+  const setupOwner = useSetupOwner(ownerConnectionId, profile, props.setupProfile)
   const modelSource = useStore($currentModelSource)
   const { activeSessionId, controller } = useModelMenuController(props)
   const effortPick = useStore($composerReasoningEffort)
@@ -109,13 +120,13 @@ export function ModelMenuPanel({ onFollowDefaultModel, ...props }: ModelMenuPane
         </>
       }
       gateway={gateway}
-      header={<LocalSetupMenuRow />}
+      header={<LocalSetupMenuRow owner={setupOwner} />}
       includeMoa
       ownerConnectionId={ownerConnectionId}
       profile={profile}
       request={requestGateway}
       sessionId={activeSessionId}
-      setupProfile={props.setupProfile}
+      setupOwner={setupOwner}
     />
   )
 }

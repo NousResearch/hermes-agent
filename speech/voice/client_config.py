@@ -87,14 +87,9 @@ def stt_hallucination_filter() -> dict[str, Any]:
     (``transcribe_recording`` → ``is_whisper_hallucination``), shipped to the
     client so a client-direct transcription agrees with a relayed one instead
     of submitting "thank you" on silence as a real turn."""
-    from speech.voice_mode_transcript import WHISPER_HALLUCINATIONS
+    from speech.voice_mode_transcript import _HALLUCINATION_REPEAT_RE, WHISPER_HALLUCINATIONS
 
-    return {
-        "phrases": sorted(WHISPER_HALLUCINATIONS),
-        # Python's _HALLUCINATION_REPEAT_RE (IGNORECASE) for repetitive filler
-        # like "OK. OK. OK." — a JS regex source, so a single backslash.
-        "repeat_regex": "^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$",
-    }
+    return {"phrases": sorted(WHISPER_HALLUCINATIONS), "repeat_regex": _HALLUCINATION_REPEAT_RE.pattern}
 
 
 def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
@@ -136,8 +131,10 @@ def _resolve_stt_client_config() -> dict[str, Any]:
     timeout_s = tc._config_number(_section(stt_config, "openai"), "timeout", 60.0)
 
     def direct(wire: str, base_url: Any, api_key: str, model: Any) -> dict[str, Any]:
+        # Only these models take several languages; the desktop sends any other hint as one code.
+        hint = language if model in tc.OPENAI_LANGUAGE_LIST_MODELS else tc.single_language(language)
         # ``label``: the name the desktop's own STT errors give the provider (one source with the relay's).
-        return _direct(wire, provider, base_url, api_key, model, language=language, timeout_s=timeout_s,
+        return _direct(wire, provider, base_url, api_key, model, language=hint, timeout_s=timeout_s,
                        hallucination_filter=stt_hallucination_filter(), label=tc.stt_provider_label(provider))
 
     def env_base_url(env_var: str, default: str) -> str:

@@ -2701,11 +2701,11 @@ class TestSummaryPromptBounding:
         assert "[TOOL RESULT oversized-mid]: yyyy" in sampled
         assert sampled.count("y" * 1000) < (cap // 2) // 1000
         assert sampled.count("[USER]: record-") > 8
-        # The budget-extension pass hands out headroom round-robin, so no region ends up with
-        # more than its even share plus one record (the granularity of whole-record growth).
+        # The budget-extension pass hands out headroom round-robin, so no region of like-sized records
+        # ends up with more than its even share plus one record (the granularity of whole-record growth).
         per_slice = [
             sec.count("[USER]: record-") for sec in self._ELISION_MARKER.split(sampled)
-            if "[USER]: record-" in sec
+            if "[USER]: record-" in sec and "oversized-mid" not in sec
         ]
         assert max(per_slice) <= sum(per_slice) / len(per_slice) + 1, per_slice
 
@@ -2714,13 +2714,13 @@ class TestSummaryPromptBounding:
         one run joined by the record separator — no zero-width elision marker, no missing
         separator — and the coverage telemetry still counts each shown record once."""
         cap = ContextCompressor._SUMMARY_INPUT_MAX_CHARS
-        records = [f"[USER]: record-{i:02d} " + ("x" * 8500) for i in range(20)]
+        records = [f"[USER]: record-{i:02d} " + ("x" * 4000) for i in range(42)]  # under the fair floor
         assert sum(map(len, records)) > cap  # sampling engages, with headroom > one gap
         sampled, coverage = ContextCompressor._sample_summary_records(records)
         assert len(sampled) <= cap
         shown = [int(i) for i in re.findall(r"record-(\d\d) x", sampled)]
         assert shown == sorted(set(shown))
-        assert shown[-1] == 19 and shown[0] == 0
+        assert shown[-1] == 41 and shown[0] == 0
         assert coverage["sampled_record_count"] == len(shown)
         # At least one initial gap was closed: fewer markers than the n-1 the n slices started with.
         assert sampled.count("chars elided") < ContextCompressor._SAMPLED_INPUT_SLICES - 1

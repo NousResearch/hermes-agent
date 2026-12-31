@@ -505,9 +505,13 @@ def clone_channels_refusal(source_dir: Path, source_label: str) -> Optional[str]
     the source, so the copied bot would be parked as a duplicate credential at once (the same finding
     the migrate preflight reports). ``None`` when the copy is allowed. Shared by CLI, REST and TUI
     through :func:`hermes_cli.profiles.create_profile`."""
-    from hermes_cli.gateway_multiplex_served import recorded_served_profiles
+    from hermes_cli.gateway_multiplex_mode import explicit_multiplex_flag
+    from hermes_cli.gateway_multiplex_served import live_default_gateway_pid, recorded_served_profiles
     from hermes_cli.profiles import normalize_profile_name
+    from hermes_constants import get_default_hermes_root
     served = recorded_served_profiles()
+    if served is None and live_default_gateway_pid() is not None and explicit_multiplex_flag(get_default_hermes_root()):
+        served = ["default", source_label]  # still starting: it is about to serve the source
     if not served or len(served) < 2 or normalize_profile_name(source_label) not in {
         normalize_profile_name(p) for p in served
     }:

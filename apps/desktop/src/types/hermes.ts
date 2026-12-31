@@ -654,6 +654,8 @@ export interface PaginatedSessions {
   /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
    *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
   uncovered_connections?: string[]
+  /** Each machine's own `profile_totals`, by connection id, when the answer spans machines. */
+  agent_totals?: Record<string, Record<string, number>>
 }
 
 export interface SessionCreateResponse {
@@ -1293,6 +1295,11 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
   provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
+  /** The skill's folder on its machine. Absent on older backends. */
+  path?: string
+  /** The name a hub install is recorded under (its folder), which update and removal act on; null for any
+   *  other skill. Absent on older backends. */
+  hub_name?: string | null
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
   /** Set when the installed skill is on the revocation list and cannot load. */

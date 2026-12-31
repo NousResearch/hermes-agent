@@ -879,7 +879,7 @@ export function usePromptActions({
   )
 
   const transcribeVoiceAudio = useCallback(
-    async (audio: Blob, owner?: ResolvedOwner) => {
+    async (audio: Blob, owner?: ResolvedOwner, handsFree = false) => {
       if (!owner && !sttEnabled) {
         throw new Error(copy.sttDisabled)
       }
@@ -895,14 +895,14 @@ export function usePromptActions({
       // the relay would fail identically, just slower. `owner` is the
       // recording's owner, resolved when the mic opened: the config lookup and
       // the relay decode on the backend its STT warm-up targeted.
-      const direct = await transcribeAudioClientDirect(audio, owner)
+      const direct = await transcribeAudioClientDirect(audio, owner, handsFree)
 
       if (direct !== null) {
         return direct
       }
 
       const dataUrl = await blobToDataUrl(audio)
-      const result = await transcribeAudio(dataUrl, audio.type, owner)
+      const result = await transcribeAudio(dataUrl, audio.type, owner, handsFree)
 
       return result.transcript
     },
@@ -945,7 +945,7 @@ export function usePromptActions({
         )
 
         if (stopHoldNotStored(reply)) {
-          notify({ kind: 'warning', message: copy.stopHoldNotStored })
+          notify({ kind: 'warning', durationMs: 0, message: copy.stopHoldNotStored })
         }
 
         // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
@@ -1601,7 +1601,7 @@ export function usePromptActions({
         if (planned === null || typeof planned === 'string') {
           if (planned) {
             // The edited turn moved while the confirm was open, or can't be identified: nothing was sent.
-            notify({ kind: 'warning', message: copy[planned] })
+            notify({ kind: 'warning', durationMs: 0, message: copy[planned] })
           }
 
           // Nothing was cut. A turn the backend accepted meanwhile (another window, a queued
@@ -1687,7 +1687,7 @@ export function usePromptActions({
 
       if (typeof planned === 'string') {
         // Nothing was sent or changed: the target moved, or its stored row could not be identified.
-        notify({ kind: 'warning', message: copy[planned] })
+        notify({ kind: 'warning', durationMs: 0, message: copy[planned] })
 
         return false
       }
@@ -1757,7 +1757,7 @@ export function usePromptActions({
         rollBackEdit(sessionId, messages)
 
         if (!isDeepTruncateRefusal(surfaced) || surfacedConfirmed) {
-          notifyError(surfaced, unavailable ? copy.editTurnUnavailable : copy.editFailed)
+          notifyError(surfaced, unavailable ? copy.editTurnUnavailable : copy.editFailed, { durationMs: 0 })
         } else if ((await confirmDeep()) && activeSessionIdRef.current === sessionId) {
           // Re-run from the top: the session is re-read and re-validated after this wait. The answer
           // belongs to this session (a switch during the dialog drops it) and to *planning*: after a

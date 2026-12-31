@@ -334,6 +334,11 @@ data: {
 `'top' | 'bottom' | 'left' | 'right' | 'center'`. Declare a `width`/`height` so
 the pane doesn't claim half the zone.
 
+`data.tabLead` draws an icon in front of the tab's name (for example
+`tabLead: () => jsx(Codicon, { name: 'note', size: '0.8125rem' })`). On hover the close
+button takes the icon's place, as it does on Files and Terminal. A pane without
+`tabLead` gets a generic plugin icon in the redesigned app.
+
 Closing the only pane contributed by a plugin disables that plugin, which can
 be re-enabled from **Capabilities → Plugins**. When a plugin contributes multiple
 panes, closing one dismisses only that pane and leaves the plugin's other panes,

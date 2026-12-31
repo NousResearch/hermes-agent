@@ -374,6 +374,16 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _restore_omitted_media(messages: list[dict], history: list, positions: dict[int, int]) -> None:
+    """Add the ``MEDIA:`` lines stored answers lack; *positions* maps *history* indexes to *messages* ones."""
+    from gateway.run_media_append import omitted_media_by_answer
+
+    for index, media in omitted_media_by_answer(history).items():
+        if index in positions:
+            row = messages[positions[index]]
+            row["display_content" if "display_content" in row else "text"] += media
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -385,7 +395,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
 
     messages = []
     tool_call_args = {}
-    for m in history:
+    positions = {}
+    for index, m in enumerate(history):
         if not isinstance(m, dict):
             continue
         m = project_compaction_message_for_display(m)
@@ -459,8 +470,11 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
             msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
+        positions[index] = len(messages)
         messages.append(msg)
-    return project_history_commentary(messages, home=profile_home)
+    messages = project_history_commentary(messages, home=profile_home)
+    _restore_omitted_media(messages, history, positions)
+    return messages
 
 
 def _coerce_seed_history(value: Any) -> list[dict]:

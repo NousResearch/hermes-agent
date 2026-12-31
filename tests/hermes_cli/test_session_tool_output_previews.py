@@ -595,3 +595,48 @@ def test_reference_backend_previews_every_tool_envelope_like_sqlite(preview_clie
     for cid in cases:
         assert sqlite_rows[cid][1] is True, cid
         assert reference_rows[cid] == sqlite_rows[cid], cid
+
+
+def test_a_stored_voice_note_keeps_its_player_on_every_page_that_holds_its_turn(preview_client):
+    """The stored answer omits the ``MEDIA:`` line the live reply had (#178215)."""
+    db, client, _ = preview_client
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "send a voice note"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "text_to_speech", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "tool_name": "text_to_speech",
+         "content": json.dumps({"success": True, "media_tag": "MEDIA:/tmp/a.mp3", "pad": "x" * 4000})},
+        {"role": "assistant", "content": "Here you go"},
+    ])
+    url = "/api/sessions/preview-sess/messages?include_compacted=true&order=latest"
+    for query in ("&limit=120&tool_preview_chars=2048", "&limit=120&omit_tool_outputs=true", "&limit=3"):
+        answer = client.get(url + query).json()["messages"][-1]
+        assert (answer["content"], answer["display_content"]) == ("Here you go", "Here you go\nMEDIA:/tmp/a.mp3")
+    # The call is on the previous page: nothing here proves which tool made the file.
+    assert "display_content" not in client.get(url + "&limit=2").json()["messages"][-1]
+    assert db.messages.latest_dialogue_message("preview-sess") == "Here you go"
+
+
+@pytest.mark.parametrize("prompt", ["a cat", "p" * 4000], ids=["short-payload", "long-payload"])
+def test_a_stored_video_keeps_its_player_on_preview_and_text_only_pages(preview_client, prompt):
+    """Generated video results stay whole across ``tool_preview_chars`` and ``omit_tool_outputs`` so history restores ``MEDIA:``."""
+    db, client, _ = preview_client
+    _append_batch(db, "preview-sess", [
+        {"role": "user", "content": "generate a video"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "v1", "type": "function", "function": {"name": "video_generate", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "v1", "tool_name": "video_generate",
+         "content": json.dumps({"success": True, "video": "/tmp/clip.mp4", "prompt": prompt, "model": "m"})},
+        {"role": "assistant", "content": "Here is your video"},
+    ])
+    url = "/api/sessions/preview-sess/messages?include_compacted=true&order=latest"
+    for query in (
+        "&limit=120&tool_preview_chars=2048",
+        "&limit=120&omit_tool_outputs=true",
+        "&limit=120&omit_tool_outputs=true&tool_preview_chars=1",
+        "&limit=3",
+    ):
+        answer = client.get(url + query).json()["messages"][-1]
+        assert (answer["content"], answer.get("display_content")) == (
+            "Here is your video", "Here is your video\nMEDIA:/tmp/clip.mp4"
+        ), query

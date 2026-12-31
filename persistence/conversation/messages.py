@@ -82,7 +82,7 @@ __all__ = [
 ]
 
 #: Tool names whose results are consumed whole by structured Desktop cards and renderers
-#: (diffs, clarify answers, todos, generated images, delegate fan-outs, connectors, MCP setup,
+#: (diffs, clarify answers, todos, generated images/videos, delegate fan-outs, connectors, MCP setup,
 #: catalog installs, theme picker, onboarding setup steps, deferred tool-call bridge, agent
 #: delivery, screenshots/vision, TTS/media, and web search result cards). Never truncated by
 #: ``TranscriptRead.tool_preview_chars``.
@@ -94,6 +94,7 @@ WHOLE_CARD_TOOL_NAMES: frozenset[str] = frozenset({
     "todo",
     "todo_list",
     "image_generate",
+    "video_generate",
     "delegate_task",
     "manage_connections",
     "setup_mcp",

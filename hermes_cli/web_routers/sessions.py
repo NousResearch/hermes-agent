@@ -969,6 +969,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
     from agent.compaction.ui.display import project_compaction_message_for_display
+    from gateway.run_media_append import omitted_media_by_answer
     from session_rules.bot_chat_cron import cron_notice_view
     from session_rules.typed_ask import typed_ask_view
     from session_rules.turns import (
@@ -1052,7 +1053,11 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             if projected.get("display_kind") != CONTENT_REFUSED_DISPLAY_KIND:
                 projected.pop("display_kind", None)
         projected_messages.append(projected)
-    return project_history_commentary(projected_messages, home=home)
+    projected_messages = project_history_commentary(projected_messages, home=home)
+    for index, media in omitted_media_by_answer(messages).items():
+        row = projected_messages[index]
+        projected_messages[index] = {**row, "display_content": row.get("display_content", row["content"]) + media}
+    return projected_messages
 
 
 def _parse_before_cursor(

@@ -5,12 +5,17 @@ the reply only carried the video when the model restated the path. Driven throug
 seam: ``TurnRunner._append_auto_media_tags`` with the dedup set the turn builds from its history.
 """
 
+import copy
 import json
 
 import pytest
 
-from gateway.run_media_append import _collect_history_media_paths
+from gateway.run_media_append import _JSON_MEDIA_TOOL_PATH_FIELDS, _collect_history_media_paths
 from gateway.run_turn_runner import TurnRunner
+from hermes_cli.web_routers.sessions import _project_for_display
+from persistence.conversation.messages import WHOLE_CARD_TOOL_NAMES
+from session_rules.turns import PARTIAL_FAILED_TURN_NOTICE, SUMMARY_PREFIX, _EMPTY_TOOL_RESPONSE_NUDGE
+from tui_gateway.server import _history_to_messages
 
 OLD = "/home/u/.hermes/cache/generated/videos/old.mp4"
 NEW = "/home/u/.hermes/cache/generated/videos/new.mp4"
@@ -134,3 +139,77 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+# The stored answer never gets the appended tag, so the history projections restore it (#178215).
+
+def _rest_answers(rows: list[dict]) -> list[str]:
+    return [row.get("display_content", row["content"]) for row in _project_for_display(rows)
+            if row["role"] == "assistant" and not row.get("tool_calls") and row.get("display_kind") != "hidden"]
+
+
+def _resume_answers(rows: list[dict]) -> list[str]:
+    return [row["text"] for row in _history_to_messages(rows) if row["role"] == "assistant"]
+
+
+def _user(content: str = "send a voice note", **extra) -> dict:
+    return {"role": "user", "content": content, **extra}
+
+
+def _answer(content: str, **extra) -> dict:
+    return {"role": "assistant", "content": content, **extra}
+
+
+def _made(path: str, call_id: str = "c1", tool: str = "text_to_speech") -> list[dict]:
+    result = {"success": True, "video": path} if tool == "video_generate" else {
+        "success": True, "media_tag": f"[[audio_as_voice]]\nMEDIA:{path}"}
+    return [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": tool, "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": call_id, "content": json.dumps(result)}]
+
+
+A, B = "/tmp/a.mp3", "/tmp/b.mp3"
+
+
+@pytest.mark.parametrize("answers", [_rest_answers, _resume_answers], ids=["rest", "resume"])
+@pytest.mark.parametrize("rows, expected", [
+    pytest.param([_user(), *_made(A), _answer("ok")], [f"ok\nMEDIA:{A}"], id="voice-note"),
+    pytest.param([_user(), *_made(NEW, tool="video_generate"), _answer("ok")], [f"ok\nMEDIA:{NEW}"], id="video"),
+    pytest.param([_user(), *_made(B), *_made(A, "c2"), *_made(B, "c3"), _answer("ok")],
+                 [f"ok\nMEDIA:{B}\nMEDIA:{A}"], id="several-in-order-once"),
+    pytest.param([_user(), *_made(f"{A}\nMEDIA:{B}"), _answer("ok")], [f"ok\nMEDIA:{A}\nMEDIA:{B}"], id="split-clip"),
+    pytest.param([_user(), *_made(A), _answer(f"MEDIA:{A}")], [f"MEDIA:{A}"], id="model-wrote-the-tag"),
+    pytest.param([_user(), *_made(A), _answer("one"), _user("thanks"), _answer("two"), _user(), *_made(B), _answer("three")],
+                 [f"one\nMEDIA:{A}", "two", f"three\nMEDIA:{B}"], id="call-id-reused-by-a-later-turn"),
+    pytest.param([_user(), *_made(A), _user("never mind"), _answer("ok")], ["ok"], id="interrupted"),
+    pytest.param([_user(), *_made(A, tool="terminal"), *_made(B, "c2")[:1], _answer("ok")], ["ok"], id="not-a-producer"),
+    pytest.param([_made(A)[1], _answer("ok")], ["ok"], id="page-starts-after-the-call"),
+    pytest.param([_user(), *_made(A), _user(f"{SUMMARY_PREFIX}\nold turns"), _answer("ok")], ["ok"], id="after-a-summary"),
+    pytest.param([_user(), *_made(A), _answer("one"), _user("[IMPORTANT: Background process p1 completed.]"), _answer("two")],
+                 [f"one\nMEDIA:{A}", "two"], id="wake-after-the-answer"),
+    pytest.param([_user(), *_made(A), _user(_EMPTY_TOOL_RESPONSE_NUDGE), _answer("ok")], [f"ok\nMEDIA:{A}"], id="re-prompt"),
+    pytest.param([_user(), *_made(A), _user("shorter", display_kind="steer"), _answer("ok")], [f"ok\nMEDIA:{A}"], id="steer"),
+    pytest.param([_user(), *_made(A), _answer(PARTIAL_FAILED_TURN_NOTICE)], [PARTIAL_FAILED_TURN_NOTICE], id="failed-turn"),
+])
+def test_history_restores_the_media_a_stored_answer_left_out(answers, rows, expected):
+    before = copy.deepcopy(rows)
+    assert answers(rows) == expected
+    assert rows == before
+
+
+def test_history_reads_keep_whole_every_result_whose_path_we_parse():
+    """A cut or dropped result has no path left to restore."""
+    assert _JSON_MEDIA_TOOL_PATH_FIELDS.keys() <= WHOLE_CARD_TOOL_NAMES
+
+
+def test_projecting_a_page_twice_adds_the_player_once():
+    page = _project_for_display([_user(), *_made(A), _answer("ok")])
+    assert _project_for_display(page) == page
+
+
+def test_restored_media_leaves_an_answer_that_quotes_its_commentary_alone():
+    items = [{"type": "message", "role": "assistant", "phase": phase, "content": [{"type": "output_text", "text": text}]}
+             for phase, text in (("commentary", "Done"), ("final", "Done, listen"))]
+    rows = [_user(), *_made(A), _answer("Done, listen", codex_message_items=items)]
+    assert _project_for_display(rows)[-1]["display_commentary"] == ["Done"]
+    assert _history_to_messages(rows)[-1]["display_commentary"] == ["Done"]

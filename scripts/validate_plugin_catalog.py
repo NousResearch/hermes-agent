@@ -78,6 +78,7 @@ KNOWN_KEYS = {
     "readme",
     "platforms",
     "capabilities",
+    "components",
     "title",
     "onboarding",
     "default",
@@ -147,6 +148,54 @@ def _check_page_fields(data: dict, errors: list[str]) -> None:
             errors.append(f"readme must be true or false, got {readme!r}")
         elif readme and _repo_host(data.get("repo")) not in README_REPO_HOSTS:
             errors.append(f"readme: true needs a repo on {list(README_REPO_HOSTS)} (the site fetches it from the pinned commit); omit it for other forges")
+
+
+COMPONENT_FILE_KINDS = ("skills", "rules")
+COMPONENT_NAME_KINDS = ("hooks", "mcp_servers")
+
+
+def _is_relative_file(value: object) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[A-Za-z0-9._/-]+", value)) and not any(
+        seg in ("", ".", "..") for seg in value.split("/")
+    )
+
+
+def _check_components(data: dict, errors: list[str], warnings: list[str]) -> None:
+    """``components``: the inert inventory Desktop shows before install, bound to the commit it was read at.
+
+    A kind left out is shown as unknown; ``[]`` says the plugin has none of it. Paths are relative to
+    ``subdir`` and previewed from the listed commit, never imported.
+    """
+    comps = data.get("components")
+    if comps is None:
+        return
+    if not isinstance(comps, dict):
+        errors.append("components must be a mapping")
+        return
+    listed_at = comps.get("sha")
+    if not isinstance(listed_at, str) or not SHA_RE.match(listed_at):
+        errors.append("components.sha must be the 40-hex commit the inventory was read at")
+    elif isinstance(data.get("sha"), str) and listed_at != data["sha"]:
+        warnings.append(
+            f"components.sha {listed_at[:8]} is not the pinned sha: Desktop marks the inventory outdated "
+            "and holds catalog installs until the user reviews the change"
+        )
+    for key in sorted(set(comps) - {"sha", *COMPONENT_FILE_KINDS, *COMPONENT_NAME_KINDS}):
+        warnings.append(f"unknown components key {key!r}")
+    for key in COMPONENT_NAME_KINDS:
+        value = comps.get(key)
+        if value is not None and not (isinstance(value, list) and all(_is_nonempty_str(v) for v in value)):
+            errors.append(f"components.{key} must be a list of names")
+    for key in COMPONENT_FILE_KINDS:
+        value = comps.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, list) or not all(
+            isinstance(item, dict) and _is_nonempty_str(item.get("name")) and _is_relative_file(item.get("path"))
+            and isinstance(item.get("summary", ""), str)
+            for item in value
+        ):
+            errors.append(f"components.{key} must be a list of {{name, path, summary?}} with relative paths")
 
 
 def _check_requires_hermes(spec: object, errors: list[str]) -> None:
@@ -263,6 +312,7 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
     # attested_binaries: relative paths to compiled files that carry a GitHub
     # build-provenance attestation (README rule 17). The CI gate verifies the
     # attestation; here we only shape-check the paths.
+    _check_components(data, errors, warnings)
     _check_attested_binaries(data.get("attested_binaries"), errors)
     _check_reviewed_scan_findings(data.get("reviewed_scan_findings"), errors)
     _check_default(data, errors)

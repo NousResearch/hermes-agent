@@ -50,7 +50,7 @@ _INTERVAL_TOKEN_RE = re.compile(
 # References a client puts on their own lines ahead of the typed text (``@file:<path>``): they would
 # otherwise hide the interval and the control words. Only a line that is nothing but one reference counts:
 # ``@file:TODO.md finish the next item`` is a prompt.
-_LEADING_REFS_RE = re.compile(r"""(?:@[a-z]+:(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s`"']\S*)[ \t]*\n)+\n*""", re.IGNORECASE)
+_LEADING_REFS_RE = re.compile(r"""(?:@(?:file|folder|git|url):(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|[^\s`"']\S*)[ \t]*\n)+\n*""", re.IGNORECASE)
 
 
 WAKEUP_PROMPT_TEMPLATE = (
@@ -174,8 +174,9 @@ def loop_takes_files(args: str) -> bool:
 def _file_notes(files: list[dict[str, str]]) -> str:
     """The notes that point a run's agent at the loop's files. Notes, not inline media: up to 100 runs in one
     conversation would each add the same image to it."""
-    from gateway.run import _build_document_context_note
+    # Never ``gateway.run``: importing it moves the classic CLI's working directory (its config bridge).
     from gateway.run_inbound import GatewayInboundMixin
+    from gateway.run_inbound_media import _build_document_context_note
     from gateway.session_busy_controls import steer_media_text
 
     media, notes = [], []

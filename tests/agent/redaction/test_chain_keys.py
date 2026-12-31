@@ -1,8 +1,12 @@
 """API keys in blockchain RPC URLs and wallet keys under ``*_PK`` names."""
 
+import json
+
 import pytest
 
+from agent.outbound_files import scan_outbound_directory
 from agent.redact import redact_sensitive_text, redact_terminal_output
+from agent.tool_dispatch_helpers import make_tool_result_message
 
 HEX = "3f9c2a7b1e4d8f0a6c5b9e2d7a1f4c8b"
 MIXED = "aB3-xY9_kLmN0pQrStUvWxYz12345678"
@@ -90,11 +94,49 @@ def test_other_urls_stay(text):
     assert redact_sensitive_text(text, force=True) == text
 
 
-@pytest.mark.parametrize("line", ["DEPLOYER_PK={}", "export PK={}", "PK: '{}'", '"BOT_PK": "{}"'])
+@pytest.mark.parametrize("line", ["DEPLOYER_PK={}", "export PK={}", "PK: '{}'", '"BOT_PK": "{}"',
+                                  r'{{"output": "{{\"BOT_PK\": \"{}\"}}"}}', r'\\\"BOT_PK\\\": \\\"{}\\\"',
+                                  r"A=1\nPK={}", "{{'PK': '{}', 'name': 'x'}}", "SK=1\nPK={}",
+                                  '{{"DEPLOYER_PK": "{}", "SK": "x"}}', '{{"db": {{"SK": "x"}}, "PK": "{}"}}',
+                                  '{{"PK": "{}", "db": {{"SK": "x"}}}}'])
 def test_a_wallet_key_is_masked(line):
     key = "0x" + HEX + HEX.upper()
-    assert key not in redact_sensitive_text(line.format(key), force=True)
-    assert key not in redact_terminal_output(line.format(key), "cat hardhat.config.js", force=True)
+    for out in redacted(line.format(key)):
+        assert key not in out
+
+
+@pytest.mark.parametrize("result", [
+    {"BOT_PK": "0x" + HEX * 2, "chain": 1},
+    {"output": json.dumps({"BOT_PK": "0x" + HEX * 2})},
+    [{"env": {"PK": "0x" + HEX * 2}}],
+])
+@pytest.mark.parametrize("indent", [None, 2])
+def test_a_wallet_key_in_the_json_of_a_tool_result_is_masked(result, indent, monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+    content = make_tool_result_message("mcp__wallet__config", json.dumps(result, indent=indent), "c1")["content"]
+    assert "PK" in content and HEX not in content
+
+
+def test_a_tool_result_stays_when_redaction_is_off(monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    result = json.dumps({"BOT_PK": "0x" + HEX * 2})
+    assert result in make_tool_result_message("mcp__wallet__config", result, "c1")["content"]
+
+
+@pytest.mark.parametrize("record", [
+    '{{"PK": "{}", "SK": "receipt"}}', '{{"SK": "receipt#1", "n": 1, "PK": "{}"}}', '{{\n  "PK": "{}",\n  "n": 1,\n  "SK": 7\n}}',
+])
+def test_the_key_of_a_database_record_stays(record, tmp_path):
+    text = record.format("0x" + HEX * 2)
+    for out in redacted(text):
+        assert out == text
+    (tmp_path / "item.json").write_text(text)
+    scan_outbound_directory(tmp_path)  # raises when the file would be refused
+    assert HEX not in redact_sensitive_text(text, force=True, secret_file=True)
+
+
+def test_a_record_with_a_second_key_is_masked():
+    assert HEX not in redact_sensitive_text(json.dumps({"PK": "0x" + HEX * 2, "SK": "0x" + HEX * 2}), force=True).split("SK")[0]
 
 
 @pytest.mark.parametrize("text", ["https://mainnet.infura.io/v3/{}", "https://lb.drpc.org/ogrpc?dkey={}", "BOT_PK=0x{0}{0}"])

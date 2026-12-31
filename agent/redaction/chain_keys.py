@@ -42,7 +42,12 @@ _KEY_PARAM_RE = re.compile(
     r"((?:[?&;]|\\u0026)(?:d?key|api[-_]?key|(?:access[-_]?)?token|secret)=)([A-Za-z0-9_-]{16,})", re.IGNORECASE)
 
 # ``DEPLOYER_PK=0x<64 hex>``: a wallet's private key. ``PK`` alone is too short a word to be a credential name.
-_WALLET_KEY_RE = re.compile(r"((?<![A-Za-z0-9])PK[\"']?\s{0,8}[=:]\s{0,8}[\"']?)(0x[0-9A-Fa-f]{64})(?![0-9A-Za-z])")
+# In JSON inside a JSON string the quotes are escaped, and an escaped line break puts its letter in front of ``PK``.
+_WALLET_KEY_RE = re.compile(
+    r"((?:(?<![A-Za-z0-9])|(?<=\\[nrt]))PK(?:\\*[\"'])?\s{0,8}[=:]\s{0,8}(?:\\*[\"'])?)(0x[0-9A-Fa-f]{64})(?![0-9A-Za-z])")
+# The sort key of a database record (``{"PK": "0x…", "SK": "receipt"}``). A long value may be the other half of a key pair.
+_SORT_KEY_RE = re.compile(r"[\"']SK\\*[\"']\s*:\s*+(?:\\*[\"'])?+[^\"'\\,}]{1,31}[\"'\\,}]")
+_RECORD_SPAN = 2000  # how far from ``PK`` the braces of its record are looked for
 
 
 def mask_rpc_url_keys(text: str, mask: Callable[[str], str]) -> str:
@@ -58,5 +63,21 @@ def mask_rpc_url_keys(text: str, mask: Callable[[str], str]) -> str:
     return _RPC_URL_RE.sub(_url, text)
 
 
-def mask_wallet_keys(text: str, mask: Callable[[str], str]) -> str:
-    return _WALLET_KEY_RE.sub(lambda m: m[1] + mask(m[2]), text) if "PK" in text and "0x" in text else text
+def _is_record_key(m: re.Match[str]) -> bool:
+    """Whether a quoted ``PK`` is a database record's partition key: the same flat object has a sort key too."""
+    text = m.string
+    if text[m.start() - 1:m.start()] not in ('"', "'"):
+        return False
+    start = text.rfind("{", max(0, m.start() - _RECORD_SPAN), m.start())
+    end = text.find("}", m.end(), m.end() + _RECORD_SPAN)
+    if start < 0 or end < 0 or "}" in text[start:m.start()] or "{" in text[m.end():end]:
+        return False
+    return _SORT_KEY_RE.search(text, start, end + 1) is not None
+
+
+def mask_wallet_keys(text: str, mask: Callable[[str], str], *, secret_file: bool = False) -> str:
+    """Mask the private key under each ``PK`` or ``*_PK`` name; outside a ``secret_file`` a record's ``PK`` stays."""
+    if "PK" not in text or "0x" not in text:
+        return text
+    return _WALLET_KEY_RE.sub(
+        lambda m: m[0] if not secret_file and _is_record_key(m) else m[1] + mask(m[2]), text)

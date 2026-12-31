@@ -1544,7 +1544,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         if DISCORD_GATE_RE.search(text):
             text = _redact_discord_tokens(text, _mask)
 
-    text = mask_wallet_keys(text, _mask_token_nonreusable if file_read else _mask_token)
+    text = mask_wallet_keys(text, _mask_token_nonreusable if file_read else _mask_token, secret_file=secret_file)
 
     # Store lines first: the assignment passes would mask only the first word of ``password=a b``.
     aws_command_lines = []

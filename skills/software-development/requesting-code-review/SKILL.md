@@ -134,9 +134,10 @@ Call `delegate_task` directly — it is NOT available inside execute_code or scr
 The reviewer gets ONLY the diff and static scan results. No shared context with
 the implementer. Fail-closed: unparseable response = fail.
 
-```python
 delegate_task(
-    goal="""You are an independent code reviewer. You have no context about how
+    tasks=[
+        {
+            "goal": """You are an independent code reviewer. You have no context about how
 these changes were made. Review the git diff and return ONLY valid JSON.
 
 FAIL-CLOSED RULES:
@@ -173,10 +174,11 @@ Return ONLY this JSON:
   "suggestions": [],
   "summary": "one sentence verdict"
 }""",
-    context="Independent code review. Return only JSON verdict.",
-    toolsets=["terminal"]
+            "context": "Independent code review. Return only JSON verdict.",
+            "toolsets": ["terminal"],
+        }
+    ]
 )
-```
 
 ## Step 6 — Evaluate results
 

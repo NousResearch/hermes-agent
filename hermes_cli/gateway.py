@@ -4143,11 +4143,9 @@ def _attach_to_host_gateway_or_guard(force: bool = False, replace: bool = False)
 
 
 def _guard_supervised_gateway_conflict(force: bool = False) -> None:
-    """Refuse a foreground gateway when a service manager already supervises one: a shell-launched run
-    becomes a second dispatcher that escapes the cgroup, survives ``systemctl restart``, and writes the
-    shared kanban DB concurrently (multi-writer SQLite WAL corruption). ``--force`` starts anyway.
-
-    See #35240.
+    """Block a second dispatcher when an installed service is running or its status is unknown.
+    A shell-launched gateway survives service restarts and can corrupt the shared kanban DB
+    through concurrent writes (#35240). ``--force`` bypasses this guard.
     """
     if force or _running_under_gateway_supervisor():
         return
@@ -4160,7 +4158,9 @@ def _guard_supervised_gateway_conflict(force: bool = False) -> None:
         snapshot = get_gateway_runtime_snapshot()
     except Exception:
         logger.debug("Supervised-gateway conflict probe failed", exc_info=True)
-        return
+        print_error("Gateway service status is unknown. Refusing to start a second gateway.")
+        print("  Run `hermes gateway status` and confirm the service is stopped before retrying.")
+        sys.exit(1)
     if not (snapshot.service_installed and snapshot.service_running):
         return
 

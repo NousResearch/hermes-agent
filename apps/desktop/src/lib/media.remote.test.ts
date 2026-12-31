@@ -492,6 +492,17 @@ describe('downloadGatewayMediaFile', () => {
     )
   })
 
+  it('rejects with the normalized bridge failure reason', async () => {
+    saveGatewayFile.mockResolvedValueOnce({
+      error: 'Timed out connecting to the gateway backend (is the remote backend up?)',
+      saved: false
+    } as never)
+
+    await expect(downloadGatewayMediaFile('/srv/out/report.zip')).rejects.toThrow(
+      'Timed out connecting to the gateway backend'
+    )
+  })
+
   describe('a chat file card (session id, no pinned profile)', () => {
     afterEach(() => setSessionOwnerResolver(null))
 

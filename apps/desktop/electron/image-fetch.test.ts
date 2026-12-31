@@ -8,6 +8,8 @@ import { fetchImageUrl } from './image-fetch'
 let server: http.Server
 let base = ''
 const sockets = new Set<Socket>()
+let slowRequests = 0
+let slowClosed = 0
 
 beforeAll(async () => {
   server = http.createServer((req, res) => {
@@ -45,6 +47,10 @@ beforeAll(async () => {
     }
 
     if (req.url === '/slow') {
+      slowRequests += 1
+      req.on('close', () => {
+        slowClosed += 1
+      })
       return
     }
 
@@ -101,5 +107,34 @@ describe('fetchImageUrl', () => {
 
   it('rejects a non-http scheme', async () => {
     await expect(fetchImageUrl('file:///tmp/image.png')).rejects.toThrow('Unsupported image URL scheme')
+  })
+
+  it('destroys the in-flight request when the signal aborts, closing the stream server-side', async () => {
+    const controller = new AbortController()
+    const requestsBefore = slowRequests
+    const closedBefore = slowClosed
+    const pending = fetchImageUrl(base + '/slow', { idleTimeoutMs: 60_000, signal: controller.signal })
+
+    for (let i = 0; i < 80 && slowRequests === requestsBefore; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(slowRequests).toBe(requestsBefore + 1)
+
+    controller.abort(new Error('Timed out downloading the image'))
+
+    await expect(pending).rejects.toThrow('Timed out downloading the image')
+    for (let i = 0; i < 80 && slowClosed === closedBefore; i++) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    expect(slowClosed).toBe(closedBefore + 1)
+  })
+
+  it('rejects immediately when the signal is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('Image download canceled'))
+
+    await expect(fetchImageUrl(base + '/ok', { signal: controller.signal })).rejects.toThrow(
+      'Image download canceled'
+    )
   })
 })

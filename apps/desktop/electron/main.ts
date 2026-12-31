@@ -318,7 +318,7 @@ import type {
   GatewaySaveDialogOptions,
   GatewaySaveDialogResult
 } from './gateway-file-download'
-import { gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload } from './gateway-file-download'
+import { gatewayFilePath, gatewayFileRequestPaths, resolveGatewayFileBackend, saveGatewayDownload, toSerializableSaveFailure } from './gateway-file-download'
 import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
@@ -364,6 +364,7 @@ import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
 import { fetchImageUrl } from './image-fetch'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
+import { cloneableError, replyAlways, withTimeout } from './ipc-guards'
 import { createKeepAwakeController } from './keep-awake-controller'
 import { launchBuildIdentity } from './launch-build-identity'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
@@ -5144,7 +5145,7 @@ function extensionForMimeType(mimeType) {
   return ''
 }
 
-async function resourceBufferFromUrl(rawUrl) {
+async function resourceBufferFromUrl(rawUrl, signal?: AbortSignal) {
   if (!rawUrl) {
     throw new Error('Missing URL')
   }
@@ -5161,14 +5162,27 @@ async function resourceBufferFromUrl(rawUrl) {
   }
 
   if (/^https?:/i.test(rawUrl)) {
-    return fetchImageUrl(rawUrl)
+    return fetchImageUrl(rawUrl, { signal })
   }
 
   throw new Error('Unsupported image URL: ' + rawUrl)
 }
 
 async function saveImageFromUrl(rawUrl) {
-  const { buffer, mimeType } = (await resourceBufferFromUrl(rawUrl)) as any
+  // Bound the download phase only: a dead image host would otherwise hang the
+  // fetch for its own 10-minute budget. Aborting the controller destroys the
+  // in-flight request/response, so a slow stream is closed instead of merely
+  // orphaned after the IPC reply. The save dialog is user interaction and
+  // stays unbounded.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new Error('Timed out downloading the image')), 30_000)
+  let fetched: any
+  try {
+    fetched = await resourceBufferFromUrl(rawUrl, controller.signal)
+  } finally {
+    clearTimeout(timer)
+  }
+  const { buffer, mimeType } = fetched
   const extension = extensionForMimeType(mimeType) || '.png'
   // Generated-image URLs (fal.media etc.) usually end in an extensionless
   // content hash. Keep the name but always guarantee an extension — without
@@ -5190,7 +5204,9 @@ async function saveImageFromUrl(rawUrl) {
     defaultPath: downloadsDir ? path.join(downloadsDir, fallbackName) : fallbackName,
     filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] }, { name: 'All Files', extensions: ['*'] }]
   }
-  const result = await (mainWindow ? dialog.showSaveDialog(mainWindow, saveOpts) : dialog.showSaveDialog(saveOpts))
+  const result = await (mainWindow && !mainWindow.isDestroyed()
+    ? dialog.showSaveDialog(mainWindow, saveOpts)
+    : dialog.showSaveDialog(saveOpts))
 
   if (result.canceled || !result.filePath) {
     return false
@@ -6882,7 +6898,10 @@ const downloadFromGateway = createGatewayDownloader<Session>({
 })
 
 const showGatewaySaveDialog = (options: GatewaySaveDialogOptions): Promise<GatewaySaveDialogResult> =>
-  mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
+  // A destroyed window cannot own a modal sheet; fall back to the unparented
+  // dialog the helper always used when no window exists — never treat that as
+  // the user cancelling the save.
+  mainWindow && !mainWindow.isDestroyed() ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options)
 
 async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<GatewayFileSaveResult> {
   const filePath = gatewayFilePath(payload.path)
@@ -6891,10 +6910,14 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
     throw new Error('Missing gateway file path')
   }
 
-  const { connection, connectionId, profile } = await resolveGatewayFileBackend<GatewayFileConnection>(payload, {
-    ensureLegacy: ensureBackend,
-    ensureRegistry: ensureRegistryBackend
-  })
+  const { connection, connectionId, profile } = await withTimeout(
+    resolveGatewayFileBackend<GatewayFileConnection>(payload, {
+      ensureLegacy: ensureBackend,
+      ensureRegistry: ensureRegistryBackend
+    }),
+    30_000,
+    'Timed out connecting to the gateway backend (is the remote backend up?)'
+  )
 
   const suggested = String(payload.suggestedName || '').trim()
   const fallbackName = path.basename(filePath) || suggested || 'download'
@@ -14886,14 +14909,27 @@ registerSaveDialogIpc(ipcMain, {
   showSaveDialog: options => (mainWindow ? dialog.showSaveDialog(mainWindow, options) : dialog.showSaveDialog(options))
 })
 
-ipcMain.handle('hermes:saveGatewayFile', (_event, payload) => saveGatewayFile(payload))
+// Never let this handler reject: Electron cannot structured-clone arbitrary
+// rejection values, and an uncloneable rejection surfaces renderer-side as the
+// opaque "reply was never sent" instead of the real cause (401/404/timeout).
+// Every failure is normalized to a plain {saved, error} the renderer toasts.
+ipcMain.handle('hermes:saveGatewayFile', (_event, payload) =>
+  replyAlways(() => saveGatewayFile((payload ?? {}) as GatewayFileSavePayload), toSerializableSaveFailure))
 ipcMain.handle('hermes:profile:downloadArchive', withCloudSignInSentinel(createProfileArchiveDownloader({
   backendProfile: profile => profileRouteOptions(profile).backendProfile,
   connections: () => readDesktopConnectionsRegistry().connections,
   download: downloadFromGateway, send: handleHermesApiRequest, showSaveDialog: showGatewaySaveDialog
 }), { gatewayReauth: () => false }))
 
-ipcMain.handle('hermes:saveImageFromUrl', (_event, url) => saveImageFromUrl(String(url || '')))
+ipcMain.handle('hermes:saveImageFromUrl', (_event, url) =>
+  replyAlways(
+    () => saveImageFromUrl(String(url || '')),
+    // The renderer's catch toasts the reason; rethrow it cloneable so it
+    // actually crosses the IPC boundary instead of "reply was never sent".
+    message => {
+      throw cloneableError(message)
+    }
+  ))
 
 // The custom context menu's edit verbs. They act on the SENDER's focused
 // element, so the renderer restores focus to the editable before invoking.
@@ -15464,9 +15500,20 @@ ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
   return { canceled: false, dir: result.filePaths[0] }
 })
 
-ipcMain.handle('hermes:fetchLinkTitle', (_event, url) => fetchLinkTitle(url))
+// Cosmetic link-metadata fetches: the renderer fires these void-style, so a
+// rejection would be an unhandled promise and a hang would leave the link
+// title/favicon empty forever. Degrade to empty and never reject.
+ipcMain.handle('hermes:fetchLinkTitle', (_event, url) =>
+  replyAlways(() => fetchLinkTitle(String(url || '')), () => '', {
+    timeoutMessage: 'Timed out fetching the link title',
+    timeoutMs: 15_000
+  }))
 
-ipcMain.handle('hermes:resolveFavicon', (_event, url) => resolveFaviconCached(url))
+ipcMain.handle('hermes:resolveFavicon', (_event, url) =>
+  replyAlways(() => resolveFaviconCached(String(url || '')), () => '', {
+    timeoutMessage: 'Timed out resolving the favicon',
+    timeoutMs: 15_000
+  }))
 
 // Only the primary window shows the notice; a pop-out or helper window must not consume it.
 ipcMain.handle('hermes:crash-notice:take', event =>

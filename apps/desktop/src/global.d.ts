@@ -443,6 +443,8 @@ declare global {
         suggestedName?: string
       }) => Promise<{
         canceled?: boolean
+        /** Reason when `saved` is false and the user did not cancel. */
+        error?: string
         path?: string
         saved: boolean
       }>

@@ -473,7 +473,7 @@ def test_old_signature_subclasses_do_not_crash():
     ]
     cases = [
         ("_serialize_records_for_summary", "lean", None, lambda base: (lambda self, turns: base(self, turns))),
-        ("_serialize_for_summary", "legacy", None, lambda base: (lambda self, turns: base(self, turns))),
+        ("_serialize_records_for_summary", "legacy", None, lambda base: (lambda self, turns: base(self, turns))),
         ("_render_tool_args_for_summary", "lean", None, lambda base: (lambda self, arguments: base(self, arguments))),
         ("_turns_input_cap", "lean", None, lambda base: (lambda self: base(self))),
         ("_bounded_previous_summary", "lean", "earlier summary", lambda base: (lambda self: base(self))),

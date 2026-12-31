@@ -1373,7 +1373,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         """The summary request's messages, its transcript and previous summary bounded to the active cap."""
         # Active cap is bound via ContextVar by _fit_summary_request so subclass overrides with historical
         # signatures (_serialize_records_for_summary, _render_tool_args_for_summary, _turns_input_cap,
-        # _bounded_previous_summary, _serialize_for_summary) keep working without TypeError.
+        # _bounded_previous_summary) keep working without TypeError.
         _ = max_chars
         # Oversized input is bounded, never split into a second request: lean mode even-samples it, legacy mode
         # keeps its head and tail.

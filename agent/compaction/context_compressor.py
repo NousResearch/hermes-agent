@@ -1528,7 +1528,9 @@ class ContextCompressor(
     _SUMMARY_INPUT_MAX_CHARS = _SUMMARY_INPUT_MAX_CHARS
 
     def _render_tool_args_for_summary(self, arguments: str) -> str:
-        """Redacted, capped tool-call arguments for the summarizer (redact full args before cutting)."""
+        """Redacted, capped tool-call arguments for the summarizer."""
+        # Redact the FULL args before cutting: delimited secrets (PEM BEGIN…END) only match whole, so a
+        # pre-redaction cut would leave a key body straddling the cut unredacted in the persisted summary.
         args = _redact_compaction_text(arguments or "")
         caps = self._effective_message_caps()
         args = args[:caps.tool_args_head] + "..." if len(args) > caps.tool_args_max else args

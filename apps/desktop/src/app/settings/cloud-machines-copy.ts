@@ -78,6 +78,8 @@ export interface CloudMachinesCopy {
     org_not_found: string
     org_selection_required: string
     owner_left_team: string
+    /** Only a plan starts this machine: no amount of credit does. */
+    plan_required: string
     portal_error: string
     portal_signin_required: string
     portal_unreachable: string
@@ -169,6 +171,7 @@ const en: CloudMachinesCopy = {
     org_not_found: 'This team no longer exists on Hermes Cloud.',
     org_selection_required: 'This sign-in isn’t pinned to one team. Sign in to Nous again and choose a team.',
     owner_left_team: 'This machine’s owner left the team, so it can’t be started. Ask a team admin.',
+    plan_required: 'Starting this machine needs a plan that includes it. Choose one on Nous Portal, then try again.',
     portal_error: 'Nous Portal hit an error starting this machine. Try again.',
     portal_signin_required:
       'Your Nous sign-in has expired. Sign in again (Providers settings, or `hermes auth add nous`).',
@@ -266,6 +269,8 @@ const de: CloudMachinesCopy = {
       'Diese Anmeldung ist an kein einzelnes Team gebunden. Melde dich erneut bei Nous an und wähle ein Team.',
     owner_left_team:
       'Der Besitzer dieser Maschine hat das Team verlassen, daher lässt sie sich nicht starten. Frag einen Team-Admin.',
+    plan_required:
+      'Zum Starten dieser Maschine ist ein Tarif nötig, der sie enthält. Wähle im Nous Portal einen aus und versuche es erneut.',
     portal_error: 'Im Nous Portal ist beim Starten dieser Maschine ein Fehler aufgetreten. Versuche es erneut.',
     portal_signin_required:
       'Deine Nous-Anmeldung ist abgelaufen. Melde dich erneut an (Anbieter-Einstellungen oder `hermes auth add nous`).',
@@ -362,6 +367,8 @@ const es: CloudMachinesCopy = {
       'Este inicio de sesión no está vinculado a un solo equipo. Vuelve a iniciar sesión en Nous y elige un equipo.',
     owner_left_team:
       'El propietario de esta máquina dejó el equipo, así que no se puede iniciar. Pregunta a un administrador del equipo.',
+    plan_required:
+      'Iniciar esta máquina requiere un plan que la incluya. Elige uno en Nous Portal y vuelve a intentarlo.',
     portal_error: 'Nous Portal tuvo un error al iniciar esta máquina. Inténtalo de nuevo.',
     portal_signin_required:
       'Tu sesión de Nous caducó. Vuelve a iniciar sesión (ajustes de Proveedores o `hermes auth add nous`).',
@@ -461,6 +468,8 @@ const fr: CloudMachinesCopy = {
       'Cette connexion n’est liée à aucune équipe précise. Reconnectez-vous à Nous et choisissez une équipe.',
     owner_left_team:
       'Le propriétaire de cette machine a quitté l’équipe : elle ne peut pas être démarrée. Demandez à un admin de l’équipe.',
+    plan_required:
+      'Démarrer cette machine nécessite un forfait qui l’inclut. Choisissez-en un sur Nous Portal, puis réessayez.',
     portal_error: 'Nous Portal a rencontré une erreur en démarrant cette machine. Réessayez.',
     portal_signin_required:
       'Votre connexion à Nous a expiré. Reconnectez-vous (paramètres Fournisseurs, ou `hermes auth add nous`).',
@@ -554,6 +563,8 @@ const ja: CloudMachinesCopy = {
     org_selection_required:
       'このサインインは 1 つのチームに固定されていません。Nous にもう一度サインインしてチームを選んでください。',
     owner_left_team: 'このマシンの所有者がチームを離れたため、起動できません。チーム管理者に相談してください。',
+    plan_required:
+      'このマシンを起動するには、このマシンを含むプランが必要です。Nous Portal でプランを選んでから、もう一度お試しください。',
     portal_error: 'マシンの起動中に Nous Portal でエラーが発生しました。もう一度お試しください。',
     portal_signin_required:
       'Nous のサインインの有効期限が切れました。もう一度サインインしてください（プロバイダー設定、または `hermes auth add nous`）。',
@@ -640,6 +651,7 @@ const zh: CloudMachinesCopy = {
     org_not_found: '此团队在 Hermes Cloud 上已不存在。',
     org_selection_required: '此登录未绑定到单个团队。请重新登录 Nous 并选择一个团队。',
     owner_left_team: '这台机器的所有者已离开团队，因此无法启动。请联系团队管理员。',
+    plan_required: '启动这台机器需要包含它的套餐。请在 Nous Portal 选择套餐后重试。',
     portal_error: 'Nous Portal 启动这台机器时出错。请重试。',
     portal_signin_required: '你的 Nous 登录已过期。请重新登录（“提供商”设置，或 `hermes auth add nous`）。',
     portal_unreachable: '无法连接 Nous Portal。请检查网络连接后重试。',
@@ -725,6 +737,7 @@ const zhHant: CloudMachinesCopy = {
     org_not_found: '此團隊在 Hermes Cloud 上已不存在。',
     org_selection_required: '此登入未綁定到單一團隊。請重新登入 Nous 並選擇一個團隊。',
     owner_left_team: '這台機器的擁有者已離開團隊，因此無法啟動。請聯絡團隊管理員。',
+    plan_required: '啟動這台機器需要包含它的方案。請在 Nous Portal 選擇方案後重試。',
     portal_error: 'Nous Portal 啟動這台機器時發生錯誤。請重試。',
     portal_signin_required: '你的 Nous 登入已過期。請重新登入（「供應商」設定，或 `hermes auth add nous`）。',
     portal_unreachable: '無法連線到 Nous Portal。請檢查網路連線後重試。',
@@ -817,6 +830,8 @@ const ru: CloudMachinesCopy = {
     org_selection_required: 'Этот вход не привязан к одной команде. Войдите в Nous заново и выберите команду.',
     owner_left_team:
       'Владелец машины покинул команду, поэтому её нельзя запустить. Обратитесь к администратору команды.',
+    plan_required:
+      'Для запуска этой машины нужен план, в который она входит. Выберите его в Nous Portal и попробуйте снова.',
     portal_error: 'Nous Portal выдал ошибку при запуске машины. Попробуйте снова.',
     portal_signin_required:
       'Срок входа в Nous истёк. Войдите заново (настройки «Провайдеры» или `hermes auth add nous`).',
@@ -905,6 +920,7 @@ const ar: CloudMachinesCopy = {
     org_not_found: 'لم يعد هذا الفريق موجودًا في Hermes Cloud.',
     org_selection_required: 'تسجيل الدخول هذا غير مرتبط بفريق واحد. سجّل الدخول إلى Nous مجددًا واختر فريقًا.',
     owner_left_team: 'غادر مالك هذا الجهاز الفريق، لذا لا يمكن تشغيله. اسأل مسؤول الفريق.',
+    plan_required: 'يتطلب تشغيل هذا الجهاز خطة تشمله. اختر خطة من Nous Portal ثم حاول مجددًا.',
     portal_error: 'حدث خطأ في Nous Portal أثناء تشغيل هذا الجهاز. حاول مجددًا.',
     portal_signin_required:
       'انتهت صلاحية تسجيل دخولك إلى Nous. سجّل الدخول مجددًا (إعدادات المزوّدين، أو `hermes auth add nous`).',

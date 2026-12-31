@@ -551,9 +551,18 @@ function applyRefreshedFiles(
   // A captured diff dropped here (even one the user picked mid-read) must be
   // replaced by the live diff, not left as "No diff".
   const dropped = leaveFallbackMode()
+  const rebased = result.base !== listedBase
 
   setListedChanges(result)
-  reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
+
+  // The list is now compared with another commit (branch switched, base fetched, pull request read): so is the open diff.
+  const open = rebased ? files.find(file => file.path === $reviewSelectedPath.get()) : undefined
+
+  if (open) {
+    void selectReviewFile(open)
+  } else {
+    reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
+  }
 }
 
 export async function refreshReview(): Promise<boolean> {
@@ -765,32 +774,20 @@ export async function refreshShipInfo(): Promise<void> {
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
 
-      if (info.pr?.compare !== compared) {
-        void rereadBranchScope()
+      // The base arrives after the list is on screen. A card open still listing picks it up itself.
+      if (
+        info.pr?.compare !== compared &&
+        $reviewScope.get() === 'branch' &&
+        shouldAutoRefreshOpenPane() &&
+        pendingTurnOpenSeq !== reviewOpenSeq
+      ) {
+        void refreshReview()
       }
     }
   } catch {
     if (seq === shipInfoSeq) {
       $reviewShipInfo.set({ ghReady: false, pr: null })
       shipInfoLastCheckedAt = Date.now()
-    }
-  }
-}
-
-// The pull request names the branch to compare with, and it is read after the list is on screen.
-async function rereadBranchScope(): Promise<void> {
-  // A card open still listing picks the new base up itself.
-  if ($reviewScope.get() !== 'branch' || !shouldAutoRefreshOpenPane() || pendingTurnOpenSeq === reviewOpenSeq) {
-    return
-  }
-
-  const before = listedBase
-
-  if ((await refreshReview()) && listedBase !== before) {
-    const selected = $reviewFiles.get().find(file => file.path === $reviewSelectedPath.get())
-
-    if (selected) {
-      void selectReviewFile(selected)
     }
   }
 }

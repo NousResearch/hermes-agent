@@ -638,6 +638,12 @@ describe('refreshShipInfo', () => {
     await refreshShipInfo()
     await vi.waitFor(() => expect($reviewDiff.get()).toBe('since release'))
     expect(review.list.mock.calls).toEqual([['/repo', 'branch', compare]])
+
+    // Another branch checked out: the backend sets that pull request's base aside, and the open diff follows the list.
+    review.list.mockResolvedValue({ base: 'm1', files: [file('a.ts')] })
+    review.diff.mockResolvedValue('since main')
+    await refreshReview()
+    await vi.waitFor(() => expect($reviewDiff.get()).toBe('since main'))
   })
 
   it('resets ship info when there is no bridge', async () => {

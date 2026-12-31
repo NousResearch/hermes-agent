@@ -1005,9 +1005,12 @@ def _job_is_stale_error_recurring(
     """
     if job.get("last_status") != "error":
         return False
+    from cron.monitor import retry_active
     from cron.quota_hold import hold_active
     if hold_active(job, now):
         return False  # deliberately parked past a provider usage window, not wedged (#89376)
+    if retry_active(job, now):
+        return False  # deliberately parked on a monitor retry rung, not wedged
     if _job_running_in_this_process(str(job.get("id") or "")):
         return False
     # A fresh fire_claim means the job is running in ANOTHER process sharing this
@@ -2522,6 +2525,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    monitor_token: Optional[str] = None,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2567,6 +2571,7 @@ def mark_job_run(
             extra_fire.settle(job, now)
         else:
             _advance_after_run(job, now, ladder_rung=ladder_rung)
+        from cron import monitor as monitor_retry
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
 
@@ -2575,6 +2580,11 @@ def mark_job_run(
         else:
             # Any run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)
+        if not success:
+            monitor_retry.record_failure_in_state(job, token=monitor_token)
+            monitor_retry.plan_retry_in_state(job)
+        else:
+            monitor_retry.finalize_in_state(job, token=monitor_token)
         if not success and quota_hold_seconds and not is_terminal_job(job):
             quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
         else:
@@ -3105,9 +3115,11 @@ def _reanchor_stale_cron(d: _DueJob) -> bool:
     through to fire ONCE (at-most-once holds: completion rewrites the instant)."""
     stale_class = _classify_stale_cron_next_run(d.schedule, d.raw_next_run_dt, d.next_run_dt)
     if stale_class == STALE_CRON_EXPR_EDIT:
+        from cron.monitor import is_retry_fire as is_monitor_retry_fire
         from cron.quota_hold import is_recovery_fire
         from cron.unreachable_retry import is_retry_fire
-        if is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run):
+        if (is_recovery_fire(d.job, d.next_run) or is_retry_fire(d.job, d.next_run)
+                or is_monitor_retry_fire(d.job, d.next_run)):
             logger.info(
                 "cron.off_lattice_fire job='%s' id=%s expr=%r at=%s",
                 d.label, d.job.get("id"), d.schedule.get("expr"), d.next_run)

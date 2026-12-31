@@ -61,6 +61,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.pruning import LIMIT_TRAILER
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -989,7 +990,8 @@ class CheckpointManager:
     enabled : bool
         Master switch (from config / CLI flag).
     max_snapshots : int
-        Keep at most this many checkpoints per directory.
+        Show at most this many checkpoints per directory. The store may hold up to 20% more
+        between count trims (``Pruner.trim``), so every user-facing read applies this limit.
     max_total_size_mb : int
         Hard ceiling on total store size.  Oldest checkpoints per project
         are dropped when the store exceeds this after a commit.
@@ -1738,7 +1740,8 @@ class CheckpointManager:
 
         # Build commit (parent = current ref tip, if any). The body's exact take time lets a whole-tree
         # /rollback tell a turn after the snapshot from one before it in the same git second.
-        message = f"{reason}\n\n{TAKEN_AT_TRAILER}: {time.time():.6f}"
+        message = (f"{reason}\n\n{TAKEN_AT_TRAILER}: {time.time():.6f}\n"
+                   f"{LIMIT_TRAILER}: {self.max_snapshots}")
         commit_args = ["commit-tree", tree_sha, "-m", message, "--no-gpg-sign"]
         if has_ref:
             commit_args = ["commit-tree", tree_sha, "-p", ref_commit, "-m", message, "--no-gpg-sign"]

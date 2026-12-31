@@ -63,7 +63,8 @@ def _print_archives(archives) -> None:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    from agent.checkpoints.maintenance import prune_checkpoints, store_status
+    from agent.checkpoints.maintenance import maintenance_snapshot_limit, prune_checkpoints, store_status
+    from hermes_cli.config import load_config
 
     delete_orphans = not args.keep_orphans
 
@@ -104,11 +105,13 @@ def cmd_prune(args: argparse.Namespace) -> int:
     print(f"  max_total_size_mb: {args.max_size_mb}")
     print()
 
+    cfg = load_config().get("checkpoints")
     result = prune_checkpoints(
         retention_days=args.retention_days,
         delete_orphans=delete_orphans,
         max_total_size_mb=args.max_size_mb,
-        orphan_allowlist=orphan_allowlist)
+        orphan_allowlist=orphan_allowlist,
+        max_snapshots=maintenance_snapshot_limit(cfg))
     print(f"Scanned:         {result['scanned']}")
     print(f"Deleted orphan:  {result['deleted_orphan']}")
     print(f"Deleted stale:   {result['deleted_stale']}")

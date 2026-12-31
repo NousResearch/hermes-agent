@@ -89,7 +89,7 @@ flowchart LR
 ```yaml
 checkpoints:
   enabled: false              # 主开关（默认：false — 按需启用）
-  max_snapshots: 20           # 每个项目的最大检查点数（通过引用重写 + gc 强制执行）
+  max_snapshots: 20           # 每个项目显示的检查点数（更旧的会分批移除）
   max_total_size_mb: 500      # 存储总大小硬上限；超出时丢弃最旧的提交
   max_file_size_mb: 10        # 跳过大于此值的单个文件
 
@@ -227,7 +227,7 @@ Hermes 在后台执行：
 - **仓库大小** — 超过 50,000 个文件的目录将被跳过。被排除的目录（`node_modules/`、`.venv/`、`build/`、Hermes 自己的浏览器配置目录等）不计入数量，因此带有大型 `node_modules` 的小项目仍会被创建检查点。
 - **单文件大小上限** — 大于 `max_file_size_mb`（默认 10 MB）的文件不纳入快照，防止意外将数据集、模型权重或生成的媒体文件纳入存储。
 - **存储总大小上限** — 当存储超过 `max_total_size_mb`（默认 500 MB）时，按轮询方式丢弃每个项目最旧的提交，直到低于上限。
-- **真实剪枝** — `max_snapshots` 通过重写每项目引用并随后运行 `git gc --prune=now` 来强制执行，避免松散对象积累。
+- **分批剪枝，延后 GC** — `/rollback`、`/diff session` 和 Desktop 的文件版本都只使用项目最新的 `max_snapshots` 个检查点。移除最旧的检查点需要重建所有保留的检查点，因此存储中最多可以多保留 `floor(max_snapshots / 5)` 个，之后再一次性裁剪回上限；上限小于 5 时每次都会裁剪。定期清理随后运行一次 `git gc --prune=now`，避免松散对象积累。
 - **无变更快照** — 若自上次快照以来没有变更，则跳过本次检查点。
 - **非致命错误** — 检查点管理器内部的所有错误均以 debug 级别记录；工具继续正常运行。
 

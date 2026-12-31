@@ -93,6 +93,7 @@ class CheckpointedFile:
         self.rel = self.path.relative_to(self.root).as_posix()
         self._store = _store_path()
         self._ref = _ref_name(_project_hash(str(self.root)))
+        self._max_snapshots = manager.max_snapshots
         self._env = _git_env(self._store, str(self.root)) | {"GIT_LITERAL_PATHSPECS": "1"}
 
     def size(self) -> int:
@@ -129,21 +130,36 @@ class CheckpointedFile:
 
     def versions(self) -> list[FileVersion]:
         """Each retained content of the file, newest first, named by the first checkpoint that holds it
-        (git's path history: a checkpoint in which the file did not change is not another version)."""
+        (git's path history: a checkpoint in which the file did not change is not another version).
+
+        Retained means in a checkpoint ``/rollback`` lists: the ref can hold older ones until the next
+        count trim. That window is the project's newest ``max_snapshots`` checkpoints, so it is cut before
+        the path filter; ``-n`` beside a path would count this file's changes instead."""
         if not (tip := self._tip()):
             return []
-        log = self._git(["log", tip, "--root", "--raw", "--no-abbrev", "--no-renames", "--no-color",
+        window = self._git(["log", tip, "-n", str(self._max_snapshots), "--format=%x00%H %at %s"])
+        oldest, taken, reason = window.decode("utf-8", "replace").rsplit("\0", 1)[1].rstrip("\n").split(" ", 2)
+        log = self._git(["log", f"{oldest}..{tip}", "--raw", "--no-abbrev", "--no-renames", "--no-color",
                          "--format=%x00%H %at %s", "--", self.rel]).decode("utf-8", "replace")
         found = []
         for entry in log.split("\0")[1:]:
             header, _, changes = entry.partition("\n")
-            commit, taken, reason = header.split(" ", 2)
+            commit, when, subject = header.split(" ", 2)
             # ``:<old mode> <new mode> <old blob> <new blob> <status>\t<path>``
             raw = next((line for line in changes.splitlines() if line.startswith(":")), "")
             if raw and (fields := raw.split("\t", 1)[0].split())[1] in _REGULAR_MODES:
                 if fields[2] != fields[3]:  # else only the mode changed
-                    found.append(FileVersion(commit, float(taken), reason, fields[3]))
+                    found.append(FileVersion(commit, float(when), subject, fields[3]))
+        # The window starts here whatever came before it: the file's content at its oldest checkpoint is
+        # a version even when that checkpoint did not change it.
+        if blob := self._blob_at(oldest):
+            found.append(FileVersion(oldest, float(taken), reason, blob))
         return found
+
+    def _blob_at(self, commit: str) -> str:
+        """The file's blob in ``commit``, ``""`` when it holds no regular file under this name."""
+        entry = self._git(["ls-tree", commit, "--", self.rel]).decode("utf-8", "replace").split("\t", 1)[0].split()
+        return entry[2] if len(entry) == 3 and entry[0] in _REGULAR_MODES else ""
 
     def select(self, versions: list[FileVersion], commit_hash: str) -> FileVersion:
         for version in versions:
@@ -219,6 +235,5 @@ class CheckpointedFile:
     def _backed_up(self, current_hash: str) -> bool:
         if not (tip := self._tip()):
             return False
-        entry = self._git(["ls-tree", tip, "--", self.rel]).decode("utf-8", "replace").split("\t", 1)[0].split()
-        return (len(entry) == 3 and entry[0] in _REGULAR_MODES
-                and hashlib.sha256(self.content(entry[2])).hexdigest() == current_hash)
+        blob = self._blob_at(tip)
+        return bool(blob) and hashlib.sha256(self.content(blob)).hexdigest() == current_hash

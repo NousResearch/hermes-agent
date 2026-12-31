@@ -96,7 +96,7 @@ Configure in `~/.hermes/config.yaml`:
 ```yaml
 checkpoints:
   enabled: false              # master switch (default: false — opt-in)
-  max_snapshots: 20           # max checkpoints per project (enforced via ref rewrite + gc)
+  max_snapshots: 20           # checkpoints shown per project (older ones are removed in batches)
   max_total_size_mb: 500      # hard cap on total store size; oldest commits dropped
   max_file_size_mb: 10        # skip any single file larger than this
 
@@ -175,6 +175,8 @@ Legacy archives (1):
 
 Clear with: hermes checkpoints clear-legacy
 ```
+
+`COMMITS` counts what the store holds, which between trims can be a few more than `/rollback` lists.
 
 Force a full sweep (ignores the 24h idempotency marker):
 
@@ -290,8 +292,8 @@ With a container terminal backend (`docker`, `modal`, `daytona`, `vercel_sandbox
 - **Directory scope** — Hermes skips overly broad directories: root `/`, your home `$HOME`, and every directory that contains your home (such as `/home` or `/Users`). It also never snapshots its own checkpoint store, even when the project is `~/.hermes` itself.
 - **Repository size** — directories with more than 50,000 files are skipped. Excluded directories (`node_modules/`, `.venv/`, `build/`, Hermes' own browser profiles and the rest of the exclude list) do not count, so a small project with a large `node_modules` is still checkpointed.
 - **Per-file size cap** — files larger than `max_file_size_mb` (default 10 MB) are excluded from the snapshot. Prevents accidentally swallowing datasets, model weights, or generated media.
-- **Total store size cap** — when the store exceeds `max_total_size_mb` (default 500 MB), the oldest commit per project is dropped round-robin. Each drop is reclaimed before deciding whether another is necessary. Every project keeps at least one snapshot. A failed Git operation stops pruning and is reported; maintenance never discards more history to compensate for failed reclamation.
-- **Real pruning, off the hot path** — `max_snapshots` and the size cap are enforced by rewriting the per-project ref at checkpoint time (cheap); the store is then marked `.gc-pending` and the periodic prune runs `git gc --prune=now` once, so loose objects don't accumulate and a tool call never waits on a full repack.
+- **Total store size cap** — when the store exceeds `max_total_size_mb` (default 500 MB), the oldest commit per project is dropped round-robin. The measurement covers everything on disk, including snapshots past `max_snapshots` that a batched trim has not removed yet; those go first in every project whose snapshots all record the same limit, whatever `max_snapshots` is configured when the prune runs. Older histories without that information and projects written with different limits follow normal round-robin pruning. Each drop is reclaimed before deciding whether another is necessary. Every project keeps at least one snapshot. A failed Git operation stops pruning and is reported; maintenance never discards more history to compensate for failed reclamation.
+- **Batched count pruning, deferred GC** — `/rollback`, `/diff session` and Desktop's file versions all use the newest `max_snapshots` checkpoints of the project. Removing the oldest one means rebuilding every checkpoint that is kept, so the store may hold up to `floor(max_snapshots / 5)` more before a checkpoint trims it back to the limit; limits below five trim every time. Count trims and size-cap rewrites mark the store `.gc-pending`, and the periodic prune runs `git gc --prune=now` once, so loose objects don't accumulate and a tool call never waits on a full repack.
 - **Concurrent operations** — snapshots, restores, diffs and maintenance use one process-shared store lock. An operation reports a busy store rather than running GC over another process's unpublished objects. A restore applies its selected tree before pruning the safety snapshot's history.
 - **No-change snapshots** — if there are no changes since the last snapshot, the checkpoint is skipped.
 - **Non-fatal errors** — snapshot failures do not block your tools. Pruning failures are logged as warnings; explicit maintenance reports an error count.

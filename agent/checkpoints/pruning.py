@@ -13,6 +13,7 @@ class PruneError(RuntimeError):
 
 
 GC_PENDING_NAME = ".gc-pending"
+LIMIT_TRAILER = "Hermes-Max-Snapshots"
 
 
 def store_lock_path(base: Path) -> Path:
@@ -103,38 +104,82 @@ class Pruner:
         else:
             self._mark_gc_pending()
 
+    def _history(self, ref: str) -> tuple[list[str], int]:
+        """Read IDs and writer policy in one walk. Mixed or legacy history has no proven slack."""
+        raw = self._git(["log", "--reverse", "-z", "--format=%H%x00%B", ref])
+        fields = raw.removesuffix("\x00").split("\x00")
+        if len(fields) % 2:
+            raise PruneError(f"invalid checkpoint history: {ref}")
+        commits = fields[::2]
+        prefix = f"\n{LIMIT_TRAILER}: "
+        _, sep, value = fields[-1].rstrip().rpartition(prefix)
+        try:
+            limit = int(value) if sep else 0
+        except ValueError:
+            return commits, 0
+        if limit <= 0:
+            return commits, 0
+        if not all(body.rstrip().endswith(f"{prefix}{limit}") for body in fields[1::2]):
+            return commits, 0
+        return commits, limit
+
     def trim(self, ref: str, keep_count: int) -> None:
-        """Snapshot-count budget on the checkpoint-take path: rewrites the ref, defers the gc."""
-        commits = self._commits(ref)
+        """The writer owns count retention, as before batching. A frozen reader with a
+        larger window does not pin extra commits. Until the whole retained history agrees
+        on one policy, apply the old eager trim rather than create ambiguous headroom."""
+        commits, limit = self._history(ref)
         keep_count = max(1, keep_count)
-        if len(commits) > keep_count:
+        slack = keep_count // 5 if limit == keep_count else 0
+        if len(commits) > keep_count + slack:
             self._rewrite(ref, commits, commits[-keep_count:], gc=False)
+
+    def _drop_headroom(self, refs: list[str]) -> bool:
+        """Cut each ref back to the one limit its whole history records. The caller's own count has no
+        say: it may be missing, invalid or another writer's, and passing over proven slack for that
+        costs a listed snapshot instead. Unproven history reads as limit 0, which no length satisfies."""
+        dropped = False
+        for ref in refs:
+            commits, limit = self._history(ref)
+            if limit < len(commits) <= limit + limit // 5:
+                self._rewrite(ref, commits, commits[-limit:], gc=False)
+                dropped = True
+        return dropped
 
     def drop_one_round(self, cap_bytes: int) -> bool:
         """Over the cap on the take path: drop the oldest snapshot of every project once and
         defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
         the size cannot have moved and another round is judged on a stale number: dropping
         anyway flattened every project to one snapshot within a few takes (#138039). The
-        periodic prune reclaims first and then enforces the cap on the compacted store."""
+        periodic prune reclaims first and then enforces the cap on the compacted store.
+        Giving up count headroom is the round when there is any; returns whether it was this one, the
+        round that costs listed snapshots."""
         if cap_bytes <= 0 or self.gc_pending() or self.dir_size(self.store) <= cap_bytes:
             return False
+        refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
+        if self._drop_headroom(refs):
+            return False
         changed = False
-        for ref in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines():
+        for ref in refs:
             commits = self._commits(ref)
             if len(commits) > 1:
                 self._rewrite(ref, commits, commits[1:], gc=False)
                 changed = True
         return changed
 
-    def enforce_size(self, cap_bytes: int) -> bool:
+    def enforce_size(self, cap_bytes: int, keep_count: int = 0) -> bool:
         """Periodic prune: gc per round (the measurement only moves after a repack) until the
-        store fits. Returns whether it did; a failed Git step raises immediately."""
+        store fits. Returns whether it did; a failed Git step raises immediately. ``keep_count``, the
+        caller's configured count, decides nothing: each ref's own record says what is headroom."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()
         if self.dir_size(self.store) <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
+        if self._drop_headroom(refs):
+            self.reclaim()
+            if self.dir_size(self.store) <= cap_bytes:
+                return True
         # Keep the existing round-robin policy, remeasure after EACH rewrite.
         # Twenty rounds bound maintenance when many large histories remain.
         for _ in range(20):

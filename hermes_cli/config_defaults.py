@@ -469,7 +469,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # enabled=True (most users never use /rollback). Single shared shadow store with real pruning.
     "checkpoints": {
         "enabled": False,
-        # Max checkpoints per working directory; enforced by ref rewrite + GC of older commits.
+        # Checkpoints shown per working directory; older ones are trimmed in batches (store holds up to 20% more).
         "max_snapshots": 20,
         # Hard ceiling on total ~/.hermes/checkpoints/ size (MB); the oldest checkpoint per project
         # is dropped round-robin until under the cap. 0 disables.

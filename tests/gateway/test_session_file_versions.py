@@ -167,3 +167,46 @@ def test_a_file_that_cannot_be_served_or_backed_up_is_refused_untouched(tmp_path
                     reply = await _git_rpc(ws, method, session_id=sid, **params)
                     assert reply['error']['message'] == reason, (method, params, reply)
         asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_file_versions_stop_at_the_oldest_checkpoint_rollback_lists(tmp_path):
+    """The store keeps a few checkpoints past ``max_snapshots`` between count trims. Desktop must offer
+    none of them: neither listed nor, by a hash it saw earlier, previewed or restored."""
+    with owner(tmp_path, {'checkpoints': {'max_snapshots': 5}}) as (home, _peer, desc):
+        work = tmp_path / 'work'
+        work.mkdir()
+        doc, still = work / 'doc.txt', work / 'still.txt'
+        still.write_text('unchanged\n')
+
+        async def probe():
+            async with websocket(home, desc) as ws:
+                sid = await _session(ws, work, 'on', checkpoints=True)
+
+                async def call(method, **params):
+                    return await _git_rpc(ws, method, session_id=sid, **params)
+
+                async def take(index):
+                    doc.write_text(f'{index}\n')
+                    await asyncio.to_thread(_checkpoint, home, work, f'step-{index}')
+
+                for index in range(5):
+                    await take(index)
+                first = (await call('rollback.file_history', path='doc.txt'))['result']['versions'][-1]
+                assert first['reason'] == 'step-0', first
+                await take(5)  # the store now holds six, one past the limit
+
+                listed = [c['hash'] for c in (await call('rollback.list'))['result']['checkpoints']]
+                changed = (await call('rollback.file_history', path='doc.txt'))['result']
+                assert [v['hash'] for v in changed['versions']] == listed and len(listed) == 5, changed
+                # Unchanged since before the window, so its one version is where the window starts.
+                [only] = (await call('rollback.file_history', path='still.txt'))['result']['versions']
+                assert only['hash'] == listed[-1], only
+
+                past = await call('rollback.file_history', path='doc.txt', hash=first['hash'])
+                assert past['error']['message'] == 'invalid_checkpoint', past
+                refused = (await call('rollback.file_restore', path='doc.txt', hash=first['hash'],
+                                      current_hash=changed['current_hash']))['result']
+                assert refused['ok'] is False and 'no longer kept' in refused['error'], refused
+                assert doc.read_text() == '5\n'
+        asyncio.run(probe())

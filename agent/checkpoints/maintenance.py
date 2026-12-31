@@ -140,6 +140,7 @@ def prune_checkpoints(
     checkpoint_base: Optional[Path] = None,
     max_total_size_mb: int = 0,
     orphan_allowlist: Optional[set] = None,
+    max_snapshots: int = 0,
 ) -> dict[str, int]:
     """Delete stale/orphan checkpoints and reclaim store space.
 
@@ -162,7 +163,9 @@ def prune_checkpoints(
 
     Additionally, if ``max_total_size_mb > 0`` and the store exceeds that
     after orphan/stale pruning, the oldest commit per remaining project is
-    dropped until the store is under the cap.
+    dropped until the store is under the cap. Each project's proven batching
+    headroom goes first, by the limit its own snapshots record. The caller's
+    ``max_snapshots`` (0 when unknown) neither enables nor bounds that.
 
     Legacy-archive dirs (``legacy-*``) older than ``retention_days`` are
     also deleted.
@@ -187,7 +190,8 @@ def prune_checkpoints(
 
     try:
         with store_lock(base):
-            return _prune_checkpoints(base, result, retention_days, delete_orphans, max_total_size_mb, orphan_allowlist)
+            return _prune_checkpoints(base, result, retention_days, delete_orphans, max_total_size_mb,
+                                      orphan_allowlist, max_snapshots)
     except (PruneError, OSError) as exc:
         result["errors"] += 1
         logger.warning("Checkpoint maintenance stopped: %s", exc)
@@ -196,7 +200,7 @@ def prune_checkpoints(
 
 def _prune_checkpoints(
     base: Path, result: dict[str, int], retention_days: int, delete_orphans: bool,
-    max_total_size_mb: int, orphan_allowlist: Optional[set],
+    max_total_size_mb: int, orphan_allowlist: Optional[set], max_snapshots: int,
 ) -> dict[str, int]:
     size_before = _dir_size_bytes(base)
 
@@ -348,7 +352,7 @@ def _prune_checkpoints(
         try:
             if result["deleted_orphan"] + result["deleted_stale"] or pruner.gc_pending():
                 pruner.reclaim()
-            if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
+            if not pruner.enforce_size(max_total_size_mb * 1024 * 1024, max_snapshots):
                 result["errors"] += 1
                 logger.warning("Checkpoint store remains over its size cap; minimum history retained")
         except (PruneError, OSError) as exc:
@@ -368,6 +372,7 @@ def maybe_auto_prune_checkpoints(
     delete_orphans: bool = True,
     checkpoint_base: Optional[Path] = None,
     max_total_size_mb: int = 0,
+    max_snapshots: int = 0,
 ) -> dict[str, object]:
     """Idempotent wrapper around ``prune_checkpoints`` for startup hooks.
 
@@ -403,7 +408,8 @@ def maybe_auto_prune_checkpoints(
         except OSError as exc:
             logger.debug("Could not write checkpoint prune marker: %s", exc)
         result = out["result"] = prune_checkpoints(retention_days=retention_days, delete_orphans=delete_orphans,
-                                                   checkpoint_base=base, max_total_size_mb=max_total_size_mb)
+                                                   checkpoint_base=base, max_total_size_mb=max_total_size_mb,
+                                                   max_snapshots=max_snapshots)
 
         total = result["deleted_orphan"] + result["deleted_stale"]
         if total > 0:
@@ -422,6 +428,24 @@ def maybe_auto_prune_checkpoints(
     return out
 
 
+def maintenance_snapshot_limit(cfg: object) -> int:
+    """The configured count, or 0 with a warning when it is not a positive integer. Pruning does not
+    depend on it: what counts as headroom follows the limit each project's own snapshots record.
+
+    The config loader supplies the writer default for an omitted setting.
+    """
+    value = cfg.get("max_snapshots") if isinstance(cfg, dict) else None
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            pass
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    logger.warning("Invalid checkpoints.max_snapshots; pruning by the limit each project's snapshots record")
+    return 0
+
+
 def auto_prune_from_config() -> dict[str, object]:
     """``maybe_auto_prune_checkpoints`` driven by the ``checkpoints:`` config section — the one
     startup/housekeeping entry point for the CLI and the gateway. ``delete_orphans`` is never
@@ -436,7 +460,8 @@ def auto_prune_from_config() -> dict[str, object]:
             retention_days=int(cfg.get("retention_days", 7)),
             min_interval_hours=int(cfg.get("min_interval_hours", 24)),
             delete_orphans=False,
-            max_total_size_mb=int(cfg.get("max_total_size_mb", 500)))
+            max_total_size_mb=int(cfg.get("max_total_size_mb", 500)),
+            max_snapshots=maintenance_snapshot_limit(cfg))
     except Exception as exc:
         logger.debug("checkpoint auto-maintenance skipped: %s", exc)
         return {"skipped": True, "error": str(exc)}

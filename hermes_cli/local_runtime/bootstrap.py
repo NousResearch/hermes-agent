@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager, suppress
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -381,6 +382,19 @@ def _unlock_boot_fd(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+_BOOT_LOCK = threading.local()
+
+
+def stop_generation() -> str:
+    """Changes with every explicit Turn off, by any profile or process sharing the server."""
+    from hermes_cli.local_runtime.supervisor import state_path
+
+    try:
+        return state_path().with_suffix(".stop").read_text(encoding="utf-8-sig")
+    except OSError:
+        return ""
+
+
 @contextmanager
 def _cross_process_boot_lock(timeout_s: float = 130.0):
     """Serialize the state-check-then-spawn sequence across every Hermes process on this
@@ -388,27 +402,36 @@ def _cross_process_boot_lock(timeout_s: float = 130.0):
     Two profiles booting in the same second each see no ``server.json`` yet and each spawn a
     router on the stable port (#116682); an OS-held lock makes the second caller wait for the
     first to publish its state file, so it re-checks and adopts instead of spawning a duplicate.
-    Bounded, not indefinite: never hang session start dead if the lock is somehow stuck, and
-    never raise into session start: an unwritable runtimes dir (or a foreign-owned lock file)
-    proceeds unlocked with a warning, like the contention timeout."""
+    An engine update holds it while it swaps the engine folder, and starts the server again on
+    the same thread, so it is re-entrant per thread.
+
+    Yields True when held. Bounded, not indefinite, and never raises into session start: False
+    when another process kept it past the timeout (start nothing then), None when the lock file
+    cannot be opened (an unwritable runtimes dir, a foreign-owned file), where a boot goes on."""
+    if getattr(_BOOT_LOCK, "held", False):
+        yield True
+        return
     path = runtimes_root() / "boot.lock"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     except OSError as exc:
         logger.warning("boot lock unavailable (%s); proceeding without it", exc)
-        yield
+        yield None
         return
     try:
         deadline = time.monotonic() + timeout_s
         while not _try_lock_boot_fd(fd):
             if time.monotonic() >= deadline:
-                logger.warning("boot lock contended past %.0fs; proceeding without it", timeout_s)
-                break
+                logger.warning("boot lock contended past %.0fs; not starting a server", timeout_s)
+                yield False
+                return
             time.sleep(0.2)
+        _BOOT_LOCK.held = True
         try:
-            yield
+            yield True
         finally:
+            _BOOT_LOCK.held = False
             with suppress(OSError):
                 _unlock_boot_fd(fd)
     finally:
@@ -447,7 +470,12 @@ def ensure_local_runtime(config: dict, force: bool = False, *, models_max: int |
     # port — the loser waits here, then re-checks state and adopts the winner's server instead.
     from hermes_cli.local_runtime.endpoint import _state_endpoint
 
-    with _cross_process_boot_lock():
+    turned_off = stop_generation()
+    with _cross_process_boot_lock() as held:
+        if held is False or stop_generation() != turned_off:
+            return None
+        if _SUPERVISOR is not None:  # started while this call waited
+            return _SUPERVISOR
         state = _state_endpoint()
         if state is not None:
             if not _presets_stale():

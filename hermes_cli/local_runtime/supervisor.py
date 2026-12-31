@@ -310,6 +310,9 @@ class LlamaServerSupervisor:
 
     def _watch(self) -> None:
         """Restart the router (not its children) on crash, with backoff."""
+        from hermes_cli.local_runtime.bootstrap import _cross_process_boot_lock
+        from hermes_cli.local_runtime.endpoint import _state_endpoint
+
         while not self._stopping:
             proc = self.proc
             if proc is None:
@@ -329,9 +332,12 @@ class LlamaServerSupervisor:
                 return
             self._restarts += 1
             try:
-                with self._lifecycle_lock:
-                    if self._stopping:
+                # An engine update may be swapping the folder this would start from.
+                with _cross_process_boot_lock() as held, self._lifecycle_lock:
+                    if self._stopping or _state_endpoint() is not None:  # another Hermes serves by now
                         return
+                    if held is False:
+                        continue
                     # The crashed router's group: stop what is left of it and release its number
                     # before the replacement registers its own (survivors stay covered).
                     stop_owned_group_survivors(proc.pid, proc=proc)

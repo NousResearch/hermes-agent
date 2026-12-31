@@ -4485,3 +4485,4 @@ commands:
 local_models:
   engine_in_use: "Un autre Hermes sur cet ordinateur exécute le modèle local, le moteur ne peut donc pas être mis à jour maintenant. Fermez cet Hermes (un terminal, par exemple) et réessayez."
   restart_failed: "Le serveur local n'a pas pu être redémarré. Activez-le dans Modèles locaux."
+  stop_failed: "Le serveur local n'a pas pu être arrêté. Mettez fin au processus llama-server et réessayez."

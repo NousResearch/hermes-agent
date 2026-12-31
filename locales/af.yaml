@@ -4172,3 +4172,4 @@ commands:
 local_models:
   engine_in_use: "'n Ander Hermes op hierdie rekenaar gebruik die plaaslike model, daarom kan die enjin nie nou opgedateer word nie. Maak daardie Hermes toe (byvoorbeeld 'n terminaal) en probeer weer."
   restart_failed: "Die plaaslike bediener kon nie weer begin word nie. Skakel dit aan onder plaaslike modelle."
+  stop_failed: "Die plaaslike bediener kon nie gestop word nie. Beëindig die llama-server-proses en probeer weer."

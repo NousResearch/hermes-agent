@@ -4172,3 +4172,4 @@ commands:
 local_models:
   engine_in_use: "这台电脑上的另一个 Hermes 正在运行本地模型，因此现在无法更新引擎。请关闭那个 Hermes（例如某个终端），然后重试。"
   restart_failed: "无法重新启动本地服务器。请在“本地模型”中将其打开。"
+  stop_failed: "无法停止本地服务器。请结束 llama-server 进程，然后重试。"

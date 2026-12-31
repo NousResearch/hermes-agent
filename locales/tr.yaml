@@ -4172,3 +4172,4 @@ commands:
 local_models:
   engine_in_use: "Yerel modeli bu bilgisayardaki başka bir Hermes çalıştırıyor, bu yüzden motor şu anda güncellenemiyor. O Hermes'i (örneğin bir terminali) kapatıp yeniden deneyin."
   restart_failed: "Yerel sunucu yeniden başlatılamadı. Yerel modeller bölümünden açın."
+  stop_failed: "Yerel sunucu durdurulamadı. llama-server işlemini sonlandırıp yeniden deneyin."

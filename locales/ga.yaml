@@ -4172,3 +4172,4 @@ commands:
 local_models:
   engine_in_use: "Tá Hermes eile ar an ríomhaire seo ag rith an mhúnla áitiúil, mar sin ní féidir an t-inneall a nuashonrú anois. Dún an Hermes sin (teirminéal, mar shampla) agus bain triail eile as."
   restart_failed: "Níorbh fhéidir an freastalaí áitiúil a thosú arís. Cas air é sna múnlaí áitiúla."
+  stop_failed: "Níorbh fhéidir an freastalaí áitiúil a stopadh. Cuir deireadh leis an bpróiseas llama-server agus bain triail eile as."

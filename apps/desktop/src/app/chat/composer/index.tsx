@@ -118,6 +118,7 @@ import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
 import { PortalComposerHost } from './portal/portal-composer-host'
 import { PortalProjectTab } from './portal/portal-project-tab'
+import { portalTurnControls } from './portal/turn-controls'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
@@ -1880,14 +1881,21 @@ export const ChatBar = memo(function ChatBar({
                   />
                   {surfaceMode.portal ? (
                     <PortalComposerHost
+                      {...portalTurnControls({
+                        busyAction,
+                        canSteer,
+                        cardWaiting,
+                        editingQueued: Boolean(queueEdit),
+                        replyPaused: activePausedReply(replyPaused, sessionLoading),
+                        hasText,
+                        isSteerableText
+                      })}
                       announce={announceComposer}
                       attachments={attachments}
                       autoSpeak={autoSpeak}
                       busy={busy}
                       cancelDictation={cancelDictation}
-                      canSteer={canSteer}
                       canSubmit={canSubmit}
-                      cardWaiting={cardWaiting}
                       composing={composing}
                       conversation={conversation}
                       conversationActive={voiceConversationActive}

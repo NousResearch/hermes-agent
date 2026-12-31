@@ -115,6 +115,7 @@ export function PortalComposer(props: PortalComposerProps) {
     attachments,
     autoSpeak,
     busy,
+    busyAction,
     canSteer,
     canSubmit,
     cardWaiting = false,
@@ -314,10 +315,12 @@ export function PortalComposer(props: PortalComposerProps) {
               <ContribSlot area={COMPOSER_AREAS.actions} />
               <PortalPrimaryActions
                 busy={busy}
+                busyAction={busyAction}
                 canSteer={canSteer}
                 canSubmit={canSubmit}
                 cardWaiting={cardWaiting}
                 disabled={disabled}
+                editorRef={editorRef}
                 hasComposerPayload={hasComposerPayload}
                 onQueue={onQueue}
                 onStartConversation={() => {

@@ -39,4 +39,6 @@ export interface PortalComposerCopy {
   moreOptions: string
   changeModel: string
   queuedForRun: string
+  /** Second line of Send's tooltip while a turn runs. */
+  holdForOptions: string
 }

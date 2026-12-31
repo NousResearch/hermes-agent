@@ -8,6 +8,7 @@ import type { ConversationStatus } from '../hooks/use-voice-conversation'
 import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
 
 import { PortalComposer } from './portal-composer'
+import type { PortalBusyAction } from './turn-controls'
 
 /** The ChatBar → Portal boundary. Keeping the two grouped objects (conversation / dictation) here
  *  stops the already-long ChatBar from growing with the redesign's prop plumbing. */
@@ -16,6 +17,7 @@ interface PortalComposerHostProps {
   attachments: ComposerAttachment[]
   autoSpeak: boolean
   busy: boolean
+  busyAction?: PortalBusyAction
   canSteer: boolean
   canSubmit: boolean
   cardWaiting: boolean
@@ -71,6 +73,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       attachments={props.attachments}
       autoSpeak={props.autoSpeak}
       busy={props.busy}
+      busyAction={props.busyAction}
       canSteer={props.canSteer}
       canSubmit={props.canSubmit}
       cardWaiting={props.cardWaiting}

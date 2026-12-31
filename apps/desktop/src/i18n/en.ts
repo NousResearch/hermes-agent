@@ -3943,6 +3943,7 @@ export const en: Translations = {
     moreOptions: 'More options',
     changeModel: 'Change model',
     queuedForRun: 'Queued · sends when this run finishes',
+    holdForOptions: 'Hold for more options',
     snippets: {
       codeReview: {
         label: 'Code review',

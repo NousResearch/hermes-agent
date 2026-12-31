@@ -1352,6 +1352,7 @@
     "composer.hermesTalking",
     "composer.hermesWorking",
     "composer.hiddenQueued",
+    "composer.holdForOptions",
     "composer.hotkeyDescs.composer.cancel",
     "composer.hotkeyDescs.composer.help",
     "composer.hotkeyDescs.composer.history",

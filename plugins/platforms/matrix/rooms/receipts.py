@@ -29,8 +29,13 @@ def schedule_read_receipt(adapter: Any, source: Any, event_id: str) -> None:
 
     async def _send() -> None:
         async with order:  # a slow check or request must not be passed by a later one
-            if await _admitted(adapter, source):
-                await adapter.send_read_receipt(source.chat_id, event_id)
+            if not await _admitted(adapter, source):  # no time limit: giving up would leave its worker thread behind
+                return
+            try:
+                async with asyncio.timeout(45):
+                    await adapter.send_read_receipt(source.chat_id, event_id)
+            except TimeoutError:  # a stalled request must not hold the room's later receipts
+                logger.debug("Matrix: read receipt for %s in %s timed out", event_id, source.chat_id)
     task = asyncio.create_task(_send())
     _pending.add(task)
     task.add_done_callback(_pending.discard)

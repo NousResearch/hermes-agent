@@ -202,3 +202,25 @@ async def test_a_slow_receipt_is_finished_before_the_next_is_sent(adapter):
     assert await _receipts(adapter, FRIEND) == ["$e0", "$other", "$e1"]
     assert finished == ["$other", "$e0", "$e1"]
     assert not adapter._receipt_order  # nothing is kept per room
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_receipt_is_given_up_and_the_next_ones_are_sent(adapter, monkeypatch):
+    """A homeserver that accepts a read-marker request and never answers must not hold the room's later ones."""
+    finished = []
+
+    async def mark_read(_room, event_id, *_args, **_kwargs):
+        if event_id == "$e0":
+            await asyncio.Event().wait()
+        finished.append(str(event_id))
+    adapter._client.set_fully_read_marker.side_effect = mark_read
+    adapter._dm_rooms[ROOM] = True
+    hello = {"msgtype": "m.text", "body": "hello"}
+    assert await _receipts(adapter, FRIEND, hello, hello, hello) == ["$e0"]
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    monkeypatch.setattr(loop, "time", lambda: clock() + 60)
+    for _ in range(3):
+        await _receipts(adapter, FRIEND)
+    assert finished == ["$e1", "$e2"]
+    assert not adapter._receipt_order

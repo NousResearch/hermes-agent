@@ -8,6 +8,7 @@ older flat ``agent/redact_*.py`` siblings stay until touched. New redaction topi
 - ``field_dumps``: masks ``field password = "…"`` style labelled dumps and YAML config fields.
 - ``file_reads``: finds the files a shell command's readers (``cat``, ``grep``, ...) print.
 - ``process_env``: tells commands that print a running process's environment (``ps e``, ``/proc/<pid>/environ``).
+- ``process_flags``: masks credential flags (``--docker-password X``) on the command lines ``ps`` prints.
 - ``exact_stream``: masks registered exact secret values (vault, secret sources, the sudo
   password) in output as it streams, before any output cap can cut a value in two.
 - ``prefix_matcher``: compiles the key-prefix patterns.

@@ -2464,8 +2464,16 @@ def run_job(
         framed_prompt = _normalize_newlines(prompt)
         logged_response = _normalize_newlines(logged_response)
         output = (
-            _run_doc_header(job, job_name, job_id, framed_prompt,
-                            prompt_stamp=f"{_PROMPT_FRAME}{len(framed_prompt)}\n")
+            _run_doc_header(
+                job,
+                f"{job_name} (FAILED)" if job.get("_forbidden_final_response") else job_name,
+                job_id,
+                framed_prompt,
+                prompt_stamp=(
+                    "**Status:** forbidden_final_response\n\n"
+                    if job.get("_forbidden_final_response") else ""
+                ) + f"{_PROMPT_FRAME}{len(framed_prompt)}\n",
+            )
             + f"{_RESPONSE_FRAME}{len(logged_response)}\n{_RESPONSE_HEADING}{logged_response}{_RESPONSE_TERMINATOR}"
         )
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response)), error)
@@ -2783,10 +2791,10 @@ def _compose_run_delivery(
         )
         if incident_acked:
             deliver_content = ""
-        elif agent_declared:
-            # The agent already diagnosed the failure in prose; the summarizer's substring
-            # heuristics would re-diagnose it ("timed out" -> blame the model service, "401" ->
-            # "sign in again") and attach the wrong remediation. Deliver the evidence as-is.
+        elif agent_declared or runtime_error.startswith("forbidden_final_response:"):
+            # The agent already diagnosed the failure in prose, or the job rejected a forbidden
+            # reply token; the summarizer's substring heuristics would misread "forbidden" as a
+            # 403 auth failure ("sign in again"). Deliver the exact message as-is.
             from cron.scheduler_failure_copy import generic_failure_notice
             deliver_content = generic_failure_notice(
                 job.get("name") or job["id"], job["id"], err.strip().rstrip("."),
@@ -2902,9 +2910,6 @@ def _save_compose_deliver(
             else save_job_output(job["id"], output))
     if verbose and output_file is not None:
         logger.info("Output saved to: %s", output_file)
-
-    if job.get("_forbidden_final_response"):
-        return  # Keep the audit document, but never send the rejected reply.
 
     # A shutdown-killed tool subprocess can leave a plausible final_response from truncated
     # output; force the honest "interrupted" failure path. Peek-only (consumed later).

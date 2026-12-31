@@ -240,6 +240,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 header = candidate.split("\n---\n", 1)[0].split("\n## Prompt", 1)[0]
                 silent_audit = candidate.startswith("# Cron Job:") and any(
                     line.startswith(("**Status:** no_change", "**Status:** silent",
+                                     "**Status:** forbidden_final_response",
                                      "Script gate returned `wakeAgent=false`"))
                     for line in header.splitlines()
                 )

@@ -954,15 +954,25 @@ async function resolveLiteralPreviewPath(
   return resolved
 }
 
-/** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names. */
+/** Whether `target` names one place whatever the base folder is. A Windows path without a drive does not. */
+function namesItsOwnPlace(target: string): boolean {
+  return (
+    /^(?:file:|~$|~[\\/])/i.test(target) ||
+    (path.isAbsolute(target) && (path.sep === '/' || path.parse(target).root.length > 1))
+  )
+}
+
+/** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names.
+ *  `baseDir` is asked only for a target that needs it: looking up the default folder can take long. */
 export async function resolvePreviewFilePath(
   raw: string,
   target: string,
-  base: string,
+  baseDir: string | (() => Promise<string>),
   home: string,
   hermesHome: string,
   automatic: boolean
 ): Promise<string> {
+  const base = typeof baseDir === 'string' ? baseDir : namesItsOwnPlace(target) ? '' : await baseDir()
   const literal = await resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
   const bare = withoutLineReference(raw)
 

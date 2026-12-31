@@ -812,7 +812,7 @@ import {
   shouldSurfaceErrorForRendererStackCookieCrashLoop,
   writeGpuStackCookieMarker
 } from './windows-stack-cookie-fallback'
-import { isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './workspace-cwd'
+import { firstWorkspaceDir, isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './workspace-cwd'
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
 import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
 
@@ -4509,39 +4509,34 @@ function isPackagedInstallPath(dir) {
   })
 }
 
-function resolveHermesCwd(automatic = false) {
-  // Keep the configured base for resolution without probing a share or
-  // silently rebasing relative links onto a different local directory.
-  const usable = (dir: string) => (automatic && isNetworkShare(dir)) || directoryExists(dir)
-
-  // In a packaged build, `process.cwd()` resolves to the install root (e.g.
-  // `…/win-unpacked` on Windows or `/Applications/Hermes.app/Contents/...`
-  // on macOS). Sessions spawned there leave files inside the app bundle
-  // and bewilder users when "where did my files go?" is the install dir.
-  // The user-configurable default project directory wins over everything,
-  // followed by env hints (only honored when packaged if they point at a
-  // real directory), then the home dir.
-  const candidates = [
-    readDefaultProjectDir(usable),
+// In a packaged build, `process.cwd()` resolves to the install root (e.g.
+// `…/win-unpacked` on Windows or `/Applications/Hermes.app/Contents/...`
+// on macOS). Sessions spawned there leave files inside the app bundle
+// and bewilder users when "where did my files go?" is the install dir.
+// The user-configurable default project directory wins over everything,
+// followed by env hints (only honored when packaged if they point at a
+// real directory), then the home dir.
+function hermesCwdCandidates() {
+  return [
+    configuredProjectDir(),
     process.env.HERMES_DESKTOP_CWD,
     IS_PACKAGED ? null : process.env.INIT_CWD,
     IS_PACKAGED ? null : process.cwd(),
     !IS_PACKAGED ? SOURCE_REPO_ROOT : null,
     app.getPath('home')
   ]
+}
 
-  for (const candidate of candidates) {
+/** For starting a backend; anything a window waits for asks `findHermesCwd`. */
+function resolveHermesCwd() {
+  for (const candidate of hermesCwdCandidates()) {
     if (!candidate) {
       continue
     }
 
     const resolved = path.resolve(String(candidate))
 
-    if (isPackagedInstallPath(resolved)) {
-      continue
-    }
-
-    if (usable(resolved)) {
+    if (!isPackagedInstallPath(resolved) && directoryExists(resolved)) {
       return resolved
     }
   }
@@ -4549,24 +4544,33 @@ function resolveHermesCwd(automatic = false) {
   return app.getPath('home')
 }
 
-function sanitizeWorkspaceCwd(cwd) {
+async function findHermesCwd(automatic = false): Promise<string> {
+  // Keep the configured base for resolution without probing a share or
+  // silently rebasing relative links onto a different local directory.
+  const usable = async (dir: string) =>
+    !isPackagedInstallPath(dir) && ((automatic && isNetworkShare(dir)) || (await pathKind(dir)) === 'directory')
+
+  return (await firstWorkspaceDir(hermesCwdCandidates(), usable)) ?? app.getPath('home')
+}
+
+async function sanitizeWorkspaceCwd(cwd) {
   const trimmed = typeof cwd === 'string' ? cwd.trim() : ''
 
   if (!trimmed || isPackagedInstallPath(trimmed)) {
-    return { cwd: resolveHermesCwd(), sanitized: Boolean(trimmed) }
+    return { cwd: await findHermesCwd(), sanitized: Boolean(trimmed) }
   }
 
   try {
     const resolved = path.resolve(trimmed)
 
-    if (directoryExists(resolved)) {
+    if ((await pathKind(resolved)) === 'directory') {
       return { cwd: resolved, sanitized: false }
     }
   } catch {
     // Fall through to the resolved default.
   }
 
-  return { cwd: resolveHermesCwd(), sanitized: Boolean(trimmed) }
+  return { cwd: await findHermesCwd(), sanitized: Boolean(trimmed) }
 }
 
 // Persisted "Default project directory" — surfaced as a setting in the
@@ -4579,24 +4583,23 @@ function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
 
-function readDefaultProjectDir(usable = directoryExists) {
+function configuredProjectDir(): null | string {
   try {
-    const raw = fs.readFileSync(defaultProjectDirConfigPath(), 'utf8')
-    const parsed = JSON.parse(raw)
+    const parsed = JSON.parse(fs.readFileSync(defaultProjectDirConfigPath(), 'utf8'))
 
-    if (parsed && typeof parsed.dir === 'string' && parsed.dir.trim()) {
-      const resolved = path.resolve(parsed.dir)
-
-      if (usable(resolved)) {
-        return resolved
-      }
-    }
+    return parsed && typeof parsed.dir === 'string' && parsed.dir.trim() ? path.resolve(parsed.dir) : null
   } catch {
     // Missing / unreadable / malformed → fall through to the rest of the
     // candidate chain.
+    return null
   }
+}
 
-  return null
+/** The configured folder while it is really there. */
+async function readDefaultProjectDir(): Promise<null | string> {
+  const dir = configuredProjectDir()
+
+  return dir && (await pathKind(dir)) === 'directory' ? dir : null
 }
 
 const installedRuntimeGate = createInstalledRuntimeGate(process.env, rememberLog)
@@ -5215,15 +5218,13 @@ function expandUserPath(filePath) {
 
 async function previewFileTarget(rawTarget: string, baseDir: string, automatic: boolean) {
   const raw = String(rawTarget || '').trim()
-  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd(automatic)
-
   // A plain backend target is a WSL/POSIX path; bridge it to a Windows-
   // accessible form before resolving so the existence checks below (and the
   // final read) hit the real file rather than a drive-relative C:\home\... miss.
   let resolved = await resolvePreviewFilePath(
     raw,
     await resolvePreviewTargetPath(raw, expandUserPath),
-    base,
+    baseDir ? path.resolve(expandUserPath(baseDir)) : () => findHermesCwd(automatic),
     app.getPath('home'),
     HERMES_HOME,
     automatic
@@ -12843,7 +12844,7 @@ ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) =
       return { ok: false, error: 'Hermes is not installed yet' }
     }
 
-    const { cwd } = sanitizeWorkspaceCwd(opts?.cwd)
+    const { cwd } = await sanitizeWorkspaceCwd(opts?.cwd)
     const scriptDir = path.join(app.getPath('userData'), 'open-in-terminal')
     await fs.promises.mkdir(scriptDir, { recursive: true })
 
@@ -15399,9 +15400,9 @@ ipcMain.handle('hermes:openPreviewInBrowser', async (_event, url) => {
 // it via writeSettingFile so resolveHermesCwd picks it up on the next
 // session spawn (no app restart needed).
 ipcMain.handle('hermes:setting:defaultProjectDir:get', async () => ({
-  dir: readDefaultProjectDir(),
+  dir: await readDefaultProjectDir(),
   defaultLabel: app.getPath('home'),
-  resolvedCwd: resolveHermesCwd()
+  resolvedCwd: await findHermesCwd()
 }))
 
 ipcMain.handle('hermes:workspace:sanitize', async (_event, cwd) => sanitizeWorkspaceCwd(cwd))
@@ -15426,7 +15427,7 @@ ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
   const result = await dialog.showOpenDialog({
     title: 'Choose default project directory',
     properties: ['openDirectory', 'createDirectory'],
-    defaultPath: readDefaultProjectDir() || app.getPath('home')
+    defaultPath: (await readDefaultProjectDir()) || app.getPath('home')
   })
 
   if (result.canceled || result.filePaths.length === 0) {
@@ -15533,7 +15534,7 @@ registerFsIpc({
   readActiveDesktopProfile,
   expandUserPath,
   resolveRequestedPathForIpc,
-  directoryExists,
+  directoryExists: async dir => (await pathKind(dir)) === 'directory',
   resolveGitBinary,
   unpackGit: () => userDeviceIpc.unpackGit()
 })

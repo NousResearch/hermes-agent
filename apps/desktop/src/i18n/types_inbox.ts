@@ -12,7 +12,12 @@ export interface InboxCopy {
   emptyDesc: string
   /** Chip on a run the scheduler is still executing. */
   running: string
+  /** The list's two tabs: every result, or only `unread` ones. */
+  all: string
   unread: string
+  /** The Unread tab with nothing left in it, and the button back to every result. */
+  caughtUp: string
+  showAll: string
   /** Stand-in when a run finished without response text. */
   noPreview: string
   refresh: string

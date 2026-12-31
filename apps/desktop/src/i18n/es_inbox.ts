@@ -11,7 +11,10 @@ export const esInbox: InboxCopy = {
   emptyDesc:
     'Esta bandeja de entrada muestra los resultados que las tareas programadas envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una tarea en Tareas programadas.',
   running: 'En curso',
+  all: 'Todos',
   unread: 'Sin leer',
+  caughtUp: 'Estás al día',
+  showAll: 'Mostrar todos los resultados',
   noPreview: 'Terminó sin respuesta.',
   refresh: 'Actualizar',
   refreshing: 'Actualizando…',

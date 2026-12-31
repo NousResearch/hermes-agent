@@ -270,6 +270,8 @@ def update_plugin(
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")
             record["revision"] = revision
+            from hermes_cli.plugins_provenance import stamp_subdir_tree
+            stamp_subdir_tree(record, staged)  # a catalog re-pin of a subdirectory install re-records its tree
             if new_target == target and tree_digest(staged) == before:
                 return output
             publish_plugin(

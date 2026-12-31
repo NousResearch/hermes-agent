@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { useI18n } from '@/i18n'
 import { Plus, X } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
+import { endpointLacksModel } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
 import { addCustomModel, customModelSlug } from '@/store/custom-models'
 
@@ -150,6 +151,9 @@ export function ModelSelect({
         {withActive(models, value).map(model => (
           <SelectItem key={model} value={toItemValue(model)}>
             {model}
+            {model === value && endpointLacksModel(provider, model) && (
+              <span className="text-ds-warning"> · {m.modelNotListed}</span>
+            )}
           </SelectItem>
         ))}
         <SelectSeparator />

@@ -734,6 +734,32 @@ describe('ModelSettings', () => {
     // The row shows where the pinned task actually points.
     expect(screen.getByText(/http:\/\/byron\.local:11434\/v1/)).toBeTruthy()
   })
+
+  // Older backends send no `endpoint_catalog`; their fallback list must not raise a warning.
+  it.each([
+    [true, 1],
+    [undefined, 0]
+  ])('warns on an aux pin its endpoint no longer lists (endpoint_catalog: %s)', async (endpoint_catalog, warnings) => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true },
+        { name: 'Lab', slug: 'lab', models: ['served'], api_url: 'http://lab.local/v1', endpoint_catalog }
+      ]
+    })
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [
+        { task: 'curator', provider: 'lab', model: 'retired', base_url: '' },
+        { task: 'vision', provider: 'lab', model: 'served', base_url: '' }
+      ]
+    })
+
+    renderModelSettings()
+
+    // The pin stays visible either way.
+    expect(await screen.findByText(/lab · retired/)).toBeTruthy()
+    expect(screen.queryAllByText(/isn't in the list Lab returned/)).toHaveLength(warnings)
+  })
 })
 
 describe('ModelSettings provider switch', () => {

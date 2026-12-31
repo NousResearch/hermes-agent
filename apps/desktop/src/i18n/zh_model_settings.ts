@@ -10,6 +10,8 @@ export const zhModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   staleAuxBefore: (count, names) => `${count} 个辅助任务（${names}）仍由 `,
   staleAuxAfter: ' 运行，而不是主模型。',
   staleAuxOtherProviders: '其他提供方',
+  auxModelNotListed: provider => `${provider} 返回的列表中没有此模型，任务可能会失败。`,
+  modelNotListed: '不在列表中',
   moaEnabled: '启用',
   moaSetDefault: '设为默认',
   moaNewPresetPlaceholder: '新预设',

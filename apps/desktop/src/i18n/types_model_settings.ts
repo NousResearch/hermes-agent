@@ -8,6 +8,8 @@ export interface ModelSettingsTranslations {
   staleAuxBefore: (count: number, names: string) => string
   staleAuxAfter: string
   staleAuxOtherProviders: string
+  auxModelNotListed: (provider: string) => string
+  modelNotListed: string
   moaEnabled: string
   moaSetDefault: string
   moaNewPresetPlaceholder: string

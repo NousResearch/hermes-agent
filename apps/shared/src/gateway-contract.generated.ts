@@ -945,6 +945,7 @@ export interface ModelOptionProvider {
   source?: string | null
   aliases?: string[] | null
   api_url?: string | null
+  endpoint_catalog?: boolean | null
   auth_type?: string | null
   authenticated?: boolean | null
   key_env?: string | null

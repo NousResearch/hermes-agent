@@ -787,6 +787,7 @@ function AuxiliaryModelsSection({
                     <AuxTaskRouteSummary
                       current={current}
                       inheritLabel={meta.inheritFrom ? auxiliaryTaskLabel(meta.inheritFrom) : undefined}
+                      providers={providers}
                     />
                   }
                   title={

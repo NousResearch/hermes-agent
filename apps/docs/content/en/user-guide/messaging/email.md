@@ -186,7 +186,7 @@ The flow is **INBOX → Working → Done / Failed**, with rejected senders going
 2. When the agent turn for the message has finished successfully the mail is moved to `done_folder`. If the turn ran but failed (the sender gets an error reply) it goes to `failed_folder`. A turn cut short by an interrupt or gateway shutdown leaves the mail in `working_folder`. Follow-ups merged into a queued turn move together with that turn. A command that is answered immediately (such as `/stop` while a turn is running) goes to `done_folder`.
 3. Mail whose dispatch raised an error goes to `failed_folder` immediately.
 4. Mail from senders the adapter refuses (allow-list, self, automated or bulk senders, unauthenticated `From:`) goes to `rejected_folder` immediately.
-5. Mail whose turn never reports completion has an unknown outcome and stays in `working_folder`. This includes mail refused or dropped because the sender's session was busy (a notice such as "send this again" is still delivered), text steered into a running turn, and answers to a question the agent asked. Hermes does not retry it.
+5. Mail whose turn never reports completion has an unknown outcome and stays in `working_folder`. This includes mail refused or dropped because the sender's session was busy (a notice such as "send this again" is still delivered), a follow-up mail that redirects or steers a turn already running for the same sender (with the default `busy_input_mode: interrupt`, the mail that started the turn is filed as done and the follow-up stays in `working_folder`), and answers to a question the agent asked. Hermes does not retry it.
 
 All folders are created automatically if they don't exist. The settings can be tuned independently:
 

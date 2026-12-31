@@ -97,6 +97,12 @@ export interface PaneMirror<T> {
   /** Most retained tiles kept at once; the longest-retained is disposed
    *  first. Required with `retain`: every retained body costs memory. */
   retainLimit?: number
+  /** True while a retained tile must not be let go for the limit (it holds work
+   *  that a rebuild would lose). The next-longest retained one goes instead. */
+  held?: (key: string) => boolean | Promise<boolean>
+  /** Most retained tiles kept when `held` protects more than `retainLimit`: past
+   *  it the longest-retained goes even if held. Required with `held`. */
+  heldLimit?: number
 }
 
 function sameDock(a: DockHint, b: DockHint) {
@@ -154,9 +160,57 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     removeTreePane(paneId(key))
   }
 
+  const disposeDownTo = (limit: number, spare?: (key: string) => boolean) => {
+    for (const key of [...parked]) {
+      if (parked.size <= limit) {
+        return
+      }
+
+      if (!spare?.(key)) {
+        dispose(key)
+      }
+    }
+  }
+
+  // A check that starts later knows more: it cancels the ones still waiting.
+  let limitCheck = 0
+
   const disposeOverLimit = () => {
-    for (const key of [...parked].slice(0, Math.max(0, parked.size - (cfg.retainLimit ?? 0)))) {
-      dispose(key)
+    const check = ++limitCheck
+    const limit = cfg.retainLimit ?? 0
+    const { held } = cfg
+
+    if (!held) {
+      disposeDownTo(limit)
+
+      return
+    }
+
+    disposeDownTo(cfg.heldLimit ?? limit)
+
+    if (parked.size <= limit) {
+      return
+    }
+
+    const keys = [...parked]
+    const asked = keys.map(key => held(key))
+
+    const settle = (answers: readonly (boolean | Promise<boolean>)[]) => {
+      if (check !== limitCheck) {
+        return
+      }
+
+      const free = new Set(keys.filter((_, index) => answers[index] === false))
+
+      disposeDownTo(limit, key => !free.has(key))
+    }
+
+    if (asked.every(answer => typeof answer === 'boolean')) {
+      settle(asked)
+    } else {
+      // A live page answers later: a tile that docked again meanwhile has left
+      // `parked`, and one parked since was not asked about, so both stay.
+      void Promise.all(asked).then(settle)
     }
   }
 
@@ -243,6 +297,16 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     const tiles = cfg.source.get()
     const wanted = new Set(tiles.map(cfg.key))
     let unparked = false
+
+    // A tile whose pane already left the tree (its id changed there first) goes before its
+    // replacement registers, or adoption docks the old pane once more and the splits change size.
+    const inTree = new Set(treePanesWithPrefix(`${cfg.prefix}:`))
+
+    for (const key of [...registered.keys()]) {
+      if (!wanted.has(key) && !inTree.has(paneId(key)) && !cfg.retain?.(key)) {
+        dispose(key)
+      }
+    }
 
     for (const tile of tiles) {
       const key = cfg.key(tile)

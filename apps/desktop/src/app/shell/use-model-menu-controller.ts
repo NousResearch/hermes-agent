@@ -14,7 +14,7 @@ import {
 } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import { currentModelCapabilities, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { consumePendingConfirmCommit, type DeferredModelPick } from '@/store/composer-queued-pick'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
@@ -29,7 +29,7 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
-import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { $defaultReasoningEffort, noteComposerEdit } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
@@ -95,7 +95,7 @@ export function useModelMenuController({
   const currentReasoningEffortWire = useStore(view.$reasoningEffortWire)
   const currentReasoningEffortPending = useStore(view.$reasoningEffortPending)
   const modelPresets = useStore($modelPresets)
-  const defaultEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
+  const profileEffort = useStore($defaultReasoningEffort) || DEFAULT_REASONING_EFFORT
   const touchesPrimary = view.kind === 'primary' && !chatOnly
 
   // Subscribe to the SAME query the menu runs (identical key ⇒ React Query
@@ -113,6 +113,10 @@ export function useModelMenuController({
     { model: currentModel, provider: currentProvider },
     modelOptions.data
   )
+
+  // What this model runs at while nobody picked a level: its `agent.reasoning_overrides` entry, else the profile default.
+  const defaultEffort =
+    currentModelCapabilities(modelOptions.data, optionsProvider, optionsModel)?.configured_effort || profileEffort
 
   const hostScope = optionOwner(ownerConnectionId, profile)
   const latestHostScope = useRef(hostScope)
@@ -185,7 +189,7 @@ export function useModelMenuController({
 
     // A model selection owns its composer route, including when its preset is queued.
     if (touchesPrimary && !fromModelSelect) {
-      markComposerSelectionManual()
+      noteComposerEdit()
     }
 
     if (!matchesSurface(resolvedSurfaceRoute(row))) {
@@ -330,5 +334,5 @@ export function useModelMenuController({
     }
   }
 
-  return { activeSessionId, controller, defaultEffort, modelOptions }
+  return { activeSessionId, controller, defaultEffort, modelOptions, profileEffort }
 }

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback } from 'react'
 
+import { useChatSetupOwner } from '@/app/chat/use-chat-owner'
 import { modelPickKey } from '@/app/session/hooks/model-pick-ledger'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import type { ModelSelection } from '@/app/shell/model-menu-panel'
@@ -66,6 +67,12 @@ export function ModelPickerOverlay({
     sessionTiles
   })
 
+  const { route } = pickerOwner
+  const chat = useChatSetupOwner(focusedStoredSessionId, ownerConnectionId, profile)
+  const setupOwner = route ? { connectionId: route.connectionId, profile: route.profile } : chat
+  // The window's own socket would answer for the window's agent.
+  const elsewhere = chat.connectionId !== ownerConnectionId || chat.profile !== profile
+
   const requestPickerGateway = useCallback(
     <T,>(method: string, params?: Record<string, unknown>): Promise<T> =>
       requestForSessionProfile<T>(pickerOwner.route, requestGateway, method, params),
@@ -105,9 +112,10 @@ export function ModelPickerOverlay({
       open={open}
       ownerConnectionId={pickerOwner.connectionId}
       profile={pickerOwner.profile}
-      request={pickerOwner.route ? requestPickerGateway : undefined}
+      // Asked by session, which goes to the agent that owns the chat.
+      request={route || (elsewhere && sessionId) ? requestPickerGateway : undefined}
       sessionId={sessionId}
-      setupProfile={pickerOwner.route?.profile ?? pickerOwner.profile}
+      setupOwner={setupOwner}
     />
   )
 }

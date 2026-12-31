@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $shellChoice } from '@/store/shell-variant'
 
-import { normalizePreviewAddress, PreviewBrowserBar } from './preview-browser-bar'
+import { normalizePreviewAddress } from './preview-address'
+import { PreviewBrowserBar } from './preview-browser-bar'
 const baseProps = {
   canGoBack: false,
   canGoForward: false,
@@ -85,6 +86,42 @@ describe('normalizePreviewAddress', () => {
 })
 
 describe('PreviewBrowserBar', () => {
+  it('names the site asking for a password, then the page on screen again', () => {
+    const asking = 'https://next.test/end'
+    const rendered = render(<PreviewBrowserBar {...baseProps} signInUrl={asking} />)
+    expect(address(rendered).value).toBe(asking)
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('keeps an address typed during a prompt, and drops it when its load ends without a page', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} loading signInUrl="https://asking.test/" />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://other.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loading />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} loadFailed />)
+    expect(address(rendered).value).toBe('https://other.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
+  it('names the asking site after a typed address redirects to the one already on screen', () => {
+    const rendered = render(<PreviewBrowserBar {...baseProps} />)
+    fireEvent.focus(address(rendered))
+    fireEvent.change(address(rendered), { target: { value: 'https://start.test/' } })
+    fireEvent.keyDown(address(rendered), { key: 'Enter' })
+    expect(address(rendered).value).toBe('https://start.test/')
+
+    rendered.rerender(<PreviewBrowserBar {...baseProps} signInUrl={baseProps.url} />)
+    expect(address(rendered).value).toBe(baseProps.url)
+  })
+
   it('offers saved logins only for the native browser surface', () => {
     const view = render(<PreviewBrowserBar {...baseProps} tabId="preview" />)
     expect(view.container.querySelector('[data-slot="preview-vault-button"]')).not.toBeNull()
@@ -317,5 +354,36 @@ describe('browser bar close control', () => {
     fireEvent.click(rendered.getByLabelText('Close'))
 
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('page zoom', () => {
+  const change = vi.fn()
+
+  it('shows the percent as a reset button only when the page is not at 100%', () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    expect(screen.queryByRole('button', { name: /Reset zoom/ })).toBeNull()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 125 }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Reset zoom (125%)' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-reset')
+  })
+
+  it('steps from the more-actions menu, which has no zoom row without a page zoom', async () => {
+    $shellChoice.set(true)
+    const view = render(<PreviewBrowserBar {...baseProps} zoom={{ change, percent: 100 }} />)
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More actions' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Zoom in' }))
+
+    expect(change).toHaveBeenCalledWith('zoom-in')
+    // Stays open for the next step.
+    expect(screen.getByRole('menuitem', { name: 'Zoom out' })).toBeTruthy()
+
+    view.rerender(<PreviewBrowserBar {...baseProps} />)
+    expect(screen.queryByRole('menuitem', { name: 'Zoom in' })).toBeNull()
   })
 })

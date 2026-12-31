@@ -65,10 +65,23 @@ export const jaOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
+    categories: {
+      editor: 'ファイルエディター（固定キー）'
+    },
     actions: {
+      'editor.save': 'ファイルを保存',
+      'editor.comment': '行のコメントを切り替え',
+      'editor.indent': 'インデントを増やす',
+      'editor.outdent': 'インデントを減らす',
+      'editor.moveLine': '行を上 / 下へ移動',
+      'editor.deleteLine': '行を削除',
+      'editor.undo': '元に戻す',
+      'editor.redo': 'やり直す',
+      'editor.cancel': '編集をキャンセル',
       'agents.new': '新しいプロファイル（プロファイルページ）',
       'nav.back': '戻る',
       'nav.forward': '進む',
+      'view.editPreview': 'プレビュー中のファイルを編集',
       'composer.voice': '音声会話を開始 / 停止',
       'composer.dictate': '音声入力を開始 / 停止'
     }
@@ -1396,6 +1409,9 @@ export const jaOverrides = {
       searchAll: 'すべての設定を検索',
       agentPrefix: 'エージェント'
     },
+    customEndpoints: {
+      emptyDescription: 'エージェントごとに独自のカスタムエンドポイントがあります。下で OpenAI 互換のエンドポイントを追加してください。'
+    },
     profileScope: {
       appliesTo: '適用対象',
       editsProfile: profile => `このページの変更は「${profile}」プロファイルに適用されます。`
@@ -2238,6 +2254,7 @@ export const jaOverrides = {
     importProfile: 'プロファイルをインポート…',
     exportProfile: 'プロファイルをエクスポート…',
     imported: 'プロファイルをインポートしました',
+    importLeftOut: '共有された config.yaml からコピーしなかった設定（必要なら自分で設定してください）',
     exported: 'プロファイルをエクスポートしました',
     failedImport: 'プロファイルのインポートに失敗しました',
     failedExport: 'プロファイルのエクスポートに失敗しました',
@@ -2937,6 +2954,9 @@ export const jaOverrides = {
     attach: '添付',
     queued: count => `${count} 件キュー済み`,
     queuedPaused: count => `${count} 件キュー済み — 一時停止中`,
+    queuedOffline: count => `${count} 件キュー済み — 再接続待ち`,
+    queueUnconfirmedNote: 'すでに実行された可能性があります。再送信する前にチャットを確認してください。',
+    queueNotSentNote: '送信できませんでした。もう一度送信してください。',
     queuedAutomatic: count => `自動 ${count} 件`,
     queueAutomaticNote: '自動追加（あなたの送信ではありません）',
     attachmentOnly: '添付のみのターン',
@@ -3574,7 +3594,14 @@ export const jaOverrides = {
       off: 'オフ',
       offDescription: '承認プロンプトなしで実行します',
       unread: '不明',
-      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。',
+      managedDescription: '管理者、または Hermes をインストールしたパッケージマネージャーが設定しているため、ここでは変更できません。',
+      notSaved: '新しいモードをこのエージェントの設定に保存できませんでした。',
+      yoloDescription:
+        'このチャットは YOLO がオンのため、承認を求めずに実行されます。オフにするにはチャットで /yolo と入力してください。下のモードはこのエージェントの他のチャットに適用されます。',
+      unchangedTitle: '承認モードは変更されていません',
+      unchangedMessage: mode => `承認モードは${mode}のままです。要求した変更は反映されませんでした。`,
+      updateFailed: mode => `承認モードは${mode}のままです`
     },
     statusbar: {
       unknown: '不明',
@@ -3783,6 +3810,8 @@ export const jaOverrides = {
     diskChangedTitle: 'ファイルがディスク上で変更されました',
     diskChangedBody:
       'このファイルは開いてから変更されています。あなたの版で上書きするか、編集を破棄して再読み込みしますか？',
+    diskChangedKeepBoth: '編集中に、Hermes または別のプログラムがこのファイルを変更しました。変更箇所が重なっていないため、両方を残せます。',
+    keepBoth: '両方を残す',
     overwrite: '上書き',
     discardReload: '破棄して再読み込み',
     console: {
@@ -3957,6 +3986,7 @@ export const jaOverrides = {
       stillThinking: '思考を継続中',
       reviewingToolOutput: 'ツールの出力を確認中',
       continuingWithModel: model => `${model} で継続中`,
+      finishingUp: '仕上げ中',
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'バックグラウンドタスクの完了後に再開します'
@@ -4137,6 +4167,16 @@ export const jaOverrides = {
       copyPath: 'パスをコピー',
       failedCalls: (count: number) => `失敗したツール呼び出し: ${count}`,
       notRecordedCalls: (count: number) => `記録されていない追加のツール呼び出し: ${count}`,
+      drafting: {
+        browser: 'ブラウザ操作を準備中…',
+        command: 'コマンドを作成中…',
+        delegate: 'タスクを準備中…',
+        edit: '編集を準備中…',
+        lookup: 'ファイルの参照を準備中…',
+        other: 'ツール呼び出しを準備中…',
+        page: 'ページを開く準備中…',
+        search: '検索を準備中…'
+      },
       skillActivity: {
         loading: 'スキルを読み込み中',
         loaded: 'スキルを読み込みました',
@@ -4281,7 +4321,12 @@ export const jaOverrides = {
         cronjob: { done: 'Cron ジョブ', pending: 'Cron ジョブをスケジュール中', pendingAction: 'スケジュール中' },
         edit_file: { done: 'ファイルを編集しました', pending: 'ファイルを編集中', pendingAction: '編集中' },
         execute_code: { done: 'コードを実行しました', pending: 'スクリプト作成中', pendingAction: 'スクリプト作成中' },
-        image_generate: { done: '画像を生成しました', pending: '画像を生成中', pendingAction: '生成中' },
+        image_generate: {
+          done: '画像を生成しました',
+          failed: '画像を生成できませんでした',
+          pending: '画像を生成中',
+          pendingAction: '生成中'
+        },
         list_files: {
           done: 'ファイルを一覧表示しました',
           pending: 'ファイルを一覧表示中',
@@ -4557,7 +4602,7 @@ export const jaOverrides = {
   pageDescriptions: {
     library: 'エージェントが作成または保存した画像・ファイル・リンクを、ひとつの場所にまとめます。',
     agent: 'このエージェントにできること、知っていること、そして自律的に動くタイミング。',
-    providers: 'エージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
+    providers: 'このエージェントが利用する AI サービスです。アカウントでサインインするか、キーを追加してください。',
     toolsKeys: 'ウェブ検索や音声など、外部ツールをエージェントが使うためのキーです。',
     mainModel: '新しいチャットが使うモデルと、その思考の深さ。',
     behavior: 'エージェントの話し方と、チャットでの表示内容。',

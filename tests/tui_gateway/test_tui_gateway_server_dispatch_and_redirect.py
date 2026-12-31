@@ -1771,7 +1771,7 @@ def test_turn_admission_carries_synthetic_display_metadata_into_inflight_snapsho
     display_metadata = {"display_text": "Finished syncing the workspace"}
 
     assert server._admit_prompt_turn(
-        "sid", session, "process completed", None, None, "process_complete", display_metadata,
+        "sid", session, "process completed", None, "process_complete", display_metadata,
     ) == ([], agent)
 
     snapshot = server._inflight_snapshot(session)

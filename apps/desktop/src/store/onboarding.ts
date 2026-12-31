@@ -47,9 +47,10 @@ import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
-import { captureOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
+import { captureOnboardingScope, chatOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
 import { requestRoute } from '@/store/recovery-requests'
 import { $connection, setModelPickerOpen } from '@/store/session'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
@@ -782,12 +783,14 @@ async function refreshProviders() {
   await providersRefreshPromise
 }
 
-export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON) {
+export function requestDesktopOnboarding(reason = DEFAULT_ONBOARDING_REASON, owner?: SessionOwnerScope) {
   // Not over first-run onboarding. The free account may still be in
   // the making, and a credential probe that fires meanwhile would drop the
   // provider picker over it; onboarding hands over to the picker
   // itself when the account fails.
-  afterOnboardingSurfaceClear(() => patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true }))
+  afterOnboardingSurfaceClear(() =>
+    patch({ reason: reason.trim() || DEFAULT_ONBOARDING_REASON, requested: true, targetScope: chatOnboardingScope(owner) })
+  )
 }
 
 /** Credential warning delivered passively (session create/activate/resume
@@ -967,6 +970,7 @@ export function completeDesktopOnboarding(connected = false) {
     reason: null,
     requested: false,
     firstRunSkipped: connected ? false : readCachedSkipped(),
+    targetScope: undefined,
     manual: false,
     localEndpoint: false,
     freeTierReady: false
@@ -984,6 +988,7 @@ export function dismissFirstRunOnboarding() {
   writeCachedSkipped(true)
   patch({
     firstRunSkipped: true,
+    targetScope: undefined,
     requested: false,
     manual: false,
     localEndpoint: false,
@@ -1916,13 +1921,11 @@ export function setOnboardingModel(model: string, providerSlug: string, label?: 
         providerSlug: result.provider || providerSlug,
         savedModel: true
       })
-
       return true
     } catch (error) {
       if (generation === flowGeneration && $desktopOnboarding.get().flow.status === 'confirming_model') {
         notifyError(error, 'Could not change model')
       }
-
       return false
     }
   }
@@ -1938,11 +1941,9 @@ export function setOnboardingModel(model: string, providerSlug: string, label?: 
     }
   })
   modelPickQueue = { generation, tail }
-
   if (!flow.saving) {
     setFlow({ ...flow, saving: true })
   }
-
   return tail
 }
 

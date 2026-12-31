@@ -13,7 +13,7 @@ import functools
 import logging
 import time
 import uuid
-from contextlib import nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from agent import auxiliary_client
@@ -360,6 +360,7 @@ class GatewayGoalsMixin:
         # The manager loads its state from state.db on construction: off the loop, in this scope.
         return await asyncio.to_thread(factory, sid)
 
+    @contextmanager
     def _goal_judge_runtime(self, source: Any, session_key: Optional[str]):
         """Bind the session's own route for a goal judge that runs after its turn (#170166).
 
@@ -369,7 +370,8 @@ class GatewayGoalsMixin:
         still judges when the session's credentials are unusable. Call it on the executor thread."""
         provider, *_ = auxiliary_client._resolve_task_provider_model("goal_judge")
         if provider != "auto":
-            return nullcontext()
+            yield
+            return
         try:
             model, runtime = self._resolve_session_agent_runtime(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 source=source, session_key=session_key, record_notice=False,
@@ -381,8 +383,11 @@ class GatewayGoalsMixin:
             # Fall back to config without inheriting another session's runtime.
             logger.warning("Goal judge: session runtime resolution failed, falling back to configured defaults",
                            exc_info=True)
-            return auxiliary_client.scoped_runtime_main({})
-        return auxiliary_client.scoped_runtime_main({**runtime, "model": model})
+            model, runtime = None, {}
+        from gateway.session_policy import policy_for_source, route_scope
+        with (route_scope(policy_for_source(self, source)),
+              auxiliary_client.scoped_runtime_main({**runtime, "model": model} if runtime else {})):
+            yield
 
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,

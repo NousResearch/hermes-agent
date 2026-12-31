@@ -524,7 +524,7 @@ def test_real_fixture_plugins_thread_prompt_in_registration_order(
         mock_model.transcribe.return_value = ([mock_segment], mock_info)
 
         with patch("speech.transcription.transcriber._load_stt_config",
-                   return_value={"provider": "local"}), \
+                   return_value={"provider": "local", "local": {"model": "base"}}), \
              patch("speech.transcription.transcriber._get_provider",
                    return_value="local"), \
              patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { CANONICAL_REASONING_EFFORTS, TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
+import { CANONICAL_REASONING_EFFORTS, isOptionWord, TUI_SESSION_MODEL_FLAG, typedModelWords } from '@hermes/shared/slash-input'
 
 import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
 import { t } from '../../i18n/runtime.js'
@@ -18,12 +18,14 @@ interface MutationGateway {
 // must query that receipt, not silently authorize another write at a new revision.
 const pending = new WeakMap<MutationGateway, Map<string, Record<string, unknown>>>()
 
-function modelPayload(arg: string) {
-  const parts = arg.trim().split(/\s+/)
-  const model = parts.shift()!
+function typedModelPayload(arg: string) {
+  const parts = typedModelWords(arg)
+  // Everything before the first option is the id: a local gateway's ids can contain spaces.
+  const optionAt = parts.findIndex(isOptionWord)
+  const model = parts.splice(0, optionAt < 0 ? parts.length : optionAt).join(' ')
   const payload: Record<string, string> = { model }
 
-  if (model.startsWith('--')) {
+  if (!model) {
     throw new Error(t('canonical.controls.modelUsage'))
   }
 
@@ -34,7 +36,7 @@ function modelPayload(arg: string) {
       continue
     }
 
-    if (flag === '--provider' && parts[0] && !parts[0].startsWith('--')) {
+    if (flag === '--provider' && parts[0] && !isOptionWord(parts[0])) {
       payload.provider = parts.shift()!
 
       continue
@@ -52,6 +54,21 @@ function modelPayload(arg: string) {
   }
 
   return payload
+}
+
+/** A listed id with the options a picker appends (`modelPickerCommand`): the id is never read as a command. */
+const PICKED_MODEL = /^(.+?)(?: --provider (\S+))?(?: --reasoning (\S+))?(?: --(?:tui-)?session)?$/s
+
+function pickedModelPayload(arg: string): Record<string, string> {
+  const [, model = '', provider, level] = PICKED_MODEL.exec(arg.trim()) ?? []
+  const reasoning = level?.toLowerCase()
+
+  // Not something a picker writes: read it as typed, which names what it refuses.
+  if (!model || (reasoning && !CANONICAL_REASONING_EFFORTS.has(reasoning))) {
+    return typedModelPayload(arg)
+  }
+
+  return { model, ...(provider ? { provider } : {}), ...(reasoning ? { reasoning } : {}) }
 }
 
 export type CanonicalOperation = 'model' | 'branch' | 'compress' | 'delete' | 'rename' | 'rewind' | 'reasoning'
@@ -172,10 +189,13 @@ export async function mutateCanonicalSession(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
   stale: () => boolean = () => false,
-  confirm?: string
+  confirm?: string,
+  typed = false
 ) {
   // `confirm`: the owner's one-time token for a guarded model target the user accepted. It keys a
   // separate retained request, so an ambiguous reply to the confirmed send retries that exact one.
+  const modelPayload = typed ? typedModelPayload : pickedModelPayload
+
   const payload = {
     ...(operation === 'model' ? modelPayload(arg) : arg ? { [operation === 'branch' ? 'title' : 'focus']: arg } : {}),
     ...(confirm ? { confirm } : {})
@@ -414,7 +434,9 @@ export async function runCanonicalSessionControl(
       throw new Error(t('slashCmd.core.status.noActiveSession'))
     }
 
-    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm)
+    // A picker's choice arrives through `/model` too; only pickers append this option.
+    const typed = !arg.endsWith(` ${TUI_SESSION_MODEL_FLAG}`)
+    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm, typed)
 
     if (!mutation) {
       return

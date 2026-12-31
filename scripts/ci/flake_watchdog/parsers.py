@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Sequence
@@ -284,6 +285,8 @@ def parse_artifact_zip_result(
                 if info.is_dir():
                     continue
                 if info.file_size > _MAX_MEMBER_BYTES:
+                    print(f"::warning::run {run_id}: skipping {info.filename}, {info.file_size} bytes unpacked",
+                          file=sys.stderr)
                     failures += 1
                     continue
                 lower = info.filename.lower()

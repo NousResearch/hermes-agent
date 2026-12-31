@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-import agent.memory_manager as mm
+import agent.memory_manager.manager as mm
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 from tests.waiting import wait_until

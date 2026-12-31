@@ -583,3 +583,20 @@ def test_borrowed_profile_file_change_keeps_root_active_401(tmp_path, monkeypatc
     health = mon._slots[(root_key, "nous")].health
     assert health.status is AuthHealthStatus.STALE
     assert health.reason is StaleReason.API_REJECTED_401
+
+
+def test_profile_inherits_login_survives_config_backend_unavailable(tmp_path, monkeypatch):
+    from hermes_cli import login_inheritance
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    profile.mkdir(parents=True)
+    (root / "auth.json").write_text('{"providers": {}}', encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    def _unavailable(_provider):
+        raise ConfigBackendUnavailable("config backend unavailable")
+
+    monkeypatch.setattr(login_inheritance, "login_inherited_from_root", _unavailable)
+    assert login_inheritance.profile_inherits_login(profile, "nous") is False

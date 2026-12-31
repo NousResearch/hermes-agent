@@ -50,15 +50,21 @@ def _owner_is_default_root(owner_key: str) -> bool:
         return False
 
 
+def _session_home(rec: Any) -> Path:
+    from hermes_constants import get_process_hermes_home
+
+    rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
+    return Path(rec_home) if rec_home else get_process_hermes_home()
+
+
 def _session_matches_home(rec: Any, owner_home_key: Optional[str], provider: Optional[str] = None) -> bool:
     if not owner_home_key:
         return True
-    rec_home = rec.get("profile_home") if isinstance(rec, dict) else getattr(rec, "profile_home", None)
     try:
         from hermes_cli.login_inheritance import profile_inherits_login
-        from hermes_constants import get_process_hermes_home, hermes_home_key
+        from hermes_constants import hermes_home_key
 
-        home = Path(rec_home) if rec_home else get_process_hermes_home()
+        home = _session_home(rec)
         if hermes_home_key(home) == owner_home_key:
             return True
         return bool(provider and _owner_is_default_root(owner_home_key)
@@ -73,6 +79,7 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
     if not spec:
         return 0
     method_name, kwargs = spec
+    from agent.runtime_scope import bind_profile_scope
     from gateway.session_provider_auth import refresh_authority_provider_credentials, refresh_single_agent_credentials
     from hermes_constants import hermes_home_key
 
@@ -95,8 +102,9 @@ def _hot_swap_live_sessions(provider: str, *, owner_home: Optional[Path] = None)
         agent = rec.get("agent") if isinstance(rec, dict) else getattr(rec, "agent", None)
         if agent is not None and id(agent) not in seen_ids:
             seen_ids.add(id(agent))
-            if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
-                swapped += 1
+            with bind_profile_scope(_session_home(rec)):
+                if refresh_single_agent_credentials(agent, slug, method_name, kwargs):
+                    swapped += 1
     return swapped
 
 
@@ -108,6 +116,7 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
 
         owner_key, launch_key = hermes_home_key(owner_home), hermes_home_key(get_process_hermes_home())
         owner_is_root = _owner_is_default_root(owner_key)
+        require_root = str(health.status) != "absent"
 
         def _peer_covers(p: Any) -> bool:
             if getattr(p, "host_scoped", False):
@@ -116,7 +125,8 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
             home = Path(bound) if bound else get_process_hermes_home()
             peer_key = hermes_home_key(home)
             return peer_key == owner_key or (
-                owner_is_root and peer_key != owner_key and profile_inherits_login(home, health.provider)
+                owner_is_root and peer_key != owner_key
+                and profile_inherits_login(home, health.provider, require_root=require_root)
             )
 
         lock, live, event_frame = globals().get("_live_transports_lock"), globals().get("_live_transports"), globals().get("_event_frame")
@@ -134,7 +144,8 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
                             logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
                 return
         stdio_owner = owner_key == launch_key or (
-            owner_is_root and profile_inherits_login(get_process_hermes_home(), health.provider)
+            owner_is_root
+            and profile_inherits_login(get_process_hermes_home(), health.provider, require_root=require_root)
         )
         _emit = globals().get("_emit")
         if stdio_owner and globals().get("_stdio_is_rpc_channel") and callable(_emit):

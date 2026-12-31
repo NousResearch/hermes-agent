@@ -48,6 +48,18 @@ def _authority_matches_home(authority: Any, owner_home: Optional[Path], provider
     return _home_inherits_provider(Path(get_default_hermes_root()) / "profiles" / raw, owner_key, provider)
 
 
+def _authority_profile_home(authority: Any) -> Optional[Path]:
+    raw = getattr(authority, "profile_id", None)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    from hermes_constants import get_default_hermes_root
+
+    raw = raw.strip()
+    if "/" in raw or "\\" in raw or Path(raw).is_absolute():
+        return Path(raw)
+    return Path(get_default_hermes_root()) if raw == "default" else Path(get_default_hermes_root()) / "profiles" / raw
+
+
 def refresh_single_agent_credentials(agent: Any, provider: str, method_name: str, kwargs: dict[str, Any]) -> bool:
     """Invoke *method_name* on *agent* while preserving the session's chosen account."""
     slug = (provider or "").strip().lower()
@@ -104,7 +116,8 @@ def refresh_authority_provider_credentials(
         return 0
 
     slug, swapped, seen = (provider or "").strip().lower(), 0, set()
-    with (bind_profile_scope(owner_home) if owner_home is not None else nullcontext()):
+    authority_home = _authority_profile_home(authority)
+    with (bind_profile_scope(authority_home) if authority_home is not None else nullcontext()):
         for entry in entries:
             agent = _first_agent(entry)
             if agent is not None and id(agent) not in seen:

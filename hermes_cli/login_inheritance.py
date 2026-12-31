@@ -183,8 +183,14 @@ def login_inherited_from_root(provider_id: str) -> bool:
         _load_global_auth_store(), provider_id, pool=not pool_is_per_profile(provider_id))
 
 
-def profile_inherits_login(home: str | Path, provider_id: str) -> bool:
-    """Whether the profile at ``home`` shows the default profile's *provider_id* login."""
+def profile_inherits_login(
+    home: str | Path, provider_id: str, *, require_root: bool = True
+) -> bool:
+    """Whether the profile at ``home`` shows the default profile's *provider_id* login.
+
+    *require_root*: also require root to still hold the login. An ``ABSENT`` withdrawal drops
+    that entry, so a profile that borrows it is matched by its own empty store instead.
+    """
     from agent.runtime_scope import bind_profile_scope
 
     slug = (provider_id or "").strip().lower()
@@ -192,7 +198,21 @@ def profile_inherits_login(home: str | Path, provider_id: str) -> bool:
         return False
     try:
         with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
-            return login_inherited_from_root(slug)
+            if require_root:
+                return login_inherited_from_root(slug)
+            from hermes_cli.auth import _global_auth_file_path, _load_auth_store, pool_is_per_profile
+
+            return (
+                _global_auth_file_path() is not None
+                and not pool_is_per_profile(slug)
+                and not store_holds_login(_load_auth_store(), slug)
+            )
+    except SystemExit as exc:
+        from hermes_cli.config_backend import ConfigBackendUnavailable
+
+        if not isinstance(exc, ConfigBackendUnavailable):
+            raise
+        return False
     except (OSError, RuntimeError, TypeError, ValueError):
         return False
 

@@ -73,7 +73,8 @@ async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None
             # merge omitted sections back from disk.
             # See #62723.
             approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_raw_config())
-            save_config(parsed, merge_existing=False)
+            # Every key in the text is the user's own: an "off" typed there is kept though it equals the default.
+            save_config(parsed, merge_existing=False, preserve_keys={("security", "allow_private_urls")})
         _invalidate_plugins_hub_cache()
         # Same indicator refresh as the schema-driven save.
         if approvals_mode_changed and not _is_other_profile(body.profile or profile):

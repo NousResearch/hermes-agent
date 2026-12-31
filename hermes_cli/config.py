@@ -589,7 +589,7 @@ from hermes_cli.personality import (
 # because callers and tests import these from hermes_cli.config)
 
 from hermes_cli.config_version_stamp import (
-    check_config_version, edit_for_config_set, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
+    check_config_version, edit_for_config_set, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config, write_config_choice)
 from hermes_cli.config_secret_display import _maskable_secret_text, redact_config_value
 
 
@@ -2971,7 +2971,7 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
         print("  (note: 'api_base' is an alias — saved as model.base_url)")
     from hermes_cli.config_backend import pinning_keys
     with pinning_keys(key):  # an explicit set is stored even when it equals the inherited value
-        _write_user_config(config_path, user_config)
+        write_config_choice(config_path, user_config)
     return key, value, _route_notice
 
 
@@ -3083,7 +3083,7 @@ def _unset_user_key(config_path: Path, user_config: dict, key: str) -> str:
     if not removed:
         _exit_invalid(f"Config key not set: {key}")
 
-    _write_user_config(config_path, user_config)
+    write_config_choice(config_path, user_config)
     return key
 
 

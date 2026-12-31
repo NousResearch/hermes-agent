@@ -467,6 +467,7 @@ class ConfigStore:
         )
         from hermes_cli.config_effective import RootConfigUnavailable
         from hermes_cli.config_strict_read import require_readable_strict_config
+        from hermes_cli.config_version_stamp import patch_with_browser_choice
         from hermes_cli.observability.shared_metrics_disabled import (
             record_config_saved, snapshot_before_write,
         )
@@ -507,7 +508,8 @@ class ConfigStore:
                     if expected_version is not _UNSET and self.cas_version() != expected_version:
                         raise ConfigVersionConflictError()
                     if file_tooling:
-                        keeping_read_base(lambda: require_readable_strict_config(target_path))
+                        on_disk = keeping_read_base(lambda: require_readable_strict_config(target_path))
+                        sets, unsets = patch_with_browser_choice(on_disk, sets, unsets)
                     if same_home:
                         before_metrics = snapshot_before_write(target_path)
                     try:

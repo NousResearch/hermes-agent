@@ -198,6 +198,76 @@ def test_plugins_hub_reuses_the_manifest_across_polling_clients(monkeypatch, tmp
     assert builds["n"] == 2
 
 
+def test_plugins_hub_auth_hint_refreshes_inside_payload_ttl(monkeypatch, tmp_path):
+    """Ordinary polling must see a probe verdict as soon as it lands, even while the
+    long-lived discovery payload is served from cache; an expired registry verdict is
+    re-probed on the next poll instead of being hidden until the payload TTL lapses."""
+    tools_registry.invalidate_check_fn_cache()
+    _web_server_dashboard._invalidate_plugins_hub_cache()
+
+    builds = {"n": 0}
+    probes = {"n": 0}
+    probe_done = threading.Event()
+
+    def check_fn():
+        probes["n"] += 1
+        probe_done.set()
+        return False
+
+    def _discover():
+        builds["n"] += 1
+        return list(_PLUGIN_ROW)
+
+    _patch_minimal_hub_dependencies(monkeypatch, check_fn=check_fn, discover_all_plugins=_discover)
+    monkeypatch.setattr(_cfg_mod, "get_hermes_home", lambda: tmp_path)
+
+    clock = {"now": 1000.0}
+    fake_time = SimpleNamespace(monotonic=lambda: clock["now"])
+    monkeypatch.setattr(_web_server_dashboard, "time", fake_time)
+    monkeypatch.setattr(tools_registry, "time", fake_time)
+
+    scheduled: list = []
+    real_schedule = _web_server_dashboard._schedule_check_fn_probe
+
+    def tracking_schedule(fn):
+        probe_done.clear()
+        thread = real_schedule(fn)
+        scheduled.append(thread)
+        return thread
+
+    monkeypatch.setattr(_web_server_dashboard, "_schedule_check_fn_probe", tracking_schedule)
+
+    def wait_for_probe():
+        assert scheduled and scheduled[-1] is not None
+        scheduled[-1].join(timeout=5)
+        assert probe_done.wait(timeout=5)
+
+    first = _web_server_dashboard._merged_plugins_hub()
+    assert first["plugins"][0]["auth_required"] is False
+    wait_for_probe()
+
+    # Ordinary poll 20 s later: the discovery payload is still cached (120 s TTL), but the
+    # auth hint is recomputed from the registry verdict and now reflects the probe.
+    clock["now"] += 20.0
+    second = _web_server_dashboard._merged_plugins_hub()
+    assert second["plugins"][0]["auth_required"] is True
+    assert builds["n"] == 1
+
+    # 60 s in: the 30 s registry verdict has expired; the poll schedules a fresh probe
+    # rather than permanently serving the stale payload's answer.
+    clock["now"] += 40.0
+    third = _web_server_dashboard._merged_plugins_hub()
+    assert builds["n"] == 1
+    assert third["plugins"][0]["auth_required"] is False
+    wait_for_probe()
+    assert probes["n"] == 2
+
+    clock["now"] += 5.0
+    fourth = _web_server_dashboard._merged_plugins_hub()
+    assert fourth["plugins"][0]["auth_required"] is True
+    assert builds["n"] == 1
+
+
 def test_plugins_hub_cache_ttl_outlives_a_poll_interval():
     """Guard the constant itself: the dashboard polls on a tens-of-seconds timer, so a TTL shorter
     than a minute is a cache that never hits."""

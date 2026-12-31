@@ -921,6 +921,33 @@ def _plugin_auth_hint(name: str, provides_tools: list) -> tuple:
     return False, ""
 
 
+def _apply_fresh_auth_hints(payload: dict[str, Any]) -> dict[str, Any]:
+    """Overlay auth hints on a cached payload from the live check_fn cache.
+
+    The discovery payload is cached for _PLUGINS_HUB_CACHE_TTL_SECONDS (120 s), but a
+    check_fn verdict only lives _CHECK_FN_TTL_SECONDS (30 s) in the registry cache. Baking
+    auth_required into the long-lived payload meant a probe that finished a moment after the
+    rebuild stayed invisible for the rest of the TTL, and each rebuild could land on an
+    expired verdict and schedule yet another probe. Hints are therefore recomputed per read
+    (dict lookups, plus a deduplicated background probe when a verdict is missing); the
+    expensive discovery stays cached.
+    """
+    rows = []
+    for row in payload.get("plugins", ()):
+        provides_tools = row.get("_provides_tools") or []
+        if provides_tools:
+            auth_required, auth_command = _plugin_auth_hint(str(row.get("name", "")), provides_tools)
+        else:
+            auth_required, auth_command = False, ""
+        clean = {k: v for k, v in row.items() if k != "_provides_tools"}
+        clean["auth_required"] = auth_required
+        clean["auth_command"] = auth_command
+        rows.append(clean)
+    result = dict(payload)
+    result["plugins"] = rows
+    return result
+
+
 def _plugin_runtime_status(aliases: set, enabled_set: set, disabled_set: set) -> str:
     """enabled / disabled / inactive for a plugin's name+key alias set (disabled wins)."""
     return "disabled" if aliases & disabled_set else "enabled" if aliases & enabled_set else "inactive"
@@ -942,14 +969,14 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         with _plugins_hub_cache_lock:
             cached = _plugins_hub_cache.get(cache_key)
             if cached is not None and time.monotonic() < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
-                return cached
+                return _apply_fresh_auth_hints(cached)
 
     with _plugins_hub_rebuild_lock_for(cache_key):
         with _plugins_hub_cache_lock:
             if not force_refresh:
                 cached = _plugins_hub_cache.get(cache_key)
                 if cached is not None and time.monotonic() < _plugins_hub_cache_expires_at.get(cache_key, 0.0):
-                    return cached
+                    return _apply_fresh_auth_hints(cached)
             generation = _plugins_hub_cache_generation
         payload = _rebuild_plugins_hub_payload()
         with _plugins_hub_cache_lock:
@@ -957,7 +984,7 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
             if _plugins_hub_cache_generation == generation:
                 _plugins_hub_cache[cache_key] = payload
                 _plugins_hub_cache_expires_at[cache_key] = time.monotonic() + _PLUGINS_HUB_CACHE_TTL_SECONDS
-        return payload
+        return _apply_fresh_auth_hints(payload)
 
 
 def _rebuild_plugins_hub_payload() -> dict[str, Any]:
@@ -1015,7 +1042,6 @@ def _rebuild_plugins_hub_payload() -> dict[str, Any]:
         can_remove_update = source in {"user", "git"} and under_user_tree and dir_path.is_dir()
 
         provides_tools = _read_plugin_manifest_at(dir_path).get("provides_tools") or []
-        auth_required, auth_command = _plugin_auth_hint(name, provides_tools) if provides_tools else (False, "")
 
         rows.append({
             "name": name,
@@ -1028,8 +1054,11 @@ def _rebuild_plugins_hub_payload() -> dict[str, Any]:
             "path": dir_str,
             "can_remove": can_remove_update,
             "can_update_git": can_remove_update and (dir_path / ".git").exists(),
-            "auth_required": auth_required,
-            "auth_command": auth_command,
+            # Auth hints are overlaid per read from the live check_fn cache; see
+            # _apply_fresh_auth_hints. Only the discovery part is cached long-term.
+            "auth_required": False,
+            "auth_command": "",
+            "_provides_tools": provides_tools,
             "user_hidden": name in hidden_plugins,
             "removed_reason": removed_annotation(name, dir_str, removed_entries),
         })

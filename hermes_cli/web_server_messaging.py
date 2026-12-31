@@ -93,12 +93,14 @@ def _messaging_platform_catalog() -> tuple[dict[str, Any], ...]:
     # pseudo-members once anything calls ``Platform("<plugin id>")``, and iterating the enum
     # first would claim them with no plugin metadata (nameless "Irc"/"Ntfy" cards).
     plugin_map: dict[str, Any] = {}
+    failed: dict[str, str] = {}
     try:
         # This server process does not import model_tools (whose import discovers plugins), and it
         # outlives installs made elsewhere (the gateway's background default install, another
         # terminal): refresh against the plugin tree on every read, not once per process.
-        from hermes_cli.catalog_platform_listing import refresh_platform_plugins
+        from hermes_cli.catalog_platform_listing import failed_platform_plugins, refresh_platform_plugins
         refresh_platform_plugins()
+        failed = failed_platform_plugins()
         from gateway.platform_registry import platform_registry
         for plugin_entry in platform_registry.plugin_entries():
             plugin_map[plugin_entry.name] = plugin_entry
@@ -116,6 +118,8 @@ def _messaging_platform_catalog() -> tuple[dict[str, Any], ...]:
             continue
         seen.add(pid)
         entries.append(_build_catalog_entry(pid, plugin_map.get(pid), env_table))
+    entries += [{**_build_catalog_entry(name, None, env_table), "load_error": why}
+                for name, why in failed.items() if name not in seen]
 
     order = {pid: idx for idx, pid in enumerate(_PLATFORM_ORDER)}
     entries.sort(key=lambda e: (order.get(e["id"], len(_PLATFORM_ORDER)), e["name"].lower()))

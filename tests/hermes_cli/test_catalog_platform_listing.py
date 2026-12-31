@@ -310,3 +310,30 @@ def test_channels_page_poll_signature_moves_when_a_platform_plugin_lands_elsewhe
     assert poll() == loaded  # nothing moved: the page does not reload
     _install_late_platform("lateplug", "lateplug")  # the background default install lands
     assert poll() != loaded
+
+
+def test_an_enabled_platform_plugin_that_cannot_load_keeps_its_card_and_says_why():
+    """#170885: after an update broke the plugin, the channel vanished from the Messaging page."""
+    import asyncio
+
+    from hermes_cli.web_routers.messaging import get_messaging_platforms
+
+    def card():
+        cards = asyncio.run(get_messaging_platforms())["platforms"]
+        return next((c for c in cards if c["id"] == "brokenchat"), None)
+
+    plugin = get_hermes_home() / "plugins" / "brokenchat"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: brokenchat\nkind: platform\nversion: 1.0.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text("import an_sdk_that_is_gone\n", encoding="utf-8")
+    assert card() is None  # installed but never enabled: not a channel the user expects
+
+    config = load_config()
+    config["plugins"] = {**(config.get("plugins") or {}), "enabled": ["brokenchat"]}
+    config["platforms"] = {"brokenchat": {"enabled": True}}
+    save_config(config)
+    from hermes_cli.plugins import discover_plugins
+    discover_plugins(force=True)
+    broken = card()
+    assert (broken["enabled"], broken["state"]) == (True, "fatal")
+    assert "an_sdk_that_is_gone" in broken["error_message"]

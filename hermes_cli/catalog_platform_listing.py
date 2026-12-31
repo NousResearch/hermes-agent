@@ -85,6 +85,20 @@ def refresh_platform_plugins() -> None:
         discover_plugins(force=manager._discovered and manager.tree_changed())
 
 
+def failed_platform_plugins() -> dict[str, str]:
+    """Platform plugins the bound home has enabled whose code did not load: ``{plugin name: why}``. Nothing
+    registers for them, so a channels page built from the registry alone would drop the channel silently."""
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
+    enabled, disabled = _get_enabled_set(), _get_disabled_set()
+    failed = {}
+    for key, plugin in get_plugin_manager()._plugins.items():
+        names = {key, plugin.manifest.name}
+        if plugin.error and plugin.manifest.kind == "platform" and names & enabled and not names & disabled:
+            failed[plugin.manifest.name] = plugin.error
+    return failed
+
+
 def _mtime_ns(path: Path) -> Optional[int]:
     try:
         return path.stat().st_mtime_ns

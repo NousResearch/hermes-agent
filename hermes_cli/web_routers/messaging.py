@@ -275,6 +275,15 @@ def _messaging_platform_payload(
 
     error_code = runtime_platform.get("error_code")
     error_message = runtime_platform.get("error_message")
+    if load_error := entry.get("load_error"):
+        # Nothing registered, so neither the config reader nor the gateway knows this platform.
+        own = (load_config().get("platforms") or {}).get(platform_id)
+        enabled = not (isinstance(own, dict) and own.get("enabled") is False)
+        state, error_code, error_message = "disabled", None, None
+        if enabled:
+            state, error_code = "fatal", "plugin_load_failed"
+            error_message = (f"The {entry['name']} plugin did not load, so its messages do not reach Hermes "
+                             f"({load_error}). Update or reinstall the plugin, then restart the gateway.")
     if state == "startup_failed":
         error_code = error_code or "startup_failed"
         error_message = error_message or rt.get("exit_reason")

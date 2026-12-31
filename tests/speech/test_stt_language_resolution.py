@@ -126,3 +126,28 @@ class TestOpenAILanguageList:
 
         session = json.loads(ws.send.call_args.args[0])["session"]
         assert session["audio"]["input"]["transcription"] == {"model": model, "languages": expected}
+
+
+def test_an_engine_that_takes_one_language_detects_when_several_are_named(tmp_path, monkeypatch):
+    """"en, ko" as one code is refused by the provider, and forcing the first would garble the other."""
+    import speech.transcription.transcriber as tt
+    from speech.transcription import cloud
+    from speech.transcription.local import build_local_transcribe_kwargs
+    from speech.transcription.streaming import ElevenLabsRealtimeSession, XAIStreamingSession
+
+    sent = []
+    monkeypatch.setattr(tt, "_load_stt_config", lambda: {"language": "en, ko"})
+    monkeypatch.setattr(cloud, "_post_audio_multipart", lambda _url, _headers, _path, data: sent.append(data))
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "key")
+    monkeypatch.setenv("XAI_API_KEY", "key")
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"x")
+    cloud._transcribe_elevenlabs(str(audio), "scribe_v2")
+    cloud._transcribe_xai(str(audio), "grok-voice-transcribe-2.0")
+    assert len(sent) == 2 and not any({"language", "language_code", "format"} & set(data) for data in sent)
+
+    assert "language" not in build_local_transcribe_kwargs({"language": "en, ko"})
+    assert build_local_transcribe_kwargs({"language": "ko"})["language"] == "ko"
+    for session in (XAIStreamingSession("k", "https://x.test/v1", "m", "en, ko"),
+                    ElevenLabsRealtimeSession("k", "https://x.test/v1", "en, ko")):
+        assert "language" not in session.url

@@ -8,6 +8,7 @@ import subprocess
 from typing import Any, Dict, Optional
 
 from speech.command_provider import _get_provider_section as _get_stt_section
+from speech.transcription.languages import language_codes, single_language
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -156,11 +157,10 @@ def _log_prompt_unsupported(label: str) -> None:
 
 
 def openai_language_fields(model: str, language: Optional[str]) -> dict[str, Any]:
-    """The request field carrying a language hint to *model*; a comma-separated hint is several codes."""
-    if model not in OPENAI_LANGUAGE_LIST_MODELS:
-        return {"language": language} if language else {}
-    codes = [code.strip() for code in (language or "").split(",") if code.strip()]
-    return {"languages": codes} if codes else {}
+    """The request field carrying a language hint to *model*: every language named, or the only one."""
+    if model in OPENAI_LANGUAGE_LIST_MODELS:
+        return {"languages": codes} if (codes := language_codes(language)) else {}
+    return {"language": code} if (code := single_language(language)) else {}
 
 
 def _config_number(cfg: dict[str, Any], key: str, default, cast=float):

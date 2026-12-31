@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from contextlib import suppress
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from browser.session_lifecycle import cleanup_browser
 from terminal_backends.lifecycle import cleanup_vm
@@ -108,6 +108,75 @@ def credential_refresh_lock(agent: Any) -> threading.RLock:
     other is halfway through (a second forced Nous refresh would redeem the rotating grant again). Created
     on first use (``setdefault`` is atomic), so agents built without ``__init__`` get one too."""
     return vars(agent).setdefault("_credential_lock", threading.RLock())
+
+
+def _borrowed_clients(agent: Any) -> dict[int, list[Any]]:
+    """The agent's in-flight borrows of its wire clients: ``id(client) -> [client, count]``. Created on
+    first use, so an agent built without ``__init__`` (a test double) gets one too."""
+    return vars(agent).setdefault("_client_borrow_counts", {})
+
+
+def _retired_clients(agent: Any) -> dict[int, Callable[[], None]]:
+    """Clients a credential rotation replaced while borrowed, each with the close its last release runs."""
+    return vars(agent).setdefault("_client_retirees", {})
+
+
+def borrow_client(agent: Any, client: Any) -> None:
+    """Borrow a client for one keep-alive request: it stays open until the matching ``release_client``.
+
+    A credential rotation replaces the agent's wire client, and closing a replaced client closes the
+    transport a send that borrowed it is still using (#180014). Taken under the credential-refresh lock,
+    the borrow lets that rotation retire the client instead (``retire_client``); the last release closes it.
+    """
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        held = _borrowed_clients(agent).setdefault(id(client), [client, 0])
+        held[1] += 1
+
+
+def release_client(agent: Any, client: Any) -> None:
+    """Return one borrow; the last one closes ``client`` if a rotation retired it meanwhile."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        borrows = _borrowed_clients(agent)
+        held = borrows.get(id(client))
+        if held is None:
+            return
+        if held[1] > 1:
+            held[1] -= 1
+            return
+        del borrows[id(client)]
+        close = _retired_clients(agent).pop(id(client), None)
+    if close is not None:
+        _close_quietly(close)
+
+
+def retire_client(agent: Any, client: Any, close: Callable[[], None]) -> None:
+    """Close a client a rotation replaced now, or hold it for its last borrower to close (``borrow_client``)."""
+    if client is None:
+        return
+    with credential_refresh_lock(agent):
+        if _borrowed_clients(agent).get(id(client)):
+            _retired_clients(agent)[id(client)] = close
+            return
+    _close_quietly(close)
+
+
+def close_retired_clients(agent: Any) -> None:
+    """Agent teardown's sweep: close every client a rotation retired and no in-flight send released."""
+    with credential_refresh_lock(agent):
+        retirees = _retired_clients(agent)
+        pending = list(retirees.values())
+        retirees.clear()
+    for close in pending:
+        _close_quietly(close)
+
+
+def _close_quietly(close: Callable[[], None]) -> None:
+    with suppress(Exception):
+        close()
 
 
 def _credential_locked(method):
@@ -392,7 +461,10 @@ class ClientLifecycleMixin:
         # run on the turn thread while stale-killed workers unwind; the codex-direct path streams on the
         # shared client itself). Retire it instead: sockets are shut down (FD-safe), FD release deferred to
         # GC.
-        self._retire_shared_openai_client(old_client, reason=f"replace:{reason}")
+        retire_client(
+            self, old_client,
+            lambda: self._retire_shared_openai_client(old_client, reason=f"replace:{reason}"),
+        )
         return True
 
     def _ensure_primary_openai_client(self, *, reason: str) -> Any:
@@ -654,6 +726,10 @@ class ClientLifecycleMixin:
 
     def _abort_request_anthropic_client(self, client: Any, *, reason: str) -> None:
         self._abort_request_slot_client(_ANTHROPIC_SLOT, client, reason=reason)
+
+    def _close_retired_wire_clients(self) -> None:
+        """Teardown hook: close the wire clients a credential rotation retired and no keep-alive released."""
+        close_retired_clients(self)
 
     # ------------------------------------------------------------------ credential refresh
     def _sync_client_kwargs_credentials(self) -> None:
@@ -1088,8 +1164,7 @@ class ClientLifecycleMixin:
         """Rebuild the Anthropic client on ``new_token`` and move every holder of the old one."""
         if not new_token or new_token == self._anthropic_api_key:
             return False
-        with suppress(Exception):
-            self._anthropic_client.close()
+        retire_client(self, self._anthropic_client, self._anthropic_client.close)
         try:
             base_url = getattr(self, "_anthropic_base_url", None)
             self._anthropic_client = self._build_direct_anthropic_client(new_token, base_url)
@@ -1263,8 +1338,7 @@ class ClientLifecycleMixin:
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
         old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":
-            with suppress(Exception):
-                self._anthropic_client.close()
+            retire_client(self, self._anthropic_client, self._anthropic_client.close)
             self._anthropic_api_key, self._anthropic_base_url = runtime_key, stripped_base
             self._anthropic_client = self._build_direct_anthropic_client(runtime_key, self._anthropic_base_url)
             self._is_anthropic_oauth = self._anthropic_oauth_flag(runtime_key)

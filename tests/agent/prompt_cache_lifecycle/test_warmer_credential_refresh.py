@@ -221,6 +221,66 @@ def test_a_pool_row_revoked_before_expiry_is_renewed_and_never_rotated(wire, bou
     assert posts == ["fake-refresh"] and agent._credential_pool_entry_id == "bound"
 
 
+def test_a_rotation_during_the_send_keeps_the_borrowed_transport_until_it_returns(wire):
+    """The turn renews the credential while the keep-alive is on the wire (a rotation between the borrow and
+    the response). Closing the client it replaced would close the transport the send is using (#180014):
+    the old client stays open for the send and is closed as it returns."""
+    sent, accepted = wire
+    accepted.add(RENEWED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    old_client = agent._anthropic_client
+    during = []
+
+    def rotate():
+        agent._adopt_anthropic_token(RENEWED)
+        during.append(old_client.is_closed())
+    sent.on_send = rotate
+
+    assert warmer._send(run).usage.cache_read_input_tokens == 5000
+    assert during == [False] and agent._anthropic_client is not old_client
+    assert old_client.is_closed()  # the send returned: the retired client is closed after it, never during
+    assert not agent._client_retirees
+
+
+def test_a_rotation_during_a_401_keeps_the_borrowed_transport_until_the_resend(wire):
+    """The same rotation on the 401 path: the first send borrows the client it replaces, the resend goes out
+    on the renewed client, and the retired one is closed only once the first send has returned."""
+    sent, accepted = wire
+    accepted.add(RENEWED)
+    agent = _agent()
+    warmer, run = _armed(agent)
+    old_client = agent._anthropic_client
+    during = []
+
+    def rotate():
+        agent._adopt_anthropic_token(RENEWED)
+        during.append(old_client.is_closed())
+    sent.on_send = rotate
+
+    assert warmer._send(run).usage.cache_read_input_tokens == 5000
+    assert [r.headers["Authorization"] for r in sent] == [f"Bearer {ARMED}", f"Bearer {RENEWED}"]
+    assert during == [False] and old_client.is_closed() and not agent._client_retirees
+    assert agent._anthropic_api_key == RENEWED
+
+
+def test_agent_teardown_closes_a_client_retired_while_borrowed():
+    """A client retired under an in-flight keep-alive that never releases it is still closed at teardown."""
+    from types import SimpleNamespace
+
+    from agent.client_lifecycle import borrow_client, close_retired_clients, retire_client
+
+    closed = []
+    client = SimpleNamespace(close=lambda: closed.append("old"))
+    agent = AIAgent.__new__(AIAgent)
+    borrow_client(agent, client)
+    retire_client(agent, client, client.close)
+    assert closed == [] and agent._client_retirees
+
+    close_retired_clients(agent)
+    assert closed == ["old"] and not agent._client_retirees
+
+
 def test_a_relayed_connect_failure_401_is_not_a_rejected_key(monkeypatch):
     """A proxy's 401 that relays its failed upstream connection never judged the key (the turn loop
     classifies it as a timeout): the keep-alive renews nothing and does not resend."""
